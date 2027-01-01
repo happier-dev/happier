@@ -105,4 +105,101 @@ describe('recent committed Session turns (HTTP storage contract)', () => {
             await db.account.deleteMany({ where: { id: { in: [owner!.id, reader!.id] } } });
         }
     });
+
+    it('returns only delta turns with updatedAfter, exact server turnNumber for distant turns, and active latestTurnAuthorityInput', async () => {
+        const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+        const session = await db.session.create({
+            data: {
+                accountId: account.id,
+                tag: randomUUID(),
+                metadata: '{}',
+                encryptionMode: 'plain',
+                latestTurnId: 'turn-299',
+                latestTurnStatus: 'in_progress',
+            },
+        });
+        try {
+            await db.sessionTurn.createMany({
+                data: Array.from({ length: 300 }, (_, i) => ({
+                    sessionId: session.id,
+                    turnId: `turn-${i}`,
+                    status: i === 299 ? 'in_progress' : 'completed',
+                    startedAt: BigInt((i + 1) * 1_000),
+                    updatedAt: BigInt((i + 1) * 1_000 + 500),
+                    terminalAt: i === 299 ? null : BigInt((i + 1) * 1_000 + 500),
+                    transcriptAnchorsJson: JSON.stringify({
+                        startUserMessageSeq: i * 2 + 1,
+                        endAssistantMessageSeq: i * 2 + 2,
+                        ...(i === 299
+                            ? { admittedAuthorityInput: { turnId: 'turn-299', localId: 'local-299', observedAt: 300_500 } }
+                            : {}),
+                    }),
+                })),
+            });
+
+            let findManyReads = 0;
+            let findManyRows = 0;
+            const stop = observePrismaRequests(db, {
+                after: (request, result) => {
+                    if (request.model === 'SessionTurn' && request.action === 'findMany') {
+                        findManyReads++;
+                        if (Array.isArray(result)) findManyRows += result.length;
+                    }
+                },
+            });
+            try {
+                await withAuthenticatedTestApp(app => registerSessionTurnMutationRoute(app), async app => {
+                    // Delta after turn-297 (updatedAt 298_500) plus an older open-request turn-5 far outside the tail.
+                    const deltaRes = await app.inject({
+                        method: 'GET',
+                        url: `/v1/sessions/${session.id}/turns?updatedAfter=299500&turnIds=turn-5`,
+                        headers: { 'x-test-user-id': account.id },
+                    });
+                    expect(deltaRes.statusCode).toBe(200);
+                    const delta = SessionTurnsProjectionV1Schema.parse(deltaRes.json());
+                    expect(delta.turns.map(t => ({ id: t.turnId, n: (t as { turnNumber?: number }).turnNumber }))).toEqual([
+                        { id: 'turn-5', n: 6 },
+                        { id: 'turn-298', n: 299 },
+                        { id: 'turn-299', n: 300 },
+                    ]);
+                    expect(delta.latestTurnId).toBe('turn-299');
+                    expect(delta.latestTurnAuthorityInput).toEqual({
+                        turnId: 'turn-299',
+                        localId: 'local-299',
+                        observedAt: 300_500,
+                    });
+                    expect({ findManyReads, findManyRows }).toEqual({ findManyReads: 1, findManyRows: 3 });
+
+                    // Single distant turn lookup also carries its exact 1-based turnNumber.
+                    findManyReads = 0;
+                    findManyRows = 0;
+                    const singleRes = await app.inject({
+                        method: 'GET',
+                        url: `/v1/sessions/${session.id}/turns?turnIds=turn-5`,
+                        headers: { 'x-test-user-id': account.id },
+                    });
+                    expect(singleRes.statusCode).toBe(200);
+                    const single = SessionTurnsProjectionV1Schema.parse(singleRes.json());
+                    expect(single.turns.map(t => ({ id: t.turnId, n: (t as { turnNumber?: number }).turnNumber }))).toEqual([
+                        { id: 'turn-5', n: 6 },
+                    ]);
+                    expect({ findManyReads, findManyRows }).toEqual({ findManyReads: 1, findManyRows: 1 });
+
+                    // Combining recentCommittedTurns with updatedAfter or turnIds is rejected (400).
+                    const invalidCombo = await app.inject({
+                        method: 'GET',
+                        url: `/v1/sessions/${session.id}/turns?recentCommittedTurns=2&updatedAfter=299500`,
+                        headers: { 'x-test-user-id': account.id },
+                    });
+                    expect(invalidCombo.statusCode).toBe(400);
+                });
+            } finally {
+                stop();
+            }
+        } finally {
+            await db.sessionTurn.deleteMany({ where: { sessionId: session.id } });
+            await db.session.delete({ where: { id: session.id } });
+            await db.account.delete({ where: { id: account.id } });
+        }
+    });
 });

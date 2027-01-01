@@ -1,4 +1,7 @@
 import { isHomeSessionPictureUploadRequest } from '@/sync/api/homeSessionInputPictures';
+import { SessionTurnsProjectionV1Schema } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
+import { collectSessionTurnsDeltaQuery, mergeSessionTurnsProjection } from '@/sync/domains/session/sessionTurnsMerge';
+import { readSessionByIdHttp } from '@/sync/engine/sessions/sessionByIdHttp';
 import { releaseCompletedServerRequest } from '@/sync/runtime/orchestration/serverScopedRpc/releaseCompletedServerRequest';
 import type { AccountEnvelopeRepairCandidatesV1 } from '@happier-dev/protocol/account/profile';
 import type { PluginUiArtifactDigestV1 } from '@happier-dev/protocol/plugins/ui';
@@ -5019,6 +5022,8 @@ class Sync {
                 signal?: AbortSignal;
                 serverId?: string;
                 includeTurnsProjection?: boolean;
+                /** Prefer an incremental turns delta read when the Session already holds a hydrated turn projection. */
+                turnsDeltaOnly?: boolean;
                 hydrateMessages?: boolean;
                 scheduleSessionOpening?: Parameters<typeof fetchSessionByIdWithServerScope>[0]['scheduleSessionOpening'];
                 /** Keep a wake reconciliation open until its queued messages have applied. */
@@ -5108,7 +5113,8 @@ class Sync {
             const isDemanded = () => !embedScope && this.isSessionHydrationDemanded(normalized, preferredServerId);
             const refusedBeforeDemand = existingSession !== null && isDemanded()
                 && readSessionContentAvailability(existingSession) === 'encrypted_access_needs_repair';
-            if (!forceRefresh && isKnownOnRequestedServer && existingSession && !refusedBeforeDemand) {
+            let canUseTurnsDelta = false;
+            if (isKnownOnRequestedServer && existingSession && !refusedBeforeDemand) {
                 const encryptionMode: 'e2ee' | 'plain' = existingSession.encryptionMode === 'plain' ? 'plain' : 'e2ee';
                 // The route read installs the Session key in the applied Account's material. A captured
                 // authority for that same Account reads it there; another Home or Account brings its own.
@@ -5125,13 +5131,14 @@ class Sync {
                 if (DEBUG_SESSION_HYDRATE) {
                     log.log(`[sessionHydrate] fast-path check ${normalized} mode=${encryptionMode} hasEncryption=${hasEncryption} hasRouteState=${hasOpenedSessionRouteState}`);
                 }
+                const contentReadable = isSessionContentReadable(readSessionContentAvailability(existingSession));
                 const needsTurnsProjection = includeTurnsProjection
                     && !hasCurrentSessionTurnsProjection(existingSession)
-                    && isSessionContentReadable(readSessionContentAvailability(existingSession));
+                    && contentReadable;
                 const hasCurrentListState = !listRenderable
                     || isHydratedSessionCurrentForListState(existingSession, () => listRenderable,
                         readSessionFullPublicationUpdatedAt(existingSession), undefined, 'opened');
-                if (hasOpenedSessionRouteState && hasCurrentListState && !needsTurnsProjection) {
+                if (!forceRefresh && hasOpenedSessionRouteState && hasCurrentListState && !needsTurnsProjection) {
                     if (DEBUG_SESSION_HYDRATE) {
                         log.log(`[sessionHydrate] fast-path hit ${normalized}`);
                     }
@@ -5141,6 +5148,16 @@ class Sync {
                         String(existingSession.serverId ?? preferredServerId ?? '').trim() || undefined,
                     ));
                 }
+                canUseTurnsDelta = includeTurnsProjection
+                    && !embedScope
+                    && !options?.authority
+                    && !(options?.onHydratedSessionReader && !prefersActiveServer)
+                    && existingSession.sessionTurns != null
+                    && contentReadable
+                    && existingSession.access?.capabilities.readTranscript !== false
+                    && hasOpenedSessionRouteState
+                    && hasCurrentListState
+                    && (!forceRefresh || options?.turnsDeltaOnly === true);
             }
 
             // Sync might not be fully initialized yet (e.g. very early during app bootstrap).
@@ -5160,18 +5177,28 @@ class Sync {
                 // Linked transcripts acquire their own authority and cannot use the hosted prefetch.
                 && !listRenderable?.metadata?.externalSessionV1
                 && storage.getState().sessionMessages[normalized]?.isLoaded !== true ? 'main' : undefined;
-            // A lean background read cannot satisfy an opened transcript's turn demand.
-            const inFlightKey = `${buildSessionByIdHydrationInFlightKey(normalized, preferredServerId)}:${authorityScopeKey}:${includeTurnsProjection}`;
-            // An opened transcript's read carries every fact a lean read asks for:
-            // a lean demand for the same Session joins it instead of reading again.
-            const existingRead = this.sessionByIdHydrationInFlight.get(inFlightKey)
-                ?? (includeTurnsProjection ? undefined
-                    : this.sessionByIdHydrationInFlight.get(`${buildSessionByIdHydrationInFlightKey(normalized, preferredServerId)}:${authorityScopeKey}:true`));
+            const inFlightBaseKey = `${buildSessionByIdHydrationInFlightKey(normalized, preferredServerId)}:${authorityScopeKey}`;
+            const fullTurnsInFlightKey = `${inFlightBaseKey}:true`;
+            const deltaInFlightKey = `${inFlightBaseKey}:turns-delta`;
+            // A lean background read cannot satisfy an opened transcript's turn demand,
+            // and a full read must never coalesce onto a turns-delta-only read.
+            const inFlightKey = canUseTurnsDelta ? deltaInFlightKey : `${inFlightBaseKey}:${includeTurnsProjection}`;
+            const existingRead = canUseTurnsDelta
+                ? (this.sessionByIdHydrationInFlight.get(deltaInFlightKey) ?? this.sessionByIdHydrationInFlight.get(fullTurnsInFlightKey))
+                : (this.sessionByIdHydrationInFlight.get(inFlightKey)
+                    ?? (includeTurnsProjection ? undefined : this.sessionByIdHydrationInFlight.get(fullTurnsInFlightKey)));
             const existing = existingRead?.kind === 'full' ? existingRead : undefined;
-            if (existing && options?.fresh === true) {
+            if (options?.fresh === true) {
                 // Recovery owns a new read; a retired transport must not hold it.
                 // The entry's currentness and identity-checked cleanup fence late results.
-                existing.invalidate();
+                existing?.invalidate();
+                if (!canUseTurnsDelta) {
+                    const existingDelta = this.sessionByIdHydrationInFlight.get(deltaInFlightKey);
+                    if (existingDelta?.kind === 'full') existingDelta.invalidate();
+                } else {
+                    const existingFull = this.sessionByIdHydrationInFlight.get(fullTurnsInFlightKey);
+                    if (existingFull && existingFull !== existing && existingFull.kind === 'full') existingFull.invalidate();
+                }
             }
             if (existing && options?.fresh !== true) {
                 if (DEBUG_SESSION_HYDRATE) {
@@ -5233,6 +5260,98 @@ class Sync {
             };
             const inFlight = (async () => {
                 try {
+                    if (canUseTurnsDelta && existingSession) {
+                        const turnsQuery = collectSessionTurnsDeltaQuery(existingSession);
+                        let deltaResponse: Awaited<ReturnType<typeof readSessionByIdHttp>> | null = null;
+                        try {
+                            deltaResponse = prefersActiveServer
+                                ? await readSessionByIdHttp({
+                                    sessionId: normalized,
+                                    serverId: preferredServerId,
+                                    token: credentials.token,
+                                    request: this.requestViaConfiguredSocket,
+                                    projection: 'turns',
+                                    turnsQuery,
+                                    signal: hydrationCancellation.signal,
+                                })
+                                : preferredServerId
+                                    ? await runWithServerRequestAuthorityForServerAccountScope({
+                                        serverId: preferredServerId,
+                                        activeRequest: this.requestViaConfiguredSocket,
+                                        signal: hydrationCancellation.signal,
+                                    }, async (authority) => {
+                                        const scopedToken = authority.context.credentials?.token;
+                                        if (!scopedToken) return { ok: false, status: 401, body: null };
+                                        return await readSessionByIdHttp({
+                                            sessionId: normalized,
+                                            serverId: authority.scope.serverId,
+                                            token: scopedToken,
+                                            request: authority.request,
+                                            projection: 'turns',
+                                            turnsQuery,
+                                            signal: hydrationCancellation.signal,
+                                        });
+                                    })
+                                    : null;
+                        } catch (deltaError) {
+                            if (!isHydrationCurrent()) return createAwaitingPushSessionRouteResult(normalized, preferredServerId);
+                            if (isTerminalAuthError(deltaError)) throw deltaError;
+                            deltaResponse = null;
+                        }
+                        if (!isHydrationCurrent()) return createAwaitingPushSessionRouteResult(normalized, preferredServerId);
+                        if (deltaResponse?.ok) {
+                            const parsedDelta = SessionTurnsProjectionV1Schema.safeParse(deltaResponse.body);
+                            // Flush any queued socket projection frames before reading the incumbent
+                            // Session so standalone rollback/archive updates are never overwritten.
+                            if (parsedDelta.success && parsedDelta.data.sessionId === normalized) {
+                                applyQueuedSocketSessionUpdates([normalized]);
+                            }
+                            const currentSession = parsedDelta.success && parsedDelta.data.sessionId === normalized
+                                ? readHydrationSession(normalized)
+                                : null;
+                            if (
+                                parsedDelta.success
+                                && currentSession
+                                && currentSession.encryptionMode === existingSession.encryptionMode
+                                && isSessionContentReadable(readSessionContentAvailability(currentSession))
+                                && currentSession.access?.capabilities.readTranscript !== false
+                            ) {
+                                const mergedTurns = mergeSessionTurnsProjection(currentSession.sessionTurns, parsedDelta.data);
+                                const starts = new Set<number>(currentSession.rollbackEligibleTurnStarts ?? []);
+                                const stillEligibleSeqs = new Set<number>();
+                                for (const turn of mergedTurns.turns) {
+                                    if (turn.status === 'completed' && turn.rollback?.state === 'eligible') {
+                                        const seq = turn.transcriptAnchors?.startUserMessageSeq;
+                                        if (typeof seq === 'number') stillEligibleSeqs.add(seq);
+                                    }
+                                }
+                                for (const turn of parsedDelta.data.turns) {
+                                    const seq = turn.transcriptAnchors?.startUserMessageSeq;
+                                    if (typeof seq !== 'number') continue;
+                                    if (turn.status === 'completed' && turn.rollback?.state === 'eligible') {
+                                        starts.add(seq);
+                                    } else if (!stillEligibleSeqs.has(seq)) {
+                                        starts.delete(seq);
+                                    }
+                                }
+                                const nextRollbackStarts = currentSession.rollbackEligibleTurnStarts !== undefined || starts.size > 0
+                                    ? [...starts].sort((left, right) => left - right)
+                                    : undefined;
+                                this.applyReadSessions([{
+                                    ...currentSession,
+                                    sessionTurns: mergedTurns,
+                                    ...(parsedDelta.data.latestTurnAuthorityInput
+                                        ? { latestTurnAuthorityInput: parsedDelta.data.latestTurnAuthorityInput }
+                                        : {}),
+                                    ...(nextRollbackStarts !== undefined ? { rollbackEligibleTurnStarts: nextRollbackStarts } : {}),
+                                }]);
+                                return createAvailableSessionRouteResult(
+                                    normalized,
+                                    String(currentSession.serverId ?? preferredServerId ?? '').trim() || undefined,
+                                );
+                            }
+                        }
+                    }
                     if (DEBUG_SESSION_HYDRATE) {
                         log.log(`[sessionHydrate] fetching session by id ${normalized}`);
                     }
@@ -9740,6 +9859,7 @@ class Sync {
             fresh: reason === 'socket-update-turn-projection',
             serverId: sourceServerId ?? undefined,
             includeTurnsProjection: reason === 'socket-update-turn-projection',
+            turnsDeltaOnly: reason === 'socket-update-turn-projection',
             scopeCurrentness,
         });
         if (reason !== 'socket-new-session-reconcile' || this.embedSessionScope || scopeCurrentness?.() === false

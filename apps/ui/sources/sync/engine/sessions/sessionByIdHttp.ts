@@ -10,6 +10,13 @@ export type SessionByIdHttpRead = Readonly<{ ok: boolean; status: number; body: 
   turns?: Readonly<{ status: number; body: unknown }>;
   initialMessagesPage?: SessionMessagesPageV1 }>;
 
+export type SessionTurnsQueryParams = Readonly<{
+  updatedAfter?: number;
+  minSeq?: number;
+  maxSeq?: number;
+  turnIds?: readonly string[];
+}>;
+
 export type SessionByIdHttpReadParams = Readonly<{
   sessionId: string;
   serverId?: string | null;
@@ -22,6 +29,7 @@ export type SessionByIdHttpReadParams = Readonly<{
   peerWake?: 1;
   includeHelpersOut?: true;
   projection?: 'detail' | 'turns' | 'snapshot';
+  turnsQuery?: SessionTurnsQueryParams;
   initialTranscript?: 'main';
   signal?: AbortSignal;
   retry?: 'none';
@@ -38,7 +46,9 @@ export async function readSessionByIdHttp(params: SessionByIdHttpReadParams): Pr
   const timeoutId = deadline && timeoutMs !== null ? setTimeout(() => deadline.abort(), timeoutMs) : null;
   const cancellation = mergeAbortSignals([deadline?.signal, params.signal]);
   try {
-    if (params.readTransport && !params.peerWake && !params.includeHelpersOut && readCredentialAuthorityKind(params.token) !== 'api_token') {
+    if (params.readTransport && !params.peerWake && !params.includeHelpersOut
+      && !(projection === 'turns' && params.turnsQuery !== undefined)
+      && readCredentialAuthorityKind(params.token) !== 'api_token') {
       try {
         const row = (await readSessionParts({ request: params.request, readTransport: params.readTransport,
           sessionIds: [params.sessionId], includeSnapshot: true, includeTurns: projection !== 'detail',
@@ -65,7 +75,20 @@ export async function readSessionByIdHttp(params: SessionByIdHttpReadParams): Pr
       params.includeHelpersOut ? 'includeHelpersOut=1' : '',
     ]
       .filter(Boolean).join('&');
-    const path = projection === 'turns' ? `/v1/sessions/${encodeURIComponent(params.sessionId)}/turns`
+    const turnsSearch = (() => {
+      if (projection !== 'turns' || !params.turnsQuery) return '';
+      const search = new URLSearchParams();
+      if (params.turnsQuery.updatedAfter !== undefined) search.set('updatedAfter', String(params.turnsQuery.updatedAfter));
+      if (params.turnsQuery.minSeq !== undefined) search.set('minSeq', String(params.turnsQuery.minSeq));
+      if (params.turnsQuery.maxSeq !== undefined) search.set('maxSeq', String(params.turnsQuery.maxSeq));
+      for (const turnId of params.turnsQuery.turnIds ?? []) {
+        const trimmed = turnId.trim();
+        if (trimmed) search.append('turnIds', trimmed);
+      }
+      return search.toString();
+    })();
+    const path = projection === 'turns'
+      ? `/v1/sessions/${encodeURIComponent(params.sessionId)}/turns${turnsSearch ? `?${turnsSearch}` : ''}`
       : `/v2/sessions/${encodeURIComponent(params.sessionId)}${query ? `?${query}` : ''}`;
     const response = await params.request(path, { method: 'GET',
       headers: { Authorization: `Bearer ${params.token}`, 'Content-Type': 'application/json' }, signal: cancellation.signal });

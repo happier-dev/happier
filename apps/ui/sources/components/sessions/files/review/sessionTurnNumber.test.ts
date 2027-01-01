@@ -8,6 +8,10 @@ describe('resolveSessionTurnNumber', () => {
         expect(resolveSessionTurnNumber(turns, 't-c')).toBe(3);
     });
 
+    it('uses server-projected turnNumber when only a partial subset of turns is loaded', () => {
+        expect(resolveSessionTurnNumber([{ turnId: 'turn-6', startedAt: 6_000, turnNumber: 6 }], 'turn-6')).toBe(6);
+    });
+
     it('has no number for an unknown turn or a missing projection', () => {
         expect(resolveSessionTurnNumber([{ turnId: 't-a', startedAt: 1 }], 'other')).toBeNull();
         expect(resolveSessionTurnNumber(null, 't-a')).toBeNull();

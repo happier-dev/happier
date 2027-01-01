@@ -41,6 +41,7 @@ export type SessionTurnAuthorityInputV1 = z.infer<typeof SessionTurnAuthorityInp
 export const SessionTurnV1Schema = lazyZodSchema(() => {
   const output = z.readonly(z.looseObject({
     turnId: SessionTurnIdentifierV1Schema,
+    turnNumber: z.optional(z.number().check(z.int(), z.minimum(1))),
     agentId: z.optional(SessionTurnAgentIdV1Schema),
     agentTurnId: z.optional(SessionTurnIdentifierV1Schema),
     status: SessionTurnLifecycleStatusV1Schema,

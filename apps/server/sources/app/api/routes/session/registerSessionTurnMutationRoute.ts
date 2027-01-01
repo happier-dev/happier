@@ -122,11 +122,22 @@ export function registerSessionTurnMutationRoute(app: Fastify) {
             params: z.object({ sessionId: z.string() }),
             querystring: z.strictObject({
                 recentCommittedTurns: z.optional(z.coerce.number().check(z.int(), z.minimum(1))),
+                updatedAfter: z.optional(z.coerce.number().check(z.int(), z.nonnegative())),
+                minSeq: z.optional(z.coerce.number().check(z.int(), z.nonnegative())),
+                maxSeq: z.optional(z.coerce.number().check(z.int(), z.nonnegative())),
                 turnIds: z.optional(z.union([
                     z.string().check(z.trim(), z.minLength(1)),
                     z.array(z.string().check(z.trim(), z.minLength(1))).check(z.minLength(1)),
                 ])),
-            }),
+            }).check(z.refine(
+                value => (value.minSeq === undefined) === (value.maxSeq === undefined)
+                    && (value.minSeq === undefined || value.maxSeq === undefined || value.minSeq <= value.maxSeq),
+                { message: 'minSeq and maxSeq must be provided together with minSeq <= maxSeq' },
+            )).check(z.refine(
+                value => value.recentCommittedTurns === undefined
+                    || (value.updatedAfter === undefined && value.turnIds === undefined && value.minSeq === undefined && value.maxSeq === undefined),
+                { message: 'recentCommittedTurns cannot be combined with updatedAfter, turnIds, or seq range filters' },
+            )),
             response: {
                 200: SessionTurnsProjectionV1Schema,
                 304: z.undefined(),
@@ -138,9 +149,18 @@ export function registerSessionTurnMutationRoute(app: Fastify) {
     }, async (request, reply) => {
         const turnIds = request.query.turnIds === undefined ? undefined
             : typeof request.query.turnIds === 'string' ? [request.query.turnIds] : request.query.turnIds;
+        const seqRange = request.query.minSeq !== undefined && request.query.maxSeq !== undefined
+            ? { minSeq: request.query.minSeq, maxSeq: request.query.maxSeq }
+            : undefined;
         const result = await readSessionTurns({ userId: request.userId, sessionId: request.params.sessionId,
             authentication: readSessionAccessAuthenticationFromRequest(request),
-            ...(turnIds ? { turnIds } : { recentCommittedTurns: request.query.recentCommittedTurns }) });
+            ...(turnIds !== undefined || request.query.updatedAfter !== undefined || seqRange !== undefined
+                ? {
+                    ...(turnIds !== undefined ? { turnIds } : {}),
+                    ...(request.query.updatedAfter !== undefined ? { updatedAfter: request.query.updatedAfter } : {}),
+                    ...(seqRange !== undefined ? { seqRange } : {}),
+                }
+                : { recentCommittedTurns: request.query.recentCommittedTurns }) });
         return reply.code(result.status).send(result.body);
     });
 }

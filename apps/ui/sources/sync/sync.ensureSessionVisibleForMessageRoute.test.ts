@@ -3290,6 +3290,139 @@ describe('sync.ensureSessionVisibleForMessageRoute', () => {
         }
     });
 
+    it('fetches only delta turns when a turn ends while open or during reconnect instead of re-downloading full history', async () => {
+        const sessionId = 'session_turn_delta_open_and_reconnect';
+        const serverId = getActiveServerSnapshot().serverId!;
+        const { buildSessionTurnsProjectionV1 } = await import('@happier-dev/protocol/sessions/turns/sessionTurnV1');
+        const { sync } = await import('./sync');
+        (sync as any).activeServerSessionIds = new Set<string>([sessionId]);
+        (sync as any).hasFetchedSessionsSnapshotForActiveServer = true;
+
+        const initialTurns = buildSessionTurnsProjectionV1({
+            sessionId,
+            updatedAt: 3000,
+            latestTurnId: 'turn-3',
+            turns: [
+                {
+                    turnId: 'turn-1', turnNumber: 1, status: 'completed', startedAt: 1000, updatedAt: 1500, terminalAt: 1500,
+                    transcriptAnchors: { startUserMessageSeq: 1, finalAssistantMessageSeq: 2 },
+                    rollback: { state: 'eligible', updatedAt: 1500 },
+                },
+                {
+                    turnId: 'turn-2', turnNumber: 2, status: 'completed', startedAt: 2000, updatedAt: 2500, terminalAt: 2500,
+                    transcriptAnchors: { startUserMessageSeq: 3, finalAssistantMessageSeq: 4 },
+                },
+                {
+                    turnId: 'turn-3', turnNumber: 3, status: 'in_progress', startedAt: 3000, updatedAt: 3000,
+                    transcriptAnchors: { startUserMessageSeq: 5 },
+                },
+            ],
+        });
+        const baseSession = createSessionFixture({
+            id: sessionId,
+            serverId,
+            encryptionMode: 'plain',
+            metadata: { path: '/tmp/turn-delta', host: 'local' },
+            metadataVersion: 1,
+            agentStateVersion: 1,
+            agentState: { requests: { 'req-old': { tool: 'ask', arguments: {}, createdAt: 1200, turnId: 'turn-1' } } },
+            latestTurnId: 'turn-3',
+            latestTurnStatus: 'in_progress',
+            latestTurnStatusObservedAt: 3000,
+            rollbackEligibleTurnStarts: [1],
+            sessionTurns: initialTurns,
+        });
+        storage.getState().applySessions([baseSession]);
+
+        const seenPaths: string[] = [];
+        requestMock.mockImplementation(async (path: string) => {
+            seenPaths.push(path);
+            if (path.startsWith(`/v1/sessions/${sessionId}/turns`)) {
+                const url = new URL(path, 'https://turn-delta.example.test');
+                const updatedAfter = Number(url.searchParams.get('updatedAfter'));
+                if (updatedAfter === 3000) {
+                    return Response.json(buildSessionTurnsProjectionV1({
+                        sessionId,
+                        updatedAt: 4000,
+                        latestTurnId: 'turn-3',
+                        turns: [{
+                            turnId: 'turn-3', turnNumber: 3, status: 'completed', startedAt: 3000, updatedAt: 4000, terminalAt: 4000,
+                            transcriptAnchors: { startUserMessageSeq: 5, finalAssistantMessageSeq: 6 },
+                        }],
+                    }));
+                }
+                return Response.json(buildSessionTurnsProjectionV1({
+                    sessionId,
+                    updatedAt: 5000,
+                    latestTurnId: 'turn-4',
+                    turns: [{
+                        turnId: 'turn-4', turnNumber: 4, status: 'completed', startedAt: 4500, updatedAt: 5000, terminalAt: 5000,
+                        transcriptAnchors: { startUserMessageSeq: 7, finalAssistantMessageSeq: 8 },
+                    }],
+                }));
+            }
+            if (path.split('?')[0] === `/v2/sessions/${sessionId}`) {
+                return Response.json(createPlainSessionByIdResponseFixture(storage.getState().sessions[sessionId]!));
+            }
+            return undefined;
+        });
+
+        // 1. Turn ends while Session is open (socket update + targeted turn-projection hydration).
+        storage.getState().applySessions([{
+            ...storage.getState().sessions[sessionId]!,
+            latestTurnStatus: 'completed',
+            latestTurnStatusObservedAt: 4000,
+        }], 'projection');
+        const hydrate = Reflect.get(sync, 'hydrateSessionFromSocketUpdate') as (
+            id: string, reason: 'socket-update-turn-projection', sourceServerId: string,
+        ) => Promise<void>;
+        await hydrate(sessionId, 'socket-update-turn-projection', serverId);
+
+        expect(seenPaths.some(p => p.startsWith('/v2/sessions/'))).toBe(false);
+        const firstTurnPaths = seenPaths.filter(p => p.includes('/turns'));
+        expect(firstTurnPaths).toHaveLength(1);
+        const firstUrl = new URL(firstTurnPaths[0]!, 'https://turn-delta.example.test');
+        expect(firstUrl.pathname).toBe(`/v1/sessions/${sessionId}/turns`);
+        expect(firstUrl.searchParams.get('updatedAfter')).toBe('3000');
+        expect(firstUrl.searchParams.getAll('turnIds')).toEqual(expect.arrayContaining(['turn-3', 'turn-1']));
+        const afterEnd = storage.getState().sessions[sessionId]!;
+        expect(afterEnd.sessionTurns?.turns.map(t => [t.turnId, t.status, t.turnNumber])).toEqual([
+            ['turn-1', 'completed', 1],
+            ['turn-2', 'completed', 2],
+            ['turn-3', 'completed', 3],
+        ]);
+        expect(afterEnd.rollbackEligibleTurnStarts).toEqual([1]);
+
+        // 2. Turn ends during reconnect (projection updated latestTurnId/Status, route asks ensureSessionVisibleForMessageRoute).
+        seenPaths.length = 0;
+        storage.getState().applySessions([{
+            ...storage.getState().sessions[sessionId]!,
+            latestTurnId: 'turn-4',
+            latestTurnStatus: 'completed',
+            latestTurnStatusObservedAt: 5000,
+        }], 'projection');
+        const reconnectResult = await sync.ensureSessionVisibleForMessageRoute(sessionId, {
+            hydrateMessages: false,
+            includeTurnsProjection: true,
+        });
+        expect(reconnectResult.kind).toBe('available');
+        expect(seenPaths.some(p => p.startsWith('/v2/sessions/'))).toBe(false);
+        const secondTurnPaths = seenPaths.filter(p => p.includes('/turns'));
+        expect(secondTurnPaths).toHaveLength(1);
+        const secondUrl = new URL(secondTurnPaths[0]!, 'https://turn-delta.example.test');
+        expect(secondUrl.pathname).toBe(`/v1/sessions/${sessionId}/turns`);
+        expect(secondUrl.searchParams.get('updatedAfter')).toBe('4000');
+        expect(secondUrl.searchParams.getAll('turnIds')).toEqual(expect.arrayContaining(['turn-4', 'turn-1']));
+        const afterReconnect = storage.getState().sessions[sessionId]!;
+        expect(afterReconnect.sessionTurns?.turns.map(t => [t.turnId, t.status, t.turnNumber])).toEqual([
+            ['turn-1', 'completed', 1],
+            ['turn-2', 'completed', 2],
+            ['turn-3', 'completed', 3],
+            ['turn-4', 'completed', 4],
+        ]);
+        expect(afterReconnect.rollbackEligibleTurnStarts).toEqual([1]);
+    });
+
     it('keeps visible cached socket update hydration targeted instead of refreshing the active session-list snapshot', async () => {
         const sessionId = 'socket_visible_cached_update_targeted_hydration';
         const { upsertAndActivateServer, getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
