@@ -4381,6 +4381,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 accountId: 'account-external-action-ingress',
                 principalId: 'account-external-action-ingress',
                 credentialId: '11111111-1111-4111-8111-111111111111',
+                parentTokenId: null,
                 expiresAt: null,
                 authority: 'account_automation',
                 grant: API_TOKEN_FULL_GRANT_V1,

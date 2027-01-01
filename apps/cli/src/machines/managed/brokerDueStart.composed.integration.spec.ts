@@ -128,6 +128,7 @@ import { VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY } from '../../../../se
 import { createAuthenticatedFakeSocket, createSocketRoomDiscoveryHarness, getSocketHandler } from '../../../../server/sources/app/api/testkit/socketHarness';
 import { enableAuthentication } from '../../../../server/sources/app/api/utils/enableAuthentication';
 import { eventRouter } from '../../../../server/sources/app/events/eventRouter';
+import { createAccountSignInInTx } from '../../../../server/sources/app/auth/accountSignIns';
 import { auth } from '../../../../server/sources/app/auth/auth';
 import { createBrokerTestDatabase } from '../../../../server/sources/app/deployments/privateBroker/privateBroker.testFixture';
 import { createPrivateDeploymentBroker } from '../../../../server/sources/app/deployments/privateBroker/privateDeploymentBroker';
@@ -464,7 +465,10 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
   onTestFinished(() => upstream.mockRestore());
 
   // The person's own device: it seals the preset and the Workflow, and signs the form for the Broker.
-  const personToken = await auth.createToken(accountId, undefined, { kind: 'account', authority: 'present_user', signIn: { origin: 'password', deviceLabel: 'Person' } });
+  const personSignInId = await inTx(tx => createAccountSignInInTx(tx, { accountId, kind: 'account', method: 'password' }));
+  const personToken = await auth.createToken(accountId, undefined, {
+    kind: 'account', authority: 'present_user', signIn: { existing: personSignInId },
+  });
   const personStorage = createWorkflowRunStorageClient({ token: personToken, machineId: 'phone' });
   const funding = { kind: 'home' as const, size: 'small' as const };
   const content = { v: 1 as const, name: 'My computer', funding };
