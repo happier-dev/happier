@@ -7,7 +7,7 @@ import { useDiscussionParticipantProfiles } from '@/components/discussions/useDi
 import { presentTaskParticipantSelection } from '@/components/sessions/authoring/presentTaskParticipantSelection';
 import type { SavedTaskHandoverSelection } from '@/components/sessions/work/sessionWorkTaskItems';
 import { postTaskOwnWorkNote } from '@/components/sharing/tasks/showTaskOwnWork';
-import { readTaskJobPersonAccess, readTaskJobPieces } from '@/components/sharing/tasks/taskJobAccess';
+import { hasReadyTaskEditAccess, readTaskJobPersonAccess, readTaskJobPieces } from '@/components/sharing/tasks/taskJobAccess';
 import { showTaskShareSheet } from '@/components/sharing/tasks/showTaskShareSheet';
 import { useTaskPersonTop } from '@/components/sharing/tasks/useTaskPersonTop';
 import { Avatar } from '@/components/ui/avatar/Avatar';
@@ -17,8 +17,9 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
+import { hasResourceAccessLevelV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 
-import { changePersonTaskOffer, endPersonTaskOfferAccess, readPersonOfferTask, type AccessKept, type PersonOfferTask, type PersonTaskActions } from './personTaskOffer';
+import { canRepairTakenOffer, changePersonTaskOffer, endPersonTaskOfferAccess, readPersonOfferTask, type AccessKept, type PersonOfferTask, type PersonTaskActions } from './personTaskOffer';
 
 const executeAction = createFrontDoorActionExecute();
 const noFoot = () => undefined;
@@ -105,15 +106,15 @@ export function useHandOverPerson({ lifetime, job, leads, lead, onChanged }: Rea
         setNote(posted.kind === 'failed' ? { text, localId, state: 'failed', reason: discussionFailureLabel(posted.errorCode) } : { text, localId, state: 'over' });
     };
 
-    const change = async (next: { ask: string } | 'take_back', summary?: string) => {
+    const change = async (next: { ask: string } | 'take_back', summary?: string, retryPieceIds?: ReadonlySet<string>) => {
         if (!task || !job || inFlight.current || !lifetime.isCurrent()) return;
         inFlight.current = true;
         setBusy(true);
         setRefusal(null);
         setShareFailures(null);
-        const refuse = (text: string, of: Refusal['of'] = typeof next === 'object' ? 'question' : 'job') => setRefusal({ text, of });
+        const refuse = (text: string, of: Refusal['of'] = typeof next === 'object' && answer !== 'taken' ? 'question' : 'job') => setRefusal({ text, of });
         try {
-            const result = await changePersonTaskOffer({ execute, address, shown: task, lead, scope, change: next });
+            const result = await changePersonTaskOffer({ execute, address, shown: task, lead, scope, change: next, retryPieceIds });
             if (!lifetime.isCurrent()) return;
             if (result.shared) setAccess({ address, id: result.shared.accountId, result: result.shared.access });
             else refreshAccess();
@@ -184,6 +185,9 @@ export function useHandOverPerson({ lifetime, job, leads, lead, onChanged }: Rea
         }
     };
     const partlyShared = (answer === 'asked' || answer === 'taken') && effectiveAccess?.fullyShared === false;
+    const jobEditReady = hasReadyTaskEditAccess(effectiveAccess?.job ?? null);
+    const canRetry = partlyShared && (answer === 'asked' || (canRepairTakenOffer(task) && jobEditReady
+        && effectiveAccess?.missingPieces.some(piece => piece.canRepair) === true));
     const leadsHere = task?.savedLeadSessionId === lead;
     const theirLead = answer === 'taken' && !leadsHere ? task?.savedLeadSessionId : undefined;
     // The line keeps the name it was written with, so it waits for the name.
@@ -214,7 +218,9 @@ export function useHandOverPerson({ lifetime, job, leads, lead, onChanged }: Rea
         opensPart: effectiveAccess?.canStillOpen === true && effectiveAccess.job?.canOpen === false,
         canTakeBackAccepted: answer === 'taken' && leadsHere && (!group || effectiveAccess?.piecesAllowTakeBack === true),
         partlyShared,
-        canRetry: answer === 'asked' && partlyShared,
+        canRetry,
+        missingPieces: effectiveAccess?.missingPieces,
+        canChangeJobSharing: hasResourceAccessLevelV1(task?.access ?? null, 'admin') && !jobEditReady,
         accessKept: kept.map(entry => ({ accountId: entry.accountId, name: nameOf(entry.accountId), accessBefore: entry.accessBefore })),
         /** Others who may edit the job, such as somebody who had it and passed it on. */
         othersWhoEdit: othersWhoEdit.map(nameOf),
@@ -236,6 +242,11 @@ export function useHandOverPerson({ lifetime, job, leads, lead, onChanged }: Rea
         ask(summary: string) {
             const recipient = answer === 'asked' ? ask?.to : chosen?.accountId;
             if (recipient) return change({ ask: recipient }, summary);
+        },
+        retrySharing() {
+            if (!canRetry || !ask) return;
+            const pieces = answer === 'taken' ? new Set(effectiveAccess?.missingPieces.filter(piece => piece.canRepair).map(piece => piece.address.taskId)) : undefined;
+            return change({ ask: ask.to }, undefined, pieces);
         },
         postAgain() { if (note?.state === 'failed') void post(note.text, note.localId); },
         takeBack() { return change('take_back'); },

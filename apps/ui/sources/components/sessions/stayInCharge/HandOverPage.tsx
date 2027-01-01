@@ -40,6 +40,7 @@ import { recordSessionWorkEvent } from '@/sync/ops/sessions/sessionWorkEvents';
 import { setSessionManager } from '@/sync/ops/relations/setSessionManager';
 import { t } from '@/text';
 import { formatMoment } from '@/utils/datetime/formatMoment';
+import { joinList } from '@/utils/text/joinList';
 import { sessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
 import { getSessionWorkContextParts } from '@/utils/sessions/sessionUtils';
 
@@ -369,7 +370,7 @@ export function HandOverForm({ sessionId, title, agentId, agent, lifetime, accou
         </> : asked && somebody ? <>
                 <Text style={[styles.waits, phone && person.canRetry ? styles.waitsAbove : null]}>{t('stayInCharge.waitsForPerson', { agent, person: somebody.name })}</Text>
                 {person.canRetry ? <RoundButton testID="hand-over-retry-share" size="normal" style={phone ? styles.wide : undefined} display="secondary" title={t('stayInCharge.givePerson', { person: somebody.name })}
-                    disabled={person.busy || !person.ready} onPress={askPerson} /> : null}
+                    disabled={person.busy || !person.ready} onPress={() => { void person.retrySharing(); }} /> : null}
                 {takeBack}
             </> : !begun ? <>
             <RoundButton testID="hand-over-close" size="normal" display="inverted" title={t('common.cancel')} onPress={close} />
@@ -383,7 +384,8 @@ export function HandOverForm({ sessionId, title, agentId, agent, lifetime, accou
     </View>;
     const said = person.gaveBack;
     // "Not now" takes nothing away; taking the question back gives the person the access they had before it.
-    const press = (testID: string, title: string, onPress: () => void) => <Text testID={testID} accessibilityRole="button" style={styles.link} onPress={onPress}>{title}</Text>;
+    const press = (testID: string, title: string, onPress: () => void, disabled = false) => <Text testID={testID} accessibilityRole="button"
+        accessibilityState={disabled ? { disabled } : undefined} style={styles.link} onPress={disabled ? undefined : onPress}>{title}</Text>;
     const kept = person.accessKept.map((entry, index) => ({ key: `kept:${entry.accountId}`, text: <>
         {t(person.opensPart && somebody?.accountId === entry.accountId ? 'stayInCharge.personStillOpensPart' : 'stayInCharge.personStillOpens', { person: entry.name })}{' '}
         {press(index === 0 ? 'hand-over-end-access' : `hand-over-end-access:${entry.accountId}`, t('common.retry'), () => person.endAccess(entry))}</> }));
@@ -412,7 +414,9 @@ export function HandOverForm({ sessionId, title, agentId, agent, lifetime, accou
                 { key: 'until', text: taken ? t(past ? 'stayInCharge.personChose' : 'stayInCharge.personTook', { person: somebody.name }) : t('stayInCharge.untilAccepted', { agent, person: somebody.name }) },
                 { key: 'stays', text: taken ? t('stayInCharge.oldChatOpen', { agent }) : <>{before}{asked && !person.note ? t('stayInCharge.summaryWord') : summary}{after}</> },
                 { key: 'gets', text: person.partlyShared ? <>{t('stayInCharge.personGetsPartly', { person: somebody.name })}
-                    {taken ? <>{' '}{press('hand-over-sharing', t('stayInCharge.personSharing'), person.openSharing)}</> : null}</>
+                    {taken && person.missingPieces?.length ? <>{' ('}{joinList(person.missingPieces.map(piece => piece.title))}{')'}</> : null}
+                    {taken && person.canRetry ? <>{' '}{press('hand-over-retry-share', t('common.retry'), () => { void person.retrySharing(); }, person.busy)}</> : null}
+                    {taken && person.canChangeJobSharing ? <>{' '}{press('hand-over-sharing', t('stayInCharge.personSharing'), person.openSharing)}</> : null}</>
                     : t('stayInCharge.personGets', { person: somebody.name, count: jobFacts.back.length + jobFacts.todo.length }) },
                 ...(person.current?.workSpendingLimit ? [{ key: 'limit', text: t('stayInCharge.personLimit', { person: somebody.name }) }] : []),
                 ...(asked || (taken && person.partlyShared) ? [] : access),

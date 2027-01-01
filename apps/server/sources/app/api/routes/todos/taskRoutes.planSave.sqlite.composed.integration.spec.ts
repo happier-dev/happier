@@ -113,13 +113,22 @@ function device(baseUrl: string, account: Awaited<ReturnType<typeof signedInAcco
             return body as { success: true; results: { key: string; version: number }[] };
         },
     };
+    const grantTransport = { disconnectAfter: [] as string[], disconnected: false,
+        failGrant: undefined as string | undefined };
     const resources: TaskResourceClientOptionsV1 = { accountId: account.id, requireCurrent() {},
         request: async ({ method, path, body }) => {
+            if (grantTransport.disconnected) throw new Error('device disconnected');
+            if (method === 'PUT' && grantTransport.failGrant === path) {
+                return { status: 503, body: { error: 'task_storage_unavailable' } };
+            }
             if (method === 'DELETE' && state.failUnshareFor && path.endsWith(`/${state.failUnshareFor}/grants`)) {
                 return { status: 503, body: { error: 'task_storage_unavailable' } };
             }
             if (path === '/v1/tasks/batch') await state.beforeBatch?.();
             const result = await send(method, path, body);
+            if (method === 'PUT' && grantTransport.disconnectAfter.includes(path) && result.status === 200) {
+                grantTransport.disconnected = true;
+            }
             if (path === '/v1/tasks/batch' && state.dropReply) { state.dropReply = false; throw new Error('connection lost'); }
             return result;
         },
@@ -129,7 +138,7 @@ function device(baseUrl: string, account: Awaited<ReturnType<typeof signedInAcco
     const run = (actionId: InternalTaskActionId, input: unknown, claimant?: { sessionId: string }, spending?: TodoWorkSpendingPortV1) =>
         executeInternalTaskAction({ actionId, input, scope, port, resources, requireCurrent() {}, createId: () => 'unused', claimant, spending: spending ?? options?.spending,
             ...(claimant ? { acceptanceAuthor: { kind: 'session' as const, sessionId: claimant.sessionId } } : {}) });
-    return { state, port, run, send,
+    return { state, grantTransport, port, run, send,
         save: async (plan: object) => InternalTaskCreateOutputSchema.parse(await run('tasks.internal.create', { plan })),
         lookUp: async (plan: object) => InternalTaskReadOutputSchema.parse(await run('tasks.internal.read', { plan })),
         remove: (taskId: string) => run('tasks.internal.delete', { taskId }) };
@@ -199,9 +208,10 @@ describe('Saved plan through the Home', () => {
         eve: Awaited<ReturnType<typeof signedInAccount>>;
         author: ReturnType<typeof device>;
         recipient: ReturnType<typeof device>;
+        secondDevice: ReturnType<typeof device>;
         read: (viewer: ReturnType<typeof device>) => Promise<Extract<ReturnType<typeof InternalTaskReadOutputSchema.parse>, { status: 'applied' }>['todo']>;
         offer: (change: { ask: string } | 'take_back') => ReturnType<typeof changePersonTaskOffer>;
-    }) => Promise<void>, accessBefore: 'none' | 'view' = 'none') {
+    }) => Promise<void>, priorAccess: 'none' | 'view' | 'admin' = 'none') {
         const [nora, sam, eve] = await Promise.all([signedInAccount('plain'), signedInAccount('plain'), signedInAccount('plain')]);
         await makeShareEligibleForTest(nora.id, [sam.id, eve.id]);
         await db.account.update({ where: { id: nora.id }, data: { name: 'Nora' } });
@@ -221,17 +231,180 @@ describe('Saved plan through the Home', () => {
             const execute: PersonTaskActions = async (action, input) => ({ ok: true, result: await author.run(action, input) });
             const offer = async (change: { ask: string } | 'take_back') =>
                 changePersonTaskOffer({ execute, address, shown: await read(author), lead: 'lead', scope, change });
-            if (accessBefore === 'view') {
+            if (priorAccess !== 'none') {
                 expect(await author.run('tasks.internal.share', { ...address, scope,
-                    principal: { kind: 'account', accountId: sam.id }, accessLevel: 'view' })).toMatchObject({ status: 'applied' });
+                    principal: { kind: 'account', accountId: sam.id }, accessLevel: priorAccess })).toMatchObject({ status: 'applied' });
             }
-            expect(await offer({ ask: sam.id })).toMatchObject({
-                kind: 'applied', task: { ask: { by: nora.id, to: sam.id, accessBefore } },
-            });
+            const offered = await offer({ ask: sam.id });
+            expect(offered).toMatchObject({ kind: 'applied', task: { ask: { by: nora.id, to: sam.id } } });
+            if (offered.kind !== 'applied') throw new Error('Expected the offer to be saved');
+            expect(offered.task.ask?.accessBefore).toBe(priorAccess === 'admin' ? undefined : priorAccess);
             const pieces = saved.tasks.map(piece => ({ ownerAccountId: nora.id, taskId: piece.taskId }));
-            await run({ address, pieces, nora, sam, eve, author, recipient, read, offer });
+            await run({ address, pieces, nora, sam, eve, author, recipient, secondDevice: device(baseUrl, nora), read, offer });
         }, { authentication: 'real' });
     }
+
+    it('repairs an accepted half-shared job through the Home without asking again', async () => {
+        const [nora, sam] = await Promise.all([signedInAccount('plain'), signedInAccount('plain')]);
+        await makeShareEligibleForTest(nora.id, [sam.id]);
+        await withAuthenticatedTestApp(app => { kvRoutes(app); taskRoutes(app); artifactsRoutes(app); }, async app => {
+            const baseUrl = await app.listen({ port: 0, host: '127.0.0.1' });
+            const author = device(baseUrl, nora);
+            const recipient = device(baseUrl, sam);
+            const saved = await author.save(proposal('interrupted-offer'));
+            if (saved.status !== 'plan_applied' || !saved.jobTaskId) throw new Error(JSON.stringify(saved));
+            const address = { ownerAccountId: nora.id, taskId: saved.jobTaskId };
+            const first = { ...address, taskId: saved.tasks[0]!.taskId };
+            const second = { ...address, taskId: saved.tasks[1]!.taskId };
+            const grantPath = (target: typeof address) => `/v1/tasks/${target.ownerAccountId}/${target.taskId}/grants`;
+            const scope = { serverId: 'home', accountId: nora.id };
+            const read = async (viewer: typeof author) => {
+                const result = InternalTaskReadOutputSchema.parse(await viewer.run('tasks.internal.read', address));
+                if (result.status !== 'applied') throw new Error(JSON.stringify(result));
+                return result.todo;
+            };
+            const offer = (viewer: typeof author, shown: Awaited<ReturnType<typeof read>>) =>
+                changePersonTaskOffer({ execute: async (action, input) => ({ ok: true, result: await viewer.run(action, input) }),
+                    address, shown, lead: 'lead', scope, change: { ask: sam.id } });
+
+            const untouched = await author.save({ ...proposal('other-job'), source: { kind: 'plan_run', id: 'other-run' } });
+            if (untouched.status !== 'plan_applied') throw new Error(JSON.stringify(untouched));
+            const unrelated = { ...address, taskId: untouched.tasks[0]!.taskId };
+            author.grantTransport.disconnectAfter = [grantPath(first), grantPath(second)];
+            expect(await offer(author, await read(author))).toMatchObject({ kind: 'readFailed' });
+            const settled = await Promise.all([first, second].map(piece => recipient.run('tasks.internal.read', piece)));
+            expect(settled.map(row => row.status).sort()).toEqual(['applied', 'refused']);
+            const missing = settled[0]!.status === 'refused' ? first : second;
+            expect(await recipient.run('tasks.internal.edit', { ...address, expectedVersion: (await read(recipient)).version, ask: 'take' }))
+                .toMatchObject({ status: 'applied', todo: { owner: sam.id, ask: { answer: 'taken' } } });
+
+            const reopened = device(baseUrl, nora);
+            const taken = await read(reopened);
+            reopened.grantTransport.failGrant = grantPath(missing);
+            expect(await offer(reopened, taken)).toMatchObject({ kind: 'shareFailed', pieces: 1, job: false });
+            expect(await read(reopened)).toEqual(taken);
+            expect(await recipient.run('tasks.internal.read', missing)).toMatchObject({ status: 'refused' });
+
+            reopened.grantTransport.failGrant = undefined;
+            expect(await offer(reopened, taken)).toMatchObject({ kind: 'applied', shared: { access: { fullyShared: true } } });
+            expect(await read(reopened)).toEqual(taken);
+            for (const piece of [first, second]) {
+                expect(await recipient.run('tasks.internal.read', piece)).toMatchObject({ status: 'applied', todo: { access: 'edit' } });
+            }
+            expect(await recipient.run('tasks.internal.read', unrelated)).toMatchObject({ status: 'refused' });
+
+            expect(await reopened.run('tasks.internal.share', { ...missing, scope, principal: { kind: 'account', accountId: sam.id }, accessLevel: 'view' }))
+                .toMatchObject({ status: 'applied' });
+            expect(await offer(reopened, taken)).toMatchObject({ kind: 'applied', shared: { access: { fullyShared: false } } });
+            expect(await recipient.run('tasks.internal.read', missing)).toMatchObject({ status: 'applied', todo: { access: 'view' } });
+        }, { authentication: 'real' });
+    });
+
+    it('does not reopen pieces from a stale Retry after the recipient is removed', async () => {
+        await withPersonOffer(async ({ address, pieces, nora, sam, author, recipient, secondDevice, read }) => {
+            const scope = { serverId: 'home', accountId: nora.id };
+            const principal = { kind: 'account', accountId: sam.id };
+            expect(await recipient.run('tasks.internal.edit', { ...address, expectedVersion: (await read(recipient)).version, ask: 'take' }))
+                .toMatchObject({ status: 'applied', todo: { owner: sam.id, ask: { answer: 'taken' } } });
+
+            expect(await author.run('tasks.internal.unshare', { ...pieces[0]!, scope, principal })).toMatchObject({ status: 'access' });
+            const execute: PersonTaskActions = async (action, input) => ({ ok: true, result: await author.run(action, input) });
+            const shown = await read(author);
+            const inventory = await readTaskJobPieces(execute, address, true);
+            const access = await readTaskJobPersonAccess(execute, address, sam.id, inventory);
+            expect(access.missingPieces).toEqual([expect.objectContaining({ address: pieces[0], canRepair: true })]);
+            expect(await secondDevice.run('tasks.internal.unshare', { ...address, scope, principal })).toMatchObject({ status: 'access', grants: [] });
+            const result = await changePersonTaskOffer({ execute, address, shown, lead: 'lead', scope, change: { ask: sam.id },
+                retryPieceIds: new Set(access.missingPieces.map(piece => piece.address.taskId)) });
+
+            for (const target of [address, ...pieces]) {
+                expect(await recipient.run('tasks.internal.read', target), target.taskId).toMatchObject({ status: 'refused', reason: 'task_not_found' });
+            }
+            expect(result).toMatchObject({ kind: 'shareFailed', pieces: 0, job: true });
+        });
+    });
+
+    it.each(['none', 'admin'] as const)('settles Retry after a second device takes back the job (prior access: %s)', async priorAccess => {
+        await withPersonOffer(async ({ address, pieces, nora, sam, author, recipient, secondDevice, read }) => {
+            const scope = { serverId: 'home', accountId: nora.id };
+            const principal = { kind: 'account', accountId: sam.id };
+            expect(await recipient.run('tasks.internal.edit', { ...address, expectedVersion: (await read(recipient)).version, ask: 'take' }))
+                .toMatchObject({ status: 'applied', todo: { owner: sam.id, ask: { answer: 'taken' } } });
+            for (const piece of pieces) {
+                expect(await author.run('tasks.internal.unshare', { ...piece, scope, principal })).toMatchObject({ status: 'access', grants: [] });
+            }
+            const shown = await read(author);
+            const executeSecond: PersonTaskActions = async (action, input) => ({ ok: true, result: await secondDevice.run(action, input) });
+            let withdrawn: Awaited<ReturnType<typeof changePersonTaskOffer>> | undefined;
+            const execute: PersonTaskActions = async (action, input) => {
+                const result = await author.run(action, input);
+                if (action === 'tasks.internal.share' && result.status === 'applied' && !withdrawn) {
+                    withdrawn = await changePersonTaskOffer({ execute: executeSecond, address, shown: await read(secondDevice),
+                        lead: 'lead', scope, change: 'take_back' });
+                }
+                return { ok: true, result };
+            };
+            const inventory = await readTaskJobPieces(execute, address, true);
+            const access = await readTaskJobPersonAccess(execute, address, sam.id, inventory);
+            expect(access.missingPieces).toHaveLength(2);
+            const result = await changePersonTaskOffer({ execute, address, shown, lead: 'lead', scope, change: { ask: sam.id },
+                retryPieceIds: new Set(access.missingPieces.map(piece => piece.address.taskId)) });
+
+            expect(withdrawn).toMatchObject({ kind: 'applied', task: { owner: nora.id } });
+            const latest = await read(author);
+            expect(latest.ask).toBeUndefined();
+            for (const target of [address, ...pieces]) {
+                expect(await recipient.run('tasks.internal.read', target), target.taskId).toMatchObject(priorAccess === 'admin'
+                    ? { status: 'applied', todo: { access: target === address ? 'admin' : 'edit' } }
+                    : { status: 'refused', reason: 'task_not_found' });
+            }
+            expect(result).toMatchObject({ kind: 'changed', task: latest });
+        }, priorAccess);
+    });
+
+    it('refuses accepted sharing repair by the admin who asked', async () => {
+        const [nora, sam, admin] = await Promise.all([signedInAccount('plain'), signedInAccount('plain'), signedInAccount('plain')]);
+        await makeShareEligibleForTest(nora.id, [sam.id, admin.id]);
+        await makeShareEligibleForTest(admin.id, sam.id);
+        await withAuthenticatedTestApp(app => { kvRoutes(app); taskRoutes(app); artifactsRoutes(app); }, async app => {
+            const baseUrl = await app.listen({ port: 0, host: '127.0.0.1' });
+            const author = device(baseUrl, nora);
+            const inviter = device(baseUrl, admin);
+            const recipient = device(baseUrl, sam);
+            const saved = await author.save(proposal('admin-offer'));
+            if (saved.status !== 'plan_applied' || !saved.jobTaskId) throw new Error(JSON.stringify(saved));
+            const address = { ownerAccountId: nora.id, taskId: saved.jobTaskId };
+            const pieces = saved.tasks.map(({ taskId }) => ({ ...address, taskId }));
+            const scope = { serverId: 'home', accountId: nora.id };
+            for (const target of [address, ...pieces]) {
+                expect(await author.run('tasks.internal.share', { ...target, scope,
+                    principal: { kind: 'account', accountId: admin.id }, accessLevel: 'admin' })).toMatchObject({ status: 'applied' });
+            }
+            for (const target of [address, pieces[0]!]) {
+                expect(await author.run('tasks.internal.share', { ...target, scope,
+                    principal: { kind: 'account', accountId: sam.id }, accessLevel: 'edit' })).toMatchObject({ status: 'applied' });
+            }
+            const read = async (viewer: typeof author) => {
+                const result = InternalTaskReadOutputSchema.parse(await viewer.run('tasks.internal.read', address));
+                if (result.status !== 'applied') throw new Error(JSON.stringify(result));
+                return result.todo;
+            };
+            expect(await inviter.run('tasks.internal.edit', { ...address, expectedVersion: (await read(inviter)).version, ask: { ask: sam.id } }))
+                .toMatchObject({ status: 'applied', todo: { ask: { by: admin.id, to: sam.id } } });
+            expect(await recipient.run('tasks.internal.edit', { ...address, expectedVersion: (await read(recipient)).version, ask: 'take' }))
+                .toMatchObject({ status: 'applied', todo: { owner: sam.id, ask: { answer: 'taken' } } });
+            const reopened = device(baseUrl, admin);
+            const taken = await read(reopened);
+            expect(await changePersonTaskOffer({
+                execute: async (action, input) => ({ ok: true, result: await reopened.run(action, input) }),
+                address, shown: taken, lead: taken.savedLeadSessionId,
+                scope: { serverId: 'home', accountId: admin.id }, change: { ask: sam.id },
+            })).toMatchObject({ kind: 'refused', reason: 'task_access_forbidden' });
+            expect(await read(reopened)).toEqual(taken);
+            const settled = await Promise.all(pieces.map(piece => recipient.run('tasks.internal.read', piece)));
+            expect(settled.map(row => row.status).sort()).toEqual(['applied', 'refused']);
+        }, { authentication: 'real' });
+    });
 
     it('offers the job to Eve after Nora accepts it from Sam', async () => {
         await withPersonOffer(async ({ address, nora, sam, eve, author, recipient, read, offer }) => {

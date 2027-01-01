@@ -1217,19 +1217,57 @@ it.each([false, true])('asks Sam immediately from the real take-back answer afte
     expect(await change({ ask: 'sam' }, nextBack.task)).toMatchObject({ kind: 'changed', task: { ask: { to: 'eve' } } });
 });
 
-it('takes a partly shared job and offers Change sharing without asking twice', async () => {
+it('retries sharing on a reopened page after Sam takes a partly shared job', async () => {
     const job = nativeJob(14);
-    await job.share('job');
-    await job.share('piece-0');
-    await job.edit('job', 'sam');
+    grantWriteFailure = taskId => /^piece-(?:[7-9]|1[0-3])$/.test(taskId);
+    taskReadFailure = taskId => taskId === 'job' && taskGrants.get('piece-6')?.has('sam') === true;
+    const asking = await openPage();
+    await asking.pressByTestIdAsync('hand-over-person');
+    await vi.waitFor(() => expect(asking.findByTestId('hand-over-ask')?.props.disabled).toBe(false), SLOW);
+    await asking.pressByTestIdAsync('hand-over-ask');
+    await vi.waitFor(() => expect(asking.getTextContent()).toContain(t('stayInCharge.personPiecesUnshared', { count: 7 })), SLOW);
+    await asking.unmount();
+
+    taskReadFailure = () => false;
     job.answer('job', 'take');
+    const before = job.saved('job');
     const screen = await openPage();
     await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('stayInCharge.personTook', { person: 'Sam' })), SLOW);
     await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('stayInCharge.personGetsPartly', { person: 'Sam' })), SLOW);
-    const before = job.saved('job');
-    await screen.pressByTestIdAsync('hand-over-sharing');
-    expect(Modal.show).toHaveBeenCalledOnce();
+    expect(screen.findByTestId('hand-over-retry-share')).not.toBeNull();
+    expect(screen.findByTestId('hand-over-sharing')).toBeNull();
+
+    grantWriteFailure = taskId => taskId === 'piece-13';
+    await screen.pressByTestIdAsync('hand-over-retry-share');
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('stayInCharge.personPiecesUnshared', { count: 1 })), SLOW);
+    expect(screen.getTextContent()).toContain('Piece 13');
+    expect(taskGrants.get('piece-12')?.has('sam')).toBe(true);
+    expect(taskGrants.get('piece-13')?.has('sam') ?? false).toBe(false);
     expect(job.saved('job')).toEqual(before);
+
+    grantWriteFailure = () => false;
+    await screen.pressByTestIdAsync('hand-over-retry-share');
+    await vi.waitFor(() => expect(screen.findByTestId('hand-over-retry-share')).toBeNull(), SLOW);
+    expect(screen.getTextContent()).not.toContain(t('stayInCharge.personGetsPartly', { person: 'Sam' }));
+    expect(screen.getTextContent()).not.toContain(t('stayInCharge.personPiecesUnshared', { count: 1 }));
+    expect(taskGrants.get('piece-13')?.has('sam')).toBe(true);
+    expect(job.saved('job')).toEqual(before);
+});
+
+it('offers Change sharing without Retry after removing the person who took the job', async () => {
+    const job = nativeJob();
+    expect(await changePersonTaskOffer({ execute: job.execute, address: job.address, scope: job.scope, lead: 'lead',
+        shown: await job.read(), change: { ask: 'sam' } })).toMatchObject({ kind: 'applied' });
+    job.answer('job', 'take');
+    const before = job.saved('job');
+    expect(await job.execute('tasks.internal.unshare', { ...job.address, scope: job.scope, principal: { kind: 'account', accountId: 'sam' } }))
+        .toMatchObject({ ok: true, result: { status: 'access', grants: [] } });
+    expect(taskGrants.get('piece-0')?.has('sam')).toBe(false);
+    expect(job.saved('job')).toEqual(before);
+
+    const screen = await openPage();
+    await vi.waitFor(() => expect(screen.findByTestId('hand-over-sharing')).not.toBeNull(), SLOW);
+    expect(screen.findByTestId('hand-over-retry-share')).toBeNull();
 });
 
 it('shares all fourteen pieces when the Task grant requests succeed', async () => {

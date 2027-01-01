@@ -15,6 +15,11 @@ export type PersonTaskActions = TaskJobActions;
 export { readTaskPersonAccess as readPersonOfferAccess };
 export type AccessBefore = 'none' | 'view';
 
+export function canRepairTakenOffer(task: PersonOfferTask | null): boolean {
+    // All descendants of a Task address are in the same resource owner's Account.
+    return task?.access === 'owner';
+}
+
 type OfferOutcome =
     | { kind: 'applied' | 'changed'; task: PersonOfferTask }
     | { kind: 'readFailed'; task?: PersonOfferTask; pieces?: number }
@@ -103,13 +108,15 @@ async function editOffer(execute: PersonTaskActions, address: TaskResourceAddres
         task: await readPersonOfferTask(execute, address) };
 }
 
-export async function changePersonTaskOffer({ execute, address, shown, lead, scope, change }: Readonly<{
+export async function changePersonTaskOffer({ execute, address, shown, lead, scope, change, retryPieceIds }: Readonly<{
     execute: PersonTaskActions;
     address: TaskResourceAddressV1;
     shown: PersonOfferTask;
     lead: string | undefined;
     scope: { serverId: string; accountId: string };
     change: AskChange;
+    /** Pieces seen missing at the press. A previously ready piece is left alone if its grant has since changed. */
+    retryPieceIds?: ReadonlySet<string>;
 }>): Promise<OfferResult> {
     const { accountId } = scope;
     const kept = new Map<string, AccessKept>();
@@ -133,8 +140,13 @@ export async function changePersonTaskOffer({ execute, address, shown, lead, sco
     };
     const current = await readPersonOfferTask(execute, address);
     if (!current) return { kind: 'readFailed' };
-    if (!sameOpenOffer(shown, current) || current.savedLeadSessionId !== lead) return { kind: 'changed', task: current };
     const oldAsk = current.ask?.by === accountId ? current.ask : undefined;
+    const repairingTaken = typeof change === 'object' && change.reviewHandover === undefined
+        && oldAsk?.answer === 'taken' && oldAsk.to === change.ask && current.owner === oldAsk.to;
+    if (!sameOpenOffer(shown, current) || (!repairingTaken && current.savedLeadSessionId !== lead)) {
+        return { kind: 'changed', task: current };
+    }
+    if (repairingTaken && !canRepairTakenOffer(current)) return { kind: 'refused', reason: 'task_access_forbidden', task: current };
     const previous = oldAsk?.accessBefore === undefined ? undefined : { accountId: oldAsk.to, accessBefore: oldAsk.accessBefore };
     if (change === 'take_back') {
         if (oldAsk?.answer === 'taken') {
@@ -152,19 +164,53 @@ export async function changePersonTaskOffer({ execute, address, shown, lead, sco
         || sameStrictJsonValue(ask?.reviewHandover, change.reviewHandover, { omitUndefinedObjectMembers: true });
     const retrying = askedAlready && carriesReview(oldAsk);
     const active = activeAsk(current);
-    if (active && !askedAlready && !(active.answer === 'taken' && active.to === accountId)) {
+    if (active && !repairingTaken && !askedAlready && !(active.answer === 'taken' && active.to === accountId)) {
         return { kind: 'changed', task: current };
     }
     const pieces = await readTaskJobPieces(execute, address, current.group === true);
     if (!pieces?.complete) return { kind: 'piecesUnavailable' };
-    const access = await readTaskPersonAccess(execute, address, recipient);
-    if (!access) return { kind: 'shareFailed', pieces: 0, job: true };
-    const accessBefore = oldAsk?.to === recipient ? oldAsk.accessBefore : readAccessBefore(access);
-    const entry = accessBefore === undefined ? undefined : { accountId: recipient, accessBefore };
     const withAccess = async (outcome: OfferOutcome): Promise<OfferResult> => {
         const access = await readTaskJobPersonAccess(execute, address, recipient, pieces);
         return { ...finish(outcome), shared: { accountId: recipient, access } };
     };
+    const sharePieces = async () => {
+        let failures = 0;
+        for (const { address: piece } of pieces.entries) {
+            if (repairingTaken && retryPieceIds && !retryPieceIds.has(piece.taskId)) continue;
+            const pieceAccess = await readTaskPersonAccess(execute, piece, recipient);
+            // A current view grant may be a deliberate reduction since the offer.
+            if (repairingTaken && pieceAccess?.grant?.accessLevel === 'view') continue;
+            if (!await shareForOffer(execute, piece, recipient, scope, pieceAccess)) failures++;
+        }
+        return failures;
+    };
+    const shareAndSettle = async (saved: PersonOfferTask, entry: AccessKept | undefined) => {
+        const failedPieces = await sharePieces();
+        const latest = repairingTaken || pieces.entries.length ? await readPersonOfferTask(execute, address) : saved;
+        if (!latest) {
+            if (entry) kept.set(recipient, entry);
+            return withAccess({ kind: 'readFailed', task: saved, pieces: failedPieces });
+        }
+        const latestAsk = latest.ask;
+        const declined = !repairingTaken && latestAsk?.answer === 'not_now' && latestAsk.to === recipient
+            && latestAsk.by === accountId && latestAsk.at === saved.ask?.at && latestAsk.accessBefore === entry?.accessBefore;
+        if (!isTodoResponsibleOrAskedV1(latest, recipient) && !declined) {
+            await endSavedAccess(entry);
+            return withAccess({ kind: 'changed', task: latest });
+        }
+        if (failedPieces) {
+            const task = repairingTaken ? latest : (await takeBack(saved, entry)).task ?? latest;
+            return withAccess({ kind: 'shareFailed', pieces: failedPieces, job: false, task });
+        }
+        if (!repairingTaken) ended.add(recipient);
+        return withAccess({ kind: 'applied', task: latest });
+    };
+    const access = await readTaskPersonAccess(execute, address, recipient);
+    if (!access || (repairingTaken && !hasReadyTaskEditAccess(access))) return { kind: 'shareFailed', pieces: 0, job: true };
+    if (repairingTaken) return shareAndSettle(current, previous);
+
+    const accessBefore = oldAsk?.to === recipient ? oldAsk.accessBefore : readAccessBefore(access);
+    const entry = accessBefore === undefined ? undefined : { accountId: recipient, accessBefore };
     if (!await shareForOffer(execute, address, recipient, scope, access)) {
         await endSavedAccess(entry);
         return withAccess({ kind: 'shareFailed', pieces: 0, job: true });
@@ -189,27 +235,5 @@ export async function changePersonTaskOffer({ execute, address, shown, lead, sco
     if (!saved) return withAccess({ kind: 'readFailed' });
     if (previous && previous.accountId !== recipient) await endSavedAccess(previous);
 
-    let failedPieces = 0;
-    for (const piece of pieces.addresses) {
-        const pieceAccess = await readTaskPersonAccess(execute, piece, recipient);
-        if (!await shareForOffer(execute, piece, recipient, scope, pieceAccess)) failedPieces++;
-    }
-    const latest = pieces.addresses.length ? await readPersonOfferTask(execute, address) : saved;
-    if (!latest) {
-        if (entry) kept.set(recipient, entry);
-        return withAccess({ kind: 'readFailed', task: saved, pieces: failedPieces });
-    }
-    const latestAsk = latest.ask;
-    const declined = latestAsk?.answer === 'not_now' && latestAsk.to === recipient
-        && latestAsk.by === accountId && latestAsk.at === savedAsk?.at && latestAsk.accessBefore === accessBefore;
-    if (!isTodoResponsibleOrAskedV1(latest, recipient) && !declined) {
-        await endSavedAccess(entry);
-        return withAccess({ kind: 'changed', task: latest });
-    }
-    if (failedPieces) {
-        const withdrawn = await takeBack(saved, entry);
-        return withAccess({ kind: 'shareFailed', pieces: failedPieces, job: false, task: withdrawn.task ?? latest });
-    }
-    ended.add(recipient);
-    return withAccess({ kind: 'applied', task: latest });
+    return shareAndSettle(saved, entry);
 }

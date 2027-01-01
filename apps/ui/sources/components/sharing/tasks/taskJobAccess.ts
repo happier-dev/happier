@@ -15,12 +15,14 @@ export async function readTaskJob(execute: TaskJobActions, address: TaskResource
 }
 
 export async function readTaskJobPieces(execute: TaskJobActions, address: TaskResourceAddressV1, group: boolean) {
-    if (!group) return { addresses: [], complete: true, claimedByOfferRecipient: false };
+    if (!group) return { entries: [], complete: true, claimedByOfferRecipient: false };
     const reply = await execute('tasks.internal.list', { descendantsOf: { ...address, includeGroups: true } }).catch(() => null);
     const list = reply?.ok ? InternalTaskListOutputSchema.safeParse(reply.result) : null;
     if (!list?.success || list.data.status !== 'ok' || !list.data.descendantsOf) return null;
     return {
-        addresses: list.data.todos.map(task => ({ ownerAccountId: address.ownerAccountId, taskId: task.id })),
+        entries: list.data.todos.map(task => ({
+            address: { ownerAccountId: address.ownerAccountId, taskId: task.id }, title: task.title,
+        })),
         complete: list.data.descendantsOf.complete,
         claimedByOfferRecipient: list.data.descendantsOf.claimedByOfferRecipient === true,
     };
@@ -58,10 +60,18 @@ export async function readTaskJobPersonAccess(
     execute: TaskJobActions, address: TaskResourceAddressV1, accountId: string,
     pieces: Awaited<ReturnType<typeof readTaskJobPieces>>,
 ) {
-    const addresses = [address, ...(pieces?.addresses ?? [])];
+    const entries = pieces?.entries ?? [];
+    const addresses = [address, ...entries.map(piece => piece.address)];
     const access = await Promise.all(addresses.map(target => readTaskPersonAccess(execute, target, accountId)));
+    const missingPieces = entries.flatMap((piece, index) => {
+        const grantAccess = access[index + 1];
+        return hasReadyTaskEditAccess(grantAccess) ? [] : [{
+            ...piece, canRepair: !!grantAccess && grantAccess.grant?.accessLevel !== 'view',
+        }];
+    });
     return {
         job: access[0] ?? null,
+        missingPieces,
         addresses: addresses.filter((_, index) => access[index]?.grant !== undefined),
         fullyShared: pieces?.complete === true && access.every(hasReadyTaskEditAccess),
         piecesAllowTakeBack: pieces?.complete === true && !pieces.claimedByOfferRecipient,
