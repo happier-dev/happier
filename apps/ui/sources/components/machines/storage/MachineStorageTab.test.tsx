@@ -1914,6 +1914,34 @@ describe('MachineStorageTab', () => {
         });
     });
 
+    it('says a lost read was a read, reads again without sizing, and keeps "size again" for a failed sizing', async () => {
+        const lost = createDeferred<never>();
+        let sizings = 0;
+        let connected = false;
+        const { screen } = await mount({ id: 'storage' }, {}, ({ method }) => {
+            if (method === RPC_METHODS.DAEMON_STORAGE_WATCH && !connected) return lost.promise;
+            if (method === RPC_METHODS.DAEMON_STORAGE_SIZE_REFRESH) {
+                sizings += 1;
+                throw new RpcError('Connection closed', 'rpc_unreachable');
+            }
+            return undefined;
+        });
+        const freshness = () => screen.getTextContent();
+        await vi.waitFor(() => expect(screen.findByTestId('machine-storage-size-again')).not.toBeNull());
+        await act(async () => { lost.reject(new RpcError('Connection closed', 'rpc_unreachable')); });
+        await vi.waitFor(() => expect(freshness()).toContain(t('machineStorage.states.error', { machine: 'studio-mac' })));
+        expect(freshness()).not.toContain(t('machineStorage.sizeAgainFailed'));
+
+        connected = true;
+        await act(async () => { screen.pressByTestId('machine-storage-size-again'); });
+        await vi.waitFor(() => expect(freshness()).not.toContain(t('machineStorage.states.error', { machine: 'studio-mac' })));
+        expect(sizings).toBe(0);
+
+        await act(async () => { screen.pressByTestId('machine-storage-size-again'); });
+        await vi.waitFor(() => expect(freshness()).toContain(t('machineStorage.sizeAgainFailed')));
+        expect(sizings).toBe(1);
+    });
+
     it.each([RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET, RPC_METHODS.DAEMON_STORAGE_WATCH])
         ('ends first sizing when %s refuses Machine access, and reads again on Try again', async refusedMethod => {
             let refused = true;
@@ -3328,6 +3356,34 @@ describe('MachineStorageTab', () => {
         await act(async () => { screen.pressByTestId('machine-storage-restore-recovery-e-page-beside'); });
         await act(async () => { await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('machineStorage.page.putBackAs', { path: '~/logs/page (restored).log' }))); });
         expect(restores.map(call => Boolean(call.payload?.beside))).toEqual([false, true]);
+    });
+
+    it('rests Put back until the machine answers and says so when Put back or Empty now got no answer', async () => {
+        const entry = { entryId: 'e-lost', batchId: 'batch-9', volumeId: 'mac', originalPath: '/Users/leeroy/logs/page.log', title: 'page.log', categoryId: 'logs',
+            size: size(64), movedAt: 1, movedBy: { accountId: 'owner', kind: 'person' }, emptiesAt: null, restorable: true };
+        const lost = createDeferred<never>();
+        const { screen, serverId } = await mount({ id: 'storage', page: 'category', categoryId: 'trash' }, {}, ({ method }) => {
+            if (method === RPC_METHODS.DAEMON_STORAGE_CATEGORY_LIST) return { revision: 1, sizedAt: SUMMARY.sizedAt, categoryId: 'trash', items: [], trashEntries: [entry] };
+            if (method === RPC_METHODS.DAEMON_STORAGE_TRASH_RESTORE) return lost.promise;
+            if (method === RPC_METHODS.DAEMON_STORAGE_TRASH_EMPTY) throw new RpcError('Connection closed', 'rpc_unreachable');
+            return undefined;
+        });
+        const settings = settingsParse({ actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'machines.storage.trash.empty': ['ui'] } } });
+        home.answer(serverId, '/v2/account/settings', { body: { content: { t: 'plain', v: settings }, version: 2 } });
+        storage.getState().applySettings(settings, 2);
+        const putBack = 'machine-storage-trash-e-lost-put-back';
+        const alert = modal.current!.spies.alert;
+        alert.mockClear();
+        await act(async () => { await vi.waitFor(() => expect(screen.findByTestId(putBack)).not.toBeNull()); });
+        await act(async () => { screen.pressByTestId(putBack); });
+        expect(screen.findByTestId(putBack)?.props.disabled).toBe(true);
+        expect(alert).not.toHaveBeenCalled();
+        await act(async () => { lost.reject(new RpcError('Connection closed', 'rpc_unreachable')); });
+        await vi.waitFor(() => expect(alert).toHaveBeenLastCalledWith(t('machineStorage.page.putBack'), t('machineStorage.review.applyFailed')));
+        await vi.waitFor(() => expect(screen.findByTestId(putBack)?.props.disabled).toBeFalsy());
+
+        await act(async () => { screen.pressByTestId('machine-storage-trash-empty-all'); });
+        await vi.waitFor(() => expect(alert).toHaveBeenLastCalledWith(t('machineStorage.pile.emptyNow'), t('machineStorage.review.applyFailed')));
     });
 
     it('tells one count story when the check keeps an item where it is: title, sections and action agree', async () => {

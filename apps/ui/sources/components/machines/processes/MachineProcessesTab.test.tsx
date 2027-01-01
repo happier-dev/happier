@@ -313,7 +313,7 @@ async function mount(
         <>
         {options.barAccessory ? (
           <Pressable testID="test-tab-bar-end">
-            <ProcessesBarAccessory serverId={serverId} machineId="machine" online={options.online === undefined ? true : options.online}
+            <ProcessesBarAccessory serverId={serverId} machineId="machine" machineName="studio-mac" online={options.online === undefined ? true : options.online}
               params={options.params ?? { id: 'processes' }} setParams={setParams} />
           </Pressable>
         ) : null}

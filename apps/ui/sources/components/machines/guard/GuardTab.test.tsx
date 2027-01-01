@@ -396,7 +396,7 @@ describe('GuardTab', () => {
 
     it('does not label an Activity page Live from the unrelated Guard watch', async () => {
         const { serverId } = await mount({ barAccessoryShown: true });
-        const screen = await renderScreen(<GuardBarAccessory serverId={serverId} machineId="machine" online params={{ id: 'guard', page: 'activity' }} />);
+        const screen = await renderScreen(<GuardBarAccessory serverId={serverId} machineId="machine" machineName="studio-mac" online params={{ id: 'guard', page: 'activity' }} />);
         expect(screen.root.findAllByType(MachineFreshnessChip)).toHaveLength(0);
         await screen.unmount();
     });

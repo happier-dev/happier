@@ -261,7 +261,7 @@ function MachinePageContent({ target }: Readonly<{ target: MachinePageTarget }>)
                     <MachinePageTabBar navigation={navigation} serverId={serverId} machineId={machineId}
                         machineName={target.machineName} isShared={machine?.isShared === true} inventoryAttentionCount={inventoryAttention.count}
                         onSelectPage={onSelectPage} customize={customize}
-                        accessory={BarAccessory ? <MachinePageBarAccessory Component={BarAccessory} serverId={serverId} machineId={machineId}
+                        accessory={BarAccessory ? <MachinePageBarAccessory Component={BarAccessory} serverId={serverId} machineId={machineId} machineName={machineName}
                             params={tab.params} setParams={setTabParams} /> : null} />
                 ) : null}
                 {rename.editor}

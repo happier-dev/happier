@@ -28,7 +28,8 @@ import { useMachineTabFacts } from '@/components/machines/page/useMachineTabFact
 import { useMachineStorageCleanup } from '@/sync/domains/machines/storage/useMachineStorageCleanup';
 import { useStorageCollect, type StorageCollectController } from './StorageCollectToggle';
 import { StorageSayLine } from '@/components/storage/StorageSayLine';
-import { StorageTrashEmptyButton } from './StorageTrashEmptyButton';
+import type { MachineStorageResult } from '@/sync/domains/machines/storage/machineRpc';
+import { confirmStorageTrashEffect, StorageTrashEmptyButton, StorageTrashPutBackButton } from './StorageTrashEmptyButton';
 import { StoragePageHead } from './StoragePageHead';
 import { StorageRestoreRecovery, useTrackedRestoreRefusals } from './StorageRestoreRecovery';
 import { StoragePileDock } from './StoragePileDock';
@@ -59,7 +60,7 @@ export const StorageCategoryPage = React.memo(function StorageCategoryPage(props
     const collect = useStorageCollect({ serverId: props.serverId, machineId: props.machineId, readOnly: offline });
     const cleanup = useMachineStorageCleanup({ machineId: props.machineId, serverId: props.serverId });
     const rowActions = React.useMemo((): CategoryRowActions => ({ collect: offline ? null : collect,
-        putBack: offline ? null : (entryId: string) => { void cleanup.restore({ entryIds: [entryId] }); } }), [cleanup, collect, offline]);
+        putBack: offline ? null : (entryId: string) => cleanup.restore({ entryIds: [entryId] }) }), [cleanup, collect, offline]);
     const layout = useMachineTabCompactLayout();
     const host = useMachinePageListHost();
     const category = useMachineStorageCategory({ machineId: props.machineId, serverId: props.serverId, categoryId: props.categoryId });
@@ -77,7 +78,7 @@ export const StorageCategoryPage = React.memo(function StorageCategoryPage(props
             ? <View style={styles.trashActions}>
                 {cleanup.receipt?.kind === 'applied' && cleanup.receipt.result.mode === 'trash' ? (
                     <TextLinkButton testID="machine-storage-trash-undo" label={t('machineStorage.pile.undoLastMove')}
-                        onPress={() => cleanup.undo()} />
+                        onPress={() => confirmStorageTrashEffect(t('machineStorage.pile.undoLastMove'), cleanup.undo())} />
                 ) : null}
                 <StorageTrashEmptyButton testID="machine-storage-trash-empty-all"
                     onEmpty={() => cleanup.empty({ entryIds: category.page?.trashEntries?.map(entry => entry.entryId) ?? [] })} />
@@ -85,7 +86,7 @@ export const StorageCategoryPage = React.memo(function StorageCategoryPage(props
             : undefined,
         recovery: refusals.ids.length > 0 ? (
             <StorageRestoreRecovery placement="list" ids={refusals.ids} entries={refusals.entries} outcomes={cleanup.restoreOutcomes}
-                homeDir={homeDir} compact={layout.compact} onPutBackBeside={offline ? null : cleanup.putBackBeside} onDone={refusals.dismiss} />
+                homeDir={homeDir} compact={layout.compact} onPutBackBeside={offline ? null : (entryId) => confirmStorageTrashEffect(t('machineStorage.page.putBackBeside'), cleanup.putBackBeside(entryId))} onDone={refusals.dismiss} />
         ) : null,
     } : null;
     const view = React.useMemo((): CategoryView => ({ trash, largest, homeDir, compact: layout.compact, actions: rowActions, sheetHead }),
@@ -143,7 +144,7 @@ export const StorageCategoryPage = React.memo(function StorageCategoryPage(props
     );
 });
 
-type CategoryRowActions = Readonly<{ collect: StorageCollectController | null; putBack: ((entryId: string) => void) | null }>;
+type CategoryRowActions = Readonly<{ collect: StorageCollectController | null; putBack: ((entryId: string) => Promise<MachineStorageResult<unknown>>) | null }>;
 /** What the Trash's sheet carries above its rows. */
 type CategorySheetHead = Readonly<{ action: React.ReactElement | undefined; recovery: React.ReactElement | null }>;
 type CategoryView = Readonly<{
@@ -258,8 +259,8 @@ const CategorySegmentRows = React.memo(function CategorySegmentRows({ segment }:
                 <StorageItemRow key={entry.entryId} testID={`machine-storage-trash-${entry.entryId}`} title={entry.title}
                     evidence={describeTrashEvidence(entry, view.homeDir)} bytes={entry.size.allocatedBytes} atLeast={entry.size.atLeast}
                     largest={view.largest} hatched chip={null} compact={view.compact} showDivider={segment.ruled}
-                    trailing={putBack && entry.restorable ? <TextLinkButton testID={`machine-storage-trash-${entry.entryId}-put-back`} label={t('machineStorage.page.putBack')}
-                        tone="strong" onPress={() => putBack(entry.entryId)} /> : undefined} />
+                    trailing={putBack && entry.restorable ? <StorageTrashPutBackButton testID={`machine-storage-trash-${entry.entryId}-put-back`}
+                        onPutBack={() => putBack(entry.entryId)} /> : undefined} />
             )) : segment.run.items.map(item => (
                 <StorageItemRow key={item.itemId} testID={`machine-storage-item-${item.itemId}`} title={item.title}
                     evidence={describeItemEvidence(item, view.homeDir)} bytes={item.size.allocatedBytes} atLeast={item.size.atLeast}

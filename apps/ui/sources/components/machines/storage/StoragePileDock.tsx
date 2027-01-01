@@ -17,6 +17,7 @@ import { StorageRestoreRecovery, useRememberedRestoreEntries, useTrackedRestoreR
 import { showStorageReviewSheet } from './StorageReviewSheet';
 import type { StorageSummary } from './storageViewModel';
 import type { StorageReviewMode } from './storageReviewModel';
+import { confirmStorageTrashEffect } from './StorageTrashEmptyButton';
 
 /**
  * The pile, docked on every Storage view of one machine (plan 40 STO-11/12, ruling 4): a thin container
@@ -150,14 +151,15 @@ export const StoragePileDock = React.memo(function StoragePileDock(
           outcomes={cleanup.restoreOutcomes}
           homeDir={homeDir}
           compact={props.compact}
-          onPutBackBeside={cleanup.putBackBeside}
+          onPutBackBeside={(entryId) => confirmStorageTrashEffect(t('machineStorage.page.putBackBeside'), cleanup.putBackBeside(entryId))}
           onDone={refusals.dismiss}
         />
       ) : undefined}
       onUndo={receipt?.kind === 'applied' && receipt.result.mode === 'trash'
-        && receipt.result.outcomes.some(outcome => outcome.status === 'moved') ? cleanup.undo : undefined}
+        && receipt.result.outcomes.some(outcome => outcome.status === 'moved')
+        ? () => confirmStorageTrashEffect(t('machineStorage.pile.undo'), cleanup.undo()) : undefined}
       onEmptyNow={async () => {
-        if (bar.kind === 'held') await cleanup.emptyNow();
+        if (bar.kind === 'held') await confirmStorageTrashEffect(t('machineStorage.pile.emptyNow'), cleanup.emptyNow());
       }}
       onDone={bar.kind === 'dropped' ? () => {
         void set({ acknowledgeDropped: props.summary.pile.droppedSinceLastView.map((entry) => entry.itemId) });
