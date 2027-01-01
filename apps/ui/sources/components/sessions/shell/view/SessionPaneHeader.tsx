@@ -289,7 +289,8 @@ function SessionHeaderTitle(props: Readonly<{
                         accessibilityLabel={props.title} accessibilityHint={t('sessionInfo.renameSession')}
                         onPress={props.onBeginRename} controlRef={props.triggerRef}
                         hitReach={props.linkBelow ? LINK_SEAM_HIT_REACH : undefined} style={(state) => [styles.titlePress,
-                            focusRingStyle({ focused: state.focused, color: theme.colors.border.focus })]}>
+                            state.focused ? styles.ringOnSeam : null,
+                            focusRingStyle({ focused: state.focused, color: theme.colors.border.focus, placement: 'inset' })]}>
                         {(state) => titleText(state.hovered)}
                     </HappierPressable>
                 ) : <View testID="session-header-title" style={styles.titlePress}>{titleText(false)}</View>}
@@ -353,7 +354,8 @@ function SessionHeaderProjectPlace({ project, mode }: Readonly<{ project: Sessio
                     serverId: project.serverId, activeRootPath: project.rootPath,
                 }), { tag: 'SessionPaneHeader.openProject' })}
                 style={({ focused }) => [styles.projectLink, mode === 'head' ? styles.givesWayFirst : null,
-                    focusRingStyle({ focused, color: theme.colors.border.focus })]}>
+                    focused ? styles.ringOnSeam : null,
+                    focusRingStyle({ focused, color: theme.colors.border.focus, placement: 'inset' })]}>
                 {({ hovered }) => <SessionHeaderPlaceText text={project.folder} mode={mode} underlined={hovered} />}
             </HappierPressable>
             {project.after.length > 0 ? (
@@ -549,6 +551,15 @@ const styles = StyleSheet.create((theme) => ({
         flexShrink: 1,
         minWidth: 0,
         borderRadius: theme.borderRadius.sm,
+    },
+    // The title and the folder stand flush, so a ring held off either box runs through the other line's letters.
+    // While focused, the box opens into the free leading below and beside its words (the margins give the room back,
+    // nothing moves) and the ring is drawn inside it, clear of both lines.
+    ringOnSeam: {
+        paddingHorizontal: theme.space.s4,
+        marginHorizontal: -theme.space.s4,
+        paddingBottom: theme.space.s2,
+        marginBottom: -theme.space.s2,
     },
     givesWayFirst: {
         flexShrink: 100_000,
