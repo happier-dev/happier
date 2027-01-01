@@ -563,7 +563,7 @@ export function createNativeAgentExecutionRunContextLeaseFactory(params: Readonl
             const placement = await admitAgentNativeMcpPlacementForHost(bound.services.exec, signal);
             if (placement) {
                 happierBridge = await createNativeRunHappierMcpBridge({ services: bound.services, placement,
-                    signal, directory: params.directory, machineId: params.machineId,
+                    signal, directory: params.directory, machineId: params.machineId, runId,
                     mcpToolCallIdMetaKey: params.agent?.catalogEntry?.mcpToolCallIdMetaKey,
                     readCodeModeBridge: () => managedMcp?.bridge?.codeMode ? managedMcp.bridge : undefined,
                     settingsOperation: operationContext,

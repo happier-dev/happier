@@ -285,6 +285,7 @@ export function resolveImmediateToolPermission(input: Readonly<{
     toolName, input: toolInput, permissionMode: mode, sessionModeKind: facts.sessionModeKind,
     readCallerSession: session?.readCallerSession,
     callerIsSession: session !== undefined && run === undefined,
+    callerIsDetachedRun: session === undefined && detachedRun !== undefined && context?.runToolPolicy === undefined,
     reviewVerification: planning ? undefined : detachedRun?.reviewVerification
       ?? (context?.causalPermissionAuthority?.kind === 'admittedSessionInputV1'
         ? context.causalPermissionAuthority.reviewVerification : undefined),

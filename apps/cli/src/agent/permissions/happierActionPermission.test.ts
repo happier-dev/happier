@@ -271,6 +271,92 @@ describe('a Read only or Plan member reporting to its lead', () => {
   });
 });
 
+describe('a Read only or Plan step publishing its draft', () => {
+  const draft = 'workflow.run.invocations.publish_draft';
+  const refused = { ok: false, errorCode: 'permission_exceeds_ceiling' };
+  const publish = (runId: string, recordId: string) => ({ runId, invocation: { recordId }, expectedContentRevision: '1', value: 'One idea' });
+  /** The Run as its host keeps it: each record names who was given that step's input. */
+  const executions: Readonly<Record<string, Readonly<Record<string, unknown>>>> = {
+    'run/own': { kind: 'session', sessionId: callerSession.sessionId, localInputId: 'input' },
+    'run/other-step': { kind: 'session', sessionId: 'other-session', localInputId: 'input' },
+    'run/opening': { kind: 'session_ready', sessionId: callerSession.sessionId },
+    'run/background': { kind: 'detached_run', runId: 'background-run', localInputId: 'input' },
+    'run/action': { kind: 'action', actionId: 'session.stop', actionRequestId: callerSession.sessionId, input: {} },
+    'run/not-started': {},
+    'other-run/step': { kind: 'session', sessionId: 'other-session', localInputId: 'input' },
+  };
+  function step(caller: Partial<Parameters<typeof createHappierActionIngressExecutor>[0]>,
+    permission: Partial<ReturnType<Parameters<typeof createHappierActionIngressExecutor>[0]['readPermission']>> = {}) {
+    const ran: unknown[] = [];
+    const ingress = createHappierActionIngressExecutor({
+      executor: { execute: async (actionId, input) => {
+        if (actionId !== 'workflow.run.invocations.get') { ran.push([actionId, input]); return targetResult; }
+        const { runId, invocationId } = input as { runId: string; invocationId: string };
+        const execution = executions[`${runId}/${invocationId}`];
+        if (!execution) return { ok: false, errorCode: 'run_not_found', error: 'run_not_found' };
+        return { ok: true, result: { invocation: { index: { id: invocationId, runId, lifecycle: 'running' }, parentRevision: 1,
+          progress: 'kind' in execution ? { execution } : {} } } };
+      } },
+      readPermission: () => ({ mode: 'read-only', witness: null, ...permission }), ...caller,
+    });
+    return { ran, execute: (actionId: ActionId, input: unknown) => ingress.execute(actionId, input, { defaultSessionId: callerSession.sessionId }) };
+  }
+  const session = { callerSession, callerIsSession: true };
+
+  it.each(['read-only', 'plan'] as const)('publishes the step its own Session was given and no other one (%s)', async mode => {
+    const own = step(session, { mode });
+    expect(await own.execute(draft, publish('run', 'own'))).toEqual(targetResult);
+    expect(own.ran).toEqual([[draft, publish('run', 'own')]]);
+    for (const [runId, recordId] of [['run', 'other-step'], ['run', 'background'], ['run', 'opening'], ['run', 'action'],
+      ['run', 'not-started'], ['other-run', 'step']] as const) {
+      expect(await own.execute(draft, publish(runId, recordId)), `${runId}/${recordId}`)
+        .toMatchObject({ ...refused, error: expect.stringContaining('own step') });
+    }
+    expect(own.ran).toHaveLength(1);
+  });
+
+  it('refuses whoever the host does not know as that step’s Agent, whatever the input claims', async () => {
+    const claimed = { ...publish('run', 'own'), sessionId: callerSession.sessionId, execution: executions['run/own'] };
+    for (const caller of [
+      { callerSession: { ...callerSession, sessionId: 'ordinary-session' }, callerIsSession: true },
+      // A helper Run has its lead's Session.
+      { callerSession, callerIsSession: false },
+      { callerSession },
+      {},
+      { callerRunId: 'another-background-run' },
+    ]) {
+      const other = step(caller);
+      expect(await other.execute(draft, publish('run', 'own'))).toMatchObject(refused);
+      expect(await other.execute(draft, claimed)).toMatchObject(refused);
+      expect(await other.execute(draft, {})).toMatchObject(refused);
+      expect(other.ran).toEqual([]);
+    }
+  });
+
+  it('lets a background Run publish its own step only', async () => {
+    const run = step({ callerRunId: 'background-run' });
+    expect(await run.execute(draft, publish('run', 'background'))).toEqual(targetResult);
+    expect(await run.execute(draft, publish('run', 'own'))).toMatchObject(refused);
+    expect(run.ran).toHaveLength(1);
+  });
+
+  it('keeps every other write of that step’s Agent refused, also completing its own review', async () => {
+    const own = step(session);
+    const review = { runId: 'run', invocation: { recordId: 'own' }, expectedContentRevision: '1', mode: 'use_result' };
+    for (const [actionId, input] of [['workflow.run.invocations.complete_review', review], ['workflow.run.cancel', { runId: 'run' }],
+      ['workflow.run.update', { runId: 'run' }]] as const) {
+      expect(await own.execute(actionId, input)).toMatchObject(refused);
+    }
+    expect(own.ran).toEqual([]);
+    const waiting = step(session, { sessionModeKind: 'plan', waitingPlanOffer: true });
+    expect(await waiting.execute(draft, publish('run', 'own'))).toMatchObject(refused);
+  });
+
+  it('answers with the Run’s own refusal when the step cannot be read', async () => {
+    expect(await step(session).execute(draft, publish('run', 'gone'))).toMatchObject({ ok: false, errorCode: 'run_not_found' });
+  });
+});
+
 it('allows a read-only turn to enter its own Session’s Plan', async () => {
   const ingress = createHappierActionIngressExecutor({
     executor: { execute: async (_id, input) => ({ ok: true, result: input }) },

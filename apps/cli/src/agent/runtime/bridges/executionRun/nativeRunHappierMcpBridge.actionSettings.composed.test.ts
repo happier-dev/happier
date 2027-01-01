@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import fastify from 'fastify';
 import { expect, it } from 'vitest';
+import { createActionExecutor, type ActionExecutorDeps } from '@happier-dev/protocol/actions/actionExecutor';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { APPROVAL_PROFILE_ARTIFACT_KIND_V1, ApprovalProfileArtifactV1Schema, buildApprovalProfileArtifactHeaderV1,
     type ApprovalProfileArtifactV1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
@@ -32,7 +33,7 @@ async function withRun(actionsSettings: unknown, use: (run: {
     tools(): Promise<string[]>;
     call(toolName: string, args: unknown): ReturnType<typeof callSessionMcpTool>;
     callRaw(toolName: string, args: Record<string, unknown>): Promise<unknown>;
-}) => Promise<void>, profile?: ApprovalProfileArtifactV1) {
+}) => Promise<void>, profile?: ApprovalProfileArtifactV1, readOnly?: Readonly<{ actionExecutor: ReturnType<typeof createActionExecutor> }>) {
     const settings = ActionsSettingsV1Schema.parse({ v: 1, ...actionsSettings as object });
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'run-action-settings-'));
     const app = fastify();
@@ -71,12 +72,13 @@ async function withRun(actionsSettings: unknown, use: (run: {
                 sourceCustody: createManagedPluginSourceCustody('codex-generation'), surface: 'agent', processOwner: { kind: 'run', runId: 'run' }, occurrenceId: 'run',
                 approvalContext: { serverId, serverIdentityId: serverId, expectedAccountId: accountId }, signal, isOccurrenceCurrent,
                 ...(readApprovalProfileSelection ? { readApprovalProfileSelection } : {}) },
-            actionExecutor: executor,
+            actionExecutor: readOnly?.actionExecutor ?? executor,
             async invokeContributedAction() { throw new Error('No contributed Action is used'); },
         });
         await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => ensureCliActionPolicySettings(credentials));
         mcp = await createNativeRunHappierMcpBridge({ services: { ...createUnavailablePluginServices(), exec, actions },
-            machineId: 'machine-1', placement, directory: happyHomeDir, signal, readPermission: () => ({ mode: 'default', witness: null }),
+            machineId: 'machine-1', placement, directory: happyHomeDir, signal, runId: 'run',
+            readPermission: () => ({ mode: readOnly ? 'read-only' : 'default', witness: null }),
             settingsOperation: createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl,
                 snapshot: getActiveAccountSettingsSnapshot(), isCurrent: async () => true }),
             ...(readApprovalProfileSelection ? { readApprovalProfileSelection } : {}) });
@@ -151,4 +153,33 @@ it('lists an Action as its own tool when the Account does, and never one that is
     await withRun({ ...allowed, actions: { 'artifact.create': direct } }, async run => {
         expect(await run.tools()).not.toContain('artifact_create');
     }, profileWith({ disabledSurfaces: ['agent'] }));
+}, 60_000);
+
+it('lets a read-only background Run publish the draft of its own Workflow step and of no other step', async () => {
+    const workflowRunId = '11111111-1111-4111-8111-111111111111';
+    const own = '22222222-2222-4222-8222-222222222222';
+    const other = '33333333-3333-4333-8333-333333333333';
+    const written: unknown[] = [];
+    const row = (id: string, provisionalResult?: unknown) => ({ invocation: { parentRevision: 1,
+        index: { id, runId: workflowRunId, parentRecordId: null, memberOrdinal: '0', sequence: '0', attempt: '0', contentRevision: '1',
+            lifecycle: 'running', createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z' },
+        progress: { kind: 'happier.workflow-progress.v1', invocationPath: { blockId: 'ideas', scope: [] }, blockKind: 'step', attempt: '0',
+            logicalInvocationRecordId: id, ...(provisionalResult === undefined ? {} : { provisionalResult }),
+            execution: { kind: 'detached_run', runId: id === own ? 'run' : 'another-run', localInputId: 'input',
+                runtimeSelection: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } }, permissionMode: 'read-only' } } } } });
+    // The Workflow Run owner is the boundary; the Run's endpoint, its permission and the Action executor are real.
+    const workflowAction = (async ({ actionId, input }: Parameters<NonNullable<ActionExecutorDeps['workflowAction']>>[0]) => {
+        if (actionId === 'workflow.run.invocations.get') return row((input as { invocationId: string }).invocationId);
+        if (actionId !== 'workflow.run.invocations.publish_draft') throw new Error(`Unexpected Action: ${actionId}`);
+        written.push(input);
+        const draft = input as { invocation: { recordId: string }; value: unknown };
+        return row(draft.invocation.recordId, draft.value);
+    }) as ActionExecutorDeps['workflowAction'];
+    await withRun({}, async run => {
+        const publish = (recordId: string) => run.call('action_execute', { actionId: 'workflow.run.invocations.publish_draft',
+            input: { runId: workflowRunId, invocation: { recordId }, expectedContentRevision: '1', value: 'One idea' } });
+        await expect(publish(own)).resolves.toMatchObject({ ok: true, result: { invocation: { progress: { provisionalResult: 'One idea' } } } });
+        await expect(publish(other)).resolves.toMatchObject({ ok: false, errorCode: 'permission_exceeds_ceiling' });
+        expect(written).toEqual([expect.objectContaining({ invocation: { recordId: own } })]);
+    }, undefined, { actionExecutor: createActionExecutor({ workflowAction } as ActionExecutorDeps) });
 }, 60_000);

@@ -106,6 +106,26 @@ it.each([['the turn', 'yolo', 'read-only'], ['the message', 'read-only', 'yolo']
   expect(ran).toEqual([]);
 });
 
+it('lets a read-only Session or background Run ask for its own step’s draft, and no helper Run of that Session', () => {
+  const toolName = 'mcp__happier__action_execute';
+  const draft = { actionId: 'workflow.run.invocations.publish_draft',
+    input: { runId: 'run', invocation: { recordId: 'step' }, expectedContentRevision: '1', value: 'One idea' } };
+  const run = prepareRunToolPolicy({ permissionMode: 'read-only' });
+  const session = { readConfinement: () => undefined, readWorkspaceWrites: () => 'deny' as const, isTitleDenied: () => false,
+    isAlwaysAutoApproved: () => false, acceptsListedToolApproval: false, readCallerSession: () => ({ sessionId: 'step-session', serverId: 'home' }) };
+  const decide = (caller: Pick<Parameters<typeof resolveImmediateToolPermission>[0], 'session' | 'detachedRun' | 'context'>, toolInput: unknown = draft) =>
+    resolveImmediateToolPermission({ toolName, toolInput, ...caller, facts: readToolPermissionFacts({ toolName, currentMode: 'read-only',
+      context: caller.context, run: caller.detachedRun, readMcpToolContext: () => null }) });
+
+  expect(decide({ session })).toMatchObject({ decision: 'approved' });
+  expect(decide({ detachedRun: run })).toMatchObject({ decision: 'approved' });
+  expect(decide({ session, context: { runToolPolicy: run } })).toMatchObject({ decision: 'denied' });
+  expect(decide({ detachedRun: run, context: { runToolPolicy: run } })).toMatchObject({ decision: 'denied' });
+  const review = { ...draft, actionId: 'workflow.run.invocations.complete_review' };
+  expect(decide({ session }, review)).toMatchObject({ decision: 'denied' });
+  expect(decide({ detachedRun: run }, review)).toMatchObject({ decision: 'denied' });
+});
+
 it.each([
   ['unlisted_tool_denied', 'tool list'],
   ['workspace_write_denied', 'Workspace writes'],

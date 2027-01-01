@@ -1594,7 +1594,11 @@ policy. Plan permission allows the existing mode and goal controls for the
 calling Agent's own Session under each Action's usual policy. Read-only and Plan
 both let a Session post its own update (`session.update.post`), because that changes
 no file and sets nobody else to work. A Run stays refused: its post would appear in
-its lead's Session as the lead's own.
+its lead's Session as the lead's own. Both also let the Agent of a Workflow step publish
+that step's draft (`workflow.run.invocations.publish_draft`). The host reads the step's
+record and allows the call only when the record names the calling Session or background
+Run as the one that received the step's input. Other steps, other Runs, a helper Run of
+the Session and completing the review stay refused.
 
 In 0.3 development source, OpenCode's server runtime requires the Happier MCP
 bridge only when the Session or Run open request supplies it. Detached Runs may

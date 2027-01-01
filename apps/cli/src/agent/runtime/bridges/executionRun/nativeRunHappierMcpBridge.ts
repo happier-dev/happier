@@ -32,6 +32,8 @@ export async function createNativeRunHappierMcpBridge(input: Readonly<{
     signal: AbortSignal;
     directory: string;
     machineId: string;
+    /** The Run these tools belong to, as its host named it. */
+    runId: string;
     sessionWorkspace?: WorkspaceAddressV1 | null;
     mcpToolCallIdMetaKey?: string;
     readCodeModeBridge?: () => SessionMcpCustomToolsBridge | undefined;
@@ -60,6 +62,7 @@ export async function createNativeRunHappierMcpBridge(input: Readonly<{
         getActionsSettings,
         executor: createHappierActionIngressExecutor({
           readPermission: input.readPermission,
+          callerRunId: input.runId,
           executor: {
             async execute(actionId, rawInput, context) {
                 try {

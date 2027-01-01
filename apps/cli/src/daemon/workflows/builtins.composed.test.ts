@@ -258,11 +258,11 @@ import { readWorkflowTriggerActorConsentSteps } from '@happier-dev/protocol/acti
 import { AcpCatalogRecordV1Schema } from '@happier-dev/protocol/acp/catalog/catalogSchemasV1';
 import { createWorkflowMaterializationHostV1 } from '@happier-dev/protocol/actions/executor/workflowMaterializationHost';
 import { bindManagedRunStartV1 } from '@happier-dev/protocol/machines/managed/agentStartV1';
-import { WorkflowRunGetResultV1Schema, WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { WorkflowInvocationGetResultV1Schema, WorkflowRunGetResultV1Schema, WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { projectExperimentRun } from '../../../../ui/sources/sync/domains/workflows/experimentRun';
 import { createWorkflowAccountRunActionOwner } from '@happier-dev/protocol/actions/executor/workflowRunActions';
 import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1,
-  openWorkflowAcceptedSnapshotStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1,
+  openWorkflowAcceptedSnapshotStoredEnvelopeV1, openWorkflowProgressStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1,
   sealWorkflowFinalResultStoredEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { createWorkflowRunUsageAccumulatorV1, WorkflowRunSummaryV1Schema, type WorkflowUsageV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { WorkflowRunRecipientCensusResponseV1Schema } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
@@ -286,6 +286,10 @@ import { formatInlineReferenceTokenV1 } from '@happier-dev/protocol/runtime/inpu
 
 import { createProductionWorkflowRunCoordinator } from './production';
 import { createWorkflowRunStorageTestkit } from './workflowRunStorage.testkit';
+import { accountSettingsParse, FeaturesResponseSchema } from '@happier-dev/protocol';
+import { createHappierMcpServer } from '@/mcp/createHappierMcpServer';
+import { createSessionDaemonAuthorityFixture } from '@/mcp/runtime/sessionDaemonAuthority.testkit';
+import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { createWorkflowActionAdmissionReader } from './workflowActionAdmission';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
@@ -538,6 +542,17 @@ function harness(fixtures: Fixtures = {}) {
     encryptionMode: 'plain', access: fixtures.workflowRunAccess?.(runId) ?? 'owner', ownerAccountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null },
     dataEncryptionKey: null, callerDataEncryptionKey: null, recipients: [] });
   const managedCreations = new Map<string, string>();
+  // The in-memory coordinator rows have no place for a running step's published value.
+  const provisionalResults = new Map<string, WorkflowJsonValue>();
+  const readStoredRow = async (recordId: string) => {
+    const row = await store.readInvocationBindingRow(recordId);
+    const provisionalResult = provisionalResults.get(recordId);
+    return row && provisionalResult !== undefined && row.index.lifecycle === 'running'
+      ? { ...row, progress: { ...row.progress, provisionalResult } } : row;
+  };
+  const progressBinding = (index: Readonly<{ id: string; runId: string; sequence: string; parentRecordId: string | null; memberOrdinal: string; attempt: string }>) => ({
+    v: 1 as const, purpose: 'invocation_progress' as const, accountId, runId: index.runId, recordId: index.id, sequence: index.sequence,
+    parentRecordId: index.parentRecordId, memberOrdinal: index.memberOrdinal, attempt: index.attempt });
   const terminalWorkflows = new Map<string, Awaited<ReturnType<ReturnType<typeof createWorkflowCoordinator>['run']>>>();
   const activeRuns = new Map<string, ActiveAutomationRun>();
   const runSummary = (runId: string) => WorkflowRunSummaryV1Schema.parse({ id: runId, sourceArtifactId: null, ownerAccountId: accountId, visibleTeamId: null,
@@ -593,13 +608,25 @@ function harness(fixtures: Fixtures = {}) {
           ])) } : {}) };
       }
       if (operation.operation === 'invocations.get') {
-        const row = await store.readInvocationBindingRow(String(operation.invocationId));
+        const row = await readStoredRow(String(operation.invocationId));
         if (!row || row.index.runId !== operation.runId) throw new Error('unexpected_invocation_read');
         return { invocation: { index: row.index, parentRevision: 1,
           contentEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({ mode: 'plain',
-            binding: { v: 1, purpose: 'invocation_progress', accountId, runId: row.index.runId,
-              recordId: row.index.id, sequence: row.index.sequence, parentRecordId: row.index.parentRecordId,
-              memberOrdinal: row.index.memberOrdinal, attempt: row.index.attempt }, progress: row.progress })) } };
+            binding: progressBinding(row.index), progress: row.progress })) } };
+      }
+      if (operation.operation === 'invocations.publish_draft') {
+        const record = store.list().find(row => row.recordId === operation.invocationId && row.runId === operation.runId);
+        if (!record || record.lifecycle !== 'running' || record.contentRevision !== operation.expectedContentRevision) {
+          throw Object.assign(new Error('currentness_conflict'), { code: 'currentness_conflict' });
+        }
+        const row = (await readStoredRow(record.recordId))!;
+        const contentEnvelope = String(operation.contentEnvelope);
+        const opened = openWorkflowProgressStoredEnvelopeV1({ mode: 'plain', binding: progressBinding(row.index),
+          envelope: parseWorkflowStoredContentEnvelopeV1(contentEnvelope) });
+        if (opened.kind !== 'available' || opened.content.provisionalResult === undefined) throw new Error('Missing published value');
+        await store.commitFact({ key: record.key, lifecycle: 'running' });
+        provisionalResults.set(record.recordId, opened.content.provisionalResult);
+        return { invocation: { index: (await readStoredRow(record.recordId))!.index, contentEnvelope }, parentRevision: 1 };
       }
       const retained = snapshots.get(String(operation.runId));
       if (operation.operation === 'get' && !retained && operation.prepareAdmission) {
@@ -1045,7 +1072,7 @@ function harness(fixtures: Fixtures = {}) {
     workflowAction: Object.assign(async (args: Parameters<NonNullable<ActionExecutorDeps['workflowAction']>>[0]): ReturnType<NonNullable<ActionExecutorDeps['workflowAction']>> => {
       if (args.actionId === 'workflow.run.get') fixtures.onWorkflowRunRead?.(args.context.actionRequestId);
       if (args.actionId === 'workflow.run.start' || args.actionId === 'workflow.run.get' || args.actionId === 'workflow.run.cancel'
-        || args.actionId === 'workflow.run.invocations.get'
+        || args.actionId === 'workflow.run.invocations.get' || args.actionId === 'workflow.run.invocations.publish_draft'
         || args.actionId === 'workflow.run.invocations.list') {
         return workflowActionIngress ? workflowActionIngress(args) : runOwner.execute(args);
       }
@@ -1487,7 +1514,7 @@ async function openNativeReviewTools(params: {
     },
   }, actionExecutor: installedExecutor, async invokeContributedAction() { throw new Error('The verifier uses a built-in Action'); } });
   const mcp = await createNativeRunHappierMcpBridge({ services: { ...createUnavailablePluginServices(), actions, exec },
-    signal, placement, directory, machineId: admission.machineId,
+    signal, placement, directory, machineId: admission.machineId, runId,
     readPermission: () => ({ mode: 'read-only', witness: null, reviewVerification }),
   });
   onTestFinished(async () => { controller.abort(); await mcp.dispose(); });
@@ -3876,6 +3903,94 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     expect(slowRefinement?.text).toContain('deadEnd');
     expect(h.sessionInputs.find(input => input.stepId === 'build' && input.sessionId === slowBuild?.sessionId)?.text)
       .not.toContain(ideas[0]);
+  }, 120_000);
+
+  it('fills the ideas board while the read-only step still looks for ideas, and only from that step', async () => {
+    const draft = 'workflow.run.invocations.publish_draft';
+    const ideas = ['Batch the requests', 'Stream the small result', 'Index published prices']
+      .map(name => ({ name, reason: 'Reduce repeated work', group: 'Send less' }));
+    const runId = '00000000-0000-4000-8000-000000000ecc';
+    let sessions = 0;
+    let samples = 0;
+    const boards: unknown[] = [];
+    // Only the daemon's transport is a fixture: the Session's tools, its permission, the Action executor and the Run owner are real.
+    const asReadOnlySession = async <Result,>(sessionId: string, use: (call: (actionId: ActionId, input: unknown) => Promise<unknown>) => Promise<Result>) => {
+      const causalPermissionAuthority = { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'read-only' } as const;
+      const daemon = await createSessionDaemonAuthorityFixture({ sessionId, agentStartPolicy: accountSettingsParse({}),
+        execute: operation => h.executeAction(operation.actionId, operation.input, { surface: 'agent', authority: 'account_automation',
+          serverId: 'home', actionCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 } }) });
+      const runtime = createHappierMcpServer({ sessionId, getServerBinding: () => ({ serverId: 'home', serverUrl: 'https://home.example.test' }),
+        rpcHandlerManager: new RpcHandlerManager({ scopePrefix: sessionId, encryptionMode: 'plain' }),
+        updateMetadata() {}, getMetadataSnapshot: () => createTestMetadata({ permissionMode: 'read-only' }), getWorkDepth: () => 0,
+        getServerFeaturesSnapshot: () => ({ status: 'ready', provenance: 'authenticated', features: FeaturesResponseSchema.parse({
+          features: { automations: { enabled: true }, workflows: { enabled: true } }, capabilities: {} }) }),
+        getActiveTurnPermissionWitness: () => ({ turnId: 'turn', causalPermissionAuthority }),
+        getActiveTurnAdmissionWitness: () => ({ turnId: 'turn', inputId: 'input', userMessageSeq: 1, userMessageSeqs: [1],
+          callerPermissionMode: 'read-only', causalPermissionAuthority, agentStartCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 } }),
+      }, { sessionInputVia: 'action', credentials: null, sessionCredentials: credentials, accountSettings: accountSettingsParse({}) });
+      try {
+        return await use((actionId, input) => runtime.executeTool({ toolName: 'action_execute', args: { actionId, input } }));
+      } finally { await runtime.mcp.close(); await daemon.close(); }
+    };
+    const readBoard = async () => {
+      const row = h.store.list().find(candidate => candidate.blockId === 'rank-ideas')!;
+      const read = await h.executeAction('workflow.run.invocations.get', { runId, invocationId: row.recordId }, { surface: 'ui', authority: 'present_user' });
+      if (!read.ok) throw new Error(JSON.stringify(read));
+      return WorkflowInvocationGetResultV1Schema.parse(read.result).invocation.progress;
+    };
+    const h = harness({
+      originalCommittedRevision: 'a'.repeat(40), bypassCommandApprovals: true,
+      freshSessionId: () => `candidate-session-${++sessions}`,
+      onFreshSessionStart: () => {},
+      workspaceScm: {
+        verifyRecordedWorkspace: async () => 'available',
+        realizeWorktree: async ({ displayName }) => ({
+          directory: '/repo/worktrees/' + displayName, checkoutRootPath: '/repo/worktrees/' + displayName, branchName: displayName,
+        }),
+      },
+      session: async (id, input, step): Promise<JsonValue> => {
+        if (id !== 'rank-ideas') return { idea: ideas[0]!.name, change: 'Change the read path', lesson: 'The reading stayed the same' };
+        expect(step.execution.permissionMode).toBe('read-only');
+        const { sessionId } = h.sessionInputs.at(-1)!;
+        // The Agent has only what its prompt says.
+        const target = JSON.parse(/publish_draft using (\{.*?\}\}) and value/.exec(input.text)![1]!) as { runId: string; invocation: { recordId: string } };
+        const execution = h.store.list().find(row => row.recordId === target.invocation.recordId)?.execution;
+        expect(execution).toMatchObject({ kind: 'session', sessionId });
+        const publish = (call: (actionId: ActionId, input: unknown) => Promise<unknown>, expectedContentRevision: string, value: unknown, actionId: ActionId = draft) =>
+          call(actionId, { ...target, expectedContentRevision, value, ...(actionId === draft ? {} : { mode: 'use_result' }) });
+        const contentRevision = h.store.list().find(row => row.recordId === target.invocation.recordId)!.contentRevision!;
+        const next = await asReadOnlySession(sessionId, async call => {
+          const first = await publish(call, contentRevision, { ideas: ideas.slice(0, 1) });
+          expect(first, JSON.stringify(first)).toMatchObject({ ok: true, result: { invocation: { index: { id: target.invocation.recordId } } } });
+          boards.push((await readBoard()).provisionalResult);
+          const revision = (first as { result: { invocation: { index: { contentRevision: string } } } }).result.invocation.index.contentRevision;
+          expect(await publish(call, revision, { ideas })).toMatchObject({ ok: true });
+          boards.push((await readBoard()).provisionalResult);
+          const current = h.store.list().find(row => row.recordId === target.invocation.recordId)!.contentRevision!;
+          expect(await publish(call, current, { ideas: [] }, 'workflow.run.invocations.complete_review'))
+            .toMatchObject({ ok: false, errorCode: 'permission_exceeds_ceiling' });
+          return current;
+        });
+        await asReadOnlySession('ordinary-session', async call => {
+          expect(await publish(call, next, { ideas: [] })).toMatchObject({ ok: false, errorCode: 'permission_exceeds_ceiling' });
+        });
+        boards.push((await readBoard()).provisionalResult);
+        return { ideas };
+      },
+      machineCommandRun: async () => ({ exitCode: 0, stdout: '', stderr: '', report: {
+        revision: (++samples).toString(16).repeat(40), environment: 'browser', runner: workspace.machineId,
+        reading: { kind: 'value', measure: 'p95', subject: 'price', unit: 's', period: { from: 0, to: 1 }, value: 10, coverage: 'complete' },
+      } }),
+    });
+    h.retainSnapshot(runId, await accepted(builtin('improve-through-experiments'), {
+      objective: 'Reduce price page latency', measurement: './latency-suite',
+      conditions: [{ kind: 'measure', id: 'speed', name: 'Page latency', measure: 'p95', unit: 's',
+        subject: 'price', comparator: 'lt', target: '1', precision: 2, mustStay: false, proof: 'self' }],
+      mode: 'keep_trying', boldness: 'big_steps', strikes: 1, maxTries: 3, maxElapsedMs: 60_000,
+    }));
+    expect(await h.runRetained(runId)).toMatchObject({ state: 'succeeded' });
+    expect(boards).toEqual([{ ideas: ideas.slice(0, 1) }, { ideas }, { ideas }]);
+    expect((await readBoard()).result).toEqual({ ideas });
   }, 120_000);
 
   it('offers the remaining Big steps ideas without ranking again when one version is left at a different beginning', async () => {

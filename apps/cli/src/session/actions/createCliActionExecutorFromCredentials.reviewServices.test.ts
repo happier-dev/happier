@@ -154,7 +154,7 @@ it.each(['signed Action', 'claimed Workflow'] as const)(
             approvalContext: { ...approvalContext, workspaceWrites: 'deny' }, isOccurrenceCurrent, readActiveTurnAdmissionWitness: witness,
         }, actionExecutor: executor, async invokeContributedAction() { throw new Error('No contributed Action is expected'); } });
         const mcp = await createNativeRunHappierMcpBridge({ services: { ...createUnavailablePluginServices(), actions, exec },
-            signal, placement, directory: homeDir, machineId: 'machine', readPermission: () => ({ mode: 'default', witness: witness() }) });
+            signal, placement, directory: homeDir, machineId: 'machine', runId: 'run', readPermission: () => ({ mode: 'default', witness: witness() }) });
         onTestFinished(async () => { controller.abort(); await mcp.dispose(); });
         return (actionId: ActionId, input: unknown) => callSessionMcpTool({ source: 'happier', toolName: 'action_execute',
             args: { actionId, input }, sessionContext: mcp.readContext() });

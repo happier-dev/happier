@@ -37,6 +37,9 @@ export function refuseSessionPlanConfinement() {
 
 /** Changes no file and sets nobody else to work: it adds a report to the caller's own transcript. */
 const OWN_SESSION_REPORT_ACTION_ID = 'session.update.post';
+/** Changes no file and decides nothing: it shows the unfinished result of the step that the caller is working on. */
+const OWN_STEP_DRAFT_ACTION_ID = 'workflow.run.invocations.publish_draft';
+const STEP_RECORD_READ_ACTION_ID = 'workflow.run.invocations.get';
 
 function hasHappierActionEffectCeiling(permissionMode: PermissionMode): boolean {
   return permissionMode === 'read-only' || permissionMode === 'plan';
@@ -67,7 +70,9 @@ function targetsCallerSession(
 
 /** Action effects enforce the ceiling; ordinary confirmation stays with the Action executor. */
 export type HappierActionPermissionResult =
-  | Readonly<{ decision: 'approved'; confinedRunInput?: Readonly<Record<string, unknown>> }>
+  | Readonly<{ decision: 'approved'; confinedRunInput?: Readonly<Record<string, unknown>>;
+      /** Only for the step whose record names this caller; the ingress reads that record before it runs the Action. */
+      ownStepOnly?: true }>
   | Readonly<{ decision: 'denied'; reasonCode: 'permission_exceeds_ceiling'; rationale: string }>;
 
 export function resolveHappierActionPermission(params: Readonly<{
@@ -79,6 +84,8 @@ export function resolveHappierActionPermission(params: Readonly<{
   callerSession?: ActionSessionAddressV1;
   /** The host's own fact that a Session's Agent is calling. A Run has `callerSession` too, but it is its lead's. */
   callerIsSession?: boolean;
+  /** The host's own fact that a background Run without a Session is calling. */
+  callerIsDetachedRun?: boolean;
   defaultSessionId?: string | null;
   reviewVerification?: ReviewVerificationScopeV1;
 }>): HappierActionPermissionResult {
@@ -94,6 +101,11 @@ export function resolveHappierActionPermission(params: Readonly<{
   if (params.waitingPlanOffer) {
     return { decision: 'denied', reasonCode: 'permission_exceeds_ceiling',
       rationale: 'The plan is waiting. The person starts it on the card.' };
+  }
+  // A Workflow step's Agent is a Session or a background Run. A helper Run of that Session is neither.
+  if (params.spec.id === OWN_STEP_DRAFT_ACTION_ID && hasHappierActionEffectCeiling(params.permissionMode)
+    && (params.callerIsDetachedRun === true || (params.callerIsSession === true && params.callerSession !== undefined))) {
+    return { decision: 'approved', ownStepOnly: true };
   }
   const start = params.sessionModeKind === 'plan' && params.callerIsSession === true
     ? readAgentStartActionV1(params.spec.id) : undefined;
@@ -155,6 +167,33 @@ function resolveHappierActionIngressMode(
   );
 }
 
+/**
+ * The Workflow engine writes into a step's record which Session or background Run received that step's input.
+ * The input only says which record to read; whoever that record names is the step's Agent.
+ */
+async function refuseUnlessOwnStep(
+  executor: Parameters<typeof createHappierActionIngressExecutor>[0]['executor'],
+  caller: Readonly<{ sessionId?: string; runId?: string }>,
+  input: unknown,
+  context: ActionExecutorContext | undefined,
+): Promise<Extract<ActionExecuteResult, { ok: false }> | null> {
+  const refused = { ok: false as const, errorCode: 'permission_exceeds_ceiling',
+    error: 'permission_exceeds_ceiling: In this mode an Agent can publish only the draft of its own step. Use the runId and invocation from the instructions of this step; if they are right, try again shortly.' };
+  const { runId, invocation } = readRecord(input);
+  const { recordId } = readRecord(invocation);
+  if (typeof runId !== 'string' || typeof recordId !== 'string') return refused;
+  const read = await executor.execute(STEP_RECORD_READ_ACTION_ID, { runId, invocationId: recordId },
+    { ...context, actionRequestId: undefined });
+  if (!read.ok) return read;
+  const row = readRecord(readRecord(read.result).invocation);
+  const index = readRecord(row.index);
+  const execution = readRecord(readRecord(row.progress).execution);
+  const isOwn = caller.runId !== undefined
+    ? execution.kind === 'detached_run' && execution.runId === caller.runId
+    : execution.kind === 'session' && caller.sessionId !== undefined && execution.sessionId === caller.sessionId;
+  return isOwn && index.runId === runId && index.id === recordId ? null : refused;
+}
+
 export function createHappierActionIngressExecutor(params: Readonly<{
   executor: { execute(actionId: ActionId, input: unknown, context?: ActionExecutorContext): Promise<ActionExecuteResult> };
   readPermission(): Readonly<{
@@ -169,6 +208,8 @@ export function createHappierActionIngressExecutor(params: Readonly<{
   }>;
   callerSession?: ActionSessionAddressV1;
   callerIsSession?: boolean;
+  /** The background Run that is calling; absent for a Session and for the helper Runs of a Session. */
+  callerRunId?: string;
   readPlanModeId?: () => string | null;
 }>) {
   return {
@@ -212,7 +253,7 @@ export function createHappierActionIngressExecutor(params: Readonly<{
         if (spec) {
           const decision = resolveHappierActionPermission({
             spec, permissionMode, sessionModeKind, waitingPlanOffer, input, callerSession: params.callerSession, defaultSessionId: context?.defaultSessionId,
-            callerIsSession: params.callerIsSession,
+            callerIsSession: params.callerIsSession, callerIsDetachedRun: params.callerRunId !== undefined,
             reviewVerification: sessionModeKind === 'plan' ? undefined
               : reviewVerification ?? witness?.causalPermissionAuthority?.reviewVerification,
           });
@@ -220,6 +261,11 @@ export function createHappierActionIngressExecutor(params: Readonly<{
             return { ok: false, errorCode: decision.reasonCode, error: decision.rationale };
           }
           if (decision.confinedRunInput) input = decision.confinedRunInput;
+          if (decision.ownStepOnly) {
+            const refusal = await refuseUnlessOwnStep(params.executor,
+              { runId: params.callerRunId, sessionId: params.callerSession?.sessionId }, input, context);
+            if (refusal) return refusal;
+          }
         }
       }
       if (actionId === SESSION_MODE_SET_ACTION_ID_V1 && params.callerIsSession && params.callerSession) {
