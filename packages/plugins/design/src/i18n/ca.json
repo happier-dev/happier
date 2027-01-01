@@ -2137,6 +2137,8 @@
   "plugins.design.ui.sortDesigns": "Ordena els dissenys",
   "plugins.design.ui.viewOptions": "Opcions de visualització",
   "plugins.design.ui.newDesign": "Disseny nou",
+  "plugins.design.ui.moreWaysToStart": "Més maneres de començar",
+  "plugins.design.ui.worksAndDesignSystemsFrom": "Dissenys i sistemes de disseny de tots els projectes i equips on participes.",
   "plugins.design.ui.packType": "Tipus",
   "plugins.design.ui.openDiscussions": "Obertes",
   "plugins.design.ui.middleLeft": "Al mig a l’esquerra",

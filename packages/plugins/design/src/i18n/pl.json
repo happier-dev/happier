@@ -2137,6 +2137,8 @@
   "plugins.design.ui.sortDesigns": "Sortuj projekty",
   "plugins.design.ui.viewOptions": "Opcje widoku",
   "plugins.design.ui.newDesign": "Nowy projekt",
+  "plugins.design.ui.moreWaysToStart": "Więcej sposobów na rozpoczęcie",
+  "plugins.design.ui.worksAndDesignSystemsFrom": "Projekty graficzne i systemy projektowe ze wszystkich twoich projektów i zespołów.",
   "plugins.design.ui.packType": "Rodzaj",
   "plugins.design.ui.openDiscussions": "Otwarte",
   "plugins.design.ui.middleLeft": "Środkowy lewy",

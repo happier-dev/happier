@@ -2137,6 +2137,8 @@
   "plugins.design.ui.sortDesigns": "Сортировка дизайнов",
   "plugins.design.ui.viewOptions": "Параметры вида",
   "plugins.design.ui.newDesign": "Новый дизайн",
+  "plugins.design.ui.moreWaysToStart": "Другие способы начать",
+  "plugins.design.ui.worksAndDesignSystemsFrom": "Дизайны и дизайн-системы из всех ваших проектов и команд.",
   "plugins.design.ui.packType": "Вид",
   "plugins.design.ui.openDiscussions": "Открытые",
   "plugins.design.ui.middleLeft": "Посередине слева",

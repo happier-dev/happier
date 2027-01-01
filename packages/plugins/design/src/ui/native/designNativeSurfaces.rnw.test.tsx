@@ -634,8 +634,7 @@ describe('Design Home (native)', () => {
       return catalog(id, input);
     });
     if (layout === 'list') {
-      await view.press('View options');
-      await view.pressStarting('List', 'menuitemradio');
+      await view.pressStarting('List', 'radio');
     }
     expect(waiting).toBe(true);
     // Another design's slow read holds no cover back.
@@ -738,8 +737,7 @@ describe('Design Home (native)', () => {
       for (const inView of [true, false, true]) await show('design.home.work.scratch:card', inView);
       expect(reads()).toEqual(['pricing', 'pricing', 'scratch']);
       // List keeps each record's own facts, under the same rule.
-      await view.press('View options');
-      await view.pressStarting('List', 'menuitemradio');
+      await view.pressStarting('List', 'radio');
       expect(reads()).toEqual(['pricing', 'pricing', 'scratch']);
       await show('design.home.system.northstar', true);
       expect(reads()).toEqual(['pricing', 'pricing', 'scratch', 'northstar']);
@@ -873,6 +871,19 @@ describe('Design Home (native)', () => {
     expect(view.text()).toContain('Launch');
   });
 
+  /** The shortcut to the person's own components is one of Home's rarer places, behind "More". */
+  const openComponents = async (view: Awaited<ReturnType<typeof mount>>) => {
+    await view.press('More');
+    await view.pressStarting('Components', 'menuitem');
+  };
+  const offersComponents = async (view: Awaited<ReturnType<typeof mount>>) => {
+    if (await view.page.queryByRole('button', { name: 'More' }) === undefined) return false;
+    await view.press('More');
+    const offered = await view.page.queryByRole('menuitem', { name: 'Components' }) !== undefined;
+    await view.press('More');
+    return offered;
+  };
+
   it('opens the marked personal Components from Home and ignores a Team namesake', async () => {
     const personal = { ...header('personal', DESIGN_SYSTEM_ARTIFACT_KIND_V1, 'My saved components', { designPersonalLibrary: true }), access: 'owner' };
     const team = { ...header('team-library', DESIGN_SYSTEM_ARTIFACT_KIND_V1, 'My saved components', { designPersonalLibrary: true }),
@@ -883,16 +894,16 @@ describe('Design Home (native)', () => {
       if (failed) throw new Error('Systems unavailable');
       return list([team, personal]);
     });
-    expect(await view.page.queryByRole('button', { name: 'Components' })).toBeUndefined();
+    expect(await offersComponents(view)).toBe(false);
     failed = false;
     await view.press('Try again');
-    await view.press('Components');
+    await openComponents(view);
     expect(view.opened).toEqual([studio('system/personal', { systemTab: 'components' })]);
     expect(view.calls.some(call => call.id === 'artifact.create')).toBe(false);
 
     const teamOnly = await mount(renderHome, (id, input) => id === 'artifact.list' && input.kind === DESIGN_SYSTEM_ARTIFACT_KIND_V1
       ? list([team]) : catalog(id, input));
-    expect(await teamOnly.page.queryByRole('button', { name: 'Components' })).toBeUndefined();
+    expect(await offersComponents(teamOnly)).toBe(false);
   });
 
   it.each([
@@ -903,7 +914,7 @@ describe('Design Home (native)', () => {
     const library = { ...header('personal', DESIGN_SYSTEM_ARTIFACT_KIND_V1, 'My saved components', { designPersonalLibrary: true }), access: 'owner', filing };
     const view = await mount(renderHome, (id, input) => id === 'artifact.list' && input.kind === DESIGN_SYSTEM_ARTIFACT_KIND_V1
       ? list([library]) : catalog(id, input));
-    expect(await view.page.queryByRole('button', { name: 'Components' }) !== undefined).toBe(personal);
+    expect(await offersComponents(view)).toBe(personal);
   });
 
   it('reopens the older personal Components shortcut after returning to Home', async () => {
@@ -920,12 +931,12 @@ describe('Design Home (native)', () => {
       if (input.cursor === 'older-systems') return list(personalExists ? [personal] : []);
       return { ...list([team]), nextCursor: 'older-systems' };
     }, {}, undefined, undefined, undefined, () => tab.present(false));
-    expect(await view.page.queryByRole('button', { name: 'Components' })).toBeUndefined();
+    expect(await offersComponents(view)).toBe(false);
     await view.press('Show more');
-    await view.press('Components');
+    await openComponents(view);
     act(() => tab.present(true));
     await view.settle();
-    await view.press('Components');
+    await openComponents(view);
     expect(view.opened).toEqual([
       studio('system/personal', { systemTab: 'components' }),
       studio('system/personal', { systemTab: 'components' }),
@@ -936,11 +947,11 @@ describe('Design Home (native)', () => {
     await view.press('Show more');
     expect(document.querySelectorAll('[data-testid="design.home.system.personal:card"]')).toHaveLength(1);
 
-    await view.press('Components');
+    await openComponents(view);
     personalExists = false;
     act(() => tab.present(true));
     await view.settle();
-    expect(await view.page.queryByRole('button', { name: 'Components' })).toBeUndefined();
+    expect(await offersComponents(view)).toBe(false);
   });
 
   it('opens a Work in the Studio canvas and a Design system in its Soul preview through openSurface', async () => {
@@ -980,7 +991,7 @@ describe('Design Home (native)', () => {
       expect(request).toMatchObject({ hostAction: { action: 'artifact.create', projection: 'artifactOwner' } });
       return { kind: 'artifactOwner', owner, label: 'Launch Team' };
     });
-    await view.press('New design');
+    await view.press('More ways to start');
     await view.pressStarting('Blank', 'menuitem');
     await view.pressStarting('Owner');
     expect(view.text()).toContain('Launch Team');
@@ -1000,7 +1011,7 @@ describe('Design Home (native)', () => {
         checkout: { serverId: 'home', workspaceId: 'launch-checkout', machineId: 'machine', rootPath: '/work/launch' } } };
     const view = await mount(renderHome, catalog, {}, draft);
     await view.pressStarting('Pricing');
-    await view.press('New design');
+    await view.press('More ways to start');
     await view.pressStarting('Blank', 'menuitem');
     await view.press('Create design');
     expect(view.calls.filter(call => call.id === DESIGN_ACTION_IDS.create)).toMatchObject([{
@@ -1008,7 +1019,7 @@ describe('Design Home (native)', () => {
     }]);
     expect(view.opened).toEqual([studio('work/pricing', draft), studio('work/untitled', draft)]);
 
-    await view.press('New design');
+    await view.press('More ways to start');
     await view.pressStarting('Blank', 'menuitem');
     await view.pressStarting('Square carousel', 'radio');
     await view.press('Create design');
@@ -1019,7 +1030,7 @@ describe('Design Home (native)', () => {
 
   it.each([{ text: 'Lumen 1.43 ships today.' }, {}])('starts a visual for a post in a post’s size, not as a screen (%j)', async socialDraft => {
     const view = await mount(renderHome, catalog, {}, { socialDraft });
-    await view.press('New design');
+    await view.press('More ways to start');
     await view.pressStarting('Blank', 'menuitem');
     expect(view.text()).toContain('X and LinkedIn');
     await view.press('Create design');
@@ -1028,11 +1039,13 @@ describe('Design Home (native)', () => {
     }]);
   });
 
-  it('New design opens the anchored starter menu and creates an Untitled Work once Blank is chosen', async () => {
+  it('New design starts a blank design at once, with every other way to start beside it', async () => {
     const view = await mount(renderHome, catalog);
+    await view.press('More ways to start');
+    expect((await view.page.getAllByRole('menuitem')).length).toBe(7);
+    await view.press('More ways to start');
     await view.press('New design');
     expect(view.calls.filter((call) => call.id === DESIGN_ACTION_IDS.create)).toEqual([]);
-    await view.pressStarting('Blank', 'menuitem');
     await view.press('Create design');
     expect(view.calls.filter((call) => call.id === DESIGN_ACTION_IDS.create)).toMatchObject([{
       id: DESIGN_ACTION_IDS.create,
@@ -1055,7 +1068,7 @@ describe('Design Home (native)', () => {
       if (id === 'artifact.folder.set') return { status: 'updated', revision: 6 };
       return catalog(id, input);
     }, {}, undefined, choose);
-    await view.press('New design');
+    await view.press('More ways to start');
     await view.pressStarting('Blank', 'menuitem');
     await view.pressStarting('Open Graph', 'radio');
     await view.pressStarting('Folder');
@@ -1083,7 +1096,7 @@ describe('Design Home (native)', () => {
       return catalog(id, input);
     });
     await view.pressStarting('Open folder Launches');
-    await view.press('New design');
+    await view.press('More ways to start');
     await view.pressStarting('Blank', 'menuitem');
     await view.press('Create design');
     expect(view.calls.filter(call => call.id === 'artifact.folder.set').map(call => call.input)).toEqual([
@@ -1101,7 +1114,7 @@ describe('Design Home (native)', () => {
       if (id === 'artifact.folder.set') return { status: 'updated', revision: 6 };
       return catalog(id, input);
     }, {}, undefined, choose);
-    await view.press('New design');
+    await view.press('More ways to start');
     await view.pressStarting('Blank', 'menuitem');
     await view.pressStarting('Folder');
     await view.pressStarting('Folder');
@@ -1124,7 +1137,7 @@ describe('Design Home (native)', () => {
         {renderHome(context)}
       </PluginUiHostPresentationScope>
     ), catalog, {}, undefined, () => ({ kind: 'cancelled' }));
-    await view.press('New design');
+    await view.press('More ways to start');
     await view.pressStarting('Blank', 'menuitem');
     await view.pressStarting('Folder');
     expect(view.text()).toContain('Create a design');
@@ -1142,7 +1155,7 @@ describe('Design Home (native)', () => {
       listUnavailable = true;
       return { kind: 'artifactFolder', folderId: 'new-folder' };
     });
-    await view.press('New design');
+    await view.press('More ways to start');
     await view.pressStarting('Blank', 'menuitem');
     await view.pressStarting('Folder');
     expect(view.text()).toContain('Chosen');
@@ -1156,7 +1169,7 @@ describe('Design Home (native)', () => {
     const view = await mount(renderHome, catalog, {}, undefined, () => {
       throw new PluginError({ code: 'catalog_unavailable', message: 'Your folders could not be read.' });
     });
-    await view.press('New design');
+    await view.press('More ways to start');
     await view.pressStarting('Blank', 'menuitem');
     await view.pressStarting('Folder');
     expect(view.text()).toContain('Your folders could not be read.');
@@ -1171,7 +1184,7 @@ describe('Design Home (native)', () => {
         throw new PluginError({ code: 'home_unreachable', message: 'Your Home is offline.' });
       return catalog(id, input);
     });
-    await view.press('New design');
+    await view.press('More ways to start');
     await view.pressStarting('Blank', 'menuitem');
     await view.press('Create design');
     expect(view.text()).toContain('Your Home is offline.');
@@ -1190,7 +1203,7 @@ describe('Design Home (native)', () => {
       attempts.push(subPath);
       if (attempts.length === 1) throw new Error('Studio is unavailable.');
     });
-    await view.press('New design');
+    await view.press('More ways to start');
     await view.pressStarting('Blank', 'menuitem');
     await view.pressStarting('Folder');
     await view.press('Create design');
@@ -1212,7 +1225,7 @@ describe('Design Home (native)', () => {
       'Linked to a Project, 1',
     ]);
     // Folded (a phone, or a page under the host's title) the chips still stand under the search, not behind a funnel.
-    for (const stage of document.body.querySelectorAll('[data-testid$=":stage"]')) {
+    for (const stage of document.body.querySelectorAll('[data-testid="design.home.layout"], [data-testid$=":stage"]')) {
       const layout = (stage as unknown as { __reactLayoutHandler?: (event: unknown) => void }).__reactLayoutHandler;
       if (layout) act(() => layout({ nativeEvent: { layout: { x: 0, y: 0, width: 390, height: 800 } } }));
     }
@@ -1225,7 +1238,7 @@ describe('Design Home (native)', () => {
 
   /** Report a phone's width to the catalog, the way the platform's layout pass does. */
   const fold = async (view: Awaited<ReturnType<typeof mount>>) => {
-    for (const stage of document.body.querySelectorAll('[data-testid$=":stage"]')) {
+    for (const stage of document.body.querySelectorAll('[data-testid="design.home.layout"], [data-testid$=":stage"]')) {
       const layout = (stage as unknown as { __reactLayoutHandler?: (event: unknown) => void }).__reactLayoutHandler;
       if (layout) act(() => layout({ nativeEvent: { layout: { x: 0, y: 0, width: 390, height: 800 } } }));
     }
@@ -1234,21 +1247,26 @@ describe('Design Home (native)', () => {
   const order = () => testIds('design.home.')
     .filter((id) => /^design\.home\.(work|system)\.[a-z]+$/u.test(id)).map((id) => id.split('.').at(-1));
 
-  it('offers layout, sorting and New folder through a single options control', async () => {
+  const searchField = () => document.querySelector<HTMLInputElement>('[data-testid="design.home.search"]');
+  const shownOnPage = (node: Element | null) => {
+    for (let at = node as HTMLElement | null; at; at = at.parentElement) if (getComputedStyle(at).display === 'none') return false;
+    return node !== null;
+  };
+
+  it('opens with its purpose, an open search field and the order and layout in view', async () => {
     const view = await mount(renderHome, catalog);
-    await fold(view);
-    expect(await view.page.queryByRole('radio', { name: 'List' })).toBeUndefined();
-    await view.press('View options');
-    expect(await view.page.queryByRole('menuitem', { name: 'New folder' })).toBeDefined();
-    expect(await view.page.queryByRole('menuitemradio', { name: 'Name' })).toBeDefined();
-    await view.pressStarting('List', 'menuitemradio');
-    expect(document.querySelector('[data-testid="design.home.work.pricing:card"]')).toBeNull();
-    await view.press('View options');
-    await view.pressStarting('Grid', 'menuitemradio');
-    expect(document.querySelector('[data-testid="design.home.work.pricing:card"]')).not.toBeNull();
+    expect(view.text()).toContain('Works and Design systems from every Project and Team you’re in.');
+    // The page says its name once: in its header, not again on the toolbar.
+    expect([...document.querySelectorAll('[role="heading"]')].filter((heading) => heading.textContent === 'Design')).toHaveLength(1);
+    expect(shownOnPage(searchField())).toBe(true);
+    expect(await view.page.queryByRole('button', { name: 'Search designs' })).toBeUndefined();
+    expect(await view.page.queryByRole('button', { name: 'Sort designs: Recently edited' })).toBeDefined();
+    expect(await view.page.queryByRole('radio', { name: 'List' })).toBeDefined();
+    await view.press('More');
+    expect((await view.page.getAllByRole('menuitem')).map((item) => item.name)).toEqual(['New folder']);
   });
 
-  it('sorts from the folded view options, with New folder beside it', async () => {
+  it('keeps search, order, layout, New folder and every starter in reach on a narrow page', async () => {
     const edited: Record<string, number> = { pricing: 1, scratch: 3, northstar: 2 };
     const view = await mount(renderHome, (id, input) => {
       const answer = catalog(id, input);
@@ -1257,13 +1275,22 @@ describe('Design Home (native)', () => {
         : answer;
     });
     await fold(view);
+    // The narrow page keeps its words for the designs: no purpose line, and one round "+" for every start.
+    expect(view.text()).not.toContain('Works and Design systems from every');
+    expect(shownOnPage(searchField())).toBe(true);
+    expect(await view.page.queryByRole('button', { name: 'More ways to start' })).toBeUndefined();
     expect(order()).toEqual(['scratch', 'northstar', 'pricing']);
-    expect(await view.page.queryByRole('button', { name: 'Sort designs' })).toBeUndefined();
-    expect(await view.page.queryByRole('button', { name: 'View options' })).toBeDefined();
-    await view.press('View options');
-    expect((await view.page.getAllByRole('menuitem')).map((item) => item.name)).toEqual(['New folder']);
+    await view.press('Sort designs: Recently edited');
     await view.pressStarting('Name', 'menuitemradio');
     expect(order()).toEqual(['northstar', 'pricing', 'scratch']);
+    expect(document.querySelector('[data-testid="design.home.work.pricing:card"]')).not.toBeNull();
+    await view.pressStarting('List', 'radio');
+    expect(document.querySelector('[data-testid="design.home.work.pricing:card"]')).toBeNull();
+    await view.press('More');
+    expect((await view.page.getAllByRole('menuitem')).map((item) => item.name)).toEqual(['New folder']);
+    await view.press('More');
+    await view.press('New design');
+    expect((await view.page.getAllByRole('menuitem')).length).toBe(7);
   });
 
   it('says why a design could not be made in the host’s words for its typed refusal', async () => {
@@ -1273,7 +1300,7 @@ describe('Design Home (native)', () => {
     }, {}, undefined, undefined, ({ failure }) => ({
       reason: `Host words for ${failure.errorCode}.`, nextStep: 'What to do next.', technicalDetails: [],
     }));
-    await view.press('New design');
+    await view.press('More ways to start');
     await view.pressStarting('Blank', 'menuitem');
     await view.press('Create design');
     expect(view.text()).toContain('Host words for target_unavailable.');
@@ -1323,7 +1350,7 @@ describe('Design Home (native)', () => {
         return { kind: 'sendResult', session: { serverId: 'home', sessionId: 'launch-posts' }, result: receipt };
       return catalog(id, input);
     });
-    await view.press('New design');
+    await view.press('More ways to start');
     await view.pressStarting('Redesign a live page', 'menuitem');
     await view.type('design.home.redesign.url', 'acme.dev/pricing');
     await view.press('Redesign');
@@ -1350,7 +1377,7 @@ describe('Design Home (native)', () => {
       if (id === 'session.input.handoff') return receipt;
       return catalog(id, input);
     });
-    await view.press('New design');
+    await view.press('More ways to start');
     await view.pressStarting('Redesign a live page', 'menuitem');
     await view.type('design.home.redesign.url', 'acme.dev/pricing');
     await view.press('Redesign');
@@ -1366,7 +1393,7 @@ describe('Design Home (native)', () => {
       if (id === 'session.input.handoff') return answer.promise;
       return catalog(id, input);
     });
-    await view.press('New design');
+    await view.press('More ways to start');
     await view.pressStarting('Redesign a live page', 'menuitem');
     await view.type('design.home.redesign.url', 'acme.dev/pricing');
     await view.press('Redesign');
@@ -1423,8 +1450,7 @@ describe('Design Home (native)', () => {
       });
 
       await view.pressStarting('Open folder Marketing');
-      expect(await view.page.queryByRole('button', { name: 'View options' })).toBeDefined();
-      await view.press('View options');
+      await view.press('More');
       await view.pressStarting('New folder', 'menuitem');
       expect(document.activeElement).toBe(document.querySelector('[data-testid="design.home.folder.new.name"]'));
       await view.type('design.home.folder.new.name', 'Brand');
@@ -1439,7 +1465,7 @@ describe('Design Home (native)', () => {
       expect(textOf('design.home.folders.path')).toContain('Brand');
     });
 
-    it('puts phone folders behind their section label while leaving the first design reachable', async () => {
+    it('shows phone folders as cards and folds them behind their section label on request', async () => {
       const folders = Array.from({ length: 10 }, (_, index) => [`folder-${index}`, `Folder ${index}`, null] as const);
       const view = await mount(renderHome, (id, input) => id === 'artifact.folders.list'
         ? folderList(folders, ['pricing', 'northstar', 'scratch'].map(id => [id, null]))
@@ -1450,14 +1476,16 @@ describe('Design Home (native)', () => {
       }
       await view.settle();
       expect(document.querySelector('[data-testid="design.home.work.pricing:card"]')).not.toBeNull();
-      expect(textOf('design.home.folder.folder-9')).toBeNull();
+      expect(textOf('design.home.folder.folder-9')).toContain('Folder 9');
       expect(await view.page.getByRole('button', { name: 'Folders, 10' })).toBeDefined();
       const disclosure = document.querySelector('[aria-label="Folders, 10"]');
       expect(disclosure?.closest('[role="heading"]')?.getAttribute('aria-level')).toBe('2');
-      expect(disclosure?.getAttribute('aria-expanded')).toBe('false');
+      expect(disclosure?.getAttribute('aria-expanded')).toBe('true');
       expect(disclosure?.textContent).toContain('10');
       await view.press('Folders, 10');
-      expect(disclosure?.getAttribute('aria-expanded')).toBe('true');
+      expect(disclosure?.getAttribute('aria-expanded')).toBe('false');
+      expect(textOf('design.home.folder.folder-9')).toBeNull();
+      await view.press('Folders, 10');
       await view.pressStarting('Open folder Folder 9');
       expect(textOf('design.home.folders.path')).toContain('Folder 9');
     });
@@ -1472,10 +1500,8 @@ describe('Design Home (native)', () => {
         if (layout) act(() => layout({ nativeEvent: { layout: { x: 0, y: 0, width: 390, height: 844 } } }));
       }
       if (presentation === 'list') {
-        await view.press('View options');
-        await view.pressStarting('List', 'menuitemradio');
+        await view.pressStarting('List', 'radio');
       }
-      await view.press('Folders, 10');
       await view.settle();
 
       const scroller = (element: HTMLElement) => {
@@ -1514,7 +1540,6 @@ describe('Design Home (native)', () => {
       for (const stage of document.body.querySelectorAll('[data-testid="design.home.layout"], [data-testid$=":stage"]'))
         act(() => layoutOf(stage)?.({ nativeEvent: { layout: { x: 0, y: 0, width: 390, height: 844 } } }));
       await view.settle();
-      await view.pressStarting('Folders, ');
       act(() => layoutOf(document.querySelector('[data-testid="design.home.folders.grid"]'))
         ?.({ nativeEvent: { layout: { x: 0, y: 0, width: 390, height: 80 } } }));
       expect(cellWidth('marketing')).toBe('50%');
@@ -1627,9 +1652,9 @@ describe('Design Home (native)', () => {
       const view = await mount(renderHome, (id, input) =>
         id === 'artifact.folders.list' ? { status: 'unavailable', reason: 'catalog_unavailable' } : filed(id, input));
       await fold(view);
-      expect(await view.page.queryByRole('button', { name: 'View options' })).toBeDefined();
-      await view.press('View options');
-      expect(await view.page.queryByRole('menuitem', { name: 'New folder' })).toBeUndefined();
+      // Nothing to make a folder in, so nothing stands behind "More" either.
+      expect(await view.page.queryByRole('button', { name: 'More' })).toBeUndefined();
+      await view.press('Sort designs: Recently edited');
       await view.pressStarting('Name', 'menuitemradio');
       expect(order()).toEqual(['northstar', 'pricing', 'scratch']);
     });

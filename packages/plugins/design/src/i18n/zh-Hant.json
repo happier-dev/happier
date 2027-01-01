@@ -2137,6 +2137,8 @@
   "plugins.design.ui.sortDesigns": "排序設計",
   "plugins.design.ui.viewOptions": "檢視選項",
   "plugins.design.ui.newDesign": "新增設計",
+  "plugins.design.ui.moreWaysToStart": "更多開始方式",
+  "plugins.design.ui.worksAndDesignSystemsFrom": "來自你參與的所有專案和團隊的設計與設計系統。",
   "plugins.design.ui.packType": "類型",
   "plugins.design.ui.openDiscussions": "未解決",
   "plugins.design.ui.middleLeft": "左中",

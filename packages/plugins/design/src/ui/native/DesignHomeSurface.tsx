@@ -4,7 +4,7 @@
  * design creates an Untitled Work and opens it; Import DESIGN.md opens the Studio's import view, which can read a file.
  */
 import { mergeAbortSignals } from '@happier-dev/plugin-sdk/async';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   Action,
   Badge,
@@ -26,6 +26,7 @@ import {
   Item,
   ListDetailLayout,
   LoadingState,
+  Menu,
   ModalCardFooterActions,
   NavigationList,
   PageHeader,
@@ -47,16 +48,18 @@ import {
   usePluginTheme,
   useSurfaceContext,
   type CollectionAnatomy,
+  type CollectionHeaderSlots,
   type CollectionProps,
   type CollectionRowActions,
   type HappierCollectionGrouping,
   type IconName,
   type MenuGroup,
+  type MenuItem,
   type PluginActionExecution,
   type TreeItem,
   usePluginHostApi,
 } from '@happier-dev/plugin-ui';
-import { HappierFilterChip, HappierText } from '@happier-dev/plugin-ui/components';
+import { HappierChevron, HappierFilterChip, HappierText } from '@happier-dev/plugin-ui/components';
 import { PluginUiSurfaceNoticeContext, useOptionalArtifactCoverPresenter } from '@happier-dev/plugin-ui/advanced';
 import { usePluginSurfaceActivity } from '@happier-dev/plugin-ui/hostApi';
 import {
@@ -151,7 +154,6 @@ const COVER_ASPECT = 1.25;
 const LIST_PICTURE = { widthPx: 40, heightPx: 40 } as const;
 const LIST_PICTURE_STYLE = { width: LIST_PICTURE.widthPx, height: LIST_PICTURE.heightPx, borderRadius: 6, overflow: 'hidden' } as const;
 /** The toolbar's sort, as the radio group that ends its folded ⋯. */
-const SORT_GROUP_ID = 'sort';
 
 /** Whose card it is, on the picture's corner (lab Home). */
 const TEAM_TAG_STYLE = { position: 'absolute', left: 8, top: 8 } as const;
@@ -499,15 +501,47 @@ function homeCatalogCardMinWidth(stacked: boolean): number {
 }
 
 /** Home's enclosing folder split owns when the catalog fills the phone; Collection still owns its grid geometry. */
-function HomeCatalog(props: Omit<CollectionProps<HomeRow>, 'minCardWidth'>) {
+function HomeCatalog({ header, ...props }: Omit<CollectionProps<HomeRow>, 'minCardWidth' | 'header'> & Readonly<{
+  /** `stacked`: the catalog has the page to itself, on a phone or in a narrow pane. */
+  header(slots: CollectionHeaderSlots, stacked: boolean): ReactNode;
+}>) {
   const layout = useHappierCollectionLayout();
   const stacked = layout?.mode === 'stacked';
   return <Collection
     {...props}
+    header={(slots) => header(slots, stacked)}
     minCardWidth={homeCatalogCardMinWidth(stacked)}
     scroll={stacked ? 'page' : props.scroll}
   />;
 }
+
+/** New design starts a blank one; its caret opens every other way to start (lab Home). */
+function NewDesignButton(props: Readonly<{
+  busy: boolean;
+  groups: readonly MenuGroup[];
+  onSelect(starter: DesignHomeStarterId): void;
+}>) {
+  const { colors } = usePluginTheme();
+  const [open, setOpen] = useState(false);
+  const moreWays = say('plugins.design.ui.moreWaysToStart', 'More ways to start');
+  return (
+    <Row align="center" style={SPLIT_BUTTON_STYLE}>
+      <Button title={props.busy ? say('plugins.design.ui.creating', 'Creating…') : say('plugins.design.ui.newDesign', 'New design')}
+        variant="primary" icon={<Icon name="add" size="small" />} joinedEdge="end" disabled={props.busy}
+        onPress={() => props.onSelect('blank')} testID="design.home.new" />
+      <Menu open={open} onOpenChange={setOpen} placement="bottom" trigger={moreWays} triggerAccessibilityLabel={moreWays}
+        triggerAppearance="primary" triggerJoinedEdge="start" disabled={props.busy}
+        triggerContent={<HappierChevron direction="down" size={12} color={colors.onAccent} />}
+        items={[]} groups={props.groups} onSelect={(id) => props.onSelect(id as DesignHomeStarterId)}
+        testID="design.home.new.more" />
+    </Row>
+  );
+}
+
+/** A hairline of the page between the two presses. */
+const SPLIT_BUTTON_STYLE = { gap: 1 } as const;
+/** Alone on its line, the order stands at the start and the grid or list switch at the end. */
+const ARRANGEMENT_LINE_STYLE = { justifyContent: 'space-between' } as const;
 
 /** The folders inside the open place, before its designs (lab Home "Folders N"): one press opens a folder. */
 function HomeFolderCards(props: Readonly<{
@@ -906,7 +940,8 @@ export function DesignHomePage({
     [folders.index.folders, folders.index.placements, rows],
   );
   const [chosenFolder, setChosenFolder] = useState<string | null>(null);
-  const [expandedFolder, setExpandedFolder] = useState<string | null | undefined>(undefined);
+  /** The place whose folder cards the person folded away on a narrow page. */
+  const [foldedPlace, setFoldedPlace] = useState<string | null | undefined>(undefined);
   // A folder deleted elsewhere closes back to All designs.
   const openFolder =
     chosenFolder !== null && tree.byId.has(chosenFolder) ? chosenFolder : null;
@@ -1248,6 +1283,22 @@ export function DesignHomePage({
     );
   const scopeControl = <HomeScopes scope={scope} onScope={setScope}
     {...(works.catalog.pending || systems.catalog.pending ? {} : { rows: scopedRows })} />;
+  const sortLabel = say('plugins.design.ui.sortDesigns', 'Sort designs');
+  const arrangement = <>
+    <Select label={sortLabel} presentation="chip" value={sort}
+      options={designCatalogSorts().map(({ id, label }) => ({ value: id, label }))}
+      onChange={(value) => setSort(value as DesignCatalogSort)} testID="design.home.sort" />
+    <Select label={say('plugins.design.ui.viewOptions', 'View options')} presentation="segmented" compact value={view}
+      options={[
+        { value: 'grid', label: say('plugins.design.ui.grid', 'Grid'), icon: 'grid' },
+        { value: 'list', label: say('plugins.design.ui.list', 'List'), icon: 'list' },
+      ]}
+      onChange={(value) => setView(value === 'list' ? 'list' : 'grid')} testID="design.home.view" />
+  </>;
+  const moreItems: readonly MenuItem[] = [
+    ...(folders.create ? [{ id: 'new-folder', label: say('plugins.design.ui.newFolder', 'New folder'), icon: 'folder' as const }] : []),
+    ...(personalLibrary ? [{ id: 'components', label: say('plugins.design.ui.components', 'Components'), icon: 'grid' as const }] : []),
+  ];
   const emptyTitle =
     openFolder !== null && !search && scope === 'all'
       ? say('plugins.design.ui.noDesignsInThisFolder', 'No designs in this folder')
@@ -1278,64 +1329,49 @@ export function DesignHomePage({
       }}
       footer={showMore}
       empty={<EmptyState layout="line" title={`${emptyTitle}.`} />}
-      header={(slots) => (
+      header={(slots, stacked) => (
         <>
+          {stacked ? null : (
+            <PageHeader
+              title={say('plugin.design.name', 'Design')}
+              description={say('plugins.design.ui.worksAndDesignSystemsFrom', 'Works and Design systems from every Project and Team you’re in.')}
+              actions={<NewDesignButton busy={busy} groups={starterMenuGroups} onSelect={selectStarter} />}
+            />
+          )}
           {noticeBanner}
           {failures}
           <ContentInset>
             <CollectionToolbar
-              slots={slots}
-              sectionSwitch={<>{slots.title}</>}
-              refine={{
-                label: ownerOptions.length > 0 ? translate('plugins.design.owner.filter', 'Filter by owner') : say('plugins.design.ui.sortDesigns', 'Sort designs'),
-                ...(ownerOptions.length > 0 ? {
-                  activeCount: ownerFilter ? 1 : 0,
-                  sheet: { render: ({ close }) => (
-                    <Select label={ownerLabel} value={ownerFilter?.key ?? 'all'} options={ownerOptions}
-                      onChange={(value) => {
-                        if (typeof value !== 'string') return;
-                        setChosenOwner(value);
-                        close();
-                      }}
-                      testID="design.home.ownerFilter" />
-                  ) },
-                } : {}),
-                foldedChoices: {
-                  groups: [
-                    {
-                      id: SORT_GROUP_ID,
-                      accessibilityLabel: say('plugins.design.ui.sortDesigns', 'Sort designs'),
-                      items: designCatalogSorts().map(({ id, label }) => ({
-                        id,
-                        label,
-                        kind: 'radio' as const,
-                        radioGroupId: SORT_GROUP_ID,
-                      })),
-                    },
-                  ],
-                  radioGroups: [{ id: SORT_GROUP_ID, accessibilityLabel: say('plugins.design.ui.sortDesigns', 'Sort designs'), selectedId: sort }],
-                  onSelect: (id) => setSort(id as DesignCatalogSort),
-                },
-              }}
+              // With the page to itself the title stands on the toolbar's line; beside the rail the page header has it.
+              slots={stacked ? slots : { ...slots, title: null }}
+              lens={scopeControl}
+              {...(ownerOptions.length > 0 ? { refine: {
+                label: translate('plugins.design.owner.filter', 'Filter by owner'),
+                activeCount: ownerFilter ? 1 : 0,
+                sheet: { render: ({ close }) => (
+                  <Select label={ownerLabel} value={ownerFilter?.key ?? 'all'} options={ownerOptions}
+                    onChange={(value) => {
+                      if (typeof value !== 'string') return;
+                      setChosenOwner(value);
+                      close();
+                    }}
+                    testID="design.home.ownerFilter" />
+                ) },
+              } } : {})}
               more={{
-                label: say('plugins.design.ui.viewOptions', 'View options'),
-                items: folders.create ? [{ id: 'new-folder', label: say('plugins.design.ui.newFolder', 'New folder'), icon: 'folder' }] : [],
-                onSelect: () => {
+                label: say('plugins.design.ui.more', 'More'),
+                items: moreItems,
+                onSelect: (id) => {
+                  if (id === 'components') {
+                    if (personalLibrary) openDesignStudio(hostApi, designStudioSystemPath(personalLibrary.id), studioLaunch({ systemTab: 'components' }));
+                    return;
+                  }
                   // Folders show under All only, so the new one is in view once it is made.
                   setScope('all');
                   setCreateFolderOpen(true);
                 },
               }}
-              views={{
-                label: say('plugins.design.ui.viewOptions', 'View options'),
-                value: view,
-                options: [
-                  { value: 'grid', label: say('plugins.design.ui.grid', 'Grid'), icon: 'grid' },
-                  { value: 'list', label: say('plugins.design.ui.list', 'List'), icon: 'list' },
-                ],
-                onChange: (value) => setView(value === 'list' ? 'list' : 'grid'),
-              }}
-              primary={{
+              {...(stacked ? { primary: {
                 label: busy ? say('plugins.design.ui.creating', 'Creating…') : say('plugins.design.ui.newDesign', 'New design'),
                 testID: 'design.home.new',
                 menu: {
@@ -1343,23 +1379,15 @@ export function DesignHomePage({
                   groups: starterMenuGroups,
                   onSelect: (id) => selectStarter(id as DesignHomeStarterId),
                 },
-              }}
+              } } : { accessory: <Row gap="small" align="center">{arrangement}</Row> })}
             />
           </ContentInset>
-          <ContentInset>
-            <Row gap="small" wrap>
-              {scopeControl}
-              {personalLibrary ? (
-                <Button title={say('plugins.design.ui.components', 'Components')} variant="secondary" size="small"
-                  onPress={() => openDesignStudio(hostApi, designStudioSystemPath(personalLibrary.id), studioLaunch({ systemTab: 'components' }))} />
-              ) : null}
-            </Row>
-          </ContentInset>
+          {stacked ? <ContentInset><Row gap="small" align="center" style={ARRANGEMENT_LINE_STYLE}>{arrangement}</Row></ContentInset> : null}
           {folderPath ? <ContentInset>{folderPath}</ContentInset> : null}
           <HomeFolderCards folders={folderCards} tree={tree} onOpen={setChosenFolder}
             canCollapse={!search && visibleRows.length > 0}
-            expanded={expandedFolder === openFolder}
-            onExpandedChange={(expanded) => setExpandedFolder(expanded ? openFolder : undefined)} />
+            expanded={foldedPlace !== openFolder}
+            onExpandedChange={(expanded) => setFoldedPlace(expanded ? undefined : openFolder)} />
           {!ownerGrouping && visibleRows.length > 0 ? (
             <ContentInset>
               <NavigationList.Group title={say('plugins.design.ui.designs', 'Designs')} presentation="section" count={visibleRows.length} />
@@ -1392,7 +1420,7 @@ export function DesignHomePage({
           onClose={() => setCreateFolderOpen(false)}
           onCreate={async (name) => {
             await folders.create!(name, openFolder);
-            setExpandedFolder(openFolder);
+            setFoldedPlace(undefined);
           }}
         />
       ) : null}

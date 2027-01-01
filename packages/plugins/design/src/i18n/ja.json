@@ -2137,6 +2137,8 @@
   "plugins.design.ui.sortDesigns": "デザインを並べ替える",
   "plugins.design.ui.viewOptions": "表示オプション",
   "plugins.design.ui.newDesign": "新しいデザイン",
+  "plugins.design.ui.moreWaysToStart": "その他の始め方",
+  "plugins.design.ui.worksAndDesignSystemsFrom": "参加しているすべてのプロジェクトとチームのデザインとデザインシステムです。",
   "plugins.design.ui.packType": "種類",
   "plugins.design.ui.openDiscussions": "未解決",
   "plugins.design.ui.middleLeft": "中央左",

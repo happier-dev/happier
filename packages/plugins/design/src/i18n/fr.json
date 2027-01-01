@@ -2137,6 +2137,8 @@
   "plugins.design.ui.sortDesigns": "Trier les designs",
   "plugins.design.ui.viewOptions": "Options d’affichage",
   "plugins.design.ui.newDesign": "Nouveau design",
+  "plugins.design.ui.moreWaysToStart": "Autres façons de commencer",
+  "plugins.design.ui.worksAndDesignSystemsFrom": "Designs et systèmes de design de tous les projets et équipes dont tu fais partie.",
   "plugins.design.ui.packType": "Type",
   "plugins.design.ui.openDiscussions": "Ouvertes",
   "plugins.design.ui.middleLeft": "Au milieu à gauche",
