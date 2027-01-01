@@ -28,6 +28,14 @@ export class AsyncLock {
         this.permits = capacity;
     }
 
+    get waitingCount(): number {
+        let waiting = 0;
+        for (let index = this.queueHead; index < this.promiseResolverQueue.length; index += 1) {
+            if (this.promiseResolverQueue[index] !== undefined) waiting += 1;
+        }
+        return waiting;
+    }
+
     inLock<T>(
         func: () => Promise<T> | T,
         options?: Readonly<{ deadlineAtMs?: number }>,

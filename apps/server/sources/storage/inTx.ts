@@ -1,3 +1,4 @@
+import { performance } from "node:perf_hooks";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { types } from "node:util";
 import { TransactionConflictExhaustedError, TransactionAcquisitionUnavailableError, TransactionDeadlineExceededError, isTransactionDeadlineExceededError } from "@/storage/transactionErrors";
@@ -11,7 +12,8 @@ import {
 } from "@/config/databaseTransactions";
 import type { DbProvider } from "@/config/databaseProvider";
 import { recordDatabaseTransactionRetry } from "@/app/monitoring/metrics/sessionWriteMetrics";
-import { readDatabasePoolLogFields } from "@/app/monitoring/metrics/databaseDriverMetrics";
+import { readMetricsServerConfigFromEnv } from "@/config/monitoring";
+import { databaseTransactionAdmissionWaitHistogram, readDatabasePoolLogFields } from "@/app/monitoring/metrics/databaseDriverMetrics";
 import { delay } from "@/utils/runtime/delay";
 import { db } from "@/storage/db";
 import { getDbProviderFromEnv, getPooledTransactionAdmission, isPrismaErrorCode, prismaRuntime, withSqliteReadSnapshot, type TransactionClient } from "@/storage/prisma";
@@ -25,6 +27,8 @@ import { createWebLatencyTransactionAttempt, readWebLatencyRequestId, settleWebL
 import { flushAccountChangesInTx } from '@/app/changes/markAccountChanged';
 
 import { isSqlTelemetryEnabled, recordSqlTransaction, withSqlOperationSite } from "@/utils/sqlTelemetry";
+
+const measureAdmissionWait = readMetricsServerConfigFromEnv(process.env).enabled;
 
 export type Tx = TransactionClient;
 const transactionResultSymbol = Symbol('transaction-result');
@@ -633,7 +637,11 @@ async function runTransaction<T>(
             const acquisitionStartedAtMs = Date.now();
             if (attemptTrace) attemptTrace.admissionSubmittedAtMs = acquisitionStartedAtMs;
             const acquisitionDeadlineAtMs = Math.min(acquisitionStartedAtMs + configuredMaxWaitMs, deadlineAtMs ?? Infinity);
+            const admissionStartedAt = admission && measureAdmissionWait ? performance.now() : undefined;
             const attempt = async () => {
+                if (admissionStartedAt !== undefined) {
+                    databaseTransactionAdmissionWaitHistogram.observe(performance.now() - admissionStartedAt);
+                }
                 signal?.throwIfAborted();
                 if (attemptTrace) attemptTrace.admissionAcquiredAtMs = Date.now();
                 const remainingMs = deadlineAtMs === undefined

@@ -193,6 +193,13 @@ The server currently emits metrics for:
 - Redis command counts, latency histograms, and failure classification for app-owned Redis calls
 - runtime memory and event-loop lag
 - database record totals and database-metric updater failures
+- `database_transaction_admission_wait_ms` records how long each attempt that
+  received a local transaction permit waited before the driver pool. The
+  Runtime / DB Saturation dashboard shows the p95 over five minutes.
+- `database_transaction_admission_waiting` shows how many attempts are queued
+  for a local permit at scrape time. This queue is used on PostgreSQL when the
+  configured pool has more than one connection. `prisma_client_queries_wait`
+  separately shows the driver's connection waiters.
 
 ## Product analytics vs server observability
 

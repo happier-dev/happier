@@ -284,12 +284,12 @@
       },
       "targets": [
         {
-          "expr": "histogram_quantile(0.95, sum by (le, job, instance) (rate(prisma_client_queries_wait_histogram_ms_bucket{job=~\"happier-api|happier-worker\"}[5m])))",
+          "expr": "histogram_quantile(0.95, sum by (le, job, instance) (rate(database_transaction_admission_wait_ms_bucket{job=~\"happier-api|happier-worker\"}[5m])))",
           "legendFormat": "{{job}} {{instance}}",
           "refId": "A"
         }
       ],
-      "title": "Query wait p95 by process",
+      "title": "Local transaction admission wait p95 by process",
       "type": "timeseries"
     },
     {
@@ -323,11 +323,16 @@
       "targets": [
         {
           "expr": "prisma_client_queries_wait{job=~\"happier-api|happier-worker\"}",
-          "legendFormat": "{{job}} {{instance}}",
+          "legendFormat": "{{job}} {{instance}} driver pool",
           "refId": "A"
+        },
+        {
+          "expr": "database_transaction_admission_waiting{job=~\"happier-api|happier-worker\"}",
+          "legendFormat": "{{job}} {{instance}} local admission",
+          "refId": "B"
         }
       ],
-      "title": "Queries waiting for connection",
+      "title": "Database waits by process",
       "type": "timeseries"
     },
     {

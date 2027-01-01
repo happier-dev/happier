@@ -6,6 +6,7 @@ import { applyEnvValues, restoreEnv, snapshotEnv } from "@/testkit/env";
 import { installDbModuleMock, inTxPostgresControlStatementMock } from "../app/api/testkit/dbMocks";
 import { withWebLatencyTrace } from "@/utils/webLatencyTrace";
 import { initDbPostgres, prismaRuntime, shutdownDbClient } from "@/storage/prisma";
+import { register } from "@/app/monitoring/metrics/registry";
 import { registerDatabasePoolStatsReader } from "@/app/monitoring/metrics/databaseDriverMetrics";
 import type { Tx } from "./inTx";
 
@@ -29,6 +30,8 @@ function pgDriverMeta(sqlState: string, message?: string) {
         ...(message === undefined ? {} : { originalMessage: message }),
     } } };
 }
+vi.hoisted(() => vi.stubEnv("METRICS_ENABLED", "true"));
+
 const logMock = vi.fn();
 
 vi.mock("@/utils/runtime/delay", () => ({ delay: delayMock }));
@@ -108,6 +111,49 @@ describe("inTx", () => {
         } finally {
             releaseReinitialized();
             await Promise.all(readers);
+            await shutdownDbClient();
+        }
+    });
+
+    it("exports local wait separately from driver wait, and only times admitted attempts", async () => {
+        applyEnvValues({
+            HAPPIER_DB_PROVIDER: "postgres",
+            DATABASE_URL: "postgresql://test:test@localhost:5432/test?connection_limit=2",
+            HAPPIER_DB_CONNECTION_LIMIT: "2",
+        });
+        initDbPostgres();
+        vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+        let clockMs = 1_000;
+        vi.spyOn(performance, "now").mockImplementation(() => clockMs);
+        const metrics = () => register.metrics();
+        const histogramSum = async () => Number((await metrics())
+            .match(/^database_transaction_admission_wait_ms_sum (.+)$/m)?.[1]);
+        const histogramCount = async () => Number((await metrics())
+            .match(/^database_transaction_admission_wait_ms_count (.+)$/m)?.[1]);
+        let release!: () => void;
+        const held = new Promise<void>(resolve => { release = resolve; });
+        const holder = inTx(async () => { await held; });
+        const waiting = inTx(async () => "admitted", { maxWaitMs: 5_000 });
+        const expired = inTx(async () => "expired", { maxWaitMs: 20 });
+        const expiresWithoutAdmission = expect(expired).rejects.toBeInstanceOf(inTxModule.TransactionAcquisitionUnavailableError);
+        try {
+            expect(await metrics()).toMatch(/^database_transaction_admission_waiting 2$/m);
+            expect(await metrics()).toMatch(/^prisma_client_queries_wait 0$/m);
+            const beforeSum = await histogramSum();
+            const beforeCount = await histogramCount();
+            await vi.advanceTimersByTimeAsync(20);
+            await expiresWithoutAdmission;
+            expect(await metrics()).toMatch(/^database_transaction_admission_waiting 1$/m);
+            clockMs += 250;
+            release();
+            await expect(waiting).resolves.toBe("admitted");
+            expect(await metrics()).toMatch(/^database_transaction_admission_waiting 0$/m);
+            expect(await histogramSum()).toBe(beforeSum + 250);
+            expect(await histogramCount()).toBe(beforeCount + 1);
+        } finally {
+            release();
+            await Promise.allSettled([holder, waiting, expired, expiresWithoutAdmission]);
+            vi.useRealTimers();
             await shutdownDbClient();
         }
     });

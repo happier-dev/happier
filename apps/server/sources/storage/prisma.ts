@@ -271,7 +271,10 @@ export function initDbPostgres(
     });
     _db = withRuntimeQueryDiagnostics(client);
     _dbPropertyCache = new Map();
-    registerDatabasePoolStatsReader(poolStats);
+    registerDatabasePoolStatsReader(() => {
+        const stats = poolStats?.();
+        return stats ? { ...stats, readAdmissionWaiting: readPooledTransactionAdmissionWaiting } : null;
+    });
     activePrismaRuntime = defaultPrismaRuntime;
     initializeConnectionPool("postgres");
 }
@@ -572,6 +575,10 @@ export function getPrismaConnectionLimit(): number | null {
 
 export function getPooledTransactionAdmission(): AsyncLock | undefined {
     return _connectionPool?.transactionAdmission;
+}
+
+function readPooledTransactionAdmissionWaiting(): number {
+    return getPooledTransactionAdmission()?.waitingCount ?? 0;
 }
 
 export function resolveSqliteStartupDiagnosticsFromEnv(env: NodeJS.ProcessEnv): SqliteStartupDiagnostics {

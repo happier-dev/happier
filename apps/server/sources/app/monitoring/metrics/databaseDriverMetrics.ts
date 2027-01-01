@@ -12,6 +12,7 @@ export interface DatabasePoolStats {
     readonly open: number;
     readonly idle: number;
     readonly waiting: number;
+    readonly readAdmissionWaiting?: () => number;
     readonly max?: number;
     readonly poolTimeoutSeconds?: number;
 }
@@ -55,6 +56,17 @@ export const databasePoolBusyGauge = poolGauge(
     "prisma_pool_connections_busy", "Database connections running a query or transaction", (stats) => stats.open - stats.idle);
 export const databaseQueriesWaitingGauge = poolGauge(
     "prisma_client_queries_wait", "Queries waiting for a database connection", (stats) => stats.waiting);
+
+export const databaseTransactionAdmissionWaitingGauge = poolGauge(
+    "database_transaction_admission_waiting", "Transaction attempts waiting for a local admission permit before acquiring a connection",
+    (stats) => stats.readAdmissionWaiting?.() ?? 0);
+
+export const databaseTransactionAdmissionWaitHistogram = optimizeZeroLabelHistogram(getOrCreateMetric("database_transaction_admission_wait_ms", () => new Histogram({
+    name: "database_transaction_admission_wait_ms",
+    help: "Milliseconds spent in local admission by transaction attempts that received a permit",
+    buckets: [0.1, 0.5, 1, 5, 10, 50, 100, 500, 1000, 5000],
+    registers: [register],
+})));
 
 export const databaseQueryDurationHistogram = optimizeZeroLabelHistogram(getOrCreateMetric("prisma_datasource_queries_duration_histogram_ms", () => new Histogram({
     name: "prisma_datasource_queries_duration_histogram_ms",
