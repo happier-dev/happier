@@ -30,6 +30,7 @@ import {
 import { t } from '@/text';
 import { useIsTablet } from '@/utils/platform/responsive';
 import { useInboxItemNavigation } from '@/hooks/inbox/useInboxItemNavigation';
+import { InboxHeaderControls } from '@/components/inbox/InboxHeaderControls';
 import { InboxKeyHints } from '@/components/inbox/InboxKeyHints';
 import { InboxShowFirstMenu } from '@/components/inbox/InboxShowFirstMenu';
 import { selectInboxItemsForView, type InboxItem } from '@/components/inbox/inboxItems';
@@ -41,7 +42,6 @@ const styles = StyleSheet.create((theme) => ({
         flex: 1,
         backgroundColor: theme.colors.surface.base,
     },
-    tabs: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
     phoneTabsControl: { flex: 1, minWidth: 0 },
     phoneActions: { flexDirection: 'row', alignItems: 'center' },
     phoneTabs: {
@@ -170,7 +170,7 @@ const InboxViewContent = React.memo(function InboxViewContent(props: Readonly<{
                     <PageHeader
                         title={t('tabs.inbox')}
                         description={phone ? undefined : view === 'needs_you' && needsYouSummary ? needsYouSummary : t('inbox.work.pageDescription')}
-                        actions={phone ? undefined : <View style={styles.tabs}>{history}{tabs}{showFirst}</View>}
+                        actions={phone ? undefined : <InboxHeaderControls before={history} tabs={tabs} after={showFirst} />}
                     />
                 </NavigationLargeTitleProvider>
                 {phone ? <View style={styles.phoneTabs}><View style={styles.phoneTabsControl}>{tabs}</View><View style={styles.phoneActions}>{history}{showFirst}</View></View> : null}
