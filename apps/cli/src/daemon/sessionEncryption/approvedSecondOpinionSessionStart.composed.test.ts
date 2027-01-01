@@ -151,9 +151,14 @@ it.each([
   { choice: 'Code', failure: 'offline' }, { choice: 'Code', failure: 'home_birth' },
   // An encrypted Account seals the reviewer's reserved launch; B opens it once and starts the reviewer.
   { choice: 'Code', failure: null, computer: 'other', account: 'encrypted' },
+  // Two reviewers start under the one Ask; each place is a start of its own.
+  { choice: 'OpenCode fixture', failure: null, reviewerCount: 2 },
+  { choice: 'OpenCode fixture', failure: null, account: 'encrypted', reviewerCount: 2 },
+  { choice: 'Code', failure: null, computer: 'other', account: 'encrypted', reviewerCount: 2 },
   // Off before anything was sent there, and gone after it had started the reviewer.
   { choice: 'Code', failure: 'computer_off', computer: 'other' }, { choice: 'Code', failure: 'start_answer_lost', computer: 'other' },
-] satisfies { choice: string; failure: string | null; computer?: 'other' | 'colleague'; profile?: 'local'; account?: 'encrypted' }[])('replays an Agent approval into the installed $choice reviewer (failure: $failure, computer: $computer, profile: $profile, account: $account)', async ({ choice, failure, computer, profile, account }) => {
+  { choice: 'Code', failure: 'start_answer_lost', computer: 'other', reviewerCount: 2 },
+] satisfies { choice: string; failure: string | null; computer?: 'other' | 'colleague'; profile?: 'local'; account?: 'encrypted'; reviewerCount?: 2 }[])('replays an Agent approval into the installed $choice reviewer (failure: $failure, computer: $computer, profile: $profile, account: $account, reviewers: $reviewerCount)', async ({ choice, failure, computer, profile, account, reviewerCount }) => {
   const { DiscussionMessageV1Schema } = await import('@happier-dev/protocol/discussions');
   const { ApprovalRequestV2Schema } = await import('@happier-dev/protocol/approvals/approvalRequestV1');
   const { createDaemonExternalActionExecution, createRequesterAccountOperationContext, requiresPortableSessionSpawnServerIdentity } = await import('@/daemon/externalActions/execution');
@@ -214,14 +219,17 @@ it.each([
   const url = channel.serverUrl;
   const remoteChoice = computer !== 'other' ? null : encrypted ? 'sealed'
     : choice === 'Claude Preset' ? 'preset' : choice === 'named model' ? 'model' : null;
-  const sourceMachine = remoteChoice ? `${remoteChoice}-source-machine` : 'source-machine';
+  const modelCase = reviewerCount ? `${accountMode}-${computer ?? 'own'}-two` : null;
+  const sourceMachine = modelCase ? `${modelCase}-home` : remoteChoice ? `${remoteChoice}-source-machine` : 'source-machine';
   const targetMachine = admittedGuest ? `shared-reviewer-machine${guestSuffix}` : noMachineGrant ? 'private-reviewer-machine'
-    : remoteChoice ? `${remoteChoice}-reviewer-machine` : computer ? 'other-machine' : sourceMachine;
+    : modelCase && computer ? `${modelCase}-reviewer-machine` : remoteChoice ? `${remoteChoice}-reviewer-machine` : computer ? 'other-machine' : sourceMachine;
   const targetInstallation = computer ? 'other-installation' : 'source-installation';
-  const sourceSession = admittedGuest ? `cmv3guestopinion${guestSuffix}` : noMachineGrant ? 'cmv3forbiddenopinion' : remoteChoice ? `cmv3${remoteChoice}opinion` : failure === 'other_account' ? 'cmv3otheropinion' : profile ? 'cmv3localopinion' : 'cmv3sourceopinion';
-  const sourceMessageId = admittedGuest ? `guest-answer${guestSuffix}` : noMachineGrant ? 'forbidden-answer' : remoteChoice ? `${remoteChoice}-answer` : failure === 'other_account' ? 'other-answer' : profile ? 'local-answer' : 'answer';
-  const reviewerSession = admittedGuest ? `guest-reviewer-session${guestSuffix}` : remoteChoice ? `${remoteChoice}-reviewer-session` : profile ? 'local-reviewer-session' : 'reviewer-session';
+  const sourceSession = modelCase ? `${modelCase}-source` : admittedGuest ? `cmv3guestopinion${guestSuffix}` : noMachineGrant ? 'cmv3forbiddenopinion' : remoteChoice ? `cmv3${remoteChoice}opinion` : failure === 'other_account' ? 'cmv3otheropinion' : profile ? 'cmv3localopinion' : 'cmv3sourceopinion';
+  const sourceMessageId = modelCase ? `${modelCase}-answer` : admittedGuest ? `guest-answer${guestSuffix}` : noMachineGrant ? 'forbidden-answer' : remoteChoice ? `${remoteChoice}-answer` : failure === 'other_account' ? 'other-answer' : profile ? 'local-answer' : 'answer';
+  const reviewerSession = modelCase ? `${modelCase}-reviewer` : admittedGuest ? `guest-reviewer-session${guestSuffix}` : remoteChoice ? `${remoteChoice}-reviewer-session` : profile ? 'local-reviewer-session' : 'reviewer-session';
   const slot = 'reviewed-slot';
+  const reviewerSlots = reviewerCount === 2 ? [slot, 'other-reviewed-slot'] : [slot];
+  const sessionBySlot = new Map(reviewerSlots.map((id, i) => [id, i === 0 ? reviewerSession : reviewerSession + '-two']));
   const accountId = encrypted ? encrypted.id : admittedGuest ? `guest-fixture-account${guestSuffix}` : noMachineGrant ? 'forbidden-fixture-account' : remoteChoice ? `${remoteChoice}-fixture-account` : failure === 'other_account' ? 'second-fixture-account' : profile ? 'local-fixture-account' : 'fixture-account';
   const otherAccountId = 'other-fixture-account';
   const tokenBody = Buffer.from(JSON.stringify({ sub: accountId, ...(composedDelivery
@@ -271,26 +279,30 @@ it.each([
     readOrganization: async () => ({ manager: null, origin: null }),
     readRoleSources: createRoleSourceReader({ accountId, readRawAccountSettings: async () => ({}) }),
     readAccountRoleOverrides: () => ({ status: 'ready', overrides: {} }) });
-  const reviewerTarget = choice === 'Claude Preset'
+  const reviewerTarget = choice === 'OpenCode fixture'
+    ? { kind: 'agent', identity: { pluginId: 'happier.agent.opencode', localId: 'opencode' } } as const
+    : choice === 'Claude Preset'
     ? { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } as const
     : backendTarget;
-  const launch = { executionTarget: { serverId: home, machineId: targetMachine }, directory: { kind: 'path', path: happyHomeDir },
+  const launch = { executionTarget: { serverId: home, machineId: targetMachine }, directory: choice === 'OpenCode fixture' ? { kind: 'managed' } : { kind: 'path', path: happyHomeDir },
     agentTarget: reviewerTarget,
     ...(choice === 'Claude Preset' ? { profileId: 'review-preset' } : {}) } as const;
-  const selection = choice === 'named model' ? { kind: 'model', launch: { ...launch, modelSelection: { v: 2, updatedAt: 1,
+  const selection = choice === 'OpenCode fixture' ? { kind: 'model', launch: { ...launch, modelSelection: { v: 2, updatedAt: 1,
+    ref: { source: 'native', agentTargetKey: 'agent:happier.agent.opencode/opencode', modelId: 'guestbed/fixture' } } } } as const
+    : choice === 'named model' ? { kind: 'model', launch: { ...launch, modelSelection: { v: 2, updatedAt: 1,
     ref: { source: 'native', agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'fixture-codex' } } } } as const
     : { kind: 'agent', choice: { kind: 'preset',
     presetId: choice === 'Code' ? 'builtin:code' : 'review-preset', presetName: choice },
       placement: { executionTarget: launch.executionTarget, directory: launch.directory } } as const;
   const source = { kind: 'session', message: { kind: 'session', session: { serverId: home, sessionId: sourceSession }, messageId: sourceMessageId } } as const;
-  const reviewer = { selection, participantSlotId: slot };
+  const reviewers = reviewerSlots.map(participantSlotId => ({ selection, participantSlotId }));
   const acceptedAudience = { audienceAccountIds: [accountId], missingSourceAccountIds: [], canGrantSource: true, disclosure: { ok: true } };
   const preview = { source, sourceAudienceAccountIds: [accountId], sourceContentReady: true,
     discussionAudienceAccountIds: [accountId], missingDiscussionSourceAccountIds: [], discussionDisclosure: { ok: true }, canGrantSource: true,
     publisher: { sessionId: sourceSession, answerPolicy: 'when_addressed', audienceAccountIds: [accountId], disclosure: { ok: true } },
-    reviewers: [{ ...reviewer, sourceAccess: 'read', runtimeAccountId: accountId, ...acceptedAudience }] };
+    reviewers: reviewers.map(reviewer => ({ ...reviewer, sourceAccess: 'read', runtimeAccountId: accountId, ...acceptedAudience })) };
   const input = DiscussionSecondOpinionStartInputV1Schema.parse({ intent: 'ask', source, title: 'Review', question: 'Check this',
-    publisherSessionId: sourceSession, reviewers: [reviewer], confirmedPreview: preview,
+    publisherSessionId: sourceSession, reviewers, confirmedPreview: preview,
     retry: { creationLocalId: 'opinion-create', quoteLocalId: 'opinion-quote', questionLocalId: 'opinion-question' } });
   const envelopeBinding = { serverIdentityId: home, accountId, authentication: { kind: 'account', tokenEpoch: 1 },
     actionId: 'discussion.second_opinion.start', requestId: 'reviewed-opinion', target: { kind: 'machine', machineId: sourceMachine } } as const;
@@ -336,7 +348,7 @@ it.each([
   let closeHome: (() => Promise<void>) | undefined;
   let closeReviewerDaemon: (() => Promise<void>) | undefined;
   try {
-    const homeRoutes = distinctProfiles ? await (async () => {
+    const homeRoutes = distinctProfiles || encrypted ? await (async () => {
       const app = createAuthenticatedTestApp();
       closeHome = () => app.close();
       registerDiscussionRoutes(app);
@@ -389,7 +401,7 @@ it.each([
     const machine = { ...machineSnapshot, kind: 'persistent', active: true, activeAt: Date.now(), installationId: installation.installationId,
       operationProtocolCapabilities: { ...machineSnapshot.operationProtocolCapabilities, ...(admittedGuest ? isolationCapability : {}) },
       storageMode: accountMode, dataEncryptionKey: machineKeyEnvelope,
-      ...(composedDelivery ? { metadata: machineCodec.encodeStored({ host: 'Test Machine', platform: process.platform, happyCliVersion: 'test',
+      ...(composedDelivery || encrypted ? { metadata: machineCodec.encodeStored({ host: 'Test Machine', platform: process.platform, happyCliVersion: 'test',
         homeDir: happyHomeDir, happyHomeDir }), metadataVersion: 1, daemonState: machineCodec.encodeStored({ status: 'running' }), daemonStateVersion: 1 } : {}),
       access: { custodian: { accountId: target.custodianAccountId, displayName: 'Installed owner' }, role: target.role,
         resourceMode: accountMode, accessState: 'ready' }, ...machineRowKeysFixture(keys, installation.installationId) };
@@ -466,7 +478,7 @@ it.each([
           return projectDaemonSpawnUnavailable('requester_session_custody_unavailable', 'Requester Session custody unavailable');
         }
         if (admittedGuest || composedDelivery) await openReviewerOnHome();
-        return { type: 'success', sessionId: reviewerSession,
+        return { type: 'success', sessionId: String(bornSession?.id ?? reviewerSession),
           sessionCreationOutcome: { disposition: 'created', organizationPlacement: { folderId: null, tagIds: [] } } };
     } });
     const launchTransport = createMachineSessionDirectTargetTransport({ machineId: targetMachine, spawnLifecycleHandler,
@@ -530,7 +542,7 @@ it.each([
       machineActionDirectTargetTransport: localTransport });
     registerDaemonContributionRegistryProjectionHandler(receiver, {
       resolveRegistry: async () => createResolvedContributionRegistry(resolveBuiltInContributions({
-        pluginIds: ['happier.agent.codex', 'happier.agent.claude'],
+        pluginIds: ['happier.agent.codex', 'happier.agent.claude', 'happier.agent.opencode'],
       })),
       resolveGeneration: async () => 1,
       resolvePluginProjectionExecutionOriginContext: () => ({ machineId: targetMachine, serverIdentityId: home }),
@@ -565,12 +577,13 @@ it.each([
     const creationIds: unknown[] = [];
     const methods: string[] = [];
     let bornSession: Record<string, unknown> | undefined;
+    const bornSessions = new Map<string, Record<string, unknown>>();
     let birthError: string | undefined;
-    let accessKey: { data: unknown } | null = null;
+    const accessKeys = new Map<string, { data: unknown }>();
     let discussion: Record<string, unknown> | null = null;
     let discussionId = 'created-opinion';
     let quoteId = 'quote';
-    let reserved: Record<string, unknown> | null = null;
+    const reservedBySlot = new Map<string, Record<string, unknown>>();
     const messages: ReturnType<typeof DiscussionMessageV1Schema.parse>[] = [];
     let publisherParticipant: Record<string, unknown> | null = null;
     const agentAuthor = { authorAccountId: accountId, accountActor: { v: 1, accountId, profile: null },
@@ -622,20 +635,26 @@ it.each([
       if (path === '/v1/account/entity-rows/connected-accounts/purposes') return answer(encrypted ? { status: 'absent' } : { status: 'present', revision: 1,
         content: { t: 'plain', v: { key: 'purposes', value: { v: 1, bindings: [] } } } });
       if (path === '/v2/sessions/query') return answer({ sessions: [], hasNext: false });
-      if (path === '/v2/sessions/lookup-by-tags') return answer({ sessions: bornSession ? [bornSession] : [] });
+      if (path === '/v2/sessions/lookup-by-tags') return answer({ sessions: reviewerCount
+        ? [...bornSessions.values()].filter(session => body && typeof body === 'object'
+          && Reflect.get(body, 'tags')?.includes(session.tag))
+        : bornSession ? [bornSession] : [] });
       if (path === '/v1/sessions' && method === 'POST' && body && typeof body === 'object') {
         if (failure === 'home_birth') return { status: 401, data: { error: 'invalid_token' } };
         const ownerMetadata = SessionOwnerMetadataEnvelopeV1Schema.parse(Reflect.get(body, 'ownerMetadata'));
         const shared = Reflect.get(body, 'sharedMetadata');
+        const { participantSlotId: slot } = Reflect.get(body, 'discussionParticipant');
+        const reviewerSession = sessionBySlot.get(slot)!;
         bornSession = { ...createSessionNotificationContextFixture(reviewerSession), metadataLayoutVersion: 1,
-          metadata: shared.ciphertext, ownerMetadata, encryptionMode: accountMode, dataEncryptionKey: encrypted ? Reflect.get(body, 'dataEncryptionKey') : null };
+          tag: Reflect.get(body, 'tag'), metadata: shared.ciphertext, ownerMetadata, encryptionMode: accountMode, dataEncryptionKey: encrypted ? Reflect.get(body, 'dataEncryptionKey') : null };
         expect(Reflect.get(body, 'discussionParticipant')).toMatchObject({ discussionId, participantSlotId: slot });
         // The Home admits only the launch its slot stored.
         const launch = DiscussionStoredParticipantLaunchV1Schema.safeParse(Reflect.get(body, 'discussionParticipantLaunch'));
-        if (!launch.success || !modelParticipantLaunchesEqual(reserved?.launch, launch.data)) {
+        if (!launch.success || !modelParticipantLaunchesEqual(reservedBySlot.get(slot)?.launch, launch.data)) {
           return { status: 401, data: { error: 'invalid_token' } };
         }
-        expect(reserved).not.toBeNull();
+        const reserved = reservedBySlot.get(slot);
+        expect(reserved).toBeDefined();
         if (homeRoutes) {
           await inTx(async tx => {
             await tx.session.create({ data: { id: reviewerSession, accountId, tag: reviewerSession,
@@ -652,12 +671,14 @@ it.each([
             throw error;
           });
         }
+        bornSessions.set(reviewerSession, bornSession);
         if (reserved) reserved.sessionId = reviewerSession;
         return answer({ created: true, session: bornSession });
       }
-      if (path === `/v1/access-keys/${reviewerSession}/${targetMachine}`) {
-        if (method === 'GET') return answer({ accessKey });
-        accessKey = { data: Reflect.get(body as object, 'data') };
+      if (reviewerSlots.some(slot => path === `/v1/access-keys/${sessionBySlot.get(slot)}/${targetMachine}`)) {
+        if (method === 'GET') return answer({ accessKey: accessKeys.get(path) ?? null });
+        const accessKey = { data: Reflect.get(body as object, 'data') };
+        accessKeys.set(path, accessKey);
         return answer({ success: true, accessKey });
       }
       if (path === '/v1/plugins/availability/intents/list') return answer({ availabilityCursor: 0, pluginIds: [], intentReads: [], failedPluginIds: [] });
@@ -676,7 +697,7 @@ it.each([
       if (path === `/v1/machines/${targetMachine}`) return answer({ machine });
       if (path === `/v1/machines/${targetMachine}/admission/verify`) return answer({ v: 1, ok: true });
       if (path === ACCOUNT_SIGN_INS_OTHER_COMPUTER_HTTP_PATH_V1) return answer({ token: credentials.token });
-      if (path === `/v2/sessions/${reviewerSession}` && bornSession) return answer({ session: bornSession });
+      if (path.startsWith('/v2/sessions/') && bornSessions.has(path.slice(13))) return answer({ session: bornSessions.get(path.slice(13)) });
       if (composedDelivery && homeRoutes && path.startsWith('/v2/sessions/')
         && (path.includes('/messages/by-local-id/') || path.endsWith('/messages/reply-capability'))) {
         const response = await homeRoutes.inject({ method: 'GET', url: path + new URL(rawUrl).search,
@@ -698,7 +719,7 @@ it.each([
           ...(body === undefined ? {} : { payload: body as object }) });
         const data = response.json();
         if (foreignRead) foreignStatus = response.statusCode;
-        if (data.modelParticipant) reserved = data.modelParticipant;
+        if (data.modelParticipant) reservedBySlot.set(data.modelParticipant.participant.participantSlotId, data.modelParticipant);
         if (method === 'POST' && path === `/v1/discussions/${discussionId}/messages` && response.statusCode === 200) {
           messages.push(DiscussionMessageV1Schema.parse(data.message));
         }
@@ -727,18 +748,18 @@ it.each([
       }
       if (path === `/v2/sessions/${reviewerSession}`) return answer({ session: bornSession });
       const roster = { discussionId: 'created-opinion', ownerAccountId: accountId, access: 'owner', grants: [],
-        participants: [...(publisherParticipant ? [publisherParticipant] : []), ...(reserved ? [reserved] : [])] };
+        participants: [...(publisherParticipant ? [publisherParticipant] : []), ...reservedBySlot.values()] };
       if (path === '/v1/discussions/created-opinion/participants') return answer(roster);
       if (path === '/v1/discussions/created-opinion/participants/invite' && body && typeof body === 'object') {
         const participant = Reflect.get(body, 'participant');
         if (participant?.kind === 'session' && participant.sessionId === sourceSession) {
           publisherParticipant = { participant, answerPolicy: Reflect.get(body, 'answerPolicy'), createdAt: 1 };
         } else if (participant?.kind === 'model' || participant?.kind === 'agent') {
-          reserved = { participant: { kind: 'model', participantSlotId: participant.participantSlotId },
-            launch: { ...(participant.launch ?? launch), permissionMode: 'read-only' }, sessionId: null, createdAt: 1, answerPolicy: 'when_addressed' };
+          reservedBySlot.set(participant.participantSlotId, { participant: { kind: 'model', participantSlotId: participant.participantSlotId },
+            launch: { ...(participant.launch ?? launch), permissionMode: 'read-only' }, sessionId: reservedBySlot.get(participant.participantSlotId)?.sessionId ?? null, createdAt: 1, answerPolicy: 'when_addressed' });
         }
         return answer({ discussionId: 'created-opinion', ownerAccountId: accountId, access: 'owner', grants: [], changed: true,
-          ...(reserved ? { modelParticipant: reserved } : {}) });
+          ...(reservedBySlot.has(participant?.participantSlotId) ? { modelParticipant: reservedBySlot.get(participant.participantSlotId) } : {}) });
       }
       throw new Error(`Unhandled fixture transport ${method} ${path}`);
     };
@@ -938,9 +959,12 @@ it.each([
         const { artifactId: againId } = await store.approvalsCreate({ request: askedAgain, serverId });
         await store.approvalsUpdate({ artifactId: againId, serverId, request: { ...askedAgain, status: 'approved',
           updatedAtMs: 2, decision: { kind: 'approve', decidedAtMs: 2, authority: 'present_user', decidingAccountId: accountId } } });
-        expect(await executor.replayApprovedApprovalRequest({ artifactId: againId, callerAuthority: 'present_user',
-          currentAccount: { accountId, serverId, serverIdentityId: home } })).toMatchObject({ ok: true, result: { status: 'executed' } });
-        expect(launchRequests).toHaveLength(1);
+        const retried = await executor.replayApprovedApprovalRequest({ artifactId: againId, callerAuthority: 'present_user',
+          currentAccount: { accountId, serverId, serverIdentityId: home } });
+        expect(retried, JSON.stringify({ retried, receiverResults })).toMatchObject({ ok: true, result: { status: 'executed' } });
+        // The reviewer whose answer was lost keeps its Session; only a place still empty starts one.
+        expect(launchRequests).toHaveLength(reviewerSlots.length);
+        expect(bornSessions.size).toBe(reviewerSlots.length);
         expect(new Set(creationIds)).toEqual(new Set(['opinion-create']));
         expect(messages.filter(message => message.localId === 'opinion-question')).toHaveLength(1);
         return null;
@@ -1039,7 +1063,8 @@ it.each([
       expect(localPreflightResult, failureContext).toBeDefined();
       expect(localPreflightResult, failureContext).not.toHaveProperty('errorCode');
     }
-    expect(launchRequests, failureContext).toMatchObject([{
+    expect(outcome, failureContext).toMatchObject({ status: 'executed', execution: { ok: true } });
+    expect(launchRequests, failureContext).toMatchObject(reviewerSlots.map(() => ({
       permissionMode: 'read-only',
       ...(admittedGuest ? { requesterSessionBootstrap: { attribution: {
         accountId, machineId: targetMachine, installationId: targetInstallation,
@@ -1047,13 +1072,13 @@ it.each([
       backendTarget: { kind: 'backend', backendId: reviewerTarget.identity.localId, sourceKind: 'built_in' },
       ...(choice === 'Claude Preset' ? { profileId: 'review-preset' } : {}),
       ...(choice === 'named model' ? { modelSelection: { ref: { modelId: 'fixture-codex' } } } : {}),
-    }]);
-    expect(outcome, failureContext).toMatchObject({ status: 'executed', execution: { ok: true } });
+      ...(choice === 'OpenCode fixture' ? { modelSelection: { ref: { modelId: 'guestbed/fixture' } } } : {}),
+    })));
     expect(messages.map(message => message.localId)).toEqual(['opinion-quote', 'opinion-question']);
     if (!encrypted) expect(messages[1]).toMatchObject({
       content: { t: 'plain', v: { parts: [
-        { t: 'mention', participant: { kind: 'session', sessionId: reviewerSession } },
-        { t: 'text', text: ' Check this' },
+        ...reviewerSlots.flatMap((id, index) => [{ t: 'mention', participant: { kind: 'session', sessionId: sessionBySlot.get(id) } },
+          { t: 'text', text: index === reviewerSlots.length - 1 ? ' Check this' : ' ' }]),
       ] } },
       replyTarget: { kind: 'message', messageId: quoteId },
     });

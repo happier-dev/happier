@@ -682,21 +682,27 @@ export async function readReviewedSessionActionCreation(input: Readonly<{
       || resource.data.discussion.creationLocalId !== derived.root.retry.creationLocalId) return refuseDiscussion('discussion_resource');
     const roster = DiscussionStoredParticipantsListResponseV1Schema.safeParse(await read(`/v1/discussions/${encodeURIComponent(discussionId)}/participants`));
     if (!roster.success || roster.data.discussionId !== discussionId || roster.data.ownerAccountId !== input.authorization.binding.accountId) return refuseDiscussion('discussion_resource');
-    const slot = roster.data.participants.find(participant => participant.participant.kind === 'model'
-      && participant.participant.participantSlotId === derived.reviewer.participantSlotId);
-    if (!slot || !('launch' in slot) || slot.answerPolicy !== 'when_addressed') return refuseDiscussion('discussion_slot');
     const reservation = input.reservedDiscussionParticipantLaunch
       ?? (wrapper.success ? wrapper.data.reservedDiscussionParticipantLaunch : undefined);
+    // Two reviewers can share one computer and folder. A sealed preflight belongs to the place that holds its launch.
+    const sealedPlace = !derived.spawn && reservation ? roster.data.participants.find(participant => 'launch' in participant
+      && modelParticipantLaunchesEqual(participant.launch, reservation.reserved))?.participant : undefined;
+    const reviewed = sealedPlace?.kind === 'model' ? readDiscussionSecondOpinionModelChildV1(derived.root, input.machineId, params,
+      input.method, sealedPlace.participantSlotId) : derived;
+    if (!reviewed) return refuseDiscussion('discussion_slot');
+    const slot = roster.data.participants.find(participant => participant.participant.kind === 'model'
+      && participant.participant.participantSlotId === reviewed.reviewer.participantSlotId);
+    if (!slot || !('launch' in slot) || slot.answerPolicy !== 'when_addressed') return refuseDiscussion('discussion_slot');
     const sealed = DiscussionSealedParticipantLaunchV1Schema.safeParse(slot.launch);
     const launch = sealed.success ? reservation?.launch : slot.launch;
     if (!launch || isDiscussionCrewParticipantLaunch(launch) || !('executionTarget' in launch)
       || (sealed.success
-        ? !reservation || !derived.matchesLaunch(sealed.data, reservation.reserved)
-          || !derived.spawn && !matchesDiscussionParticipantLaunchReservationV1(reservation, launch)
+        ? !reservation || !reviewed.matchesLaunch(sealed.data, reservation.reserved)
+          || !reviewed.spawn && !matchesDiscussionParticipantLaunchReservationV1(reservation, launch)
         : reservation !== undefined)) return refuseDiscussion('discussion_launch');
-    return derived.matchesLaunch({ ...launch, executionTarget: { ...launch.executionTarget,
-      serverId: derived.executionTarget.serverId } })
-      && !input.signal?.aborted ? admitted(derived.root, derived.spawn ?? params, slot.launch, reservation ?? launch)
+    return reviewed.matchesLaunch({ ...launch, executionTarget: { ...launch.executionTarget,
+      serverId: reviewed.executionTarget.serverId } })
+      && !input.signal?.aborted ? admitted(reviewed.root, reviewed.spawn ?? params, slot.launch, reservation ?? launch)
       : refuseDiscussion('discussion_launch');
   } catch (error) { rethrowRequesterHomeReadFailure(error); return null; }
 }

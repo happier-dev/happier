@@ -322,6 +322,33 @@ describe('Second opinion canonical Action composition', () => {
     expect(f.approvals).toHaveLength(1);
   });
 
+  it('starts two reviewers from the App as two requests, and neither again when the Post is repeated', async () => {
+    const reviewers = ['first-seat', 'second-seat'].map((participantSlotId): DiscussionSecondOpinionReviewerV1 => ({ participantSlotId,
+      selection: { kind: 'model', launch: { executionTarget: { serverId: 'home', machineId: 'colleague' }, directory: { kind: 'path', path: '/review' },
+        agentTarget: { kind: 'agent', identity: { pluginId: 'acme.agents', localId: 'reviewer' } }, configuration } } }));
+    let invited = 0;
+    const f = fixture({ reviewers, appStartsReviewers: true, publisherSessionId: 'source', publisherAudience: ['alice'], lostPost: true,
+      placeSessionId: () => [null, null, 'allocated-reviewer-1', 'allocated-reviewer-0'][invited++] ?? null,
+      deps: { sessionSendMessage: async ({ localId }) => ({ status: 'accepted', localId }) } });
+    const person = { ...f.context, runtimeAccountId: 'alice', serverIdentityId: 'physical-home', actionCaller: { kind: 'host' as const } };
+    const agent = { ...person, surface: 'agent' as const, authority: 'account_automation' as const, bypassApprovals: false,
+      actionCaller: { kind: 'session' as const, sessionId: 'source', starterDepth: 0, turnDepth: 0 },
+      actionRequestId: 'two-opinions', defaultSessionId: 'source', defaultSessionMachineId: 'machine',
+      actionsSettings: normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { 'discussion.second_opinion.start': ['agent'] } }) };
+    expect(await f.executor.execute('discussion.second_opinion.start', { ...request, reviewers, intent: 'ask', confirmedPreview: f.preview() }, agent))
+      .toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId: 'opinion-approval-1' } });
+    const post = () => f.executor.execute('approval.request.decide', { artifactId: 'opinion-approval-1', decision: 'approve' }, person);
+    const first = await post();
+    expect(first, JSON.stringify(first)).toMatchObject({ ok: false, errorCode: 'outcome_unknown' });
+    expect(f.births.map(birth => birth.creationKey)).toEqual(['first-seat', 'second-seat']);
+    const requestIds = f.births.map(birth => birth.context?.actionRequestId);
+    expect(requestIds).toEqual([expect.any(String), expect.any(String)]);
+    expect(new Set(requestIds).size).toBe(2);
+    const second = await post();
+    expect(second, JSON.stringify(second)).toMatchObject({ ok: true, result: { status: 'executed' } });
+    expect(f.births).toHaveLength(2);
+  });
+
   it('keeps one approval available while the asking Session is stopped, including after the reviewer has started', async () => {
     const reviewer: DiscussionSecondOpinionReviewerV1 = { participantSlotId: 'approved-seat', selection: { kind: 'model', launch: {
       executionTarget: { serverId: 'home', machineId: 'colleague' }, directory: { kind: 'path', path: '/review' },

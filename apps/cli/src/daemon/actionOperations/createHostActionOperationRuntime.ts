@@ -1,6 +1,7 @@
 import { BROWSER_VIEW_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
 import { ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema, isProjectCheckoutRemovalActionIdV1, isSessionSpawnNewActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { PROJECT_STARTER_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/projectStartersActionIdsV1';
+import { DISCUSSION_SECOND_OPINION_START_ACTION_ID_V1 } from '@happier-dev/protocol/discussions/idsV1';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { PROJECT_FINITE_ACTION_RPC_METHODS_V1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import { MACHINE_ADMIN_ACCESS_SET_ACTION_ID_V1 } from '@happier-dev/protocol/machines/adminAccessActionIdsV1';
@@ -391,7 +392,14 @@ export function createHostActionOperationRuntime(deps: Readonly<{
     // Each admitted archive transfer is signed separately. Its Workflow request identifies
     // the parent step, and Home can assign a new transport ID when relaying the signed call.
     const archiveRequestId = deploymentChildIdentity ? request.rpcContext?.workspaceSyncSourceExecution?.requestId : undefined;
-    const requestId = archiveRequestId || deploymentRequestId || request.actionRequestId?.trim()
+    const rootRequestId = request.actionRequestId?.trim();
+    // Every reviewer starts under the one signed Ask and keeps its request ID. Each reserved place is a start of its own.
+    const reviewerPlaceId = rootRequestId && isSessionSpawnNewActionIdV1(request.actionId)
+      && (request.actionContext ?? request.rpcContext)?.externalActionExecutionAuthorization?.binding.actionId === DISCUSSION_SECOND_OPINION_START_ACTION_ID_V1
+      ? readRequestId(request.actionId, request.input) : undefined;
+    const reviewerRequestId = rootRequestId && reviewerPlaceId
+      ? computeCanonicalDomainSeparatedDigest('happier-second-opinion-reviewer-start-v1', [rootRequestId, reviewerPlaceId]) : undefined;
+    const requestId = archiveRequestId || deploymentRequestId || reviewerRequestId || rootRequestId
       || readRequestId(request.actionId, request.input);
     const retainedOperation = request.actionId === DEPLOYMENT_TEARDOWN_ACTION_ID_V1 && requestId
       ? store.findByRequestIdentity(scope, request.actionId, requestId) : null;
@@ -513,7 +521,7 @@ export function createHostActionOperationRuntime(deps: Readonly<{
           ...(requesterWorkAttributionV1 ? { requesterWorkAttributionV1 } : {}),
           // Receipt correspondence is not a replacement for original-root correlation.
           ...(deploymentRequestId ? !retainedTeardown && request.actionRequestId ? { actionRequestId: request.actionRequestId } : {}
-            : actionRequestId ? { actionRequestId } : {}),
+            : reviewerRequestId ? { actionRequestId: rootRequestId } : actionRequestId ? { actionRequestId } : {}),
           ...(resumeActionRequest ? { resumeActionRequest } : {}),
           signal,
           ...(retainRequesterOperation ? { retainRequesterOperation } : {}),

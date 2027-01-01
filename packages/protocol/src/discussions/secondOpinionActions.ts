@@ -120,12 +120,14 @@ export function matchesDiscussionSecondOpinionReviewerLaunchV1(
 }
 
 export function readDiscussionSecondOpinionModelChildV1(rootInput: unknown, machineId: string, childInput: unknown,
-  method: string = RPC_METHODS.SESSION_SPAWN_NEW) {
+  method: string = RPC_METHODS.SESSION_SPAWN_NEW,
+  /** The place a preflight is for. Its folder alone doesn't tell two reviewers on one computer apart. */ participantSlotId?: string) {
   const root = DiscussionSecondOpinionStartInputV1Schema.safeParse(rootInput);
   if (!root.success || root.data.intent !== 'ask') return null;
   for (const reviewer of root.data.reviewers) {
   const { selection } = reviewer;
-  if (selection.kind === 'session' || !reviewer.participantSlotId) continue;
+  if (selection.kind === 'session' || !reviewer.participantSlotId
+    || participantSlotId !== undefined && reviewer.participantSlotId !== participantSlotId) continue;
   const placement = selection.kind === 'agent' ? selection.placement : selection.launch;
   const { executionTarget } = placement;
   if (executionTarget.machineId !== machineId) continue;

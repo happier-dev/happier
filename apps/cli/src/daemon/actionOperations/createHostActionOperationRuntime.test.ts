@@ -1739,6 +1739,28 @@ describe('finite host operation custody', () => {
       expect(launch).toHaveBeenCalledTimes(1);
     } finally { release.resolve(); await original.catch(() => undefined); }
   });
+  it('gives each reviewer of one signed second opinion its own start, and a repeated one the same start', async () => {
+    const runtime = createHostActionOperationRuntime({ machineId: 'guest', resolveAccountId: async () => 'requester' });
+    const started: unknown[] = [];
+    const start = (place: string, rootActionId: string, actionRequestId: string) => {
+      const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'test-proof', binding: {
+        accountId: 'requester', custodianAccountId: 'requester', serverIdentityId: 'home', principalId: 'principal', credentialId: 'credential',
+        grant: API_TOKEN_FULL_GRANT_V1, accountEncryptionMode: 'plain', installationId: 'installation', actionId: rootActionId, requestId: actionRequestId,
+        target: { kind: 'machine', machineId: 'guest' }, machineId: 'guest', requestEnvelopeDigest: 'a'.repeat(43) } });
+      return runtime.observeExecution({ actionId: 'session.spawn_new', actionRequestId, input: createPreparedSessionStart(place),
+        rpcContext: { externalActionExecutionAuthorization: authorization },
+        execute: async context => { started.push([place, context.actionRequestId]); return { ok: true as const, result: {
+          type: 'success' as const, disposition: 'created' as const, sessionId: `session-${place}`, executionTarget: { serverId: 'home', machineId: 'guest' },
+          organizationPlacement: { folderId: null, tagIds: [] }, initialInput: { status: 'notRequested' as const } } }; } });
+    };
+    for (const place of ['first', 'second', 'first']) {
+      expect(await start(place, 'discussion.second_opinion.start', 'ask')).toMatchObject({ ok: true, result: { sessionId: `session-${place}` } });
+    }
+    // The signed request itself is still the Ask.
+    expect(started).toEqual([['first', 'ask'], ['second', 'ask']]);
+    expect(await start('first', 'session.spawn_new', 'press')).toMatchObject({ ok: true });
+    expect(await start('second', 'session.spawn_new', 'press')).toMatchObject({ ok: false, errorCode: 'action_request_input_conflict' });
+  });
   it('propagates a terminal-only pre-acceptance failure without creating an orphan rejected observer', async () => {
     const runtime = createHostActionOperationRuntime({ machineId: 'guest', resolveAccountId: async () => 'requester',
       generateOperationId: () => 'precommit-failure' });
