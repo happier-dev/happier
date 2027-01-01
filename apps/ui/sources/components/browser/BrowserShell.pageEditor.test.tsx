@@ -81,14 +81,17 @@ function managedPageWithButton() {
         rect: { x: 1, y: 2, width: 30, height: 20 }, fallback: null, matchCount: 1, parents: [], previous: null, next: null, pageColors: [], linkAddress: null, imageAddress: null, sameParts: 1 };
     const written = createDeferred<unknown>(), nothingMore = new Promise<never>(() => {});
     const answers: Record<string, unknown> = { pick: { kind: 'picked', part }, write: { kind: 'writing' }, awaitWriting: written.promise, follow: nothingMore, hover: nothingMore };
+    const picked: unknown[] = [];
     const execute = async (_id: string, raw: unknown) => {
         const request = raw as BrowserDiagnosticsEvalRequestV1;
-        const command: { kind?: string } = JSON.parse(/document, (\{[^\n]*\})/u.exec(request.expression)?.[1] ?? '{}');
+        const command: { kind?: string; point?: unknown } = JSON.parse(/document, (\{[^\n]*\})/u.exec(request.expression)?.[1] ?? '{}');
+        if (command.kind === 'pick') picked.push(command.point);
         const reply = await (answers[command.kind ?? ''] ?? { kind: 'applied' });
         return { ok: true as const, result: BrowserDiagnosticsEvalResultV1Schema.parse({ v: 1, evalRequestId: request.evalRequestId, viewId: request.viewId,
             navigationGeneration: request.navigationGeneration, status: 'completed', tier: 'cdp', audited: true, result: { type: 'string', value: JSON.stringify(reply) } }) };
     };
     return {
+        picked,
         leave: (text: string) => written.resolve({ kind: 'written', text }),
         props: {
             browserDiagnostics: { state: createBrowserDiagnosticsUiStore(), executeForManagedDocument: (_scope, ...args) => execute(args[0], args[1]),
@@ -224,6 +227,18 @@ describe('changing a page in the Browser', () => {
         await vi.waitFor(() => expect(press.writing).toBe(true));
         await act(async () => { page.leave('Buy now'); });
         await vi.waitFor(() => expect(press.writing).toBe(false));
+    });
+
+    it.each([['moves and is sent smaller', 1, 960], ['is sent at the size of the page to a fine screen', 2, 1280]] as const)('finds what was pressed while the picture %s', async (_case, deviceScaleFactor, width) => {
+        windowSize.width = 1440;
+        vi.stubGlobal('HTMLInputElement', class {});
+        const page = managedPageWithButton();
+        const input = { ...page.props.streamedBrowserRuntime.input, viewport: { width: 1280, height: 800, deviceScaleFactor } };
+        const screen = await browser({ ...page.props, streamedBrowserRuntime: { ...page.props.streamedBrowserRuntime, input } });
+        await openEditor();
+        const press = screen.root.findByType(BrowserViewHost).props.onPagePress!;
+        await act(async () => { await press({ x: width / 2, y: width / 4 }, { width, height: width * 800 / 1280 }); });
+        await vi.waitFor(() => expect(page.picked).toEqual([{ x: 640, y: 320 }]));
     });
 
     it('leaves only the editor over a page the person has: no choice of browser and nobody to hand it back to', async () => {

@@ -114,7 +114,6 @@ import { GlassLivePictureBackdropContext } from '@/components/ui/glass/livePictu
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { createPageEditorSlot, PageEditorBelow, PageEditorChrome, PageEditorMount, PageEditorOverPage, PageEditorSide, type PageEditorHandle } from './pageEditor/PageEditorHost';
 import { PAGE_EDITOR_PANEL_WIDTH_PX } from './pageEditor/PageEditorPanel';
-import type { PageEditorPress } from '@/sync/domains/browser/pageEdits/types';
 import type { PageEditorMode } from './pageEditor/usePageEditorHost';
 import { usePageEditorRuntime } from './pageEditor/usePageEditorRuntime';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -127,7 +126,7 @@ import { BrowserViewHost } from './BrowserViewHost';
 import { CheckoutReachabilityLineView, useCheckoutReachability, type CheckoutMachineScope } from '@/components/workspaces/reachability/checkoutReachability';
 import { isDaemonAuthoritativeBrowserView, isManagedBrowserView } from '@/sync/domains/browser/control/commands';
 import type { BrowserOpenExternalAvailability } from '@/sync/domains/browser/actions/openExternal';
-import type { BrowserStreamedPageRect, BrowserStreamedSurfaceRuntime } from './adapters/BrowserStreamedTarget';
+import type { BrowserPagePress, BrowserStreamedPageRect, BrowserStreamedSurfaceRuntime } from './adapters/BrowserStreamedTarget';
 import { BrowserPluginActionPlacements } from './BrowserPluginActionPlacements';
 import { BrowserShellPresence, type BrowserShellAgentPresence } from './copresence/BrowserShellPresence';
 import { presentChromeTabEnd } from './copresence/chromeTabEndPresentation';
@@ -639,10 +638,17 @@ export function BrowserShell(props: Readonly<{
         if (mode && mode !== 'look') setGuestHover(null);
     }, []);
     // The press carries whether the person types on the page and whether the pointer is over it.
-    const pressPage = React.useMemo(() => Object.defineProperties((point: Parameters<PageEditorPress>[0]) => pageEditorRef.current?.press(point), {
+    // The editor measures in the page's own pixels; a moving page's picture is smaller, and a fine screen can get a coarse one.
+    const pressViewport = React.useRef(streamedChrome?.viewport);
+    pressViewport.current = streamedChrome?.viewport;
+    const pressPage = React.useMemo(() => Object.defineProperties((...[point, picture]: Parameters<BrowserPagePress>) => {
+        const viewport = pressViewport.current;
+        const scale = viewport ? viewport.width * viewport.deviceScaleFactor / picture.width : 1;
+        return pageEditorRef.current?.press({ x: point.x * scale, y: point.y * scale });
+    }, {
         writing: { get: () => pageEditorRef.current?.press.writing === true },
         pointer: { value: (inside: boolean) => pageEditorRef.current?.press.pointer?.(inside) },
-    }) as PageEditorPress, []);
+    }) as BrowserPagePress, []);
     const deploymentsEnabled = useFeatureEnabled('deployments');
     const { accountLifetime: pageEditorLifetime = null } = props;
     const pageEditorView = deploymentsEnabled && pageEditorLifetime && !annotating && activeView && isDaemonAuthoritativeBrowserView(activeView) ? activeView : null;
