@@ -981,7 +981,8 @@ describe('shared Session from a mounted bulk work command', () => {
             expect(nextTask).toBe(3);
             expect(sends.size, JSON.stringify(answers)).toBe(1);
             const [sent] = sends.values();
-            expect(sent).toMatchObject({ sessionId: 'session-a', attachments: [expect.anything(), expect.anything()] });
+            // Each issue is followed by the Task taken for it, so the Agent can return the right one.
+            expect(sent).toMatchObject({ sessionId: 'session-a', attachments: [{ value: { value: { entryRef: { entryId: '18' } } } }, { value: { value: { entryRef: { entryId: 'task-2' } } } }, { value: { value: { entryRef: { entryId: '19' } } } }, { value: { value: { entryRef: { entryId: 'task-3' } } } }] });
             expect(JSON.stringify(sent)).toContain('"entryId":"18"');
             expect(JSON.stringify(sent)).toContain('"entryId":"19"');
             expect(JSON.stringify(sent)).not.toContain('"entryId":"17"');
@@ -1007,7 +1008,8 @@ describe('shared Session from a mounted bulk work command', () => {
             expect(events).not.toContain('open');
             expect(sends.size).toBe(1);
             const [sent] = sends.values();
-            expect(sent).toMatchObject({ sessionId: 'session-a', attachments: [expect.anything()] });
+            // Each issue is followed by the Task taken for it, so the Agent can return the right one.
+            expect(sent).toMatchObject({ sessionId: 'session-a', attachments: [{ value: { value: { entryRef: { entryId: '18' } } } }, { value: { value: { entryRef: { entryId: 'task-2' } } } }] });
             expect(JSON.stringify(sent)).toContain('"entryId":"18"');
             expect(JSON.stringify(sent)).not.toContain('"entryId":"17"');
         }
