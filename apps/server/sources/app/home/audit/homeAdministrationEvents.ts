@@ -1,3 +1,4 @@
+import type { DerivedPlanFacts } from "@/app/billing/reconcileBilling";
 import { isServerFeatureEnabledForHome } from "@/app/features/catalog/serverFeatureGate";
 import { decodeKeysetCursorV1, encodeKeysetCursorV1, readKeysetCursorIdV1, readKeysetCursorTimeV1 } from '@happier-dev/protocol/pagination/keysetCursorV1';
 import { HOME_AUDIT_PAGE_LIMIT_DEFAULT_V1, HomeAdministrationTargetKindV1Schema, parseHomeAdministrationEventDetailV1, type HomeAdministrationActorKindV1, type HomeAdministrationEventDetailV1, type HomeAdministrationEventV1, type HomeAdministrationTargetKindV1, type HomeAuditListResultV1 } from '@happier-dev/protocol/home/governance';
@@ -56,21 +57,26 @@ export async function recordHomeAdministrationEventInTx(
     });
 }
 
-/** Return the newest retryable refund, using only the latest outcome for each Polar subscription. */
-export async function readHomePolarRefundRetrySubscriptionIdInTx(tx: Tx, accountId: string): Promise<string | undefined> {
+/** Return the newest retryable refund from the latest outcome for each non-live Polar subscription. */
+export async function readHomePolarRefundRetrySubscriptionIdInTx(
+    tx: Tx,
+    accountId: string,
+    providerCandidates: readonly Pick<DerivedPlanFacts, "source" | "subscriptionId">[],
+): Promise<string | undefined> {
     const action = "billing.plan.cancel";
     const events = await tx.homeAdministrationEvent.findMany({
         where: { action, targetKind: "account", targetId: accountId },
         orderBy: [{ at: "desc" }, { id: "desc" }],
         select: { summary: true },
     });
-    const seenSubscriptions = new Set<string>();
+    const excludedSubscriptions = new Set(providerCandidates.flatMap(({ source, subscriptionId }) =>
+        source === "polar" && subscriptionId !== undefined ? [subscriptionId] : []));
     for (const event of events) {
         const detail = parseHomeAdministrationEventDetailV1(action, event.summary);
         if (detail?.action !== action) return;
         const { subscriptionId, timing, refundStatus, refundReason } = detail.summary;
-        if (subscriptionId === undefined || seenSubscriptions.has(subscriptionId)) continue;
-        seenSubscriptions.add(subscriptionId);
+        if (subscriptionId === undefined || excludedSubscriptions.has(subscriptionId)) continue;
+        excludedSubscriptions.add(subscriptionId);
         if (timing === "now" && refundStatus === "refused"
             && refundReason !== "no_verified_order" && refundReason !== "already_refunded" && refundReason !== "ended_normally") return subscriptionId;
     }

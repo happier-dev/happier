@@ -376,13 +376,11 @@ export async function readHomeBillingPersonInTx(tx: Tx, input: Readonly<{
         return { now, ...(atPeriodEnd !== undefined ? { periodEnd: atPeriodEnd } : {}) };
     })() : undefined;
     const polarSubscriptionId = polar?.subscriptionId;
-    const retrySubscriptionId = await readHomePolarRefundRetrySubscriptionIdInTx(tx, account.accountId);
-    const retrySubscriptionLive = retrySubscriptionId !== undefined && provider.candidates.some(candidate =>
-        candidate.source === 'polar' && candidate.subscriptionId === retrySubscriptionId);
+    const retrySubscriptionId = await readHomePolarRefundRetrySubscriptionIdInTx(tx, account.accountId, provider.candidates);
     return { status: "ok", result: {
         accountId: account.accountId,
         ...(polarSubscriptionId ? { polarSubscriptionId } : {}),
-        ...(retrySubscriptionId && !retrySubscriptionLive ? { polarRefundRetrySubscriptionId: retrySubscriptionId } : {}),
+        ...(retrySubscriptionId ? { polarRefundRetrySubscriptionId: retrySubscriptionId } : {}),
         effective: { planId: account.effectivePlanId, source: account.effectivePlanSource,
             endsAt: account.effectivePlanEndsAt?.getTime() ?? null },
         manualGrant: manualGrant ? {
@@ -668,7 +666,8 @@ export async function prepareHomeBillingPlanCancellationInTx(tx: Tx, input: Home
     if (!actor || !resolveHomeGovernanceAuthority(actor).manageHomeSettings) {
         return { status: "rejected", code: "home_governance_forbidden" };
     }
-    const target = await tx.account.findUnique({ where: { id: input.accountId }, select: { id: true, planSource: true } });
+    const target = await tx.account.findUnique({ where: { id: input.accountId },
+        select: { id: true, ...providerPlanProjectionSelect } });
     if (!target) return { status: "rejected", code: "home_account_not_found" };
     const grantId = input.grantId;
     if (grantId !== undefined && (input.target === "polar" || input.subscriptionId !== undefined
@@ -679,7 +678,8 @@ export async function prepareHomeBillingPlanCancellationInTx(tx: Tx, input: Home
         if (input.target !== 'polar' || !input.refundLastOrder || input.timing === 'period_end') {
             return { status: "rejected", code: "home_billing_operation_unsupported" };
         }
-        const retrySubscriptionId = await readHomePolarRefundRetrySubscriptionIdInTx(tx, target.id);
+        const provider = await readProviderPlanCandidatesInTx(tx, target.id, input.now, target);
+        const retrySubscriptionId = await readHomePolarRefundRetrySubscriptionIdInTx(tx, target.id, provider.candidates);
         if (retrySubscriptionId !== input.retryRefundForSubscriptionId) {
             return { status: "rejected", code: "home_billing_provider_managed" };
         }

@@ -672,6 +672,7 @@ describe("Home billing mutations", () => {
         let boughtAgain = false;
         let originalScheduled = naturalEnd;
         let replacementScheduled = false;
+        let replacementRevokedAt: string | null = null;
         let failNextSubscriptionRead = false;
         let subscriptionReadOverride: (() => Response) | undefined;
         let endedElsewhere = false;
@@ -690,7 +691,9 @@ describe("Home billing mutations", () => {
                         ...(cancelled.length > 0 && failure === "lost-revoke-other-product-readback"
                             && { product_id: "other-product" }),
                     },
-                    ...(boughtAgain ? [{ ...replacement, cancel_at_period_end: replacementScheduled }] : []),
+                    ...(boughtAgain ? [{ ...replacement, cancel_at_period_end: replacementScheduled,
+                        ...(replacementRevokedAt && { status: "canceled", ended_at: replacementRevokedAt, canceled_at: replacementRevokedAt }),
+                    }] : []),
                 ]);
             }
             if (path === `/v1/subscriptions/${subscription.id}` && init?.method === "PATCH") {
@@ -711,6 +714,10 @@ describe("Home billing mutations", () => {
             }
             if (path.startsWith("/v1/subscriptions/") && init?.method === "DELETE") {
                 const firstRevoke = ++revokeRequests === 1;
+                if (path === `/v1/subscriptions/${replacement.id}`) {
+                    failNextSubscriptionRead = true;
+                    throw new DOMException("Timed out", "TimeoutError");
+                }
                 failNextSubscriptionRead = readbackUnavailable && firstRevoke;
                 if (revokeNotApplied && firstRevoke) throw new DOMException("Timed out", "TimeoutError");
                 if (naturalEnd) {
@@ -765,7 +772,7 @@ describe("Home billing mutations", () => {
                     return new Response("unreadable", { status: 201 });
                 }
                 providerRefunded++;
-                return Response.json({ id: "refund-retry-success", order_id, status: "succeeded",
+                return Response.json({ id: `refund-retry-success-${order_id}`, order_id, status: "succeeded",
                     amount: 1200, tax_amount: 200, currency: order.currency, created_at: order.created_at }, { status: 201 });
             }
             throw new Error(`unexpected Polar call: ${path}`);
@@ -777,8 +784,8 @@ describe("Home billing mutations", () => {
         enableAuthentication(typed);
         homeGovernanceRoutes(typed);
         try {
-            const post = (url: string, payload: object) => app.inject({ method: "POST", url,
-                headers: { authorization: `Bearer ${token}` }, payload: { accountId: target.id, ...payload },
+            const post = (url: string, payload: object, bearer = token) => app.inject({ method: "POST", url,
+                headers: { authorization: `Bearer ${bearer}` }, payload: { accountId: target.id, ...payload },
             });
             const cancel = (payload: object) => post("/v1/home/billing/plan/cancel", { target: "polar", refundLastOrder: true, ...payload });
             const shown = async () => {
@@ -1075,7 +1082,75 @@ describe("Home billing mutations", () => {
                 const reopened = await post("/v1/home/billing/people/get", {});
                 expect(reopened.statusCode, reopened.body).toBe(200);
                 expect(reopened.json().polarSubscriptionId).toBe(replacement.id);
-                expect.soft(reopened.json().polarRefundRetrySubscriptionId).toBe(subscription.id);
+                expect(reopened.json().polarRefundRetrySubscriptionId).toBe(subscriptionId);
+
+                const deferred = await cancel({ subscriptionId: replacement.id, timing: "now" });
+                expect(deferred.statusCode, deferred.body).toBe(409);
+                expect(deferred.json()).toEqual({ error: "plan_change_unconfirmed" });
+                expect(await history()).toMatchObject([
+                    { summary: { subscriptionId, refundStatus: "refused" } },
+                    { summary: { subscriptionId: replacement.id, timing: "period_end", refundStatus: "not_requested" } },
+                    { summary: { subscriptionId: replacement.id, timing: "now", refundStatus: "refused", refundReason: "provider_unavailable" } },
+                ]);
+
+                failNextSubscriptionRead = false;
+                const recovered = await post("/v1/home/billing/resync", {});
+                expect(recovered.statusCode, recovered.body).toBe(200);
+                const secondOwner = await db.account.create({ data: {
+                    publicKey: "billing-refund-retry-second-owner-bought-again", encryptionMode: "plain", homeRole: "owner",
+                } });
+                const secondToken = await auth.createToken(secondOwner.id, undefined, { signIn: { none: "readiness" },
+                    kind: "account", authority: "present_user",
+                    authenticationEvidence: [{ kind: "home_method", methodId: "key_challenge" }],
+                });
+                const readPerson = async () => {
+                    const response = await post("/v1/home/billing/people/get", {}, secondToken);
+                    expect(response.statusCode, response.body).toBe(200);
+                    return HomeBillingPersonGetResultV1Schema.parse(response.json());
+                };
+                const retry = (id: string) => post("/v1/home/billing/plan/cancel", {
+                    target: "polar", refundLastOrder: true, retryRefundForSubscriptionId: id,
+                }, secondToken);
+                const liveReplacement = await readPerson();
+                expect(liveReplacement).toMatchObject({ providerFactsVerified: true, polarSubscriptionId: replacement.id });
+                expect(liveReplacement.polarRefundRetrySubscriptionId).toBe(subscriptionId);
+                expect((await retry(replacement.id)).json()).toEqual({ error: "home_billing_provider_managed" });
+
+                const refunded = await retry(liveReplacement.polarRefundRetrySubscriptionId!);
+                expect(refunded.statusCode, refunded.body).toBe(200);
+                expect(HomeBillingPlanCancelResultV1Schema.parse(refunded.json())).toMatchObject({
+                    subscriptionId, refund: { status: "submitted", orderId: order.id, providerStatus: "succeeded" },
+                });
+                const settled = await readPerson();
+                expect(settled.polarSubscriptionId).toBe(replacement.id);
+                expect(settled.polarRefundRetrySubscriptionId).toBeUndefined();
+                expect((await retry(subscriptionId)).statusCode).toBe(409);
+                expect(refunds).toEqual([order.id, order.id]);
+                expect(cancelled).toEqual([subscriptionId]);
+                expect(revokeRequests).toBe(2);
+
+                const stillScheduled = await cancel({ subscriptionId: replacement.id, timing: "period_end", refundLastOrder: false });
+                expect(stillScheduled.statusCode, stillScheduled.body).toBe(200);
+                expect((await readPerson()).polarRefundRetrySubscriptionId).toBeUndefined();
+
+                const endedLate = await cancel({ subscriptionId: replacement.id, timing: "now" });
+                expect(endedLate.statusCode, endedLate.body).toBe(409);
+                expect(endedLate.json()).toEqual({ error: "plan_change_unconfirmed" });
+                failNextSubscriptionRead = false;
+                replacementRevokedAt = new Date().toISOString();
+                const refreshed = await post("/v1/home/billing/resync", {});
+                expect(refreshed.statusCode, refreshed.body).toBe(200);
+                const endedReplacement = await readPerson();
+                expect(endedReplacement.polarRefundRetrySubscriptionId).toBe(replacement.id);
+                const replacementRefund = await retry(endedReplacement.polarRefundRetrySubscriptionId!);
+                expect(replacementRefund.statusCode, replacementRefund.body).toBe(200);
+                expect(HomeBillingPlanCancelResultV1Schema.parse(replacementRefund.json())).toMatchObject({
+                    subscriptionId: replacement.id, refund: { status: "submitted", orderId: replacementOrder.id, providerStatus: "succeeded" },
+                });
+                expect((await readPerson()).polarRefundRetrySubscriptionId).toBeUndefined();
+                expect(refunds).toEqual([order.id, order.id, replacementOrder.id]);
+                expect(revokeRequests).toBe(3);
+                return;
             }
             const retryRefund = () => cancel({ retryRefundForSubscriptionId: first.json().subscriptionId });
             if (failure === "validation") {
@@ -1110,15 +1185,6 @@ describe("Home billing mutations", () => {
             expect(cancelled).toEqual([subscription.id]);
             expect(refunds).toEqual(retryable ? [order.id, order.id] : [order.id]);
             expect(providerRefunded).toBe(failure === "unproven-422" || failure === "unnamed-403" ? 0 : 1);
-            if (boughtAgain) {
-                expect((await retryRefund()).statusCode).toBe(409);
-                const reopened = await post("/v1/home/billing/people/get", {});
-                expect(reopened.statusCode, reopened.body).toBe(200);
-                expect(reopened.json().polarRefundRetrySubscriptionId).toBeUndefined();
-                expect(reopened.json().polarSubscriptionId).toBe(replacement.id);
-                expect(refunds).toEqual([order.id, order.id]);
-                expect(cancelled).toEqual([subscription.id]);
-            }
         } finally {
             vi.unstubAllGlobals();
             vi.unstubAllEnvs();
