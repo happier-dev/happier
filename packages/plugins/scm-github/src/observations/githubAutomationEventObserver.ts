@@ -97,6 +97,7 @@ import {
   type GithubOpenPreviewPullRequestCacheBoxV1,
 } from './githubPreviewHeadUpdates.js';
 import { GithubCiReadError } from '../actions/reads.js';
+import { githubPullRequestHeadOccurrenceId, isGithubPullRequestHeadOccurrenceId } from './githubWebhookNormalization.js';
 import type { GithubDeploymentWebhookWakeV1 } from '../webhookAction.js';
 import {
   readGithubRepositoryEventTimeline,
@@ -1088,7 +1089,7 @@ type GithubGroupProviderCandidateV1 =
   | Readonly<{ kind: 'repository'; polled: GithubRepositoryEventsPollResultV1<GithubRepositoryEventFactsV1>;
     previewHeads: PromiseSettledResult<Awaited<ReturnType<typeof readGithubPreviewHeadUpdates>>> | null;
     readPullRequest(number: number): Promise<unknown>;
-    readOpenPreviewPullRequest?: ReturnType<typeof createGithubOpenPreviewPullRequestReader> }>
+    readOpenPreviewPullRequest: ReturnType<typeof createGithubOpenPreviewPullRequestReader> }>
   | Readonly<{ kind: 'checks'; surface: Awaited<ReturnType<typeof readGithubPullRequestChecks>>; observationReceivedAt: number }>
   | Readonly<{ kind: 'deployment'; candidate: GithubDeploymentReviewCandidateV1 }>;
 
@@ -1152,7 +1153,6 @@ async function readGroupProviderCandidate(input: Readonly<{
     pullRequests.set(number, read);
     return read;
   };
-  if (polled.kind === 'notModified' && templates.length === 0) return { kind: 'repository', polled, previewHeads: null, readPullRequest };
   const readOpenPreviewPullRequest = createGithubOpenPreviewPullRequestReader(
     client,
     source.repository,
@@ -1165,6 +1165,101 @@ async function readGroupProviderCandidate(input: Readonly<{
       templates,
     })] as const);
   return { kind: 'repository', polled, previewHeads, readPullRequest, readOpenPreviewPullRequest };
+}
+
+function observesPullRequestHeads(source: GithubAutomationObservedSourceV1): boolean {
+  const { eventRef, filter, observationTransport } = source.definition;
+  if (source.previewTemplate || observationTransport.kind !== 'checkpointedPull'
+    || eventRef.localId !== GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestLifecycle) return false;
+  // Only an action clause can rule out every synchronize event before reading
+  // the PR. Admission still evaluates the complete saved filter.
+  return filter?.all.every(clause => clause.field !== '/pullRequest/action'
+    || (clause.op === 'eq' && clause.value === 'synchronize')
+    || (clause.op === 'in' && clause.values.includes('synchronize'))) ?? true;
+}
+
+type GithubOpenPullRequestsV1 = Awaited<ReturnType<ReturnType<typeof createGithubOpenPreviewPullRequestReader>['readAll']>>;
+
+function projectOpenPullRequestHeads(input: Readonly<{
+  source: GithubAutomationObservedSourceV1;
+  openPullRequests: PromiseSettledResult<GithubOpenPullRequestsV1> | undefined;
+  previous: GithubRepositoryEventsCursorV1 | undefined;
+  timeline: readonly PluginEventObservationV1[];
+  observedAtMs: number;
+}>): Readonly<{
+  heads: GithubRepositoryEventsCursorV1['openPullRequestHeads'];
+  observations: readonly PluginEventObservationV1[];
+  failure?: PromiseRejectedResult;
+}> {
+  if (input.openPullRequests === undefined) return { heads: undefined, observations: [] };
+  if (input.openPullRequests.status === 'rejected') {
+    return { heads: input.previous?.openPullRequestHeads, observations: [], failure: input.openPullRequests };
+  }
+  const observations: PluginEventObservationV1[] = [];
+  const heads: NonNullable<GithubRepositoryEventsCursorV1['openPullRequestHeads']>[number][] = [];
+  const prior = new Map(input.previous?.openPullRequestHeads?.map(pr => [pr.id, pr.headSha]));
+  const timelineOpens = new Set<string>();
+  const timelineHeads = new Map<string, Set<string>>();
+  for (const { payload } of input.timeline) {
+    if (!isRecord(payload) || !isRecord(payload.pullRequest)) continue;
+    const { id, action, headSha } = payload.pullRequest;
+    if (typeof id !== 'string') continue;
+    if (action === 'opened' || action === 'reopened') timelineOpens.add(id);
+    if (action !== 'synchronize' || typeof headSha !== 'string') continue;
+    const covered = timelineHeads.get(id) ?? new Set<string>();
+    covered.add(headSha);
+    timelineHeads.set(id, covered);
+  }
+  const { repositoryId, nameWithOwner } = input.source.repository;
+  const { pullRequests, unreadableIds } = input.openPullRequests.value;
+  let unreadable = unreadableIds.size > 0;
+  for (const { pullRequest, updatedAtMs } of pullRequests.values()) {
+    const { id, headSha } = pullRequest;
+    const previousHeadSha = prior.get(id);
+    if (updatedAtMs === null) {
+      unreadable = true;
+      if (previousHeadSha !== undefined) heads.push({ id, headSha: previousHeadSha });
+      prior.delete(id);
+      continue;
+    }
+    heads.push({ id, headSha });
+    prior.delete(id);
+    if (previousHeadSha === undefined || previousHeadSha === headSha
+      || timelineOpens.has(id) || timelineHeads.get(id)?.has(headSha)) continue;
+    const event = normalizeGithubAutomationEvent({ kind: 'pullRequestLifecycle',
+      repository: { repositoryId, nameWithOwner }, pullRequest });
+    observations.push({
+      eventRef: event.eventRef,
+      sourceInstanceId: input.source.definition.sourceInstanceId,
+      sourceContractVersion: input.source.definition.sourceContractVersion,
+      occurrenceId: githubPullRequestHeadOccurrenceId(repositoryId, pullRequest, previousHeadSha),
+      occurredAt: updatedAtMs,
+      observationReceivedAt: input.observedAtMs,
+      observedDelta: 1,
+      payload: event.payload,
+    });
+  }
+  for (const [id, headSha] of prior) {
+    if (unreadableIds.has(id) || unreadableIds.has(null)) heads.push({ id, headSha });
+  }
+  return {
+    heads, observations,
+    ...(unreadable ? { failure: { status: 'rejected', reason: new PluginError({ code: 'github_api_response_invalid' }) } } : {}),
+  };
+}
+
+// A comment or repository rename can change the evidence for an already admitted head
+// transition. Home still reports the conflict; this observer can checkpoint that transition.
+function checkpointOnPullRequestHeadConflict(observation: PluginEventObservationV1): true | undefined {
+  return isGithubPullRequestHeadOccurrenceId(observation.occurrenceId) ? true : undefined;
+}
+
+function withOpenPullRequestHeads(
+  cursor: GithubRepositoryEventsCursorV1,
+  heads: GithubRepositoryEventsCursorV1['openPullRequestHeads'],
+): GithubRepositoryEventsCursorV1 {
+  const { openPullRequestHeads: _previous, ...rest } = cursor;
+  return heads === undefined ? rest : { ...rest, openPullRequestHeads: heads };
 }
 
 function projectPreviewHeadObservations(input: Readonly<{
@@ -1390,22 +1485,40 @@ async function runObservedSource(input: Readonly<{
     const candidate = await input.readCandidate();
     if (candidate?.kind !== 'repository') throw new GithubRepositoryEventsSourceContractError('Repository candidate is unavailable');
     const polled = candidate.polled;
+    const readOpenPullRequests = async () => observesPullRequestHeads(input.source)
+      ? (await Promise.allSettled([candidate.readOpenPreviewPullRequest.readAll()]))[0] : undefined;
     input.context.signal.throwIfAborted();
     // The response completion is the provider receipt fact. Do not reuse the
     // cycle-start time when persisting a timeline continuity horizon.
     const observedAtMs = readObserverNow(input.now);
     const nextEligibleAt = addDelay(observedAtMs, polled.pollIntervalMs ?? input.defaultPollIntervalMs);
+    const reportRepositoryStatus = (
+      headFailure: PromiseRejectedResult | undefined,
+      state: 'observing' | 'baselined',
+      lastDispositionAt?: number,
+    ) => reportSourceStatus({
+      context: input.context,
+      source: input.source,
+      state,
+      code: 'none',
+      lastObservedAt: observedAtMs,
+      ...(lastDispositionAt === undefined ? {} : { lastDispositionAt }),
+      ...(headFailure === undefined ? {} : failureStatus(headFailure.reason, observedAtMs)),
+    });
 
     if (existing === null) {
       if (polled.kind !== 'events') {
         throw new GithubRepositoryEventsHistoryGapError('GitHub repository Events baseline was unexpectedly not modified');
       }
-      const baseline = createGithubRepositoryEventsBaseline({
+      const heads = projectOpenPullRequestHeads({
+        source: input.source, openPullRequests: await readOpenPullRequests(), previous: undefined, timeline: [], observedAtMs,
+      });
+      const baseline = withOpenPullRequestHeads(createGithubRepositoryEventsBaseline({
         observationStartsAtMs: observedAtMs,
         observedAtMs,
         events: polled.events,
         etag: polled.etag,
-      });
+      }), heads.heads);
       const disposition = await processCheckpointedPluginEventAttemptV1({
         context: input.context, definitions: [input.source.definition], observations: [], complete: true, isCurrent: input.isDefinitionCurrent,
         save: async () => { await putCheckpointRow(collection, createCheckpointRow({
@@ -1415,14 +1528,7 @@ async function runObservedSource(input: Readonly<{
       });
       if (disposition.kind !== 'checkpointSafe') return sourceCycleResult(input.sourceKey, addDelay(observedAtMs, input.retryDelayMs));
       input.context.signal.throwIfAborted();
-      await reportSourceStatus({
-        context: input.context,
-        source: input.source,
-        state: 'baselined',
-        code: 'none',
-        lastObservedAt: observedAtMs,
-        lastDispositionAt: observedAtMs,
-      });
+      await reportRepositoryStatus(heads.failure, 'baselined', observedAtMs);
       return sourceCycleResult(input.sourceKey, nextEligibleAt);
     }
 
@@ -1433,31 +1539,29 @@ async function runObservedSource(input: Readonly<{
         observedAtMs,
         priorSeenPreviewSyncIds: new Set(existing.cursor.seenPreviewSyncIds ?? []),
       });
-      const checkpoint = withGithubRepositoryEventsPreviewSyncIds(
+      const heads = projectOpenPullRequestHeads({
+        source: input.source, openPullRequests: await readOpenPullRequests(), previous: existing.cursor, timeline: [], observedAtMs,
+      });
+      const checkpoint = withOpenPullRequestHeads(withGithubRepositoryEventsPreviewSyncIds(
         reuseGithubRepositoryEventsCheckpointOnNotModified(existing.cursor, observedAtMs),
         preview.activeOccurrenceIds,
-      );
+      ), heads.heads);
+      const observations = [...preview.observations, ...heads.observations];
       // A 304 is still a completed observation. Its new continuity horizon
       // must be CAS-persisted even when no template field changed.
       const retained = existing;
       const disposition = await processCheckpointedPluginEventAttemptV1({
-        context: input.context, definitions: [input.source.definition], observations: preview.observations, complete: true, isCurrent: input.isDefinitionCurrent,
+        context: input.context, definitions: [input.source.definition], observations, complete: true, isCurrent: input.isDefinitionCurrent,
+        checkpointOnOccurrenceConflict: checkpointOnPullRequestHeadConflict,
         save: async () => { await collection.put(createCheckpointRow({
           source: input.source, cursor: checkpoint,
-          lastContiguousOccurrenceId: retained.row.value.payload.lastContiguousOccurrenceId,
+          lastContiguousOccurrenceId: heads.observations.at(-1)?.occurrenceId ?? retained.row.value.payload.lastContiguousOccurrenceId,
           baseline: retained.row.value.payload.baseline,
         }), { expectedRevision: retained.row.revision, signal: input.context.signal }); },
       });
       if (disposition.kind !== 'checkpointSafe') return sourceCycleResult(input.sourceKey, addDelay(observedAtMs, input.retryDelayMs));
       input.context.signal.throwIfAborted();
-      await reportSourceStatus({
-        context: input.context,
-        source: input.source,
-        state: 'observing',
-        code: 'none',
-        lastObservedAt: observedAtMs,
-        ...(preview.observations.length > 0 ? { lastDispositionAt: observedAtMs } : {}),
-      });
+      await reportRepositoryStatus(heads.failure, 'observing', observations.length > 0 ? observedAtMs : undefined);
       return sourceCycleResult(input.sourceKey, nextEligibleAt);
     }
 
@@ -1504,7 +1608,7 @@ async function runObservedSource(input: Readonly<{
     const openPreviewCache = new Map<string, boolean>();
     // A close doesn't need the open pull request list. What does need it stays unread, and the checkpoint with it.
     const failedOpenReads: unknown[] = [];
-    if (template && candidate.readOpenPreviewPullRequest) {
+    if (template) {
       const previewChecks = new Map<string, readonly [number, string]>();
       for (const observation of matchingObservations) {
         if ('pullRequest' in observation.payload && 'action' in observation.payload.pullRequest) {
@@ -1524,7 +1628,7 @@ async function runObservedSource(input: Readonly<{
             input.context.signal.throwIfAborted();
             const [key, [number, id]] = entries[nextIndex++]!;
             try {
-              openPreviewCache.set(key, Boolean(await candidate.readOpenPreviewPullRequest!(number, id)));
+              openPreviewCache.set(key, Boolean(await candidate.readOpenPreviewPullRequest(number, id)));
             } catch (error) {
               input.context.signal.throwIfAborted();
               failedOpenReads.push(error);
@@ -1534,7 +1638,7 @@ async function runObservedSource(input: Readonly<{
       }
     }
     for (const observation of matchingObservations) {
-      if (template && candidate.readOpenPreviewPullRequest && 'pullRequest' in observation.payload
+      if (template && 'pullRequest' in observation.payload
         && 'action' in observation.payload.pullRequest) {
         const { action, id, number } = observation.payload.pullRequest;
         // The timeline records past activity. Only a still-open PR can start Preview work.
@@ -1548,28 +1652,26 @@ async function runObservedSource(input: Readonly<{
         observationReceivedAt: observedAtMs, observedDelta: 1, payload: observation.payload,
       });
     }
-    observations.push(...preview.observations);
+    const heads = projectOpenPullRequestHeads({
+      source: input.source, openPullRequests: await readOpenPullRequests(), previous: existing.cursor, timeline: observations, observedAtMs,
+    });
+    observations.push(...preview.observations, ...heads.observations);
     const retained = existing;
     const disposition = await processCheckpointedPluginEventAttemptV1({
       context: input.context, definitions: [input.source.definition], observations, complete: failedOpenReads.length === 0, isCurrent: input.isDefinitionCurrent,
+      checkpointOnOccurrenceConflict: checkpointOnPullRequestHeadConflict,
       save: async () => { await collection.put(createCheckpointRow({
         source: input.source,
-        cursor: withGithubRepositoryEventsPreviewSyncIds(classified.checkpoint, preview.activeOccurrenceIds),
-        lastContiguousOccurrenceId: projected.at(-1)?.occurrenceId ?? retained.row.value.payload.lastContiguousOccurrenceId,
+        cursor: withOpenPullRequestHeads(withGithubRepositoryEventsPreviewSyncIds(classified.checkpoint, preview.activeOccurrenceIds), heads.heads),
+        lastContiguousOccurrenceId: heads.observations.at(-1)?.occurrenceId
+          ?? projected.at(-1)?.occurrenceId ?? retained.row.value.payload.lastContiguousOccurrenceId,
         baseline: retained.row.value.payload.baseline,
       }), { expectedRevision: retained.row.revision, signal: input.context.signal }); },
     });
     if (failedOpenReads.length > 0) throw failedOpenReads[0];
     if (disposition.kind !== 'checkpointSafe') return sourceCycleResult(input.sourceKey, addDelay(observedAtMs, input.retryDelayMs));
     if (failedPreviewRead) throw failedPreviewRead.reason;
-    await reportSourceStatus({
-      context: input.context,
-      source: input.source,
-      state: 'observing',
-      code: 'none',
-      lastObservedAt: observedAtMs,
-      lastDispositionAt: observedAtMs,
-    });
+    await reportRepositoryStatus(heads.failure, 'observing', observedAtMs);
     return sourceCycleResult(input.sourceKey, nextEligibleAt);
   } catch (error) {
     if (input.context.signal.aborted) throw error;

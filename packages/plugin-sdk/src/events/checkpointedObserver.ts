@@ -87,6 +87,8 @@ export type PluginCheckpointedEventAttemptProcessingV1 = Readonly<{
     definitions: readonly PluginCheckpointedEventSourceDefinitionV1[];
     observations: readonly PluginEventObservationV1[];
     complete: boolean;
+    /** Opt in when the observer can prove the occurrence key identifies the same source fact across attempts. */
+    checkpointOnOccurrenceConflict?: (observation: PluginEventObservationV1) => true | undefined;
     isCurrent(): Promise<boolean>;
     save(disposition: PluginEventDispositionV1): Promise<void>;
 }>;
@@ -142,7 +144,8 @@ async function processCheckpointedAttempt(
         for (const scope of scopes.values()) {
             pendingObservations?.set(occurrenceKey, null);
             const disposition = await admitPluginEventObservationUnderScopeV1(accountedObservation, input.context, scope, selected, {
-                reportCatalogCurrent: false, checkpointOnOccurrenceConflict,
+                reportCatalogCurrent: false,
+                checkpointOnOccurrenceConflict: checkpointOnOccurrenceConflict ?? input.checkpointOnOccurrenceConflict?.(observation),
             });
             if (disposition.admissions !== undefined) admissions.push(...disposition.admissions);
             if (disposition.kind !== 'checkpointSafe') return { ...disposition, admissions };

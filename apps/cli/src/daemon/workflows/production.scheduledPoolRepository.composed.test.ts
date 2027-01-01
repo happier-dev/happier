@@ -43,6 +43,13 @@ import { seedTestServerProfile } from '@/testkit/serverProfiles';
 import { withdrawActiveProjectAccountRowsSnapshot } from '@/workspaces/projectAccountRows';
 import { createProjectAccountRowsHttpBoundary } from '@/workspaces/projectAccountRows.testkit';
 import { createProjectSetupTrustClient } from '@/workspaces/projectSetup/projectSetupTrust';
+import { AutomationEventAdmitInputV1Schema, AutomationEventSourcesListInputV1Schema } from '@happier-dev/protocol/automations/automationActionSpecsV1';
+import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import type { BackgroundServiceContext } from '@happier-dev/plugin-sdk/background-services';
+import { createPluginHttpFixture } from '@happier-dev/plugin-sdk/testing';
+import { createGithubAutomationEventCheckpointedPullObserver } from '../../../../../packages/plugins/scm-github/src/observations/githubAutomationEventObserver';
+import type { GithubAutomationEventCheckpointRowV1 } from '../../../../../packages/plugins/scm-github/src/observations/githubAutomationEventCheckpoint';
+import { GITHUB_AUTOMATION_REPOSITORY_EVENT_BACKGROUND_SERVICE_ID, GITHUB_AUTOMATION_REPOSITORY_SOURCE_ATTEMPT_ACTION_ID } from '../../../../../packages/plugins/scm-github/src/observations/githubProviderContracts';
 import { normalizeGithubWebhookDelivery } from '../../../../../packages/plugins/scm-github/src/observations/githubWebhookNormalization';
 import { GITHUB_AUTOMATION_EVENT_LOCAL_IDS } from '../../../../../packages/plugins/scm-github/src/githubAutomationEvents';
 import type { Fastify } from '../../../../server/sources/app/api/types';
@@ -95,6 +102,92 @@ function pullRequestOccurrence(occurredAt: number, head: string, base: string | 
     occurrenceId: observation.occurrenceId, payload: observation.payload,
     sourceSelectorId: '9d5af559-2c82-4c22-b6a0-ecabce38a631' };
 }
+/** Stand in for GitHub HTTP and the Home that stores and delivers the observer's admitted events. */
+function createForkPollingFixture(base: string) {
+  const repository = { id: 77, full_name: 'octocat/selected' };
+  const pluginId = 'happier.scm.forge.github';
+  const selector = '9d5af559-2c82-4c22-b6a0-ecabce38a631';
+  const materialization = { pluginId, machineId, materializationId: 'github-observer' };
+  const defineContribution = (kind: string, id: string) => ({ id, qualifiedId: `${pluginId}/${kind}/${id}` });
+  const contribution = defineContribution('backgroundServices', GITHUB_AUTOMATION_REPOSITORY_EVENT_BACKGROUND_SERVICE_ID);
+  const source = { automationId: 'nightly', triggerId, triggerRevision: 1,
+    eventRef: { pluginId, localId: GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestLifecycle },
+    sourceInstanceId: 'github:repository:77', sourceSelectorId: selector, sourceContractVersion: 1,
+    sourceConfig: { v: 1, repository: { v: 1, repositoryId: '77', owner: 'octocat', name: 'selected', nameWithOwner: repository.full_name },
+      credentialRef: { service: { pluginId, localId: 'github-account' }, accountId: 'stub' } },
+    observationTransport: { kind: 'checkpointedPull', watcherMaterializationRef: materialization },
+    filter: null, maximumObservationAgeMs: null };
+  let now = 1_000;
+  let head: string | null = null;
+  let opened: string | null = null;
+  let row: { rowId: string; revision: number; value: GithubAutomationEventCheckpointRowV1 } | null = null;
+  const evidence: ReturnType<typeof pullRequestOccurrence>[] = [];
+  const observer = createGithubAutomationEventCheckpointedPullObserver({ now: () => now });
+  const person = { id: 101, login: 'contributor', type: 'User' };
+  const pull = (sha: string) => ({
+    id: 455, number: 33, state: 'open', draft: false, user: person, updated_at: new Date(now - 1).toISOString(),
+    head: { sha, ref: 'review', repo: { id: 88, full_name: 'contributor/selected' } },
+    base: { sha: base, ref: 'main', repo: repository },
+  });
+  const collection = {
+    get: async () => row,
+    query: async () => ({ rows: row ? [row] : [], changeCursor: 0 }),
+    put: async (value: GithubAutomationEventCheckpointRowV1, options: { expectedRevision: number | 'absent' }) => {
+      expect(options.expectedRevision).toEqual(row?.revision ?? 'absent');
+      return row = { rowId: value.id, revision: (row?.revision ?? 0) + 1, value };
+    },
+  };
+  const context = {
+    plugin: { id: pluginId, version: '0.0.0' }, contribution, surface: 'background', materialization,
+    signal: new AbortController().signal,
+    services: {
+      events: { host: { subscribe: () => ({ dispose() {} }) } },
+      connectedAccounts: { materialize: async () => ({ kind: 'httpHeaders', headers: { Authorization: 'Bearer fixture' } }) },
+      storage: { account: { collection: () => collection } },
+      http: createPluginHttpFixture({ async request({ url, headers }) {
+        const path = new URL(url).pathname;
+        const response = (value: unknown, etag?: string) => ({
+          status: 200, headers: etag ? { etag } : {}, body: new TextEncoder().encode(JSON.stringify(value)),
+        });
+        if (path === '/repos/octocat/selected/pulls') return response(head === null ? [] : [pull(head)]);
+        expect(path).toBe('/repos/octocat/selected/events');
+        const etag = opened ? 'opened' : 'empty';
+        if (headers?.['If-None-Match'] === etag) return { status: 304, headers: {}, body: new Uint8Array() };
+        return response(opened === null ? [] : [{
+          id: '108', type: 'PullRequestEvent', created_at: new Date(now - 1).toISOString(),
+          repo: { id: 77, name: repository.full_name }, actor: person,
+          payload: { action: 'opened', pull_request: pull(opened) },
+        }], etag);
+      } }),
+      actions: { async execute(action: unknown, input: unknown) {
+        if (action === 'automation.event.sources.list') {
+          return AutomationEventSourcesListInputV1Schema.parse(input).knownRevision === '1'
+            ? { kind: 'unchanged', revision: '1' } : { kind: 'page', revision: '1', nextCursor: null, definitions: [source] };
+        }
+        if (action === 'automation.event.source.status.report') return {};
+        if (action === 'automation.event.admit') {
+          const { eventRef, occurrenceId, occurredAt, payload } = AutomationEventAdmitInputV1Schema.parse(input);
+          evidence.push({ v: 1, kind: 'pluginEvent', eventRef, occurrenceId, occurredAt, payload, sourceSelectorId: selector });
+          return { results: [{ kind: 'admitted', runId: randomUUID(), checkpointSafe: true }] };
+        }
+        expect(action).toEqual({ pluginId, localId: GITHUB_AUTOMATION_REPOSITORY_SOURCE_ATTEMPT_ACTION_ID });
+        return await observer.runSourceAttempt(input, {
+          ...context, surface: 'plugin', invokedAtMs: now,
+          contribution: defineContribution('actions', GITHUB_AUTOMATION_REPOSITORY_SOURCE_ATTEMPT_ACTION_ID),
+          caller: { kind: 'plugin', pluginId, contribution, originSurface: 'background', materialization,
+            occurrenceId: 'observe-fork', sourceCustody: { kind: 'managed', immutableGenerationId: 'test', installSource: 'npm' } },
+        } as unknown as PluginInvocationContext);
+      } },
+    },
+  } as unknown as BackgroundServiceContext;
+  return { evidence, async poll(nextHead: string | null) {
+    if (head === null) opened = nextHead;
+    head = nextHead;
+    await observer.runCycle(context);
+    now += 60_000;
+  } };
+}
+
 let releaseHome = () => {};
 
 /** One enrolled computer of a Machine Pool, claiming the Runs that a guest's schedule or event trigger starts. */
@@ -506,9 +599,15 @@ describe.skipIf(process.platform === 'win32')('a pull request that runs a reposi
     runGit(directory, ['add', '.happier', 'pr-head.txt']);
     runGit(directory, ['commit', '-m', 'Fork commit']);
     const head = runGit(directory, ['rev-parse', 'HEAD']).trim();
-    const occurrence = pullRequestOccurrence(33, head, base, true);
+    const polling = createForkPollingFixture(base);
+    await polling.poll(null);
+    expect(polling.evidence).toEqual([]);
+    await polling.poll(head);
+    expect(polling.evidence).toHaveLength(1);
+    const occurrence = polling.evidence[0]!;
+    expect(occurrence.payload).toMatchObject({ pullRequest: { number: 33, action: 'opened', headSha: head } });
     const before = runGit(directory, ['worktree', 'list', '--porcelain']);
-    const result = await computer.tick(33, undefined, occurrence, waiting => {
+    const result = await computer.tick(occurrence.occurredAt, undefined, occurrence, waiting => {
       expect(waiting).toMatchObject({ state: 'waiting_for_review' });
       expect(runGit(directory, ['worktree', 'list', '--porcelain'])).toBe(before);
       runGit(directory, ['commit', '--allow-empty', '-m', 'New checkout revision']);
@@ -521,6 +620,15 @@ describe.skipIf(process.platform === 'win32')('a pull request that runs a reposi
       ?.[0]?.slice('worktree '.length);
     expect(worktree).toBeDefined();
     await expect(readFile(join(worktree!, 'nightly-marker.txt'), 'utf8')).resolves.toBe('base suite:fork');
+    const nextHead = runGit(directory, ['rev-parse', 'HEAD']).trim();
+    await polling.poll(nextHead);
+    expect(polling.evidence).toHaveLength(2);
+    const changed = polling.evidence[1]!;
+    expect(changed.payload).toMatchObject({ pullRequest: { number: 33, action: 'synchronize', headSha: nextHead } });
+    expect(changed.occurrenceId).not.toBe(occurrence.occurrenceId);
+    const next = await computer.tick(changed.occurredAt, undefined, changed);
+    expect(next.outcome).toMatchObject({ state: 'waiting_for_review' });
+    expect(next.envelope).toBeNull();
   });
 });
 

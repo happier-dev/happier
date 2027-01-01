@@ -18,6 +18,10 @@ const GithubRepositoryEventsCursorV1Schema = defineProtocolObject({
   seenEventIds: defineProtocolArray(defineProtocolString()),
   etag: defineProtocolString().nullable(),
   seenPreviewSyncIds: defineProtocolArray(defineProtocolString()).optional(),
+  openPullRequestHeads: defineProtocolArray(defineProtocolObject({
+    id: defineProtocolString(),
+    headSha: defineProtocolString(),
+  }, { policy: 'closed' })).optional(),
 }, { policy: 'closed' });
 
 export type GithubRepositoryEventsCursorV1 = ReturnType<typeof GithubRepositoryEventsCursorV1Schema.parse>;
@@ -95,6 +99,7 @@ export function parseGithubRepositoryEventsCursor(value: unknown): GithubReposit
     seenEventIds: Object.freeze(seenEventIds),
     etag: current.etag,
     ...(seenPreviewSyncIds === undefined ? {} : { seenPreviewSyncIds }),
+    ...(current.openPullRequestHeads === undefined ? {} : { openPullRequestHeads: current.openPullRequestHeads }),
   });
   validateCursor(cursor);
   return cursor;

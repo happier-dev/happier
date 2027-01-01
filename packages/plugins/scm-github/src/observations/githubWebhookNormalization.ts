@@ -7,6 +7,7 @@ import {
   type GithubAutomationEventPayloadV1,
   type GithubAutomationEventRefV1,
 } from '../githubAutomationEvents.js';
+import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/plugin-sdk';
 import { normalizeScmHostingRepositoryIdentity } from '@happier-dev/plugin-sdk/scm';
 import { readGithubRepositoryRouteFromApiUrl } from '../triage/mapping/entry.js';
 import { readGithubEventAssigneeLogin, readGithubEventLabelName, readGithubWorkItemEventMetadata } from './githubWorkItemEventMetadata.js';
@@ -257,9 +258,27 @@ export function normalizeGithubPullRequestLifecycle(
   });
 }
 
+const PULL_REQUEST_HEAD_OCCURRENCE_PREFIX = 'github:pull-request-head:';
+
+/** Both transports identify a change by the PR and the two commits it moved between. */
+export function githubPullRequestHeadOccurrenceId(
+  repositoryId: string,
+  pullRequest: Pick<GithubPullRequestLifecycleV1, 'id' | 'headSha'>,
+  previousHeadSha: string,
+): string {
+  return PULL_REQUEST_HEAD_OCCURRENCE_PREFIX + computeCanonicalDomainSeparatedDigest('happier.github.pull-request-head.v1', [
+    repositoryId, pullRequest.id, previousHeadSha.toLowerCase(), pullRequest.headSha.toLowerCase(),
+  ]);
+}
+
+export function isGithubPullRequestHeadOccurrenceId(occurrenceId: string): boolean {
+  return occurrenceId.startsWith(PULL_REQUEST_HEAD_OCCURRENCE_PREFIX);
+}
+
 function createAutomationWebhookObservation(params: Readonly<{
   repository: Readonly<{ id: string; nameWithOwner: string }>;
   providerDeliveryId: string;
+  occurrenceId?: string;
   occurredAtMs: number;
   facts: GithubAutomationEventFactsV1;
 }>): GithubAutomationWebhookObservationV1 {
@@ -267,7 +286,7 @@ function createAutomationWebhookObservation(params: Readonly<{
   return Object.freeze({
     eventRef: normalized.eventRef,
     sourceInstanceId: `github:repository:${params.repository.id}`,
-    occurrenceId: `github:repository:${params.repository.id}:delivery:${params.providerDeliveryId}`,
+    occurrenceId: params.occurrenceId ?? `github:repository:${params.repository.id}:delivery:${params.providerDeliveryId}`,
     occurredAtMs: params.occurredAtMs,
     payload: normalized.payload,
   });
@@ -412,8 +431,12 @@ export function normalizeGithubWebhookDelivery(input: Readonly<{
       const timestampField = pullRequest.action === 'opened' ? 'created_at'
         : pullRequest.action === 'merged' ? 'merged_at'
           : pullRequest.action === 'closed' ? 'closed_at' : 'updated_at';
+      const occurredAtMs = readTimestamp(rawPullRequest, timestampField);
       automationEvents.push(createAutomationWebhookObservation({ repository, providerDeliveryId: input.providerDeliveryId,
-        occurredAtMs: readTimestamp(rawPullRequest, timestampField),
+        ...(payload.action === 'synchronize' && typeof payload.before === 'string'
+          && /^[a-f0-9]{40}$/i.test(payload.before)
+          ? { occurrenceId: githubPullRequestHeadOccurrenceId(repository.id, pullRequest, payload.before) } : {}),
+        occurredAtMs,
         facts: { kind: 'pullRequestLifecycle', repository: eventRepository(repository), pullRequest },
       }));
     }
