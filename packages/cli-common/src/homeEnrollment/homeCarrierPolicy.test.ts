@@ -301,6 +301,26 @@ describe('acquireHomeCarrierByPolicy', () => {
     }
   });
 
+  it.each(['rejected', 'expired', 'key_mismatch'])('cancels the Iroh dial after a later HTTPS certificate refusal (%s)', async reason => {
+    const outage = new Error('HTTPS unreachable');
+    const refusal = Object.assign(new Error('Client certificate refused'), { code: 'client_certificate_unavailable', reason });
+    const classification = { fallbackAllowed: false };
+    let cancelled = false;
+    const result = await acquireHomeCarrierByPolicy({
+      descriptor, preferredTransport: 'iroh',
+      acquireIroh: async ({ signal }) => {
+        return await new Promise((_resolve, reject) => {
+          signal?.addEventListener('abort', () => { cancelled = true; reject(signal.reason); }, { once: true });
+        });
+      },
+      classifyFailure: error => error === outage ? { fallbackAllowed: true } : classification,
+      probeApplicationOrigin: async () => { throw outage; },
+      waitForApplicationOrigin: async () => { throw refusal; },
+    });
+    expect(result).toEqual({ kind: 'fail_closed', error: refusal, fallbackAllowed: false, classification });
+    expect(cancelled).toBe(true);
+  });
+
   it('settles unavailable after both declared carriers fail instead of selecting the failed HTTPS origin again', async () => {
     const irohFailure = new Error('Iroh unavailable');
     await expect(acquireHomeCarrierByPolicy({

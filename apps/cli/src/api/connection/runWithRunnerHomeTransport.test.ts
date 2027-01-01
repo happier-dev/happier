@@ -1,5 +1,5 @@
 import { createEphemeralTlsServerFixture } from '../../../../../packages/tests/src/testkit/tls/ephemeralTlsServerFixture.mjs';
-import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { createAccountEncryptionCurrentnessFixture, createPlainSessionFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { getCACertificates, setDefaultCACertificates } from 'node:tls';
 import { createServer as createHttpsServer } from 'node:https';
 import { readFile } from 'node:fs/promises';
@@ -7,13 +7,24 @@ import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabil
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createServer, type RequestListener, type Server } from 'node:http';
 import { createServer as createTcpServer, type AddressInfo, type Socket } from 'node:net';
+import { Server as SocketIoServer, type Socket as HomeSocket } from 'socket.io';
+import { createTestApiSessionClient } from '@/testkit/backends/createTestApiSessionClient';
+import {
+  createSessionRuntimeActivityHomeStub, createSessionTranscriptHomeStub,
+} from '@/testkit/backends/apiSessionSocketHarness';
+import { ApiSessionClient } from '@/api/session/sessionClient';
 import { HomeConnectionDescriptorV1Schema } from '@happier-dev/protocol';
 import { createNodeIrohHomeTunnelSession, IrohError } from '@happier-dev/iroh-native/node';
 
 import { configuration, reloadConfiguration } from '@/configuration';
 import { readStoredCredentialsForServerId, updateSettings, writeCredentialsTokenOnlyForServerId, writeDaemonState } from '@/persistence';
+import axios from '@/api/client/credentialAxios';
+import { classifyActionTransportFailure } from '@/api/client/classifyServerEndpointError';
+import { createHomeCarrierOrigin } from '@/daemon/peer/iroh/homeCarrierOrigin';
+import { forgetSavedHttpHomeAnswer } from '@/api/client/savedHttpHomeAnswer';
 import { createAccountSessionClientTransport } from '@/api/client/createAccountSessionClientTransport';
 import { resolveServerHttpBaseUrl, resolveServerSocketIoTransports } from '@/api/client/serverHttpBaseUrl';
+import { buildDaemonOwnedSpawnChildEnv } from '@/daemon/spawn/daemonOwnedSpawnChildEnvironment';
 import { runAddedHostedSession } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { createRequesterSessionCredentialCustody, readRequesterSessionCredentialsForChild,
   REQUESTER_SESSION_ID_ENV } from '@/daemon/sessionEncryption/requesterSessionCredentials';
@@ -46,6 +57,14 @@ vi.mock('@happier-dev/iroh-native/node', async importOriginal => {
   };
 });
 
+const RUNNER_SESSION_CAPABILITIES = {
+  ...CURRENT_HOME_CAPABILITIES,
+  session: {
+    runtimeActivity: { protocolVersion: 2 },
+    pendingInput: { protocolVersion: 1 },
+    publisherAuthority: { protocolVersion: 1 },
+  },
+};
 const SERVER_ID = 'runner-home';
 const DESCRIPTOR = HomeConnectionDescriptorV1Schema.parse({
   v: 1,
@@ -57,6 +76,7 @@ const DESCRIPTOR = HomeConnectionDescriptorV1Schema.parse({
 
 function createNativeBoundary() {
   let route: RequestListener | undefined;
+  let attachSocketServer: ((server: Server) => void) | undefined;
   let nextEndpoint = 0;
   let nextTunnel = 0;
   let connectionActive = true;
@@ -97,8 +117,7 @@ function createNativeBoundary() {
     },
     ensureHomeTunnel: async (input) => {
       if (failure) throw failure;
-      // This substitutes the native tunnel's loopback HTTP listener only. It
-      // intentionally exposes public features, not synthetic Session/RPC routes.
+      // Substitute the native tunnel's loopback listener at the network boundary.
       const server = createServer((request, response) => {
         if (!connectionActive) { request.socket.destroy(); return; }
         if (route && request.url !== '/v1/features') { route(request, response); return; }
@@ -106,9 +125,10 @@ function createNativeBoundary() {
         if (request.url !== '/v1/features') { response.writeHead(404).end(); return; }
         response.writeHead(200, { 'content-type': 'application/json' });
         response.end(JSON.stringify({ features: {}, capabilities: {
-          ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: DESCRIPTOR.homeServerIdentityId },
+          ...RUNNER_SESSION_CAPABILITIES, serverIdentity: { serverIdentityId: DESCRIPTOR.homeServerIdentityId },
         } }));
       });
+      attachSocketServer?.(server);
       await new Promise<void>((resolve, reject) => {
         server.once('error', reject);
         server.listen(0, '127.0.0.1', resolve);
@@ -132,7 +152,10 @@ function createNativeBoundary() {
   } satisfies NativeModule;
   return { native, endpoints, listeners,
     openedTunnels: () => nextTunnel,
-    serveAccountRoutes: (handler: RequestListener) => { route = handler; },
+    serveAccountRoutes: (handler: RequestListener, attach?: (server: Server) => void) => {
+      route = handler;
+      attachSocketServer = attach;
+    },
     failWith: (error: IrohError) => { failure = error; },
     disconnectHome: () => {
       connectionActive = false;
@@ -152,7 +175,7 @@ describe('runWithRunnerHomeTransport', () => {
   const env = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_ACTIVE_SERVER_ID', 'HAPPIER_SERVER_URL',
     'HAPPIER_LOCAL_SERVER_URL', 'HAPPIER_PUBLIC_SERVER_URL', 'HAPPIER_WEBAPP_URL',
     'HAPPIER_HOME_CARRIER_POLICY', 'HAPPIER_CONNECTED_SERVICES_API_TIMEOUT_MS', 'NO_PROXY', 'no_proxy',
-    'HAPPIER_IROH_RELAY_POLICY', 'HAPPIER_IROH_RELAY_URLS']);
+    'HAPPIER_IROH_RELAY_POLICY', 'HAPPIER_IROH_RELAY_URLS', 'HAPPIER_DAEMON_LIFECYCLE_SCOPE_ID']);
   let homeDir: string;
   let boundary: ReturnType<typeof createNativeBoundary>;
 
@@ -162,7 +185,7 @@ describe('runWithRunnerHomeTransport', () => {
       HAPPIER_SERVER_URL: undefined, HAPPIER_LOCAL_SERVER_URL: undefined,
       HAPPIER_PUBLIC_SERVER_URL: undefined, HAPPIER_WEBAPP_URL: undefined,
       HAPPIER_HOME_CARRIER_POLICY: 'automatic', HAPPIER_IROH_RELAY_POLICY: 'disabled',
-      HAPPIER_IROH_RELAY_URLS: undefined, NO_PROXY: '127.0.0.1,nas.lan', no_proxy: '127.0.0.1,nas.lan' });
+      HAPPIER_IROH_RELAY_URLS: undefined, HAPPIER_DAEMON_LIFECYCLE_SCOPE_ID: undefined, NO_PROXY: '127.0.0.1,nas.lan', no_proxy: '127.0.0.1,nas.lan' });
     reloadConfiguration();
     await seedTestServerProfile({ id: SERVER_ID, homeId: DESCRIPTOR.homeServerIdentityId,
       serverUrl: DESCRIPTOR.canonicalServerUrl });
@@ -184,7 +207,7 @@ describe('runWithRunnerHomeTransport', () => {
     vi.unstubAllGlobals();
   });
 
-  describe('a command typed on a computer', () => {
+  describe('saved Home connections', () => {
     async function saveHomeAt(canonicalServerUrl: string) {
       await seedTestServerProfile({ id: SERVER_ID, homeId: DESCRIPTOR.homeServerIdentityId, serverUrl: canonicalServerUrl });
       await updateSettings(settings => ({ ...settings, activeServerId: SERVER_ID, servers: { ...settings.servers,
@@ -211,21 +234,25 @@ describe('runWithRunnerHomeTransport', () => {
       const roots = getCACertificates('default');
       if (trusted) setDefaultCACertificates([...roots, ca]);
       const requests: { path: string; signed: boolean }[] = [];
+      let featuresUnavailable = false;
       const server = createHttpsServer({ key, cert,
         ...(clientCa ? { ca: clientCa, requestCert: true, rejectUnauthorized: true } : {}),
       }, (request, response) => {
         const path = new URL(request.url ?? '/', 'http://home').pathname;
         requests.push({ path, signed: Boolean(request.headers.authorization) });
+        if (featuresUnavailable && path === '/v1/features') { response.writeHead(503).end(); return; }
         if (slowFirstProbe && requests.length === 1 && path === '/v1/features') return;
         const body = path === '/v1/features' ? { features: {}, capabilities: {
-          ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: identity },
+          ...RUNNER_SESSION_CAPABILITIES, serverIdentity: { serverIdentityId: identity },
         } } : path === '/v2/account/settings' ? { content: null, version: 0 }
           : path === '/v1/account/encryption/currentness' ? createAccountEncryptionCurrentnessFixture({ mode: 'plain' })
-            : path === '/v1/machines' ? [] : undefined;
+            : path === '/v1/machines' ? []
+            : path.startsWith('/v1/access-keys/') ? { accessKey: { data: 'fixture' } }
+              : path === '/v1/auth/ping' ? {} : undefined;
         response.writeHead(body ? 200 : 404, { 'content-type': 'application/json' }).end(JSON.stringify(body ?? {}));
       });
       await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
-      return { server, requests, origin: `https://127.0.0.1:${(server.address() as AddressInfo).port}`, close: async () => {
+      return { server, requests, disableFeatures: () => { featuresUnavailable = true; }, origin: `https://127.0.0.1:${(server.address() as AddressInfo).port}`, close: async () => {
         setDefaultCACertificates(roots);
         server.closeAllConnections();
         await new Promise<void>(resolve => server.close(() => resolve()));
@@ -252,6 +279,249 @@ describe('runWithRunnerHomeTransport', () => {
         endpoints: [{ kind: 'https', url }, ...DESCRIPTOR.endpoints] });
       reloadConfiguration();
     }
+
+    it('moves a running Session from HTTPS to Iroh and back with its queued message and captured URL', async () => {
+      const direct = await listenAsHttpsHome(DESCRIPTOR.homeServerIdentityId, true);
+      const directPort = new URL(direct.origin).port;
+      const transcript = createSessionTranscriptHomeStub();
+      const activity = createSessionRuntimeActivityHomeStub({ machineId: 'fixture-machine' });
+      const sessionId = 'carrier-switch-session';
+      const token = 'fixture-session-sign-in';
+      const queuedText = 'message queued during the cut';
+      const signedIrohPaths: string[] = [];
+      const deliveries: string[] = [];
+      const directSockets: HomeSocket[] = [];
+      const irohSockets: HomeSocket[] = [];
+      const socketServers: SocketIoServer[] = [];
+      const attach = (server: Server, route: string, sockets: HomeSocket[]) => {
+        const io = new SocketIoServer(server, { path: '/v1/updates/' });
+        socketServers.push(io);
+        io.on('connection', socket => {
+          if (socket.handshake.auth.sessionId !== sessionId || socket.handshake.auth.token !== token) return;
+          sockets.push(socket);
+          socket.onAny((event, payload, ack) => {
+            if (typeof ack !== 'function') return;
+            const answer = transcript.answer(event, payload) ?? activity.answer(event, payload);
+            if (answer !== null) {
+              if (JSON.stringify(payload).includes(queuedText)) deliveries.push(route);
+              ack(answer);
+            }
+          });
+        });
+      };
+      attach(direct.server, 'HTTPS', directSockets);
+      boundary.serveAccountRoutes((request, response) => {
+        if (request.headers.authorization === `Bearer ${token}`) signedIrohPaths.push(request.url ?? '');
+        if (request.url === '/v1/auth/ping') response.writeHead(200).end();
+        else response.writeHead(404).end();
+      }, server => attach(server, 'Iroh', irohSockets));
+      const cutDirect = async () => {
+        const closed = new Promise<void>(resolve => direct.server.close(() => resolve()));
+        direct.server.closeAllConnections();
+        for (const socket of socketServers[0]!.sockets.sockets.values()) socket.conn.close();
+        await closed;
+      };
+
+      try {
+        await saveRelayHome(direct.origin);
+        env.patch(buildDaemonOwnedSpawnChildEnv());
+        reloadConfiguration();
+        await writeCredentialsTokenOnlyForServerId(SERVER_ID, { token });
+        await runWithRunnerHomeTransport(async () => {
+          const held = createAccountSessionClientTransport(token);
+          const client = createTestApiSessionClient(ApiSessionClient, token, createPlainSessionFixture({ id: sessionId }), {
+            localMachineId: 'fixture-machine', transport: held,
+          });
+          const readiness = createLoopbackReadinessProbe({ serverUrl: held.serverUrl, token });
+          const waitForSocket = (sockets: HomeSocket[], count: number) =>
+            expect.poll(() => sockets.length, { timeout: 5_000 }).toBe(count);
+          try {
+            await waitForSocket(directSockets, 1);
+            expect(boundary.openedTunnels()).toBe(0);
+            await expect(readiness()).resolves.toEqual({ status: 'ready' });
+            expect(direct.requests).toContainEqual({ path: '/v1/auth/ping', signed: true });
+
+            await cutDirect();
+            const now = Date.now();
+            const queued = await client.enqueueUserTextMessageCommitted(queuedText, {
+              localId: 'held-carrier-queue', createdAt: now, updatedAt: now,
+              provenance: { kind: 'non_dependent', source: 'history' },
+            });
+            expect(queued.persisted).toBe(true);
+            expect(deliveries).toEqual([]);
+
+            await waitForSocket(irohSockets, 1);
+            expect(resolveServerHttpBaseUrl()).toBe(held.serverUrl);
+            expect(signedIrohPaths).toContain('/v1/auth/ping');
+            await expect.poll(() => deliveries, { timeout: 5_000 }).toEqual(['Iroh']);
+
+            await new Promise<void>(resolve => direct.server.listen(Number(directPort), '127.0.0.1', resolve));
+            irohSockets[0]!.conn.close();
+            await waitForSocket(irohSockets, 2);
+            expect(directSockets).toHaveLength(1);
+
+            boundary.disconnectHome();
+            irohSockets[1]!.conn.close();
+            await waitForSocket(directSockets, 2);
+            expect(resolveServerHttpBaseUrl()).toBe(held.serverUrl);
+            const signedDirectPings = () => direct.requests.filter(r => r.signed && r.path === '/v1/auth/ping').length;
+            const before = signedDirectPings();
+            await expect(readiness()).resolves.toEqual({ status: 'ready' });
+            expect(signedDirectPings()).toBeGreaterThan(before);
+            expect(deliveries).toEqual(['Iroh']);
+          } finally {
+            await client.close();
+            for (const io of socketServers) io.engine.close();
+          }
+        });
+      } finally {
+        for (const io of socketServers) io.engine.close();
+        await direct.close();
+      }
+    }, 25_000);
+
+    it('retries a refused HTTP exchange while the Session socket stays connected', async () => {
+      const direct = await listenAsHttpsHome(DESCRIPTOR.homeServerIdentityId, true);
+      const io = new SocketIoServer(direct.server, { path: '/v1/updates/' });
+      const sessionId = 'carrier-retry-session';
+      const token = 'fixture-session-retry';
+      const transcript = createSessionTranscriptHomeStub();
+      const activity = createSessionRuntimeActivityHomeStub({ machineId: 'fixture-machine' });
+      const sockets: HomeSocket[] = [];
+      io.on('connection', socket => {
+        if (socket.handshake.auth.sessionId !== sessionId || socket.handshake.auth.token !== token) return;
+        sockets.push(socket);
+        socket.onAny((event, payload, ack) => {
+          if (typeof ack !== 'function') return;
+          const answer = transcript.answer(event, payload) ?? activity.answer(event, payload);
+          if (answer !== null) ack(answer);
+        });
+      });
+      const unavailable = createTcpServer();
+      await new Promise<void>(resolve => unavailable.listen(0, '127.0.0.1', resolve));
+      const refusedPort = (unavailable.address() as AddressInfo).port;
+      await new Promise<void>(resolve => unavailable.close(() => resolve()));
+      const carrier = await createHomeCarrierOrigin(`https://127.0.0.1:${refusedPort}`);
+      try {
+        await saveRelayHome(direct.origin);
+        env.patch(buildDaemonOwnedSpawnChildEnv());
+        reloadConfiguration();
+        await writeCredentialsTokenOnlyForServerId(SERVER_ID, { token });
+        await runWithRunnerHomeTransport(async () => {
+          const client = createTestApiSessionClient(ApiSessionClient, token, createPlainSessionFixture({ id: sessionId }), {
+            localMachineId: 'fixture-machine', transport: createAccountSessionClientTransport(token),
+          });
+          try {
+            await expect.poll(() => sockets.length, { timeout: 5_000 }).toBe(1);
+            const [socket] = sockets;
+            const path = '/v1/access-keys/carrier-retry';
+            let refused: unknown;
+            await client.repeatUntilHomeAnswers('refused-carrier-exchange', async signal => {
+              try {
+                await axios.post(`${carrier.origin}${path}`, {}, {
+                  signal, headers: { authorization: `Bearer ${token}` },
+                });
+              } catch (error) {
+                refused = error;
+                carrier.setVerifiedUpstream(direct.origin);
+                throw error;
+              }
+            });
+            expect(socket?.connected).toBe(true);
+            expect(refused).toMatchObject({ code: 'ECONNREFUSED', cause: { code: 'ECONNREFUSED' } });
+            expect(classifyActionTransportFailure(refused, {
+              mutation: true, requestIssued: true, cancelled: false,
+            })).toBe('network');
+            expect(direct.requests.filter(r => r.signed && r.path === path)).toHaveLength(1);
+            expect(sockets).toHaveLength(1);
+          } finally {
+            await client.close();
+          }
+        });
+      } finally {
+        await carrier.release();
+        io.engine.close();
+        await direct.close();
+      }
+    }, 20_000);
+
+    it('sends a signed request through a verified HTTPS bridge while features is unavailable', async () => {
+      const direct = await listenAsHttpsHome(DESCRIPTOR.homeServerIdentityId, true);
+      try {
+        await saveRelayHome(direct.origin);
+        await runWithRunnerHomeTransport(async () => {
+          const url = resolveServerHttpBaseUrl();
+          expect(url).toMatch(/^http:/u);
+          direct.disableFeatures();
+          const response = await fetchWithConfiguredHomeTransport(url + '/v1/features');
+          expect(response.status).toBe(503);
+          await response.text();
+          forgetSavedHttpHomeAnswer(url);
+          await expect(axios.get(url + '/v1/machines', {
+            headers: { authorization: 'Bearer fixture-sign-in' },
+          })).resolves.toMatchObject({ status: 200 });
+          expect(direct.requests).toContainEqual({ path: '/v1/machines', signed: true });
+        });
+      } finally {
+        await direct.close();
+      }
+    });
+
+    it.each(['missing', 'expired', 'key_mismatch', 'rejected', 'handshake_closed',
+      'explicit', 'standard_only', 'Home identity', 'credential destination'] as const)(
+      'refuses a private carrier after a direct Session Host start for %s', async mode => {
+        const origin = DESCRIPTOR.canonicalServerUrl;
+        await saveRelayHome(origin);
+        if (mode === 'explicit') {
+          env.patch({ HAPPIER_SERVER_URL: origin });
+          reloadConfiguration();
+        }
+        if (mode === 'standard_only') env.patch({ HAPPIER_HOME_CARRIER_POLICY: 'standard_only' });
+        const fetchHome = globalThis.fetch;
+        let directChanged = false;
+        vi.stubGlobal('fetch', async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+          if (String(input) !== origin + '/v1/features') return await fetchHome(input, init);
+          expect(new Headers(init?.headers).get('authorization')).toBeNull();
+          if (!directChanged) return new Response(JSON.stringify({ features: {}, capabilities: {
+            ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: DESCRIPTOR.homeServerIdentityId },
+          } }));
+          if (mode === 'explicit' || mode === 'standard_only' || mode === 'Home identity' || mode === 'credential destination') {
+            throw new TypeError('fetch failed');
+          }
+          throw new HomeClientCertificateUnavailableError(mode);
+        });
+        if (mode === 'Home identity') boundary.reportHomeId('srv_other_home');
+        if (mode === 'credential destination') boundary.reportEndpointId('f'.repeat(64));
+        const privateRequests: string[] = [];
+        boundary.serveAccountRoutes((request, response) => {
+          privateRequests.push(request.url ?? '');
+          response.writeHead(404).end();
+        });
+
+        await runWithRunnerHomeTransport(async () => {
+          const held = createAccountSessionClientTransport('fixture-session-sign-in');
+          directChanged = true;
+          const answer = await createLoopbackReadinessProbe({ serverUrl: held.serverUrl, token: 'fixture-session-sign-in' })();
+          if (mode === 'explicit' || mode === 'standard_only') {
+            expect(held.serverUrl).toBe(origin);
+            expect(answer.status).toBe('server_unreachable');
+            expect(boundary.openedTunnels()).toBe(0);
+          } else if (mode === 'Home identity' || mode === 'credential destination') {
+            expect(answer.status).toBe('auth_failed');
+            expect(boundary.openedTunnels()).toBe(1);
+            expect(boundary.listeners.size).toBe(0);
+          } else {
+            expect(answer).toMatchObject({
+              status: 'server_unreachable', failure: { code: 'client_certificate_unavailable', reason: mode },
+            });
+            expect(boundary.openedTunnels()).toBe(0);
+          }
+          expect(privateRequests).toEqual([]);
+          expect(resolveServerHttpBaseUrl()).toBe(held.serverUrl);
+        });
+        expect(boundary.endpoints.size).toBe(0);
+      },
+    );
 
     it('a leaf Home selection keeps the command read budget', async () => {
       const ambient = await listenAsHome(DESCRIPTOR.homeServerIdentityId);

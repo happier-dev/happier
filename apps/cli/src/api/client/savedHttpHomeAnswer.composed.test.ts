@@ -442,6 +442,28 @@ it.each([
   });
 }, 60_000);
 
+it('sends nothing signed through a plain HTTP bridge after another Home takes the address', async () => {
+  await withTempDir('happier-saved-http-home-carrier-', async homeDir => {
+    const secrets: string[] = [];
+    const right = await listen(SAVED, secrets);
+    const { token } = await saveHome(homeDir, right.serverUrl);
+    secrets.push(token);
+    const { createHomeCarrierOrigin } = await import('@/daemon/peer/iroh/homeCarrierOrigin');
+    const carrier = await createHomeCarrierOrigin(right.serverUrl);
+    try {
+      expect(await sendSigned(carrier.origin, token)).toBe(true);
+      expect(right.credentials()).toBeGreaterThan(0);
+      await right.stop();
+      const wrong = await listen('srv_wrong', secrets, right.port);
+      await sendSigned(carrier.origin, token);
+      expect(wrong.credentials()).toBe(0);
+      expect(new Set(wrong.paths)).toEqual(new Set(['/v1/features']));
+    } finally {
+      await carrier.release();
+    }
+  });
+});
+
 it('closes again when a reconnect finds another Home, and reopens when the saved one is back', async () => {
   await withTempDir('happier-saved-http-home-gate-reconnect-', async homeDir => {
     const right = await listen(SAVED, []);

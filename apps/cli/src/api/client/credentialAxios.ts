@@ -9,7 +9,7 @@ import { encodeExternalActionHttpBodyV1, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION
 
 import { encodeRequestOrigin, REQUEST_ORIGIN_HEADER } from '@happier-dev/protocol/telemetryRequestOrigin';
 import { installAxiosProxySupport } from '@/utils/proxy/axiosProxy';
-import { HOME_CARRIER_ADMISSION_HEADER, readHomeCarrierAdmissionHeaders } from '@/utils/proxy/homeCarrierAdmission';
+import { HOME_CARRIER_ADMISSION_HEADER, sendAdmittedHomeCarrierRequest } from '@/utils/proxy/homeCarrierAdmission';
 import { readConfiguredHomeGatewayRefusal, resolveConfiguredAccountServiceTransportForUrl, resolveConfiguredHomeTransportForUrl } from '@/utils/proxy/resolveHomeTransportForUrl';
 import type { CertificateScope } from '@/utils/proxy/resolveManagedHomeHttpsTransport';
 import { HomeClientCertificateUnavailableError, readProtectedHomeConnectionFailure } from '@/server/homeClientCertificateFiles';
@@ -104,7 +104,7 @@ async function scopeRequest(client: AxiosInstance, config: AxiosRequestConfig | 
   const homeTransport = purpose === 'accountService'
     ? await resolveConfiguredAccountServiceTransportForUrl(url, { signal })
     : await resolveConfiguredHomeTransportForUrl(url, signal);
-  const carrierAdmission = readHomeCarrierAdmissionHeaders(url);
+  let carrierAdmission: Readonly<Record<string, string>> | undefined;
   const managedHome = homeTransport && 'managed' in homeTransport ? homeTransport : undefined;
   const attribution = config?.headers && Object.keys(config.headers).some(key => key.toLowerCase() === REQUEST_ORIGIN_HEADER)
     ? undefined : encodeRequestOrigin(cliRequestOrigin());
@@ -174,13 +174,16 @@ async function scopeRequest(client: AxiosInstance, config: AxiosRequestConfig | 
   };
   return {
     config: scopedConfig,
-    settle: (response: Promise<AxiosResponse<unknown>>) => settle(response, () => {
+    settle: (send: () => Promise<AxiosResponse<unknown>>) => settle(sendAdmittedHomeCarrierRequest(url, admission => {
+      carrierAdmission = admission;
+      return send();
+    }), () => {
       const signed = executionProof === undefined
         ? Object.entries(config?.headers ?? {}).some(([name, value]) =>
           name.toLowerCase() === EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER && carriesExecutionAuthorization(value))
         : executionProof !== false;
       return signed ? requestUrl ?? client.getUri(config) : undefined;
-    }, homeTransport !== undefined, managedHome, purpose === 'home' && homeTransport ? url : undefined),
+    }, homeTransport !== undefined, managedHome, purpose === 'home' ? url : undefined),
   };
 }
 
@@ -308,7 +311,7 @@ function credentialClient<T extends AxiosInstance>(client: T, purpose: Certifica
       : first as AxiosRequestConfig;
     return sendWithCurrentSignIn(client, config, undefined, purpose, config?.data, async current => {
       const scoped = await scopeRequest(client, current, purpose);
-      return scoped.settle(client.request(scoped.config));
+      return scoped.settle(() => client.request(scoped.config));
     });
   };
   return new Proxy(client, {
@@ -335,7 +338,7 @@ function credentialClient<T extends AxiosInstance>(client: T, purpose: Certifica
             args[configIndex] = scoped.config;
             // Axios owns these public method signatures; the decorator changes only config.
             const instance: AxiosInstance = target;
-            return scoped.settle(Reflect.apply(Reflect.get(instance, key), target, args) as Promise<AxiosResponse<unknown>>);
+            return scoped.settle(() => Reflect.apply(Reflect.get(instance, key), target, args) as Promise<AxiosResponse<unknown>>);
           });
         };
       } else return Reflect.get(target, key, receiver);

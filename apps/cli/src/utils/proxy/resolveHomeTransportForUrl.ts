@@ -9,7 +9,7 @@ import {
   closeIdleHomeHttpAgentSockets, createOriginBoundHttpsAgent, getDirectHttpAgents, getHttpRequestProxyAgent, getHttpsProxyAgent, resolveConnectProxyCredentials,
 } from './agents';
 import { InvalidHomeProxyConfigurationError, resolveProxyForUrl, type ProxyResolution } from './resolveProxyForUrl';
-import { readHomeCarrierAdmissionHeaders } from './homeCarrierAdmission';
+import { readVerifiedHomeCarrierUpstream, sendAdmittedHomeCarrierRequest } from './homeCarrierAdmission';
 import { resolveManagedHomeHttpsTransport, retainManagedHomeHttpsRoute, type CertificateScope } from './resolveManagedHomeHttpsTransport';
 import {
   resolveDaemonServiceLabelFromEnv, resolveDaemonStartupSourceFromEnv, resolveDaemonStartupSourceServiceManagedState,
@@ -128,7 +128,7 @@ export function hasConfiguredHomeCertificateForUrl(targetUrl: string): boolean {
 
 /** The caller already established that this response lacks the Home's own mark. */
 export function readConfiguredHomeGatewayRefusal(url: string, status: number): ConfiguredHomeGatewayRefusal | undefined {
-  if ((status !== 400 && status !== 401 && status !== 403) || !hasConfiguredHomeCertificateForUrl(url)) return undefined;
+  if ((status !== 400 && status !== 401 && status !== 403) || !hasConfiguredHomeCertificateForUrl(readVerifiedHomeCarrierUpstream(url) ?? url)) return undefined;
   return new ConfiguredHomeGatewayRefusal(status);
 }
 
@@ -298,10 +298,13 @@ export async function resolveHomeSocketTransport(targetUrl: string, env: NodeJS.
 }
 
 export function closeIdleHomeConnections(targetUrl: string): void {
-  const target = new URL(targetUrl);
-  closeIdleHomeHttpAgentSockets(target);
-  activeCertificates.get(certificateRouteKey(target.origin, readInvocationServerProfileId()))?.route?.transport.closeIdle(target.origin);
-  retireHomeFetchRoute(target.origin);
+  for (const url of [targetUrl, readVerifiedHomeCarrierUpstream(targetUrl)]) {
+    if (!url) continue;
+    const target = new URL(url);
+    closeIdleHomeHttpAgentSockets(target);
+    activeCertificates.get(certificateRouteKey(target.origin, readInvocationServerProfileId()))?.route?.transport.closeIdle(target.origin);
+    retireHomeFetchRoute(target.origin);
+  }
 }
 
 async function fetchWithSelectedHomeTransport(
@@ -341,13 +344,14 @@ async function fetchWithSelectedHomeTransport(
   const send: typeof fetch = fresh || routeKey
     ? (input, init) => (route?.transport ?? createTransport()).fetch(input, init, fresh)
     : fetch;
-  const admission = readHomeCarrierAdmissionHeaders(url);
-  if (!admission) return send(input, init);
-  const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
-  for (const [name, value] of Object.entries(admission)) headers.set(name, value);
-  // Fetch would repeat a private header at a redirect's destination. As on a protected route, the caller decides on it.
-  const redirect = (init?.redirect ?? (input instanceof Request ? input.redirect : undefined)) === 'error' ? 'error' : 'manual';
-  return send(input, { ...init, headers, redirect });
+  return sendAdmittedHomeCarrierRequest(url, admission => {
+    if (!admission) return send(input, init);
+    const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
+    for (const [name, value] of Object.entries(admission)) headers.set(name, value);
+    // Fetch would repeat a private header at a redirect's destination. As on a protected route, the caller decides on it.
+    const redirect = (init?.redirect ?? (input instanceof Request ? input.redirect : undefined)) === 'error' ? 'error' : 'manual';
+    return send(input, { ...init, headers, redirect });
+  });
 }
 
 export const fetchWithConfiguredHomeTransport: typeof fetch = (input, init) => fetchWithSelectedHomeTransport(input, init, false);

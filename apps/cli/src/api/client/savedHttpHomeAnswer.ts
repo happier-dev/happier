@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from 'node:util';
 import type { ReadinessProbeResult } from '@happier-dev/connection-supervisor';
 
 import { configuration } from '@/configuration';
+import { readVerifiedHomeCarrierUpstream } from '@/utils/proxy/homeCarrierAdmission';
 import { readSavedHttpHomeIdentityId, readSettingsSync, readStoredCredentialsForServerId } from '@/persistence';
 import { isPublishedIrohOrigin, normalizeServerHttpBaseUrl, resolveActiveHomeHttpBaseUrl } from './serverHttpBaseUrl';
 import { isSilentHome, recordSilentHome, resolveHomeAnswerTimeoutMs } from './silentHomeWait';
@@ -33,7 +34,11 @@ export class SavedHttpHomeUnavailableError extends Error {
 
 /** A Home can be mounted under a path, so its address is the origin with that path. */
 function readAddress(url: string): string {
-  const { origin, pathname } = new URL(normalizeServerHttpBaseUrl(url));
+  const target = new URL(normalizeServerHttpBaseUrl(url));
+  const upstream = readVerifiedHomeCarrierUpstream(target.origin);
+  // A plain HTTP bridge holds the answer for its actual Home address, where the upstream socket can forget it.
+  const { origin, pathname } = upstream?.startsWith('http:') && !isPublishedIrohOrigin(target.origin)
+    ? new URL(upstream) : target;
   return `${origin}${pathname.replace(/\/+$/u, '')}`;
 }
 
@@ -139,9 +144,11 @@ export function readSavedHttpHomeIdentityIds(serverId: string, serverUrl: string
 
 /** Whether `assertSavedHttpHomeAnswering` compares the active entry's Home here, so nothing signed goes out while another one answers. */
 export function holdsSignedRequests(serverUrl: string): boolean {
-  if (!/^http:/iu.test(serverUrl) || isPublishedIrohOrigin(serverUrl)) return false;
+  if (!/^http:/iu.test(serverUrl) || isPublishedIrohOrigin(serverUrl)
+    || readVerifiedHomeCarrierUpstream(serverUrl)?.startsWith('https:')) return false;
   const address = readAddress(serverUrl);
-  const entries = readSavedAddresses(new URL(address).origin).get(address) ?? [];
+  const { origin } = new URL(address);
+  const entries = readSavedAddresses(origin).get(address) ?? [];
   return selectIdentityIds(entries, configuration.activeServerId).length > 0;
 }
 
@@ -178,6 +185,8 @@ export async function assertSavedHttpHomeAnswering(
   options: Readonly<{ signal?: AbortSignal; timeoutMs?: number }> & SignIn = {},
 ): Promise<void> {
   if (!/^http:/iu.test(requestUrl)) return;
+  const upstream = readVerifiedHomeCarrierUpstream(requestUrl);
+  if (upstream?.startsWith('https:')) return;
   const { origin } = new URL(readAddress(requestUrl));
   const saved = readSavedAddresses(origin);
   savedAddresses.set(origin, saved);
@@ -194,9 +203,11 @@ export async function assertSavedHttpHomeAnswering(
   let comparison = comparing.get(key);
   if (!comparison) {
     const controller = new AbortController();
+    // Probe on the same route as the signed request, including the bridge's upstream connection.
+    const serverUrl = upstream ? new URL(requestUrl).origin : address;
     const result = import('@/api/connection/createLoopbackReadinessProbe')
       .then(({ createLoopbackHomeIdentityProbe }) => createLoopbackHomeIdentityProbe({
-        serverUrl: address, savedServerIdentityIds: identityIds, signal: controller.signal })())
+        serverUrl, savedServerIdentityIds: identityIds, signal: controller.signal })())
       .finally(() => { if (comparing.get(key)?.result === result) comparing.delete(key); });
     comparison = { result, startedAt: Date.now(), controller };
     comparing.set(key, comparison);

@@ -111,6 +111,8 @@ type PrepareDaemonHomeIrohTransportInput = Readonly<{
   }>) | null;
   profile: DaemonHomeProfile;
   runner?: true;
+  /** The Session Host captures its application URL before the first reconnect. */
+  holdRunnerOrigin?: true;
   /** The typed HTTPS command already attempted this direct address. Only initial selection uses that answer. */
   firstHttpsAnswer?: Readonly<{ serverUrl: string; failure: DaemonHomeReadinessError }>;
   applicationCarrierEligibility?: HomeApplicationCarrierEligibility;
@@ -480,12 +482,12 @@ async function prepareDaemonHomeIrohTransportOnce(
       verifyAuthenticated: async (token) => await verifyAuthenticatedConnection(serverUrl, token),
     };
   };
-  const acquireNativeLease = async () => {
+  const acquireNativeLease = async (signal?: AbortSignal) => {
     const ensureHomeTunnel = input.runtime?.ensureHomeTunnel;
     if (!ensureHomeTunnel) {
       throw new IrohError('unavailable', 'Native Iroh Home transport is unavailable');
     }
-    return await ensureHomeTunnel({ descriptor, ...(input.runner && input.signal ? { signal: input.signal } : {}),
+    return await ensureHomeTunnel({ descriptor, ...(signal ? { signal } : {}),
       ...(options.relayOnlyRecovery ? { relayOnly: true } : {}) });
   };
   const selectedPeer = options.selectedMissingCertificatePeer;
@@ -523,7 +525,8 @@ async function prepareDaemonHomeIrohTransportOnce(
       await verifyDirectOrigin(savedOrigin);
       return true;
     } catch (error) {
-      if (firstHttpsAnswer && error instanceof DaemonHomeReadinessError && error.code === 'client_certificate_unavailable') throw error;
+      if ((firstHttpsAnswer || (input.runner && !options.initialSelection))
+        && error instanceof DaemonHomeReadinessError && error.code === 'client_certificate_unavailable') throw error;
       if (classifyDaemonHomeCarrierFailure(error, { named, certificateConfigured }).fallbackAllowed) return false;
       throw error;
     }
@@ -574,14 +577,16 @@ async function prepareDaemonHomeIrohTransportOnce(
   const probeApplicationOrigin = async (applicationOrigin: string): Promise<void> => {
     verifiedApplicationOrigin = await verifyApplicationOrigin(applicationOrigin);
   };
+  const classifyFailure = (error: unknown, stage: 'application_origin_probe' | 'iroh_acquisition') =>
+    stage === 'application_origin_probe' && missingCertificate && error === missingCertificate
+      ? { fallbackAllowed: true }
+      : classifyDaemonHomeCarrierFailure(error);
   const selection = await acquireHomeCarrierByPolicy({
     applicationCarrierEligibility: input.applicationCarrierEligibility
       ?? readHomeApplicationCarrierEligibilityFromEnv(process.env),
     descriptor,
     preferredTransport: resolvedTarget.preferredTransport,
-    classifyFailure: (error, stage) => stage === 'application_origin_probe' && missingCertificate && error === missingCertificate
-      ? { fallbackAllowed: true }
-      : classifyDaemonHomeCarrierFailure(error),
+    classifyFailure,
     // A verified declared origin serves ordinary readiness immediately. Native
     // acquisition is needed only when that route is unavailable, as in the
     // shared browser policy; an optional QUIC dial must not serialize startup.
@@ -589,18 +594,30 @@ async function prepareDaemonHomeIrohTransportOnce(
     ...(options.awaitDeclaredOrigin ? { waitForApplicationOrigin: async (applicationOrigin, failure, signal) => {
       // The refusal just read is the first answer, so its announced wait counts before the next one.
       let answered: ReadinessProbeResult | undefined = homeTransportFailureReadiness(failure);
+      let refusal: { error: unknown } | undefined;
       const readiness = await waitForDaemonHomeReadiness(async () => {
         const first = answered;
         answered = undefined;
         if (first) return first;
-        return await probeApplicationOrigin(applicationOrigin)
-          .then(() => ({ status: 'ready' as const }), homeTransportFailureReadiness);
+        try {
+          await probeApplicationOrigin(applicationOrigin);
+          return { status: 'ready' };
+        } catch (error) {
+          const result = homeTransportFailureReadiness(error);
+          if (classifyFailure(error, 'application_origin_probe').fallbackAllowed) return result;
+          refusal = { error };
+          return { status: 'auth_failed' };
+        }
       }, input.signal ? AbortSignal.any([input.signal, signal]) : signal);
+      if (refusal) throw refusal.error;
       return readiness.status === 'ready' ? 'verified' : 'unavailable';
     } } : {}),
-    acquireIroh: async ({ endpoint }) => {
-      const nativeLease = await acquireNativeLease();
+    acquireIroh: async ({ endpoint, signal }) => {
+      const callerSignal = input.runner ? input.signal : undefined;
+      const dialSignal = callerSignal && signal ? AbortSignal.any([callerSignal, signal]) : signal ?? callerSignal;
+      const nativeLease = await acquireNativeLease(dialSignal);
       try {
+        dialSignal?.throwIfAborted();
         const identityReadiness = await checkIrohReadiness(async () => await identityProbe({
           serverUrl: nativeLease.runtimeOrigin,
           expectedServerIdentityId: expectedHomeServerIdentityId,
@@ -611,6 +628,7 @@ async function prepareDaemonHomeIrohTransportOnce(
             errorMessage: `Iroh Home verification failed: ${identityReadiness.errorMessage ?? identityReadiness.status}`,
           });
         }
+        dialSignal?.throwIfAborted();
         if (readToken()) {
           const authenticatedReadiness = await checkIrohReadiness(async () => {
             const token = readToken();
@@ -623,6 +641,7 @@ async function prepareDaemonHomeIrohTransportOnce(
             });
           }
         }
+        dialSignal?.throwIfAborted();
         if (input.signal?.aborted || input.isCancelled?.()) {
           throw new IrohError('cancelled', 'Home transport is released');
         }
@@ -701,12 +720,19 @@ export async function prepareDaemonHomeIrohTransport(
   let transport: DaemonHomeTransport;
   const releaseOrigin = async () => { await origin?.release(); };
   const publish = input.publishRuntimeOrigin ?? publishServerHttpRuntimeOrigin;
+  const applicationCarrierEligibility = input.applicationCarrierEligibility
+    ?? (input.holdRunnerOrigin ? readHomeApplicationCarrierEligibilityFromEnv(process.env) : undefined);
+  const holdHttpsOrigin = input.holdRunnerOrigin && applicationCarrierEligibility === 'automatic'
+    && input.profile.homeConnectionDescriptor?.endpoints.some(endpoint => endpoint.kind === 'iroh');
   const routedInput: PrepareDaemonHomeIrohTransportInput = {
     ...input,
+    applicationCarrierEligibility,
     publishRuntimeOrigin: async (upstream, carrier, homeTunnelOwner, serverId) => {
-      // Native leases each own an ephemeral listener. Keep one process-owned
-      // origin once Iroh is selected, including a later verified HTTPS fallback.
-      if (carrier === 'iroh') origin ??= await createHomeCarrierOrigin(upstream);
+      // Native leases each own an ephemeral listener. A Session Host that can
+      // switch carriers publishes the stable origin before its clients capture it.
+      if (carrier === 'iroh' || (holdHttpsOrigin && readExplicitServerTlsOrigin(upstream))) {
+        origin ??= await createHomeCarrierOrigin(upstream);
+      }
       origin?.setVerifiedUpstream(upstream);
       const runtimeOrigin = origin?.origin ?? upstream;
       const identityId = input.profile.homeConnectionDescriptor?.homeServerIdentityId;

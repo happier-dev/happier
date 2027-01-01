@@ -1,6 +1,7 @@
+import { execFile } from 'node:child_process';
 import { X509Certificate } from 'node:crypto';
 import { once } from 'node:events';
-import { readFile, writeFile } from 'node:fs/promises';
+import { readFile, unlink, writeFile } from 'node:fs/promises';
 import { createServer, request as httpRequest, type IncomingMessage, type Server } from 'node:http';
 import { createServer as createHttpsServer } from 'node:https';
 import { connect, type Socket } from 'node:net';
@@ -8,6 +9,7 @@ import { join } from 'node:path';
 import type { Duplex } from 'node:stream';
 import { setTimeout as delay } from 'node:timers/promises';
 import { getCACertificates, setDefaultCACertificates, TLSSocket } from 'node:tls';
+import { promisify } from 'node:util';
 import { HOME_HTTPS_LOCAL_ADMISSION_HEADER } from '@happier-dev/iroh-native/node';
 import { resolveInstalledOrganizationPolicy } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 import { describe, expect, it, vi } from 'vitest';
@@ -16,10 +18,11 @@ import WebSocket, { WebSocketServer } from 'ws';
 
 import { createHomeSocket } from '@/api/client/createHomeSocket';
 import axios from '@/api/client/credentialAxios';
+import { classifyActionTransportFailure } from '@/api/client/classifyServerEndpointError';
 import { configuration, reloadConfiguration } from '@/configuration';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { withTempDir } from '@/testkit/fs/tempDir';
-import { fetchHomeConnectionObservation, fetchWithConfiguredHomeTransport, fetchWithRecheckedHomeTransport } from '@/utils/proxy/resolveHomeTransportForUrl';
+import { closeIdleHomeConnections, fetchHomeConnectionObservation, fetchWithConfiguredHomeTransport, fetchWithRecheckedHomeTransport } from '@/utils/proxy/resolveHomeTransportForUrl';
 import { retainManagedHomeHttpsRoute } from '@/utils/proxy/resolveManagedHomeHttpsTransport';
 import { createEphemeralTlsServerFixture } from '../../../../../../packages/tests/src/testkit/tls/ephemeralTlsServerFixture.mjs';
 import { getDirectHttpAgents } from '@/utils/proxy/agents';
@@ -64,6 +67,46 @@ describe('Home carrier client lifetime', () => {
     } finally {
       await carrier.release();
       await new Promise<void>(resolve => { upstream.close(() => resolve()); upstream.closeAllConnections(); });
+    }
+  });
+
+  it('ends a response whose upstream disappears after headers', async () => {
+    let source: Socket | undefined;
+    const upstream = createServer((request, response) => {
+      source = request.socket;
+      response.writeHead(200, { 'content-length': '100' }).write('partial');
+    });
+    const carrier = await createHomeCarrierOrigin(await listen(upstream));
+    try {
+      const response = await fetchWithConfiguredHomeTransport(carrier.origin);
+      expect(response.status).toBe(200);
+      let result: 'complete' | 'interrupted' | undefined;
+      const reading = response.text().then(() => { result = 'complete'; }, () => { result = 'interrupted'; });
+      source!.destroy();
+      try {
+        await vi.waitFor(() => expect(result).toBe('interrupted'));
+      } finally {
+        await carrier.release();
+        await reading;
+      }
+    } finally {
+      await new Promise<void>(resolve => upstream.close(() => resolve()));
+    }
+  });
+
+  it('classifies a refused upstream connection as a mutation that was not sent', async () => {
+    const upstream = createHttpsServer();
+    const origin = await listen(upstream, 'https');
+    await new Promise<void>(resolve => upstream.close(() => resolve()));
+    const carrier = await createHomeCarrierOrigin(origin);
+    try {
+      const error = await axios.post(carrier.origin, { requested: true }).catch((failure: unknown) => failure);
+      expect(classifyActionTransportFailure(error, {
+        mutation: true, requestIssued: true, cancelled: false,
+      })).toBe('network');
+      await expect(fetchWithConfiguredHomeTransport(carrier.origin)).rejects.toMatchObject({ code: 'ECONNREFUSED' });
+    } finally {
+      await carrier.release();
     }
   });
 
@@ -159,7 +202,38 @@ describe('Home carrier client lifetime', () => {
     }
   });
 
-  it('uses the saved Home certificate for HTTP and WebSocket traffic after an HTTPS replacement', async () => {
+  it('reuses idle upstream TLS connections until Home connection cleanup', async () => {
+    const identity = await createEphemeralTlsServerFixture();
+    const roots = getCACertificates('default');
+    const upstream = createHttpsServer({
+      key: await readFile(identity.privateKeyPath),
+      cert: await readFile(identity.leafCertificatePath),
+    }, (_request, response) => response.end('ok'));
+    const connections = new Set<Socket>();
+    upstream.on('secureConnection', socket => connections.add(socket));
+    const carrier = await createHomeCarrierOrigin(await listen(upstream, 'https'));
+    try {
+      setDefaultCACertificates([...roots, await readFile(identity.caCertificatePath, 'utf8')]);
+      for (let request = 0; request < 3; request++) {
+        expect(await (await fetchWithConfiguredHomeTransport(carrier.origin)).text()).toBe('ok');
+      }
+      expect(connections.size).toBe(1);
+      closeIdleHomeConnections(carrier.origin);
+      expect(await (await fetchWithConfiguredHomeTransport(carrier.origin)).text()).toBe('ok');
+      expect(connections.size).toBe(2);
+    } finally {
+      setDefaultCACertificates(roots);
+      await carrier.release();
+      await new Promise<void>(resolve => { upstream.close(() => resolve()); upstream.closeAllConnections(); });
+      await identity.cleanup();
+    }
+  });
+
+  it.each([
+    { proxied: false, bun: false },
+    { proxied: true, bun: false },
+    ...(process.env.HAPPIER_TEST_BUN_HOME_BRIDGE ? [{ proxied: true, bun: true }] : []),
+  ])('uses the saved Home certificate (CONNECT proxy: $proxied, Bun bridge: $bun)', async ({ proxied, bun }) => {
     await withTempDir('home-origin-mtls-', async homeDir => {
       const [serverIdentity, clientIdentity] = await Promise.all([
         createEphemeralTlsServerFixture(),
@@ -174,7 +248,7 @@ describe('Home carrier client lifetime', () => {
       ]);
       const originalCAs = getCACertificates('default');
       const env = createEnvKeyScope([
-        'HAPPIER_HOME_DIR', 'HAPPIER_ACTIVE_SERVER_ID', 'HAPPIER_SERVER_URL', 'HAPPIER_LOCAL_SERVER_URL', 'NO_PROXY',
+        'HAPPIER_HOME_DIR', 'HAPPIER_ACTIVE_SERVER_ID', 'HAPPIER_SERVER_URL', 'HAPPIER_LOCAL_SERVER_URL', 'NO_PROXY', 'no_proxy', 'HTTPS_PROXY', 'https_proxy',
       ]);
       let receivedStall = false;
       const observed: Array<{ transport: string; path: string | undefined; peer: string }> = [];
@@ -185,6 +259,10 @@ describe('Home carrier client lifetime', () => {
       };
       const protectedServer = createHttpsServer({ key, cert, ca, requestCert: true, rejectUnauthorized: true }, (request, response) => {
         record('http', request.url, request.socket);
+        if (request.url === '/home/gateway') {
+          response.writeHead(403).end('gateway refusal');
+          return;
+        }
         if (request.url === '/home/stall') {
           receivedStall = true;
           return;
@@ -206,6 +284,21 @@ describe('Home carrier client lifetime', () => {
         listen(protectedServer, 'https'),
         listen(otherServer, 'https'),
       ]);
+      const proxy = createServer();
+      const proxySockets = new Set<Socket>();
+      const connects: string[] = [];
+      proxy.on('connect', (request, socket) => {
+        connects.push(request.url ?? '');
+        const target = new URL(protectedOrigin);
+        const remote = connect(Number(target.port), target.hostname, () => {
+          socket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+          socket.pipe(remote).pipe(socket);
+        });
+        proxySockets.add(remote);
+        remote.on('error', () => socket.destroy()).once('close', () => proxySockets.delete(remote));
+        socket.on('error', () => remote.destroy()).once('close', () => remote.destroy());
+      });
+      const proxyOrigin = await listen(proxy);
       const carrier = await createHomeCarrierOrigin(initialOrigin);
       try {
         setDefaultCACertificates([...originalCAs, serverCa]);
@@ -224,8 +317,8 @@ describe('Home carrier client lifetime', () => {
         }));
         reloadConfiguration();
         const expectedPeer = new X509Certificate(leaf).fingerprint256;
-        const control = await fetchWithRecheckedHomeTransport(`${protectedHome}/control`);
-        expect(await control.text()).toBe('protected');
+        const control = await axios.get(`${protectedHome}/control`);
+        expect(control.data).toBe('protected');
         expect(observed).toEqual([{ transport: 'http', path: '/home/control', peer: expectedPeer }]);
         expect(await (await fetchWithConfiguredHomeTransport(carrier.origin)).text()).toBe('initial');
 
@@ -235,26 +328,53 @@ describe('Home carrier client lifetime', () => {
         const stranger = new WebSocket(`${carrier.origin.replace(/^http:/u, 'ws:')}/socket`);
         await expect(once(stranger, 'open')).rejects.toThrow();
         expect(observed).toHaveLength(settled);
+        if (proxied) env.patch({ HTTPS_PROXY: proxyOrigin, https_proxy: undefined, NO_PROXY: '', no_proxy: undefined });
+        if (bun) {
+          // Keep the TLS peer on Node to verify the certificate's actual fingerprint.
+          // Bun runs the production bridge and loads its trust roots at startup.
+          const { stdout } = await promisify(execFile)(process.env.HAPPIER_TEST_BUN_HOME_BRIDGE!, [
+            '--conditions=happier-source', '--tsconfig-override', 'tsconfig.json', '-e', `
+              import { once } from 'node:events';
+              import WebSocket from 'ws';
+              import { createHomeCarrierOrigin } from './src/daemon/peer/iroh/homeCarrierOrigin.ts';
+              import { readHomeCarrierAdmissionHeaders } from './src/utils/proxy/homeCarrierAdmission.ts';
+              const carrier = await createHomeCarrierOrigin(process.env.HAPPIER_SERVER_URL);
+              const socket = new WebSocket(carrier.origin.replace(/^http:/u, 'ws:') + '/socket', {
+                headers: readHomeCarrierAdmissionHeaders(carrier.origin),
+              });
+              try {
+                const [data] = await once(socket, 'message');
+                console.log(JSON.stringify({ bun: process.versions.bun, message: String(data) }));
+              } finally {
+                socket.terminate();
+                await carrier.release();
+              }
+            `,
+          ], { env: { ...process.env, NODE_EXTRA_CA_CERTS: serverIdentity.caCertificatePath }, timeout: 10_000 });
+          expect(stdout.trim()).toMatch(/"bun":"[^"]+","message":"protected"/u);
+          expect(connects).toEqual([new URL(protectedOrigin).host]);
+          expect(observed.slice(1)).toEqual([
+            { transport: 'websocket', path: '/home/socket', peer: expectedPeer },
+          ]);
+          return;
+        }
         const socket = new WebSocket(`${carrier.origin.replace(/^http:/u, 'ws:')}/socket`, {
           headers: readHomeCarrierAdmissionHeaders(carrier.origin),
         });
         const readMessage = once(socket, 'message').then(([data]) => String(data));
         try {
-          const results = await Promise.allSettled([
-            fetchWithConfiguredHomeTransport(`${carrier.origin}/features`).then(response => response.text()),
-            readMessage,
-          ]);
-          expect(results).toEqual([
-            { status: 'fulfilled', value: 'protected' },
-            { status: 'fulfilled', value: 'protected' },
-          ]);
-          expect(observed.slice(1)).toEqual(expect.arrayContaining([
-            { transport: 'http', path: '/home/features', peer: expectedPeer },
+          await expect(readMessage).resolves.toBe('protected');
+          if (proxied) expect(connects).toEqual([new URL(protectedOrigin).host]);
+          expect(observed.slice(1)).toEqual([
             { transport: 'websocket', path: '/home/socket', peer: expectedPeer },
-          ]));
+          ]);
+          expect(await (await fetchWithConfiguredHomeTransport(`${carrier.origin}/features`)).text()).toBe('protected');
+          expect(observed.at(-1)).toEqual({ transport: 'http', path: '/home/features', peer: expectedPeer });
         } finally {
           socket.terminate();
         }
+        env.patch({ NO_PROXY: '127.0.0.1' });
+        await expect.soft(axios.get(`${carrier.origin}/gateway`)).rejects.toMatchObject({ code: 'home_readiness_refused' });
         let abandonedStall = false;
         void fetchWithConfiguredHomeTransport(`${carrier.origin}/stall`).catch(() => { abandonedStall = true; });
         await vi.waitFor(() => expect(receivedStall).toBe(true));
@@ -262,6 +382,11 @@ describe('Home carrier client lifetime', () => {
         await vi.waitFor(() => expect(abandonedStall).toBe(true));
         expect(await (await fetchWithConfiguredHomeTransport(carrier.origin)).text()).toBe('other');
         expect(observed.some(({ transport }) => transport === 'other-origin')).toBe(false);
+        carrier.setVerifiedUpstream(protectedHome);
+        await unlink(clientIdentity.privateKeyPath);
+        const refusal = { name: 'HomeClientCertificateUnavailableError', reason: 'missing' };
+        await expect(axios.get(carrier.origin)).rejects.toMatchObject(refusal);
+        await expect(fetchWithConfiguredHomeTransport(carrier.origin)).rejects.toMatchObject(refusal);
       } finally {
         setDefaultCACertificates(originalCAs);
         env.restore();
@@ -270,7 +395,8 @@ describe('Home carrier client lifetime', () => {
           await carrier.release();
         } finally {
           sockets.close();
-          await Promise.all([initial, protectedServer, otherServer].map(server => new Promise<void>(resolve => {
+          for (const socket of proxySockets) socket.destroy();
+          await Promise.all([initial, protectedServer, otherServer, proxy].map(server => new Promise<void>(resolve => {
             server.close(() => resolve());
             server.closeAllConnections();
           })));

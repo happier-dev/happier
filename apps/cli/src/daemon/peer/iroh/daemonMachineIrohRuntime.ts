@@ -452,7 +452,8 @@ export async function createDaemonMachineIrohRuntime(input: Readonly<{
       return currentEndpoint;
     },
     applyRelayConfig,
-    async ensureHomeTunnel({ descriptor, relayOnly }) {
+    async ensureHomeTunnel({ descriptor, relayOnly, signal }) {
+      signal?.throwIfAborted();
       if (shutdownRequested) throw new Error('Iroh daemon runtime is shut down');
       const parsed = HomeConnectionDescriptorV1Schema.parse(descriptor);
       const homeEndpoint = parsed.endpoints.find((candidate) => candidate.kind === 'iroh');
@@ -471,8 +472,9 @@ export async function createDaemonMachineIrohRuntime(input: Readonly<{
         activeHomeTunnelClosers.delete(release);
       });
       activeHomeTunnelClosers.add(release);
-      if (shutdownRequested) {
+      if (shutdownRequested || signal?.aborted) {
         await releaseLateCreation(release);
+        signal?.throwIfAborted();
         throw new Error('Iroh daemon runtime is shut down');
       }
       return {

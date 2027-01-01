@@ -69,6 +69,7 @@ export type HomeCarrierPolicyInput<
   acquireIroh(input: Readonly<{
     descriptor: HomeConnectionDescriptorV1;
     endpoint: IrohEndpointDescriptorV1;
+    signal?: AbortSignal;
   }>): Promise<HomeCarrierPolicyIrohLease<Value>>;
   classifyFailure(error: unknown, stage: 'application_origin_probe' | 'iroh_acquisition'): Classification;
 }>;
@@ -236,18 +237,28 @@ export async function acquireHomeCarrierByPolicy<
   }
 
   const originWait = new AbortController();
+  const irohDial = unansweredOrigin && input.waitForApplicationOrigin ? new AbortController() : undefined;
   try {
-    const acquisition = input.acquireIroh({ descriptor: input.descriptor, endpoint });
+    const acquisition = input.acquireIroh({ descriptor: input.descriptor, endpoint, ...(irohDial ? { signal: irohDial.signal } : {}) });
     if (unansweredOrigin && input.waitForApplicationOrigin) {
       const { runtimeOrigin, failure } = unansweredOrigin;
-      const originAnswered = await Promise.race([
-        acquisition.then(() => false, () => false),
-        input.waitForApplicationOrigin(runtimeOrigin, failure, originWait.signal)
-          .then(outcome => outcome === 'verified' || acquisition.then(() => false, () => false)),
+      const nativeSettled = acquisition.then(() => undefined, () => undefined);
+      const direct = await Promise.race([
+        nativeSettled,
+        input.waitForApplicationOrigin(runtimeOrigin, failure, originWait.signal).then(
+          outcome => outcome === 'verified' ? { kind: 'https' as const, runtimeOrigin } : nativeSettled,
+          error => {
+            const classification = input.classifyFailure(error, 'application_origin_probe');
+            return classification.fallbackAllowed ? nativeSettled
+              : { kind: 'fail_closed' as const, error, fallbackAllowed: false, classification };
+          },
+        ),
       ]);
-      if (originAnswered) {
+      if (direct) {
+        irohDial?.abort();
+        // Native implementations without dial cancellation can still release a late lease.
         void acquisition.then(late => createOwnedHomeCarrierRelease(late.release)()).catch(() => undefined);
-        return { kind: 'https', runtimeOrigin };
+        return direct;
       }
     }
     const acquired = await acquisition;

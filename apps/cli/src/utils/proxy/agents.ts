@@ -95,11 +95,18 @@ function createHttpAgentPool(identity?: HomeAgentIdentity) {
       const destination = {
         host: target.hostname.replace(/^\[|\]$/gu, ''),
         port: Number(target.port) || (secureEndpoint ? 443 : 80),
+        secureEndpoint,
       };
       const directAgent = secureEndpoint ? direct?.httpsAgent : direct?.httpAgent;
-      if (directAgent) closeFreeSockets(directAgent, directAgent.getName(destination));
-      for (const proxy of proxies.values()) closeFreeSockets(proxy, proxy.getName(
-        secureEndpoint ? { ...destination, secureEndpoint } : { ...destination, secureEndpoint }));
+      for (const agent of [directAgent, ...proxies.values()]) {
+        if (!agent) continue;
+        closeFreeSockets(agent, agent.getName(destination));
+        if (secureEndpoint) {
+          // The bridge explicitly enables certificate verification, which has its own HTTPS pool key.
+          const verifiedDestination = { ...destination, rejectUnauthorized: true };
+          closeFreeSockets(agent, agent.getName(verifiedDestination));
+        }
+      }
     },
     direct() {
       if (direct) return direct;

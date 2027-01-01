@@ -25,7 +25,7 @@ export async function runWithRunnerHomeTransport<T>(run: () => Promise<T>, signa
     }
     return await run();
   }
-  const connection = await openRunnerHomeConnection(signal);
+  const connection = await openRunnerHomeConnection(signal, { holdRunnerOrigin: true });
   if (!connection) return await run();
   try {
     return await run();
@@ -94,7 +94,7 @@ async function openTypedCommandHomeConnection({ signal, waitingLine, namedSavedH
       || (!matchesAddress(announcedOrigin) && !matchesAddress(descriptor.canonicalServerUrl))) return null;
 
     if (!classifyDaemonHomeCarrierFailure(failure).fallbackAllowed) return null;
-    return await openRunnerHomeConnection(signal, { serverUrl, failure });
+    return await openRunnerHomeConnection(signal, { firstHttpsAnswer: { serverUrl, failure } });
   } finally {
     clearTimeout(line);
   }
@@ -104,11 +104,20 @@ type RunnerHomeConnection = Readonly<{ close(): Promise<void> }>;
 
 async function openRunnerHomeConnection(
   signal?: AbortSignal,
-  firstHttpsAnswer?: Readonly<{ serverUrl: string; failure: DaemonHomeReadinessError }>,
+  options: Readonly<{
+    firstHttpsAnswer?: Readonly<{ serverUrl: string; failure: DaemonHomeReadinessError }>;
+    holdRunnerOrigin?: true;
+  }> = {},
 ): Promise<RunnerHomeConnection | null> {
-  const { target, profile } = await resolveCurrentCliHomeTargetWithProfile();
+  const { target, profile, applicationUrl } = await resolveCurrentCliHomeTargetWithProfile();
   // Released URL-only Homes retain the configured invocation route.
   if (!profile || !target.descriptor) return null;
+  // A daemon-owned child inherits routing hints alongside the saved Home.
+  const explicitHttps = options.holdRunnerOrigin && readExplicitServerTlsOrigin(applicationUrl)
+    && !process.env.HAPPIER_DAEMON_LIFECYCLE_SCOPE_ID?.trim()
+    && [process.env.HAPPIER_SERVER_URL, process.env.HAPPIER_LOCAL_SERVER_URL].some(
+      url => url && matchesServerProfileAddress({ serverUrl: applicationUrl }, url),
+    );
   const { prepareDaemonHomeIrohTransport } = await import('@/daemon/peer/iroh/daemonHomeIrohTransport');
   let session: NodeIrohHomeTunnelSession | undefined;
   let relayUrls: string[] | undefined;
@@ -119,7 +128,8 @@ async function openRunnerHomeConnection(
     const transport = await prepareDaemonHomeIrohTransport({
       profile,
       runner: true,
-      firstHttpsAnswer,
+      ...options,
+      ...(explicitHttps ? { applicationCarrierEligibility: 'standard_only' } : {}),
       signal,
       runtime: {
         get endpoint() { return { relayUrls }; },

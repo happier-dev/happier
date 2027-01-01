@@ -1253,6 +1253,56 @@ describe('prepareDaemonHomeIrohTransport', () => {
     }
   });
 
+  it.each(['rejected', 'expired', 'key_mismatch'] as const)(
+    'stops a pending Iroh dial after a later HTTPS certificate refusal (%s)', async reason => {
+      vi.useFakeTimers();
+      const httpsUrl = descriptor.canonicalServerUrl;
+      const nativeUrl = 'http://127.0.0.1:48123';
+      let directProbes = 0;
+      const published: string[] = [];
+      const releaseLate = vi.fn(async () => {});
+      let dialSignal: AbortSignal | undefined;
+      try {
+        const transport = await prepareDaemonHomeIrohTransport({
+          runtime: { ensureHomeTunnel: async ({ signal }) => {
+            dialSignal = signal;
+            await new Promise(resolve => setTimeout(resolve, 30_000));
+            return { runtimeOrigin: nativeUrl, observedPath: 'relay', release: releaseLate };
+          } },
+          profile: { serverUrl: httpsUrl, homeConnectionDescriptor: { ...descriptor,
+            endpoints: [...descriptor.endpoints, { kind: 'https', url: httpsUrl }] } },
+          token: 'fixture-account-token',
+          probe: async ({ serverUrl }) => {
+            if (serverUrl === nativeUrl || ++directProbes === 1) return { status: 'ready' };
+            if (directProbes === 2) return { status: 'server_unreachable', errorMessage: 'connection refused' };
+            return { status: 'server_unreachable', failure: {
+              code: 'client_certificate_unavailable', reason, retryable: true,
+            } };
+          },
+          identityProbe: async () => ({ status: 'ready' }),
+          publishRuntimeOrigin: (_url, carrier) => {
+            published.push(carrier);
+            return () => {};
+          },
+        });
+        try {
+          const recovery = transport.reacquire();
+          await vi.advanceTimersByTimeAsync(31_000);
+          await expect(recovery).resolves.toMatchObject({
+            status: 'server_unreachable', failure: { code: 'client_certificate_unavailable', reason },
+          });
+          expect(dialSignal?.aborted).toBe(true);
+          expect(releaseLate).toHaveBeenCalledOnce();
+          expect(published).toEqual(['https']);
+        } finally {
+          await transport.release();
+        }
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it('keeps the selected Iroh lease published until a verified replacement is installed', async () => {
     const releaseInitialNative = vi.fn(async () => undefined);
     const releaseReplacementNative = vi.fn(async () => undefined);

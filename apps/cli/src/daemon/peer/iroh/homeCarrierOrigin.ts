@@ -1,11 +1,21 @@
 import { createServer, type ClientRequest, type IncomingMessage } from 'node:http';
 import type { Socket } from 'node:net';
-import type { Duplex } from 'node:stream';
 import { TLSSocket } from 'node:tls';
 import type { ServerOptions } from 'http-proxy';
 
+import { HOME_HTTPS_LOCAL_FAILURE_HEADER } from '@happier-dev/iroh-native/node';
+import { isPublishedIrohOrigin } from '@/api/client/serverHttpBaseUrl';
+import { readProtectedHomeConnectionFailure } from '@/server/homeClientCertificateFiles';
+import { getDirectHttpAgents } from '@/utils/proxy/agents';
 import { HOME_CARRIER_ADMISSION_HEADER, openHomeCarrierAdmission } from '@/utils/proxy/homeCarrierAdmission';
-import { closeIdleHomeConnections, resolveConfiguredHomeTransportForUrl } from '@/utils/proxy/resolveHomeTransportForUrl';
+import {
+  closeIdleHomeConnections, resolveConfiguredHomeTransportForUrl, resolveHomeTransportForUrl,
+} from '@/utils/proxy/resolveHomeTransportForUrl';
+
+const managedFailure = Symbol('managed Home response failure');
+type CarrierRequest = IncomingMessage & {
+  [managedFailure]?: (upstream: IncomingMessage) => void;
+};
 
 type HomeCarrierOrigin = Readonly<{
   origin: string;
@@ -56,42 +66,72 @@ export async function createHomeCarrierOrigin(upstream: string): Promise<HomeCar
     // The client may have gone away before http-proxy emitted proxyReq.
     if (request.aborted || request.socket.destroyed || response.destroyed) disconnectClient();
   });
-  proxy.on('proxyRes', (response) => {
+  proxy.on('proxyRes', (response, request: CarrierRequest, local) => {
+    request[managedFailure]?.(response);
+    response.once('close', () => {
+      if (!response.complete) local.destroy();
+    });
     // Loopback connection lifetime is independent of the upstream hop.
     delete response.headers.connection;
     delete response.headers['keep-alive'];
   });
   proxy.on('proxyReqWs', trackRequest);
   proxy.on('open', trackSocket);
-  proxy.on('error', (_error, _request, response) => {
-    // Preserve network failure without exposing native errors or request data.
-    response.destroy();
-  });
-  const forward = (socket: Duplex, send: (options: ServerOptions) => void) => {
+  const forward = (
+    request: IncomingMessage,
+    upgraded: boolean,
+    send: (
+      options: ServerOptions,
+      onError: (error: Error) => void,
+      transport?: Awaited<ReturnType<typeof resolveConfiguredHomeTransportForUrl>>,
+    ) => void,
+    destroy: (error: Error) => void,
+  ) => {
     const destination = target;
     if (destination.protocol !== 'https:') {
-      send({ target: destination.href });
+      // A plain Home's existing HTTP agent clears its identity answer when the upstream socket closes.
+      const agent = upgraded || isPublishedIrohOrigin(origin) ? undefined : getDirectHttpAgents().httpAgent;
+      send({ target: destination.href, agent }, destroy);
       return;
     }
     void resolveConfiguredHomeTransportForUrl(destination.href, undefined, process.env, true).then(transport => {
-      if (target !== destination || socket.destroyed) return;
-      const agent = transport && 'managed' in transport ? transport.axios.httpsAgent : transport?.socketAgent;
-      send({ target: destination.href, agent });
-    }).catch(() => socket.destroy());
+      if (target !== destination || request.socket.destroyed) return;
+      const route = transport ?? resolveHomeTransportForUrl({ targetUrl: destination, env: process.env });
+      const agent = upgraded && !('managed' in route) ? route.socketAgent : route.axios.httpsAgent;
+      const onError = (error: Error) => {
+        const refusal = transport && !('managed' in transport) ? readProtectedHomeConnectionFailure(error) : undefined;
+        destroy(refusal && refusal.reason !== 'handshake_closed' ? refusal : error);
+      };
+      send({ target: destination.href, agent }, onError, transport);
+    }).catch(destroy);
   };
   let admission: ReturnType<typeof openHomeCarrierAdmission> | undefined;
   // Everyone on the computer can reach a loopback port; only this process may use its Home connection.
   const admits = (request: IncomingMessage) => {
-    const admitted = admission?.admits(request.headers[HOME_CARRIER_ADMISSION_HEADER]) ?? false;
+    const admitted = admission?.admit(request.headers[HOME_CARRIER_ADMISSION_HEADER]);
     delete request.headers[HOME_CARRIER_ADMISSION_HEADER];
     return admitted;
   };
-  const server = createServer((request, response) => {
-    if (!admits(request)) {
+  const server = createServer((request: CarrierRequest, response) => {
+    const admitted = admits(request);
+    if (!admitted) {
       response.writeHead(403, { connection: 'close' }).end();
       return;
     }
-    forward(request.socket, options => proxy.web(request, response, options));
+    const destroy = (error: Error) => {
+      if (!response.headersSent) admitted.reportFailure?.(error);
+      response.destroy();
+    };
+    forward(request, false, (options, onError, transport) => {
+      if (transport && 'managed' in transport) {
+        request[managedFailure] = upstream => {
+          const failure = transport.readFailure(upstream.statusCode ?? 0, name => upstream.headers[name]);
+          delete upstream.headers[HOME_HTTPS_LOCAL_FAILURE_HEADER];
+          if (failure) destroy(failure);
+        };
+      }
+      proxy.web(request, response, options, onError);
+    }, destroy);
   });
   server.on('connection', trackSocket);
   server.on('upgrade', (request, socket, head) => {
@@ -102,7 +142,8 @@ export async function createHomeCarrierOrigin(upstream: string): Promise<HomeCar
       socket.destroy();
       return;
     }
-    forward(socket, options => proxy.ws(request, socket, head, options));
+    const destroy = () => { socket.destroy(); };
+    forward(request, true, (options, onError) => proxy.ws(request, socket, head, options, onError), destroy);
   });
   const disconnect = () => {
     // Drop the pools before a new request can race the closed sockets.
@@ -122,21 +163,20 @@ export async function createHomeCarrierOrigin(upstream: string): Promise<HomeCar
       resolve(`http://127.0.0.1:${address.port}`);
     });
   });
-  admission = openHomeCarrierAdmission(origin);
+  admission = openHomeCarrierAdmission(origin, () => target.href);
   return {
     origin,
     setVerifiedUpstream(upstream: string) {
       const replacement = new URL(upstream);
       if (target.href === replacement.href) return;
-      target = replacement;
-      // Existing streams belong to the retired lease. Their ordinary clients
-      // reconnect through this same listener, now reaching the verified lease.
+      // Clear idle sockets for the retired lease while it is still the registered upstream.
       disconnect();
+      target = replacement;
     },
     async release() {
-      admission?.close();
       const closed = new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
       disconnect();
+      admission?.close();
       await closed;
     },
   };
