@@ -87,7 +87,7 @@ it('refreshes the last Account when its final legacy head completes without chan
         ] });
         // A retained report that the legacy reader ignores still has a discovery head.
         await db.usageReport.create({ data: {
-            accountId: large.id, key: 'claude', updatedAt: new Date(100_000), data: {},
+            accountId: large.id, key: 'claude', updatedAt: new Date(100_000), data: {} as PrismaJson.UsageReportData,
         } });
         await withAuthenticatedTestApp(registerAccountUsageRoutes, async app => {
             const read = (accountId: string) => app.inject({
