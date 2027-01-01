@@ -12,6 +12,7 @@ import {
     createNativeWebViewUnavailableDiagnosticEvent,
     parseInjectedBrowserDiagnosticsMessage,
 } from '../../adapters/diagnostics';
+import { useUiSurfaceElementRef, useUiSurfaceLifetimeEffect } from '@/components/plugins/hostApi/useUiSurfaceOwnerLifetime';
 import { createNativeWebViewAutomationOwner } from '../../adapters/automation';
 import { createBrowserNativeNavigationGuard, isBrowserInlineDocumentUrl } from '@/sync/domains/browser/adapters/nativeNavigation';
 
@@ -97,22 +98,19 @@ export const NativeWebViewEngine = React.memo(function NativeWebViewEngine(props
 }> & NativeWebViewSource): React.ReactElement {
     const inlineDocument = props.html !== undefined;
     const bridgeDocument = React.useMemo(() => ({ active: true }), [props.html, props.url]);
-    React.useLayoutEffect(() => () => { bridgeDocument.active = false; }, [bridgeDocument]);
+    useUiSurfaceLifetimeEffect(() => () => { bridgeDocument.active = false; }, [bridgeDocument]);
     const hasLoadedInlineDocumentRef = React.useRef(false);
     const inlineDocumentUrlRef = React.useRef('about:blank');
-    React.useLayoutEffect(() => {
+    useUiSurfaceLifetimeEffect(() => {
         hasLoadedInlineDocumentRef.current = false;
         inlineDocumentUrlRef.current = 'about:blank';
     }, [props.html, props.url]);
-    const webViewRef = React.useRef<NativeWebViewInstance | null>(null);
+    const [webViewRef, setWebViewRef] = useUiSurfaceElementRef<NativeWebViewInstance>();
     const webViewFocusedRef = React.useRef(false);
     const transientActivationTokenRef = React.useRef<object | null>(null);
     const automationMessageListenersRef = React.useRef<Set<(raw: string) => void> | null>(null);
     const onBlockedNavigationRef = React.useRef(props.onBlockedNavigation);
     onBlockedNavigationRef.current = props.onBlockedNavigation;
-    const setWebViewRef = React.useCallback((instance: NativeWebViewInstance | null) => {
-        webViewRef.current = instance;
-    }, []);
     const shouldStartLoad = React.useMemo(() => createBrowserNativeNavigationGuard({
         allowedOrigins: props.originWhitelist,
         inlineDocument,
@@ -309,7 +307,7 @@ export const NativeWebViewEngine = React.memo(function NativeWebViewEngine(props
     // Keep the lent delivery primitive available through terminal bridge
     // disposal. Passive cleanup runs after React clears the native ref, which
     // would drop the canonical disconnect addressed to this incumbent view.
-    React.useLayoutEffect(() => {
+    useUiSurfaceLifetimeEffect(() => {
         const attach = props.nativeMessageBridge?.attachHostMessages;
         if (!attach || props.javaScriptEnabled === false) return;
         return attach((message: unknown) => {

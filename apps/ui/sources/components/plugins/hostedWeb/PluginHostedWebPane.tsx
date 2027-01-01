@@ -3,7 +3,7 @@ import { Platform, StyleSheet, View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 import { useWidgetPresentation } from '@happier-dev/plugin-ui';
 
-import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { useLayoutPresentationActive, useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import {
     PLUGIN_HOSTED_WEB_ACCOUNT_DATA_BRIDGE_KIND_V1,
     PluginHostedWebSecurityPolicyV1Schema,
@@ -94,6 +94,7 @@ import { useNativeBackLayerBackHandler } from '@/components/ui/overlays/NativeBa
 import { RouteRemovalStepConsumer } from '@/utils/navigation/RouteRemovalStepConsumer';
 import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
 import { fireAndForget } from '@/utils/system/fireAndForget';
+import { useUiSurfaceLifetimeEffect } from '@/components/plugins/hostApi/useUiSurfaceOwnerLifetime';
 import { useUiSurfaceRendererMount } from '@/components/plugins/hostApi/useUiSurfaceRendererMount';
 import { measureWindowBounds, toTreeDropMeasurableRef } from '@/components/ui/treeDragDrop/registry/measureWindowBounds';
 import type { HostedMountedRenderScope } from '../surfaces/mountedRenderReceiver';
@@ -556,6 +557,7 @@ export function PluginHostedWebPane(props: Readonly<{
     const { theme, rt } = useUnistyles();
     const widgetViewportHeight = useWidgetPresentation()?.geometry?.height;
     const layoutPresented = useLayoutPresentationActive();
+    const presentation = useLayoutPresentationSignal();
     const localize = usePluginLocalizedTextResolver({ projection: props.pluginUiProjection });
     const descriptor = props.projectedContribution === undefined
         ? props.pluginUiProjection?.hostedWebById[props.contributionId]
@@ -700,7 +702,7 @@ export function PluginHostedWebPane(props: Readonly<{
     const nativeArtifactAdapterUnavailable = nativeArtifactHandle !== null
         && nativeArtifactAdapterUnavailableHandle === nativeArtifactHandle;
     const nativeArtifactMountInstanceKey = nativeArtifactHandle ? props.mountInstanceKey : undefined;
-    React.useLayoutEffect(() => {
+    useUiSurfaceLifetimeEffect(() => {
         setArtifactFrameEnabled(false);
         setNativeArtifactAdapterUnavailableHandle(null);
         setNativeArtifactFrameLoadStateForHandle({ handle: nativeArtifactHandle, state: 'loading' });
@@ -709,8 +711,7 @@ export function PluginHostedWebPane(props: Readonly<{
         if (!artifactAdoption?.handle.isCurrent()) return;
 
         setArtifactFrameEnabled(true);
-        // Hiding a retained tab disconnects its layout effects. The browser
-        // byte lease remains with the parent Artifact adoption owner.
+        // The browser byte lease remains with the parent Artifact adoption owner.
         if (!nativeArtifactAdoption) return;
         // The native target releases its attached handle before replacement.
         return () => nativeArtifactAdoption.dispose();
@@ -780,6 +781,12 @@ export function PluginHostedWebPane(props: Readonly<{
     const handleNativeArtifactLoadError = React.useCallback((event: unknown) => {
         const handle = nativeArtifactHandle;
         if (!handle || artifactCurrentnessRef.current !== handle || !handle.isCurrent()) return;
+        if (!props.onArtifactCandidateFailure && !presentation.get()) {
+            // Lost while hidden: the page starts anew from the same package when it is shown again.
+            setNativeArtifactFrameLoadStateForHandle({ handle, state: 'loading' });
+            lifecycle.fail('load_failed');
+            return;
+        }
         setNativeArtifactFrameLoadStateForHandle({
             handle,
             state: {
@@ -794,7 +801,7 @@ export function PluginHostedWebPane(props: Readonly<{
         if (props.onArtifactCandidateFailure) props.onArtifactCandidateFailure(code);
         else nativeArtifactAdoption?.dispose();
         lifecycle.fail('load_failed');
-    }, [lifecycle.fail, nativeArtifactAdoption, nativeArtifactHandle, props.onArtifactCandidateFailure]);
+    }, [lifecycle.fail, nativeArtifactAdoption, nativeArtifactHandle, presentation, props.onArtifactCandidateFailure]);
     const handleNativeArtifactHistoryStateChange = React.useCallback((canGoBack: boolean) => {
         const handle = nativeArtifactHandle;
         if (!handle || artifactCurrentnessRef.current !== handle || !handle.isCurrent()) return;
@@ -958,6 +965,10 @@ export function PluginHostedWebPane(props: Readonly<{
             if (!current) {
                 throw new Error('Plugin hosted-web host API request handler is unavailable.');
             }
+            // A page the person left can still hand its selection over, but the caret stays where they type now.
+            if (request.method === 'focusComposer' && !presentation.get()) return { status: 'unavailable', reason: 'scopeClosed' };
+            // Nor does a picker of a page nobody sees open over the tab they see.
+            if (request.method === 'pickWorkspaceFile' && !presentation.get()) return { kind: 'cancelled' };
             // Forwarded verbatim, including the absence of cancellation: an
             // invented `undefined` second argument would change what the mount
             // observes about how it was called.
@@ -965,7 +976,7 @@ export function PluginHostedWebPane(props: Readonly<{
                 ? current(request, { ...options, getHostedFrameBounds })
                 : options === undefined ? current(request) : current(request, options);
         },
-        [getHostedFrameBounds],
+        [getHostedFrameBounds, presentation],
     );
     const canonicalBindingKey = canonicalHostApi
         ? [
@@ -1045,7 +1056,7 @@ export function PluginHostedWebPane(props: Readonly<{
         scheduleFrame: (callback) => requestAnimationFrame(callback),
         cancelFrame: (handle) => cancelAnimationFrame(handle),
     }), [bridgeLifetimeKey, isSurfaceCurrent]);
-    React.useLayoutEffect(() => () => heightReporter.dispose(), [heightReporter]);
+    useUiSurfaceLifetimeEffect(() => () => heightReporter.dispose(), [heightReporter]);
     const accountDataBridgeFactoryRef = React.useRef<PluginHostedWebAccountDataBridgeFactory | undefined>(undefined);
     accountDataBridgeFactoryRef.current = accountDataBridgeAllowed
         ? props.createAccountDataBridge
@@ -1133,22 +1144,20 @@ export function PluginHostedWebPane(props: Readonly<{
     // lends its existing framed publisher for the exact bridge lifetime, before
     // a browser frame can begin guest traffic, then removes it before a retired
     // bridge can be addressed by a later document.
-    React.useLayoutEffect(() => {
+    useUiSurfaceLifetimeEffect(() => {
         if (!setComposerSubscriptionPublisher) return;
         setComposerSubscriptionPublisher(composerSubscriptionPublisher);
         return () => setComposerSubscriptionPublisher(undefined);
     }, [composerSubscriptionPublisher, setComposerSubscriptionPublisher]);
-    React.useLayoutEffect(() => {
+    // Withdrawn access ends a hidden page at once, too.
+    useUiSurfaceLifetimeEffect(() => {
         const signal = rendererMount.signal;
         const retire = () => lifecycle.retire();
         signal.addEventListener('abort', retire, { once: true });
         if (signal.aborted) retire();
         return () => signal.removeEventListener('abort', retire);
     }, [lifecycle.retire, rendererMount.signal]);
-    const handleOpaqueArtifactUnexpectedNavigation = React.useCallback(() => {
-        lifecycle.fail('unexpected_navigation');
-    }, [lifecycle.fail]);
-    React.useLayoutEffect(() => {
+    useUiSurfaceLifetimeEffect(() => {
         const handle = artifactCurrentness;
         if (!handle) return;
         const retire = () => {
@@ -1412,12 +1421,12 @@ export function PluginHostedWebPane(props: Readonly<{
                     bootstrapConfig: { identity: bridgeIdentity, frameOrigin: 'null', hostOrigin: canonicalHostOrigin },
                     // Inline and generated documents here are the trusted plugin's own UI.
                     pluginAuthored: true,
-                    onUnexpectedNavigation: handleOpaqueArtifactUnexpectedNavigation,
+                    onUnexpectedNavigation: lifecycle.endDocument,
                     onNativeHostedHtmlUnavailable: handleNativeHostedHtmlUnavailable,
                 } : {})}
                 {...(opaqueArtifactFrame ? {
                     opaqueArtifactFrame: true,
-                    onUnexpectedNavigation: handleOpaqueArtifactUnexpectedNavigation,
+                    onUnexpectedNavigation: lifecycle.endDocument,
                 } : {})}
                 {...(nativeArtifact ? { nativeArtifact } : {})}
                 {...(desktopArtifact ? {

@@ -390,6 +390,31 @@ export function useSessionOwnedByViewer(sessionId: string | null, serverId: stri
     return useSessionAccessSelection(sessionId, serverId, session => readProjectedOwnership(session) === true);
 }
 
+/** {@link useSessionOwnedByViewer} at the moment of asking, for work that outlives its last render. */
+export function readSessionOwnedByViewer(sessionId: string | null, serverId: string | null | undefined): boolean {
+    return sessionId !== null && readProjectedOwnership(selectSessionAccessSource(storage.getState(), sessionId, serverId)) === true;
+}
+
+/** Whether the viewer may read this Session's content now. A Session this device doesn't hold says no. */
+export function readSessionTranscriptAccess(sessionId: string, serverId: string | null | undefined): boolean {
+    return canReadSessionTranscript(selectSessionViewShellSessionForRouteState(storage.getState(), sessionId, serverId));
+}
+
+export function canReadSessionTranscript(session: Pick<Session, 'access'> | null): boolean {
+    return session?.access?.capabilities.readTranscript === true;
+}
+
+/** Follows what is known here about a viewer's access to these Sessions, also while the follower's screen is hidden. */
+export function subscribeSessionsAccess(
+    sessionIds: readonly string[], serverId: string | null | undefined, listener: () => void,
+): () => void {
+    const homeKeys = resolveSessionListHomeSubscriptionKeys(serverId);
+    return storage.subscribe(listener, {
+        sessions: sessionIds.map(id => normalizeSessionId(id)),
+        ...(homeKeys.length > 0 ? { sessionListRowsByServerId: homeKeys } : {}),
+    });
+}
+
 function readProjectedOwnership(session: Pick<Session, 'access'> | null): boolean | null {
     return session?.access ? session.access.role === 'owner' : null;
 }

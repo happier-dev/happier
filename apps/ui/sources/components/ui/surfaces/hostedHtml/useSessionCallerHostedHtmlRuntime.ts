@@ -6,7 +6,11 @@ import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/action
 import { readScopedHomeEndpointStatus, useScopedHomeEndpointStatus } from '@/components/navigation/connectionStatus/HomeReachabilityGate';
 import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import type { PluginUiProjectionCurrentness } from '@/sync/domains/plugins/ui/usePluginUiProjectionCurrentness';
-import { useSessionOwnedByViewer, useSessionViewShellSession } from '@/components/sessions/shell/sessionViewStableSession';
+import { useUiSurfaceLifetimeEffect } from '@/components/plugins/hostApi/useUiSurfaceOwnerLifetime';
+import {
+    canReadSessionTranscript, readSessionOwnedByViewer, readSessionTranscriptAccess, subscribeSessionsAccess,
+    useSessionOwnedByViewer, useSessionViewShellSession,
+} from '@/components/sessions/shell/sessionViewStableSession';
 import { storage } from '@/sync/domains/state/storage';
 import { resolveActionsSettingsV1FromState } from '@/sync/domains/settings/actionsSettings';
 import { areAccountSettingsScopesEqual } from '@/sync/domains/settings/scope/accountSettingsScope';
@@ -92,12 +96,8 @@ export function useSessionCallerHostedHtmlRuntimeState(
         && (pluginServerId === null || pluginServerId !== undefined && binding !== null && areServerProfileIdentifiersEquivalent(pluginServerId, binding.serverId))
         && pluginRuntime.pluginUiProjection != null;
     const session = useSessionViewShellSession(sessionId ?? '', serverId);
-    const sessionCurrent = sessionId === undefined || session?.access?.capabilities.readTranscript === true;
-    const sessionCurrentRef = React.useRef(sessionCurrent);
-    sessionCurrentRef.current = sessionCurrent;
+    const sessionCurrent = sessionId === undefined || canReadSessionTranscript(session);
     const sessionOwned = session?.access?.role === 'owner';
-    const sessionOwnedRef = React.useRef(sessionOwned);
-    sessionOwnedRef.current = sessionOwned;
     const contentSessionId = contentOwner?.kind === 'session' ? contentOwner.sessionId : null;
     const contentSessionOwned = useSessionOwnedByViewer(contentSessionId, serverId);
     // Someone else owns or can write the containing surface: a surface or definition others can edit, another
@@ -105,8 +105,16 @@ export function useSessionCallerHostedHtmlRuntimeState(
     const contentForeign = contentOwner?.othersCanWrite === true
         || (contentOwner?.kind === 'account' ? contentOwner.accountId !== binding?.accountId
             : contentOwner?.kind === 'session' && !contentSessionOwned);
+    // A hidden page goes on without rendering, so its requests ask for the access there is now.
+    const isSessionReadable = React.useCallback(() => sessionId === undefined || readSessionTranscriptAccess(sessionId, serverId), [serverId, sessionId]);
+    const isSessionOwned = React.useCallback(() => readSessionOwnedByViewer(sessionId ?? null, serverId), [serverId, sessionId]);
     const contentForeignRef = React.useRef(contentForeign);
     contentForeignRef.current = contentForeign;
+    const isContentForeign = React.useCallback(() => contentForeignRef.current
+        || (contentSessionId !== null && !readSessionOwnedByViewer(contentSessionId, serverId)), [contentSessionId, serverId]);
+    const [accessPeriod, startAccessPeriod] = React.useReducer((period: number) => period + 1, 0);
+    /** One stretch of access. Its loss ends the page for good, also when access comes back before the page is shown. */
+    const access = React.useMemo(() => ({ ended: false, endings: new Set<() => void>() }), [accessPeriod, isSessionReadable]);
     const surfaceCurrentRef = React.useRef(isSurfaceCurrent);
     surfaceCurrentRef.current = isSurfaceCurrent;
     const hostOrigin = resolveHostedFrameHostOrigin();
@@ -154,7 +162,7 @@ export function useSessionCallerHostedHtmlRuntimeState(
         if (!binding || mode === null || !hostOrigin || serverIdentityId === null) return null;
         const isCurrent = () => binding.isCurrent()
             && scopeRef.current.binding === binding && scopeRef.current.sessionId === sessionId
-            && scopeRef.current.mode === mode && sessionCurrentRef.current && surfaceCurrentRef.current?.() !== false;
+            && scopeRef.current.mode === mode && !access.ended && isSessionReadable() && surfaceCurrentRef.current?.() !== false;
         const isRequestReady = () => isCurrent() && scopeRef.current.readyMode === mode;
         const fallbackProjection = pluginRuntimeRef.current?.pluginUiProjection ?? null;
         const pluginTarget = admittedPluginTarget && fallbackProjection !== null ? {
@@ -194,9 +202,9 @@ export function useSessionCallerHostedHtmlRuntimeState(
                 accountId: binding.accountId,
                 executeHostAction: execute,
                 isAccountCurrent: mount?.sessionWork ? isCurrent : isRequestReady,
-                isSessionCurrent: () => sessionCurrentRef.current,
-                isSessionOwned: () => sessionOwnedRef.current,
-                isContentForeign: () => contentForeignRef.current || mount?.contentFromAnotherPerson === true,
+                isSessionCurrent: () => !access.ended && isSessionReadable(),
+                isSessionOwned,
+                isContentForeign: () => isContentForeign() || mount?.contentFromAnotherPerson === true,
                 boardActionContentWrittenByViewer: mount?.boardActionContentWrittenByViewer,
                 readActionsSettings: async signal => {
                     signal?.throwIfAborted();
@@ -226,11 +234,10 @@ export function useSessionCallerHostedHtmlRuntimeState(
                         if (settings) listener(normalizeActionsSettingsV1(settings.actionsSettingsV1));
                     }),
                     subscribeWorkAccess: (withdraw) => {
-                        const owned = sessionOwnedRef.current;
-                        const foreign = contentForeignRef.current;
+                        const owned = isSessionOwned();
+                        const foreign = isContentForeign();
                         const listener = () => {
-                            if (!sessionCurrentRef.current || owned !== sessionOwnedRef.current
-                                || foreign !== contentForeignRef.current) withdraw();
+                            if (access.ended || !isSessionReadable() || owned !== isSessionOwned() || foreign !== isContentForeign()) withdraw();
                         };
                         readinessListeners.add(listener);
                         return () => { readinessListeners.delete(listener); };
@@ -250,11 +257,32 @@ export function useSessionCallerHostedHtmlRuntimeState(
             isHostOffline: () => readScopedHomeEndpointStatus(binding.serverId) === 'offline',
             lifetime: Object.freeze({
                 isCurrent,
-                onRetire: binding.onRetire,
+                onRetire: (listener: () => void) => {
+                    const account = binding.onRetire(listener);
+                    access.endings.add(listener);
+                    return { dispose: () => { account.dispose(); access.endings.delete(listener); } };
+                },
             }),
         });
-    }, [mode, binding, execute, hostOrigin, admittedPluginTarget, admittedPluginServer,
-        admittedPluginMachine, readinessListeners, serverIdentityId, sessionId]);
+    }, [mode, access, binding, execute, hostOrigin, admittedPluginTarget, admittedPluginServer, isContentForeign, isSessionOwned,
+        isSessionReadable, admittedPluginMachine, readinessListeners, serverIdentityId, sessionId]);
+    useUiSurfaceLifetimeEffect(() => {
+        const followed = [sessionId, contentSessionId].filter((id): id is string => id != null);
+        if (followed.length === 0) return;
+        const read = () => ({ readable: isSessionReadable(), owned: isSessionOwned(), foreign: isContentForeign() });
+        let known = read();
+        return subscribeSessionsAccess(followed, serverId, () => {
+            const now = read();
+            const before = known;
+            known = now;
+            if (before.readable && !now.readable && !access.ended) {
+                access.ended = true;
+                for (const end of [...access.endings]) end();
+                startAccessPeriod();
+            }
+            if (before.owned !== now.owned || before.foreign !== now.foreign) for (const listener of [...readinessListeners]) listener();
+        });
+    }, [access, contentSessionId, isContentForeign, isSessionOwned, isSessionReadable, readinessListeners, serverId, sessionId]);
     React.useLayoutEffect(() => {
         const previous = committed.current;
         if (binding && sessionId !== undefined

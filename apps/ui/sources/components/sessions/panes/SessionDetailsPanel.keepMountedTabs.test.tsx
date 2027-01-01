@@ -14,6 +14,7 @@ import { installSessionDetailsPanelCommonModuleMocks } from './sessionDetailsPan
 import { installSessionPaneRuntimeTestHarness } from './sessionPaneRuntimeTestHarness';
 import { createSessionScmReviewDetailsTab, createSessionBoardDetailsTab } from './details/sessionDetailsTabBuilders';
 import { createWorkspaceFileDetailsTab } from '@/components/appShell/panes/details/fileDetailsTab';
+import { RetainedPanelSurface } from '@/components/ui/panels/RetainedPanelSurface';
 
 installSessionDetailsPanelCommonModuleMocks();
 
@@ -57,6 +58,25 @@ describe('SessionDetailsPanel (keep mounted tabs)', () => {
         expect(screen.tree.findAllByType(SessionFileDetailsView)).toHaveLength(1);
         expect(screen.tree.findAllByType(SessionScmReviewDetailsView)).toHaveLength(1);
         expect(runtime.pane.scopeState?.details.activeTabKey).toBe('file:a.txt');
+    });
+
+    it("doesn't bring back a file of another person's Session that was withdrawn while the page was hidden", async () => {
+        const { SessionDetailsPanel } = await import('./SessionDetailsPanel');
+        const { SessionFileDetailsView } = await import('@/components/sessions/files/views/SessionFileDetailsView');
+        storage.getState().applySessions([createSessionFixture({ id: 'shared', serverId: runtime.serverId })]);
+        const page = (shown: boolean) => <runtime.Wrapper><RetainedPanelSurface isActive={shown} suspendWhenHidden>
+            <SessionDetailsPanel sessionId="shared" routeServerId={runtime.serverId} scopeId="session:s1" />
+        </RetainedPanelSurface></runtime.Wrapper>;
+        const screen = await renderScreen(page(true));
+        await act(async () => runtime.pane.openDetailsTab(createWorkspaceFileDetailsTab('a.txt'), { intent: 'pinned' }));
+        expect(screen.tree.findAllByType(SessionFileDetailsView)).toHaveLength(1);
+        await act(async () => { screen.tree.update(page(false)); });
+        // What the App does when the owner ends the share.
+        await act(async () => storage.getState().deleteSession('shared', runtime.serverId));
+        await act(async () => { screen.tree.update(page(true)); });
+        expect(screen.tree.findAllByType(SessionFileDetailsView)).toHaveLength(0);
+        expect(screen.findHostByTestId('details-surface-fallback-pending')).not.toBeNull();
+        await screen.unmount();
     });
 
     it('publishes pin/unpin affordances that change real tab state and retain the file icon', async () => {

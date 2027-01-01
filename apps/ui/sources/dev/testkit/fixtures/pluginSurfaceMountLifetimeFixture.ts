@@ -4,7 +4,10 @@ import {
 } from '@/components/plugins/surfaces/boundPluginSurfaceController';
 
 /** A physical renderer lifetime supplied by the real incumbent mount owner. */
-export function createPluginSurfaceMountLifetimeFixture(accountId = 'account-a'): BoundPluginSurfaceController {
+export function createPluginSurfaceMountLifetimeFixture(accountId = 'account-a', account: Readonly<{
+    isCurrent: () => boolean;
+    onRetire: (listener: () => void) => Readonly<{ dispose: () => void }>;
+}> = { isCurrent: () => true, onRetire: () => ({ dispose: () => {} }) }): BoundPluginSurfaceController {
     return createBoundPluginSurfaceController({
         facts: {
             pluginId: 'acme.preview',
@@ -16,8 +19,7 @@ export function createPluginSurfaceMountLifetimeFixture(accountId = 'account-a')
             daemonInteractionEnabled: false,
             accountLifetime: {
                 scope: { serverId: 'server-a', accountId },
-                isCurrent: () => true,
-                onRetire: () => ({ dispose: () => {} }),
+                ...account,
             },
         },
     });

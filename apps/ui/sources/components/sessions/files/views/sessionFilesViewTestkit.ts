@@ -28,6 +28,7 @@ type FileViewTransport = Readonly<{
     rpc: (request: FileViewRpcRequest) => unknown | Promise<unknown>;
     http: RuntimeFetch;
     emissions: { event: string; payload: unknown }[];
+    sockets: import('socket.io-client').Socket[];
 }>;
 // Fake network routing, not application state: two real Homes must not share a responder.
 const transportsByOrigin = new Map<string, FileViewTransport>();
@@ -36,6 +37,7 @@ afterAll(() => disposeActionLoader?.());
 
 installDisconnectedServerSocketBoundary((socket, serverUrl) => {
     const origin = serverUrl ? new URL(serverUrl).origin : null;
+    if (origin) transportsByOrigin.get(origin)?.sockets.push(socket);
     vi.mocked(socket.connect).mockImplementation(() => {
         socket.connected = true;
         for (const listener of socket.listeners('connect')) listener();
@@ -252,7 +254,7 @@ export async function createSessionFilesViewFixture(input: Readonly<{
         return Response.json({}, { status: 404 });
     };
     const origin = new URL(serverUrl).origin;
-    const transport = { rpc: dispatch, http: homeRequest, emissions } satisfies FileViewTransport;
+    const transport: FileViewTransport = { rpc: dispatch, http: homeRequest, emissions, sockets: [] };
     transportsByOrigin.set(origin, transport);
     // An Account Action is signed only by a present-user Account token with its epoch.
     const accountToken = serverIdentityId && !input.credentials
@@ -299,6 +301,12 @@ export async function createSessionFilesViewFixture(input: Readonly<{
             await vi.waitFor(() => sync.resumeSync('changes-catch-up'), { timeout: 10_000 });
             // That call can join a catch-up that began before the writes; this one reads them.
             await sync.resumeSync('changes-catch-up');
+        },
+        /** Something this Home tells its open App over the socket. */
+        receiveUpdate(body: Readonly<{ t: string }> & Readonly<Record<string, unknown>>) {
+            const socket = transport.sockets.filter(candidate => candidate.listenersAny().length > 0).at(-1);
+            if (!socket) throw new Error('The file-view Home has no open socket');
+            for (const listener of socket.listenersAny()) listener('update', { id: `update-${body.t}`, seq: 20, createdAt: 20, body });
         },
         async dispose() {
             const { scmStatusSync } = await import('@/scm/scmStatusSync');

@@ -15,6 +15,7 @@ import { createSessionCallerHostedHtmlRequestController } from '../../../ui/surf
 import { createQuestionPageRequestController } from '../../../tools/renderers/workflow/questionPageRequestController';
 import { UnistylesRuntime } from 'react-native-unistyles';
 import { WidgetFrame } from '@/components/widgets/frame/WidgetFrame';
+import { RetainedPanelSurface } from '@/components/ui/panels/RetainedPanelSurface';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { projectWork, type WorkItem, type WorkOpenTarget } from '@/components/sessions/work/workProjection';
 import { readSessionWorkStatusFacts } from '@/components/work/status/sessionWorkStatusFacts';
@@ -98,6 +99,22 @@ function mountCaller(body: string) {
     heights.length = 0;
     root.render(<CallerPresentation body={body} />);
 }
+
+let arrangeMovable: (next: Readonly<{ shown?: boolean; last?: boolean }>) => void = () => undefined;
+/** A document page in a tab, beside another tab. `last` moves its element behind the other one. */
+function MovablePage({ body }: Readonly<{ body: string }>) {
+    const [at, setAt] = React.useState({ shown: true, last: false });
+    arrangeMovable = next => setAt(current => ({ ...current, ...next }));
+    const [source] = React.useState(() => artifactHtmlBundleFromBodyV1(body));
+    const page = <div key="page" style={{ height: 280 }}><RetainedPanelSurface isActive={at.shown} suspendWhenHidden>
+        <HostedHtmlSurfaceAdapter title="Movable" recordRevision="1" approvalSubject="browser-movable" source={source}
+            target={{ kind: 'app' }} runtime={callerRuntime} testID="movable" />
+    </RetainedPanelSurface></div>;
+    const other = <p key="other">Another tab</p>;
+    return <>{at.last ? [other, page] : [page, other]}</>;
+}
+
+function mountMovable(body: string) { root.render(<MovablePage body={body} />); }
 
 const connectResource = { pluginId: 'acme.preview', localId: 'status' };
 const connectDigest = `sha256:${'a'.repeat(64)}` as const;
@@ -428,7 +445,8 @@ function mountPreview(url: string) {
 
 Object.assign(globalThis, { hostedFrameHarness: { mountRuntimeResources, runtimeResourceReadPaths, runtimeResourceCounts,
     expireRuntimeResourceLease: () => expireRuntimeResourceLease(), disconnectRuntimeResourceHost,
-    mountPreview, mount, mountBundle, mountCaller, mountQuestionPage, mountCallerWork, mountConnectCaller, openedWorkRows, mountWidget, mountMcpApp, appToolCalls,
+    mountPreview, mount, mountBundle, mountCaller, mountQuestionPage, mountCallerWork, mountConnectCaller, openedWorkRows, mountWidget, mountMcpApp, appToolCalls, mountMovable,
+    arrangeMovable: (next: Readonly<{ shown?: boolean; last?: boolean }>) => arrangeMovable(next),
     updateCallerWork: (title: string) => updateCallerWork(title),
     showMcpApp: (visible: boolean) => setAppVisible(visible), heights, events, activations, rejections,
     setCallerTheme: (theme: 'light' | 'dark') => UnistylesRuntime.setTheme(theme),

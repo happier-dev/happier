@@ -16,6 +16,7 @@ import {
 
 import { randomUUID } from '@/platform/randomUUID';
 import { requestOpenExternalUrl as openExternalUrl } from '@/utils/url/requestOpenExternalUrl';
+import { useUiSurfaceElementRef, useUiSurfaceLifetimeEffect } from '@/components/plugins/hostApi/useUiSurfaceOwnerLifetime';
 import type { BrowserFrameHostMessageAttachment, BrowserFrameMessageReceipt } from '@/components/browser/frame/types';
 
 import { useHostedHtmlDocument } from './useHostedHtmlDocument';
@@ -177,9 +178,9 @@ type LoadedHostedNativeFrameProps = HostedNativeFrameSharedProps & Readonly<{
 }>;
 
 function LoadedHostedNativeFrame(props: LoadedHostedNativeFrameProps): React.ReactElement {
-    const viewRef = React.useRef<HostedArtifactFrameNativeViewHandle | null>(null);
+    const [viewRef, attachView] = useUiSurfaceElementRef<HostedArtifactFrameNativeViewHandle>();
     const mountedRef = React.useRef(false);
-    React.useLayoutEffect(() => {
+    useUiSurfaceLifetimeEffect(() => {
         mountedRef.current = true;
         return () => {
             mountedRef.current = false;
@@ -223,7 +224,7 @@ function LoadedHostedNativeFrame(props: LoadedHostedNativeFrameProps): React.Rea
     // A terminal bridge message is still addressed to this incumbent native
     // view. Layout cleanup returns the borrowed primitive before its ref is
     // cleared, unlike passive cleanup which would lose that final delivery.
-    React.useLayoutEffect(() => props.attachHostMessages?.(sendHostMessage), [
+    useUiSurfaceLifetimeEffect(() => props.attachHostMessages?.(sendHostMessage), [
         props.attachHostMessages,
         sendHostMessage,
     ]);
@@ -274,7 +275,7 @@ function LoadedHostedNativeFrame(props: LoadedHostedNativeFrameProps): React.Rea
 
     return (
         <props.adapter.View
-            ref={viewRef}
+            ref={attachView}
             style={styles.frame}
             title={props.title}
             {...(props.source.kind === 'artifact'
@@ -480,7 +481,7 @@ function RegisteredInlineDocumentFrame(
         }
     }, []);
 
-    React.useLayoutEffect(() => {
+    useUiSurfaceLifetimeEffect(() => {
         registeredTokenRef.current = null;
         setRegisteredToken(null);
         if (documentHtml === null && document.kind === 'loading') return;

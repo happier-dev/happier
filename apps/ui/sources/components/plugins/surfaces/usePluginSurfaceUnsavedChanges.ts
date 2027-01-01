@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { PluginUiSetUnsavedChangesRequestV1Schema } from '@happier-dev/protocol/plugins/ui';
 
+import { useUiSurfaceLifetimeEffect } from '@/components/plugins/hostApi/useUiSurfaceOwnerLifetime';
 import { useDetailsTabChrome } from '@/components/appShell/panes/details/workspace/detailsTabChrome';
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { useUnsavedDraftNavigationGuard } from '@/utils/navigation/useUnsavedDraftNavigationGuard';
@@ -43,7 +44,7 @@ export function usePluginSurfaceUnsavedChanges(input: Readonly<{
     }, [input.accountLifetime, owner]);
     useUnsavedDraftNavigationGuard({ navigation: null, focused: input.focused && isDirty,
         isDirty, isDirtyRef: owner.dirty, onDiscard: clear, captureDecisionCurrentness, tag: 'PluginSurfaceHost.unsavedChanges' });
-    React.useLayoutEffect(() => {
+    useUiSurfaceLifetimeEffect(() => {
         const retirement = input.accountLifetime?.onRetire(clear);
         return () => { retirement?.dispose(); clear(); };
     }, [clear, input.accountLifetime]);

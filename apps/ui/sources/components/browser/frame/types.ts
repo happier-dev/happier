@@ -183,7 +183,8 @@ export type WebIframeEngineConfig = Readonly<{
      * first load is the declared entry; every later load retires the frame.
      */
     revokeOnUnexpectedNavigation?: boolean;
-    onUnexpectedNavigation?: () => void;
+    /** `frameMoved`: the host moved the frame in the page, which loads it again; the guest went nowhere. */
+    onUnexpectedNavigation?: (cause?: 'frameMoved') => void;
     diagnostics?: BrowserDiagnosticsEngineBridgeConfig;
     automation?: BrowserAutomationEngineBridgeConfig;
     webMessageBridge?: BrowserWebFrameMessageBridgeConfig;

@@ -66,7 +66,7 @@ export type SplitCanvasRetainedLeafContent = Readonly<{
     id: string;
     leafId: string;
     isActive: boolean;
-    /** Content that can't pause while hidden: a plugin's page loses its connection to the App for good. */
+    /** Content that can't pause while hidden: one that would have to start anew when it is shown again. */
     staysConnected?: boolean;
     render: (context: SplitCanvasRetainedLeafContentContext) => React.ReactNode;
 }>;
@@ -239,7 +239,8 @@ function SplitCanvasHostInner<TLeafPayload>(props: Readonly<{
     const dispatch = useEventCallback(props.dispatch);
     // A retained member gets its layer once it is first presented and keeps it while it stays listed, so restoring
     // many tabs mounts layers for the visited ones only (a never-presented layer would render nothing anyway).
-    const [presentedMembers] = React.useState(() => ({ current: new Set<string>() }));
+    // Each stands with its pane, in the order the pane first showed them.
+    const [presentedMembers] = React.useState(() => ({ current: new Map<string, string>() }));
     const [liveRatios, setLiveRatios] = React.useState<Readonly<Record<string, number>>>({});
     const publishLiveRatio = React.useCallback((splitId: string, ratio: number | null) => {
         setLiveRatios(current => {
@@ -464,8 +465,22 @@ function SplitCanvasHostInner<TLeafPayload>(props: Readonly<{
     if (!props.state.root) return null;
     if (props.retainedLeafContents && presentedMembers.current.size > 0) {
         const listed = new Set(props.retainedLeafContents.map(member => member.id));
-        for (const id of presentedMembers.current) if (!listed.has(id)) presentedMembers.current.delete(id);
+        for (const id of presentedMembers.current.keys()) if (!listed.has(id)) presentedMembers.current.delete(id);
     }
+    const isMemberVisible = (member: SplitCanvasRetainedLeafContent) => Boolean(contentSlots[member.leafId]) && member.isActive
+        && (!props.state.maximizedLeafId || props.state.maximizedLeafId === member.leafId);
+    for (const member of props.retainedLeafContents ?? []) {
+        const paneBefore = presentedMembers.current.get(member.id);
+        if (paneBefore === member.leafId || (paneBefore === undefined && !isMemberVisible(member))) continue;
+        presentedMembers.current.delete(member.id);
+        presentedMembers.current.set(member.id, member.leafId);
+    }
+    // Pane by pane for the Tab key and screen readers. Inside a pane the tab order stays out of the page: a browser
+    // loads a frame again when its element moves, so dragging a tab must not move the layers.
+    const paneOrder = [...new Set(props.retainedLeafContents?.map(member => member.leafId))];
+    const layerOrder = [...presentedMembers.current.keys()];
+    const retainedLayers = props.retainedLeafContents?.filter(member => presentedMembers.current.has(member.id)).sort((left, right) =>
+        paneOrder.indexOf(left.leafId) - paneOrder.indexOf(right.leafId) || layerOrder.indexOf(left.id) - layerOrder.indexOf(right.id));
 
     return (
         <SplitCanvasInputModalityProvider enabled={keyboardEnabled}><View
@@ -487,15 +502,13 @@ function SplitCanvasHostInner<TLeafPayload>(props: Readonly<{
                         <RetainedPanelSurface isActive={visible} mode="flow" suspendWhenHidden>{renderLeafNode(leaf)}</RetainedPanelSurface>
                     </View>;
                 })}
-                {props.retainedLeafContents?.map(member => {
+                {retainedLayers?.map(member => {
                     const rect = leafRectsById.get(member.leafId);
                     if (!rect) return null;
                     const maximized = props.state.maximizedLeafId === member.leafId;
                     const edges = leafEdges.get(member.leafId);
                     const slot = contentSlots[member.leafId];
-                    const visible = Boolean(slot) && member.isActive && (!props.state.maximizedLeafId || maximized);
-                    if (visible) presentedMembers.current.add(member.id);
-                    else if (!presentedMembers.current.has(member.id)) return null;
+                    const visible = isMemberVisible(member);
                     // A hidden member's body is `display: none`, so its frame is unobservable: it keeps one
                     // resting frame and redraws only when it becomes visible (and on its own tab's changes).
                     const frameRect = !visible ? HOST_ORIGIN_RECT : maximized ? HOST_ORIGIN_RECT : rect;

@@ -243,6 +243,62 @@ it('previews and settles a divider drag only when both pane minimums fit', async
     expect(ratio()).toBeGreaterThan(0.5);
 });
 
+describe('the place of retained tabs in the page', () => {
+    type Tab = Readonly<{ id: string; pane: string; active?: boolean }>;
+    async function openPanes(initial: readonly Tab[]) {
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        const container = document.createElement('div');
+        document.body.append(container);
+        const root = createRoot(container);
+        scratch.push(async () => { await act(async () => root.unmount()); container.remove(); });
+        const leaf = (id: string): SplitCanvasLeafNode<null> => ({ kind: 'leaf', id, leafKind: 'tabs', payload: null });
+        const show = (tabs: readonly Tab[]) => act(async () => root.render(<SplitCanvasHost dispatch={() => {}} keyboardEnabled={false}
+            state={{ root: { kind: 'split', id: 'split', axis: 'row', ratio: 0.5, first: leaf('left'), second: leaf('right') }, focusedLeafId: 'left', maximizedLeafId: null }}
+            getLeafMinimumSizePx={() => ({ width: 100, height: 100 })} renderLeafHeader={() => <View style={{ height: 40 }} />}
+            retainedLeafContents={tabs.map(tab => ({ id: tab.id, leafId: tab.pane, isActive: tab.active === true,
+                render: () => <button data-tab={tab.id} /> }))} />));
+        await show(initial);
+        const layout = (testId: string, width: number, y = 0) => act(async () => {
+            const node = container.querySelector(`[data-testid="${testId}"]`)!;
+            Reflect.get(node, '__reactLayoutHandler')({ nativeEvent: { layout: { x: 0, y, width, height: 600 } } });
+        });
+        await layout('split-canvas-host', 1200);
+        for (const pane of ['left', 'right']) await layout(`split-canvas-content-slot-${pane}`, 595, 40);
+        /** What the Tab key and a screen reader meet, in order. */
+        const order = () => [...container.querySelectorAll<HTMLElement>('[data-tab]')].map(node => node.dataset.tab);
+        const moved: string[] = [];
+        const observer = new MutationObserver(records => { for (const record of records) for (const node of record.removedNodes) {
+            const tab = node instanceof HTMLElement ? node.querySelector<HTMLElement>('[data-tab]')?.dataset.tab : undefined;
+            if (tab) moved.push(tab);
+        } });
+        observer.observe(container, { childList: true, subtree: true });
+        /** A frame that leaves the page for a moment loads again, so its page would start anew. */
+        const movedTabs = async () => { await Promise.resolve(); return moved.splice(0); };
+        return { show, order, movedTabs };
+    }
+
+    it('leaves the pages of a pane where they are when its tabs are dragged into another order', async () => {
+        const { show, order, movedTabs } = await openPanes([{ id: 'prices', pane: 'left', active: true }, { id: 'letter', pane: 'left' }, { id: 'notes', pane: 'right', active: true }]);
+        await show([{ id: 'prices', pane: 'left' }, { id: 'letter', pane: 'left', active: true }, { id: 'notes', pane: 'right', active: true }]);
+        await movedTabs();
+        await show([{ id: 'letter', pane: 'left', active: true }, { id: 'prices', pane: 'left' }, { id: 'notes', pane: 'right', active: true }]);
+        expect(await movedTabs()).toEqual([]);
+        expect(order()).toEqual(['prices', 'letter', 'notes']);
+    });
+
+    it('goes pane by pane, also when the second pane showed its tabs first', async () => {
+        const { show, order, movedTabs } = await openPanes([{ id: 'prices', pane: 'left' }, { id: 'notes', pane: 'right', active: true }]);
+        await show([{ id: 'prices', pane: 'left', active: true }, { id: 'notes', pane: 'right', active: true }]);
+        expect(order()).toEqual(['prices', 'notes']);
+        await show([{ id: 'prices', pane: 'left' }, { id: 'letter', pane: 'left', active: true }, { id: 'notes', pane: 'right', active: true }]);
+        expect(order()).toEqual(['prices', 'letter', 'notes']);
+        expect(await movedTabs()).toEqual([]);
+        await show([{ id: 'letter', pane: 'left', active: true }, { id: 'prices', pane: 'right' }, { id: 'notes', pane: 'right', active: true }]);
+        expect(order()).toEqual(['letter', 'notes', 'prices']);
+        expect(await movedTabs()).toEqual(['prices']);
+    });
+});
+
 describe('pane DOM carry through workspace owners', () => {
     it('presents an addressed tab when a hidden webview has layout but has not delivered onLayout', async () => {
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);

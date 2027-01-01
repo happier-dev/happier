@@ -80,7 +80,7 @@ export function HostedPluginTarget(props: Readonly<{
      * sandbox. It is a transport property, not an author-selected privilege.
      */
     opaqueArtifactFrame?: boolean;
-    onUnexpectedNavigation?: () => void;
+    onUnexpectedNavigation?: (cause?: 'frameMoved') => void;
     onLoad?: () => void;
     onError?: () => void;
     diagnostics?: BrowserDiagnosticsEngineBridgeConfig;
@@ -151,10 +151,10 @@ export function HostedPluginTarget(props: Readonly<{
         };
     }, [opaqueArtifactFrame, bridge, runtimeResources]);
 
-    const handleUnexpectedNavigation = React.useCallback(() => {
+    const handleUnexpectedNavigation = React.useCallback((cause?: 'frameMoved') => {
         if (!opaqueArtifactFrame) return;
         setArtifactFrameRevoked(true);
-        props.onUnexpectedNavigation?.();
+        props.onUnexpectedNavigation?.(cause);
     }, [opaqueArtifactFrame, props.onUnexpectedNavigation]);
 
     if (document.kind === 'error' || artifactFrameRevoked || (props.bundle === undefined && !canLoadHostedPluginTargetUrl({ url: props.url }))) {

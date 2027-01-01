@@ -9,6 +9,7 @@ import renderer, { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { renderScreen } from '@/dev/testkit';
+import { RetainedPanelSurface } from '@/components/ui/panels/RetainedPanelSurface';
 import { createPluginSurfaceMountLifetimeFixture } from '@/dev/testkit/fixtures/pluginSurfaceMountLifetimeFixture';
 import { EMPTY_PLUGIN_UI_PROJECTION } from '@/sync/domains/plugins/ui/projection';
 import { installSignedOutAuthForTest } from '@/dev/testkit/fixtures/signedOutAuth';
@@ -1041,6 +1042,64 @@ describe('HostedArtifactFrame native adapter', () => {
         }
     });
 
+    it('starts a page anew, without an error, when its process was lost while its tab was hidden', async () => {
+        randomIds.values.push(
+            '77777777-7777-4777-8777-777777777777',
+            '88888888-8888-4888-8888-888888888888',
+            '99999999-9999-4999-8999-999999999999',
+            'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+        );
+        const { PluginHostedWebPane } = await import('./PluginHostedWebPane');
+        const { loadPluginUiHostSupport } = await import('@/components/plugins/hostApi/loadPluginUiHostSupport');
+        await loadPluginUiHostSupport();
+        const mountLifetime = createPluginSurfaceMountLifetimeFixture();
+        const inlineDocument = artifactHtmlBundleFromBodyV1('<main>Installed plugin</main>');
+        const tab = (shown: boolean) => <RetainedPanelSurface isActive={shown} suspendWhenHidden>
+            <PluginHostedWebPane
+                mountLifetime={mountLifetime}
+                contributionId="hostedWeb:acme.preview:preview-web"
+                projectedContribution={null}
+                inlineDocument={inlineDocument}
+                surfaceContext={{
+                    pluginId: 'acme.preview',
+                    contributionId: 'preview-web',
+                    surfaceId: 'sessionSurface:acme.preview:preview-pane',
+                    placement: 'sessionPane',
+                    platform: 'ios',
+                    channel: 'internal',
+                    resourceScope: [],
+                    diagnostics: [],
+                }}
+                pluginUiProjection={EMPTY_PLUGIN_UI_PROJECTION}
+                platform="ios"
+                interactionEnabled
+            />
+        </RetainedPanelSurface>;
+        const screen = await renderScreen(tab(true));
+        try {
+            const currentFrame = () => nativeViewMock.mock.calls.at(-1)?.[0];
+            await vi.waitFor(async () => {
+                await act(async () => {});
+                expect(currentFrame()?.inlineDocumentHandleToken).toMatch(/^hpa_/);
+            });
+            const lost = currentFrame()!;
+            await screen.update(tab(false));
+            await act(async () => { lost.onLoadError?.({ nativeEvent: { code: 'hosted_web_renderer_crashed' } }); });
+            expect(nativeModuleMock.unregisterInlineDocument).toHaveBeenCalledWith(lost.inlineDocumentHandleToken);
+            await screen.update(tab(true));
+            await vi.waitFor(async () => {
+                await act(async () => {});
+                expect(nativeModuleMock.registerInlineDocument).toHaveBeenCalledTimes(2);
+                expect(currentFrame()?.inlineDocumentHandleToken).not.toBe(lost.inlineDocumentHandleToken);
+            });
+            expect(screen.findByTestId('plugin-hosted-web-unavailable')).toBeNull();
+            expect(screen.findByTestId('plugin-hosted-web-frame-error')).toBeNull();
+        } finally {
+            await screen.unmount();
+            mountLifetime.dispose();
+        }
+    });
+
     it('synchronously retires the old inline token on replacement and the current token on unmount', async () => {
         const { HostedInlineDocumentFrame } = await import('./HostedArtifactFrame.native');
         let root: renderer.ReactTestRenderer | null = null;
@@ -1177,6 +1236,25 @@ describe('HostedArtifactFrame native adapter', () => {
             typeof props.inlineDocumentHandleToken === 'string'
             && props.inlineDocumentHandleToken === tokenG
         ))).toBe(false);
+    });
+
+    it('keeps a document page registered while its tab is hidden and withdraws it when the tab closes', async () => {
+        const { HostedInlineDocumentFrame } = await import('./HostedArtifactFrame.native');
+        const bundle = artifactHtmlBundleFromBodyV1('<main>Letter</main>');
+        const tab = (shown: boolean) => <RetainedPanelSurface isActive={shown} suspendWhenHidden>
+            <HostedInlineDocumentFrame title="Letter" bundle={bundle} allowedNavigationOrigins={[]} testID="inline" />
+        </RetainedPanelSurface>;
+        const screen = await renderScreen(tab(true));
+        const shownToken = () => nativeViewMock.mock.calls.at(-1)?.[0]?.inlineDocumentHandleToken;
+        await vi.waitFor(() => expect(shownToken()).toMatch(/^hpa_/));
+        const token = shownToken();
+        await screen.update(tab(false));
+        await screen.update(tab(true));
+        expect(nativeModuleMock.unregisterInlineDocument).not.toHaveBeenCalled();
+        expect(nativeModuleMock.registerInlineDocument).toHaveBeenCalledOnce();
+        expect(shownToken()).toBe(token);
+        await screen.unmount();
+        expect(nativeModuleMock.unregisterInlineDocument).toHaveBeenCalledWith(token);
     });
 
     it('observes current native history and dispatches a go-back command through the Artifact module', async () => {

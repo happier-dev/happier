@@ -16,6 +16,7 @@ import type { SessionPluginRuntimeState } from '@/components/sessions/plugins/us
 import { EMPTY_PLUGIN_UI_PROJECTION } from '@/sync/domains/plugins/ui/projection';
 import { EMPTY_PLUGIN_BROWSER_PROJECTION } from '@/sync/domains/plugins/browser/targets';
 import { storage } from '@/sync/domains/state/storage';
+import { RetainedPanelSurface } from '@/components/ui/panels/RetainedPanelSurface';
 import { resolveServerCredentialAccountScope } from '@/sync/domains/scope/serverCredentialAccountScope';
 import { setServerProfileIdentityForUrl, upsertServerProfile } from '@/sync/domains/server/serverProfiles';
 import type { HomeCredentialMutationEvent } from '@/auth/storage/tokenStorage';
@@ -628,6 +629,77 @@ describe('useSessionCallerHostedHtmlRuntime', () => {
             'session-a': { ...state.sessions['session-a']!, access: undefined },
         } })); });
         expect(hook.getCurrent()).toBeNull();
+    });
+
+    it.each(['stays lost', 'comes back before the page is shown'] as const)(
+        'ends a hidden page at once when its reader loses the Session of another person, and access %s', async next => {
+        // The viewer reads a Session its owner shared with them.
+        const share = (access: ReturnType<typeof createSessionAccessFixture>) => act(async () => { storage.setState(state => ({ sessions: {
+            ...state.sessions, 'session-a': { ...state.sessions['session-a']!, access } } })); });
+        await share(createSessionAccessFixture('edit'));
+        const page = (shown: boolean) => <RetainedPanelSurface isActive={shown} suspendWhenHidden>
+            <CallerSurface runtime={pluginRuntime} value="shared" requestedCapabilities={{ hostMethods: ['context', 'notify', 'executeAction'], actions: ['session.message.send'] }} />
+        </RetainedPanelSurface>;
+        const screen = await renderScreen(page(true));
+        await vi.waitFor(() => expect(screen.findByTestId('physical-caller-frame')).not.toBeNull());
+        const guest = readFrame(frames.at(-1)!);
+        const told: Array<{ kind?: string; payload?: { kind?: string; requestId?: string } }> = [];
+        const detach = guest.bridge.attachHostMessages(message => told.push(message as (typeof told)[number]));
+        let sequence = 0;
+        const send = (kind: 'ready' | 'hostApi', payload: Record<string, PluginUiJsonValueV1>) => guest.send({ version: 1, identity: guest.identity,
+            sequence: ++sequence, kind, payload: kind === 'ready' ? payload : { wireVersion: 1, identity: guest.identity, ...payload } });
+        const notify = (requestId: string) => send('hostApi', { kind: 'request', requestId, method: 'notify', payload: { message: requestId } });
+        retirePresentationNotice();
+        await act(async () => {
+            await send('ready', { ready: true });
+            await send('hostApi', { kind: 'negotiate', apiRange: '^1.0.0' });
+        });
+        // The Account's policy is still on its way from the Home when access ends.
+        let release: () => void = () => undefined;
+        const answerHome = globalThis.fetch;
+        const held = new Promise<void>(resolve => { release = resolve; });
+        vi.stubGlobal('fetch', async (...request: Parameters<typeof fetch>) => { await held; return answerHome(...request); });
+        const late = send('hostApi', { kind: 'request', requestId: 'late', method: 'executeAction',
+            payload: { action: 'session.message.send', input: { message: 'Blocked' } } });
+        await screen.update(page(false));
+        const toldBefore = told.length;
+        await share(createSessionAccessFixture('view', { readTranscript: false }));
+        expect(told.slice(toldBefore).map(message => message.payload?.kind)).toEqual(['disconnected']);
+        expect(await notify('after access ended')).toMatchObject({ kind: 'error', payload: { code: 'stale_surface' } });
+        await act(async () => { release(); await late; });
+        expect(told.slice(toldBefore + 1).filter(message => message.payload?.requestId === 'late')).toEqual([]);
+        expect(await late).not.toMatchObject({ kind: 'result', payload: { kind: 'result' } });
+        expect(readPresentationNotices()).toEqual([]);
+        if (next === 'stays lost') {
+            await screen.update(page(true));
+            expect(screen.findByTestId('physical-caller-frame')).toBeNull();
+        } else {
+            await share(createSessionAccessFixture('edit'));
+            await screen.update(page(true));
+            await vi.waitFor(() => expect(readFrame(frames.at(-1)!).identity).not.toEqual(guest.identity));
+            expect(screen.findByTestId('physical-caller-frame')).not.toBeNull();
+        }
+        detach();
+        await screen.unmount();
+    });
+
+    it('asks a hidden page\'s plugin calls for the access and ownership there are now', async () => {
+        const mounted: Array<ReturnType<typeof useSessionCallerHostedHtmlRuntime>> = [];
+        function Reader() { mounted.push(useSessionCallerHostedHtmlRuntime('srv_home-a', 'session-a', pluginRuntime)); return null; }
+        const page = (shown: boolean) => <RetainedPanelSurface isActive={shown} suspendWhenHidden><Reader /></RetainedPanelSurface>;
+        storage.setState({ settingsScope: { serverId: 'srv_home-a', accountId: 'account:srv_home-a' } });
+        const screen = await renderScreen(page(true));
+        await vi.waitFor(() => expect(mounted.at(-1)).not.toBeNull());
+        const controller = mounted.at(-1)!.createRequestController(() => {});
+        const read = () => controller.handleRequest({ requestId: 'ownership', method: 'readResource',
+            payload: { resource: { pluginId: 'acme.preview', localId: 'missing' } } });
+        await screen.update(page(false));
+        await expect(read()).resolves.toMatchObject({ code: 'unavailable', diagnostics: ['plugin_resource_not_found'] });
+        await act(async () => { storage.setState(state => ({ sessions: { ...state.sessions,
+            'session-a': { ...state.sessions['session-a']!, access: createSessionAccessFixture('edit') } } })); });
+        await expect(read()).resolves.toMatchObject({ code: 'action_disabled' });
+        controller.dispose();
+        await screen.unmount();
     });
 
     it('stays bound to the exact requested Home across a two-Home shell switch', async () => {

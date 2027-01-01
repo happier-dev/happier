@@ -14,6 +14,7 @@ import type {
 } from '@happier-dev/protocol/plugins/ui';
 import type { SurfaceContext } from '@happier-dev/plugin-sdk/ui';
 
+import { RetainedPanelSurface } from '@/components/ui/panels/RetainedPanelSurface';
 import { renderScreen } from '@/dev/testkit';
 import { clearActiveUnsavedChangesGuard, setActiveUnsavedChangesGuard } from '@/utils/navigation/runGuardedNavigation';
 import { createPluginSurfaceMountLifetimeFixture } from '@/dev/testkit/fixtures/pluginSurfaceMountLifetimeFixture';
@@ -672,6 +673,43 @@ describe('PluginHostedWebPane native Artifact consumer', () => {
         });
         expect(retryNativeArtifact).toHaveBeenCalledOnce();
         expect(screen.findByTestId('plugin-hosted-web-unavailable')).toBeNull();
+    });
+
+    it('starts an installed page anew from the same package when its process was lost while its tab was hidden', async () => {
+        frameProps.length = 0;
+        const native = createHandle();
+        const adoption = createNativeArtifactAdoption(native.handle);
+        const { PluginHostedWebPane } = await import('./PluginHostedWebPane');
+        const tab = (shown: boolean) => <RetainedPanelSurface isActive={shown} suspendWhenHidden>
+            <PluginHostedWebPane mountLifetime={mountLifetime} interactionEnabled
+                contributionId="hostedWeb:acme.preview:preview-web"
+                surfaceContext={surfaceContext}
+                pluginUiProjection={projection}
+                platform="ios"
+                {...({ nativeArtifactAdoption: adoption, mountInstanceKey: 'native-lost-unseen' } as const)}
+            />
+        </RetainedPanelSurface>;
+        const screen = await renderScreen(tab(true));
+        const call = async (name: string, value?: unknown) => {
+            const callback = frameProps.at(-1)?.[name] as ((value?: unknown) => void) | undefined;
+            expect(callback).toBeTypeOf('function');
+            await act(async () => { callback!(value); });
+        };
+        await call('onNativeArtifactLoadEnd');
+        const mounts = frameMountCount;
+        await screen.update(tab(false));
+        await call('onNativeArtifactLoadError', { nativeEvent: { code: 'hosted_web_renderer_crashed' } });
+        await screen.update(tab(true));
+        expect(native.dispose).not.toHaveBeenCalled();
+        expect(screen.findByTestId('plugin-hosted-web-frame-error')).toBeNull();
+        expect(frameProps.at(-1)?.nativeArtifactLoadState).toBe('loading');
+        expect(frameMountCount).toBeGreaterThan(mounts);
+        await call('onNativeArtifactLoadEnd');
+        expect(frameProps.at(-1)?.nativeArtifactLoadState).toBe('ready');
+        // Lost again in front of the person: the error and its button stay as they were.
+        await call('onNativeArtifactLoadError', { nativeEvent: { code: 'hosted_web_renderer_crashed' } });
+        expect(screen.findByTestId('plugin-hosted-web-frame-error')).toBeTruthy();
+        expect(native.dispose).toHaveBeenCalled();
     });
 
     it('reports candidate readiness and delegates candidate failure retirement to the adoption transaction', async () => {

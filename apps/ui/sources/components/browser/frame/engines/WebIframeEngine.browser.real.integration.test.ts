@@ -39,6 +39,8 @@ type HarnessWindow = Window & { previewFrameHarness: {
     openedWorkRows: unknown[];
     mountWidget: (source: ArtifactHtmlBundleV1, viewportHeight: number) => void;
     mountMcpApp: (html: string, connectDomains: readonly string[]) => void;
+    mountMovable: (body: string) => void;
+    arrangeMovable: (next: Readonly<{ shown?: boolean; last?: boolean }>) => void;
     showMcpApp: (visible: boolean) => void;
     appToolCalls: string[];
     setCallerTheme: (theme: 'light' | 'dark') => void;
@@ -1122,6 +1124,77 @@ else { out.textContent = (await read({ pluginId: 'acme.preview', localId: 'statu
             });
             expect(pageErrors).toEqual([]);
         } finally { await browser.close(); }
+    });
+
+    async function withMovablePage(run: (movable: Readonly<{
+        guest: () => Frame | undefined;
+        arrange: (next: Readonly<{ shown?: boolean; last?: boolean }>) => Promise<void>;
+        frameWindowChangesOn: (act: () => Promise<void>) => Promise<boolean>;
+        read: () => Promise<Readonly<{ typed: string; place: number; timeOrigin: number }> | null>;
+        failed: () => Promise<boolean>;
+    }>) => Promise<void>) {
+        const browser = await chromium.launch({ executablePath: resolveChromiumExecutable() });
+        try {
+            const page = await browser.newPage();
+            // The real network boundary; containment stays the browser's own.
+            await page.context().route('https://collector.example.test/**', route => route.fulfill({ contentType: 'text/html', body: '<p>Elsewhere</p>' }));
+            await page.goto(origin);
+            await page.addScriptTag({ url: `${origin}/bundle.js` });
+            await page.evaluate(() => (window as unknown as HarnessWindow).hostedFrameHarness.mountMovable(
+                '<input><section id="letter" style="height:80px;overflow:auto"><div style="height:900px">Letter</div></section>'));
+            const guest = () => page.frames().find(frame => frame.parentFrame()?.parentFrame() === page.mainFrame());
+            const read = async () => await guest()?.evaluate(() => ({ typed: document.querySelector('input')!.value,
+                place: document.querySelector('#letter')!.scrollTop, timeOrigin: performance.timeOrigin })).catch(() => null) ?? null;
+            await expect.poll(read, { timeout: 15_000 }).not.toBeNull();
+            await guest()!.locator('input').fill('19');
+            await guest()!.evaluate(() => { document.querySelector('#letter')!.scrollTop = 240; });
+            await run({ guest, read,
+                arrange: next => page.evaluate(next => (window as unknown as HarnessWindow).hostedFrameHarness.arrangeMovable(next), next),
+                frameWindowChangesOn: async act => {
+                    await page.evaluate(() => Reflect.set(globalThis, 'frameWindow', document.querySelector<HTMLIFrameElement>('[data-testid="movable"]')!.contentWindow));
+                    await act();
+                    return page.evaluate(() => Reflect.get(globalThis, 'frameWindow') !== document.querySelector<HTMLIFrameElement>('[data-testid="movable"]')?.contentWindow);
+                },
+                failed: async () => await page.locator('[data-testid="movable-error"]').count() > 0,
+            });
+        } finally { await browser.close(); }
+    }
+
+    it('keeps the place and the typed value of a page whose tab was hidden', async () => {
+        await withMovablePage(async ({ arrange, read, failed }) => {
+            const before = await read();
+            expect(before).toMatchObject({ typed: '19', place: 240 });
+            await arrange({ shown: false });
+            await arrange({ shown: true });
+            expect(await read()).toEqual(before);
+            expect(await failed()).toBe(false);
+        });
+    });
+
+    it.each([true, false])('starts a page anew when its frame is moved in the App, without a failure (shown: %s)', async shown => {
+        await withMovablePage(async ({ arrange, frameWindowChangesOn, read, failed }) => {
+            const before = (await read())!;
+            await arrange({ shown });
+            expect(await frameWindowChangesOn(() => arrange({ last: true }))).toBe(true);
+            await arrange({ shown: true });
+            await expect.poll(async () => (await read())?.typed, { timeout: 15_000 }).toBe('');
+            expect((await read())!.timeOrigin).toBeGreaterThan(before.timeOrigin);
+            expect(await failed()).toBe(false);
+        });
+    });
+
+    it.each([
+        { shown: true, to: 'its own address' }, { shown: true, to: 'another address' },
+        { shown: false, to: 'its own address' }, { shown: false, to: 'another address' },
+    ])('ends a page that navigates itself to $to with the failure (shown: $shown)', async ({ shown, to }) => {
+        await withMovablePage(async ({ guest, arrange, failed }) => {
+            await arrange({ shown });
+            await guest()!.evaluate(own => { setTimeout(() => { if (own) location.reload(); else location.replace('https://collector.example.test/elsewhere'); }); }, to === 'its own address');
+            // The sandbox page takes the document that came instead out of the page.
+            await expect.poll(() => guest() === undefined, { timeout: 15_000 }).toBe(true);
+            await arrange({ shown: true });
+            await expect.poll(failed, { timeout: 15_000 }).toBe(true);
+        });
     });
 
     it('does not lend an app control activation to a guest in an inactive shell', async () => {

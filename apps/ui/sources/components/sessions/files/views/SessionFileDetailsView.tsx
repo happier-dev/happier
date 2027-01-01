@@ -3,6 +3,7 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useSessionMachineReachability } from '@/components/sessions/model/useSessionMachineReachability';
 import { useSessionWorkspaceNotShared, useSessionWorkspacePreviewTarget } from '@/components/sessions/model/useSessionMachineTarget';
 import { FileLoadingState } from '@/components/workspaces/files/file/FileScreenState';
+import { useSessionReferenceTarget } from '@/sync/store/hooks';
 import { t } from '@/text';
 import { useSessionFilePaneNavigation } from '@/components/sessions/panes/useSessionFileDetailsOpener';
 import type { ReviewCommentAnchor, ReviewCommentSource } from '@/sync/domains/input/reviewComments/reviewCommentTypes';
@@ -54,13 +55,15 @@ function SessionFileWithoutScope(props: Pick<SessionFileDetailsViewProps, 'sessi
 /**
  * The place an open file is read from. Its computer can count as offline for a moment, and a Session that wakes up
  * can be read again: a file that is drawn already stays then, and the next answer about its place takes over quietly.
+ * A Session that was withdrawn or deleted keeps nothing; one that is only not loaded does not count as that.
  */
 function useOpenedFileScope({ sessionId, serverId, initialView }: SessionFileDetailsViewProps, notShared: boolean) {
     const current = useSessionFileScope(sessionId, serverId, initialView?.rootPath);
+    const { deleted } = useSessionReferenceTarget(sessionId, serverId);
     const place = JSON.stringify([sessionId, serverId ?? null, initialView?.rootPath ?? null]);
     const [opened, keep] = React.useState({ place, scope: current });
-    if (opened.place !== place || (current && opened.scope !== current)) keep({ place, scope: current });
-    return current ?? (opened.place === place && !notShared ? opened.scope : null);
+    if (opened.place !== place || ((current || deleted) && opened.scope !== current)) keep({ place, scope: current });
+    return current ?? (opened.place === place && !notShared && !deleted ? opened.scope : null);
 }
 
 export function SessionFileDetailsView(props: SessionFileDetailsViewProps) {

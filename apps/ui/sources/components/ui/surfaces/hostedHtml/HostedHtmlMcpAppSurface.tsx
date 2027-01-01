@@ -8,6 +8,7 @@ import type { PluginHostedWebSecurityPolicyV1 } from '@happier-dev/protocol/plug
 
 import { BrowserFrameLoading } from '@/components/browser/frame/BrowserFrameLoading';
 import { createHostedFrameIntrinsicHeightReporter } from '@/components/plugins/hostApi/hostedFrameIntrinsicHeight';
+import { useUiSurfaceLifetimeEffect } from '@/components/plugins/hostApi/useUiSurfaceOwnerLifetime';
 import type { McpAppSandboxCsp } from '@/components/plugins/hostedWeb/mcpAppFramePresentation';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { SurfaceCard } from '@/components/ui/cards/SurfaceCard';
@@ -115,7 +116,7 @@ function HostedMcpAppDocument({
         scheduleFrame: callback => requestAnimationFrame(callback),
         cancelFrame: handle => cancelAnimationFrame(handle),
     }), []);
-    React.useLayoutEffect(() => () => heightReporter.dispose(), [heightReporter]);
+    useUiSurfaceLifetimeEffect(() => () => heightReporter.dispose(), [heightReporter]);
     // The stored initial payload and channel belong to the exact mount key.
     const [channel] = React.useState(() => createMcpAppChannel({
         input: mcpApp.input,

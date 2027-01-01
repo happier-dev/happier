@@ -1,9 +1,9 @@
 import { artifactHtmlBundleFromBodyV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
 import { PluginUiHostApiSurfaceContextV1Schema } from '@happier-dev/protocol/plugins/ui';
 import * as React from 'react';
-import { Linking } from 'react-native';
+import { Linking, Platform } from 'react-native';
 import { act } from 'react-test-renderer';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { RetainedPanelSurface } from '@/components/ui/panels/RetainedPanelSurface';
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
@@ -250,12 +250,15 @@ it('materializes one caller document, retains it across equal inputs, and replac
     expect(materializationCount()).toBe(2);
 });
 
-it('starts a page of a Document anew when the tab that suspended it is shown again', async () => {
+it('keeps a page of a Document and its connection while its tab is hidden, and ends it there when access is withdrawn', async () => {
+    let current = true;
+    const retirements = new Set<() => void>();
+    const retireWork = vi.fn();
     const runtime: CallerHostedHtmlRuntime = {
         serverIdentityId: 'home-a', accountId: 'account-a', accountEncryptionMode: 'plain', hostOrigin: 'https://app.example.com',
         admittedHostMethods: ['context'],
-        createRequestController: () => ({ handleRequest: async () => null, dispose: () => undefined }),
-        lifetime: { isCurrent: () => true, onRetire: () => ({ dispose: () => undefined }) },
+        createRequestController: () => ({ handleRequest: async () => null, retireWork, dispose: () => undefined }),
+        lifetime: { isCurrent: () => current, onRetire: retire => { retirements.add(retire); return { dispose: () => { retirements.delete(retire); } }; } },
     };
     const source = artifactHtmlBundleFromBodyV1('<main>checklist</main>');
     const render = (shown: boolean) => <RetainedPanelSurface isActive={shown} suspendWhenHidden>
@@ -263,7 +266,8 @@ it('starts a page of a Document anew when the tab that suspended it is shown aga
             source={source} target={{ kind: 'app' }} runtime={runtime} testID="suspended-html" />
     </RetainedPanelSurface>;
     const screen = await renderScreen(render(true));
-    /** What the page on screen gets when it asks the App what it can do. */
+    let sequence = 0;
+    /** What the one page gets when it asks the App what it can do. */
     const ask = async () => {
         const frame = await waitForCallerFrame();
         const encoded = String(frame.html).match(/Object\.freeze\((\{.*?\})\),writable:false/)?.[1];
@@ -276,13 +280,78 @@ it('starts a page of a Document anew when the tab that suspended it is shown aga
             { data: { version: 1, identity, sequence, kind, payload }, origin: 'null' } as MessageEvent,
             { consumeTransientActivation: () => false },
         );
-        await act(async () => { await send(1, 'ready', { ready: true }); });
-        return send(2, 'hostApi', { wireVersion: 1, kind: 'negotiate', identity, apiRange: '^1.0.0' });
+        if (sequence === 0) await act(async () => { await send(++sequence, 'ready', { ready: true }); });
+        return { identity, answer: await send(++sequence, 'hostApi', { wireVersion: 1, kind: 'negotiate', identity, apiRange: '^1.0.0' }) };
     };
-    expect(await ask()).toMatchObject({ payload: { kind: 'negotiated' } });
+    const first = await ask();
+    expect(first.answer).toMatchObject({ payload: { kind: 'negotiated' } });
     await screen.update(render(false));
+    expect(await ask()).toMatchObject({ identity: first.identity, answer: { payload: { kind: 'negotiated' } } });
     await screen.update(render(true));
-    expect(await ask()).toMatchObject({ payload: { kind: 'negotiated' } });
+    expect(await ask()).toMatchObject({ identity: first.identity, answer: { payload: { kind: 'negotiated' } } });
+    await screen.update(render(false));
+    expect(retireWork).not.toHaveBeenCalled();
+    await act(async () => { current = false; for (const retire of [...retirements]) retire(); });
+    expect(retireWork).toHaveBeenCalledWith('stale_surface');
+    expect((await ask()).answer).not.toMatchObject({ payload: { kind: 'negotiated' } });
+    await screen.unmount();
+    expect(retirements.size).toBe(0);
+});
+
+const previewStatus = { pluginId: 'acme.preview', localId: 'status' };
+const sessionWorkRead = { hostRead: 'session.work.get', input: {} };
+it.each([
+    { page: 'a page that acts', resource: previewStatus, noticed: [
+        ['executeAction', { action: 'session.board.item.remove', input: {} }], ['notify', { title: 'Look here', message: 'Now' }],
+    ], capabilities: { hostMethods: ['readResource', 'executeAction', 'notify'], resources: [previewStatus], actions: ['session.board.item.remove'] } },
+    { page: 'a page of work rows', resource: sessionWorkRead, noticed: [['openResource', { kind: 'sessionWorkRow', key: 'row-1' }]],
+        capabilities: { network: 'none', hostMethods: ['readResource', 'watchResource'], resources: [sessionWorkRead] } },
+])('lets $page in a hidden tab go on reading, but not notify, act or open anything until it is seen', async ({ resource, noticed, capabilities }) => {
+    // Work rows open in a browser only; the suite's stand-in for React Native names no platform.
+    const platform = Platform.OS;
+    Platform.OS = 'web';
+    onTestFinished(() => { Platform.OS = platform; });
+    const reached: string[] = [];
+    const runtime: CallerHostedHtmlRuntime = {
+        serverIdentityId: 'home-a', accountId: 'account-a', accountEncryptionMode: 'plain', hostOrigin: 'https://app.example.com',
+        admittedHostMethods: ['context', 'watchContext', 'readResource', 'watchResource', 'openResource', 'executeAction', 'notify'],
+        createRequestController: () => ({ handleRequest: async request => { reached.push(request.method); return null; }, dispose: () => undefined }),
+        lifetime: { isCurrent: () => true, onRetire: () => ({ dispose: () => undefined }) },
+    };
+    const source = artifactHtmlBundleFromBodyV1('<main>board card</main>');
+    const render = (shown: boolean) => <RetainedPanelSurface isActive={shown} suspendWhenHidden>
+        <HostedHtmlSurfaceAdapter sessionId="session-a" title="card" recordRevision="revision-a" approvalSubject="card" source={source}
+            requestedCapabilities={capabilities} target={{ kind: 'session', sessionId: 'session-a' }} runtime={runtime} testID="unseen-html" />
+    </RetainedPanelSurface>;
+    const screen = await renderScreen(render(true));
+    const frame = await waitForCallerFrame();
+    const encoded = String(frame.html).match(/Object\.freeze\((\{.*?\})\),writable:false/)?.[1];
+    if (!encoded) throw new Error('expected_inline_frame_bootstrap');
+    const { identity } = JSON.parse(encoded) as { identity: { instanceId: string; mountNonce: string } };
+    const transport = frame.webMessageBridge as Readonly<{
+        onMessage: (event: MessageEvent, receipt: { consumeTransientActivation(): boolean }) => unknown;
+    }>;
+    let sequence = 0;
+    const send = (kind: string, payload: unknown) => transport.onMessage(
+        { data: { version: 1, identity, sequence: ++sequence, kind, payload }, origin: 'null' } as MessageEvent,
+        { consumeTransientActivation: () => true },
+    );
+    const request = (method: string, payload: unknown) => send('hostApi', {
+        wireVersion: 1, kind: 'request', identity, requestId: `${method}-${sequence}`, method, payload,
+    });
+    await act(async () => {
+        await send('ready', { ready: true });
+        await send('hostApi', { wireVersion: 1, kind: 'negotiate', identity, apiRange: '^1.1.0' });
+    });
+    await screen.update(render(false));
+    for (const [method, payload] of noticed) {
+        expect(await request(String(method), payload), String(method)).toMatchObject({ payload: { kind: 'error', error: { code: 'unavailable' } } });
+    }
+    await request('readResource', { resource, input: {} });
+    expect(reached).toEqual(['readResource']);
+    await screen.update(render(true));
+    for (const [method, payload] of noticed) await request(String(method), payload);
+    expect(reached).toEqual(['readResource', ...noticed.map(([method]) => method)]);
 });
 
 it('gives a page that changed while it is open the same host environment as the first one', async () => {

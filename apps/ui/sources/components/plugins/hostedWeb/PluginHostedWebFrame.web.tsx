@@ -46,7 +46,7 @@ export function PluginHostedWebFrame(props: Readonly<{
     /** Browser Artifact capability routes must remain opaque to the host origin. */
     opaqueArtifactFrame?: boolean;
     /** Browser-only retirement hook for an opaque Artifact replacement document. */
-    onUnexpectedNavigation?: () => void;
+    onUnexpectedNavigation?: (cause?: 'frameMoved') => void;
     onLoad?: () => void;
     onError?: () => void;
     externalHttpLinks?: boolean;

@@ -22,6 +22,7 @@ import {
 } from '@/components/plugins/hostApi/hostedWebAdapter';
 import type { CallerHostedHtmlHostApiRequestHandler } from '@/components/plugins/hostApi/hostedWebAdapter';
 import type { SessionCallerHostedHtmlRequestController } from './sessionCallerHostedHtmlRequestController';
+import { useUiSurfaceLifetimeEffect } from '@/components/plugins/hostApi/useUiSurfaceOwnerLifetime';
 import { useUiSurfaceRendererMount } from '@/components/plugins/hostApi/useUiSurfaceRendererMount';
 import { BrowserFrameLoading } from '@/components/browser/frame/BrowserFrameLoading';
 import { HostedFrameHost } from '@/components/ui/surfaces/framed/HostedFrameHost';
@@ -50,7 +51,7 @@ import {
 } from '@/components/plugins/surfaces/pluginSurfaceContext';
 import { resolveLocalServicePreviewPlatform } from '@/sync/domains/local/services/preview/platform';
 import { requestOpenExternalUrl as openExternalUrl } from '@/utils/url/requestOpenExternalUrl';
-import { useLayoutPresentationActive, usePluginSurfaceFocusEligibility } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { useLayoutPresentationActive, useLayoutPresentationSignal, usePluginSurfaceFocusEligibility } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import type { BrowserFrameHostMessageSend } from '@/components/browser/frame/types';
 
 import {
@@ -161,6 +162,7 @@ function CallerHostedHtmlSurface(props: CallerHostedHtmlSurfaceProps): React.Rea
     const visualSnapshotEnabled = registerVisualSnapshot !== null;
     const widgetViewportHeight = useWidgetPresentation()?.geometry?.height;
     const presentationActive = useLayoutPresentationActive();
+    const presentation = useLayoutPresentationSignal();
     const focusEligible = usePluginSurfaceFocusEligibility();
     const followsIntrinsicHeight = props.onIntrinsicHeightChange !== undefined;
     const activityRef = React.useRef({ active: presentationActive });
@@ -285,7 +287,7 @@ function CallerHostedHtmlSurface(props: CallerHostedHtmlSurfaceProps): React.Rea
         scheduleFrame: (callback) => requestAnimationFrame(callback),
         cancelFrame: (handle) => cancelAnimationFrame(handle),
     }), [mount.identity]);
-    React.useLayoutEffect(() => () => heightReporter.dispose(), [heightReporter]);
+    useUiSurfaceLifetimeEffect(() => () => heightReporter.dispose(), [heightReporter]);
     React.useLayoutEffect(() => {
         // The physical document can outlive its presenter. A replacement needs
         // its published room even when the guest's dimensions have not changed.
@@ -321,9 +323,12 @@ function CallerHostedHtmlSurface(props: CallerHostedHtmlSurfaceProps): React.Rea
     React.useLayoutEffect(() => {
         requestController?.setPresentationActive?.(presentationActive && requestReady);
     }, [presentationActive, requestController, requestReady]);
-    React.useLayoutEffect(() => {
-        if (!requestController?.retireWork) return;
-        const registration = props.runtime.lifetime.onRetire(() => requestController.retireWork?.('stale_surface'));
+    useUiSurfaceLifetimeEffect(() => {
+        // Ended access reaches the page at once, also a hidden one, which doesn't render.
+        const registration = props.runtime.lifetime.onRetire(() => {
+            requestController?.retireWork?.('stale_surface');
+            bridgeRef.current?.dispose();
+        });
         return () => registration.dispose();
     }, [props.runtime.lifetime, requestController]);
     const authorizeRequest = React.useCallback((request: CallerHostedHtmlHostApiRequest): boolean => {
@@ -376,6 +381,10 @@ function CallerHostedHtmlSurface(props: CallerHostedHtmlSurfaceProps): React.Rea
                 if (props.runtime.isRequestReady?.() === false && request.method !== 'disposeHostResource') {
                     return createPluginSurfaceHostApiError('unavailable', ['home_unreachable']);
                 }
+                // A page in a hidden tab goes on reading; what a person would notice waits until they see the page.
+                if ((request.method === 'notify' || request.method === 'executeAction' || request.method === 'openResource') && !presentation.get()) {
+                    return createPluginSurfaceHostApiError('unavailable', ['scopeClosed']);
+                }
                 return requestController.handleRequest(request, options);
             },
             authorizeRequest,
@@ -401,7 +410,7 @@ function CallerHostedHtmlSurface(props: CallerHostedHtmlSurfaceProps): React.Rea
             ...(sessionWork || props.runtime.purpose === 'questionPage' ? {} : { onOpenExternal: openCallerExternalLink }),
             ...(followsIntrinsicHeight ? { onHeightChanged: heightReporter.report } : {}),
         });
-    }, [authorizeRequest, frameIdentity, followsIntrinsicHeight, heightReporter, lifecycle.fail, lifecycle.markReady, mount.isCurrent, prepared, launchInput, props.recordRevision,
+    }, [authorizeRequest, frameIdentity, followsIntrinsicHeight, heightReporter, lifecycle.fail, lifecycle.markReady, mount.isCurrent, prepared, presentation, launchInput, props.recordRevision,
         props.runtime.isHostOffline, props.runtime.isRequestReady, props.runtime.purpose, props.sessionId, requestController, sessionWork]);
     React.useEffect(() => {
         bridgeRef.current = bridge;
@@ -461,7 +470,6 @@ function CallerHostedHtmlSurface(props: CallerHostedHtmlSurfaceProps): React.Rea
         } : null
     ), [prepared]);
     const handleFrameLoadError = React.useCallback(() => lifecycle.fail('load_failed'), [lifecycle.fail]);
-    const handleUnexpectedNavigation = React.useCallback(() => lifecycle.fail('unexpected_navigation'), [lifecycle.fail]);
     React.useLayoutEffect(() => {
         captureFailureRef.current = lifecycle.failure || frameUnavailable || prepared?.kind !== 'admitted'
             ? 'frame_unavailable'
@@ -577,7 +585,7 @@ function CallerHostedHtmlSurface(props: CallerHostedHtmlSurfaceProps): React.Rea
             onNativeHostedHtmlUnavailable={handleFrameUnavailable}
             onLoad={lifecycle.markLoaded}
             onError={handleFrameLoadError}
-            onUnexpectedNavigation={handleUnexpectedNavigation}
+            onUnexpectedNavigation={lifecycle.endDocument}
             bridge={bridgeConfig}
           />
           {/* The mounted frame is blank until its document speaks or has loaded; a question page's own card says so itself. */}

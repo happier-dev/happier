@@ -8,11 +8,13 @@ import { PluginUiHostApiRenderContextSnapshotV1Schema } from '@happier-dev/proto
 import { artifactHtmlBundleFromBodyV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
 import type { PluginSurfaceTarget, SurfaceContext } from '@happier-dev/plugin-sdk/ui';
 
+import type { PluginHostedWebHostApiRequestHandler } from '@/components/plugins/hostApi/hostedWebAdapter';
 import { renderScreen } from '@/dev/testkit';
 import { createPluginSurfaceMountLifetimeFixture } from '@/dev/testkit/fixtures/pluginSurfaceMountLifetimeFixture';
 import { stubBrowserEventWindowForTests } from '@/dev/testkit/harness/browserRuntimeHarness';
 import { createTestMessageChannel } from '@/dev/testkit/mocks/messageChannel';
 import { RetainedPanelSurface } from '@/components/ui/panels/RetainedPanelSurface';
+import { usePluginSurfaceFocusEligibility } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { saveAccountSettings } from '@/sync/domains/state/accountSettingsPersistence';
 import { settingsDefaults } from '@/sync/domains/settings/settings';
 
@@ -1566,7 +1568,7 @@ describe('PluginHostedWebPane', () => {
         expect(missing.findByTestId('plugin-hosted-web-unavailable')).toBeTruthy();
         expect(malformed.findByTestId('plugin-hosted-web-unavailable')).toBeTruthy();
     });
-    async function openRetainedPane(suspendWhenHidden: boolean) {
+    async function openRetainedPane(suspendWhenHidden: boolean, hiddenMode?: 'activity') {
         const { PluginHostedWebPane } = await import('./PluginHostedWebPane');
         const listeners = new Set<(event: MessageEvent) => void>();
         const postMessage = vi.fn();
@@ -1609,7 +1611,7 @@ describe('PluginHostedWebPane', () => {
             },
         };
         const pane = (active: boolean, title: string) => (
-            <RetainedPanelSurface isActive={active} mode="absolute-overlay" suspendWhenHidden={suspendWhenHidden}>
+            <RetainedPanelSurface isActive={active} mode="absolute-overlay" suspendWhenHidden={suspendWhenHidden} hiddenMode={hiddenMode}>
                 <PluginHostedWebPane mountLifetime={mountLifetime} interactionEnabled
                     contributionId="hostedWeb:acme.preview:preview-web"
                     surfaceContext={sessionSurfaceContext}
@@ -1682,13 +1684,32 @@ describe('PluginHostedWebPane', () => {
         expect(postMessage).not.toHaveBeenCalled();
     });
 
-    it('starts a page anew when the tab that suspended it is shown again', async () => {
-        const { screen, pane, identity, send, postMessage, documents } = await openRetainedPane(true);
+    it('keeps a page and its connection while its tab is hidden', async () => {
+        const { screen, pane, identity, send, postMessage, documents, listeners } = await openRetainedPane(true);
+        const negotiate = { wireVersion: 1, kind: 'negotiate', identity, apiRange: '^1.0.0' };
+        const answered = () => postMessage.mock.calls.filter(([message]) => message.payload?.kind === 'negotiated').length;
+        await send(1, 'ready', { ready: true });
+        await send(2, 'hostApi', negotiate);
+        expect(answered()).toBe(1);
+        await screen.update(pane(false, 'another tab'));
+        await send(3, 'hostApi', negotiate);
+        expect(answered()).toBe(2);
+        await screen.update(pane(true, 'back'));
+        expect(readFrameWireIdentity(screen)).toEqual(identity);
+        expect(documents.size).toBe(1);
+        await send(4, 'hostApi', negotiate);
+        expect(answered()).toBe(3);
+        await screen.update(pane(false, 'another tab'));
+        await screen.unmount();
+        expect(listeners.size).toBe(0);
+    });
+
+    it('starts a page anew when the screen that was put away whole returns', async () => {
+        const { screen, pane, identity, send, postMessage, documents } = await openRetainedPane(false, 'activity');
         await send(1, 'ready', { ready: true });
         await send(2, 'hostApi', { wireVersion: 1, kind: 'negotiate', identity, apiRange: '^1.0.0' });
-        await screen.update(pane(false, 'another tab'));
+        await screen.update(pane(false, 'another screen'));
         await screen.update(pane(true, 'back'));
-
         const shown = readFrameWireIdentity(screen);
         expect(shown.mountNonce).not.toBe(identity.mountNonce);
         postMessage.mockClear();
@@ -1697,9 +1718,248 @@ describe('PluginHostedWebPane', () => {
         expect(postMessage).toHaveBeenCalledWith(expect.objectContaining({
             kind: 'result', payload: expect.objectContaining({ kind: 'negotiated' }),
         }), 'https://preview.happier.test');
-        // Once: one page before, one after.
         expect(documents.size).toBe(2);
         await screen.unmount();
+    });
+
+    /** A plugin's packaged page, as a file page is: it speaks over the one port its document handed over. */
+    async function openPackagedPage(input: Readonly<{
+        lifetime?: typeof mountLifetime;
+        handleRequest?: PluginHostedWebHostApiRequestHandler;
+    }> = {}) {
+        const { PluginHostedWebPane } = await import('./PluginHostedWebPane');
+        const { HostedFrameHost } = await import('@/components/ui/surfaces/framed/HostedFrameHost');
+        const revocations = new Set<() => void>();
+        const browserWindow = stubPageWindow();
+        const iframeSource = { postMessage: vi.fn(), document: new EventTarget() } as unknown as WindowProxy;
+        /** The browser's frame: moving it in the page gives it another window. */
+        const frame = { contentWindow: iframeSource };
+        let withdrawn = false;
+        const adoption = {
+            kind: 'hostedWebBrowser' as const,
+            handle: {
+                bundle: artifactHtmlBundleFromBodyV1('<p>Prices</p>'), deferredResources: {},
+                readResource: async () => ({ kind: 'unavailable' as const, code: 'artifact_file_not_declared' as const }),
+                isCurrent: () => !withdrawn,
+                onRevoke: (listener: () => void) => { revocations.add(listener); return { dispose() { revocations.delete(listener); } }; },
+            },
+            isCurrent: () => !withdrawn, dispose: () => {}, commit: () => true, fail: () => {},
+        };
+        const packaged: PluginUiProjectionModel = { ...projection, hostedWebById: { 'hostedWeb:acme.preview:preview-web': {
+            ...projection.hostedWebById['hostedWeb:acme.preview:preview-web'], generatedV2: true, bridge: { allowedMessages: ['hostApi'] },
+            service: { kind: 'staticAssets', assetRootId: 'hosted-web/preview-web' },
+        } } };
+        const hostApi = { platform: 'web' as const, channel: 'internal' as const, handleRequest: input.handleRequest ?? (async () => null) };
+        const canonicalHostApi = {
+            authorPlugin: { id: 'acme.preview', version: '1.2.3' }, mount: canonicalMount, methods: ['context', 'executeAction', 'saveOpenableContent', 'applyComposer', 'focusComposer', 'watchOpenableContent', 'pickWorkspaceFile'] as const,
+            target: { kind: 'session', sessionId: 'session-1' } as const, accountEncryptionMode: 'plain' as const,
+            translations: {}, targetedContributions: canonicalTargetedContributions,
+        };
+        const Page = () => (
+                <PluginHostedWebPane mountLifetime={input.lifetime ?? mountLifetime} interactionEnabled focusEligible={usePluginSurfaceFocusEligibility()}
+                    contributionId="hostedWeb:acme.preview:preview-web" surfaceContext={sessionSurfaceContext}
+                    pluginUiProjection={packaged} browserArtifactAdoption={adoption} platform="web" hostApi={hostApi}
+                    canonicalHostApi={canonicalHostApi} />
+        );
+        const page = (shown: boolean) => <RetainedPanelSurface isActive={shown} suspendWhenHidden><Page /></RetainedPanelSurface>;
+        const screen = await renderScreen(page(true), {
+            createNodeMock: node => node.type === 'iframe' ? frame : null,
+        });
+        await vi.waitFor(async () => { await act(async () => {}); findHostedWebIframe(screen); });
+        const channel = createTestMessageChannel();
+        const identity = screen.root.findByType(HostedFrameHost).props.bootstrapConfig!.identity;
+        await act(async () => {
+            browserWindow.dispatchEvent({ origin: 'null', source: iframeSource, ports: [channel.port1],
+                data: { version: 1, identity, sequence: 1, kind: 'ready', payload: { ready: true } } } as unknown as MessageEvent);
+        });
+        let sequence = 1;
+        const send = async (payload: unknown) => {
+            sequence += 1;
+            const at = sequence;
+            await act(async () => channel.port2.postMessage({ version: 1, identity, sequence: at, kind: 'hostApi', payload }));
+        };
+        await send({ wireVersion: 1, kind: 'negotiate', identity, apiRange: '^1.0.0' });
+        const received = () => channel.port1PostMessage.mock.calls.map(([message]) => message as { payload?: { kind?: string } });
+        expect(received().map(message => message.payload?.kind)).toContain('negotiated');
+        const fromPage = (method: string, source: WindowProxy = frame.contentWindow) => act(async () => browserWindow.dispatchEvent(
+            { origin: 'null', source, ports: [], data: { jsonrpc: '2.0', method: `ui/notifications/sandbox-${method}` } } as unknown as MessageEvent));
+        const shownIdentity = () => screen.root.findAllByType(HostedFrameHost)[0]?.props.bootstrapConfig?.identity;
+        return { screen, page, identity, send, received, channel, revocations, frame, fromPage, shownIdentity, listeners: browserWindow.listeners,
+            withdraw: () => { withdrawn = true; for (const revoke of [...revocations]) revoke(); } };
+    }
+
+    function stubPageWindow() {
+        const listeners = new Set<(event: MessageEvent) => void>();
+        const previousWindow = (globalThis as { window?: unknown }).window;
+        const previousLocation = Object.getOwnPropertyDescriptor(globalThis, 'location');
+        const location = new URL('https://host.happier.test/');
+        const browserWindow = {
+            location, listeners,
+            addEventListener: (event: string, listener: (event: MessageEvent) => void) => { if (event === 'message') listeners.add(listener); },
+            removeEventListener: (event: string, listener: (event: MessageEvent) => void) => { if (event === 'message') listeners.delete(listener); },
+            dispatchEvent: (event: MessageEvent) => { for (const listener of [...listeners]) listener(event); },
+        };
+        (globalThis as { window?: unknown }).window = browserWindow;
+        Object.defineProperty(globalThis, 'location', { configurable: true, value: location });
+        onTestFinished(() => {
+            (globalThis as { window?: unknown }).window = previousWindow;
+            if (previousLocation) Object.defineProperty(globalThis, 'location', previousLocation);
+            else Reflect.deleteProperty(globalThis, 'location');
+        });
+        return browserWindow;
+    }
+
+    it.each(['the file', 'the Account'] as const)('disconnects a hidden page and refuses what it still asks once access to %s is withdrawn', async subject => {
+        const handleRequest = vi.fn(async (..._request: unknown[]) => ({ bytes: 'kept from the reader' }));
+        let accountCurrent = true;
+        const signOut = new Set<() => void>();
+        const lifetime = createPluginSurfaceMountLifetimeFixture('account-a', {
+            isCurrent: () => accountCurrent,
+            onRetire: listener => { signOut.add(listener); return { dispose: () => { signOut.delete(listener); } }; },
+        });
+        onTestFinished(() => lifetime.dispose());
+        const { screen, page, identity, send, received, withdraw } = await openPackagedPage({ lifetime, handleRequest });
+        await screen.update(page(false));
+        const before = received().length;
+        await act(async () => {
+            if (subject === 'the file') withdraw();
+            else { accountCurrent = false; for (const end of [...signOut]) end(); }
+        });
+        expect(received().slice(before).map(message => message.payload?.kind)).toEqual(['disconnected']);
+        await send({ wireVersion: 1, kind: 'request', identity, requestId: 'late', method: 'executeAction',
+            payload: { action: 'acme.preview/read', input: {} } });
+        await send({ wireVersion: 1, kind: 'request', identity, requestId: 'late save', method: 'saveOpenableContent',
+            payload: { ref: { kind: 'workspaceFile', handle: 'prices' }, expectedRevision: 'r1', base64: 'MTk=', as: 'replace' } });
+        expect(received().slice(before + 1)).toMatchObject([
+            { kind: 'error', payload: { code: 'stale_surface' } }, { kind: 'error', payload: { code: 'stale_surface' } },
+        ]);
+        expect(handleRequest).not.toHaveBeenCalled();
+        await screen.unmount();
+    });
+
+    it('hands a late selection over from a hidden page and leaves the caret where the person types', async () => {
+        const asked: string[] = [];
+        const ref = { kind: 'session', sessionId: 'session-1' };
+        const { screen, page, identity, send, received } = await openPackagedPage({ handleRequest: async (request): Promise<Record<string, string | number | never[]>> => {
+            const { method } = request as { method: string };
+            asked.push(method);
+            return method === 'focusComposer' ? { status: 'focused' } : { status: 'applied', revision: 2, attachments: [] };
+        } });
+        const ask = (requestId: string, method: string, payload: unknown) => send({ wireVersion: 1, kind: 'request', identity, requestId, method, payload });
+        const answer = (requestId: string) => received().map(message => message.payload as { requestId?: string; result?: unknown } | undefined)
+            .find(payload => payload?.requestId === requestId)?.result;
+        await screen.update(page(false));
+        await ask('hand-over', 'applyComposer', { ref, transaction: { expectedRevision: 1, operations: [] } });
+        await ask('focus', 'focusComposer', { ref });
+        await vi.waitFor(() => expect(answer('focus')).toEqual({ status: 'unavailable', reason: 'scopeClosed' }));
+        await ask('pick', 'pickWorkspaceFile', {});
+        await vi.waitFor(() => expect(answer('pick')).toEqual({ kind: 'cancelled' }));
+        expect(asked).toEqual(['applyComposer']);
+        await screen.update(page(true));
+        await ask('focus here', 'focusComposer', { ref });
+        await vi.waitFor(() => expect(answer('focus here')).toEqual({ status: 'focused' }));
+        await screen.unmount();
+    });
+
+    it.each(['hidden', 'shown'] as const)('starts a %s page anew when its frame moved in the App, without showing a failure', async at => {
+        const handleRequest = vi.fn(async (..._request: unknown[]) => null);
+        const { screen, page, identity, send, frame, fromPage, shownIdentity } = await openPackagedPage({ handleRequest });
+        await fromPage('document-loaded');
+        if (at === 'hidden') await screen.update(page(false));
+        const moved = { postMessage: vi.fn(), document: new EventTarget() };
+        frame.contentWindow = moved as unknown as WindowProxy;
+        await fromPage('proxy-ready');
+        // The old page is over before its copy gets any content.
+        await send({ wireVersion: 1, kind: 'request', identity, requestId: 'too late', method: 'executeAction',
+            payload: { action: 'acme.preview/read', input: {} } });
+        expect(handleRequest).not.toHaveBeenCalled();
+        if (at === 'hidden') expect(moved.postMessage).not.toHaveBeenCalled();
+        await screen.update(page(true));
+        expect(shownIdentity()).toBeDefined();
+        expect(shownIdentity()?.mountNonce).not.toBe(identity.mountNonce);
+        await screen.unmount();
+    });
+
+    it.each(['hidden', 'shown'] as const)('ends a %s page that went to another document with a failure', async at => {
+        const handleRequest = vi.fn(async (..._request: unknown[]) => null);
+        const { screen, page, identity, send, fromPage, shownIdentity } = await openPackagedPage({ handleRequest });
+        await fromPage('document-loaded');
+        if (at === 'hidden') await screen.update(page(false));
+        await fromPage('document-retired');
+        await send({ wireVersion: 1, kind: 'request', identity, requestId: 'too late', method: 'executeAction',
+            payload: { action: 'acme.preview/read', input: {} } });
+        expect(handleRequest).not.toHaveBeenCalled();
+        await fromPage('document-loaded');
+        await screen.update(page(true));
+        expect(shownIdentity()).toBeUndefined();
+        await screen.unmount();
+    });
+
+    it('takes a call as the person\'s press only while the page is shown', async () => {
+        const pressed: unknown[] = [];
+        const { screen, page, identity, send } = await openPackagedPage({ handleRequest: async (_request, options) => {
+            pressed.push((options as { activeHostedWebUi?: true } | undefined)?.activeHostedWebUi);
+            return null;
+        } });
+        const save = (requestId: string) => send({ wireVersion: 1, kind: 'request', identity, requestId, method: 'executeAction',
+            payload: { action: 'acme.preview/save', input: {} } });
+        await save('shown');
+        await screen.update(page(false));
+        await save('hidden');
+        await screen.update(page(true));
+        await save('back');
+        expect(pressed).toEqual([true, undefined, true]);
+        await screen.update(page(false));
+        await send({ wireVersion: 1, kind: 'request', identity, requestId: 'late save', method: 'saveOpenableContent',
+            payload: { ref: { kind: 'workspaceFile', handle: 'prices' }, expectedRevision: 'r1', base64: 'MTk=', as: 'replace' } });
+        expect(pressed).toHaveLength(4);
+        await screen.unmount();
+    });
+
+    function watchedFile() {
+        const watchers = new Set<() => void>();
+        const watchFile = async (_request: unknown, options?: unknown) => {
+            const { openableContentSubscription: subscription } = options as {
+                openableContentSubscription: { retain(release: () => void): void; publish(): void } };
+            const changed = () => subscription.publish();
+            watchers.add(changed);
+            subscription.retain(() => { watchers.delete(changed); });
+            return null;
+        };
+        return { watchers, watchFile };
+    }
+
+    it('tells a hidden page at once that its file changed', async () => {
+        const { watchers, watchFile } = watchedFile();
+        const { screen, page, identity, send, received } = await openPackagedPage({ handleRequest: watchFile });
+        await send({ wireVersion: 1, kind: 'subscribe', identity, requestId: 'watch', subscriptionId: 'file', method: 'watchOpenableContent', payload: { ref: {} } });
+        const told = () => received().filter(message => message.payload?.kind === 'subscription').length;
+        await screen.update(page(false));
+        expect(told()).toBe(0);
+        await act(async () => { for (const changed of watchers) changed(); });
+        expect(told()).toBe(1);
+        await screen.update(page(true));
+        expect(watchers.size).toBe(1);
+        await screen.unmount();
+        expect(watchers.size).toBe(0);
+    });
+
+    it('leaves no listener behind after ten pages were opened, hidden and closed', async () => {
+        const { watchers, watchFile } = watchedFile();
+        const left: number[] = [];
+        for (let round = 0; round < 10; round += 1) {
+            const { screen, page, identity, send, listeners, revocations, channel } = await openPackagedPage({ handleRequest: watchFile });
+            await send({ wireVersion: 1, kind: 'subscribe', identity, requestId: 'watch', subscriptionId: 'file', method: 'watchOpenableContent', payload: { ref: {} } });
+            expect(listeners.size).toBeGreaterThan(0);
+            expect(watchers.size).toBe(1);
+            await screen.update(page(false));
+            if (round % 2 === 0) await screen.update(page(true));
+            await screen.unmount();
+            await act(async () => {});
+            left.push(listeners.size + revocations.size + watchers.size);
+            expect(channel.port1Close).toHaveBeenCalledTimes(1);
+        }
+        expect(left).toEqual(Array(10).fill(0));
     });
 
     it('pushes a host context update into the real frame over the canonical wire (EU-8)', async () => {

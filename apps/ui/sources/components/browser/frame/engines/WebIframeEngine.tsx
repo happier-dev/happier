@@ -5,6 +5,7 @@ import { parseBrowserGuestKeyboardEvent } from '@/sync/domains/browser/adapters/
 import { View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 
+import { useUiSurfaceElementRef, useUiSurfaceLifetimeEffect } from '@/components/plugins/hostApi/useUiSurfaceOwnerLifetime';
 import { browserFrameStyles } from '../styles';
 import { BrowserFrameUnavailable } from '../BrowserFrameUnavailable';
 import type {
@@ -114,7 +115,7 @@ type WebIframeEngineProps = Readonly<{
     onPreviewRefused?: (reasonCode: BrowserPreviewRefusalReasonCode) => void;
     recovery?: BrowserFrameRecovery;
     revokeOnUnexpectedNavigation?: boolean;
-    onUnexpectedNavigation?: () => void;
+    onUnexpectedNavigation?: (cause?: 'frameMoved') => void;
     diagnostics?: BrowserDiagnosticsEngineBridgeConfig;
     automation?: BrowserAutomationEngineBridgeConfig;
     webMessageBridge?: BrowserWebFrameMessageBridgeConfig;
@@ -126,7 +127,7 @@ export function WebIframeEngine(props: WebIframeEngineProps): React.ReactElement
 
 function WebIframeGuest(props: WebIframeEngineProps): React.ReactElement {
     const { theme } = useUnistyles();
-    const iframeRef = React.useRef<HTMLIFrameElement | null>(null);
+    const [iframeRef, attachIframe] = useUiSurfaceElementRef<HTMLIFrameElement>();
     const guestKeyboard = useEmbeddedBrowserKeyboard();
     const guestKeyboardRef = React.useRef(guestKeyboard);
     guestKeyboardRef.current = guestKeyboard;
@@ -137,6 +138,8 @@ function WebIframeGuest(props: WebIframeEngineProps): React.ReactElement {
     if (props.navigationKey !== undefined) retainedNavigationKeyRef.current = props.navigationKey;
     const navigationKey = retainedNavigationKeyRef.current;
     const hasLoadedCurrentNavigationRef = React.useRef(false);
+    /** The window the document loaded in. A browser gives a frame that moved in the page another one; a navigation keeps it. */
+    const loadedWindowRef = React.useRef<WindowProxy | null>(null);
     const [loadedDocumentRevision, setLoadedDocumentRevision] = React.useState(0);
     const [cooperativeReadyUrl, setCooperativeReadyUrl] = React.useState<string | null>(null);
     const [previewRefusal, setPreviewRefusal] = React.useState<BrowserPreviewRefusal | null>(null);
@@ -204,7 +207,7 @@ function WebIframeGuest(props: WebIframeEngineProps): React.ReactElement {
 
     // This real URL has its own response policy. The opaque wrapper receives
     // opened HTML only in the browser and relays the guest's Document port.
-    React.useLayoutEffect(() => {
+    useUiSurfaceLifetimeEffect(() => {
         if (!hostedDocument || typeof window === 'undefined') return;
         const receive = (event: MessageEvent) => {
             if (event.source !== iframeRef.current?.contentWindow || event.origin !== 'null') return;
@@ -212,6 +215,7 @@ function WebIframeGuest(props: WebIframeEngineProps): React.ReactElement {
             if (!data || typeof data !== 'object' || !('method' in data)) return;
             if (data.method === 'ui/notifications/sandbox-proxy-ready') {
                 if (bridgeDocumentRetiredRef.current) return;
+                if (loadedWindowRef.current && loadedWindowRef.current !== event.source) { hostedLoadRef.current(); return; }
                 iframeRef.current?.contentWindow?.postMessage({ jsonrpc: '2.0',
                     method: 'ui/notifications/sandbox-resource-ready',
                     params: { mode: 'hosted-html', html: props.html, sandbox: hostedSandbox, allow: props.allow, title: props.title },
@@ -308,8 +312,9 @@ function WebIframeGuest(props: WebIframeEngineProps): React.ReactElement {
 
     // Address observations can change props.url without assigning a new document. Readiness,
     // collector custody and document-bound transports follow the same source as the iframe.
-    React.useLayoutEffect(() => {
+    useUiSurfaceLifetimeEffect(() => {
         hasLoadedCurrentNavigationRef.current = false;
+        loadedWindowRef.current = null;
         bridgeDocumentRetiredRef.current = false;
         cooperativeDocumentRetiredRef.current = false;
         cooperativeNavigationAvailableRef.current = true;
@@ -318,7 +323,7 @@ function WebIframeGuest(props: WebIframeEngineProps): React.ReactElement {
         diagnosticsRef.current?.onAvailability?.({ status: 'pending' });
     }, [navigationKey, navigationUrl, props.html, cooperativeNavigation?.url, reloadCommandId]);
 
-    React.useLayoutEffect(() => {
+    useUiSurfaceLifetimeEffect(() => {
         if (!cooperativeNavigation || typeof window === 'undefined') return;
         const listener = (event: MessageEvent) => {
             if (cooperativeDocumentRetiredRef.current || event.origin !== cooperativeNavigation.sourceOrigin
@@ -339,7 +344,7 @@ function WebIframeGuest(props: WebIframeEngineProps): React.ReactElement {
 
     // Navigation truth is independent of automation admission: every document of the bound preview
     // reports it, including those that follow an in-frame navigation retired from page automation.
-    React.useLayoutEffect(() => {
+    useUiSurfaceLifetimeEffect(() => {
         if (!cooperativeNavigation || typeof window === 'undefined') return;
         const listener = (event: MessageEvent) => {
             if (event.origin !== cooperativeNavigation.sourceOrigin || !iframeRef.current?.contentWindow
@@ -388,7 +393,7 @@ function WebIframeGuest(props: WebIframeEngineProps): React.ReactElement {
         return () => guestDocument.removeEventListener('keydown', listener, true);
     }, [cooperativeNavigation, guestKeyboard.signatures, loadedDocumentRevision]);
 
-    React.useLayoutEffect(() => {
+    useUiSurfaceLifetimeEffect(() => {
         frameUrlRef.current = null;
     }, [navigationUrl, props.html]);
 
@@ -768,10 +773,9 @@ function WebIframeGuest(props: WebIframeEngineProps): React.ReactElement {
     // in declaration order, so the bridge owner's disposer runs while `active`,
     // the installed `send` and the incumbent MessagePort are all still live —
     // which is the only moment its one terminal packet can still reach the
-    // incumbent guest. It must also be a LAYOUT effect: passive cleanup happens
-    // after React has cleared `iframeRef`, which is already too late to address
-    // an ordinary-origin document.
-    React.useLayoutEffect(() => {
+    // incumbent guest. Passive cleanup would be too late to address an
+    // ordinary-origin document, and a hidden tab ends neither of the two.
+    useUiSurfaceLifetimeEffect(() => {
         if (!bridgeAttachHostMessages || !isPermittedPostMessageTargetOrigin(bridgeTargetOrigin, bridgeAllowsWildcardTargetOrigin)) return;
         return bridgeAttachHostMessages((message) => bridgeSendRef.current?.(message) ?? false);
     }, [
@@ -780,7 +784,7 @@ function WebIframeGuest(props: WebIframeEngineProps): React.ReactElement {
         bridgeTargetOrigin,
     ]);
 
-    React.useLayoutEffect(() => {
+    useUiSurfaceLifetimeEffect(() => {
         if (!bridgeEnabled) return;
         if (typeof window === 'undefined') return;
         let active = true;
@@ -952,10 +956,11 @@ function WebIframeGuest(props: WebIframeEngineProps): React.ReactElement {
         }
         if (props.revokeOnUnexpectedNavigation && hasLoadedCurrentNavigationRef.current) {
             bridgeDocumentRetiredRef.current = true;
-            props.onUnexpectedNavigation?.();
+            props.onUnexpectedNavigation?.(iframeRef.current?.contentWindow === loadedWindowRef.current ? undefined : 'frameMoved');
             return;
         }
         hasLoadedCurrentNavigationRef.current = true;
+        loadedWindowRef.current = iframeRef.current?.contentWindow ?? null;
         setLoadedDocumentRevision((revision) => revision + 1);
         props.onLoad?.();
     }, [props.onLoad, props.onUnexpectedNavigation, props.revokeOnUnexpectedNavigation, cooperativeNavigation]);
@@ -973,7 +978,7 @@ function WebIframeGuest(props: WebIframeEngineProps): React.ReactElement {
                 key: frameKey,
                 onError: props.onError,
                 onLoad: hostedDocument ? undefined : handleLoad,
-                ref: iframeRef,
+                ref: attachIframe,
                 referrerPolicy: props.referrerPolicy ?? 'no-referrer',
                 ...(props.allow ? { allow: props.allow } : {}),
                 ...(!hostedDocument && props.csp ? { csp: props.csp } : {}),

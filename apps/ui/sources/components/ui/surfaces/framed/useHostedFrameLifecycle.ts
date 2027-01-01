@@ -1,5 +1,8 @@
 import * as React from 'react';
 
+import { useUiSurfaceLifetimeEffect } from '@/components/plugins/hostApi/useUiSurfaceOwnerLifetime';
+import { useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+
 export type HostedFrameFailure =
     | 'guest_error'
     | 'load_failed'
@@ -18,7 +21,7 @@ type HostedFrameLifecycleState = Readonly<{
 /** One source-neutral frame attempt lifecycle shared by installed and caller adapters. */
 export function useHostedFrameLifecycle(input: Readonly<{
     lifetimeKey: string;
-    /** The frame is keyed by `attempt`: a hidden tab ends its connection for good, so back on screen it starts a new one. */
+    /** The frame is keyed by `attempt`: a screen put away whole ends its connection for good, so back it starts a new one. */
     restartsWhenShownAgain?: boolean;
     onRetireAttempt?: (reason: HostedFrameRetirementReason) => void;
 }>) {
@@ -56,18 +59,18 @@ export function useHostedFrameLifecycle(input: Readonly<{
         if (previousAttemptKey !== attemptKey) retireAttempt(previousAttemptKey, 'replaced');
     }, [attemptKey, retireAttempt]);
 
-    const hiddenRef = React.useRef(false);
+    const endedRef = React.useRef(false);
     const restartsWhenShownAgainRef = React.useRef(input.restartsWhenShownAgain);
     restartsWhenShownAgainRef.current = input.restartsWhenShownAgain;
-    React.useLayoutEffect(() => {
-        if (hiddenRef.current && restartsWhenShownAgainRef.current) {
+    useUiSurfaceLifetimeEffect(() => {
+        if (endedRef.current && restartsWhenShownAgainRef.current) {
             setState((current) => current.failure === null
                 ? { ...current, attempt: current.attempt + 1, loaded: false, ready: false }
                 : current);
         }
-        hiddenRef.current = false;
+        endedRef.current = false;
         return () => {
-            hiddenRef.current = true;
+            endedRef.current = true;
             const key = activeAttemptKeyRef.current;
             if (retiredAttemptKeyRef.current === key) return;
             retiredAttemptKeyRef.current = key;
@@ -75,12 +78,15 @@ export function useHostedFrameLifecycle(input: Readonly<{
         };
     }, []);
 
+    const presentation = useLayoutPresentationSignal();
+    const lostUnseenKeyRef = React.useRef<string | null>(null);
     const fail = React.useCallback((reason: HostedFrameFailure) => {
         if (!retireIfCurrent(attemptKey, reason)) return;
+        if (reason === 'load_failed' && !presentation.get()) lostUnseenKeyRef.current = attemptKey;
         setState((current) => current.lifetimeKey === renderedState.lifetimeKey && current.attempt === renderedState.attempt
             ? { ...current, failure: current.failure ?? reason }
             : current);
-    }, [attemptKey, renderedState.attempt, renderedState.lifetimeKey, retireIfCurrent]);
+    }, [attemptKey, presentation, renderedState.attempt, renderedState.lifetimeKey, retireIfCurrent]);
     const reload = React.useCallback(() => {
         if (activeAttemptKeyRef.current !== attemptKey) return;
         retireIfCurrent(attemptKey, 'reload');
@@ -88,6 +94,19 @@ export function useHostedFrameLifecycle(input: Readonly<{
             ? { ...current, attempt: current.attempt + 1, loaded: false, ready: false, failure: null }
             : current);
     }, [attemptKey, renderedState.attempt, renderedState.lifetimeKey, retireIfCurrent]);
+    // A phone may take the process of a page nobody sees. Shown again, the page starts anew, without an error.
+    React.useLayoutEffect(() => {
+        const restartLostPage = () => {
+            if (restartsWhenShownAgainRef.current && presentation.get() && lostUnseenKeyRef.current === attemptKey) reload();
+        };
+        restartLostPage();
+        return presentation.subscribe(restartLostPage);
+    }, [attemptKey, presentation, reload]);
+    /** The frame's document is over. A page that went elsewhere has failed; one whose frame moved starts anew. */
+    const endDocument = React.useCallback((cause?: 'frameMoved') => {
+        if (cause === 'frameMoved') reload();
+        else fail('unexpected_navigation');
+    }, [fail, reload]);
     const retire = React.useCallback(() => {
         retireAttempt(attemptKey, 'retired');
     }, [attemptKey, retireAttempt]);
@@ -107,6 +126,7 @@ export function useHostedFrameLifecycle(input: Readonly<{
         failure: renderedState.failure,
         fail,
         reload,
+        endDocument,
         retire,
         markLoaded,
         markReady,
