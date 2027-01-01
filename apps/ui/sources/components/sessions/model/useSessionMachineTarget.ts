@@ -31,7 +31,7 @@ import type { StorageState } from '@/sync/store/types';
 import { useSessionSelector } from '@/sync/store/hooks';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { isSessionAccessRecipient } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
-import { isSessionMachineNotSharedWithViewer, readSharedSessionMachineId, resolveSessionMessageMachineId } from '@/sync/ops/sessionMachineTarget';
+import { isSessionMachineNotSharedWithViewer, readSharedSessionMachineId, resolveSessionMessageMachineId, resolveSessionPluginMachineIdFromState } from '@/sync/ops/sessionMachineTarget';
 import { useMachinePresenceSnapshot } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 
 const EMPTY_KEYS: readonly string[] = Object.freeze([]);
@@ -146,9 +146,9 @@ export function useSessionMachineDisplayTarget(sessionId: string, serverId?: str
 
 /** Plugin projection needs only the Session's Machine, even when Home withholds the folder. */
 export function useSessionPluginMachineId(sessionId: string, serverId: string | null): string | null {
-    const shared = useSessionSelector(sessionId, serverId, readSharedSessionMachineId);
-    const display = useSessionMachineDisplayTarget(sessionId, serverId);
-    return shared ?? display?.machineId ?? null;
+    const resolvedSessionId = normalizeSessionId(sessionId);
+    const sessionScope = useSessionMachineTargetStorageScope(resolvedSessionId, serverId);
+    return useStorage(state => resolveSessionPluginMachineIdFromState(state, { sessionId: resolvedSessionId, serverId }), sessionScope);
 }
 
 export function useSessionMachineTarget(target: SessionMachineTargetIdentity | null, serverId?: string | null): { machineId: string; basePath: string } | null {

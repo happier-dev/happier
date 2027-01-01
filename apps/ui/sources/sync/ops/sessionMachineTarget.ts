@@ -8,6 +8,8 @@ import { isSessionAccessRecipient } from '@/sync/engine/sessions/normalizeSessio
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { resolveSessionMachineId } from '@/sync/domains/session/external/resolveSessionMachineId';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
+import { selectHomeQualifiedSession } from '@/sync/domains/session/selectHomeQualifiedSession';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { storage } from '@/sync/domains/state/storage';
 import { runWithServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
@@ -20,6 +22,7 @@ import {
     resolveDisplayPathForSessionFromState,
     resolveMachineControlTargetForSessionFromState,
     resolveMachineTargetForSessionFromState,
+    resolveMachineTerminalTargetForSessionFromState,
     type SessionDisplayIdentity,
     type ExactSessionMachineTargetIdentity,
     type SessionMachineTargetIdentity,
@@ -46,6 +49,17 @@ export function readMachineControlTargetForSession(
 export function readSharedSessionMachineId(session: Pick<Session, 'serverId' | 'computerMachineBinding'> | null | undefined): string | null {
     const binding = session?.computerMachineBinding;
     return binding && areServerProfileIdentifiersEquivalent(binding.homeId, session.serverId) ? binding.machineId : null;
+}
+
+/** Plugin projection needs only the Session's Machine, even when Home withholds the folder. */
+export function resolveSessionPluginMachineIdFromState(
+    state: SessionMachineTargetState & Parameters<typeof selectHomeQualifiedSession>[0],
+    { sessionId, serverId }: { sessionId: string; serverId: string | null },
+): string | null {
+    const session = selectHomeQualifiedSession(state, sessionId, serverId, getActiveServerSnapshot().serverId);
+    return readSharedSessionMachineId(session)
+        ?? resolveMachineTerminalTargetForSessionFromState({ state, sessionId, serverId })?.machineId
+        ?? null;
 }
 
 /** The Machine a message for this Session is handed to. */

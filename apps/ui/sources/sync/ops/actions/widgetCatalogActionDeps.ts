@@ -9,7 +9,7 @@ import { createSessionPluginPolicyEvaluationContext } from '@/components/session
 import { loadDaemonMergedProjectionInputs } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
 import { CONNECTED_ACCOUNT_PROJECTION_SECTIONS } from '@/sync/domains/plugins/ui/projectionSections';
 import { resolvePluginUiProjectionPlatform, type PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
-import { readMachineControlTargetForSession } from '@/sync/ops/sessionMachineTarget';
+import { resolveSessionPluginMachineIdFromState } from '@/sync/ops/sessionMachineTarget';
 import { readSessionPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
 import { getSessionStatus } from '@/utils/sessions/sessionUtils';
 import { getServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
@@ -116,20 +116,20 @@ async function readWidgetActionProjectionV1(
         signal?.throwIfAborted();
         if (admission.status !== 'ok' || !admission.value) return unavailable('widget_read_denied');
     }
+    const readMachineId = () => resolveSessionPluginMachineIdFromState(storage.getState(), selectedSession);
     const outcome = await sync.withSessionSystemRecordRuntime(selectedSession, async runtime => {
         if (runtime.scope.accountId !== account.accountId || !areServerProfileIdentifiersEquivalent(runtime.scope.serverId, account.serverId)) return unavailable('widget_scope_mismatch');
         if (!runtime.session.access?.capabilities.readTranscript) return unavailable('widget_read_denied');
-        const target = readMachineControlTargetForSession({ ...selectedSession, accountId: runtime.scope.accountId });
-        if (!target) return { candidates: selectBuiltinWidgetCandidates(), projection: null, declarations: null, machineId: null, isCurrent: accountIsCurrent };
+        const machineId = readMachineId();
+        if (!machineId) return { candidates: selectBuiltinWidgetCandidates(), projection: null, declarations: null, machineId: null, isCurrent: accountIsCurrent };
         // Widget candidates and their connected-account descriptors are presented plugin UI.
-        const inputs = await loadDaemonMergedProjectionInputs({ machineId: target.machineId, serverId: surface.serverId, accountLifetime: account.accountLifetime,
+        const inputs = await loadDaemonMergedProjectionInputs({ machineId, serverId: surface.serverId, accountLifetime: account.accountLifetime,
             sections: ['familiesById.pluginUi', 'resourcesById', ...CONNECTED_ACCOUNT_PROJECTION_SECTIONS] });
         const projection = inputs?.pluginProjectionV2;
         account.assertCurrent();
         signal?.throwIfAborted();
-        const currentTarget = readMachineControlTargetForSession({ ...selectedSession, accountId: runtime.scope.accountId });
         if (!runtime.isCurrent()) return unavailable('widget_target_unavailable');
-        if (currentTarget?.machineId !== target.machineId || !projection) return { candidates: selectBuiltinWidgetCandidates(), projection: null, declarations: null, machineId: null, isCurrent: accountIsCurrent };
+        if (readMachineId() !== machineId || !projection) return { candidates: selectBuiltinWidgetCandidates(), projection: null, declarations: null, machineId: null, isCurrent: accountIsCurrent };
         const model = inputs!.pluginUiProjection;
         const [settings, serverFeaturesSnapshot] = await Promise.all([account.readSettings(), getServerFeaturesSnapshot({ serverId: surface.serverId })]);
         account.assertCurrent();
@@ -139,12 +139,12 @@ async function readWidgetActionProjectionV1(
             platform: resolvePluginUiProjectionPlatform(), serverId: surface.serverId,
             settings, serverFeaturesSnapshot,
             facts: { pluginEnabled: true, sessionAgentId: readSessionPresentationAgentId(runtime.session),
-                sessionState: getSessionStatus(runtime.session).state, machineId: target.machineId, projectId: null, browserExists: false },
+                sessionState: getSessionStatus(runtime.session).state, machineId, projectId: null, browserExists: false },
         });
         const connectedAccounts = inputs!.connectedAccountProjection;
         const connectedAccountDescriptors = connectedAccounts?.kind === 'ready' ? connectedAccounts.descriptors : [];
         return { candidates: selectWidgetCandidates(model, policy).map(candidate => ({ ...candidate, connectedAccountDescriptors })),
-            projection: model, declarations: model, machineId: target.machineId, connectedAccountDescriptors,
+            projection: model, declarations: model, machineId, connectedAccountDescriptors,
             isCurrent: () => {
                 // The exact-Session request lease ends with this callback. Read
                 // current canonical Account/Session facts, never retain its authority.
@@ -154,7 +154,7 @@ async function readWidgetActionProjectionV1(
                     && (!physicalSession || physical?.access?.capabilities.readTranscript === true
                         && areServerProfileIdentifiersEquivalent(physical.serverId, physicalSession.serverId))
                     && areServerProfileIdentifiersEquivalent(session.serverId, selectedSession.serverId)
-                    && readMachineControlTargetForSession({ ...selectedSession, accountId: account.accountId })?.machineId === target.machineId;
+                    && readMachineId() === machineId;
             } };
     });
     return outcome.status === 'ok' ? outcome.value : unavailable('widget_scope_unavailable');

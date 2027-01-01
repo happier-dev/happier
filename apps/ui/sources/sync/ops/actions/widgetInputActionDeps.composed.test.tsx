@@ -15,7 +15,9 @@ import { createPluginWidgetAreaHostPortV1 } from '@happier-dev/protocol/plugins/
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createHomeHubArtifactHttpBoundary, createLayoutArtifactHttpBoundary } from '@/dev/testkit/harness/homeHubArtifactHttpBoundary';
 import { buildWidgetSurfaceArtifactIdV1, buildWidgetSurfaceArtifactHeaderV1, WidgetAreaLayoutV1Schema, WIDGET_SURFACE_ARTIFACT_KIND_V1, type WidgetAreaLayoutV1 } from '@happier-dev/protocol/widgets';
-import { createSessionFixture, createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { SessionCurrentProjectionRecordV1Schema } from '@happier-dev/protocol/sessions/listing/response';
+import { projectLegacySessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
+import { createPlainSessionCurrentProjectionRecordFixture, createSessionFixture, createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { ExternalActionExecutionAuthorizationRequestV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
@@ -1317,6 +1319,156 @@ it.each(['about', 'widget', 'saved-widget', 'declarative-board'] as const)('acqu
         if (tree) await act(async () => { tree!.unmount(); });
         clearPluginAccountAvailabilityProjection(); clearDaemonMergedProjectionCacheForTests(); daemon.projections.delete(machineId);
         storage.setState(previous, true); account.dispose(); await connection.dispose();
+    }
+});
+
+it('saves a directly shared widget in Companion and changes Follow to Own on its plugin page', async () => {
+    const bridge = await loadSyncSingletonForTests();
+    const { sync } = await import('@/sync/sync');
+    const { createDefaultActionExecutor } = await import('./defaultActionExecutor');
+    const { useSessionPluginMachineId } = await import('@/components/sessions/model/useSessionMachineTarget');
+    const { SessionPresentedSurfacePresentationTarget } = await import('@/components/sessions/companion/presentation/SessionPresentedSurfacePresentationTarget');
+    const { SessionBoardControllerOwner } = await import('@/components/sessions/board/SessionBoardControllerProvider');
+    const { createSessionBoardActionsPort } = await import('@/sync/domains/session/board');
+    const serverIdentityId = 'srv_shared_widget_inputs';
+    const aid = 'sharing-viewer';
+    const aId = 'own-session';
+    const bId = 'shared-session';
+    const aMachine = 'own-machine';
+    const bMachine = 'shared-machine';
+    const aRow = createPlainSessionCurrentProjectionRecordFixture({
+        id: aId, metadata: { path: '/viewer', machineId: aMachine, host: 'viewer' },
+    });
+    const { ownerMetadata: _ownerMetadata, ...shared } = createPlainSessionCurrentProjectionRecordFixture({
+        id: bId, metadata: { path: '/private', machineId: bMachine, host: 'other-person' },
+    });
+    const bRow = SessionCurrentProjectionRecordV1Schema.parse({
+        ...shared, share: { accessLevel: 'view', canApprovePermissions: false },
+        effectiveAccess: { v: 1, level: 'view', sources: [{ kind: 'direct', shareId: 'other-person-to-viewer' }],
+            capabilities: projectLegacySessionAccessCapabilitiesV1({ level: 'view' }) },
+        computerMachineBinding: { homeId: serverIdentityId, machineId: bMachine },
+    });
+    const features = createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId } } });
+    const http = createHomeHubArtifactHttpBoundary(aid);
+    let areaHttp: ReturnType<typeof createLayoutArtifactHttpBoundary<WidgetAreaLayoutV1>> | undefined;
+    let revoked = false;
+    const connection = await restoreServerAccountForTest({ serverUrl: 'https://shared-widget-inputs.test', accountId: aid, serverIdentityId,
+        request: createSessionReadBatchFetchBoundary(async (input, init) => {
+            const path = new URL(String(input)).pathname;
+            if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(features);
+            if (path === `/v2/sessions/${aId}`) return Response.json({ session: aRow });
+            if (path === `/v2/sessions/${bId}`) return revoked
+                ? Response.json({ error: 'Session not found' }, { status: 404 }) : Response.json({ session: bRow });
+            if (areaHttp && (path === `/v1/artifacts/${areaHttp.artifactId}` || path.startsWith(`/v1/artifacts/${areaHttp.artifactId}/`)))
+                return areaHttp.request(input, init);
+            return http.request(input, init);
+        }),
+    });
+    const previous = storage.getState();
+    let tree: renderer.ReactTestRenderer | null = null;
+    const scope = { serverId: serverIdentityId, accountId: aid };
+    const physical = { serverId: scope.serverId, sessionId: aId };
+    const selected = { serverId: scope.serverId, sessionId: bId };
+    try {
+        const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+        primeServerFeaturesSnapshot({ serverId: scope.serverId, snapshot: { status: 'ready', features } });
+        const machines = [createMachineFixture({ id: aMachine }), createMachineFixture({ id: bMachine })];
+        storage.setState({ profileScope: scope, sessions: {}, machines: Object.fromEntries(machines.map(row => [row.id, row])),
+            machineListByServerId: { [scope.serverId]: machines } });
+        expect(await sync.withSessionSystemRecordRuntime(selected, async runtime => runtime.session)).toMatchObject({
+            status: 'ok', value: { ownerMetadataView: null, computerMachineBinding: bRow.computerMachineBinding,
+                access: { level: 'view', capabilities: { readTranscript: true } } },
+        });
+        expect(readMachineControlTargetForSession({ ...scope, sessionId: bId })).toBeNull();
+        const surface = { pluginId: 'com.acme.shared', localId: 'status' };
+        const definition = { kind: 'installed' as const, surface };
+        const occurrenceId = 'shared-widget-occurrence';
+        const plugin = { ...widgetInstalledPackage(surface.pluginId, 'Shared status'), occurrenceId };
+        const entry = widgetProjectionEntry({ ...surface, occurrenceId, inputs: { fields: [
+            { path: 'session', title: 'Source Session', widget: 'select', required: true, optionsSourceId: 'sessions' },
+        ] } });
+        const projection = () => PluginProjectionV2Schema.parse({ v: 2, generation: 1,
+            installedPackagesById: { [surface.pluginId]: plugin },
+            familiesById: { pluginUi: { family: 'pluginUi', entriesById: { widget: entry } } } });
+        daemon.projections.set(aMachine, projection());
+        daemon.projections.set(bMachine, projection());
+        clearDaemonMergedProjectionCacheForTests();
+        daemon.projectionDescribe.mockClear();
+        const installed = normalizePluginUiProjection(projection());
+        const projected = unionPluginUiProjections([{ machineId: aMachine, serverId: scope.serverId,
+            projection: installed, phase: 'current', interactionEnabled: true }], new Map());
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        const actions = createSessionBoardActionsPort(physical);
+        const binding = { status: 'unavailable', reason: 'board_feature_disabled' } as const;
+        await act(async () => { tree = renderer.create(<AppShellPluginUiProjectionValueProvider value={{ ...projected,
+            pluginBrowserProjection: null, platform: 'web', accountLifetime: lifetime,
+            clientExecutableActivation: { status: 'ready' }, reloadClientExecutables() {}, reloadConnectedAccountProjection() {} }}>
+            <SessionBoardControllerOwner address={physical} input={{ ...physical, binding, actions }} binding={binding} actions={actions}
+                callerHostedHtmlRuntime={null} pluginRuntime={{ pluginUiProjection: installed, pluginBrowserProjection: null,
+                    phase: 'current', interactionEnabled: true, machineId: aMachine, serverId: scope.serverId, accountLifetime: lifetime, platform: 'web' }}>
+                <SessionPresentedSurfacePresentationTarget {...physical} presented
+                    openBoard={() => ({ status: 'unavailable' })} revealBoardItem={() => ({ status: 'unavailable' })}
+                    returnToChat={() => ({ status: 'unchanged' })} openFullSurface={() => ({ status: 'unchanged' })} />
+            </SessionBoardControllerOwner>
+        </AppShellPluginUiProjectionValueProvider>); });
+        expect(readWidgetDescriptor(readCurrentAppShellPluginUiProjection({ scope, declarationsOnly: true }), definition)).not.toBeNull();
+        const preview = await renderHook(() => useSessionPluginMachineId(selected.sessionId, selected.serverId));
+        try { expect(preview.getCurrent()).toBe(bMachine); } finally { await preview.unmount(); }
+
+        const executor = createDefaultActionExecutor();
+        const context = { surface: 'ui' as const, serverId: scope.serverId, expectedAccountId: aid };
+        const companion = { ...scope, owner: { kind: 'companion' as const, sessionId: aId } };
+        const area = { ...scope, owner: { kind: 'pluginArea' as const, pluginId: surface.pluginId, pageId: 'overview', area: 'pinned' } };
+        const pageContext = { session: selected };
+        const ownBinding = { kind: 'value' as const, value: selected };
+        const instance = { v: 1 as const, id: 'keep-shared', definition, bindings: { session: ownBinding } };
+        const follow = { ...instance, bindings: { session: { kind: 'context' as const, slot: 'session' } } };
+        areaHttp = createLayoutArtifactHttpBoundary(aid, { artifactId: buildWidgetSurfaceArtifactIdV1(area),
+            kind: WIDGET_SURFACE_ARTIFACT_KIND_V1, buildHeader: buildWidgetSurfaceArtifactHeaderV1,
+            defaultLayout: { v: 1, surface: area, items: [] }, parseLayout: value => WidgetAreaLayoutV1Schema.parse(value) });
+        areaHttp.seed({ v: 1, surface: area, items: [{ kind: 'widget', instance: follow }] });
+        const port = createPluginWidgetAreaHostPortV1({ scope, pluginId: surface.pluginId, pageId: 'overview',
+            declarations: [{ name: 'pinned', contextSchema: { type: 'object', additionalProperties: false, required: ['session'],
+                properties: { session: { type: 'object', properties: { serverId: { type: 'string' }, sessionId: { type: 'string' } },
+                    additionalProperties: false, required: ['serverId', 'sessionId'] } } } }],
+            isCurrent: () => true, execute: (id, input, areaContext) => executor.execute(id, input, { ...context, ...areaContext, bypassApprovals: true }) });
+        const pick = async () => executor.execute('action.options.resolve', {
+            consumer: { kind: 'widget', surface: companion, definition, selectedSession: selected },
+            fieldPath: 'session', draftInput: pageContext, values: [selected],
+        }, context);
+        const edit = async () => port.execute({ area: 'pinned', context: pageContext,
+            operation: { actionId: 'widgets.item.inputs.set', instanceId: instance.id, bindings: instance.bindings, paths: ['session'] } });
+        const add = async (id: string) => {
+            let result;
+            await act(async () => { result = await executor.execute('widgets.item.add', { surface: companion, instance: { ...instance, id } },
+                { ...context, defaultSessionId: aId }); });
+            return result;
+        };
+        const options = await pick();
+        expect.soft(options, JSON.stringify(options)).toMatchObject({ ok: true, result: { options: [{ value: selected }] } });
+        const added = await add(instance.id);
+        expect.soft(added, JSON.stringify(added)).toMatchObject({ ok: true });
+        const edited = await edit();
+        expect.soft(edited, JSON.stringify(edited)).toMatchObject({ ok: true });
+        const kept = await executor.execute('widgets.item.list', { surface: companion }, context);
+        expect.soft(kept).toMatchObject({ ok: true, result: { instances: expect.arrayContaining([expect.objectContaining({ instance })]) } });
+        expect.soft(areaHttp.layout().items).toMatchObject([{ kind: 'widget', instance }]);
+        expect.soft(daemon.projectionDescribe.mock.calls.map(([id]) => id)).toContain(bMachine);
+
+        const writes = areaHttp.writes.length;
+        revoked = true;
+        storage.getState().deleteSession(bId, scope.serverId);
+        clearDaemonMergedProjectionCacheForTests();
+        daemon.projectionDescribe.mockClear();
+        expect(await pick()).toMatchObject({ ok: false });
+        expect(await add('keep-revoked')).toMatchObject({ ok: false });
+        expect(await edit()).toMatchObject({ ok: false });
+        expect(areaHttp.writes).toHaveLength(writes);
+        expect(daemon.projectionDescribe.mock.calls.map(([id]) => id)).not.toContain(bMachine);
+    } finally {
+        await act(async () => { tree?.unmount(); });
+        clearDaemonMergedProjectionCacheForTests(); daemon.projections.clear();
+        storage.setState(previous, true); await connection.dispose(); bridge.dispose();
     }
 });
 
