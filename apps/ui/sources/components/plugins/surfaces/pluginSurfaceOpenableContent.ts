@@ -26,7 +26,7 @@ import { ArtifactBlobReferenceV1Schema, readArtifactBodyEditionFactsV1, type Art
 import { ARTIFACT_CREATE_ACTION_ID_V1, ARTIFACT_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
 import { ArtifactActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import type { ArtifactRevisionV1 } from '@happier-dev/protocol/artifacts/artifactRevisionV1';
-import { readArtifactHistoryAuthorV1, readArtifactSavedByV1, type ArtifactSavedByV1 } from '@happier-dev/protocol/artifacts/artifactSavedByV1';
+import { readArtifactHistoryAuthorV1, readArtifactRevisionDisplayAuthorV1, readArtifactSavedByV1, type ArtifactSavedByV1 } from '@happier-dev/protocol/artifacts/artifactSavedByV1';
 import { isFilesystemWriteGuardErrorCode } from '@happier-dev/protocol/actions/filesystemActionFamily';
 import { isActionOutcomeUnknownErrorCodeV1, readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { MACHINE_RPC_TIMEOUT_ERROR_CODE } from '@happier-dev/protocol/rpcErrors';
@@ -845,10 +845,7 @@ export function createArtifactOpenableContentSave(input: Readonly<ArtifactBodyEd
         const copyName = copy ? appendOpenableCopySuffix(name, request.copyNameSuffix ?? ' copy') : undefined;
         const current = editionFrom(artifact, account.accountId);
         if (!copy) {
-            if (request.expectedRevision !== openedRevision) return changed(current);
-            if (!current || !isOpened(current)) {
-                return current?.reference.sha256 === preparedHash ? savedEdition(current) : changed(current);
-            }
+            if (request.expectedRevision !== openedRevision || !current || !isOpened(current)) return changed(current);
         }
 
         const readDestinationEdition = async () => editionFrom(await read(destination), account.accountId);
@@ -864,7 +861,13 @@ export function createArtifactOpenableContentSave(input: Readonly<ArtifactBodyEd
                 };
                 if (copy) return unconfirmed('unknown');
                 if (isOpened(edition)) return unconfirmed('original');
-                return edition.reference.sha256 === preparedHash ? savedEdition(edition) : await changed(edition);
+                const author = observed && readArtifactRevisionDisplayAuthorV1(observed);
+                if (edition.revision.bodyVersion === opened.bodyVersion + 1
+                    && edition.reference.sha256 === preparedHash
+                    && (!author || (author.kind === 'person' && author.accountId === account.accountId))) {
+                    return savedEdition(edition);
+                }
+                return await changed(edition);
             } catch {
                 return unconfirmed('unknown');
             }
@@ -890,11 +893,11 @@ export function createArtifactOpenableContentSave(input: Readonly<ArtifactBodyEd
                 },
             });
             if (!result.ok) {
-                if (result.effectAttempted === false) return openableSaveRefusal(result.errorCode);
+                // This guarded upload has no inner retry. A version mismatch is a refusal of this attempt.
                 if (!copy && result.errorCode === 'version_mismatch') {
-                    const latest = await readDestinationEdition().catch(() => undefined);
-                    return latest?.reference.sha256 === preparedHash && !isOpened(latest) ? savedEdition(latest) : await changed(latest);
+                    return await changed(await readDestinationEdition().catch(() => undefined));
                 }
+                if (result.effectAttempted === false) return openableSaveRefusal(result.errorCode);
                 return isActionOutcomeUnknownErrorCodeV1(result.errorCode) ? await reconcile() : openableSaveRefusal(result.errorCode);
             }
             const approval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result);

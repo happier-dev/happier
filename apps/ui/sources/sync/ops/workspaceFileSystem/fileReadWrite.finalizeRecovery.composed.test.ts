@@ -258,9 +258,11 @@ it.each(['none', 'before', 'after', 'competing'] as const)('pins kept editions a
     const blobPath = `/v1/artifacts/${artifactId}/blobs/${reference.blobId}`;
     homes.answer(serverId, blobPath, { body: { blobId: reference.blobId, content: { t: 'plain', v: Buffer.from(openedBytes).toString('base64') } } });
     const received: Array<{ artifactId: string; bytes: Uint8Array; title: string }> = [];
+    let uploadAttempts = 0;
     let interrupt: (() => Promise<never>) | undefined;
     let interruptAfter = loss === 'after';
     homes.answer(serverId, `POST ${ARTIFACT_UPLOAD_PATH_V1}`, { async select(_input, { init }) {
+        uploadAttempts += 1;
         const body = init?.body;
         const frame = body && typeof body === 'object' && 'uri' in body && typeof body.uri === 'string'
             ? await new (await import('expo-file-system')).File(body.uri).bytes()
@@ -352,6 +354,7 @@ it.each(['none', 'before', 'after', 'competing'] as const)('pins kept editions a
         await expect(firstPage.save(savedBytes)).resolves.toEqual({ status: 'unconfirmed', current: 'original', canApplyAgain: false });
         expect(received).toHaveLength(0);
     }
+    let savedRef: OpenableContentRefV1;
     if (loss === 'competing') {
         interrupt = async () => {
             await expect(stalePage.save(savedBytes)).resolves.toMatchObject({ status: 'saved' });
@@ -360,19 +363,25 @@ it.each(['none', 'before', 'after', 'competing'] as const)('pins kept editions a
         const lost = OpenableContentSaveResultV1Schema.parse(await firstPage.save(fileBytes('did not win')));
         expect(lost).toMatchObject({ status: 'changed', latest: { kind: 'artifact' } });
         if (lost.status !== 'changed' || !lost.latest) throw new Error('Expected the competing edition');
-        await expect(firstPage.read(lost.latest, secondRevision)).resolves.toMatchObject({ status: 'ready', revision: secondRevision });
+        savedRef = lost.latest;
+        const attemptsBeforeRepeat = uploadAttempts;
         await expect(firstPage.save(fileBytes('did not win'))).resolves.toEqual(lost);
+        expect(uploadAttempts).toBe(attemptsBeforeRepeat);
+    } else {
+        const firstSave = OpenableContentSaveResultV1Schema.parse(await firstPage.save(savedBytes));
+        expect(firstSave).toMatchObject({ status: 'saved', revision: secondRevision, latest: { kind: 'artifact' } });
+        if (firstSave.status !== 'saved' || !firstSave.latest) {
+            throw new Error('Expected the saved edition to have a separate handle');
+        }
+        savedRef = firstSave.latest;
     }
-    const firstSave = OpenableContentSaveResultV1Schema.parse(await firstPage.save(savedBytes));
-    expect(firstSave).toMatchObject({ status: 'saved', revision: secondRevision, latest: { kind: 'artifact' } });
-    if (firstSave.status !== 'saved' || !firstSave.latest) {
-        throw new Error('Expected the saved edition to have a separate handle');
-    }
-    const savedRef = firstSave.latest;
+    expect(savedRef).not.toEqual(firstPage.ref);
     await expect(firstPage.read(savedRef, secondRevision)).resolves.toMatchObject({
         status: 'ready', content: { kind: 'base64', base64: Buffer.from(savedBytes).toString('base64') },
     });
-    await expect(firstPage.save(savedBytes)).resolves.toEqual(firstSave);
+    const attemptsBeforeRepeat = uploadAttempts;
+    await expect(firstPage.save(savedBytes)).resolves.toEqual({ status: 'changed', latest: savedRef });
+    expect(uploadAttempts).toBe(attemptsBeforeRepeat);
     await expect(firstPage.save(fileBytes('wrong handle'), 'replace', firstPage.ref, secondRevision))
         .resolves.toEqual({ status: 'changed', latest: savedRef });
     const conflict = await stalePage.save(fileBytes('stale'));

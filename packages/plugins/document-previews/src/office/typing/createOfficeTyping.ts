@@ -208,7 +208,13 @@ export function createOfficeTyping({ adapter, host, ref, bytes, revision, locale
             // Beside a comparison the viewer shows somebody's version, not the one with these words.
             if (!comparison) originalDraft ??= { bytes: await adapter.save(), from: opened };
             await adapter.open(current.bytes);
-            askWhichIsRight({ ...current, ref: latest }, await findPlaces(), reviewed?.by);
+            const edition = { ...current, ref: latest };
+            const unresolved = await findUnresolvedPlaces();
+            if (unresolved.length) askWhichIsRight(edition, unresolved, reviewed?.by);
+            else {
+                adopt(edition);
+                reset(ready);
+            }
         });
     }
 
@@ -248,8 +254,8 @@ export function createOfficeTyping({ adapter, host, ref, bytes, revision, locale
         return { entry, restored };
     }
 
-    /** Where each typed place stands in the version the viewer shows. */
-    async function findPlaces() {
+    /** Drop drafts already present in the displayed edition and locate the rest. */
+    async function findUnresolvedPlaces() {
         const found = [];
         const paragraphs = await adapter.paragraphs?.();
         for (const [key, { draft, base, value }] of entries) {
@@ -257,15 +263,18 @@ export function createOfficeTyping({ adapter, host, ref, bytes, revision, locale
                 ? rebaseParagraph(draft.place, base.typed, paragraphs ?? [])
                 : adapter.relocate ? await adapter.relocate(draft.place, base) : draft.place;
             const editable = place ? await adapter.read(place) : undefined;
-            // The file already says what was typed: a save that got through while its page went away.
-            const saved = draft.place.format === 'docx' ? !place && paragraphs?.[draft.place.paragraph] === draft.typed
+            const alreadyPresent = draft.place.format === 'docx' ? !place && paragraphs?.[draft.place.paragraph] === draft.typed
                 : editable?.ok === true && (editable.typed === draft.typed || editable.cellValue === value);
-            found.push({ key, draft, place, saved, editable: editable?.ok ? editable : undefined });
+            if (alreadyPresent) {
+                entries.delete(key);
+                continue;
+            }
+            found.push({ key, draft, place, editable: editable?.ok ? editable : undefined });
         }
         return found;
     }
 
-    function askWhichIsRight(edition: Edition, found: Awaited<ReturnType<typeof findPlaces>>, by?: string) {
+    function askWhichIsRight(edition: Edition, found: Awaited<ReturnType<typeof findUnresolvedPlaces>>, by?: string) {
         comparison = { edition, places: new Map(found.map(({ key, place, editable }) => [key, editable ? place : null])) };
         publish({ phase: { kind: 'changed', reviewing: true, places: found.map(({ draft, editable }) => ({ draft, now: editable?.shown ?? null })),
             ...(by ? { by } : {}) }, drafts: drafts(), editing: null, following: [] });
@@ -279,9 +288,8 @@ export function createOfficeTyping({ adapter, host, ref, bytes, revision, locale
         }
         if (typedRevision !== opened.revision) {
             typedOn = typedRevision;
-            const found = await findPlaces();
-            const open = found.filter(({ key, saved }) => !saved || !entries.delete(key));
-            if (open.length) askWhichIsRight(opened, open);
+            const unresolved = await findUnresolvedPlaces();
+            if (unresolved.length) askWhichIsRight(opened, unresolved);
             else publish({ drafts: [] });
             return;
         }

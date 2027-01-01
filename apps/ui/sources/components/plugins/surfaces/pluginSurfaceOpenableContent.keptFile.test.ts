@@ -1,11 +1,18 @@
+import { ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
 import { buildPlainArtifactRevisionFrameV1, encodeArtifactRevisionDetailsFrameV1 } from '@happier-dev/protocol/artifacts/artifactRevisionDetailsV1';
+import { readArtifactSavedByV1 } from '@happier-dev/protocol/artifacts/artifactSavedByV1';
 import { expect, it, onTestFinished } from 'vitest';
 import { PluginUiHostApiRequestEnvelopeV1Schema, type PluginHostedWebBridgeEnvelopeV1, type PluginUiSurfaceContextV1 } from '@happier-dev/protocol/plugins/ui';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 
-import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { ARTIFACT_UPLOAD_PATH_V1, decodeArtifactUploadMetadataV1 } from '@happier-dev/transfers';
+
+import { createSealingLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { encodeBase64 } from '@/encryption/base64';
 import { hashArtifactBinaryContent } from '@/sync/domains/artifacts/artifactBinaryContent';
+import { ArtifactEncryption } from '@/sync/encryption/artifactEncryption';
+import { Encryption } from '@/sync/encryption/encryption';
 
 it('serves the retained file over the Account host and reports when it has been trimmed', async () => {
     const homes = createHomeGovernanceHarness();
@@ -181,4 +188,117 @@ it.each([
     const conflict = { status: 'changed', latest: { kind: 'artifact', handle: expect.any(String) } };
     const response = await api.saveOpenableContent!(save);
     expect(response).toEqual({ ...conflict, ...(by ? { by } : {}) });
+});
+
+it.each([
+    { title: 'another person already saved these bytes', moment: 'before', status: 'changed', finalVersion: 3 },
+    { title: 'another person wins the guarded write with these bytes', moment: 'race', status: 'changed', finalVersion: 3 },
+    { title: 'the Home drops the reply to a plain save', moment: 'lost', status: 'saved', finalVersion: 3 },
+    { title: 'the Home drops the reply to an encrypted save', moment: 'lost', encrypted: true, status: 'saved', finalVersion: 3 },
+    { title: 'a different edit follows the save with a lost reply', moment: 'later', status: 'changed', finalVersion: 4 },
+    { title: 'the same bytes return two editions after opening', moment: 'laterEqual', status: 'changed', finalVersion: 4 },
+    { title: 'another person wrote the equal successor when the reply was lost', moment: 'other', status: 'changed', finalVersion: 3 },
+    { title: 'an Agent wrote the equal successor when the reply was lost', moment: 'agent', status: 'changed', finalVersion: 3 },
+] as const)('settles a kept-file replacement when $title', async (scenario) => {
+    const { moment, status, finalVersion } = scenario;
+    const encrypted = 'encrypted' in scenario;
+    const homes = createHomeGovernanceHarness();
+    installHomeGovernanceBoundaries(homes);
+    onTestFinished(() => homes.reset());
+    const accountId = 'typing-account';
+    const homeId = 'srv_kept_file_save';
+    const secret = new Uint8Array(32).fill(27);
+    const credentials = encrypted ? { token: createAccountTokenForTests(accountId, { currentAccount: true }),
+        secret: encodeBase64(secret, 'base64url') } : undefined;
+    const serverId = await homes.addHome({ name: 'Editing Home', serverUrl: 'https://kept-file-save.test', serverIdentityId: homeId,
+        accountId, currentAccount: true, accountEncryptionMode: encrypted ? 'e2ee' : 'plain', credentials });
+    if (encrypted) {
+        homes.answer(serverId, ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1, {
+            body: await createSealingLegacyAccountEncryptionCurrentnessFixture({ accountId, homeId, secret }),
+        });
+    }
+
+    const artifactId = 'kept-result';
+    const name = 'Report.docx';
+    const mime = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+    const bytes = (value: string) => new TextEncoder().encode(value);
+    const prepared = bytes('typed bytes');
+    const reference = (blobId: string, value: Uint8Array) =>
+        ({ blobId, mime, sizeBytes: value.length, sha256: hashArtifactBinaryContent(value) });
+    const opened = reference('4a294370-7575-4e56-9220-ea2c06025f32', bytes('opened bytes'));
+    const external = reference('b6f2914d-6d3e-4128-aee1-4f842ed1efae', moment === 'later' ? bytes('different bytes') : prepared);
+    const artifacts = homes.artifacts(serverId);
+    const artifactKey = new Uint8Array(32).fill(36);
+    const cipher = encrypted ? new ArtifactEncryption(artifactKey) : undefined;
+    const header = { title: name, kind: 'file' as const };
+    const row = {
+        id: artifactId, ownerAccountId: accountId, access: 'owner' as const, encryptionMode: encrypted ? 'e2ee' as const : 'plain' as const,
+        dataEncryptionKey: cipher ? encodeBase64(await (await Encryption.create(secret)).encryptEncryptionKey(artifactKey,
+            { suite: 'legacy', purpose: 'artifact' }), 'base64') : ARTIFACT_PLAIN_DATA_KEY_MARKER,
+        header: cipher ? await cipher.encryptHeader(header) : encodePlainArtifactStoredContent(header),
+        body: cipher ? await cipher.encryptBody({ body: opened }) : encodePlainArtifactStoredContent({ body: opened }),
+        headerVersion: 1, bodyVersion: 2, seq: 2, createdAt: 1, updatedAt: 2,
+    };
+    artifacts.replaceStoredRow(row);
+    function saveFromElsewhere() {
+        const savedBy = moment === 'agent' ? { kind: 'agent' as const, accountId }
+            : { kind: 'person' as const, accountId: moment === 'laterEqual' ? accountId : 'other-account' };
+        artifacts.replaceStoredRow({ ...row, bodyVersion: finalVersion, seq: finalVersion, updatedAt: finalVersion,
+            body: encodePlainArtifactStoredContent({ body: external }),
+            provenance: encodeArtifactRevisionDetailsFrameV1('plain',
+                buildPlainArtifactRevisionFrameV1({ artifactId, bodyVersion: finalVersion, provenance: { savedBy } })),
+        });
+    }
+
+    const path = `/v1/artifacts/${artifactId}`;
+    const uploadReplies: unknown[] = [];
+    homes.answer(serverId, `POST ${ARTIFACT_UPLOAD_PATH_V1}`, { select: async (_input, { init }) => {
+        // Adapt the external binary endpoint to the shared Home CAS test store.
+        const body = init?.body;
+        const frame = body && typeof body === 'object' && 'uri' in body && typeof body.uri === 'string'
+            ? await new (await import('expo-file-system')).File(body.uri).bytes()
+            : new Uint8Array(await new Response(body).arrayBuffer());
+        const separator = frame.indexOf(10);
+        const upload = decodeArtifactUploadMetadataV1(frame.subarray(0, separator));
+        expect(upload).toMatchObject({ kind: 'update', artifactId, expectedBodyVersion: 2, t: encrypted ? 'encrypted' : 'plain' });
+        if (upload.kind !== 'update') throw new Error('Expected a guarded Artifact replacement');
+        const uploadedBytes = frame.subarray(separator + 1);
+        expect(cipher ? await cipher.decryptBytes(encodeBase64(uploadedBytes)) : uploadedBytes).toEqual(prepared);
+        if (moment === 'race' || moment === 'other' || moment === 'agent') saveFromElsewhere();
+        const response = await artifacts.handle(path, { ...init, method: 'POST', body: JSON.stringify({ ...upload, kind: upload.artifactKind }) });
+        const reply: unknown = await response?.json();
+        uploadReplies.push(reply);
+        if (moment === 'race') return { status: response?.status, body: reply };
+        if (moment === 'later' || moment === 'laterEqual') saveFromElsewhere();
+        return { dispatchThenFail: true };
+    } });
+
+    const account = { serverId, accountId };
+    const { readArtifactViewThroughAction } = await import('@/sync/ops/actions/defaultActionExecutor');
+    const read = () => readArtifactViewThroughAction(artifactId, account, new AbortController().signal);
+    expect((await read())?.artifact.body).toEqual(opened);
+    const { createArtifactOpenableContentBinding } = await import('./pluginSurfaceOpenableContent');
+    const binding = createArtifactOpenableContentBinding({ artifactId, bodyVersion: 2, name, reference: opened,
+        save: { revision: { headerVersion: 1, bodyVersion: 2 }, account },
+        readBytes: async () => bytes('opened bytes'),
+    });
+    if (moment === 'before') saveFromElsewhere();
+    const result = await binding.save!({ ref: binding.ref, expectedRevision: `artifact:2:${opened.sha256}`, base64: encodeBase64(prepared), as: 'replace' });
+
+    expect(homes.requestsFor(ARTIFACT_UPLOAD_PATH_V1)).toHaveLength(moment === 'before' ? 0 : 1);
+    expect(uploadReplies).toEqual(moment === 'before' ? [] : [expect.objectContaining(
+        moment === 'race' || moment === 'other' || moment === 'agent'
+            ? { success: false, error: 'version-mismatch' } : { success: true, bodyVersion: 3 },
+    )]);
+    const current = (await read())?.artifact;
+    expect(current).toMatchObject({ bodyVersion: finalVersion, body: { sha256: status === 'saved' ? hashArtifactBinaryContent(prepared) : external.sha256 } });
+    if (encrypted && current) {
+        expect(current.isDecrypted).toBe(true);
+        expect(readArtifactSavedByV1(current, { accountId, accountMode: 'e2ee' })).toBeUndefined();
+    }
+    if (status === 'saved') {
+        expect(result).toEqual({ status, revision: `artifact:3:${hashArtifactBinaryContent(prepared)}`, latest: { kind: 'artifact', handle: expect.any(String) } });
+    } else {
+        expect(result).toMatchObject({ status, latest: { kind: 'artifact', handle: expect.any(String) } });
+    }
 });
