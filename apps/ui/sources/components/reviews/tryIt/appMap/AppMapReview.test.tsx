@@ -15,6 +15,7 @@ import { standardCleanup } from '@/dev/testkit';
 import { createPlainSessionByIdResponseFixture, createSessionAccessFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { installImageAnnotationCanvasBoundary } from '@/dev/testkit/mocks/imageAnnotationCanvas';
+import { t } from '@/text';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import type { MediaPlayerVideoControls } from '@/components/workspaces/files/file/videoFrameAccess';
 
@@ -81,7 +82,7 @@ const rowOf = (feature: AppFeaturePageV1, index: number) => SessionMessageV1Sche
     content: { t: 'plain', v: { role: 'agent', content: { type: 'event', id: `row-${index + 1}`, data: { type: 'worker-report', summary: feature.title, by: { kind: 'session', id: SESSION }, eventId: `row-${index + 1}`,
         appFeature: { page: feature, ...(feature.notReached ? {} : { evidence: { requestId: `see-${feature.name}`, targetId: 'main' }, picture: { kind: 'request', requestId: `see-${feature.name}`, crop } }) } } } } } });
 
-type State = 'running' | 'completed' | 'failed';
+type State = 'running' | 'completed' | 'failed' | 'cancelled';
 const roundOf = (state: State) => ({ ordinal: 1, state, startedAt: 1_767_200_000_000, ...(state === 'running' ? { finishedAt: null } : { finishedAt: 1_767_200_600_000 }), reviewerIds: ['qa'], tryItReviewerIds: ['qa'],
     reviewerDisplayNames: { qa: 'Claude' }, runs: [], reviewerOutcomes: [{ reviewerId: 'qa', outcome: state === 'running' ? 'completed' as const : state, tryIt: report }] });
 type Writer = { result: AppMapWriteResult; calls: Parameters<AppMapWriter['write']>[0][] };
@@ -326,7 +327,7 @@ it('can be corrected with the keyboard alone', async () => {
     await map.screen.unmount();
 });
 
-it.each([['running', 'app-map:making'], ['failed', 'app-map:proposal']] as const)('stands on the page of an ordinary Review whose round is %s', async (state, shown) => {
+it.each([['running', 'app-map:making'], ['failed', 'app-map:proposal'], ['cancelled', 'app-map:proposal']] as const)('stands on the page of an ordinary Review whose round is %s', async (state, shown) => {
     const reviewId = `host-${state}`;
     const { artifacts, render, scope } = await home(reviewId);
     rows = [SALE].map(rowOf);
@@ -335,7 +336,9 @@ it.each([['running', 'app-map:making'], ['failed', 'app-map:proposal']] as const
     artifacts.replaceStoredRow(createPlainArtifactHttpFixture(artifact as never, 'alice'));
     const screen = await render(<ReviewDetailHost artifact={artifact as never} bodyState="ready" onRetry={() => {}} />);
     await vi.waitFor(() => expect(screen.findHostByTestId(shown), screen.getTextContent()).not.toBeNull(), { timeout: 10_000 });
-    expect(screen.findHostByTestId('app-map:stopped') !== null).toBe(state === 'failed');
+    expect(screen.findHostByTestId('app-map:stopped') !== null).toBe(state !== 'running');
+    // One sentence says that it stopped.
+    if (state === 'cancelled') expect(screen.getTextContent()).not.toContain(t('reviewWalkthrough.detail.glanceStopped'));
     await screen.unmount();
 }, 30_000);
 

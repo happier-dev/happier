@@ -60,6 +60,8 @@ export const AppMapName = React.memo(function AppMapName(props: Readonly<{ name:
 export const AppMapTile = React.memo(function AppMapTile(props: Readonly<{
     item: AppMapItem;
     phone: boolean;
+    /** Half a phone's width: the words without a picture stay small, below the button. */
+    half: boolean;
     editing: boolean;
     /** The feature that looks for the one it belongs to. */
     joining: string | null;
@@ -146,7 +148,7 @@ export const AppMapTile = React.memo(function AppMapTile(props: Readonly<{
                     accessibilityLabel={offered ? t('appMap.joinWith', { title }) : t('appMap.pictureOf', { title })}
                     style={({ focused, pressed }: HappierPressableStyleState) => [styles.picture, pressed ? styles.pressed : null, offered ? styles.offered : null,
                         props.target ? styles.target : null, dragged ? styles.lifted : null, focusRingStyle({ focused, color: theme.colors.border.focus })]}>
-                    <AppMapPicture source={item.picture} still={item.still} words={item.page.worksWhen} size="tile" testID={`app-map:picture:${name}`} />
+                    <AppMapPicture source={item.picture} still={item.still} words={item.page.worksWhen} size={props.half ? 'phoneTile' : 'tile'} testID={`app-map:picture:${name}`} />
                     {props.target ? <View style={styles.join}><Text variant="lead" emphasis="semiBold" style={styles.joinWord}>{t('appMap.join')}</Text></View> : null}
                 </HappierPressable>
             </View>

@@ -1945,8 +1945,9 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   // Only a round of nothing but testers can go through a whole app, and a link into its report opens the report.
   const mayExplore = !embedded && !isDocumentReview && !capture && !focusedStep && round !== undefined
     && round.reviewerIds.length > 0 && round.reviewerIds.every(id => round.tryItReviewerIds?.includes(id));
+  // A person's own Stop has no cause beyond what the page already says.
   const explorationEnd = !round || !glance || round.state === 'running' || round.state === 'completed' ? null
-    : round.state === 'partial' ? reviewRoundFailureReason(selectedRoundProjection?.reviewers) ?? glance.sentence : joinHappierFacts(glance.sentence, ...glance.facts);
+    : round.state === 'partial' ? reviewRoundFailureReason(selectedRoundProjection?.reviewers) ?? glance.sentence : joinHappierFacts(...(round.state === 'cancelled' ? [] : [glance.sentence]), ...glance.facts);
   return (
     <ReviewArtifactPageContent artifact={artifact} addressedScope={props.addressedScope} onDeleted={props.onDeleted}
       reviewId={artifact.id} serverId={artifact.sourceServerId ?? scope?.serverId ?? null}

@@ -17,10 +17,10 @@ export type AppMapItem = Readonly<{
     joined: boolean;
 }>;
 
-/** Lab `qmap`: the large tile, the small one beside the live screen, and the one in a window. */
-const RADIUS = { tile: 12, mini: 9, phoneMini: 9, window: 8, phoneWindow: 8 } as const;
+/** Lab `qmap`: the large tile, half a phone's width, the small one beside the live screen, and the one in a window. */
+const RADIUS = { tile: 12, phoneTile: 12, mini: 9, phoneMini: 9, window: 8, phoneWindow: 8 } as const;
 /** What fits into the picture's height at each size. */
-const LINES = { tile: 5, mini: 4, phoneMini: 3, window: 4, phoneWindow: 3 } as const;
+const LINES = { tile: 5, phoneTile: 3, mini: 4, phoneMini: 3, window: 4, phoneWindow: 3 } as const;
 const NO_PICTURE: FilePreviewSource = { kind: 'uri', uri: '' };
 
 const capitalised = (words: string) => words ? words[0]!.toLocaleUpperCase() + words.slice(1) : words;

@@ -2,7 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import Animated, { FadeIn } from 'react-native-reanimated';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_PAGE_METRICS, HAPPIER_STATE_LINE_METRICS } from '@happier-dev/plugin-ui/presentation';
 
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
@@ -104,19 +104,19 @@ export function AppMapProposal(props: AppMapProposalProps) {
                 actions: <RoundButton display="secondary" testID="app-map:not-now" title={t('appMap.notNow')} onPress={onLeave} /> })} />
             <PageContentColumn style={phone ? styles.phoneColumn : styles.column}>
                 <Animated.View entering={entering} style={styles.lead}>
-                    {props.stopped ? <SurfaceStateCard testID="app-map:stopped" kind="warning" size="line" title={t('appMap.stoppedEarly')} reason={props.stopped} /> : null}
+                    {props.stopped !== null ? <View style={styles.stateLine}><SurfaceStateCard testID="app-map:stopped" kind="warning" size="line" title={t('appMap.stoppedEarly')} reason={props.stopped || undefined} /></View> : null}
                     {seeker === null ? <Text variant="lead" style={styles.say}>{t('appMap.lead')}</Text>
                         : <View style={styles.ask} accessibilityLiveRegion="polite" testID="app-map:joining">
                             <NamedText variant="lead" text={t('appMap.joinAsk', { title: titleOf(seeker) })} name={titleOf(seeker)} />
                             <TextLinkButton testID="app-map:joining:leave" size="label" label={t('appMap.leaveIt')} onPress={() => setJoining(null)} />
                         </View>}
-                    {props.unread ? <SurfaceStateCard testID="app-map:unread" kind="error" size="line" title={t('appMap.unread')} action={{ label: t('common.retry'), onPress: props.unread }} />
+                    {props.unread ? <View style={styles.stateLine}><SurfaceStateCard testID="app-map:unread" kind="error" size="line" title={t('appMap.unread')} action={{ label: t('common.retry'), onPress: props.unread }} /></View>
                         : writer && !props.changes ? <Text variant="body" testID="app-map:nothing-changed" style={styles.say}>{t('appMap.nothingChanged')}</Text>
                             : writer && items.some(item => item.picture) ? <AppMapPlace writer={writer} what="pictures" /> : null}
                 </Animated.View>
                 {groups.map((group, index) => <AppMapSection key={group.name ?? ''} testID={`app-map:group:${index}`} title={group.name} tight={phone}>
                     <AppMapGrid columns={phone ? 2 : 3} size={phone ? 'phoneTile' : 'tile'} firstWide={phone && group.features.length % 2 === 1}>
-                        {group.features.map(item => <AppMapTile key={item.page.name} item={item} phone={phone} editing={editing === item.page.name} joining={seeker} target={over === item.page.name}
+                        {group.features.map((item, place) => <AppMapTile key={item.page.name} item={item} phone={phone} half={phone && (place > 0 || group.features.length % 2 === 0)} editing={editing === item.page.name} joining={seeker} target={over === item.page.name}
                             actions={actions} drag={drag} pictureRef={glide.register(item.page.name)} />)}
                     </AppMapGrid>
                 </AppMapSection>)}
@@ -141,6 +141,8 @@ const styles = StyleSheet.create(theme => ({
     column: { paddingTop: theme.space.s24, paddingHorizontal: HAPPIER_PAGE_METRICS.pageTextInsetPx },
     phoneColumn: { paddingTop: theme.space.s8, paddingHorizontal: HAPPIER_PAGE_METRICS.pageTextInsetPx },
     lead: { gap: theme.space.s12 },
+    /** Its mark, not its own inset, stands on the edge of the words below. */
+    stateLine: { marginHorizontal: -HAPPIER_STATE_LINE_METRICS.paddingHorizontalPx },
     say: { maxWidth: 700, color: theme.colors.text.secondary },
     ask: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: theme.space.s8 },
     missed: { gap: theme.space.s16 },

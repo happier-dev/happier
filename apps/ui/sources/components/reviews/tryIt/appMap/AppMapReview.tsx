@@ -53,7 +53,7 @@ export type AppMapReviewProps = Readonly<{
     stop: PageHeaderPrimaryAction | null;
     /** What offers `stop`; it stays mounted with either page. */
     stopWatch: React.ReactNode;
-    /** Why a round that didn't get to its end stopped. */
+    /** Why a round that didn't get to its end stopped; empty when there is nothing more to say. */
     stopped: string | null;
     writer?: AppMapWriter | null;
     /** The Review as every other round shows it. */
@@ -247,7 +247,7 @@ function ExploredApp(props: AppMapReviewProps & Readonly<{ round: Round; lifetim
             : <AppMapOutcome testID="app-map:pull-request" title={t('appMap.canDo', { app: appName })} headline={written.number === null ? t('reviewTests.howToTry.opened', { number: null }) : t('appMap.waiting', { number: written.number })} line={t('appMap.waitingLine', counts)} pictures={fan}
                 action={writer ? { title: t('appMap.openPullRequest'), onPress: () => writer.openUrl(written.url) } : undefined} />;
     } else if (items.length === 0 && found.length === 0) {
-        page = <AppMapOutcome testID="app-map:nothing" title={t('appMap.goingThrough', { app: appName })} headline={props.stopped ?? t('appMap.stoppedEarly')} line={t('appMap.nothingLine')} pictures={[]} />;
+        page = <AppMapOutcome testID="app-map:nothing" title={t('appMap.goingThrough', { app: appName })} headline={props.stopped || t('appMap.stoppedEarly')} line={t('appMap.nothingLine')} pictures={[]} />;
     } else {
         page = <AppMapProposal appName={appName} items={items} writer={existing?.state === 'ready' ? writer : null} changes={proposal.pagesToWrite.length + proposal.filesToRemove.length > 0} stopped={props.stopped}
             unread={unreachable || resolved.unread || existing?.state === 'unavailable' && existing.reason === 'unreadable' ? () => setAttempt(count => count + 1) : null} enterFrom={phase.from} onEdit={edit} onOpenPicture={openPicture} onKeep={keep} onLeave={leave} />;
