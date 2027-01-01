@@ -1090,6 +1090,8 @@ export type ActionExecutorContext = Readonly<{
     requestId: string;
     accountId?: string;
   }>) => void;
+  /** Reports the accepted decision of a live Action approval to its in-process observer. */
+  onActionApprovalAccepted?(artifactId: string): void;
   /** Existing operation-owner sinks, strictly in-process and never Action input. */
   operationProgress?: Readonly<{
     /** The invocation is waiting on the shared Action automation index seed. */

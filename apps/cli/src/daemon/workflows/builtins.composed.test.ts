@@ -10,6 +10,7 @@ import { GITHUB_COMMENT_CREATE_ACTION_REF_V1 } from '@happier-dev/plugins-scm-gi
 import { readSpawnOutgoingAllowed } from '@/api/machine/rpcHandlers.mcpServers';
 import { readResolvedActionContribution } from '@/plugins/projection/registry/actions';
 import { normalizeActionsSettingsV1, setActionApprovalOverride } from '@happier-dev/protocol/actions/actionSettings';
+import { buildActionExecuteResultFromRecordedApprovalExecution } from '@happier-dev/protocol/actions/actionExecutor';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { createActionToolExecutorBridge } from '@/agent/tools/happierTools/createActionToolExecutorBridge';
@@ -104,7 +105,7 @@ import {
   AccountSettingsSchema, ActionIdSchema, DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, buildBackendTargetKeyV2, readBackendTargetRefV2,
   DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1,
   createActionExecutor, type ActionExecutorDeps,
-  type ActionExecutorContext, type JsonValue, StrictJsonValueSchema, ActionsSettingsV1Schema, type ActionsSettingsV1,
+  type ActionExecutorContext, type ActionExecuteResult, type JsonValue, StrictJsonValueSchema, ActionsSettingsV1Schema, type ActionsSettingsV1,
 
   ReviewCommentV1Schema, type ReviewCommentV1,
   ResolvedRoleV1Schema,
@@ -187,7 +188,7 @@ import {
   captureWorkflowDiscussionV1,
   WorkflowTriggerRemoveRequestV1Schema, prepareWorkflowRunStartV1,
 } from '@happier-dev/protocol/workflows';
-import { WorkflowRuntimeInterruption, workflowInvocationKey, type WorkflowStepExecutor } from './coordinator';
+import { WorkflowRuntimeInterruption, workflowInvocationKey, type WorkflowActionExecutor, type WorkflowStepExecutor } from './coordinator';
 import { bindAutomationWorkflowInputs, resolveAutomationWorkflowOccurrenceSeed, WorkflowInputResolutionError, type WorkflowJsonValue } from './input';
 import { createWorkflowSessionStepExecutor, createProductionWorkflowConversationOwner } from './sessionStepExecutor';
 import { materializeWorkflowSessionReview } from './reviewSessionStep';
@@ -300,6 +301,7 @@ type AcceptanceOptions = Pick<Parameters<typeof materializeWorkflowAcceptedSnaps
   effects?: Partial<Parameters<typeof materializeWorkflowAcceptedSnapshotV1>[0]['effects']>;
   observeSessionAccess?: () => boolean;
   authorization?: Parameters<typeof materializeWorkflowAcceptedSnapshotV1>[0]['context']['authorization'];
+  authenticatedStarterV1?: NonNullable<Parameters<typeof materializeWorkflowAcceptedSnapshotV1>[0]['context']['origin']>['authenticatedStarterV1'];
   contributedActions?: readonly ActionDefinitionV1[];
 };
 async function accepted(definition: WorkflowDefinitionV1, evidence: Record<string, WorkflowJsonValue> = {}, origin = true, discussion = false,
@@ -308,6 +310,7 @@ async function accepted(definition: WorkflowDefinitionV1, evidence: Record<strin
   const result = await materializeWorkflowAcceptedSnapshotV1({ definition, context: {
     source: options?.source ?? { kind: 'inline' }, inputs, machineId: workspace.machineId, executionTarget: { kind: 'session' },
     workspaceTarget: { project: workspace }, origin: { kind: 'direct', ...(origin && !discussion ? { originSessionId: 'origin' } : {}),
+      ...(options?.authenticatedStarterV1 ? { authenticatedStarterV1: options.authenticatedStarterV1 } : {}),
       ...(discussion ? { discussion: { discussion: { serverId: 'home', discussionId: 'discussion' }, messageId: 'question', throughSeq: 2 } } : {}) },
     authorization: options?.authorization ?? { principal: { kind: 'host' } },
   }, roleSelection: { defaultEngine: { agentTargetKey: engine }, availableAgentTargetKeys: [engine, otherEngine] },
@@ -412,6 +415,7 @@ type Fixtures = {
   readApprovalProfile?: ActionExecutorDeps['readApprovalProfile'];
   approvalsGet?: ActionExecutorDeps['approvalsGet'];
   approvalsUpdate?: ActionExecutorDeps['approvalsUpdate'];
+  observeApproval?: WorkflowActionExecutor['observeApproval'];
   workflowAction?: ActionExecutorDeps['workflowAction'];
   deploymentAction?: ActionExecutorDeps['deploymentAction'];
   homeDomainAction?: ActionExecutorDeps['homeDomainAction'];
@@ -1047,7 +1051,7 @@ function harness(fixtures: Fixtures = {}) {
     surface: 'agent', serverId, authority: 'account_automation', callerPermissionMode: params.authorization.admittedPermissionCeiling,
     ...(fixtures.actionsSettings ? { actionsSettings: fixtures.actionsSettings } : {}),
     ...(fixtures.bypassCommandApprovals ? { bypassApprovals: true } : {}),
-    ...(fixtures.readApprovalProfile || fixtures.deepSecEngine || fixtures.appShellAction
+    ...(fixtures.readApprovalProfile || fixtures.deepSecEngine || fixtures.appShellAction || fixtures.approvalsUpdate
       ? { serverIdentityId: 'home', runtimeAccountId: accountId } : {}),
     defaultSessionId: params.originSessionId ?? null,
     sessionAgentSpawnPolicyV1: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1,
@@ -1055,6 +1059,7 @@ function harness(fixtures: Fixtures = {}) {
       ...(params.originSessionId ? { runOriginSessionId: params.originSessionId } : {}) },
       baseline: { machineId: workspace.machineId, directory: workspace.directory }, ledSubtreeSessionIds: [],
       callerPermissionCeiling: params.authorization.admittedPermissionCeiling,
+      ...(params.authorization.callerLimits ? { callerLimits: params.authorization.callerLimits } : {}),
       roles: { ...params.inputRoles, ...(role.success ? { [role.data.roleId]: role.data } : {}) }, workDepthLimit: fixtures.workDepthLimit ?? 4 },
     executionRunTargetMachineId: workspace.machineId,
     externalActionTarget: { kind: 'machine', machineId: params.workspace?.machineId ?? workspace.machineId,
@@ -1211,6 +1216,7 @@ function harness(fixtures: Fixtures = {}) {
         return value;
       },
     }, action: { executor, buildContext: async params => context({ ...params, visibleTeamId }),
+      observeApproval: fixtures.observeApproval,
       // The remote daemon boundary consumes the exact snapshot admitted by the real Run owner.
       observeWorkflow: async target => {
         const run = await runRetained(target.runId);
@@ -3711,6 +3717,81 @@ describe('built-ins through accepted materialization and native leaf adapters', 
       const roleId = String(request.roleId);
       return { roleId, instructions: options?.agentStartContext?.roles[roleId]?.instructions };
     })).toEqual(names.map(name => ({ roleId: `team_${name}`, instructions: roleInstructionsFromTextV1(`Instructions for ${name}`) })));
+  });
+
+  it('starts the approved Agent with its Run Role and limits after the observer publishes Running', async () => {
+    const artifactId = 'agent-start-approval';
+    const runId = '00000000-0000-4000-8000-000000000a32';
+    const actionId = 'execution.run.start';
+    const observer = Promise.withResolvers<Parameters<NonNullable<WorkflowActionExecutor['observeApproval']>>[0]>();
+    const settlement = Promise.withResolvers<ActionExecuteResult>();
+    let approval: Parameters<NonNullable<ActionExecutorDeps['approvalsCreate']>>[0]['request'] | null = null;
+    const readApproval = () => approval;
+    const h = harness({
+      workDepthLimit: 2,
+      actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, actions: {
+        [actionId]: { approvalRequiredSurfaces: ['agent'] },
+      } }),
+      approvalsCreate: async ({ request }) => { approval = request; return { artifactId }; },
+      approvalsGet: async () => readApproval(),
+      approvalsUpdate: async ({ request }) => {
+        approval = request;
+        if (request.status === 'approved' || request.status === 'executing') {
+          const { onApproved } = await observer.promise;
+          await onApproved?.();
+        }
+        return { ok: true };
+      },
+      observeApproval: async input => {
+        observer.resolve(input);
+        return settlement.promise;
+      },
+    });
+    const literal = (value: WorkflowJsonValue) => ({ kind: 'literal' as const, value });
+    const instructions = roleInstructionsFromTextV1('Work within the approved Run.');
+    const callerLimits = { workspaceWrites: 'deny' as const, onlyTools: ['Read'] };
+    const snapshot = await accepted({
+      version: 1, defaults: {}, inputs: [],
+      roles: [{ roleId: 'runner', name: 'Runner', instructions, engine: { agentTargetKey: engine },
+        runsAs: { kind: 'background_run', intent: 'delegate' } }],
+      blocks: [{ kind: 'action', id: 'start', actionId, input: {
+        sessionId: literal(null), intent: literal('delegate'), instructions: literal('Work.'), roleId: literal('runner'),
+        backendTarget: literal(agentTarget), permissionMode: literal('read_only'), retentionPolicy: literal('resumable'),
+        runClass: literal('bounded'), ioMode: literal('request_response'),
+      } }],
+    }, {}, false, false, {
+      authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'read-only', callerLimits },
+      authenticatedStarterV1: { requestRef: 'start-agent-workflow', requester: { serverId: 'home', accountId: 'account' } },
+    });
+    const pending = h.runAccepted(snapshot, false, runId);
+    try {
+      await vi.waitFor(() => {
+        const row = h.store.list().find(row => row.blockId === 'start');
+        expect(row, JSON.stringify(row)).toMatchObject({ lifecycle: 'waiting_for_approval', execution: { output: { artifactId } } });
+      });
+      expect(h.launches).toEqual([]);
+
+      const decision = await h.executeAction('approval.request.decide', { artifactId, decision: 'approve' },
+        { surface: 'ui', authority: 'present_user', serverId: 'home', serverIdentityId: 'home', runtimeAccountId: 'account',
+          runtimeActionMachineId: workspace.machineId });
+      expect(h.store.list().find(row => row.blockId === 'start')).toMatchObject({
+        lifecycle: 'running', execution: { output: { artifactId } },
+      });
+      expect(decision, JSON.stringify(decision)).toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true } } });
+      expect(h.launches).toMatchObject([{
+        request: { roleId: 'runner' },
+        options: { agentStartContext: { caller: { runId, runDepth: snapshot.workDepth }, callerPermissionCeiling: 'read-only',
+          callerLimits, roles: { runner: { instructions } }, workDepthLimit: 2 } },
+      }]);
+      const executed = readApproval();
+      const effect = executed && buildActionExecuteResultFromRecordedApprovalExecution(executed);
+      if (!effect) throw new Error('Expected the settled Action execution');
+      settlement.resolve(effect);
+      expect(await pending).toMatchObject({ state: 'succeeded' });
+    } finally {
+      settlement.resolve({ ok: false, errorCode: 'approval_canceled', error: 'approval_canceled' });
+      await pending;
+    }
   });
 
   // An Action can name its Role inside its own input rather than on the step. Admission freezes that

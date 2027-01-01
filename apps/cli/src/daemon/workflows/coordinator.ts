@@ -541,7 +541,9 @@ export type WorkflowActionExecutor = Readonly<{
   /** Observes the exact approval or retires a reclaimed live-only hold whose waiter is gone. */
   observeApproval?: (params: Readonly<{ artifactId: string; actionRequestId: string; actionId?: string;
     workflowTarget?: Readonly<{ runId: string; qualifiedActionId: string }>;
-    authorization?: WorkflowAcceptedAuthorizationV1; signal: AbortSignal }>) => Promise<ActionExecuteResult>;
+    authorization?: WorkflowAcceptedAuthorizationV1; signal: AbortSignal;
+    onApproved?(): Promise<void>;
+  }>) => Promise<ActionExecuteResult>;
   buildContext: (params: Readonly<{ runId: string; invocationRecordId?: string; authorization: WorkflowAcceptedAuthorizationV1;
     source?: WorkflowAcceptedSnapshotV1['source']; sourceKey?: string; frozenChildrenSavedBy?: WorkflowAcceptedSnapshotV1['frozenChildrenSavedBy'];
     workDepth: number; originSessionId?: string; visibleTeamId?: string | null; workspace: WorkflowWorkspaceDescriptorV1;
@@ -5032,6 +5034,17 @@ async function executeActionBlock(
   let pendingApproval = row?.execution?.kind === 'action'
     ? ActionApprovalRequestCreatedResultSchema.safeParse(row.execution.output) : null;
   let approvalHold = pendingApproval?.success === true;
+  const recordApprovalReleased = async () => {
+    if (row?.lifecycle !== 'waiting_for_approval') return;
+    try {
+      row = await context.deps.store.commitFact({ key: row.key, lifecycle: 'running' });
+    } catch (error) {
+      logger.warn('[workflows] Action approval release publication failed', {
+        runId: context.runId, invocationRecordId: row?.recordId,
+        failureCause: projectActionFailureCauseV1(error, leaf.actionId),
+      });
+    }
+  };
   if (row && !setupConsentHold) { const failure = persistedFailure(row, context.automationCause); if (failure) throw failure; }
   const missingCommand = isWorkflowBlockUnstarted(row)
     && readEmptyOptionalWorkflowCommandInputV1(leaf, context.definition, context.inputs);
@@ -5525,6 +5538,7 @@ async function executeActionBlock(
       ...(selected.role ? { role: selected.role } : {}),
       ...(selected.inputRoles ? { inputRoles: selected.inputRoles } : {}),
       ...(effectSignal ? { signal: effectSignal } : {}) }));
+    let approvalProjection: Promise<string | undefined> | undefined;
     const builtActionContext: WorkflowActionApprovalContext = { ...baseActionContext, actionRequestId,
       ...(actionId === DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1 && leaf.id === WORKFLOW_VISITOR_REGISTER_BLOCK_V1
         ? { readWorkflowVisitorVersionChoices: async save => {
@@ -5582,6 +5596,7 @@ async function executeActionBlock(
         onApproved: () => {
           settleCreateOnStop = capturesSuiteDatabase;
           deadline?.resume();
+          approvalProjection = recordApprovalReleased().then(() => undefined);
         },
       } } : {}),
       ...(machineSetupAppBlockIds ? { machineSetupAppBlockIds } : {}),
@@ -5598,7 +5613,6 @@ async function executeActionBlock(
       : !persisted
         ? { kind: 'unpersisted_prepare', runId: context.runId }
         : undefined;
-    let nativeApprovalProjection: Promise<string | undefined> | undefined;
     const nativeActionId = builtinActionId.success ? builtinActionId.data : undefined;
     const approvalAwareContext: WorkflowActionApprovalContext = nativeActionId === undefined ? builtActionContext : {
       ...builtActionContext,
@@ -5608,18 +5622,25 @@ async function executeActionBlock(
             executionRunPermissionRequestStore: context.deps.createReviewPermissionRequestStore(row.key),
           }
         : {}),
+      onActionApprovalAccepted(artifactId) {
+        builtActionContext.onActionApprovalAccepted?.(artifactId);
+        approvalProjection = approvalProjection?.then(async recordedId => {
+          if (recordedId === artifactId) await recordApprovalReleased();
+          return recordedId;
+        });
+      },
       operationOwnerUpdate: {
         update(update) {
           builtActionContext.operationOwnerUpdate?.update(update);
           const approval = update.progress?.approval;
           if (update.progress?.phase === 'waiting_for_approval' && approval?.actionId === nativeActionId) deadline?.pause();
           else if (update.progress && update.progress.phase !== 'waiting_for_approval') deadline?.resume();
-          if (!nativeApprovalProjection && row?.lifecycle === 'admitting'
+          if (!approvalProjection && row?.lifecycle === 'admitting'
             && update.progress?.phase === 'waiting_for_approval'
             && approval?.actionId === nativeActionId) {
             // The Action owner installs the blocking waiter and runs the effect.
             // Retain its exact receipt on this invocation before publishing settlement.
-            nativeApprovalProjection = recordApprovalHold(approval).then(() => approval.artifactId).catch(error => {
+            approvalProjection = recordApprovalHold(approval).then(() => approval.artifactId).catch(error => {
               logger.warn('[workflows] Native approval hold publication failed', {
                 runId: context.runId, invocationRecordId,
                 failureCause: projectActionFailureCauseV1(error, nativeActionId),
@@ -5807,11 +5828,11 @@ async function executeActionBlock(
           checkReading: { ...root.checkReading, told: inbox.written } });
       }
     }
+    const recordedNativeApprovalId = await approvalProjection;
     if (invoked === undefined) {
       assertWorkflowAbortSignal(context);
       return await fail('code_step_timeout', 'failed', true, undefined, undefined, `Action step timed out after ${leaf.timeoutMs}ms.`);
     }
-    const recordedNativeApprovalId = await nativeApprovalProjection;
     if (boardSourceReceipts.length) {
       paidSourceUsage = (await Promise.all(boardSourceReceipts)).filter(usage => usage !== undefined);
     }
@@ -5866,7 +5887,7 @@ async function executeActionBlock(
       // public approval view is unavailable to the Run's host.
       const observed = await context.holds.track(() => observeApproval({
         artifactId: pendingApproval.data.artifactId, actionRequestId: approvalExecution.actionRequestId,
-        actionId: pendingApproval.data.actionId, authorization: context.authorization,
+        actionId: pendingApproval.data.actionId, authorization: context.authorization, onApproved: recordApprovalReleased,
         ...(target && row?.lifecycle === 'waiting_for_approval' ? { workflowTarget: {
           runId: context.runId, qualifiedActionId: formatQualifiedPluginActionId(target),
         } } : {}),

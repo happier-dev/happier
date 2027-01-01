@@ -1,6 +1,7 @@
 import type { AccountNoticeListItemV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { isAxiosError } from 'axios';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
+import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { WorkflowCheckToldNoticeV1 } from '@happier-dev/protocol/workflows/workflowReadingV1';
 import type { WorkflowMetricNoticeCurveV1 } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
 import type { PluginInvocationCaller, PluginInvocationContext } from '@happier-dev/plugin-sdk';
@@ -389,6 +390,14 @@ export type WorkflowActionAdmission = Readonly<{
     execution?: WorkflowProgressEnvelopeV1['execution'] }>[]>;
 }>;
 
+function canReadWorkflowApprovalReplay(row: WorkflowInvocationBindingRowV1, requestId: string): boolean {
+  const execution = row.progress.execution;
+  if (execution?.kind !== 'action' || execution.actionRequestId !== requestId) return false;
+  // The observer can record Running before the approved effect reads its admission.
+  return row.index.lifecycle === 'waiting_for_approval'
+    || (row.index.lifecycle === 'running' && ActionApprovalRequestCreatedResultSchema.safeParse(execution.output).success);
+}
+
 /** Session access inherits the accepted Run audience. An encrypted Run seals its Team. */
 export function readWorkflowSessionStartVisibleTeamId(
   mode: 'plain' | 'e2ee',
@@ -510,9 +519,7 @@ export function createWorkflowActionAdmissionReader(params: WorkflowActionAdmiss
     }) : undefined;
     const identity = sessionStartInvocation
       ? { logicalInvocationId: sessionStartInvocation.progress.logicalInvocationRecordId, attempt: sessionStartInvocation.index.attempt }
-      : parsedRequestId ?? (retained?.index.lifecycle === 'waiting_for_approval'
-      && retained.progress.blockKind === 'step'
-      && retained.progress.execution?.kind === 'action' && retained.progress.execution.actionRequestId === requestId
+      : parsedRequestId ?? (retained?.progress.blockKind === 'step' && canReadWorkflowApprovalReplay(retained, requestId)
       ? { logicalInvocationId: retained.progress.logicalInvocationRecordId, attempt: retained.index.attempt } : null);
     if (!identity) return null;
     const { logicalInvocationId, attempt } = identity;
@@ -529,10 +536,11 @@ export function createWorkflowActionAdmissionReader(params: WorkflowActionAdmiss
         index = WorkflowRunInvocationIndexV1Schema.safeParse(detail.index);
       }
       if (!index.success || index.data.runId !== runId || index.data.attempt !== attempt
-        || !(invocationPhase === 'approval_replay' ? index.data.lifecycle === 'waiting_for_approval'
-          : index.data.lifecycle === 'admitting' || invocationPhase === 'prepare' && index.data.lifecycle === 'pending')) return undefined;
+        || (invocationPhase !== 'approval_replay' && index.data.lifecycle !== 'admitting'
+          && !(invocationPhase === 'prepare' && index.data.lifecycle === 'pending'))) return undefined;
       const row = openInvocationWithRow(detail, index.data);
-      return row?.progress.logicalInvocationRecordId === logicalInvocationId && row.progress.blockKind === 'action' ? row : undefined;
+      if (row?.progress.logicalInvocationRecordId !== logicalInvocationId || row.progress.blockKind !== 'action') return undefined;
+      return invocationPhase !== 'approval_replay' || canReadWorkflowApprovalReplay(row, requestId) ? row : undefined;
     };
     const readCompletedInvocations = async (required = false) => {
       const steps: WorkflowInvocationBindingRowV1[] = [];

@@ -206,6 +206,8 @@ describe('workflow built-in Action approval holds', () => {
     const abort = new AbortController();
     const waiting = Promise.withResolvers<void>();
     let storedApproval: ApprovalRequestV2 | null = null;
+    const effectStarted = Promise.withResolvers<void>();
+    const finishEffect = Promise.withResolvers<void>();
     let effects = 0;
     const readApprovedOperation = createWorkflowApprovedOperationReader({
       storage: { execute: async () => { throw new Error('No approved operation was accepted for this Run'); } },
@@ -236,6 +238,8 @@ describe('workflow built-in Action approval holds', () => {
       isApprovalExecutionOriginCurrent: async () => true,
       usageSourceAction: async () => {
         effects++;
+        effectStarted.resolve();
+        await finishEffect.promise;
         return { source: { serverId: 'home', machineId: 'machine', sourceId: 'new-root',
           agent: { pluginId: 'happier.agent.codex', localId: 'codex' }, root: { kind: 'override', path: '/private/new-root' },
           consent: 'disabled', status: 'found', coverage: 'unknown', pendingCount: 0, asOfMs: null } };
@@ -267,7 +271,7 @@ describe('workflow built-in Action approval holds', () => {
       definition: {
         version: 1, inputs: [], defaults: {},
         blocks: [{
-          kind: 'action', id: 'source-effect', actionId, timeoutMs: 50,
+          kind: 'action', id: 'source-effect', actionId, timeoutMs: 350,
           input: {
             serverId: { kind: 'literal', value: 'home' },
             machineId: { kind: 'literal', value: 'machine' },
@@ -307,7 +311,7 @@ describe('workflow built-in Action approval holds', () => {
       expect(effects).toBe(0);
 
       // The person can decide after the authored effect budget would have elapsed.
-      await new Promise(resolve => setTimeout(resolve, 75));
+      await new Promise(resolve => setTimeout(resolve, 375));
       expect(readInvocation()).toMatchObject({ lifecycle: 'waiting_for_approval' });
       const decision = await executor.execute('approval.request.decide', { artifactId, decision: choice }, {
         surface: 'ui', authority: 'present_user', serverId: 'home', serverIdentityId: 'home', runtimeAccountId: 'account',
@@ -319,6 +323,9 @@ describe('workflow built-in Action approval holds', () => {
         expect(storedApproval).toMatchObject({ status: 'rejected' });
         expect(effects).toBe(0);
       } else {
+        await effectStarted.promise;
+        await vi.waitFor(() => expect(readInvocation()?.lifecycle).toBe('running'), { interval: 5, timeout: 150 });
+        finishEffect.resolve();
         // The approved change ran. Its private result stays with the person, so the step completes without one.
         const settled = await running;
         expect(readInvocation()).toMatchObject({ lifecycle: 'completed', result: {} });
@@ -336,6 +343,7 @@ describe('workflow built-in Action approval holds', () => {
         } })).toEqual({ kind: 'completed', result: {}, resultHeld: true });
       }
     } finally {
+      finishEffect.resolve();
       abort.abort();
       blockingApprovals.dispose();
       await running.catch(() => undefined);

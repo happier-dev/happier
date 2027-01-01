@@ -2591,6 +2591,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         ...(decision.requesterApprovalDecision ? { requesterApprovalDecision: decision.requesterApprovalDecision } : {}) }
       : ctx;
 
+    ctx.onActionApprovalAccepted?.(artifactId);
     return { kind: 'approved', request: approvedRequest, context: continuationContext,
       ...(decision.tokenExecution ? { tokenExecution: decision.tokenExecution } : {}) };
   }
@@ -6742,6 +6743,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             } finally {
               if (tracksOperationApprovalHold) ctx.operationOwnerUpdate?.update({ progress: {} });
             }
+            if (tracksOperationApprovalHold) ctx.onActionApprovalAccepted?.(created.artifactId);
             const executed = await executeApprovedActionForRequest({ artifactId: created.artifactId,
               request: automaticRequest, artifactServerId: normalizeId(ctx.serverId) || null, ctx: automaticContext,
               continuesLiveWorkflow: true,

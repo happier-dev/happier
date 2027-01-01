@@ -81,6 +81,8 @@ export type RecordedApprovalExecutionObservationArgs = Readonly<{
   artifactId: string;
   expectedOrigin: Readonly<{ actionId: string; requestId: string; accountId: string; serverIdentityId: string; machineId: string }>;
   signal: AbortSignal;
+  /** Observes an affirmative decision on the exact deferred request before it settles. */
+  onApproved?(): Promise<void>;
   /** The caller already observed settlement and needs only the exact private result. */
   terminalReceipt?: true;
   /** Exact contributed Action hold being reclaimed by its Workflow coordinator. */
@@ -796,6 +798,7 @@ export function createCliActionExecutorHarness(
             if (request.v === 2 ? request.approval?.flow !== 'deferred'
               : !isTargetApproval(request) || request.approvalInputCustody === 'live_only')
               return failure('approval_context_unavailable');
+            if (request.status === 'approved' || request.status === 'executing') await args.onApproved?.();
             // Ordinary approval changes invalidate the durable read. The exact
             // Session retirement above can also settle its local waiter.
             if (generation === readGeneration && !args.signal.aborted) {

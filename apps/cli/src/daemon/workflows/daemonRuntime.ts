@@ -932,10 +932,11 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
                 await lease.release();
               }
             },
-            observeApproval: async ({ artifactId, actionRequestId, actionId, signal, workflowTarget }) => {
+            observeApproval: async ({ artifactId, actionRequestId, actionId, signal, workflowTarget, onApproved }) => {
               if (!input.serverIdentityId) return { ok: false, errorCode: 'approval_context_unavailable', error: 'approval_context_unavailable' };
               return await actionExecutor.observeRecordedApprovalExecution({ artifactId, signal,
                 ...(workflowTarget ? { workflowTarget } : {}),
+                ...(onApproved ? { onApproved } : {}),
                 shouldWithdrawOnAbort: () => stopsWorkflowOwnedWork(signal),
                 expectedOrigin: { actionId: actionId ?? 'discussion.invite', requestId: actionRequestId,
                   accountId: params.accountId, serverIdentityId: input.serverIdentityId, machineId: input.machineId },

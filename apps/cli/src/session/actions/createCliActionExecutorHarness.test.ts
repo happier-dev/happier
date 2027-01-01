@@ -233,8 +233,8 @@ it.each(['live', 'recorded', 'rejected', 'native'] as const)('finishes an approv
       buildContext: async input => ({ ...buildWorkflowActionContext(input), serverId: 'home', serverIdentityId: 'home',
         runtimeAccountId: 'account', defaultSessionId: 'origin', defaultSessionMachineId: workspace.machineId,
         approvalProfileId: null }),
-      observeApproval: async ({ artifactId, actionRequestId, actionId, signal }) => harness.observeRecordedApprovalExecution({
-        artifactId, signal, expectedOrigin: { actionId: actionId ?? 'discussion.invite', requestId: actionRequestId,
+      observeApproval: async ({ artifactId, actionRequestId, actionId, signal, onApproved }) => harness.observeRecordedApprovalExecution({
+        artifactId, signal, ...(onApproved ? { onApproved } : {}), expectedOrigin: { actionId: actionId ?? 'discussion.invite', requestId: actionRequestId,
           accountId: 'account', serverIdentityId: 'home', machineId: 'machine' } }),
       // Native execution observation is a transport boundary. F18 must retain
       // the approved launch and consume its terminal evidence, not the receipt.
@@ -262,15 +262,17 @@ it.each(['live', 'recorded', 'rejected', 'native'] as const)('finishes an approv
       });
       if (!request) throw new Error('Missing approval');
       await vi.waitFor(() => expect(wire.sockets.some(socket => socket.connected)).toBe(true));
-      // The separate approval executor has delivered its effect. Approval alone
-      // remains nonterminal; the Artifact push publishes the execution afterwards.
-      // Once the person answers, the unread Automation checks no longer hold the request.
-      const decision = { kind: 'approve', authority: 'present_user', decidedAtMs: 2 } as const;
-      request = ApprovalRequestV2Schema.parse({ ...request, status: 'approved', decision,
-        ...(request.automaticChecks ? { automaticChecks: { ...request.automaticChecks, phase: 'passed', humanDecision: decision } } : {}) });
-      for (const socket of wire.sockets) socket.update({ t: 'update-artifact', artifactId: 'workflow-approval' });
-      await vi.waitFor(() => expect(lastReadStatus).toBe('approved'));
-      expect(store.list().find(row => row.blockId === 'list')?.lifecycle).toBe('waiting_for_approval');
+      if (mode !== 'rejected') {
+        // Home publishes the approval before the separate executor returns its result.
+        const decision = { kind: 'approve', authority: 'present_user', decidedAtMs: 2 } as const;
+        request = ApprovalRequestV2Schema.parse({ ...request, status: 'approved', decision,
+          ...(request.automaticChecks ? { automaticChecks: { ...request.automaticChecks, phase: 'passed', humanDecision: decision } } : {}) });
+        for (const socket of wire.sockets) socket.update({ t: 'update-artifact', artifactId: 'workflow-approval' });
+        await vi.waitFor(() => {
+          expect(lastReadStatus).toBe('approved');
+          expect(store.list().find(row => row.blockId === 'list')?.lifecycle).toBe('running');
+        });
+      }
       const output = mode === 'native' ? { runId: 'narrator', comparisonId: 'comparison' } : { items: [] };
       request = ApprovalRequestV2Schema.parse(mode === 'rejected' ? { ...request, status: 'rejected',
         decision: { kind: 'reject', authority: 'present_user', decidedAtMs: 3 } }
