@@ -5099,7 +5099,7 @@ describe('Account Action placement through the executable dispatcher', () => {
         const manifest = ingestPluginManifestV2(PLUGIN_MANIFEST);
         if (!manifest.ok) throw new Error('Expected the shipped Triage manifest');
         const declaration = manifest.manifest.contributes.actions.find(action => action.id === localId)!;
-        if (declaration.execution.target !== 'account' || declaration.execution.invokingUi) throw new Error('Expected portable Account placement');
+        if (declaration.execution.target !== 'account' || !declaration.execution.invokingUi) throw new Error('Expected an Account Action the App may run itself');
         const target = declaration.execution.account;
         const entry = `react-native/${target.artifactId}/entry.cjs.bundle`;
         const catalog = createTestkitAccountKv().catalog(TRIAGE_SAVED_VIEWS_ACCOUNT_KV_KEY_V1);
