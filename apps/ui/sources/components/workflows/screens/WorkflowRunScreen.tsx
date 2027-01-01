@@ -181,7 +181,7 @@ import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSession
 import { resolveSessionMachineId } from '@/sync/domains/session/external/resolveSessionMachineId';
 import { useMachinePresenceSummary, type MachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { normalizeWorkflowRunResultPreview } from '../presentation/resultPreview';
-import { readScheduleDate } from '../run/waitingOccurrence';
+import { isSkippedScheduleDate, readScheduleDate } from '@/components/work/status/workflowWorkStatusFacts';
 import { useWorkflowRunSourceTitles } from '../presentation/useWorkflowRunSourceTitles';
 import { formatWorkflowUsageLabel } from '../presentation/workflowUsagePresentation';
 import {
@@ -3187,7 +3187,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
                 occurrenceDetails={props.occurrenceDetails?.(summary, failureIsRepositoryRefusal) ?? (occurrenceTarget
                     ? <WorkflowOccurrenceRunDetails target={occurrenceTarget}
                         serverId={activeAccountScope?.serverId ?? null} active={activelyViewed} managedRunState={summary.state}
-                        managedRunMachineId={summary.machineId} failureSaid={failureIsRepositoryRefusal}
+                        managedRunMachineId={summary.machineId} skippedDate={isSkippedScheduleDate(summary)} failureSaid={failureIsRepositoryRefusal}
                         showsPreset={runNamesItsPreset(summary)} />
                     : null)}
                 runAgainStatus={runAgainStatus}

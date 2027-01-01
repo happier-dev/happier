@@ -14,7 +14,7 @@ import { normalizeResultPreview } from '@/components/workflows/presentation/resu
 import type { WorkStatusPresentation } from '@/components/work/status/resolveWorkStatusTone';
 import type { PluginUiWaitingMachine } from '@happier-dev/plugin-ui/advanced';
 import type { ManagedMachineIncludedHoursV1 } from '@/sync/ops/machines/managedMachineReadBasis';
-import { presentWorkflowRunMachineWait, workflowRunEndShowsFailedSteps } from '@/components/work/status/workflowWorkStatusFacts';
+import { isSkippedScheduleDate, presentWorkflowRunMachineWait, workflowRunEndShowsFailedSteps } from '@/components/work/status/workflowWorkStatusFacts';
 import { HAPPIER_PAGE_METRICS, HappierPressable, projectWorkflowWaitV1 } from '@happier-dev/plugin-ui/presentation';
 import {
     type LayoutChangeEvent,
@@ -1313,7 +1313,8 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
     const machineWait = presentWorkflowRunMachineWait(props.run.state,
         { reachable: props.machineReachable, name: props.machineName ?? props.run.machineId,
             namePending: props.machineNamePending, start: props.computerStart }, props.run.startWaitReason);
-    const outcomeWord = formatWorkflowRunOutcomeLabel({
+    const skippedDate = isSkippedScheduleDate(props.run);
+    const outcomeWord = skippedDate ? t('workflows.runState.skipped') : formatWorkflowRunOutcomeLabel({
         loopOutcome: props.loopOutcome,
         catalogRef: props.catalogRef,
         state: props.run.state,
@@ -1391,7 +1392,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
     const machineWaitIsWhole = outcomeWord === machineWait;
     const outcomeLine = formatWorkflowRunOutcomeLine({
         word: outcomeWord,
-        sentence: holdNamedBelow || machineWaitIsWhole ? outcomeWord : machineEndedReason ?? formatWorkflowRunOutcomeSentence({
+        sentence: holdNamedBelow || machineWaitIsWhole || skippedDate ? outcomeWord : machineEndedReason ?? formatWorkflowRunOutcomeSentence({
             loopOutcome: props.loopOutcome,
             catalogRef: props.catalogRef,
             dateWait,

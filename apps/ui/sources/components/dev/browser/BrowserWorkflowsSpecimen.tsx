@@ -126,7 +126,8 @@ const LIMIT_HISTORY_WINDOW: WorkflowRunWindow = {
         const updatedAt = Date.now() - day * 24 * 60 * 60_000 - 5 * 60_000;
         const at = new Date(updatedAt).toISOString();
         return workflowRunRowFromSummary(createWorkflowRunSummaryFixture({
-            id: `limit-${day}`, state, createdAt: at, updatedAt: at, finishedAt: at,
+            // No result to open: the rows say only when they ran.
+            id: `limit-${day}`, state, workflowCustodyState: null, createdAt: at, updatedAt: at, finishedAt: at,
             ...(state === 'skipped' ? { errorCode: WORK_SPENDING_LIMIT_REACHED_V1 } : {}),
         }), { kind: 'available', value: { title: 'Daily report' } });
     }),

@@ -1,4 +1,5 @@
 import { SESSION_SPAWN_NEW_ACTION_ID_V1, SUBAGENTS_DELEGATE_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { AutomationRunCauseSchema } from '@happier-dev/protocol/automations/automationRunCause';
 import { WORKFLOW_FINAL_REPORT_RESULT_V1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import { normalizeWorkflowRunResultPreview } from '@/components/workflows/presentation/resultPreview';
 import { MACHINE_SETUP_APPLY_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
@@ -3573,6 +3574,15 @@ describe('WorkflowRunContent', () => {
     });
 
     expect(screen.getTextContent()).toContain('workflows.run.stopping');
+  });
+
+  it('says Skipped for a schedule date a person left out before a computer took it', async () => {
+    const cause = AutomationRunCauseSchema.parse({ kind: 'trigger', triggerId: 'timer', triggerRevision: 0,
+      triggerKind: 'schedule', occurrenceKey: 'A'.repeat(43), occurredAt: 1, evidence: { scheduledFor: 1 } });
+    const screen = await renderContent({ run: { ...createWorkflowRunSummaryFixture({ state: 'cancelled',
+      origin: { kind: 'automation', automationId: 'auto-1', cause } }), wasTaken: false } });
+    expect(screen.getTextContent()).toContain('workflows.runState.skipped');
+    expect(screen.getTextContent()).not.toContain('workflows.runState.cancelled');
   });
 
   it.each(['flow', 'steps', 'activity'] as const)(

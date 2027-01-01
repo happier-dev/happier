@@ -11,7 +11,7 @@ import { isTerminalWorkflowRunState } from '@/components/workflows/presentation/
 import { normalizeWorkflowRunResultPreview } from '@/components/workflows/presentation/resultPreview';
 import { resolveWorkflowProblemPresentation, resolveWorkflowRunProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { useWorkflowRunComputerStart } from '@/components/workflows/presentation/useWorkflowRunComputerStart';
-import { isDateWithoutItsProject, isSkippedScheduleDate, readWaitingOccurrence } from '@/components/workflows/run/waitingOccurrence';
+import { isDateWithoutItsProject, readWaitingOccurrence } from '@/components/workflows/run/waitingOccurrence';
 import { MovedDateRow, WaitingDateRow } from '@/components/workflows/run/WaitingDateRow';
 import { WaitingOccurrenceChoices } from '@/components/workflows/run/WaitingOccurrenceChoices';
 import { useMovedOccurrence } from '@/components/workflows/run/useMovedOccurrence';
@@ -107,6 +107,7 @@ const styles = StyleSheet.create((theme) => ({
     contextText: { flexShrink: 1, minWidth: 0 },
     status: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s4, flexShrink: 1, minWidth: 0 },
     statusWord: { flexShrink: 1, minWidth: 0 },
+    resultRetry: { flexDirection: 'row', paddingBottom: theme.space.s8 },
     // The same quiet rail a Session report sits on (`SessionItem` `reportsConnector`).
     guide: { borderLeftWidth: StyleSheet.hairlineWidth, borderLeftColor: theme.colors.border.subtle },
 }));
@@ -256,8 +257,7 @@ function WorkflowRunRowContent(props: WorkflowRunItemProps & Readonly<{
     const unreadable = displayName.kind === 'unavailable' ? formatWorkflowRunDisplayName(displayName) : null;
     const status = resolveWorkStatusTone({ kind: 'workflow_run', facts: readWorkflowRunWorkStatusFacts(summary,
         // The line beneath already says what the Run waits for.
-        waiting ? { word: waiting.since } : computerStart ? {} : { machineReachable, machineName,
-            ...(isSkippedScheduleDate(summary) ? { word: t('workflows.runState.skipped') } : {}) }) });
+        waiting ? { word: waiting.since } : computerStart ? {} : { machineReachable, machineName }) });
     const word = status.word;
     const destinationProgress = props.destinationSessionId
         ? describeWorkflowRunDestinationProgress(summary.stepProgress, props.destinationSessionId, name) : [];
@@ -400,14 +400,14 @@ function WorkflowRunRowContent(props: WorkflowRunItemProps & Readonly<{
                         numberOfLines={narrowContextLines}>
                         {contextLine}</CollectionRowLine> : null}
                     {!oneLine ? reportsAttention : null}
-                    {/* It only reads the result again: beside why the Run failed it would read as starting the Run again. */}
-                    {resultEnabled && result.status === 'failed' && !runProblem ? <ToolbarButton
-                        testID={`workflow-run-result:${props.runId}:retry`} label={t('workflows.retry')}
-                        onPress={event => { event?.stopPropagation(); result.retry(); }} /> : null}
                 </View> : null}
                 {attributionLine !== null ? <CollectionRowLine testID={`workflow-run-row:${props.runId}:edited-by`}
                     density={rowDensity} touchCompact={readablePhone} textScale={fontScale}>{attributionLine}</CollectionRowLine> : null}
             </CollectionRowContent>
+            {/* It only reads the result again: with why the Run failed it would read as starting the Run again. */}
+            {resultEnabled && result.status === 'failed' && !runProblem ? <View style={[styles.resultRetry, { paddingStart: choicesStartPx }]}>
+                <ToolbarButton testID={`workflow-run-result:${props.runId}:retry`} label={t('workflows.retry')} onPress={result.retry} />
+            </View> : null}
             {props.offersWaitingChoices && isDateWithoutItsProject(summary) ? <View style={{ paddingStart: choicesStartPx }}>
                 <WaitingOccurrenceChoices summary={summary} movable serverId={props.serverId} accountLifetime={props.accountLifetime ?? null} />
             </View> : null}

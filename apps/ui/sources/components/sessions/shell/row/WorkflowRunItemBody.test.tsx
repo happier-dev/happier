@@ -741,7 +741,7 @@ describe('opened habit History result', () => {
         expect(screen.findHostByTestId('workflow-run-result:habit-run:retry')).toBeNull();
     });
 
-    it.each([true, false])('refuses an unavailable exact result and keeps the summary and retry reachable (press event: %s)', async (withPressEvent) => {
+    it('refuses an unavailable exact result and keeps the summary and retry reachable beside the row, not inside its button', async () => {
         const { home, summary, serve } = await initializeRun();
         storage.getState().upsertWorkflowRuns([workflowRunRowFromSummary({ ...summary, revision: summary.revision + 1 },
             { kind: 'unavailable', reason: 'content_unavailable' })]);
@@ -753,11 +753,9 @@ describe('opened habit History result', () => {
         });
         expect(storage.getState().workflowRunDetailsById[workflowRunStoreKey('habit-run')]).toBeUndefined();
         serve();
-        const stopPropagation = vi.fn();
-        await act(async () => {
-            invokeTestInstanceHandler(screen.findHostByTestId('workflow-run-result:habit-run:retry'), 'onPress', withPressEvent ? { stopPropagation } : undefined);
-        });
-        expect(stopPropagation).toHaveBeenCalledTimes(withPressEvent ? 1 : 0);
+        const row = screen.findHostByTestId('workflow-run-row:habit-run');
+        expect(row?.findAll(node => node.props.testID === 'workflow-run-result:habit-run:retry')).toEqual([]);
+        await screen.pressByTestIdAsync('workflow-run-result:habit-run:retry');
         await waitForHomeGovernance(() => {
             expect(JSON.stringify(screen.tree.toJSON())).toContain('Kept the useful fact. Archived its predecessor.');
         });

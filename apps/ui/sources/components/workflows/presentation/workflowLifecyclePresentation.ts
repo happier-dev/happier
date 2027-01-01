@@ -20,7 +20,7 @@ import {
     WORK_STATUS_PILL_VARIANT,
     type WorkStatusPresentation,
 } from '@/components/work/status/resolveWorkStatusTone';
-import { readWorkflowRunWorkStatusFacts, type WorkflowRunWorkStatusContext, type WorkflowRunWorkStatusSummary } from '@/components/work/status/workflowWorkStatusFacts';
+import { isSkippedScheduleDate, readWorkflowRunWorkStatusFacts, type WorkflowRunWorkStatusContext, type WorkflowRunWorkStatusSummary } from '@/components/work/status/workflowWorkStatusFacts';
 import { formatWorkflowWaitTime } from '@/sync/domains/workflows/workflowWaitDate';
 import { t } from '@/text';
 import type { WorkflowRunGetResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
@@ -373,7 +373,7 @@ export function describeWorkflowRunState(
     const summary = typeof run === 'string' ? { state: run } : run;
     const facts = readWorkflowRunWorkStatusFacts(summary, context);
     const { state } = summary;
-    const shape = WORKFLOW_RUN_STATE_SHAPES[state];
+    const shape = WORKFLOW_RUN_STATE_SHAPES[isSkippedScheduleDate(summary) ? 'skipped' : state];
     const status = resolveWorkStatusTone({ kind: 'workflow_run', facts });
     return {
         state,

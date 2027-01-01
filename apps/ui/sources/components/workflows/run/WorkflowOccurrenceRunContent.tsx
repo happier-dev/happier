@@ -41,6 +41,7 @@ import { serverAccountScopedResourceKey, type ServerAccountScopeLifetime } from 
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useServerScopedMachine } from '@/sync/domains/state/storage';
 import { isTerminalWorkflowRunState } from '@/components/work/status/resolveWorkStatusTone';
+import { isSkippedScheduleDate } from '@/components/work/status/workflowWorkStatusFacts';
 import { t } from '@/text';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import { navigateWithBlurOnWeb } from '@/utils/platform/deferOnWeb';
@@ -591,6 +592,7 @@ export function WorkflowOccurrenceRunContent(props: Readonly<{
     if (managedRunId !== undefined) return props.renderManagedRun({
         runId: managedRunId, occurrenceDetails: (managed, failureSaid) => <WorkflowOccurrenceRunFacts detail={detail} active={props.active} managedRunState={managed.state}
             managedRunMachineId={managed.machineId}
+            skippedDate={isSkippedScheduleDate(managed)}
             failureSaid={failureSaid}
             showsPreset={runNamesItsPreset(managed)} />,
         conversationTrigger: detail.conversationTrigger,
@@ -941,7 +943,7 @@ function SkippedAttentionSourceItem({ sessionId, serverId }: Readonly<{ sessionI
 }
 
 function WorkflowOccurrenceCauseAndHistory({ run, computerEndsAt, managedRunMachineId, events: runHistory, includeAdmissionFacts, accountLifetime, active, conversationTrigger, showsPreset = false,
-    managedRunState, failureMessage, retryHistory }: Readonly<{
+    managedRunState, skippedDate = false, failureMessage, retryHistory }: Readonly<{
     run: NonNullable<OccurrenceDetail['run']>;
     /** Confirmed for a Run whose computer was rented for it alone. */
     computerEndsAt?: number;
@@ -953,6 +955,7 @@ function WorkflowOccurrenceCauseAndHistory({ run, computerEndsAt, managedRunMach
     showsPreset?: boolean;
     managedRunState?: WorkflowRunSummaryV1['state'];
     managedRunMachineId?: string | null;
+    skippedDate?: boolean;
     /** `null`: the page above already says it. */
     failureMessage?: string | null;
     retryHistory?: () => void;
@@ -1067,7 +1070,7 @@ function WorkflowOccurrenceCauseAndHistory({ run, computerEndsAt, managedRunMach
                                 {runHistory.map((event, index) => (
                                     <Item
                                         key={`${event.at}-${event.type}-${index}`}
-                                        title={formatAutomationRunHistoryEventLabel(event.type)}
+                                        title={formatAutomationRunHistoryEventLabel(skippedDate && event.type === 'run_cancelled' ? 'run_skipped' : event.type)}
                                         detail={formatOccurrenceTime(event.at, unknownDate)}
                                         subtitle={joinRunFactLines([
                                             formatAutomationRunHistoryReasonLabel(event.reason),
@@ -1103,13 +1106,15 @@ function rentalWakeMessage(ownerAccountId: string | undefined, viewerAccountId: 
 }
 
 /** Delivery recovery and immutable provenance supplement the canonical managed Run body. */
-function WorkflowOccurrenceRunFacts({ detail, active, managedRunState, managedRunMachineId, showsPreset, failureSaid }: Readonly<{
+function WorkflowOccurrenceRunFacts({ detail, active, managedRunState, managedRunMachineId, skippedDate, showsPreset, failureSaid }: Readonly<{
     detail: OccurrenceDetail;
     /** The Run's page says why it failed, so its history doesn't. */
     failureSaid?: boolean;
     active: boolean;
     managedRunState?: WorkflowRunSummaryV1['state'];
     managedRunMachineId?: string | null;
+    /** A person left this date out before a computer took it. */
+    skippedDate?: boolean;
     showsPreset?: boolean;
 }>): React.ReactElement {
     const { run, currentDetail, loading, loadFailed, refresh, accountLifetime, readinessHold } = detail;
@@ -1150,7 +1155,7 @@ function WorkflowOccurrenceRunFacts({ detail, active, managedRunState, managedRu
             </ItemGroup>}
             <WorkflowOccurrenceCauseAndHistory run={run} computerEndsAt={currentDetail?.detail.brokerRentalEndsAt} managedRunMachineId={managedRunMachineId}
                 events={currentDetail?.detail.events ?? []} includeAdmissionFacts accountLifetime={detail.accountLifetime} active={active}
-                conversationTrigger={detail.conversationTrigger} showsPreset={showsPreset} managedRunState={managedRunState}
+                conversationTrigger={detail.conversationTrigger} showsPreset={showsPreset} managedRunState={managedRunState} skippedDate={skippedDate}
                 failureMessage={failureSaid ? null : detail.runProblem?.message}
                 {...(detail.historyLoadFailed ? { retryHistory: detail.refreshHistory } : {})} />
             {detail.privateContent?.event ? (
@@ -1169,12 +1174,14 @@ export function WorkflowOccurrenceRunDetails(props: Readonly<{
     active: boolean;
     managedRunState?: WorkflowRunSummaryV1['state'];
     managedRunMachineId?: string | null;
+    skippedDate?: boolean;
     showsPreset?: boolean;
     failureSaid?: boolean;
 }>): React.ReactElement {
     const detail = useWorkflowOccurrenceRunDetail(props);
     return <WorkflowOccurrenceRunFacts detail={detail} active={props.active} managedRunState={props.managedRunState}
         managedRunMachineId={props.managedRunMachineId}
+        skippedDate={props.skippedDate}
         failureSaid={props.failureSaid}
         showsPreset={props.showsPreset} />;
 }

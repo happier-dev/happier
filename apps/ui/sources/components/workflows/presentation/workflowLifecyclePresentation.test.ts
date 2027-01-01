@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { AutomationRunCauseSchema } from '@happier-dev/protocol/automations/automationRunCause';
 
 import {
     WORKFLOW_INVOCATION_LIFECYCLES_V1,
@@ -88,6 +89,14 @@ describe('describeWorkflowInvocationLifecycle', () => {
         // A test's code on a Run that did not end that way changes nothing.
         expect(describeWorkflowRunState({ state: 'cancelled', errorCode: 'workflow_not_set_up' }).label)
             .toBe('workflows.runState.cancelled');
+    });
+    it.each([[false, 'skipped'], [true, 'cancelled']] as const)('a schedule date stopped by a person (taken by a computer: %s) is %s', (wasTaken, word) => {
+        const cause = AutomationRunCauseSchema.parse({ kind: 'trigger', triggerId: 'timer', triggerRevision: 0,
+            triggerKind: 'schedule', occurrenceKey: 'A'.repeat(43), occurredAt: 1, evidence: { scheduledFor: 1 } });
+        const presented = describeWorkflowRunState({ ...createWorkflowRunSummaryFixture({ state: 'cancelled', workflowCustodyState: null,
+            origin: { kind: 'automation', automationId: 'auto-1', cause } }), wasTaken });
+        expect(presented).toMatchObject({ label: `workflows.runState.${word}`, terminal: true });
+        expect(presented.marker).toEqual(describeWorkflowRunState(word).marker);
     });
     it('presents every canonical Run state, including an unsettled review wait', () => {
         for (const state of WORKFLOW_RUN_STATES_V1) {

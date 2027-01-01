@@ -11,7 +11,8 @@ import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import { executeOccurrenceRunAction } from './occurrenceRunActions';
-import { describeSkippedOccurrence, isSkippedScheduleDate } from './waitingOccurrence';
+import { isSkippedScheduleDate } from '@/components/work/status/workflowWorkStatusFacts';
+import { describeSkippedOccurrence } from './waitingOccurrence';
 
 async function readCurrentDate(runId: string, lifetime: ServerAccountScopeLifetime): Promise<WorkflowRunSummaryV1 | null> {
     await refreshWorkflowRunById(runId, { accountLifetime: lifetime, fence: lifetime });

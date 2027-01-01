@@ -10,7 +10,8 @@ import { t } from '@/text';
 import { DATE_LEAF_WIDTH_PX, DateLeaf } from './DateLeaf';
 import type { MovedOccurrence } from './useMovedOccurrence';
 import { useCoveredMonth } from './useCoveredMonth';
-import { readScheduleDate, type WaitingOccurrence } from './waitingOccurrence';
+import { readScheduleDate } from '@/components/work/status/workflowWorkStatusFacts';
+import type { WaitingOccurrence } from './waitingOccurrence';
 import { useWaitingOccurrenceChoices } from './WaitingOccurrenceChoices';
 
 type WaitingDateRowProps = Readonly<{

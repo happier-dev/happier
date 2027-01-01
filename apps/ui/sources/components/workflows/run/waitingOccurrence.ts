@@ -4,6 +4,7 @@ import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/trigg
 import { HAPPIER_CLOCK_TIME_FORMAT } from '@happier-dev/plugin-ui/presentation';
 import { previousCalendarMonth } from '@happier-dev/protocol/automations/automationSchedule';
 
+import { readScheduleDate } from '@/components/work/status/workflowWorkStatusFacts';
 import type { MachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { formatMonthName, parseCalendarSchedule, parseSimpleSchedule } from '@/components/workflows/triggers/triggerSchedule';
 import { t } from '@/text';
@@ -29,13 +30,6 @@ export type WaitingOccurrence = WaitingForComputer & Readonly<{
 }>;
 
 type OccurrenceSummary = Pick<WorkflowRunSummaryV1, 'state' | 'origin' | 'machineId' | 'automationScopeSessionId' | 'moveScopeEligible'>;
-
-/** The date a schedule started this Run for. */
-export function readScheduleDate(summary: Pick<OccurrenceSummary, 'origin'>): number | null {
-    if (summary.origin.kind !== 'automation') return null;
-    const cause = summary.origin.cause;
-    return cause?.kind === 'trigger' && cause.triggerKind === 'schedule' ? cause.evidence.scheduledFor : null;
-}
 
 /** Off, and nothing but a person brings it back: a computer that wakes for its work or already starts needs no help. */
 function waitsForAPerson(machine: MachinePresenceSummary): boolean {
@@ -91,14 +85,6 @@ function worksWithoutAChat(summary: Pick<OccurrenceSummary, 'origin' | 'automati
 export function isDateWithoutItsProject(summary: OccurrenceSummary & Pick<WorkflowRunSummaryV1, 'errorCode'>): boolean {
     return summary.state === 'failed' && summary.errorCode === WORKFLOW_REPOSITORY_CHECKOUT_REQUIRED_V1
         && readScheduleDate(summary) !== null && summary.moveScopeEligible === true;
-}
-
-/** A schedule date a person stopped before a computer took it. */
-export function isSkippedScheduleDate(
-    summary: Pick<WorkflowRunSummaryV1, 'state' | 'origin' | 'wasTaken' | 'errorCode'>,
-): boolean {
-    return summary.state === 'cancelled' && readScheduleDate(summary) !== null
-        && summary.wasTaken === false && summary.errorCode == null;
 }
 
 /**

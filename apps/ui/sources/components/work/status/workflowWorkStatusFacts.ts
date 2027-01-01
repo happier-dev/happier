@@ -6,7 +6,19 @@ import { t } from '@/text';
 import { isTerminalWorkflowRunState, type WorkStatusInput } from './resolveWorkStatusTone';
 
 export type WorkflowRunWorkStatusSummary = Pick<WorkflowRunSummaryV1, 'state'> & Partial<Pick<WorkflowRunSummaryV1,
-    'workflowCustodyState' | 'attentionRequired' | 'failureUnseen' | 'invocationAttentionRequired' | 'startWaitReason' | 'heldStep' | 'hasFailedSteps' | 'errorCode'>>;
+    'workflowCustodyState' | 'attentionRequired' | 'failureUnseen' | 'invocationAttentionRequired' | 'startWaitReason' | 'heldStep' | 'hasFailedSteps' | 'errorCode' | 'origin' | 'wasTaken'>>;
+/** The date a schedule started this Run for. */
+export function readScheduleDate(summary: Partial<Pick<WorkflowRunSummaryV1, 'origin'>>): number | null {
+    const cause = summary.origin?.kind === 'automation' ? summary.origin.cause : undefined;
+    return cause?.kind === 'trigger' && cause.triggerKind === 'schedule' ? cause.evidence.scheduledFor : null;
+}
+
+/** A schedule date a person stopped before a computer took it. */
+export function isSkippedScheduleDate(summary: WorkflowRunWorkStatusSummary): boolean {
+    return summary.state === 'cancelled' && readScheduleDate(summary) !== null
+        && summary.wasTaken === false && summary.errorCode == null;
+}
+
 export type WorkflowRunWorkStatusFacts = Extract<WorkStatusInput, { kind: 'workflow_run' }>['facts'];
 
 export type WorkflowRunWorkStatusContext = Pick<WorkflowRunWorkStatusFacts,
@@ -66,7 +78,7 @@ export function readWorkflowRunWorkStatusFacts(
         startWaitReason: summary.startWaitReason,
         inAttentionWindow,
         outcome,
-        word: context.word ?? (outcome === 'completed_with_failures' ? t('workflows.runState.completed_with_failures') : undefined) ?? testWord ?? attentionWord
+        word: context.word ?? (isSkippedScheduleDate(summary) ? t('workflows.runState.skipped') : undefined) ?? (outcome === 'completed_with_failures' ? t('workflows.runState.completed_with_failures') : undefined) ?? testWord ?? attentionWord
             ?? presentWorkflowRunMachineWait(state, { reachable: context.machineReachable, name: context.machineName,
                 namePending: context.machineNamePending, start: context.computerStart }, summary.startWaitReason)
             // Parked outside the attention window, a date ends the wait and nobody is asked; a full computer may have a name this person can't read.
