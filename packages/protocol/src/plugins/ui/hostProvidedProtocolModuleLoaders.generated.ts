@@ -100,6 +100,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/account/settings/themeProfiles': () => require('@happier-dev/protocol/account/settings/themeProfiles'),
     '@happier-dev/protocol/account/settings/uiFontScalePresets': () => require('@happier-dev/protocol/account/settings/uiFontScalePresets'),
     '@happier-dev/protocol/account/settings/usageCoachPreferencesV1': () => require('@happier-dev/protocol/account/settings/usageCoachPreferencesV1'),
+    '@happier-dev/protocol/account/settings/usageLimitRecoverySettingsV1': () => require('@happier-dev/protocol/account/settings/usageLimitRecoverySettingsV1'),
     '@happier-dev/protocol/account/settings/usagePacingPreferencesV1': () => require('@happier-dev/protocol/account/settings/usagePacingPreferencesV1'),
     '@happier-dev/protocol/account/settings/workspaceFileViewerPreferencesV1': () => require('@happier-dev/protocol/account/settings/workspaceFileViewerPreferencesV1'),
     '@happier-dev/protocol/acp/catalog/catalogMutationsV1': () => require('@happier-dev/protocol/acp/catalog/catalogMutationsV1'),

@@ -452,6 +452,7 @@ export type TeamsActionInputById = {
             };
             settings: Record<string, unknown>;
             expectedRevision: number;
+            settingId?: string | undefined;
         };
     };
     readonly "teams.archive": {

@@ -99,6 +99,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/account/settings/themeProfiles',
     '@happier-dev/protocol/account/settings/uiFontScalePresets',
     '@happier-dev/protocol/account/settings/usageCoachPreferencesV1',
+    '@happier-dev/protocol/account/settings/usageLimitRecoverySettingsV1',
     '@happier-dev/protocol/account/settings/usagePacingPreferencesV1',
     '@happier-dev/protocol/account/settings/workspaceFileViewerPreferencesV1',
     '@happier-dev/protocol/acp/catalog/catalogMutationsV1',
