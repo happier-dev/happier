@@ -155,6 +155,26 @@ describe('HappierSelectionActionBar', () => {
     } finally { mounted.unmount(); vi.unstubAllGlobals(); vi.useRealTimers(); }
   });
 
+  it('stacks a spanning bar only while one line cannot hold its name and verbs whole', async () => {
+    // Browser layout is the boundary: real RNW delivers these measured boxes to the bar.
+    vi.stubGlobal('ResizeObserver', MeasuredBoxes);
+    const mounted = mountThroughReactNativeWeb(<HappierSelectionActionBar visible stacked="if-needed" label="The second paragraph" testID="bar"
+      actions={actions(() => {})} colors={COLORS} host={host} reducedMotion />);
+    const measure = async (available: number) => {
+      for (const node of observed) Object.defineProperties(node, {
+        offsetWidth: { configurable: true, value: node.querySelector('[role="toolbar"]') ? available : 400 }, offsetHeight: { configurable: true, value: 44 } });
+      await act(async () => { resized([...observed].map(target => ({ target }))); await new Promise(resolve => setTimeout(resolve, 0)); });
+      const bar = mounted.container.querySelector<HTMLElement>('[data-testid="bar"]')!;
+      const verbs = bar.querySelector('[data-testid="bar:verbs"]')!;
+      return getComputedStyle(verbs.parentElement!).flexDirection;
+    };
+    try {
+      expect(await measure(420)).toBe('row');
+      expect(await measure(370)).toBe('column');
+      expect(await measure(420)).toBe('row');
+    } finally { mounted.unmount(); vi.unstubAllGlobals(); }
+  });
+
   it('keeps a small companion verb wordless beside the words of the others, and still says its name', async () => {
     const onPress = vi.fn();
     const mounted = await mountThroughReactNativeWeb(<HappierSelectionActionBar visible label="Prices, B4 to B9" colors={COLORS} reducedMotion host={host}

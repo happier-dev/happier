@@ -12,7 +12,8 @@ interface FileIconProps {
     testID?: string;
     /**
      * `tile` (default): the type's own filled mark. `line`: the one file glyph in the type's tint — the
-     * quieter mark a dense tree uses (session tabs lab F1), so names read before marks.
+     * quieter mark a dense tree uses (session tabs lab F1), so names read before marks. An Office file shows what it is:
+     * a sheet, a letter or slides.
      */
     appearance?: 'tile' | 'line';
 }
@@ -45,6 +46,17 @@ const darkColorTheme: SetiTheme = {
     ignore: '#586e75',
 };
 
+/** What people know by its kind, not by its type: every format of a kind has one glyph and one tint. */
+const officeKinds = {
+    table: { formats: /\.(xlsx|xlsm|xls|ods)$/i, tint: 'green' },
+    'text-align-left': { formats: /\.(docx|docm|doc|odt)$/i, tint: 'blue' },
+    presentation: { formats: /\.(pptx|pptm|ppt|odp)$/i, tint: 'orange' },
+} as const;
+
+function officeGlyph(fileName: string) {
+    return (Object.keys(officeKinds) as (keyof typeof officeKinds)[]).find(name => officeKinds[name].formats.test(fileName));
+}
+
 export const FileIcon: React.FC<FileIconProps> = ({ 
     fileName, 
     size = 24, 
@@ -59,9 +71,10 @@ export const FileIcon: React.FC<FileIconProps> = ({
     const iconData = themedGetIcon(fileName);
 
     if (appearance === 'line') {
+        const office = officeGlyph(fileName);
         return (
             <View testID={testID} style={{ width: size, height: size, alignItems: 'center', justifyContent: 'center' }}>
-                <Icon name="file" size={size} color={iconData.color} />
+                <Icon name={office ?? 'file'} size={size} color={office ? colorTheme[officeKinds[office].tint] : iconData.color} />
             </View>
         );
     }

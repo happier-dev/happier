@@ -251,6 +251,8 @@
   "stop-circle": "StopCircleIcon",
   "sun": "Sun01Icon",
   "table": "TableIcon",
+  "presentation": "Presentation01Icon",
+  "text-align-left": "AlignLeftIcon",
   "tag": "Tag02Icon",
   "target": "Target01Icon",
   "terminal": "TerminalIcon",

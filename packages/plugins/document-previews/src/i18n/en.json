@@ -122,6 +122,7 @@
   "plugins.documentPreviews.officePage.ofChanges": "{number} of {count} changes",
   "plugins.documentPreviews.officePage.allChanges": "{count} changes",
   "plugins.documentPreviews.officePage.follows": "{name} is now {after}. It was {before}.",
+  "plugins.documentPreviews.officePage.totalFollows": "The total is now {after}. It was {before}.",
   "plugins.documentPreviews.officePage.before": "Before",
   "plugins.documentPreviews.officePage.notUndone": "That didn’t work. The file is as you see it here.",
   "plugins.documentPreviews.officePage.undo": "Undo",

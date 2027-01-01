@@ -101,6 +101,7 @@
   "plugins.documentPreviews.officePage.ofChanges": "{number} de {count} cambios",
   "plugins.documentPreviews.officePage.allChanges": "{count} cambios",
   "plugins.documentPreviews.officePage.follows": "{name}: ahora {after}, antes {before}.",
+  "plugins.documentPreviews.officePage.totalFollows": "El total es ahora {after}. Antes era {before}.",
   "plugins.documentPreviews.officePage.before": "Antes",
   "plugins.documentPreviews.officePage.notUndone": "No ha funcionado. El archivo está como lo ves aquí.",
   "plugins.documentPreviews.officePage.undo": "Deshacer",

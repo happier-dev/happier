@@ -101,6 +101,7 @@
   "plugins.documentPreviews.officePage.ofChanges": "{number} di {count} modifiche",
   "plugins.documentPreviews.officePage.allChanges": "{count} modifiche",
   "plugins.documentPreviews.officePage.follows": "{name}: ora {after}, prima {before}.",
+  "plugins.documentPreviews.officePage.totalFollows": "Il totale ora è {after}. Prima era {before}.",
   "plugins.documentPreviews.officePage.before": "Prima",
   "plugins.documentPreviews.officePage.notUndone": "Non ha funzionato. Il file è come lo vedi qui.",
   "plugins.documentPreviews.officePage.undo": "Annulla",

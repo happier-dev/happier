@@ -77,7 +77,7 @@ export function OfficeChangeCard({ review, readOnly = false, head, notes = [], o
                 {...count > 1 ? { 'aria-haspopup': 'dialog' as const, 'aria-expanded': listed } : {}} data-testid="office-change-place">
                 {line}
                 {count > 1 ? <small className="office-card-count">{copy('officePage.ofChanges', { number: index + 1, count })}<OfficeGlyph name="caret-up" size={12} /></small>
-                    : follows ? <small data-testid="office-change-follows">{copy('officePage.follows', {
+                    : follows ? <small data-testid="office-change-follows">{copy(follows.name?.trim().toLowerCase() === 'total' ? 'officePage.totalFollows' : 'officePage.follows', {
                         name: follows.name ?? officePlaceWords(copy, follows.place), after: NEW_VALUE, before: shown(follows.beforeText, follows.before),
                     }).split(NEW_VALUE).flatMap((words, part) => part ? [<b key={part}>{shown(follows.afterText, follows.after)}</b>, words] : [words])}</small> : null}
                 {notes.length > 0 ? <small data-testid="office-change-notes">{notes.map((note, index) =>

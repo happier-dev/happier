@@ -372,8 +372,27 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
         await navigate(sheet, readRange(place.range), focus);
     }
 
+    let letGo: (() => void) | undefined;
+    /** The sheet as it is drawn now stands over the viewer, which is empty until it has drawn the next version. */
+    function holdPicture() {
+        const picture = container.cloneNode(true) as HTMLElement;
+        picture.inert = true;
+        picture.setAttribute('aria-hidden', 'true');
+        picture.setAttribute('data-held', '');
+        const drawn = container.querySelectorAll('canvas');
+        picture.querySelectorAll('canvas').forEach((canvas, index) => {
+            const from = drawn[index];
+            if (from?.width && from.height) canvas.getContext('2d')?.drawImage(from, 0, 0);
+        });
+        container.after(picture);
+        const from = container.querySelector(scrollSelector), to = picture.querySelector(scrollSelector);
+        if (from && to) { to.scrollTop = from.scrollTop; to.scrollLeft = from.scrollLeft; }
+        letGo = () => { picture.remove(); letGo = undefined; };
+    }
+
     function dispose() {
         if (disposed) return;
+        letGo?.();
         disposed = true;
         signal.removeEventListener('abort', dispose);
         resize.disconnect();
@@ -395,6 +414,7 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
     return {
         async open(bytes) {
             if (disposed || signal.aborted) throw new DOMException('Office viewer closed', 'AbortError');
+            if (root && !letGo) holdPicture();
             edition?.abort();
             edition = new AbortController();
             phoneSheet = undefined;
@@ -457,6 +477,7 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
                 };
                 const fail = (error: unknown) => {
                     opening.removeEventListener('abort', abort);
+                    if (!opening.aborted) letGo?.();
                     reject(error);
                 };
                 leaf.render(createElement<XlsxAsyncEditorProps>(XlsxEditor, {
@@ -481,6 +502,7 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
                     onError: fail,
                 }));
             });
+            if (!opening.aborted) letGo?.();
         },
         clearSelection() {
             setPointed(false);
@@ -495,7 +517,7 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
             return () => { partListeners.delete(listener); };
         },
         async showPart(index) {
-            if (index === current) return;
+            if (index === current || !context) return;
             const sheet = sheets[index];
             if (sheet) await navigate(sheet);
         },

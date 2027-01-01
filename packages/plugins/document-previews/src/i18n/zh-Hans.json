@@ -101,6 +101,7 @@
   "plugins.documentPreviews.officePage.ofChanges": "第 {number} 处，共 {count} 处更改",
   "plugins.documentPreviews.officePage.allChanges": "{count} 处更改",
   "plugins.documentPreviews.officePage.follows": "{name}现在是 {after}，原来是 {before}。",
+  "plugins.documentPreviews.officePage.totalFollows": "总计现在是 {after}，原来是 {before}。",
   "plugins.documentPreviews.officePage.before": "之前",
   "plugins.documentPreviews.officePage.notUndone": "没有成功。文件就是您在这里看到的样子。",
   "plugins.documentPreviews.officePage.undo": "撤销",

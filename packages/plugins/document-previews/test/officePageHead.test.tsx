@@ -290,12 +290,29 @@ it("keeps Cancel and Save under the file on a narrow page, so the head has room 
 it("opens the pointed place for typing from a phone's bar", async () => {
     pageIs('narrow');
     const file = fileFixture();
-    const page = await file.open({ setHead: async () => {}, onHeadPress: async () => ({ dispose() {} }) });
+    // An App without a pencil beside the file's name.
+    const page = await file.open();
     await file.select();
     await vi.waitFor(() => expect(page.element('office-add-to-message')).not.toBeNull());
     expect(page.element('office-type')?.getAttribute('aria-label')).toBe('Type');
     expect(page.element('office-type')?.textContent).toBe('');
     await page.press('office-type');
+    await vi.waitFor(() => expect(page.element<HTMLInputElement>('office-typing-field')?.value).toBe('12'));
+});
+
+it("leaves a phone's bar to Copy once the pencil beside the file's name types at the pointed cell", async () => {
+    pageIs('narrow');
+    let press: ((value: HostedFileHeadPress) => void) | undefined;
+    const workbookFile = fileFixture();
+    const page = await workbookFile.open({
+        setHead: vi.fn(async () => {}),
+        onHeadPress: vi.fn(async listener => { press = listener; return { dispose() {} }; }),
+    });
+    await vi.waitFor(() => expect(press).toBeDefined());
+    await workbookFile.select();
+    expect(page.element('office-add-to-message')).not.toBeNull();
+    expect(page.element('office-type')).toBeNull();
+    await act(async () => { press!({ press: 'edit' }); });
     await vi.waitFor(() => expect(page.element<HTMLInputElement>('office-typing-field')?.value).toBe('12'));
 });
 
@@ -411,7 +428,9 @@ it('keeps Find and Edit in the file head while a change waits and while its Undo
     waiting.opened = opened.promise;
     setHead.mockClear();
     await page.press('office-change-undo');
-    await vi.waitFor(() => expect(page.element('office-page')?.dataset.viewer).toBe('loading'));
+    await vi.waitFor(() => expect(page.element('office-workbook-find.input')).toBeNull());
+    // The sheet that stood there stays until then.
+    expect(page.element('office-page')?.dataset.viewer).toBe('ready');
     // Pressed before the earlier version is drawn: it answers as soon as that stands.
     await press({ press: 'edit' });
     await act(async () => { opened.resolve(); });

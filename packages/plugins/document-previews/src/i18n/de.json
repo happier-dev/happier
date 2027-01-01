@@ -101,6 +101,7 @@
   "plugins.documentPreviews.officePage.ofChanges": "{number} von {count} Änderungen",
   "plugins.documentPreviews.officePage.allChanges": "{count} Änderungen",
   "plugins.documentPreviews.officePage.follows": "{name} ist jetzt {after}. Vorher: {before}.",
+  "plugins.documentPreviews.officePage.totalFollows": "Die Summe ist jetzt {after}. Vorher: {before}.",
   "plugins.documentPreviews.officePage.before": "Vorher",
   "plugins.documentPreviews.officePage.notUndone": "Das hat nicht geklappt. Die Datei ist so, wie du sie hier siehst.",
   "plugins.documentPreviews.officePage.undo": "Rückgängig",

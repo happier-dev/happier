@@ -322,3 +322,43 @@ test('opens the next version while a whole column is selected, and goes to a pla
         await page.evaluate(() => (window as unknown as Page).visit());
     });
 }, 60_000);
+
+test('keeps the sheet on the screen while its next version opens, and names the selected rows and columns', async () => {
+    await withWorkbook(await readFile(workbook), `
+        const bytes = new Uint8Array(await (await fetch('/workbook.xlsx')).arrayBuffer());
+        /** How much of the drawn sheet can be seen: dark points of the canvas that stands on top. */
+        const seen = () => {
+            const sheet = [...document.querySelectorAll('.office-viewer')].at(-1);
+            return [...sheet.querySelectorAll('canvas')].reduce((sum, canvas) => {
+                if (!canvas.width || !canvas.height) return sum;
+                const { data } = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height);
+                let dark = 0;
+                for (let at = 0; at < data.length; at += 4) if (data[at + 3] > 200 && data[at] < 120) dark += 1;
+                return sum + dark;
+            }, 0);
+        };
+        window.reopen = async () => {
+            const before = seen(), during = [];
+            let open = true;
+            const watch = () => { during.push(seen()); if (open) requestAnimationFrame(watch); };
+            requestAnimationFrame(watch);
+            await office.open(bytes);
+            open = false;
+            await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
+            return { before, least: Math.min(...during, seen()), frames: during.length, sheets: document.querySelectorAll('.office-viewer').length };
+        };`, async page => {
+        const names = page.getByTestId('xlsx-column-headers'), rows = page.getByTestId('xlsx-row-headers');
+        const column = (await names.locator('[data-col="1"]').boundingBox())!, row = (await rows.locator('[data-row="3"]').boundingBox())!;
+        const weight = (part: typeof names, at: string) => part.locator(at).evaluate(element => getComputedStyle(element).fontWeight);
+        expect(await weight(names, '[data-col="0"]')).toBe('400');
+        await page.touchscreen.tap(column.x + column.width / 2, row.y + row.height / 2);
+        await expect.poll(() => weight(names, '[data-col="1"]')).toBe('600');
+        expect([await weight(rows, '[data-row="3"]'), await weight(names, '[data-col="2"]'), await weight(rows, '[data-row="4"]')]).toEqual(['600', '400', '400']);
+
+        const { before, least, frames, sheets } = await page.evaluate(() => (window as unknown as { reopen: () => Promise<{ before: number; least: number; frames: number; sheets: number }> }).reopen());
+        expect(before).toBeGreaterThan(500);
+        expect(frames).toBeGreaterThan(1);
+        expect(least).toBeGreaterThan(before / 2);
+        expect(sheets).toBe(1);
+    });
+}, 60_000);

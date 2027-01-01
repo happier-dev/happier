@@ -68,17 +68,17 @@ export function OfficeSelectionBar({ place, actions = [], status, adding, onAdd,
         id: 'add', label: copy('officePage.addToMessage'), emphasis: narrow ? 'primary' : 'secondary', busy: adding, testID: 'office-add-to-message',
         renderIcon: (color, size) => narrow ? null : <OfficeGlyph name="message" color={color} size={size} />, onPress: onAdd,
     }] : [];
-    // A phone's bar has no room for the place and a word about it; the frame in the file still shows the place.
+    // A phone's bar is as wide as the page. It has no room for the place and a word about it; the frame in the file still shows the place.
     const said = narrow && status ? status : null;
     const shownActions = narrow ? [...actions.length > 0 ? actions : copies, ...adds] : [...adds, ...actions, ...copies];
     // Two presses with words don't fit beside the place on a phone: they share the line under it.
     const stacked = narrow && shownActions.filter(action => action.presentation !== 'glyph').length > 1;
-    return <div className="office-selection-seat" data-shown={place !== null || undefined} data-stacked={stacked || undefined}>
+    return <div className="office-selection-seat" data-shown={place !== null || undefined} data-wide={narrow || undefined}>
         <HappierSelectionActionBar testID="office-selection-bar" visible={place !== null} label={said ?? place ?? ''} labelTestID={said ? statusTestID : narrow ? undefined : placeTestID}
             status={said ? null : status} statusTestID={statusTestID} host={host} accessibilityLabel={copy('officePage.selection')}
             colors={{ foreground: colors.text, background: colorScheme === 'dark' ? colors.elevatedSurface : colors.surface, primary: { background: colors.text, foreground: colors.canvas } }}
             // A phone's bar has room for one small verb beside the main one, and none for a line between them and the place.
-            divided={!narrow} stacked={stacked}
+            divided={!narrow} stacked={stacked || (narrow && !said && 'if-needed')}
             actions={shownActions.map(action => ({ ...action, renderIcon: (_color, size) => action.renderIcon(glyphColor, size) }))}
             dismiss={narrow ? { label: copy('officePage.clearSelection'), onPress: onDismiss } : undefined} />
         {children}

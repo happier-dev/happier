@@ -377,7 +377,7 @@ export function useOfficeDocument({ host, file, container, loadAdapter, makeTrac
             publish({
                 unshown: null,
                 content: { status: 'ready', revision: result.revision, sha256, preview },
-                viewer: file.format !== 'xlsx' && view.viewer.status === 'ready' ? { status: 'ready', opening: true } : { status: 'loading' },
+                viewer: view.viewer.status === 'ready' ? { status: 'ready', opening: true } : { status: 'loading' },
                 selection: null, remarks: null, remarksPlaceless: false, missingFonts: [], fontSubstitutions: [], typing: null, trackedCopy: null,
                 ...undoing ? {} : { previousPictureMayRemain },
             });

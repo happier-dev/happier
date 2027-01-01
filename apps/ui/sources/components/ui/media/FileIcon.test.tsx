@@ -31,6 +31,21 @@ describe('FileIcon', () => {
         expect(tsGlyph?.props.color).not.toBe(mdGlyph?.props.color);
     });
 
+    it('shows a workbook, a letter and slides as what they are, in every format of their kind', async () => {
+        const { FileIcon } = await import('./FileIcon');
+        const glyph = async (fileName: string) => {
+            const screen = await renderScreen(<FileIcon fileName={fileName} appearance="line" size={16} testID="icon" />);
+            const { name, color } = screen.findAll((node) => typeof node.props?.name === 'string' && node.props.color)[0]!.props;
+            return `${name} ${color}`;
+        };
+        const kinds: string[] = [];
+        for (const [file, other] of [['Prices.xlsx', 'Prices.XLSM'], ['Letter.docx', 'Letter.docm'], ['Open day.pptx', 'Open day.pptm']] as const) {
+            kinds.push(await glyph(file));
+            expect(await glyph(other)).toBe(kinds.at(-1));
+        }
+        expect(new Set([...kinds, await glyph('notes.txt')]).size).toBe(4);
+    });
+
     it('keeps the brand tile by default', async () => {
         const { FileIcon } = await import('./FileIcon');
         const screen = await renderScreen(<FileIcon fileName="SettingsModal.tsx" size={16} />);

@@ -166,9 +166,10 @@ export type HappierSelectionActionBarProps = Readonly<{
   divided?: boolean;
   /**
    * A phone's bar whose verbs are all read whole: the name, its glyph verbs, ⋯ and ✕ stand on one line, the verbs with
-   * words share the line under it.
+   * words share the line under it. `if-needed`: the bar spans its container, and is stacked only where one line can't
+   * hold the name and the verbs whole.
    */
-  stacked?: boolean;
+  stacked?: boolean | 'if-needed';
   /** Omitted for a bar that stands for as long as its page does (a decision bar): nothing to leave. */
   dismiss?: Readonly<{
     /** Spoken name of the ✕; printed instead of the glyph with `presentation: 'label'`. */
@@ -418,7 +419,8 @@ export function HappierSelectionActionBar(props: HappierSelectionActionBarProps)
   const geometry = shape === 'pill' && touchPrimaryPointer ? GEOMETRY.touchPill : GEOMETRY[shape];
   const cards = presented?.actions.filter(action => action.card !== undefined) ?? [];
   const asks = cards.length > 0;
-  const stacked = props.stacked === true && !asks;
+  const spans = props.stacked === 'if-needed' && !asks;
+  const stacked = !asks && (props.stacked === true || spans && containerWidth > 0 && labeledWidth > containerWidth);
   const layout = resolveHappierSelectionActionBarLayout({
     actions: asks ? presented!.actions.filter(action => action.card === undefined).map(action => ({ ...action, placement: 'menu' as const }))
       : presented?.actions ?? [],
@@ -468,7 +470,7 @@ export function HappierSelectionActionBar(props: HappierSelectionActionBarProps)
   const VerbStrip = props.host.VerbStrip ?? HappierScrollArea;
   const Hint = props.host.ActionHint;
   const capsule = shape === 'capsule';
-  const fill = capsule || layout.scrolling;
+  const fill = capsule || spans || layout.scrolling;
   const listed = presented.actions.filter((action) => action.placement !== 'menu');
   const menuOnly = presented.actions.some((action) => action.placement === 'menu');
   const filled = (action: HappierSelectionActionBarAction) => action.emphasis === 'primary' || action.selected === true;
@@ -502,7 +504,7 @@ export function HappierSelectionActionBar(props: HappierSelectionActionBarProps)
         <View pointerEvents="none" style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, borderRadius: STACKED.actionRadius, borderWidth: 1, borderColor: foreground, opacity: DIVIDER_OPACITY }} />
       ) : null}
       {labels === 'shown' && barLabels === 'hidden' ? null : action.renderIcon(inkOf(action), geometry.glyph)}
-      {labels === 'shown' ? <Text numberOfLines={1} style={{ ...actionTextStyle, ...(filled(action) || stacked ? { fontWeight: '600' as const } : {}), color: labelInkOf(action) }}>{action.label}</Text> : null}
+      {labels === 'shown' ? <Text numberOfLines={1} style={{ ...actionTextStyle, ...(filled(action) || stacked || spans ? { fontWeight: '600' as const } : {}), color: labelInkOf(action) }}>{action.label}</Text> : null}
       {action.fits && labels === 'shown' ? <Text numberOfLines={1} tabularNumbers style={{ ...fitsTextStyle, color: labelInkOf(action) }}>{action.fits.words}</Text> : null}
       {action.fits && labels === 'hidden' ? (
         <View pointerEvents="none" style={{ position: 'absolute', top: 3, right: 3, minWidth: 16, height: 16, paddingHorizontal: 4, borderRadius: 8, alignItems: 'center', backgroundColor: foreground }}>
@@ -513,7 +515,7 @@ export function HappierSelectionActionBar(props: HappierSelectionActionBarProps)
   };
   const countFace = (labels: 'shown' | 'hidden', testID?: string) => (
     <>
-      <Text testID={testID} accessibilityLabel={chip ? undefined : presented.labelAccessibilityLabel ?? presented.label} numberOfLines={1} tabularNumbers
+      <Text testID={testID} accessibilityLabel={chip ? undefined : presented.labelAccessibilityLabel ?? presented.label} numberOfLines={spans ? undefined : 1} tabularNumbers
         style={{ ...countTextStyle, color: foreground }}>{countText(labels)}</Text>
       {chip ? props.host.renderGlyph('expand', foreground, CHEVRON_SIZE) : null}
     </>
@@ -583,7 +585,7 @@ export function HappierSelectionActionBar(props: HappierSelectionActionBarProps)
     />
   ) : (
     // A name in words is cut short before a verb is: the strip only scrolls once the name has no room left to give.
-    <View style={{ ...countBoxStyle, flexShrink: presented.count === undefined ? 1000 : 0, minWidth: 0 }}>
+    <View style={{ ...countBoxStyle, flexShrink: presented.count === undefined ? 1000 : 0, ...(spans ? { flexGrow: 1 } : {}), minWidth: 0 }}>
       {countFace(layout.labels, presented.labelTestID)}
     </View>
   );

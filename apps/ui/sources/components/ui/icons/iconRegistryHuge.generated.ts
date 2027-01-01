@@ -9,6 +9,7 @@
 import Album01Icon from '@hugeicons/core-free-icons/Album01Icon';
 import Alert01Icon from '@hugeicons/core-free-icons/Alert01Icon';
 import AlertCircleIcon from '@hugeicons/core-free-icons/AlertCircleIcon';
+import AlignLeftIcon from '@hugeicons/core-free-icons/AlignLeftIcon';
 import Archive03Icon from '@hugeicons/core-free-icons/Archive03Icon';
 import ArrowAllDirectionIcon from '@hugeicons/core-free-icons/ArrowAllDirectionIcon';
 import ArrowDown01Icon from '@hugeicons/core-free-icons/ArrowDown01Icon';
@@ -216,6 +217,7 @@ import PlayIcon from '@hugeicons/core-free-icons/PlayIcon';
 import PlusSignCircleIcon from '@hugeicons/core-free-icons/PlusSignCircleIcon';
 import PlusSignIcon from '@hugeicons/core-free-icons/PlusSignIcon';
 import PlusSignSquareIcon from '@hugeicons/core-free-icons/PlusSignSquareIcon';
+import Presentation01Icon from '@hugeicons/core-free-icons/Presentation01Icon';
 import PreviousIcon from '@hugeicons/core-free-icons/PreviousIcon';
 import Pulse01Icon from '@hugeicons/core-free-icons/Pulse01Icon';
 import PuzzleIcon from '@hugeicons/core-free-icons/PuzzleIcon';
@@ -504,6 +506,7 @@ export const HUGE_ICON_REGISTRY = {
     get 'plus'() { return PlusSignIcon; },
     get 'plus-circle'() { return PlusSignCircleIcon; },
     get 'plus-square'() { return PlusSignSquareIcon; },
+    get 'presentation'() { return Presentation01Icon; },
     get 'pulse'() { return Pulse01Icon; },
     get 'push-pin'() { return PinIcon; },
     get 'push-pin-slash'() { return PinOffIcon; },
@@ -559,6 +562,7 @@ export const HUGE_ICON_REGISTRY = {
     get 'target'() { return Target01Icon; },
     get 'terminal'() { return TerminalIcon; },
     get 'text-aa'() { return TextFontIcon; },
+    get 'text-align-left'() { return AlignLeftIcon; },
     get 'text-b'() { return TextBoldIcon; },
     get 'text-h'() { return HeadingIcon; },
     get 'text-italic'() { return TextItalicIcon; },

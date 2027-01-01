@@ -216,6 +216,7 @@ import { PlugIcon } from 'phosphor-react-native/src/icons/Plug';
 import { PlusCircleIcon } from 'phosphor-react-native/src/icons/PlusCircle';
 import { PlusIcon } from 'phosphor-react-native/src/icons/Plus';
 import { PlusSquareIcon } from 'phosphor-react-native/src/icons/PlusSquare';
+import { PresentationIcon } from 'phosphor-react-native/src/icons/Presentation';
 import { ProhibitIcon } from 'phosphor-react-native/src/icons/Prohibit';
 import { PulseIcon } from 'phosphor-react-native/src/icons/Pulse';
 import { PushPinIcon } from 'phosphor-react-native/src/icons/PushPin';
@@ -272,6 +273,7 @@ import { TagIcon } from 'phosphor-react-native/src/icons/Tag';
 import { TargetIcon } from 'phosphor-react-native/src/icons/Target';
 import { TerminalIcon } from 'phosphor-react-native/src/icons/Terminal';
 import { TextAaIcon } from 'phosphor-react-native/src/icons/TextAa';
+import { TextAlignLeftIcon } from 'phosphor-react-native/src/icons/TextAlignLeft';
 import { TextBIcon } from 'phosphor-react-native/src/icons/TextB';
 import { TextHIcon } from 'phosphor-react-native/src/icons/TextH';
 import { TextItalicIcon } from 'phosphor-react-native/src/icons/TextItalic';
@@ -521,6 +523,7 @@ export const ICON_REGISTRY = {
     get 'plus'() { return PlusIcon; },
     get 'plus-circle'() { return PlusCircleIcon; },
     get 'plus-square'() { return PlusSquareIcon; },
+    get 'presentation'() { return PresentationIcon; },
     get 'pulse'() { return PulseIcon; },
     get 'push-pin'() { return PushPinIcon; },
     get 'push-pin-slash'() { return PushPinSlashIcon; },
@@ -577,6 +580,7 @@ export const ICON_REGISTRY = {
     get 'target'() { return TargetIcon; },
     get 'terminal'() { return TerminalIcon; },
     get 'text-aa'() { return TextAaIcon; },
+    get 'text-align-left'() { return TextAlignLeftIcon; },
     get 'text-b'() { return TextBIcon; },
     get 'text-h'() { return TextHIcon; },
     get 'text-italic'() { return TextItalicIcon; },

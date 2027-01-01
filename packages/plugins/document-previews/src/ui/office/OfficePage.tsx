@@ -84,7 +84,7 @@ function around(rects: OfficeSelection['rects']): OfficeRect {
 
 /** What Copy takes along: cells as rows and columns, so they land in cells again; a paragraph as its words. */
 function selectedText({ place, cells }: OfficeSelection): string | null {
-    if (place.format === 'docx') return place.text || null;
+    if (place.format !== 'xlsx') return place.text || null;
     if (!cells?.length) return null;
     const rows = new Map<string, Map<string, string>>();
     for (const { ref, text } of cells) {
@@ -227,13 +227,16 @@ export function OfficePage({ context, file, loadAdapter, watchFile, makeTrackedC
     const typeable = useOfficeTypingState(ready ? office.typing : null);
     const typed = review || computerAway ? null : typeable;
     const { typing } = office;
-    const find = ready ? office.find : null;
+    // While a workbook's next version opens, its cells can't be searched.
+    const find = ready && !(file.format === 'xlsx' && viewer.opening) ? office.find : null;
     const [findingWorkbook, setFindingWorkbook] = useState(false);
     const wordMenu = useWordMenu(office, say);
     const hostedHead = useOfficeHead(context.hostApi, typing, typeable, { computerAway, ownAnswers: narrow, say, waits: review !== null, opening: content.status !== 'failed' && (viewer.status === 'loading' || viewer.status === 'ready' && viewer.opening === true) }, find ? () => {
         if (find.kind === 'document') void find.open().catch(() => undefined);
         else setFindingWorkbook(true);
     } : undefined, wordMenu);
+    // On a phone the pencil beside the file's name types here; the bar keeps its room for Copy. A letter's bar keeps the pencil, as its words are mostly typed.
+    const typesFromHead = narrow && hostedHead && file.format !== 'docx';
     const localTyping = !hostedHead && typed && typing ? { state: typed, typing } : null;
     const editing = typed?.editing ?? null;
     const editable = editing?.editable;
@@ -361,7 +364,7 @@ export function OfficePage({ context, file, loadAdapter, watchFile, makeTrackedC
                 {choice && narrow ? choice
                     : wording && wording === picturePointed && !review && !computerAway ? <OfficePictureWords read={() => pictures.description(wording.place)}
                         onSave={text => pictures.describe(wording.place, text)} onClose={() => setWording(null)} /> : <OfficeSelectionBar place={ready && pointed && !editing ? officePlaceWords(copy, narrow ? briefly(pointed.place) : pointed.place, pointed.kind, pointed.paragraph) : null} adding={current?.adding ?? false}
-                    actions={picturePointed ? review || computerAway || file.readOnlySnapshot ? [] : pictureActions : typed && typing && pointed && !pointed.readOnlyReason ? [{ id: 'type', label: copy('typing.type'), testID: 'office-type', ...narrow && { presentation: 'glyph' },
+                    actions={picturePointed ? review || computerAway || file.readOnlySnapshot ? [] : pictureActions : typed && typing && pointed && !pointed.readOnlyReason && !typesFromHead ? [{ id: 'type', label: copy('typing.type'), testID: 'office-type', ...narrow && { presentation: 'glyph' },
                         renderIcon: (color, size) => <OfficeGlyph name="pencil" color={color} size={size} />,
                         onPress: () => { void typing.begin(pointed.place, officePlaceWords(copy, pointed.place, undefined, pointed.paragraph)); } }] : []}
                     status={fromLayout ?? pictureSaid ?? current?.status}

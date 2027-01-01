@@ -1824,6 +1824,22 @@ it('reconciles an unconfirmed Undo against the newly read bytes and permits expl
     ]);
 });
 
+it.each([
+    ['Total', 'The total is now 38. It was 48.'], ['Delivery', 'Delivery is now 38. It was 48.'],
+])('says what followed in the row %s', async (name, sentence) => {
+    const page = await setup();
+    window.matchMedia = vi.fn(() => ({ matches: false, addEventListener() {}, removeEventListener() {} }) as MediaQueryList);
+    page.action.mockResolvedValue({ kind: 'review', state: 'prepared', change: { ...change, changes: [change.changes[0]!], consequences: [{ ...change.changes[0]!, name, before: 48, after: 38 }] } });
+    const container = document.body.appendChild(document.createElement('div'));
+    const root = createRoot(container);
+    mounted.push(root);
+    await act(async () => root.render(officeSurface({ file: page.options.file, loadAdapter: page.loadAdapter })({
+        surface: createSurfaceContextFixture({ colorScheme: 'light' }), plugin: { id: 'com.acme.fixture', version: '1' }, signal: new AbortController().signal,
+        hostApi: { ...page.options.host, readResource: vi.fn<PluginUiHostApi['readResource']>() } as RenderContext['hostApi'],
+    })));
+    await settle(() => expect(container.querySelector('[data-testid="office-change-follows"]')?.textContent).toBe(sentence));
+});
+
 it('shows Undo at work from the press until the restored edition is drawn', async () => {
     const page = await setup();
     window.matchMedia = vi.fn(() => ({ matches: false, addEventListener() {}, removeEventListener() {} }) as MediaQueryList);
@@ -1988,7 +2004,7 @@ it('offers Undo again by itself, without the old refusal, once the computer that
 });
 
 it.each([
-    ['docx', 'word-section-marks.docx'], ['pptx', 'a.pptx'],
+    ['docx', 'word-section-marks.docx'], ['pptx', 'a.pptx'], ['xlsx', '../../fixtures/office/workbook-review-before.xlsx'],
 ] as const)('keeps the ready %s viewer visible until the newer edition is drawn', async (format, fixture) => {
     const page = await setup();
     page.options.file = { ...file, source: { ...source, path: fixture }, format };
