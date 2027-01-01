@@ -2668,7 +2668,7 @@ it.each(['plain', 'e2ee'] as const)('settles a %s guest CLI Review on a Restrict
     HAPPIER_E2E_PROVIDER_SKIP_CLI_SHARED_DEPS_BUILD: '1', HAPPIER_VARIANT: 'dev', HAPPIER_HOME_DIR: cliHomeDir,
     HAPPIER_SERVER_URL: fixture.actionServerApiUrl, HAPPIER_WEBAPP_URL: fixture.server.baseUrl,
     HAPPIER_DISABLE_CAFFEINATE: '1', HAPPIER_SESSION_AUTOSTART_DAEMON: '0' };
-  const launch = await resolveCliTestLaunchSpec({ testDir, env }, { preferSourceEntrypoint: true, skipSharedDepsBuild: true });
+  const launch = await resolveCliTestLaunchSpec({ testDir, env }, { preferSourceEntrypoint: true });
   if (launch.cleanup) onTestFinished(launch.cleanup);
   const { spawn } = await import('@homebridge/node-pty-prebuilt-multiarch');
   /** The guest types the command in a terminal and answers y to each question it asks. */
