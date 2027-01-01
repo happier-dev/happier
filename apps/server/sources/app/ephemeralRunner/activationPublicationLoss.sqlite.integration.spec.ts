@@ -9,6 +9,7 @@ import { randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { encodeBase64 } from "@happier-dev/protocol";
+import { ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES } from "@happier-dev/protocol/crypto/accountMlDsa65WireSizes";
 import { EPHEMERAL_RUNNER_ARTIFACTS_PATH_V1 } from "@happier-dev/protocol/ephemeralRunner/routes";
 
 import { enableAuthentication } from "@/app/api/utils/enableAuthentication";
@@ -126,7 +127,7 @@ describe("ephemeral Runner activation recovery after publication loss", () => {
                 workspacePolicy: "choose_on_endpoint",
                 activationExpiresAt: null,
                 homeServerIdentityId: "srv_runner_publication_loss",
-                activationSigningPublicKey: encodeBase64(new Uint8Array(32).fill(1), "base64url"),
+                activationSigningPublicKey: encodeBase64(new Uint8Array(ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES).fill(1), "base64url"),
                 authoringCommitment: encodeBase64(new Uint8Array(32).fill(2), "base64url"),
                 artifact: {
                     product: "happier-runner",
@@ -211,7 +212,7 @@ describe("ephemeral Runner activation recovery after publication loss", () => {
                 const create = await app.inject({ method: "POST", url: "/v1/ephemeral-runners/activations", headers,
                     payload: { v: 1, activationId: randomUUID(), draftId,
                         homeServerIdentityId: "srv_runner_publication_loss",
-                        activationSigningPublicKey: encodeBase64(new Uint8Array(32).fill(1), "base64url"),
+                        activationSigningPublicKey: encodeBase64(new Uint8Array(ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES).fill(1), "base64url"),
                         activationExpiresAt: null, workspace: { kind: "choose_on_endpoint" },
                         authoringCommitment: encodeBase64(new Uint8Array(32).fill(2), "base64url"),
                         artifact: { product: "happier-runner", version: "0.3.0", target: "linux-x64", sha256: "a".repeat(64) },

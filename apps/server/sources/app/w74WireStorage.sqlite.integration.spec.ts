@@ -5,6 +5,7 @@ import {
     encodePlainArtifactStoredContent,
 } from "@happier-dev/protocol/storage/artifactStoredContent";
 import { deriveArtifactStoredKindV1 } from "@happier-dev/protocol/artifacts/artifactKindV1";
+import { ACCOUNT_ML_DSA_65_SIGNATURE_BYTES } from "@happier-dev/protocol/crypto/accountMlDsa65WireSizes";
 
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
@@ -180,7 +181,7 @@ describe("W74-NETWORK-WIRE-STORAGE-P3: Server fat-model DB wire & storage projec
             },
         });
 
-        const fakeSig = Buffer.alloc(64, 1).toString("base64url");
+        const fakeSig = Buffer.alloc(ACCOUNT_ML_DSA_65_SIGNATURE_BYTES, 1).toString("base64url");
         const fakeRequest = {
             payload: {
                 v: 1,
