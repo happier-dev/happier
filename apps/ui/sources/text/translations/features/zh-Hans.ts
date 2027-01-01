@@ -23359,6 +23359,12 @@ const voicePresenceTranslations = { 'zh-Hans': {
         greetingLiteralUnavailable: "使用此回复语言时，服务会等待你先开口。",
         title: '语音',
         howYouTalk: "说话方式",
+        shortcut: {
+            title: "通过快捷指令启动语音",
+            description: "允许快捷指令在此设备上打开 Happier 时开始语音对话。",
+            copyLink: "复制快捷指令链接",
+            copyDescription: "在 Apple「快捷指令」中把链接粘贴到「URL」操作中，然后添加「打开 URL」。",
+        },
         holdToTalkTitle: "按住说话",
         holdToTalkDescription: "按住 Voice 标记说一句话，松开发送。点按仍可开始和结束 Voice。",
         holdToTalkHint: "按住说一轮，松开发送。拖动可取消。",

@@ -15,6 +15,7 @@ import { resolveDesktopWindowContext } from '@/desktop/window/isDesktopAuxiliary
 import { useDesktopHomeResponder } from '@/desktop/window/appWindowRuntime';
 import { createDeferredMount } from '@/boot/createDeferredMount';
 import { getVoiceSessionAttemptId, subscribeToVoiceSessionSnapshot } from '@/voice/session/voiceSessionStore';
+import { readNativeVoiceShortcut, subscribeToNativeVoiceShortcut, type VoiceShortcutRequest } from '@/voice/session/nativeVoiceShortcut';
 
 const IosActivitySurfacesRuntimeMount = createDeferredMount(
     () => import('@/activity/adapters/ios/runtime/ActivitySurfacesRuntime').then((module) => module.ActivitySurfacesRuntime),
@@ -57,6 +58,16 @@ const DeferredPetAppShellCompanionMount = createDeferredMount(
 const DeferredVoiceKeyboardRuntime = createDeferredMount(
     () => import('@/components/voice/attempt/VoiceKeyboardRuntime').then((module) => module.VoiceKeyboardRuntime),
 );
+
+const DeferredNativeVoiceShortcutRuntime = createDeferredMount<Readonly<{ isAuthenticated: boolean; request: VoiceShortcutRequest }>>(
+    () => import('@/components/voice/attempt/NativeVoiceShortcutRuntime').then((module) => module.NativeVoiceShortcutRuntime),
+);
+
+const noVoiceShortcut = () => null;
+function NativeVoiceShortcutMount({ isAuthenticated }: Readonly<{ isAuthenticated: boolean }>) {
+    const request = React.useSyncExternalStore(subscribeToNativeVoiceShortcut, readNativeVoiceShortcut, noVoiceShortcut);
+    return request ? <DeferredNativeVoiceShortcutRuntime isAuthenticated={isAuthenticated} request={request} /> : null;
+}
 
 const DeferredComputerWatchRuntime = createDeferredMount<Readonly<{ attemptId: string }>>(
     () => import('@/components/computer/ComputerWatchRuntime').then(module => module.ComputerWatchRuntime),
@@ -195,6 +206,7 @@ function AppWideRuntimeMounts(props: Readonly<{ isAuthenticated: boolean; isDesk
             {props.isAuthenticated ? <DeferredRequesterMachineNoticeRuntime /> : null}
             {props.isAuthenticated ? <DeferredOwnDevicePauseObservationRuntime /> : null}
             <IosActivitySurfacesRuntimeMount />
+            {Platform.OS === 'ios' ? <NativeVoiceShortcutMount isAuthenticated={props.isAuthenticated} /> : null}
             <NativeMemoryPressureRuntimeMount />
             <DeferredActivityLocalNotificationRuntime />
             {props.isAuthenticated ? <DeferredPushNotificationPermissionPrimingRuntime /> : null}

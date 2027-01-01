@@ -23483,6 +23483,12 @@ const voicePresenceTranslations = { it: {
         greetingLiteralUnavailable: "Con questa lingua di risposta, il servizio aspetta che tu parli.",
         title: 'Voce',
         howYouTalk: "Come parli",
+        shortcut: {
+            title: "Avvia Voice con un comando rapido",
+            description: "Consenti a un comando rapido di avviare una conversazione vocale quando apre Happier su questo dispositivo.",
+            copyLink: "Copia link del comando rapido",
+            copyDescription: "Incolla il link in un’azione URL di Comandi Rapidi di Apple, poi aggiungi Apri URL.",
+        },
         holdToTalkTitle: "Tieni premuto per parlare",
         holdToTalkDescription: "Tieni premuto il simbolo Voice per dire una cosa; rilascia per inviare. Un tocco continua ad avviare e terminare Voice.",
         holdToTalkHint: "Tieni premuto per un turno; rilascia per inviare. Trascina per annullare.",

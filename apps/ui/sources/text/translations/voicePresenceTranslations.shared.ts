@@ -6,6 +6,7 @@ export type VoicePresenceTranslation = Readonly<{
     greetingLiteralUnavailable: string;
     title: string;
     howYouTalk: string;
+    shortcut: Readonly<{ title: string; description: string; copyLink: string; copyDescription: string }>;
     holdToTalkTitle: string;
     holdToTalkDescription: string;
     holdToTalkHint: string;
@@ -88,6 +89,12 @@ export const voicePresenceTranslationsEnglish = { en: {
         greetingLiteralUnavailable: "For this Reply in language, the service waits until you speak.",
         title: 'Voice',
         howYouTalk: "How you talk",
+        shortcut: {
+            title: "Start Voice from shortcuts",
+            description: "Let a shortcut start a Voice conversation when it opens Happier on this device.",
+            copyLink: "Copy shortcut link",
+            copyDescription: "Paste the link into a URL action in Apple Shortcuts, then add Open URLs.",
+        },
         holdToTalkTitle: "Hold to talk",
         holdToTalkDescription: "Hold the Voice mark to say one thing; let go to send. Tapping still starts and ends Voice.",
         holdToTalkHint: "Hold for one turn; release to send. Drag away to cancel.",

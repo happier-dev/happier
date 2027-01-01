@@ -285,6 +285,21 @@ For other services the setting says that the service doesn't support it. Tapping
 the keyboard owner currently does not admit a held-key release. Dictation and
 your unsent draft stay independent.
 
+#### Start Voice from an iPhone shortcut
+
+In the 0.3 alpha, open **Settings → Voice → Advanced** on your iPhone and turn on
+**Start Voice from shortcuts**. This setting applies to this device and is off by default.
+
+1. Tap **Copy shortcut link**.
+2. In Apple Shortcuts, create a shortcut with a **URL** action and paste the link.
+3. Add **Open URLs** after it. Name the shortcut so you can ask Siri to run it,
+   or assign it to the Action button on a supported iPhone.
+
+The shortcut opens Happier before starting a conversation. Your iPhone may ask
+you to unlock it, and Happier still needs microphone permission. Voice uses the
+same conversation target as Start in the app. If Voice needs setup, Happier
+opens Voice settings. A running conversation stays as it is.
+
 ### Type to Voice and choose when it speaks
 
 In 0.3 development, the Voice card has a text field. Send a message there during a

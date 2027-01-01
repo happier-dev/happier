@@ -23419,6 +23419,12 @@ const voicePresenceTranslations = { ja: {
         greetingLiteralUnavailable: "この応答言語では、話し始めるまでサービスは待機します。",
         title: '音声',
         howYouTalk: "話し方",
+        shortcut: {
+            title: "ショートカットで Voice を開始",
+            description: "このデバイスでショートカットから Happier を開くと、音声会話を開始できます。",
+            copyLink: "ショートカットのリンクをコピー",
+            copyDescription: "Apple の「ショートカット」で「URL」アクションにリンクを貼り付け、「URLを開く」を追加します。",
+        },
         holdToTalkTitle: "長押しで話す",
         holdToTalkDescription: "Voiceマークを長押しして一言話し、離すと送信します。タップでVoiceを開始・終了できます。",
         holdToTalkHint: "長押しで1ターン話し、離して送信。ドラッグでキャンセル。",

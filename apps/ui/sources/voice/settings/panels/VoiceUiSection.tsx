@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { Platform } from 'react-native';
 
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SettingAnchor, SettingRow, SettingSection } from '@/components/settings/shell/SettingRow';
@@ -14,6 +15,7 @@ import { VoicePresenceContainerPreview } from '@/components/voice/presence/Voice
 import { getAvailableVoicePresenceContainers, resolveVoicePresenceContainer } from '@/components/voice/presence/useVoicePresenceContainer';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { useHoldToTalkUnavailable } from '@/voice/settings/useHoldToTalkUnavailable';
+import { VoiceShortcutSettings } from './VoiceShortcutSettings';
 
 /** "Show live Voice as": each tile draws the real container at rest (no subscriptions). */
 const PRESENCE_CONTAINERS = [
@@ -140,6 +142,7 @@ export function VoiceUiSection(props: {
         <SettingSection section={VOICE_ADVANCED_SETTINGS.sectionRefs.input}>
           <ItemGroup title={t('voicePresence.howYouTalk')}>
             <HoldToTalkSetting voice={props.voice} enabled={props.voiceHoldToTalkEnabled === true} onChange={props.setVoiceHoldToTalkEnabled} />
+            {Platform.OS === 'ios' ? <VoiceShortcutSettings /> : null}
           </ItemGroup>
         </SettingSection>
       )}

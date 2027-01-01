@@ -490,6 +490,10 @@ export default {
       title: 'Common questions about Voice',
       items: [
         [
+          'Can I start Voice from Siri or the iPhone Action button?',
+          'In the upcoming 0.3 alpha, enable Start Voice from shortcuts in Voice settings and copy the link into an Apple shortcut that opens URLs. Ask Siri to run your shortcut or assign it to the Action button. Happier opens before the call starts.',
+        ],
+        [
           'What is the difference between Dictation and Voice conversations?',
           'Dictation is the microphone inside the composer. It turns what you say into editable text in your draft and never sends it, and it works even when Voice conversations are off. A Voice conversation answers out loud, can brief you, and can message, ask, approve or answer for your sessions.',
         ],

@@ -189,6 +189,12 @@ export const ACTIVITY_SURFACE_LOCAL_SETTING_DEFINITIONS = {
         storageScope: 'local',
         analytics: { trackCurrentState: true, trackChanges: true, valueKind: 'boolean', privacy: 'safe', identityScope: 'device_user' },
     },
+    voiceShortcutEnabled: {
+        schema: z.catch(z.boolean(), false),
+        default: false,
+        description: 'Allow opening a shortcut link to start Voice on this device',
+        storageScope: 'local',
+    },
     petsEnabledOverride: {
         schema: PetEnabledOverrideSchema,
         default: 'inherit',

@@ -23418,6 +23418,12 @@ const voicePresenceTranslations = { es: {
         greetingLiteralUnavailable: "Con este idioma de respuesta, el servicio espera a que hables.",
         title: 'Voz',
         howYouTalk: "Cómo hablas",
+        shortcut: {
+            title: "Iniciar Voz con atajos",
+            description: "Permite que un atajo inicie una conversación de voz al abrir Happier en este dispositivo.",
+            copyLink: "Copiar enlace del atajo",
+            copyDescription: "Pega el enlace en una acción URL de Atajos de Apple y añade Abrir URL.",
+        },
         holdToTalkTitle: "Mantener para hablar",
         holdToTalkDescription: "Mantén pulsada la marca de Voice para decir algo; suelta para enviar. Tocar sigue iniciando y terminando Voice.",
         holdToTalkHint: "Mantén para un turno; suelta para enviar. Arrastra para cancelar.",

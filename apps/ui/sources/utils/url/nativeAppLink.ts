@@ -1,8 +1,10 @@
+import { Platform } from 'react-native';
 import { classifyPairingLink } from '@/auth/pairing/classifyPairingLink';
 import { buildAccountConnectRoutePath } from '@/auth/pairing/accountConnectUrl';
 import { buildExpiredHomeQrRestoreRoutePath, buildHomeQrInviteRestoreRoutePath } from '@/auth/pairing/pairingUrl';
 import { LEGACY_PAIRING_UPDATE_REQUIRED_RESTORE_ROUTE_PATH } from '@/auth/pairing/legacyPairingUpdateRequiredRoute';
 import { resolveTerminalConnectWebHref, TERMINAL_CONNECT_WEB_PATH } from '@/utils/path/terminalConnectUrl';
+import { captureNativeVoiceShortcut } from '@/voice/session/nativeVoiceShortcut';
 import { isAcceptedHappierUrlProtocol } from './appScheme';
 import { captureNativeArtifactSignedInLinkSecret } from './artifactSignedInLinkSecret';
 
@@ -20,8 +22,13 @@ function resolvePairingSystemPath(path: string): string {
     }
 }
 
-/** Expo owns ordinary routes; secret-bearing Artifact links enter custody before routing. */
-export function redirectNativeSystemPath({ path }: Readonly<{ path: string; initial: boolean }>): string {
+type NativeSystemPath = Readonly<{ path: string; initial: boolean }>;
+
+/** A warm Voice shortcut delivers its command without changing the Expo route. */
+export function redirectNativeSystemPath(input: NativeSystemPath & { initial: true }): string;
+export function redirectNativeSystemPath(input: NativeSystemPath): string | null;
+export function redirectNativeSystemPath({ path, initial }: NativeSystemPath): string | null {
+    if (Platform.OS === 'ios' && captureNativeVoiceShortcut(path)) return initial ? '/' : null;
     try {
         // Expo's launcher intent opens Home after selecting its development bundle.
         if (new URL(path).hostname === 'expo-development-client') return '/';

@@ -23496,6 +23496,12 @@ const voicePresenceTranslations = { ca: {
         greetingLiteralUnavailable: "Amb aquest idioma de resposta, el servei espera que parlis.",
         title: 'Veu',
         howYouTalk: "Com parles",
+        shortcut: {
+            title: "Inicia Veu amb dreceres",
+            description: "Permet que una drecera iniciï una conversa de veu quan obre Happier en aquest dispositiu.",
+            copyLink: "Copia l’enllaç de la drecera",
+            copyDescription: "Enganxa l’enllaç en una acció URL de Dreceres d’Apple i després afegeix Obre URL.",
+        },
         holdToTalkTitle: "Mantén premut per parlar",
         holdToTalkDescription: "Mantén premuda la marca de Voice per dir una cosa; deixa-la anar per enviar. Tocar continua iniciant i acabant Voice.",
         holdToTalkHint: "Mantén premut per a un torn; deixa anar per enviar. Arrossega per cancel·lar.",

@@ -448,6 +448,73 @@ async function presentBoundConversation(lifecycle: ReturnType<typeof createVoice
 }
 
 describe('generated OpenAI conversation Actions through the lifecycle owner', () => {
+    it('starts an opted-in iPhone shortcut after foregrounding, keeps an open conversation, and offers setup when needed', async () => {
+        const fixture = await createHarness(false);
+        const { NativeVoiceShortcutRuntime } = await import('@/components/voice/attempt/NativeVoiceShortcutRuntime');
+        const { redirectSystemPath } = await import('@/app/+native-intent');
+        const { readNativeVoiceShortcut, resolveNativeVoiceShortcutUrl } = await import('@/voice/session/nativeVoiceShortcut');
+        const path = resolveNativeVoiceShortcutUrl();
+        const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+        const mountShortcut = async (initial: boolean) => {
+            platformBoundary.os = 'ios';
+            try {
+                expect(redirectSystemPath({ path, initial })).toBe(initial ? '/' : null);
+            } finally {
+                // The served Account and test audio transport use browser boundaries.
+                platformBoundary.os = 'web';
+            }
+            const request = readNativeVoiceShortcut();
+            if (!request) throw new Error('Expected the iPhone shortcut to reach the runtime');
+            runtimeCleanup.push(async () => { request.finish(); });
+            return await renderScreen(React.createElement(NativeVoiceShortcutRuntime, { request, isAuthenticated: true }));
+        };
+        storage.setState(state => ({ localSettings: { ...state.localSettings, voiceShortcutEnabled: false } }));
+        await mountShortcut(true);
+        expect(readNativeVoiceShortcut()).toBeNull();
+        expect(fixture.providerRequests()).toEqual([]);
+
+        await act(async () => {
+            storage.setState(state => ({ localSettings: { ...state.localSettings, voiceShortcutEnabled: true } }));
+        });
+        await mountShortcut(false);
+        expect(fixture.providerRequests()).toEqual([]);
+        expect(readNativeVoiceShortcut()).not.toBeNull();
+
+        await act(async () => {
+            visibility.mockReturnValue('visible');
+            document.dispatchEvent(new Event('visibilitychange'));
+        });
+        await vi.waitFor(() => {
+            expect(readNativeVoiceShortcut()).toBeNull();
+            expect(fixture.peers).toHaveLength(1);
+        });
+        const attempt = getVoiceSessionAttemptId();
+        expect(attempt).not.toBeNull();
+
+        await mountShortcut(false);
+        await vi.waitFor(() => expect(readNativeVoiceShortcut()).toBeNull());
+        expect(getVoiceSessionAttemptId()).toBe(attempt);
+        expect(fixture.peers).toHaveLength(1);
+
+        await fixture.invoke('ui.voice_global.end', { expectedAttempt: attempt });
+        const { router } = await import('expo-router');
+        const before = storage.getState().settings;
+        await act(async () => {
+            storage.getState().applySettingsLocal(normalizeVoiceSettingsLocalDelta({
+                voice: { ...before.voice, providerId: null },
+            }, before));
+        });
+        expect((await fixture.invoke('ui.voice_global.get', {})).voice).toMatchObject({
+            status: 'disconnected', availability: 'setup',
+        });
+        await mountShortcut(false);
+        await vi.waitFor(() => {
+            expect(readNativeVoiceShortcut()).toBeNull();
+            expect(router.push).toHaveBeenCalledWith(SETTINGS_ROUTES.voice);
+        });
+        expect(fixture.peers).toHaveLength(1);
+    });
+
     it('tells the browser user where to allow a microphone it refused at Start', async () => {
         const fixture = await createHarness(false);
         vi.mocked(navigator.mediaDevices.getUserMedia).mockRejectedValueOnce(new DOMException('Refused', 'NotAllowedError'));

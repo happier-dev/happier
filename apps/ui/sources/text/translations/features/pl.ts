@@ -23511,6 +23511,12 @@ const voicePresenceTranslations = { pl: {
         greetingLiteralUnavailable: "W tym języku odpowiedzi usługa czeka, aż zaczniesz mówić.",
         title: 'Głos',
         howYouTalk: "Jak rozmawiasz",
+        shortcut: {
+            title: "Uruchamiaj Voice za pomocą skrótów",
+            description: "Pozwól skrótowi rozpocząć rozmowę głosową po otwarciu Happier na tym urządzeniu.",
+            copyLink: "Kopiuj link do skrótu",
+            copyDescription: "Wklej link do czynności URL w Skrótach Apple, a następnie dodaj Otwórz adresy URL.",
+        },
         holdToTalkTitle: "Przytrzymaj, aby mówić",
         holdToTalkDescription: "Przytrzymaj znak Voice, aby powiedzieć jedną rzecz; puść, aby wysłać. Dotknięcie nadal rozpoczyna i kończy Voice.",
         holdToTalkHint: "Przytrzymaj na jedną turę; puść, aby wysłać. Przeciągnij, aby anulować.",

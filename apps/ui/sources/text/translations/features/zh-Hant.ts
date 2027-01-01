@@ -23380,6 +23380,12 @@ const voicePresenceTranslations = { 'zh-Hant': {
         greetingLiteralUnavailable: "使用此回覆語言時，服務會等待你先開口。",
         title: '語音',
         howYouTalk: "說話方式",
+        shortcut: {
+            title: "透過捷徑啟動語音",
+            description: "允許捷徑在此裝置上開啟 Happier 時開始語音對話。",
+            copyLink: "複製捷徑連結",
+            copyDescription: "在 Apple「捷徑」的「URL」動作中貼上連結，再加入「打開 URL」。",
+        },
         holdToTalkTitle: "按住說話",
         holdToTalkDescription: "按住 Voice 標記說一句話，放開傳送。點按仍可開始和結束 Voice。",
         holdToTalkHint: "按住說一輪，放開傳送。拖曳可取消。",

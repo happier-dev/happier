@@ -470,7 +470,7 @@ describe('a computer link tapped in another app on a phone', () => {
         await vi.waitFor(() => expect(screen.getTextContent()).toContain('terminal.connectDeclined'));
 
         const next = { ...link, publicKeyB64Url: Buffer.from(tweetnacl.box.keyPair().publicKey).toString('base64url'), machineName: 'second laptop' };
-        const href = new URL(redirectSystemPath({ path: buildTerminalConnectDeepLink(next), initial: false }), 'https://native.invalid');
+        const href = new URL(redirectSystemPath({ path: buildTerminalConnectDeepLink(next), initial: false }) ?? '', 'https://native.invalid');
         params = Object.fromEntries(href.searchParams);
         const Screen = (await routes['/terminal']!()).default;
         await screen.update(<InjectedAuthProvider credentials={credentials}><Screen /></InjectedAuthProvider>);

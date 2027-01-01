@@ -169,10 +169,12 @@ async function readConversation(ownsVoiceRuntime: boolean, target: VoiceStartInt
     const recoveryAction = resolveVoiceSnapshotRecoveryAction(snapshot);
     const recovery = resolveVoiceSurfaceRecovery(recoveryAction, snapshot.errorMessage);
     const setupIncomplete = !admission.connectedServicesBindingReady || !admission.credentialReady;
+    const setupRemedy = admission.refusal?.recoveryAction;
     const control = projectVoiceAttemptControlSnapshot({ snapshot, capturing: false,
         startAdmitted: ownsVoiceRuntime && voiceEnabled && admission.canStart,
         hasRecovery: ownsVoiceRuntime && recoveryAction !== 'none' && resolveVoiceAttemptRecoveryAvailable(recovery, context, setupIncomplete),
-        setupOffered: ownsVoiceRuntime && (idleTarget.kind === 'global' || startAddress !== null) });
+        setupOffered: ownsVoiceRuntime && (idleTarget.kind === 'global' || startAddress !== null
+            || setupRemedy === 'open_setup' || setupRemedy === 'open_provider_settings') });
     const serviceTitle = entry ? resolveVoiceServiceTitle(entry, tLoose, createPluginLocalizedTextResolver({ projection: null })) : t('voicePresence.title');
     const voice: VoiceConversationStatus = { attemptId, adapterId: snapshot.adapterId, sessionId: snapshot.sessionId,
         status: snapshot.status, mode: snapshot.mode, target: presentedAttemptId

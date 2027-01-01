@@ -23151,6 +23151,12 @@ const voicePresenceTranslations = { de: {
         greetingLiteralUnavailable: "Bei dieser Antwortsprache wartet der Dienst, bis du sprichst.",
         title: 'Voice',
         howYouTalk: "So sprichst du",
+        shortcut: {
+            title: "Voice per Kurzbefehl starten",
+            description: "Erlaube einem Kurzbefehl, beim Öffnen von Happier auf diesem Gerät ein Voice-Gespräch zu starten.",
+            copyLink: "Kurzbefehl-Link kopieren",
+            copyDescription: "Füge den Link in eine URL-Aktion in Apple Kurzbefehle ein und ergänze die Aktion URLs öffnen.",
+        },
         holdToTalkTitle: "Zum Sprechen halten",
         holdToTalkDescription: "Halte das Voice-Zeichen für eine Äußerung; lass zum Senden los. Tippen startet und beendet Voice weiterhin.",
         holdToTalkHint: "Für einen Beitrag halten; zum Senden loslassen. Zum Abbrechen wegziehen.",

@@ -1,10 +1,39 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { redirectSystemPath } from '@/app/+native-intent';
 import { buildHomeQrInviteDeepLink, consumeHomeQrInviteRestoreHandoff } from '@/auth/pairing/pairingUrl';
 import { encodeBase64 } from '@/encryption/base64';
+import { resolveAppUrlScheme } from '@/utils/url/appScheme';
+import { readNativeVoiceShortcut } from '@/voice/session/nativeVoiceShortcut';
+
+vi.mock('react-native', async original => ({
+    ...await original<typeof import('react-native')>(),
+    Platform: { OS: 'ios' },
+}));
 
 describe('native system URL routing', () => {
+    it.each([true, false])('opens the app for a Voice shortcut without disturbing a warm route (initial=%s)', (initial) => {
+        const path = `${resolveAppUrlScheme()}://voice/start`;
+
+        expect(redirectSystemPath({ path, initial })).toBe(initial ? '/' : null);
+        const request = readNativeVoiceShortcut();
+        try {
+            expect(request?.claim()).toBe(true);
+            redirectSystemPath({ path, initial: false });
+            expect(readNativeVoiceShortcut()?.claim()).toBe(false);
+        } finally {
+            request?.finish();
+        }
+    });
+
+    it.each(['/voice/start', 'https://app.happier.dev/voice/start', 'happier-other://voice/start',
+        `${resolveAppUrlScheme()}://voice/start?session=some-session`])(
+        'leaves non-shortcut locations unchanged (%s)',
+        (path) => {
+            expect(redirectSystemPath({ path, initial: false })).toBe(path);
+            expect(readNativeVoiceShortcut()).toBeNull();
+        },
+    );
     it.each([true, false])('opens Home for a development-client launch with initial=%s', (initial) => {
         const path = 'happier-dev://expo-development-client/?url=http%3A%2F%2F127.0.0.1%3A8098';
 
