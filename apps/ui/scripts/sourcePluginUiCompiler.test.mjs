@@ -99,7 +99,9 @@ test('source Plugin UI compilation succeeds with the SDK dist compiler unavailab
   assert.deepEqual(await readFile(join(daemonOutput, 'ui-artifacts.json')),
     await readFile(join(result.artifactRoots.alpha, 'ui-artifacts.json')),
     'publishing a retained graph preserves the exact artifact manifest bytes');
-  const record = JSON.parse(await readFile(join(daemonOutput, '.happier-build-inputs.json'), 'utf8'));
+  const recordText = await readFile(join(daemonOutput, '.happier-build-inputs.json'), 'utf8');
+  const record = JSON.parse(recordText);
+  assert.equal(recordText, JSON.stringify(record), 'each build keeps one, and indentation made a large one six times its size');
   assert.deepEqual(record.manifest, daemonManifest, 'reuse must attest the receiving declaration');
 });
 

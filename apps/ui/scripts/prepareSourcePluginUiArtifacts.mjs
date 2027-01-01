@@ -13,7 +13,7 @@ import { sourcePluginUiBuildOptions, SOURCE_PLUGIN_UI_IMPORT_CONDITIONS } from '
 import { readSourcePluginUiBuildInputs, readSourcePluginUiBuildInputRecord, readSourcePluginUiInstalledIdentity,
   readSourcePluginUiInstalledImports, readSourcePluginUiInputIdentity } from '../../stack/scripts/utils/fs/workspaceBuildInputs.mjs';
 import { digestBuildInputRecordManifest, WORKSPACE_PACKAGE_BUILD_INPUT_RECORD } from '../../../packages/cli-common/packageBuildOutputTargets.mjs';
-import { readJsonIfExists, writeJsonAtomic } from '../../stack/scripts/utils/fs/json.mjs';
+import { readJsonIfExists, writeJsonAtomic, writeJsonAtomicSync } from '../../stack/scripts/utils/fs/json.mjs';
 
 /** Everything shared by all plugins that can change a compiled Plugin UI: the
  * compiler's sources, the installed packages they import (by content), and the
@@ -66,7 +66,7 @@ async function retainSourcePluginUiInputGraph({ repoRoot, directory, manifest, r
     const graph = await collectBundledPluginUiArtifactSources(repoRoot, [], { [directory]: root },
       { [directory]: manifest }, { [directory]: stage });
     if (graph.pluginFailures.length > 0) return;
-    await writeJsonAtomic(join(stage, WORKSPACE_PACKAGE_BUILD_INPUT_RECORD), record);
+    writeJsonAtomicSync(join(stage, WORKSPACE_PACKAGE_BUILD_INPUT_RECORD), record);
     // What lies there is the same graph, or one that lacks a file: another preparation may be reading it, or put it there just now.
     const replaced = `${stage}.old`;
     await rename(cacheRoot, replaced).catch(error => { if (error.code !== 'ENOENT') throw error; });
@@ -294,7 +294,7 @@ export async function prepareSourcePluginUiArtifacts({ repoRoot, outputDir, plug
       && record.sourceInputs?.identity === input.sourceInputs.identity && record.compilerInputs?.identity === compilerInputs.identity
       && record.manifestDigest === manifestDigest
       && JSON.stringify(record.protocolExternals) === JSON.stringify(input.protocolExternals))) {
-      await writeJsonAtomic(recordPath, buildRecord);
+      writeJsonAtomicSync(recordPath, buildRecord);
     }
     if (reusable && input.reusedRoot) reusedInputRecords.push(recordPath);
     const cacheRoot = inputCacheDir && join(inputCacheDir, directory, input.inputFingerprint);

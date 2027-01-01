@@ -135,12 +135,12 @@ export async function reapPublishedPluginUiArtifactStore({ inventoryPath, dryRun
     if (dirname(pluginRoot) !== artifactStoreDir) return false;
     if (!newest.has(pluginRoot)) {
       newest.set(pluginRoot, new Set(readdirSync(pluginRoot).map(name => resolve(pluginRoot, name))
-        .map(path => [path, statSync(path).mtimeMs]).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([path]) => path)));
+        .map(path => [path, statSync(path).mtimeMs]).sort((a, b) => b[1] - a[1]).slice(0, 4).map(([path]) => path)));
     }
     return newest.get(pluginRoot).has(directory);
   };
   return await withPluginUiPublication(artifactStoreDir, signal, () => reapBundledPluginUiArtifactStore({
-    artifactStoreDir, inventoryPaths: [inventoryPath], dryRun, minimumAgeMs: 12 * 60 * 60 * 1000, retainCandidate: isRecentBuild,
+    artifactStoreDir, inventoryPaths: [inventoryPath], dryRun, minimumAgeMs: 6 * 60 * 60 * 1000, retainCandidate: isRecentBuild,
   }));
 }
 
