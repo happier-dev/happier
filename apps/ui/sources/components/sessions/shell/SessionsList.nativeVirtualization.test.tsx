@@ -1219,7 +1219,7 @@ describe('SessionsList (native virtualization)', () => {
         const serverId = 'srv_server_a';
         const workspace = { t: 'workspaceScope', serverId, machineId: 'machine-stale', rootPath: '/Users/test/stale-repo' } as const;
         const folder = { id: 'release', workspace, parentId: null, name: 'Launch decisions', createdAt: 1, updatedAt: 1 };
-        const session = { ...sessionA, metadata: { ...sessionA.metadata!, host: 'target.local', name: 'Payments plan' } };
+        const session = { ...sessionA, metadata: { ...sessionA.metadata!, name: 'Payments plan' } };
         const groupKey = buildSessionSectionGroupKey({ serverId, sectionId: folder.id });
         primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features: createRootLayoutFeaturesResponse({
             features: { sessions: { folders: { enabled: true }, filteredListing: { enabled: false } } },
@@ -1232,7 +1232,8 @@ describe('SessionsList (native virtualization)', () => {
         folderSnapshot = buildSessionOrganizationSnapshotFromLegacyTestSettings({
             serverId, sessionFoldersV1: { folders: [folder] },
         });
-        const record = createPlainSessionCurrentProjectionRecordFixture({ id: session.id, metadata: session.metadata });
+        const record = createPlainSessionCurrentProjectionRecordFixture({ id: session.id, metadata: {
+            machineId: 'machine-stale', path: '/Users/test/stale-repo', homeDir: '/Users/test', host: 'stale.local', name: 'Payments plan' } });
         home.answer(homeA, `/v2/sessions/${session.id}?accessProjectionVersion=1`, { body: { session: record } });
         home.answer(homeA, organizationBatchPath, { body: { results: [
             { sessionId: session.id, ok: true, result: { sessionId: session.id, folderId: folder.id } },
