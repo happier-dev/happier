@@ -137,6 +137,8 @@ export type BundledPluginTranslationKey =
     | 'forgeCi.state.refusedAs.machineLogin'
     | 'forgeCi.state.retry'
     | 'forgeCi.state.tryAgain'
+    | 'forgeCi.status.waiting'
+    | 'forgeCi.status.waitingForYou'
     | 'machineBoat.presentation.compute'
     | 'machineBoat.presentation.description'
     | 'machineBoat.presentation.kind'
@@ -5961,7 +5963,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.github.deploymentReview.invalid.description'
     | 'plugins.github.deploymentReview.loading'
     | 'plugins.github.deploymentReview.notEligible'
-    | 'plugins.github.deploymentReview.notEligible.description'
+    | 'plugins.github.deploymentReview.notEligibleReviewers'
     | 'plugins.github.deploymentReview.note'
     | 'plugins.github.deploymentReview.page.description'
     | 'plugins.github.deploymentReview.page.title'
@@ -11040,6 +11042,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.publication.result.commentsMany'
     | 'plugins.triage.publication.result.commentsOne'
     | 'plugins.triage.publication.result.failed'
+    | 'plugins.triage.publication.result.none'
     | 'plugins.triage.publication.result.partial'
     | 'plugins.triage.publication.result.published'
     | 'plugins.triage.publication.result.summaryPublished'
@@ -11284,10 +11287,13 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.sourceWrite.uncertain.description'
     | 'plugins.triage.stands.accept'
     | 'plugins.triage.stands.accepted'
+    | 'plugins.triage.stands.alertClosed'
+    | 'plugins.triage.stands.alertOpen'
     | 'plugins.triage.stands.and'
     | 'plugins.triage.stands.by'
     | 'plugins.triage.stands.byYou'
     | 'plugins.triage.stands.changesRequested'
+    | 'plugins.triage.stands.closeAlert'
     | 'plugins.triage.stands.closeIssue'
     | 'plugins.triage.stands.closeNamed'
     | 'plugins.triage.stands.deploy'
@@ -13119,6 +13125,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "forgeCi.state.refusedAs.machineLogin",
   "forgeCi.state.retry",
   "forgeCi.state.tryAgain",
+  "forgeCi.status.waiting",
+  "forgeCi.status.waitingForYou",
   "machineBoat.presentation.compute",
   "machineBoat.presentation.description",
   "machineBoat.presentation.kind",
@@ -18943,7 +18951,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.github.deploymentReview.invalid.description",
   "plugins.github.deploymentReview.loading",
   "plugins.github.deploymentReview.notEligible",
-  "plugins.github.deploymentReview.notEligible.description",
+  "plugins.github.deploymentReview.notEligibleReviewers",
   "plugins.github.deploymentReview.note",
   "plugins.github.deploymentReview.page.description",
   "plugins.github.deploymentReview.page.title",
@@ -24022,6 +24030,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.publication.result.commentsMany",
   "plugins.triage.publication.result.commentsOne",
   "plugins.triage.publication.result.failed",
+  "plugins.triage.publication.result.none",
   "plugins.triage.publication.result.partial",
   "plugins.triage.publication.result.published",
   "plugins.triage.publication.result.summaryPublished",
@@ -24266,10 +24275,13 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.sourceWrite.uncertain.description",
   "plugins.triage.stands.accept",
   "plugins.triage.stands.accepted",
+  "plugins.triage.stands.alertClosed",
+  "plugins.triage.stands.alertOpen",
   "plugins.triage.stands.and",
   "plugins.triage.stands.by",
   "plugins.triage.stands.byYou",
   "plugins.triage.stands.changesRequested",
+  "plugins.triage.stands.closeAlert",
   "plugins.triage.stands.closeIssue",
   "plugins.triage.stands.closeNamed",
   "plugins.triage.stands.deploy",
