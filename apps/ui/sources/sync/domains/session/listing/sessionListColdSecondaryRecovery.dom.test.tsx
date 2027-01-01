@@ -192,3 +192,107 @@ it('recovers the secondary Home’s My work lists at HTTPS readiness and catches
         container.remove();
     }
 }, 60_000);
+
+it('renders the healthy primary Home’s Sessions and My work immediately when a secondary Home silently hangs', async () => {
+    const { homeA, homeB } = h;
+    vi.stubGlobal('__TAURI_INTERNALS__', undefined);
+    vi.stubGlobal('SharedWorker', class {
+        readonly port = Object.assign(new EventTarget(), { postMessage() {}, start() {} });
+        set onerror(listener: () => void) {
+            queueMicrotask(() => listener());
+        }
+    });
+    expect(await h.TokenStorage.setCredentialsForServerUrl(homeA.serverUrl, { serverId: homeA.id }, { token: homeA.token })).toBe(true);
+    expect(await h.TokenStorage.setCredentialsForServerUrl(homeB.serverUrl, { serverId: homeB.id }, { token: homeB.token })).toBe(true);
+    const selected = [homeA.id, homeB.id];
+    await h.select(selected);
+    h.network.setSocketConfigurator(({ serverUrl, socket }) => {
+        if (serverUrl === homeB.serverUrl) socket.connect.mockImplementation(() => {});
+    });
+    const session = createSessionFixture({ id: 'healthy-primary-session', active: true, activeAt: Date.now() });
+    const rowsA = [{ ...h.session({ id: session.id, active: true, activeAt: session.activeAt }), viewer: createSessionOwnerViewerFixture(session) }];
+    h.setSessions(homeA, rowsA);
+
+    const releaseHung: Array<() => void> = [];
+    let silentSecondaryRequests = 0;
+    h.setResponder(async (input, init) => {
+        const url = new URL(String(input));
+        if (url.origin === homeB.serverUrl) {
+            silentSecondaryRequests += 1;
+            return await new Promise<Response | null>((_resolve, reject) => {
+                const abort = () => reject(new DOMException('Aborted', 'AbortError'));
+                if (init?.signal?.aborted) {
+                    abort();
+                    return;
+                }
+                init?.signal?.addEventListener('abort', abort, { once: true });
+                releaseHung.push(abort);
+            });
+        }
+        if (url.pathname === '/v1/features' || url.pathname === '/v1/features/authenticated') {
+            return Response.json(createRootLayoutFeaturesResponse({
+                features: { sessions: { enabled: true, filteredListing: { enabled: true } } },
+            }));
+        }
+        if (url.pathname === '/v2/sessions/query') {
+            return Response.json({
+                sessions: rowsA, nextCursor: null, hasNext: false,
+                attentionNextCursor: null, attentionHasNext: false,
+            });
+        }
+        if (url.pathname === '/v1/discussions') return Response.json({ discussions: [], nextCursor: null });
+        if (url.pathname === '/v1/reviews/list') return Response.json({ items: [], cursor: null });
+        return null;
+    });
+
+    const filters = createSessionListViewFilterDefaults({ scope: 'my_work' });
+    const homes = buildSessionListFilterQueryHomes(filters, {
+        storage: 'active', includeInactive: false, mountedHomeServerIds: selected,
+    });
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    let latestPresentation: ReturnType<typeof resolveSessionListQueryPresentation> | null = null;
+    let latestEmptyLine: ReturnType<typeof resolveSessionListViewEmptyState> | null = null;
+    let mixedStates: ReturnType<typeof useMyWorkSources>['snapshots'] = [];
+    const statusesFor = (serverId: string) => Object.fromEntries(mixedStates
+        .filter(({ source }) => source.binding.serverId === serverId)
+        .map(({ kind, snapshot }) => [kind, snapshot.status]));
+
+    function Sessions() {
+        const { query } = useVisibleSessionListSourceState({ queryHomes: homes });
+        mixedStates = useMyWorkSources(selected, { active: true, discussions: true, reviews: true }).snapshots;
+        const rows = selected.flatMap(serverId =>
+            (query.byServerId[serverId] ?? []).flatMap(item => item.type === 'session' ? [item] : []));
+        latestPresentation = resolveSessionListQueryPresentation({
+            selectedServerIds: selected, statesByServerId: query.statesByServerId,
+            coverageComplete: query.coverageComplete, retainedRowCount: rows.length,
+        });
+        latestEmptyLine = resolveSessionListViewEmptyState({
+            presentation: latestPresentation, visibleSessionCount: rows.length, filters, defaults: filters,
+            viewContext: { kind: 'global' }, includeInactive: false, hasHiddenInactiveSessions: false,
+        });
+        return <>{rows.map(row => <span key={row.sessionId}>{row.sessionId}</span>)}</>;
+    }
+
+    try {
+        await h.startFocused();
+        const { ConcurrentSessionCacheRuntime } = await import('@/auth/context/AuthContext');
+        await React.act(async () => { root.render(<ConcurrentSessionCacheRuntime><Sessions /></ConcurrentSessionCacheRuntime>); });
+        await vi.waitFor(async () => {
+            await React.act(async () => {});
+            expect(container.textContent).toContain('healthy-primary-session');
+            expect(statusesFor(homeA.id)).toEqual({ discussions: 'ready', reviews: 'ready' });
+            expect(latestPresentation).toEqual({ kind: 'refreshing', retainedRows: true });
+            expect(latestEmptyLine).toEqual({ mode: 'status', titleKey: 'sessionsList.queryUpdatingTitle', descriptionKey: null, action: null });
+        }, { timeout: 5_000 });
+        expect(silentSecondaryRequests).toBeGreaterThan(0);
+        expect(statusesFor(homeB.id)).toEqual({ discussions: 'loading', reviews: 'loading' });
+        expect(h.requests('/v2/sessions/query').filter(r => r.url.origin === homeB.serverUrl)).toHaveLength(0);
+    } finally {
+        for (const abort of releaseHung) abort();
+        await React.act(async () => { root.unmount(); });
+        (await import('@/sync/ops/discussions/discussionRepositoryRegistry')).clearDiscussionRepositoryRegistryForTests();
+        container.remove();
+    }
+}, 30_000);
