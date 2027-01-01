@@ -324,6 +324,7 @@ async function restorePortableFixture(requestedService = service, homeClient = f
     let forgetDiscoveredAttempt = false;
     let promotionsFromHome = false;
     let vendorResults: Readonly<Record<string, unknown>> | undefined;
+    let machineAnswer: ((machineId: string, method: string, params: unknown) => unknown) | undefined;
     let machineReads = 0;
     let machineRpcs = 0;
     const machineRpcMethods: string[] = [];
@@ -375,6 +376,9 @@ async function restorePortableFixture(requestedService = service, homeClient = f
                         ok: false, error: 'RPC target unavailable', errorCode: 'target_unavailable', effectAttempted: false,
                         machineAvailabilityDiagnostic: { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' },
                     };
+                    const separator = payload.method.indexOf(':');
+                    const answer = machineAnswer?.(payload.method.slice(0, separator), payload.method.slice(separator + 1), payload.params);
+                    if (answer !== undefined) return { ok: true, result: answer };
                     throw new Error('Account setup must not invoke Machine RPC');
                 }
                 return { ok: true };
@@ -488,6 +492,7 @@ async function restorePortableFixture(requestedService = service, homeClient = f
     machineReads = 0;
     return { accountId, credentials, serverId, serverIdentityId, transactions, paths, promotions, vendorRequests, vendorCredentialMatches, machineRpcMethods, forgetOnNextDiscovery() { forgetDiscoveredAttempt = true; },
         answerPromotionsFromHome() { promotionsFromHome = true; },
+        answerMachines(answer: NonNullable<typeof machineAnswer>) { machineAnswer = answer; },
         answerVendor(results: Readonly<Record<string, unknown>>) { vendorResults = results; },
         get creates() { return creates; },
         get machineReads() { return machineReads; }, get machineRpcs() { return machineRpcs; } };
@@ -2354,6 +2359,111 @@ it.each([
             expect(option?.props.disabled ?? option?.props.accessibilityState?.disabled ?? option?.props['aria-disabled']).not.toBe(true);
         }
         expect(fixture.creates).toBe(0);
+    } finally { await screen.unmount(); }
+}));
+
+/** An Anthropic key account whose Replace signs in on a Machine, and the Machines' own answers to it. */
+async function restoreAnthropicReplaceFixture(machinePresence: 'online' | 'mixed') {
+    const anthropic = { pluginId: claude.pluginId, localId: 'anthropic' };
+    const fixture = await restorePortableFixture(anthropic, false, undefined, machinePresence);
+    const profile = QualifiedConnectedAccountProfileV4Schema.parse({
+        ref: { service: anthropic, accountId: 'anthropic-2' }, authenticationModeId: 'api-key', accessMode: 'apiKey',
+        revisionSemantics: 'revisioned', status: 'connected', credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS',
+        configurationReady: true, configurationRevision: null,
+    });
+    homes.answer(fixture.serverId, '/v4/connect/qualified/accounts', { body: { service: anthropic, accounts: [profile] } });
+    homes.answer(fixture.serverId, 'GET /v4/connect/qualified/credential', { body: QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({
+        ref: profile.ref, authenticationModeId: 'api-key', revisionSemantics: 'revisioned',
+        credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS', configurationRevision: null,
+        content: { t: 'plain', v: { v: 1, values: { token: 'sk-ant-fixture-saved' } } },
+        metadata: { kind: 'token', providerIdentity: {}, scopes: [] },
+        health: { v: 1, status: 'connected' },
+    }) });
+    await publishPortableProfile(fixture.serverId, [profile]);
+    const anthropicDescriptor = CLAUDE_MANIFEST.contributes.connectedAccountDescriptors?.find(row => row.id === anthropic.localId);
+    if (!anthropicDescriptor) throw new Error('Missing Anthropic declaration');
+    const begun: string[] = [];
+    const answered: string[] = [];
+    fixture.answerMachines((machineId, method, params) => {
+        const { command } = params as { command: { operation: string } };
+        answered.push(machineId);
+        if (method === CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD) return command.operation === 'listPendingAttempts'
+            ? { status: 'pendingAttempts', attempts: [] }
+            : { status: 'described', service: anthropic, descriptor: anthropicDescriptor, occurrenceId: 'occurrence-1',
+                sourceCustody: { kind: 'managed', immutableGenerationId: 'artifact-1', installSource: 'npm' },
+                accounts: [profile], operationTransport: { kind: 'v4' } };
+        if (method !== CONNECTED_ACCOUNT_AUTHENTICATION_COMMAND_RPC_METHOD || command.operation !== 'beginReconnect') return undefined;
+        begun.push(machineId);
+        return { status: 'awaitingManual', attemptId: `attempt-${begun.length}` };
+    });
+    const { getServerProfileById, resolveServerProfileScopeId } = await import('@/sync/domains/server/serverProfiles');
+    const home = getServerProfileById(fixture.serverId);
+    if (!home) throw new Error('Missing fixture Home');
+    const { publishMachineActivityForTest } = await import('@/dev/testkit/harness/machinePresence');
+    const { storage } = await import('@/sync/domains/state/storageStore');
+    const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+    const scope = captureActiveServerAccountScopeLifetime()!.scope;
+    return { anthropic, fixture, begun, answered, scope,
+        target: (machineId: string) => ({ serverIdentityId: resolveServerProfileScopeId(home), machineId }),
+        publishOnline: (online: readonly string[]) => act(async () => {
+            for (const id of ['online-controller-a', 'online-controller-b']) {
+                const active = online.includes(id);
+                publishMachineActivityForTest([storage.getState().machines[id]!], { active, activeAt: active ? Date.now() : 0 });
+            }
+        }) };
+}
+
+it.each([
+    { others: 'online', next: 'another' }, { others: 'online', next: 'same' }, { others: 'offline', next: 'same' },
+] as const)('asks for a Machine when the open Replace form loses its own and keeps the typed key (others: $others, next: $next)', ({ others, next }) => withPortableSheetBrowser(async () => {
+    const { anthropic, fixture, begun, answered, target, publishOnline } = await restoreAnthropicReplaceFixture('online');
+    const [chosen, other] = ['online-controller-a', 'online-controller-b'] as const;
+    const screen = await renderScreen(<PortableSetup credentials={fixture.credentials} service={anthropic} connectSheet
+        initialTarget={target(chosen)} reconnectAccountId="anthropic-2" onCancel={() => {}} />);
+    const key = 'sk-ant-typed-before';
+    const field = () => screen.findHostByTestId('connected-account-manual:token');
+    const shows = (run: () => void) => vi.waitFor(async () => { await flushHookEffects(); run(); }, { timeout: 10_000 });
+    try {
+        await shows(() => expect(field(), screen.getTextContent()).not.toBeNull());
+        expect(begun).toEqual([chosen]);
+        await act(async () => screen.changeTextByTestId('connected-account-manual:token', key));
+        await publishOnline(others === 'online' ? [other] : []);
+        await shows(() => expect(screen.getTextContent()).toContain(t(others === 'online'
+            ? 'connectedServicesSettings.setupChooseMachine' : 'connectedServices.errors.browserSignInMachineUnavailable')));
+        expect(field()).toBeNull();
+        expect(screen.findHostByTestId('connected-service-setup-target.chip')).not.toBeNull();
+        const retry = 'connected-account-browser-machine-unavailable:retry';
+        if (others === 'offline') {
+            const before = answered.length;
+            await screen.pressByTestIdAsync(retry);
+            await shows(() => expect(answered.length).toBeGreaterThan(before));
+        } else expect(screen.findHostByTestId(retry)).toBeNull();
+        if (next === 'another') {
+            await openMachineChoices(screen);
+            await screen.pressByTestIdAsync(`connected-service-setup-target.picker-option:${other}`);
+        } else await publishOnline([chosen, other]);
+        await shows(() => expect(field()?.props.value, screen.getTextContent()).toBe(key));
+        expect(begun.at(-1)).toBe(next === 'another' ? other : chosen);
+        expect(screen.findHostByTestId('connected-account:error')).toBeNull();
+    } finally { await screen.unmount(); }
+}));
+
+it.each(['named', 'remembered'] as const)('never starts Replace on a Machine somebody else shares (%s)', source => withPortableSheetBrowser(async () => {
+    const { anthropic, fixture, begun, answered, scope, target } = await restoreAnthropicReplaceFixture('mixed');
+    const shared = target('online-controller-b');
+    const { rememberMachineAdministrationTargetObservation } = await import('@/sync/domains/state/machineAdministrationUiState');
+    if (source === 'remembered') rememberMachineAdministrationTargetObservation(scope, MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.connectedAccounts, shared);
+    const screen = await renderScreen(<PortableSetup credentials={fixture.credentials} service={anthropic} connectSheet
+        {...(source === 'named' ? { initialTarget: shared } : {})} reconnectAccountId="anthropic-2" onCancel={() => {}} />);
+    try {
+        await vi.waitFor(async () => {
+            await flushHookEffects();
+            // The person's only own Machine takes an automatic choice over; a caller's choice is asked again.
+            if (source === 'remembered') expect(begun, screen.getTextContent()).toEqual(['online-controller-a']);
+            else expect(screen.getTextContent()).toContain(t('connectedServicesSettings.setupChooseMachine'));
+        }, { timeout: 10_000 });
+        expect(screen.getTextContent()).not.toContain(t('connectedServices.errors.browserSignInMachineCustodianRequired'));
+        expect(answered).not.toContain('online-controller-b');
     } finally { await screen.unmount(); }
 }));
 

@@ -8296,6 +8296,8 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         actionMethodUnavailable: '請在目標機器上更新 Happier 以建立新工作階段。',
         sessionTimeout: '工作階段啟動逾時。機器可能執行緩慢或守護程序可能無回應。',
         notConnectedToServer: '未連線到伺服器。請檢查您的網路連線。',
+        accountSettingsUnavailableBody:
+            '無法載入你的設定，因此沒有啟動任何內容。請檢查網路連線後再試一次。',
         daemonRpcUnavailableBody:
             'Happier 無法連線到此機器上的守護程序。它可能離線、仍在啟動，或與伺服器中斷連線。',
         launchStillPendingTitle: '工作階段仍在啟動',

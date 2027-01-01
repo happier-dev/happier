@@ -284,7 +284,7 @@ type ConnectedAccountServiceControllerProps = Readonly<{
         ReturnType<typeof useProjectedConnectedServicesRegistry>;
     activeServer: ReturnType<typeof useActiveServerSnapshot>;
     targetSelection: MachineAdministrationTargetSelectionV1;
-    onMachineRequirementChange?: (required: boolean, availability?: MachineAdministrationTargetSelectorProps['resolveCandidateAvailability']) => void;
+    onMachineRequirementChange?: (required: boolean, availability?: MachineAdministrationTargetSelectorProps['resolveCandidateAvailability'], ownMachines?: boolean) => void;
     localizePluginText: PluginLocalizedTextResolver;
     navigation: unknown;
     /**
@@ -315,7 +315,7 @@ export type ConnectedAccountSetupPanelIntent = Readonly<{
     credentialKinds?: readonly ConnectedServiceCredentialKind[];
     onModeChange?: (modeId: string) => void;
     /** The registered selected mode, not its display kind, decides Machine demand. */
-    onMachineRequirementChange?: (required: boolean, availability?: MachineAdministrationTargetSelectorProps['resolveCandidateAvailability']) => void;
+    onMachineRequirementChange?: (required: boolean, availability?: MachineAdministrationTargetSelectorProps['resolveCandidateAvailability'], ownMachines?: boolean) => void;
     /** Cancel was pressed: the sign-in has already left; the panel steps back or closes. */
     onCancel?: () => void;
     /**
@@ -423,7 +423,7 @@ const ConnectedAccountServiceController = React.memo(
     // Pending replies omit the already issued code. Keep only that display projection for the
     // same attempt; the daemon response remains the lifecycle authority.
     const deviceCodeRef = React.useRef<Extract<ConnectedAccountAttemptResponse, { status: 'awaitingDeviceAuthorization' }> | null>(null);
-    // Keep the submitted values in this flow while a refusal replaces the editor.
+    // Keep the form's values in this flow while a refusal, or the wait for a Machine, replaces the editor.
     // Only the queued phase owes a credential submission when its attempt becomes ready.
     const submittedManualDraftRef = React.useRef<Readonly<Parameters<React.ComponentProps<typeof ConnectedAccountManualForm>['onSubmit']>[0] & {
         selectedTarget: MachineAdministrationTargetSelectionV1['selectedTarget'];
@@ -646,7 +646,9 @@ const ConnectedAccountServiceController = React.memo(
         ? selectedMachineId : '';
     const browserMachineInventoryLoading = browserRequiresMachine && !machineId && !attempt && !configuration
         && !hasSupportedBrowserMachine && targetSelection.inventoryStatus === 'loading';
-    const browserMachineUnavailableCode = !browserMachineInventoryLoading && !machineId && !attempt && !configuration
+    // An open key form can't go on without its Machine: the step asks for one, as it does before the form opens.
+    const formAwaitsMachine = attempt?.status === 'awaitingManual' && machineRequired && !machineId;
+    const browserMachineUnavailableCode = !browserMachineInventoryLoading && !machineId && (!attempt || formAwaitsMachine) && !configuration
         && signInRunsOnMachine && accountAuthenticationModes?.status === 'available'
         ? waitingBrowserMachineSupport ?? (browserRequiresMachine ? accountAuthenticationModes.machineUnavailableCode : undefined) : undefined;
     // A Machine change retires native work, but cannot retire a portable Account attempt.
@@ -661,9 +663,12 @@ const ConnectedAccountServiceController = React.memo(
                 && accountServiceDescription.current?.machineId === machineId ? accountDescription : null
         : accountDescription;
     React.useEffect(() => {
-        controllerProps.onMachineRequirementChange?.(machineRequired || machineInstallationPending, machineInstallationPending ? undefined : browserMachineAvailability);
-        controllerProps.panel?.onMachineRequirementChange?.(machineRequired || machineInstallationPending, machineInstallationPending ? undefined : browserMachineAvailability);
-    }, [controllerProps.onMachineRequirementChange, controllerProps.panel?.onMachineRequirementChange, machineRequired, machineInstallationPending, browserMachineAvailability]);
+        const availability = machineInstallationPending ? undefined : browserMachineAvailability;
+        // Only its owner can run a browser's sign-in on a Machine.
+        const ownMachines = browserRequiresMachine && !machineInstallationPending;
+        controllerProps.onMachineRequirementChange?.(machineRequired || machineInstallationPending, availability, ownMachines);
+        controllerProps.panel?.onMachineRequirementChange?.(machineRequired || machineInstallationPending, availability, ownMachines);
+    }, [browserRequiresMachine, controllerProps.onMachineRequirementChange, controllerProps.panel?.onMachineRequirementChange, machineRequired, machineInstallationPending, browserMachineAvailability]);
     React.useEffect(() => {
         if (accountDirectMode || !accountServiceDescription.current) return;
         const diagnostic = accountDescriptionResponse?.status === 'unavailable'
@@ -764,8 +769,6 @@ const ConnectedAccountServiceController = React.memo(
         flowGenerationRef.current += 1;
         discoveredScopeRef.current = null;
         deviceCodeRef.current = null;
-        // A queued first submit may still be waiting for its selected Machine.
-        if (!submittedManualDraftRef.current?.queued) setSubmittedManualDraft(null);
         panelStartedRef.current = false;
         setDescribedOperation(null);
         setAttempt(null);
@@ -1348,7 +1351,8 @@ const ConnectedAccountServiceController = React.memo(
                 await beginIntent(pendingIntent);
                 return;
             }
-            const recoverableAttemptId = attempt && 'attemptId' in attempt
+            // The form waits for its Machine, not its attempt for an answer: Retry asks for the Machine.
+            const recoverableAttemptId = !formAwaitsMachine && attempt && 'attemptId' in attempt
                 ? attempt.attemptId
                 : null;
             if (recoverableAttemptId && serverId) {
@@ -1376,7 +1380,7 @@ const ConnectedAccountServiceController = React.memo(
         } finally {
             if (isControllerCurrent()) setRetryingDescription(false);
         }
-    }, [acceptAttemptResponse, accountLifetime, assertCapturedAccountCurrent, attempt, beginIntent, cancelDiscardedAttempt, errorPhase, executeAction, expectedActiveServer, isControllerCurrent, getLifecycleSignal,
+    }, [acceptAttemptResponse, accountLifetime, assertCapturedAccountCurrent, attempt, beginIntent, cancelDiscardedAttempt, errorPhase, executeAction, expectedActiveServer, formAwaitsMachine, isControllerCurrent, getLifecycleSignal,
         pendingIntent, refreshDescription, retryingDescription, serverId]);
 
     const registryModes = accountDescriptionResponse && accountDescriptionResponse.status !== 'described'
@@ -1508,13 +1512,19 @@ const ConnectedAccountServiceController = React.memo(
         void saveConfiguration({ values: configuration.configuration.values, secretValues: {} }, { settingsStep: false });
     }, [configuration, configurationNeedsNoInput, saveConfiguration]);
 
+    const keepManualDraft = useEventCallback((draft: Parameters<NonNullable<React.ComponentProps<typeof ConnectedAccountManualForm>['onDraftChange']>>[0]) => {
+        if (activeMode?.kind !== 'manual' || submittedManualDraftRef.current?.queued) return;
+        submittedManualDraftRef.current = { ...draft, selectedTarget: targetSelection.selectedTarget,
+            queued: false, descriptorFields: activeMode.fields };
+    });
     const continueSubmittedManualDraft = useEventCallback(() => {
         const draft = submittedManualDraftRef.current;
         if (busy || !draft?.queued) return;
         if (machineRequired
             && (draft.selectedTarget?.serverIdentityId !== targetSelection.selectedTarget?.serverIdentityId
                 || draft.selectedTarget?.machineId !== targetSelection.selectedTarget?.machineId)) {
-            setSubmittedManualDraft(null);
+            // The values stay in the form; sending them to another Machine is the person's press.
+            setSubmittedManualDraft({ ...draft, queued: false });
             return;
         }
         if (!attempt && !configuration && !pendingIntent && !errorCode && panelIntent?.kind === 'add'
@@ -1845,7 +1855,7 @@ const ConnectedAccountServiceController = React.memo(
         testID="connected-account-browser-machine-unavailable"
         size="line" kind={browserMachineUnavailableCode === BROWSER_SIGN_IN_MACHINE_RECONNECTING ? 'loading' : 'unavailable'}
         title={browserMachineRequirementMessage}
-        action={errorCode && errorPhase === 'load' && !hasOnlineBrowserMachine ? {
+        action={(formAwaitsMachine || errorCode && errorPhase === 'load') && !hasOnlineBrowserMachine ? {
             label: t('common.retry'),
             testID: 'connected-account-browser-machine-unavailable:retry',
             busy: retryingDescription,
@@ -2091,6 +2101,7 @@ const ConnectedAccountServiceController = React.memo(
                     localize={localizeServiceText}
                     fields={activeMode.fields}
                     initialDraft={submittedManualDraftRef.current ?? undefined}
+                    onDraftChange={keepManualDraft}
                     // Without it the form takes a new key only: a sign-in accepts a saved key just for the fields its service links.
                     accountLifetime={(!accountDirectMode || panelIntent?.kind === 'add') && 'scope' in accountLifetime
                         && listConnectedAccountSecretCredentialKeysV1(activeMode).size > 0 ? accountLifetime : undefined}
@@ -2406,7 +2417,7 @@ const ConnectedAccountServiceController = React.memo(
                         onPress: () => presentMachineAddSheet({ serverId, purpose: 'machine', onUseMachine: () => {} }) }} />
             </>
         ) : machineRequirement;
-        const panelFlow = installation ?? (browserMachineUnavailableCode ? machineRequirementStep : choosingMethod ? activeMode?.kind === 'manual' ? renderFlow(true) : methodStart : (hasAccountDirectSetup || hasPortableAuthenticationModes) && machineRequired && !machineId && !attempt && !configuration ? machineRequirement : flowActive ? renderFlow(true) : awaitsMachineChoice ? machineRequirement : methodStart);
+        const panelFlow = installation ?? (browserMachineUnavailableCode ? machineRequirementStep : choosingMethod ? activeMode?.kind === 'manual' ? renderFlow(true) : methodStart : (hasAccountDirectSetup || hasPortableAuthenticationModes) && machineRequired && !machineId && !attempt && !configuration || formAwaitsMachine ? machineRequirement : flowActive ? renderFlow(true) : awaitsMachineChoice ? machineRequirement : methodStart);
         return (
             <>
             <ConnectedAccountActionApprovalNotice execution={actionExecution} testID="connected-account-approval-pending" />
@@ -2538,7 +2549,10 @@ const ConnectedAccountServiceController = React.memo(
                                 service: account.ref.service,
                                 account: account.ref,
                                 intent: 'reconnect',
-                                initialMachineTarget: targetSelection.selectedTarget,
+                                // Somebody else's Machine can't run this sign-in, so the sheet starts from its own choice.
+                                ...(browserRequiresMachine && targetSelection.pickerRows.some(row => row.machine.isShared
+                                    && targetSelection.selectedTarget && machineAdministrationTargetsEqual(row.candidate.target, targetSelection.selectedTarget))
+                                    ? {} : { initialMachineTarget: targetSelection.selectedTarget }),
                             }).then(result => {
                                 if (result.kind === 'connected' && result.account.accountId === account.ref.accountId && isControllerCurrent()) {
                                     return refreshDescription();

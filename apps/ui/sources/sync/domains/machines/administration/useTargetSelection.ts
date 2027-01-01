@@ -370,7 +370,9 @@ export function useMachineAdministrationTargetSelection(
     );
     const allowSoleCandidate = enabled && areMachineAdministrationInventoriesKnown(snapshots)
         && options.allowSoleCandidate !== false && !initialTargetPending
-        && requestedTarget === null;
+        // An automatic choice of somebody else's Machine is replaced; a person's own choice is theirs to change.
+        && (requestedTarget === null || storedTarget === null
+            && !readMachineAdministrationTargetPreferenceFromDevice(expectedSettingsScope, selectionKey));
     const targetInventoryStatus = storedTarget ? readMachineInventoryStatus(snapshots, storedTarget.serverIdentityId) : undefined;
     const targetState = React.useMemo(() => resolveMachineAdministrationTargetState({
         storedTarget,

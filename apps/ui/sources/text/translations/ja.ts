@@ -10070,6 +10070,8 @@ localTailscale: {
       "セッションの開始がタイムアウトしました。マシンが遅いか、デーモンが応答していない可能性があります。",
     notConnectedToServer:
       "サーバーに接続されていません。インターネット接続を確認してください。",
+    accountSettingsUnavailableBody:
+      "設定を読み込めなかったため、何も開始していません。接続を確認して、もう一度お試しください。",
     daemonRpcUnavailableBody:
       "このマシン上のデーモンに接続できません。オフライン、起動中、またはサーバーから切断されている可能性があります。",
     launchStillPendingTitle: "起動処理はまだ進行中です",

@@ -25,6 +25,8 @@ type Options = Readonly<{
     initialMachineTarget?: MachineAdministrationTargetV1 | null;
     /** The Connect sheet renders the Machine chooser; every other reader acts on the stored choice only. */
     machineChoices?: boolean;
+    /** The shown sign-in runs only on the person's own Machines. */
+    ownMachines?: boolean;
 }>;
 
 const selectPurposeBindings = (snapshot: ConnectedAccountCatalogValueSnapshot<'purposes'>) => snapshot.value;
@@ -47,6 +49,7 @@ export function useConnectedServicesAgents(options: Options) {
     const defaultTargetSelection = useMachineAdministrationTargetSelection(MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.connectedAccounts, {
         enabled: acquire && options.targetSelection === undefined,
         rows: options.machineChoices ? 'choices' : 'selected',
+        ...(options.ownMachines ? { machines: 'own' as const } : {}),
         ...(options.initialMachineTarget !== undefined ? { initialTarget: options.initialMachineTarget } : {}),
     });
     const targetSelection = options.targetSelection ?? defaultTargetSelection;

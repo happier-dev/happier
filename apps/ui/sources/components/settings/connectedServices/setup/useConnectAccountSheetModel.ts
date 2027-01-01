@@ -54,9 +54,10 @@ export function useConnectAccountSheetModel(request: ConnectSheetAccountRequest,
         setTarget({ kind: 'service', serviceKey: buildQualifiedPluginContributionKey(repairing.ref.service) });
     }
     const [machineDemand, setMachineDemand] = React.useState<Readonly<{ key: string; required: boolean;
-        availability?: MachineAdministrationTargetSelectorProps['resolveCandidateAvailability'] }> | null>(null);
+        availability?: MachineAdministrationTargetSelectorProps['resolveCandidateAvailability']; ownMachines?: boolean }> | null>(null);
     // A chosen service is the shown one, so its machine demand is read before the catalog resolves the target.
-    const chosenNeedsMachine = machineDemand?.key === JSON.stringify([viewer, chosenTarget]) && machineDemand.required;
+    const chosenDemand = machineDemand?.key === JSON.stringify([viewer, chosenTarget]) ? machineDemand : null;
+    const chosenNeedsMachine = chosenDemand?.required === true;
     // Only a Machine publishes some services; without its answer the sheet has no method to show or to report a demand.
     const projectedRegistry = useProjectedConnectedServicesRegistry();
     const registry = purposeSetup.registry ?? request.registry;
@@ -65,6 +66,7 @@ export function useConnectAccountSheetModel(request: ConnectSheetAccountRequest,
     const { indexModel, targetSelection } = useConnectedServicesIndex({
         agents: chosenNeedsMachine || chosenUnpublished || chosenTarget.kind === 'catalog' ? 'load' : 'cached', registry, accountInventory: request.accountInventory,
         targetSelection: request.targetSelection, initialMachineTarget: request.initialMachineTarget, machineChoices: true,
+        ownMachines: chosenDemand?.ownMachines,
         // A flow opened from the full catalog can go back to it after choosing a service.
         serviceKey: chosenTarget.kind !== 'catalog' && (request.service || request.account || request.purposeRequest)
             ? chosenTarget.serviceKey : undefined });
@@ -75,9 +77,9 @@ export function useConnectAccountSheetModel(request: ConnectSheetAccountRequest,
     const demandKey = JSON.stringify([viewer, target]);
     const machineRequired = machineDemand?.key === demandKey ? machineDemand.required : false;
     const machineAvailability = machineDemand?.key === demandKey ? machineDemand.availability : undefined;
-    const onMachineRequirementChange = React.useCallback((required: boolean, availability?: MachineAdministrationTargetSelectorProps['resolveCandidateAvailability']) => setMachineDemand(current =>
-        current?.key === demandKey && current.required === required && current.availability === availability
-            ? current : { key: demandKey, required, availability }), [demandKey]);
+    const onMachineRequirementChange = React.useCallback((required: boolean, availability?: MachineAdministrationTargetSelectorProps['resolveCandidateAvailability'], ownMachines?: boolean) => setMachineDemand(current =>
+        current?.key === demandKey && current.required === required && current.availability === availability && current.ownMachines === ownMachines
+            ? current : { key: demandKey, required, availability, ownMachines }), [demandKey]);
     const selectedService = React.useMemo(() => target.kind === 'catalog' ? null : parseQualifiedPluginContributionKey(target.serviceKey), [target]);
     const services = React.useMemo(() => selectedService ? [selectedService]
         : request.service ? [request.service] : purposeSetup.declaration?.serviceRefs,

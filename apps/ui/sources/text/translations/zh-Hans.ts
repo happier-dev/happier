@@ -9456,6 +9456,8 @@ export const zhHans: TranslationStructure = {
     actionMethodUnavailable: "请在目标机器上更新 Happier 以创建新会话。",
     sessionTimeout: "会话启动超时。机器可能运行缓慢或守护进程可能无响应。",
     notConnectedToServer: "未连接到服务器。请检查您的网络连接。",
+    accountSettingsUnavailableBody:
+      "无法加载你的设置，因此没有启动任何内容。请检查网络连接后重试。",
     daemonRpcUnavailableBody:
       "Happier 无法连接到此机器上的守护进程。它可能离线、仍在启动，或与服务器断开连接。",
     launchStillPendingTitle: "会话仍在启动",

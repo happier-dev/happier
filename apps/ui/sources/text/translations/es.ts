@@ -9742,6 +9742,8 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
       "El inicio de sesión expiró. La máquina puede ser lenta o el daemon puede no estar respondiendo.",
     notConnectedToServer:
       "No conectado al servidor. Verifica tu conexión a internet.",
+    accountSettingsUnavailableBody:
+      "No se ha podido cargar tu configuración, así que no se ha iniciado nada. Comprueba tu conexión y vuelve a intentarlo.",
     daemonRpcUnavailableBody:
       "Happier no puede comunicarse con el daemon en esta máquina. Puede estar sin conexión, iniciándose o desconectado del servidor.",
     launchStillPendingTitle: "El inicio sigue en curso",

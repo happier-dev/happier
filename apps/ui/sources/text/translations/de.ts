@@ -9698,6 +9698,8 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
         actionMethodUnavailable: 'Aktualisiere Happier auf dem Zielrechner, um eine neue Session anzulegen.',
         sessionTimeout: 'Zeitüberschreitung beim Start der Session. Der Rechner ist womöglich langsam oder der Daemon antwortet nicht.',
         notConnectedToServer: 'Keine Verbindung zum Server. Prüfe deine Internetverbindung.',
+        accountSettingsUnavailableBody:
+            'Deine Einstellungen konnten nicht geladen werden, deshalb wurde nichts gestartet. Prüfe deine Verbindung und versuche es erneut.',
         daemonRpcUnavailableBody:
             'Happier erreicht den Daemon auf diesem Rechner nicht. Er ist womöglich offline, startet noch oder ist vom Server getrennt.',
         launchStillPendingTitle: 'Start läuft noch',

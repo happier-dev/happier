@@ -9840,6 +9840,8 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
       "Tempo limite de inicialização da sessão esgotado. A máquina pode estar lenta ou o daemon pode não estar respondendo.",
     notConnectedToServer:
       "Não conectado ao servidor. Verifique sua conexão com a internet.",
+    accountSettingsUnavailableBody:
+      "Não foi possível carregar suas configurações, então nada foi iniciado. Verifique sua conexão e tente novamente.",
     daemonRpcUnavailableBody:
       "O Happier não consegue acessar o daemon nesta máquina. Ele pode estar offline, iniciando ou desconectado do servidor.",
     launchStillPendingTitle: "A inicialização ainda está em andamento",

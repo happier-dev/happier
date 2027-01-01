@@ -1022,7 +1022,10 @@ export function useCreateNewSession(params: Readonly<{
         { accountSettingsSyncStatus: ['lastSyncedAt'] });
     // The Settings response can settle before React commits the composer that reads it.
     React.useLayoutEffect(() => {
-        if (settingsReceived) openingSettingsCommit.current?.(true);
+        if (!settingsReceived || !openingSettingsCommit.current) return;
+        // The start that follows is a launch of its own: it opens on the draft these settings completed.
+        latestParamsRef.current.setIsCreating(false);
+        openingSettingsCommit.current(true);
     }, [settingsReceived]);
     React.useLayoutEffect(() => () => openingSettingsCommit.current?.(false), [
         params.draftId, params.draftScope?.serverId, params.draftScope?.accountId,
@@ -1078,6 +1081,8 @@ export function useCreateNewSession(params: Readonly<{
         if (openingSettings) {
             const originalDraft = current;
             createInFlightRef.current = true;
+            setLaunchFailure(null);
+            current.setIsCreating(true);
             const committed = new Promise<boolean>(resolve => { openingSettingsCommit.current = resolve; });
             try {
                 const ready = await Promise.race([committed, openingSettings.then(
@@ -1108,6 +1113,7 @@ export function useCreateNewSession(params: Readonly<{
             } finally {
                 openingSettingsCommit.current = null;
                 createInFlightRef.current = false;
+                if (mountedRef.current) latestParamsRef.current.setIsCreating(false);
             }
         }
         if (launchesSession && current.reviewHandover && current.managedMachineSelection) {

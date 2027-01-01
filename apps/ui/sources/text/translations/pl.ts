@@ -9582,6 +9582,8 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
       "Przekroczono czas uruchamiania sesji. Maszyna może działać wolno lub daemon może nie odpowiadać.",
     notConnectedToServer:
       "Brak połączenia z serwerem. Sprawdź połączenie internetowe.",
+    accountSettingsUnavailableBody:
+      "Nie udało się wczytać Twoich ustawień, więc nic nie uruchomiono. Sprawdź połączenie i spróbuj ponownie.",
     daemonRpcUnavailableBody:
       "Happier nie może połączyć się z demonem na tej maszynie. Może być offline, w trakcie uruchamiania lub odłączony od serwera.",
     launchStillPendingTitle: "Uruchamianie nadal trwa",

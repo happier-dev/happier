@@ -7666,11 +7666,18 @@ describe('multi-Home Session creation composition', () => {
                 if (choice === 'omitted') panel().handleCreateSession();
             });
             expect(sessionSpawnCalls()).toHaveLength(0);
+            // The press shows at once, for the whole wait, as the start itself does.
+            const input = () => screen.findByType(AgentInput).props;
+            expect(input().isSending).toBe(true);
+            expect(screen.findHostByTestId(send)?.props.accessibilityState?.disabled).toBe(true);
             releaseSettings.resolve();
             if (choice === 'failure') {
                 await vi.waitFor(() => expect(screen.findHostByTestId('new-session-start-failure-details')).toBeTruthy());
                 expect(composerText(screen.findByType(AgentInput))).toBe('Start a pooled review');
                 expect(sessionSpawnCalls()).toHaveLength(0);
+                expect(input().isSending).toBe(false);
+                expect(screen.getTextContent()).toContain('newSession.accountSettingsUnavailableBody');
+                expect(screen.getTextContent()).not.toContain('account_settings_unavailable');
                 await screen.pressByTestIdAsync('new-session-start-failure-details');
                 expect(modalBoundary.alert).toHaveBeenCalledWith('approvals.technicalDetails',
                     expect.stringContaining('account_settings_unavailable'));

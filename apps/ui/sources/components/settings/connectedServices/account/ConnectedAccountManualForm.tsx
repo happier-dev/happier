@@ -97,6 +97,8 @@ type ConnectedAccountManualFormProps = Readonly<{
     onCancel?: () => void;
     /** Why the last submission failed, shown above the submit button; `resubmit` sends the values on screen again. */
     renderFailure?: (resubmit: () => void) => React.ReactNode;
+    /** Values on screen, for a host that takes the form away while its Machine is gone and shows it again. */
+    onDraftChange?: (draft: ConnectedAccountManualDraft) => void;
     onSubmit(input: Readonly<ConnectedAccountManualDraft & {
         configuration?: ConnectedAccountConfigurationSubmission;
     }>): Promise<boolean | void> | boolean | void;
@@ -183,6 +185,12 @@ function ConnectedAccountManualFormBody(props: ConnectedAccountManualFormProps) 
         () => props.initialDraft?.selectedSecrets ?? {},
     );
     const [displayName, setDisplayName] = React.useState(() => props.initialDraft?.displayName ?? '');
+    const { onDraftChange } = props;
+    React.useEffect(() => onDraftChange?.({
+        fields: draft,
+        ...(Object.keys(selectedSecrets).length > 0 ? { selectedSecrets } : {}),
+        ...(displayName ? { displayName } : {}),
+    }), [draft, selectedSecrets, displayName, onDraftChange]);
     const [revealed, setRevealed] = React.useState(false);
     // New key | Saved key: offered only when the Account has a saved secret to pick; one of the two at a time.
     const hasOwnedSavedSecret = useHasOwnedSavedSecretReference(props.accountLifetime?.scope ?? null);

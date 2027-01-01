@@ -9562,6 +9562,8 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
       "Le démarrage de la session a expiré. La machine est peut-être lente ou le daemon ne répond plus.",
     notConnectedToServer:
       "Non connecté au serveur. Vérifie ta connexion internet.",
+    accountSettingsUnavailableBody:
+      "Tes réglages n’ont pas pu être chargés, donc rien n’a démarré. Vérifie ta connexion et réessaie.",
     daemonRpcUnavailableBody:
       "Happier n’arrive pas à joindre le daemon sur cette machine. Il est peut-être hors ligne, en cours de démarrage, ou déconnecté du serveur.",
     launchStillPendingTitle: "Lancement toujours en cours",

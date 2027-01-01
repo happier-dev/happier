@@ -10110,6 +10110,8 @@ const enNewSession = {
     'Session startup timed out. The machine may be slow or the daemon may not be responding.',
   notConnectedToServer:
     'Not connected to server. Check your internet connection.',
+  accountSettingsUnavailableBody:
+    'Your settings couldn’t be loaded, so nothing was started. Check your connection and try again.',
   daemonRpcUnavailableBody:
     'Happier can’t reach the daemon on this machine. It may be offline, still starting, or disconnected from the server.',
   launchStillPendingTitle: 'Launch still in progress',

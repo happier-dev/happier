@@ -9182,6 +9182,8 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
         actionMethodUnavailable: 'Actualitza Happier a la màquina de destinació per crear una sessió nova.',
         sessionTimeout: 'L\'inici de la sessió ha esgotat el temps d\'espera. La màquina pot ser lenta o el dimoni pot no estar responent.',
         notConnectedToServer: 'No connectat al servidor. Comprova la teva connexió a internet.',
+        accountSettingsUnavailableBody:
+            'No s’ha pogut carregar la teva configuració, així que no s’ha iniciat res. Comprova la connexió i torna-ho a provar.',
         daemonRpcUnavailableBody:
             'Happier no pot connectar amb el dimoni en aquesta màquina. Pot estar fora de línia, iniciant-se o desconnectat del servidor.',
         launchStillPendingTitle: 'L’inici encara està en curs',

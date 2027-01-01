@@ -78,6 +78,7 @@ export type SessionSpawnNewActionFailurePresentation =
 export type SessionSpawnNewActionFailureMessageKey =
     | 'newSession.actionMethodUnavailable'
     | 'newSession.daemonRpcUnavailableBody'
+    | 'newSession.accountSettingsUnavailableBody'
     | 'newSession.failedToStart';
 
 export type SessionSpawnNewResultFailureMessageKey =
@@ -108,6 +109,8 @@ export function resolveSessionSpawnNewActionFailurePresentation(
 export function resolveSessionSpawnNewActionFailureMessageKey(
     result: Extract<SessionSpawnNewActionResult, Readonly<{ ok: false }>>,
 ): SessionSpawnNewActionFailureMessageKey {
+    // The person's own settings weren't read: the machine and the choices on screen are fine.
+    if (result.errorCode === 'account_settings_unavailable') return 'newSession.accountSettingsUnavailableBody';
     switch (resolveSessionSpawnNewActionFailurePresentation(result)) {
         case 'update_required': return 'newSession.actionMethodUnavailable';
         case 'daemon_unavailable': return 'newSession.daemonRpcUnavailableBody';

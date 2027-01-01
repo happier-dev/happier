@@ -9989,6 +9989,8 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
       "Avvio sessione scaduto. La macchina potrebbe essere lenta o il daemon potrebbe non rispondere.",
     notConnectedToServer:
       "Non connesso al server. Controlla la tua connessione Internet.",
+    accountSettingsUnavailableBody:
+      "Non è stato possibile caricare le tue impostazioni, quindi non è stato avviato nulla. Controlla la connessione e riprova.",
     daemonRpcUnavailableBody:
       "Happier non riesce a raggiungere il daemon su questa macchina. Potrebbe essere offline, in avvio o disconnesso dal server.",
     launchStillPendingTitle: "L’avvio è ancora in corso",
