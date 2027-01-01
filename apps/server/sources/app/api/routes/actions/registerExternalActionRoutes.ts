@@ -2194,19 +2194,20 @@ export function registerExternalActionRoutes(
                 return sendHomeRead({ ok: false, errorCode: admission.errorCode, error: admission.errorCode }, envelope.requestId);
             };
 
-            async function readApiKeyHint(models: boolean) {
+            const readableInput = envelope.v === 1 ? envelope.input : undefined;
+            const readApiKeyHint = async (models: boolean) => {
                 if (!apiKeyOrigin || envelope.surface === 'mcp') return;
                 const hint = {
                     homeId: await getOrCreateServerIdentityId(), accountId: apiKeyOrigin.accountId,
-                    tokenId: apiKeyOrigin.credentialId, actionId: actionId.data, input: envelope.input,
+                    tokenId: apiKeyOrigin.credentialId, actionId: actionId.data, input: readableInput,
                 };
                 return submitPrivateBrokerRequest(models ? BROKER_SESSIONS_PATH : BROKER_JOBS_PATH_V1,
                     models ? { kind: 'models-api-key-hint', apiKeyHint: hint } : { apiKeyHint: hint },
                     privateBrokerApiKeyHintAnswerSchema, lifetime.signal);
-            }
+            };
             const models = actionId.data === AGENT_MODELS_LIST_ACTION_ID_V1
-                && typeof envelope.input === 'object' && envelope.input !== null && 'homeCloud' in envelope.input;
-            const hostedOperand = apiKeyOrigin && readPrivateBrokerApiKeyHostedAction(actionId.data, envelope.input);
+                && typeof readableInput === 'object' && readableInput !== null && 'homeCloud' in readableInput;
+            const hostedOperand = apiKeyOrigin && readPrivateBrokerApiKeyHostedAction(actionId.data, readableInput);
             if (apiKeyPress && (!apiKeyOrigin || (!models && !hostedOperand) || envelope.surface === 'mcp'
                 || apiKeyPress.tokenId !== apiKeyOrigin.credentialId || apiKeyPress.request.requester.accountId !== apiKeyOrigin.accountId
                 || apiKeyPress.request.actionId !== actionId.data || apiKeyPress.request.homeId !== await getOrCreateServerIdentityId())) {
@@ -2222,7 +2223,7 @@ export function registerExternalActionRoutes(
                 if (apiKeyPress || hint?.ok && hint.hosted) {
                     if (!apiKeyPress) return refuseUnsignedApiKey(hint?.ok && hint.hosted ? hint.details ?? undefined : undefined);
                     const result = await submitPrivateBrokerRequest(BROKER_JOBS_PATH_V1,
-                        { apiKeyPress, input: envelope.input }, BrokerJobSuccessV1Schema, lifetime.signal);
+                        { apiKeyPress, input: readableInput }, BrokerJobSuccessV1Schema, lifetime.signal);
                     return sendHomeRead(result, envelope.requestId);
                 }
             }
