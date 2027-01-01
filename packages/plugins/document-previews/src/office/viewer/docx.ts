@@ -167,8 +167,9 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
         sessionId: null, place: null, marks: [],
     };
     const selectionListeners = new Set<(value: OfficeSelection | null) => void>();
-    const remarkListeners = new Set<(value: OfficeRemarks | null) => void>();
+    const remarkListeners = new Set<(value: OfficeRemarks | null, allPlaceless: boolean) => void>();
     let pressedRemarks: OfficeRemarks | null = null;
+    let allPlaceless = false;
     /** Where the comments stand on the drawn pages, in the overlay's own pixels. */
     let placedRemarks: readonly PlacedRemarks[] = [];
     const layerListeners = new Set<() => void>();
@@ -227,10 +228,11 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
         for (const listener of selectionListeners) listener(selection);
     }
 
-    function publishRemarks(next: OfficeRemarks | null) {
-        if (JSON.stringify(pressedRemarks) === JSON.stringify(next)) return;
+    function publishRemarks(next: OfficeRemarks | null, placeless = allPlaceless) {
+        if (allPlaceless === placeless && JSON.stringify(pressedRemarks) === JSON.stringify(next)) return;
         pressedRemarks = next;
-        for (const listener of remarkListeners) listener(next);
+        allPlaceless = placeless;
+        for (const listener of remarkListeners) listener(next, placeless);
     }
     /** Opens what people wrote at a point of the letter, or closes it where nobody wrote anything. */
     function pressRemarks(x: number, y: number) {
@@ -500,7 +502,9 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
                 const reading = ++readingRemarks;
                 const review = await instance.readReview();
                 if (opening.aborted || active !== mount || reading !== readingRemarks) return;
-                updateLayers({ ...layers, remarks: { version: review.version, threads: remarkThreads(review) }, pressedRemarks: undefined });
+                const threads = remarkThreads(review);
+                updateLayers({ ...layers, remarks: { version: review.version, threads }, pressedRemarks: undefined });
+                publishRemarks(pressedRemarks, threads.length > 0 && threads.every(thread => !thread.anchors.length));
             }
             let formatting: Promise<WordFormatting> | undefined;
             const readOwnFormatting = (instance: DocxEditorRef) => formatting ??= Promise.all([
@@ -587,7 +591,7 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
                                 if (old) unmount(old);
                                 const previousPlace = layers.place;
                                 placedRemarks = [];
-                                publishRemarks(null);
+                                publishRemarks(null, false);
                                 updateLayers({ ...layers, sessionId, place: null, paragraphLook: undefined, paragraphName: undefined, remarks: undefined, pressedRemarks: undefined });
                                 void readRemarks(instance).catch(() => undefined);
                                 finish();
@@ -620,8 +624,14 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
         },
         onRemarks(listener) {
             remarkListeners.add(listener);
-            listener(pressedRemarks);
+            listener(pressedRemarks, allPlaceless);
             return () => { remarkListeners.delete(listener); };
+        },
+        openRemarks() {
+            if (!allPlaceless || !layers.remarks) return;
+            const { threads } = layers.remarks;
+            updateLayers({ ...layers, pressedRemarks: threads });
+            publishRemarks({ remarks: [], placeless: threads.flatMap(thread => thread.remarks), rects: [] });
         },
         closeRemarks() {
             if (layers.pressedRemarks) updateLayers({ ...layers, pressedRemarks: undefined });

@@ -17,6 +17,7 @@ const file = { source, ref: { kind: 'workspaceFile', handle: 'opaque' }, format:
 const place = { format: 'xlsx', sheet: 'Prices', range: 'B4' } as const;
 // The viewer fixture encodes its single cell directly. The typing owner passes these bytes to Files.
 const workbook = (value: string) => new Uint8Array(Buffer.from(value, 'utf8'));
+const lost = { id: 2, author: 'Ada', date: null, text: 'Nobody finds my place.', reply: false, resolved: false };
 const roots = new Map<ReturnType<typeof createRoot>, HTMLElement>();
 
 function pageIs(width: 'wide' | 'narrow') {
@@ -45,7 +46,8 @@ function fileFixture(find?: OfficeWorkbookFind, letter?: Letter, waiting?: Waiti
     let bytes = letter?.bytes ?? workbook('12');
     let value = '12';
     let select: ((selection: OfficeSelection | null) => void) | undefined;
-    let comment: ((pressed: OfficeRemarks | null) => void) | undefined;
+    let comment: ((pressed: OfficeRemarks | null, allPlaceless: boolean) => void) | undefined;
+    let lostAll = false;
     let changed: (() => void) | undefined;
     let at: OfficeSelection | null = null;
     const saveOpenableContent = vi.fn<NonNullable<OfficeDocumentOptions['host']['saveOpenableContent']>>(async request => {
@@ -73,7 +75,8 @@ function fileFixture(find?: OfficeWorkbookFind, letter?: Letter, waiting?: Waiti
         onSelect(listener) { select = listener; return () => { select = undefined; }; },
         clearSelection() { at = null; select?.(null); },
         onRemarks(listener) { comment = listener; return () => { comment = undefined; }; },
-        closeRemarks() { comment?.(null); },
+        openRemarks() { comment?.({ rects: [], remarks: [], placeless: [lost] }, true); },
+        closeRemarks() { comment?.(null, lostAll); },
         find,
         onParts: () => () => {}, showPart: async () => {}, goTo: async () => {}, mark: () => {}, dispose: () => {},
         async read() { return { ok: true, input: letter ? 'lines' : 'text', typed: value, shown: value }; },
@@ -87,7 +90,9 @@ function fileFixture(find?: OfficeWorkbookFind, letter?: Letter, waiting?: Waiti
         arrive: (text: string) => act(async () => { bytes = workbook(text); revision = 'changed'; changed?.(); }),
         select: () => act(async () => { at = { kind: 'cells', place, rects: [{ x: 20, y: 40, width: 90, height: 20 }] }; select?.(at); }),
         /** Somebody presses words that others commented. */
-        pressComment: (pressed: OfficeRemarks) => act(async () => { comment?.(pressed); }),
+        pressComment: (pressed: OfficeRemarks) => act(async () => { comment?.(pressed, false); }),
+        /** None of the letter's comments has a place to press. */
+        loseComments: () => act(async () => { lostAll = true; comment?.(null, lostAll); }),
         /** The viewer goes back to the place it had in the edition before. */
         returnToPlace: () => act(async () => { if (at) select?.(at); }),
         /** The viewer names a pointed paragraph with the words it holds by now. */
@@ -443,6 +448,28 @@ it("puts a letter's copy with tracked changes into the file's menu and says how 
     await act(async () => { saved.resolve({ status: 'saved', revision: 'copy', name: 'Letter, with changes.docx' }); });
     await vi.waitFor(() => expect(page.element('office-said')?.textContent).toBe('Saved as Letter, with changes.docx'));
     expect(file.saveOpenableContent).toHaveBeenCalledWith(expect.objectContaining({ as: 'copy' }), expect.anything());
+});
+
+it("opens a letter's comments from the file's menu only while none of them has a place to press", async () => {
+    const bytes = new Uint8Array(await readFile(join(import.meta.dirname, 'office/fixtures/word-section-marks.docx')));
+    const letter = fileFixture(undefined, { bytes, makeTrackedCopy: undefined, file: { ...file, format: 'docx' } as OfficeDocumentOptions['file'] });
+    const setHead = vi.fn(async (_head: HostedFileHead | null) => {});
+    let receive: ((press: HostedFileHeadPress) => void) | undefined;
+    const page = await letter.open({ setHead, async onHeadPress(listener) {
+        receive = listener;
+        return { dispose() {} };
+    } });
+    await letter.selectParagraph();
+    expect(setHead.mock.calls.flatMap(([head]) => head?.mode === 'view' ? head.menu ?? [] : [])).toEqual([]);
+    await letter.loseComments();
+    await vi.waitFor(() => expect(setHead).toHaveBeenLastCalledWith(expect.objectContaining({ menu: [{ id: 'word-comments', label: 'Comments' }] })));
+    await act(async () => { receive!({ press: 'menu', id: 'word-comments' }); });
+    const panel = page.element('office-remarks')!;
+    expect(panel.textContent).toContain('Nobody finds my place.');
+    expect(panel.querySelector('button')).toBeNull();
+    await act(async () => { panel.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); });
+    expect(page.element('office-remarks')).toBeNull();
+    await vi.waitFor(() => expect(setHead).toHaveBeenLastCalledWith(expect.objectContaining({ menu: [{ id: 'word-comments', label: 'Comments' }] })));
 });
 
 it.each(['wide', 'narrow'] as const)('reads the comments at the pressed words above the Word menu\'s own rows, and closes back to the bar (%s)', async width => {

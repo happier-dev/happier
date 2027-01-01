@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { basename, delimiter, dirname, extname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build, type BuildOptions, type OutputFile } from 'esbuild';
-import { unzipSync, zipSync } from 'fflate';
+import { strFromU8, unzipSync, zipSync } from 'fflate';
 import { expect, test } from 'vitest';
 
 import { buildUniversalPluginUiArtifacts } from '../../../../plugin-sdk/src/ui/build/buildUniversalUiArtifacts.js';
@@ -16,7 +16,7 @@ import type { OfficeAdapter, OfficeMissingFont, OfficeRemarks, OfficeSelection }
 
 declare global {
     interface Window {
-        word: { typeOver(text: string): void; adapter: OfficeAdapter; selection: OfficeSelection | null; remarks: OfficeRemarks | null; fonts?: readonly OfficeMissingFont[]; violations: { directive: string; uri: string; source: string; line: number }[] };
+        word: { typeOver(text: string): void; adapter: OfficeAdapter; selection: OfficeSelection | null; remarks: OfficeRemarks | null; allPlaceless?: boolean[]; fonts?: readonly OfficeMissingFont[]; violations: { directive: string; uri: string; source: string; line: number }[] };
     }
 }
 
@@ -63,7 +63,7 @@ async function withWordBrowser(
                     defaultValue: text, ref: field => adapter.followField(field) }));
             } };
             adapter.onSelect(selection => { window.word.selection = selection; });
-            adapter.onRemarks?.(remarks => { window.word.remarks = remarks; });
+            adapter.onRemarks?.((remarks, allPlaceless) => { window.word.remarks = remarks; (window.word.allPlaceless ??= []).push(allPlaceless); });
             addEventListener('securitypolicyviolation', event => {
                 window.word.violations.push({ directive: event.violatedDirective, uri: event.blockedURI,
                     source: event.sourceFile, line: event.lineNumber });
@@ -178,7 +178,10 @@ test('tracked changes and comments stay in the text without boxes beside the pap
     files['word/comments.xml'] = new TextEncoder().encode(`<w:comments xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml">${
         comment(0, 'Nora', 5, long)}${comment(1, 'Kim', 6, 'Friday is fine.')}${comment(2, 'Nora', 7, 'Eight or ten?')}${comment(3, 'Kim', 8, 'Ten in winter.')}${comment(4, 'Ada', 9, 'Nobody finds my place.')}</w:comments>`);
     files['word/commentsExtended.xml'] = new TextEncoder().encode('<w15:commentsEx xmlns:w15="http://schemas.microsoft.com/office/word/2012/wordml"><w15:commentEx w15:paraId="0000AA00" w15:done="1"/><w15:commentEx w15:paraId="0000AA01" w15:paraIdParent="0000AA00" w15:done="1"/></w15:commentsEx>');
-    await withWordBrowser({ 'tracked.docx': await wordFixture(changed), 'commented.docx': zipSync(files) }, async page => {
+    const commented = zipSync(files);
+    const body = strFromU8(files['word/document.xml']!);
+    files['word/document.xml'] = new TextEncoder().encode(body.replace(/<w:commentRange(?:Start|End) [^>]*>|<w:r><w:commentReference [^>]*><\/w:r>/gu, ''));
+    await withWordBrowser({ 'tracked.docx': await wordFixture(changed), 'commented.docx': commented, 'placeless.docx': zipSync(files) }, async page => {
         const open = (name: string) => page.evaluate(async name => {
             await window.word.adapter.open(new Uint8Array(await (await fetch(name)).arrayBuffer()));
         }, name);
@@ -194,6 +197,9 @@ test('tracked changes and comments stay in the text without boxes beside the pap
             expect(await marks.count()).toBe(0);
             const sideways = () => page.locator('.docx-editor__scroll-container').last().evaluate(element => element.scrollWidth - element.clientWidth);
             const without = await sideways();
+            // The narrow round comes after the placeless letter of the wide one.
+            expect(await page.evaluate(() => window.word.allPlaceless!.at(-1))).toBe(false);
+            await page.evaluate(() => { window.word.allPlaceless = []; });
             await open('/commented.docx');
             expect((await page.evaluate(() => window.word.adapter.paragraphs?.()))![0]).toBe('Send us your order by Friday.');
             await expect.poll(() => marks.count(), { timeout: 20_000 }).toBe(2);
@@ -228,6 +234,20 @@ test('tracked changes and comments stay in the text without boxes beside the pap
                 return pressed();
             }, { timeout: 10_000 }).toEqual(both);
             await page.evaluate(() => window.word.adapter.closeRemarks?.());
+            await expect.poll(pressed).toBeNull();
+            // The same letter with no comment at any words: nothing to press, and the page learns that there are some.
+            const allPlaceless = () => page.evaluate(() => window.word.allPlaceless!.at(-1));
+            // Not for a moment either, from its opening through every layout since.
+            expect(await page.evaluate(() => window.word.allPlaceless)).not.toContain(true);
+            await open('/placeless.docx');
+            await expect.poll(allPlaceless, { timeout: 20_000 }).toBe(true);
+            expect(await marks.count()).toBe(0);
+            await page.evaluate(() => window.word.adapter.openRemarks?.());
+            await page.waitForTimeout(1_000);
+            expect((await pressed())).toMatchObject({ here: [], placeless: { length: 5 } });
+            await page.evaluate(() => window.word.adapter.closeRemarks?.());
+            await expect.poll(pressed).toBeNull();
+            expect(await allPlaceless()).toBe(true);
         }
     });
 }, 150_000);

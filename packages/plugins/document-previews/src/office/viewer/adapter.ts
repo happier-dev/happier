@@ -102,7 +102,9 @@ export type OfficeAdapter = Readonly<{
     /** Takes the viewer's own frame around the selection away, until somebody points again. */
     clearSelection?(): void;
     /** Word comments: the page shows them, the viewer only says which were pressed. */
-    onRemarks?(listener: (pressed: OfficeRemarks | null) => void): () => void;
+    onRemarks?(listener: (pressed: OfficeRemarks | null, allPlaceless: boolean) => void): () => void;
+    /** Where not one comment has a place to press, this opens them. */
+    openRemarks?(): void;
     closeRemarks?(): void;
     /** Keeps the page's own field over the document in view while it grows; null once it is gone. */
     followField?(field: HTMLElement | null): void;

@@ -43,6 +43,7 @@
 .office-remarks header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; font-size: 13px; line-height: 18px; }
 .office-remarks header b { font-weight: 600; overflow-wrap: anywhere; }
 .office-remarks h3 { margin: 6px 10px 2px; padding-top: 10px; border-top: 1px solid var(--o-line); font-size: 12px; line-height: 17px; font-weight: 500; color: var(--o-quiet); }
+.office-remarks h2 + h3 { margin-top: 0; border-top: 0; }
 .office-remarks time, .office-remarks header span { font-size: 12px; color: var(--o-quiet); }
 .office-remarks article p { margin: 2px 0 0; font-size: 14px; line-height: 20px; white-space: pre-line; overflow-wrap: anywhere; }
 .office-remarks-rows { margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--o-line); }

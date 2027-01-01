@@ -74,6 +74,7 @@ const empty = {
     selection: null as OfficeSelection | null,
     /** What people wrote at the place that was pressed. */
     remarks: null as OfficeRemarks | null,
+    remarksPlaceless: false,
     parts: null as OfficeParts | null,
     missingFonts: [] as readonly string[],
     fontSubstitutions: [] as readonly OfficeFontSubstitution[],
@@ -295,7 +296,7 @@ export function useOfficeDocument({ host, file, container, loadAdapter, makeTrac
                 previousPictureMayRemain = undefined;
                 publish({ content: { status: 'failed', code: 'code' in result && result.code ? result.code : result.status,
                     ...(result.status === 'tooLarge' ? { sizeBytes: result.sizeBytes } : {}) },
-                    selection: null, remarks: null, typing: null, trackedCopy: null, previousPictureMayRemain: undefined, viewer: { status: 'loading' } });
+                    selection: null, remarks: null, remarksPlaceless: false, typing: null, trackedCopy: null, previousPictureMayRemain: undefined, viewer: { status: 'loading' } });
                 revision = undefined;
                 return inspectReview(requested ?? changeId);
             }
@@ -308,7 +309,7 @@ export function useOfficeDocument({ host, file, container, loadAdapter, makeTrac
                 observedSha256 = undefined;
                 previousPictureMayRemain = undefined;
                 publish({ content: { status: 'failed', code: documentFailureCode(error, 'unsupported') },
-                    selection: null, remarks: null, typing: null, trackedCopy: null, previousPictureMayRemain: undefined, viewer: { status: 'loading' } });
+                    selection: null, remarks: null, remarksPlaceless: false, typing: null, trackedCopy: null, previousPictureMayRemain: undefined, viewer: { status: 'loading' } });
                 revision = undefined;
                 return inspectReview(requested ?? changeId);
             }
@@ -323,7 +324,7 @@ export function useOfficeDocument({ host, file, container, loadAdapter, makeTrac
             publish(previous => ({
                 content: { status: 'ready', revision: result.revision, sha256, preview },
                 viewer: file.format !== 'xlsx' && previous.viewer.status === 'ready' ? { status: 'ready', opening: true } : { status: 'loading' },
-                selection: null, remarks: null, missingFonts: [], fontSubstitutions: [], typing: null, trackedCopy: null,
+                selection: null, remarks: null, remarksPlaceless: false, missingFonts: [], fontSubstitutions: [], typing: null, trackedCopy: null,
                 previousPictureMayRemain,
             }));
             await Promise.all([startViewer(result), inspectReview(requested ?? undefined)]);
@@ -343,7 +344,7 @@ export function useOfficeDocument({ host, file, container, loadAdapter, makeTrac
                     }) });
                     cleanups.push(adapter.onSelect(selection => publish({ selection })),
                         adapter.onParts(parts => publish({ parts })),
-                        ...adapter.onRemarks ? [adapter.onRemarks(remarks => publish({ remarks }))] : []);
+                        ...adapter.onRemarks ? [adapter.onRemarks((remarks, remarksPlaceless) => publish({ remarks, remarksPlaceless }))] : []);
                 }
                 await adapter.open(edition.bytes);
                 if (signal.aborted || revision !== edition.revision) return;
@@ -545,6 +546,7 @@ export function useOfficeDocument({ host, file, container, loadAdapter, makeTrac
         showPart: (index: number) => active.current?.adapter()?.showPart(index) ?? Promise.resolve(),
         goTo: (place: OfficePlace) => active.current?.adapter()?.goTo(place) ?? Promise.resolve(),
         clearSelection: () => active.current?.adapter()?.clearSelection?.(),
+        openRemarks: () => active.current?.adapter()?.openRemarks?.(),
         closeRemarks: () => active.current?.adapter()?.closeRemarks?.(),
         followField: (field: HTMLElement | null) => active.current?.adapter()?.followField?.(field),
         previousChange: () => active.current?.showChange(shown => shown - 1) ?? Promise.resolve(),
