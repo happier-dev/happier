@@ -5,11 +5,10 @@ import { createTriageSourceV1Fixture } from '@happier-dev/triage-protocol/testin
 import { ingestPluginManifestV2 } from '@happier-dev/protocol/plugins/manifest';
 
 import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
-import { createPluginOpenNewSessionHandler } from '../../../../../../ui/sources/components/plugins/surfaces/pluginOpenNewSessionHostApi';
 import { executeContributedAction } from './executeContributedAction';
 
 // Credential storage is an OS boundary. Source declarations, activation,
-// Action admission, handler validation and New Session settlement stay real.
+// and Action admission stay real. The mounted New Session path runs in the UI suite.
 vi.mock('@/persistence', async original => ({ ...await original<typeof import('@/persistence')>(), readStoredCredentials: async () => null }));
 afterEach(() => vi.unstubAllEnvs());
 
@@ -27,7 +26,7 @@ describe('Triage prepared New Session authoring', () => {
         }
     });
 
-    it('admits the source preparation role from mounted UI before opening the exact prepared workspace', async () => {
+    it('admits the source preparation role at the daemon with its original UI invocation', async () => {
         vi.stubEnv('HAPPIER_ACCOUNT_SETTINGS_MODE', 'never');
         const values = createTriageSourceV1Fixture();
         const prepared = values.prepareReviewWorkspaceResult;
@@ -62,65 +61,22 @@ describe('Triage prepared New Session authoring', () => {
                 resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: 'srv_home', machineId: 'machine-1' }) },
         });
         try {
-            const operation = {
-                point: { pointId: 'triage-sources', protocol: { id: 'triage-sources', version: 1 } },
-                contributor: { pluginId, contributionId: source.localId,
-                    occurrenceId: 'source-occurrence',
-                    sourceCustody: { kind: 'development' as const, registeredRootId: 'source-root' } },
-                role: 'prepareReviewWorkspace', action,
-            };
-            const selected = {
-                kind: 'submitted' as const, action, input: values.prepareReviewWorkspaceInput,
-                selection: {
-                    target: { pluginId: 'happier.triage', sourceCustody: { kind: 'development' as const, registeredRootId: 'triage-root' } },
-                    point: operation.point,
-                    contributor: { pluginId, contributionId: operation.contributor.contributionId,
-                        sourceCustody: operation.contributor.sourceCustody },
-                },
-                connectedAccount: { kind: 'none' as const },
-                presentation: { connectedAccountLabel: null, machineDisplayName: 'Review machine' },
-            };
-            const openNewSession = vi.fn(async () => ({ kind: 'opened' as const, dataId: 'handoff', draftId: 'draft' }));
-            const handler = createPluginOpenNewSessionHandler({
-                pluginId: 'happier.triage',
-                contributionLocalId: 'triage-app',
-                accountLifetime: { scope: { serverId: 'server-1', accountId: 'account-1' },
-                    isCurrent: () => true, onRetire: () => ({ dispose() {} }) },
-                isCurrent: () => true,
-                executionTarget: { serverId: 'server-1', machineId: 'machine-1' },
-                // Replace only the cross-process Action transport with the real
-                // daemon dispatcher. Preserve the UI origin stamped by ingress;
-                // a mounted press must never acquire plugin-only authority.
-                executeSelectedOperation: async payload => {
-                    const dispatched = await executeContributedAction({
-                        runtimeRegistry: fixture.registry,
-                        actionId: `${payload.action.pluginId}/${payload.action.localId}`,
-                        input: payload.input,
-                        approvalContext: { surface: 'ui', authority: 'present_user' },
-                        context: { surface: 'ui', invocationSurface: 'ui', caller: {
-                            kind: 'plugin', pluginId: 'happier.triage',
-                            contribution: { id: 'triage-app', qualifiedId: 'happier.triage/triage-app' },
-                            occurrenceId: 'triage-occurrence',
-                            sourceCustody: { kind: 'development', registeredRootId: 'triage-root' },
-                            materialization: { machineId: 'machine-1', materializationId: 'triage-materialization', pluginId: 'happier.triage' },
-                            originSurface: 'ui',
-                        } },
-                    });
-                    if (!dispatched.matched) throw new Error('Preparation Action missing');
-                    return dispatched.result.ok ? dispatched.result.result
-                        : { code: 'unavailable', diagnostics: [dispatched.result.errorCode] };
-                },
-                openNewSession,
+            const dispatched = await executeContributedAction({
+                runtimeRegistry: fixture.registry,
+                actionId: `${action.pluginId}/${action.localId}`,
+                input: values.prepareReviewWorkspaceInput,
+                approvalContext: { surface: 'ui', authority: 'present_user' },
+                context: { surface: 'ui', invocationSurface: 'ui', caller: {
+                    kind: 'plugin', pluginId: 'happier.triage',
+                    contribution: { id: 'triage-app', qualifiedId: 'happier.triage/triage-app' },
+                    occurrenceId: 'triage-occurrence',
+                    sourceCustody: { kind: 'development', registeredRootId: 'triage-root' },
+                    materialization: { machineId: 'machine-1', materializationId: 'triage-materialization', pluginId: 'happier.triage' },
+                    originSurface: 'ui',
+                } },
             });
-            await expect(handler({ checkoutIntent: 'preparedReviewWorkspace', prompt: 'Review this' }, {
-                targetedOperation: operation, selectedActionInput: selected,
-            })).resolves.toBeNull();
+            expect(dispatched).toMatchObject({ matched: true, result: { ok: true, result: prepared } });
             expect(effects).toEqual([values.prepareReviewWorkspaceInput]);
-            expect(openNewSession).toHaveBeenCalledWith(expect.objectContaining({ seed: {
-                checkoutIntent: 'reuseWorkspace', prompt: 'Review this',
-                placement: { kind: 'exactTarget', serverId: 'server-1', machineId: 'machine-1',
-                    directory: prepared.repositoryPath },
-            } }));
         } finally {
             await fixture.dispose();
         }
