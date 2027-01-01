@@ -34,6 +34,25 @@ function printRunsWaitingForSetupAnswer(input: Readonly<Record<string, unknown>>
   }
 }
 
+const runStartContentOmissionLabels = {
+  skill: 'Skills',
+  prompt_library: 'prompt library',
+  mcp_server: 'MCP servers',
+  git_identity: 'Git identity',
+  project_setup: 'Project setup',
+} satisfies Record<NonNullable<ExecutionRunPublicState['startContentOmissions']>[number], string>;
+
+function printRunStartContentOmissions(run: ExecutionRunPublicState): void {
+  if (!run.startContentOmissions?.length) return;
+  const omissions = new Set<string>(run.startContentOmissions);
+  const names = Object.entries(runStartContentOmissionLabels)
+    .filter(([kind]) => omissions.has(kind))
+    .map(([, name]) => name);
+  console.log(chalk.yellow('!'), chalk.yellow(terminalText(
+    `Run ${run.runId} started without: ${names.join(', ')}. They couldn't come along to its computer.`,
+  )));
+}
+
 export const EXECUTION_RUN_LIST_PRESENTATION: ActionCliPresentation = {
   envelopeKind: fixedEnvelopeKind(ACTION_CLI_ENVELOPE_KINDS['execution.run.list']),
   presentSuccess: async (payload, context) => {
@@ -48,6 +67,7 @@ export const EXECUTION_RUN_LIST_PRESENTATION: ActionCliPresentation = {
     }
     console.log(chalk.green('✓'), 'execution runs listed');
     printRunsWaitingForSetupAnswer(context.input, result.runs);
+    for (const run of result.runs) printRunStartContentOmissions(run);
     await writeJsonStdout(result, { pretty: true });
     return true;
   },
@@ -67,6 +87,7 @@ export const EXECUTION_RUN_GET_PRESENTATION: ActionCliPresentation = {
     }
     console.log(chalk.green('✓'), 'execution run fetched');
     printRunsWaitingForSetupAnswer(context.input, [result.run]);
+    printRunStartContentOmissions(result.run);
     const pool = readExecutionRunEmptyPoolRef(result.run);
     if (pool && context.readConnectedAccountsProfile) {
       const profile = await context.readConnectedAccountsProfile().catch(() => undefined);
@@ -155,6 +176,7 @@ export const EXECUTION_RUN_WAIT_PRESENTATION: ActionCliPresentation = {
       }
       const observedStatus = result.status === 'running' ? 'is still running' : `was observed as ${result.status}`;
       console.log(chalk.yellow('!'), `observation ended after ${result.timeoutMs}ms: run ${result.runId} ${observedStatus}`);
+      if ('result' in result) printRunStartContentOmissions(result.result.run);
       return true;
     }
     if ('disposition' in result) {
@@ -173,6 +195,7 @@ export const EXECUTION_RUN_WAIT_PRESENTATION: ActionCliPresentation = {
         console.log(chalk.green('✓'), `run ${runId} snapshot: ${result.status}`);
       }
       printRunsWaitingForSetupAnswer(context.input, [result.result.run]);
+      printRunStartContentOmissions(result.result.run);
       await writeJsonStdout(result.result, { pretty: true });
       return true;
     }
@@ -180,11 +203,19 @@ export const EXECUTION_RUN_WAIT_PRESENTATION: ActionCliPresentation = {
       await printJsonEnvelope({
         ok: true,
         kind: 'session_run_wait',
-        data: { sessionId, runId: readInputString(context.input, 'runId'), status: result.status },
+        data: {
+          sessionId,
+          runId: readInputString(context.input, 'runId'),
+          status: result.status,
+          ...(result.result.run.startContentOmissions
+            ? { startContentOmissions: result.result.run.startContentOmissions }
+            : {}),
+        },
       });
       return true;
     }
     console.log(chalk.green('✓'), `run finished: ${result.status}`);
+    printRunStartContentOmissions(result.result.run);
     return true;
   },
 };
