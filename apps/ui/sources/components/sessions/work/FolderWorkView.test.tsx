@@ -336,7 +336,7 @@ it.each([
             await vi.waitFor(() => {
                 expect(births).toHaveLength(1);
                 expect(vi.mocked(Modal.show)).toHaveBeenCalledTimes(questions);
-                expect(relationWrites.toSorted()).toEqual(ids.toSorted());
+                expect([...relationWrites].sort()).toEqual([...ids].sort());
                 expect([...currentLeads.values()]).toEqual(Array.from({ length: 20 }, () => 'new-lead'));
                 expect(first.getTextContent()).toContain('stepIn.show.ledBy(20, Codex)');
             });

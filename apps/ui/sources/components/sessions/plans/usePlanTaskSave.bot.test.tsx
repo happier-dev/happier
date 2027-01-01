@@ -66,7 +66,7 @@ it.each(['ready', 'refused', 'two presses', 'mixed', 'shared writable', 'read-on
             }
             if (actionId === 'tasks.internal.read' || actionId === 'tasks.internal.transition') {
                 if (actionId === 'tasks.internal.transition' && refuse) return { status: 'refused', reason: 'task_version_conflict' };
-                return executeInternalTaskAction({ actionId, input, scope: { serverId: home.offer.serverId, accountId: 'owner' },
+                return executeInternalTaskAction({ actionId, input, scope,
                     port: home.taskStore, requireCurrent() {}, createId: () => 'unused', admittedTaskStart: options?.admittedTaskStart });
             }
             if (actionId === 'session.message.send') {
@@ -110,7 +110,7 @@ it.each(['ready', 'refused', 'two presses', 'mixed', 'shared writable', 'read-on
     if (!manifest.ok) throw new Error('Expected the Triage manifest');
     const declared = manifest.manifest.contributes.actions.find(({ id }) => id === startAction.localId)!;
     rpc.intercept(RPC_METHODS.DAEMON_PLUGIN_ACTION_SCHEMAS_READ, () => ({
-        ok: true, inputSchema: declared.inputSchema, outputSchema: declared.outputSchema,
+        ok: true, inputSchema: declared.inputSchema, outputSchema: declared.resultSchema,
     }));
     const projectedAction = PluginProjectedActionV2Schema.parse({
         id: startAction.localId, pluginId: startAction.pluginId, title: 'Start', scopes: declared.scopes,
@@ -132,22 +132,25 @@ it.each(['ready', 'refused', 'two presses', 'mixed', 'shared writable', 'read-on
                     accessLevel: scenario === 'read-only' ? 'view' : shared ? 'edit' : undefined,
                     metadata: { path: '/shop', host: botMachine, homeDir: '/home/bot-owner', machineId: botMachine, bot: { kind: 'bot' } } }));
                 return Response.json({ session: { ...response.session, ...(shared ? {
-                    ownerAccountId: 'bot-owner', computerMachineBinding: { homeId: home.offer.serverId, machineId: botMachine },
+                    ownerAccountId: 'bot-owner', computerMachineBinding: { homeId: serverId, machineId: botMachine },
                 } : {}) } });
             }
             return await boundary.handle(request.url, { method: request.method, headers: request.headers,
                 body: request.body === undefined ? undefined : JSON.stringify(request.body) }) ?? undefined;
         },
     });
+    const { serverId } = home.offer;
+    if (!serverId) throw new Error('Expected the Plan test Home ID');
+    const scope = { serverId, accountId: 'owner' };
     const ownMachine = createHydratedPlainMachineFixture({
         id: 'workstation', accountId: 'owner', machine: boundary.machineProjection,
     });
-    storage.getState().applyMachines([ownMachine], true, { sourceServerId: home.offer.serverId, sourceAccountId: 'owner' });
-    storage.getState().markMachineListSettled(home.offer.serverId);
+    storage.getState().applyMachines([ownMachine], true, { sourceServerId: serverId, sourceAccountId: 'owner' });
+    storage.getState().markMachineListSettled(serverId);
     onTestFinished(publishCommittedAppShellPluginUiProjection(() => ({
         ...EMPTY_PLUGIN_UI_PROJECTION, generation: 1, actionsById: { [actionKey]: {
             ...projectedAction, [PLUGIN_UI_CONTRIBUTION_ORIGIN_KEY]: {
-                machineId: 'workstation', serverId: home.offer.serverId, interactionEnabled: true, phase: 'current',
+                machineId: 'workstation', serverId, interactionEnabled: true, phase: 'current',
                 executionOrigin: { serverIdentityId: 'srv_plan_save', materializationRef: {
                     pluginId: startAction.pluginId, machineId: 'workstation', materializationId: 'triage-current',
                 } },
@@ -206,7 +209,7 @@ it.each(['ready', 'refused', 'two presses', 'mixed', 'shared writable', 'read-on
         const taken = await home.taskStore.read(`todo.${taskId}`);
         const returned = await executeInternalTaskAction({ actionId: 'tasks.internal.transition',
             input: { taskId, expectedVersion: taken.version, state: 'ready_for_review', claim: { kind: 'result', report: 'Done' } },
-            claimant: { sessionId: botId }, scope: { serverId: home.offer.serverId, accountId: 'owner' },
+            claimant: { sessionId: botId }, scope,
             port: home.taskStore, requireCurrent() {}, createId: () => 'unused' });
         expect(returned).toMatchObject({ status: 'applied', todo: { lastReturned: { by: { sessionId: botId } } } });
         const reopened = await home.mount({ ...home.offer, visible: true, tasks });

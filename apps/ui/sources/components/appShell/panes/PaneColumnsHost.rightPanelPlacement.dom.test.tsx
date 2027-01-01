@@ -345,7 +345,7 @@ it('fills the pane beside another list with the open item alone, without a secon
     const { container, root } = mountRoot();
     const { HappierListDetailLayout } = await import('@happier-dev/plugin-ui/presentation');
     await act(async () => root.render(
-        <HappierListDetailLayout testID="inbox" list={<div />} detail={
+        <HappierListDetailLayout testID="inbox" minListWidth={400} minDetailWidth={440} preferredListRatio={0.6} list={<div />} detail={
             <PaneColumnsHost testID="item-page" main={<div data-testid="page-list" />} destinationOwnsDetails detailsHostPluginNavigation
                 detailsPane={<input data-testid="item" />} actionRail={<button data-testid="page-rail" />} />
         } />,

@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { TodoItemV1StoredSchema } from '@happier-dev/protocol/todos/todoSessionLinkV1';
+import { AgentStateSchema } from '@happier-dev/session-core/state';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 
 import { act, createTestSessionTranscriptSource, makeToolCall, makeToolViewProps, pressTestInstanceAsync, renderScreen, renderWithSessionTranscriptSource, standardCleanup } from '@/dev/testkit';
@@ -120,10 +121,10 @@ it('uses one saved job across Session plan offers and reloads their change page 
         await store.publishSessionPlanOffer({ createdAt, offer: { offerId, mode: 'continue', held: false, status: 'continuing',
             plan: { summary: title, sections: [], tasks: [{ id: 'build', title }, { id: 'review', title: 'Review', blockedBy: ['build'] }] } } }, { revisionOf });
         const offer = SessionPlanOfferV1Schema.parse(agentState.waitingSessionPlanOfferV1?.offer);
-        const session = createSessionFixture({ id: 'lead', serverId, active: true, agentState });
+        const session = createSessionFixture({ id: 'lead', serverId, active: true, agentState: AgentStateSchema.parse(agentState) });
         storage.getState().applySessions([session]);
         const source = createTestSessionTranscriptSource({
-            serverId, sessionId: 'lead', agentState, navigate, interaction: deriveTranscriptInteractionFromSession(session),
+            serverId, sessionId: 'lead', agentState: session.agentState, navigate, interaction: deriveTranscriptInteractionFromSession(session),
             actions: { respondToPermission: async () => {}, answerUserAction: async () => {}, abort: async () => {}, submitMessage: async () => {} },
         });
         return renderWithSessionTranscriptSource(<ModalProvider>

@@ -19,7 +19,7 @@ import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/s
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { TaskResourceMutateRequestV1Schema, TaskResourceSelectionV1Schema, TaskResourceV1Schema, TaskResourcesListResponseV1Schema } from '@happier-dev/protocol/actions/internalTaskActions';
 
-import { digestTodoWorkerSessionIdV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
+import { digestTodoWorkerSessionIdV1, TodoItemV1StoredSchema } from '@happier-dev/protocol/todos/todoSessionLinkV1';
 import { UsageAnalyticsQueryBatchRequestSchema, UsageAnalyticsQueryRequestSchema, UsageAnalyticsQueryResponseSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { projectLegacySessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { encodeV2SessionListCursorV1 } from '@happier-dev/protocol/sessions/listing/cursor';
@@ -573,8 +573,9 @@ it('queues an exact Account Task before the App has loaded its lent Machine and 
     expect(await readQueuedContext(localId)).toMatch(/The exact Task title[\s\S]*The exact Task notes/);
 
     if (task.content.t !== 'plain') throw new Error('Expected a plain Task fixture');
+    const todo = TodoItemV1StoredSchema.parse(task.content.v);
     homes.answer(serverId, 'GET /v1/tasks/guest/attached', { body: {
-        ...task, content: { t: 'plain', v: { ...task.content.v, title: 'The updated Task title' } },
+        ...task, content: { t: 'plain', v: { ...todo, title: 'The updated Task title' } },
     } });
     await expect(enqueuePendingMessageV2({ ...input, localId })).resolves.toMatchObject({ localId, accepted: false });
     expect(await readQueuedContext(localId)).toMatch(/The exact Task title[\s\S]*The exact Task notes/);

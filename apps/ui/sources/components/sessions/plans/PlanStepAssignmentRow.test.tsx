@@ -66,7 +66,7 @@ describe('PlanStepAssignmentRow', () => {
     it('shows the steps nobody has yet on the folded card, and the check only once all are given', async () => {
         const retryAssignment = vi.fn(async () => {});
         const render = (assignment: PlanCardStep['assignment']) => renderScreen(<PlanCard testID="plan" model={{
-            lead: { mark: null, name: 'Claude' }, state: { kind: 'started' }, options: [],
+            lead: { mark: null, name: 'Claude' }, state: { kind: 'started' }, primary: 'start', options: [],
             content: { text: '', groups: [], watchOut: [], checks: [], steps: [
                 { id: 'page', title: 'Update the sale page', who: SAM, assignment: { kind: 'given' } },
                 { id: 'email', title: 'Draft the email', who: BOT, assignment, retryAssignment }] },

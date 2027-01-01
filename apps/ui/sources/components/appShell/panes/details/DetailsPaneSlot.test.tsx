@@ -427,7 +427,7 @@ describe('DetailsPaneSlotHost (the page details pane a plugin DetailsPane render
             return <>{binding?.renderDetailsPane({ open: true, title: 'Entry #2481', children: React.createElement('ItemBody'), onClose() {}, testID: 'entry-pane' })}</>;
         }
         const tasks = { hideLabel: 'Hide Tasks', showLabel: 'Show Tasks', identity: { name: 'Tasks' } };
-        const screen = await renderScreen(<HappierListDetailLayout testID="inbox" list={null} detail={
+        const screen = await renderScreen(<HappierListDetailLayout testID="inbox" minListWidth={400} minDetailWidth={440} preferredListRatio={0.6} list={null} detail={
             <AppPaneProvider><DetailsPaneSlotHost mainColumn={tasks}><Publisher /></DetailsPaneSlotHost></AppPaneProvider>
         } />);
         const box = screen.findHostByTestId('inbox');

@@ -1659,6 +1659,7 @@ describe('scoped workflow claim admission', () => {
       sourceInstanceId: event.sourceInstanceId, sourceContractVersion: 1, observationReceivedAt: 1,
       filter: { version: null, result: 'matched' } });
     const request = claim(definition);
+    if (!request.automationId) throw new Error('Expected the claimed Automation ID');
     const triggerDefinitionEnvelope = JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({
       mode: 'plain',
       binding: { v: 1, automationId: request.automationId, triggerId, triggerRevision: 1, triggerKind: 'pluginEvent',

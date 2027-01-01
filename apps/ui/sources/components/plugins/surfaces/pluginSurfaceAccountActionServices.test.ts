@@ -20,6 +20,7 @@ import { SavedSecretResourceMaterialSelectionV1Schema, SHARED_SAVED_SECRET_ACTIO
 import { PROFILE_REFERENCE_GUARD_ROUTE_V1, PROFILE_ROWS_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { PROFILE_TRANSFER_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileTransferV1';
 import { ingestPluginManifestV2 } from '@happier-dev/protocol/plugins/manifest';
+import { InternalTaskEditInputSchema } from '@happier-dev/protocol/actions/internalTaskActions';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import {
@@ -336,9 +337,10 @@ describe('Account Action targeted-contribution services', () => {
         } finally { pending.resolve(material); await owner?.dispose(); await home.dispose(); }
     });
 
+    const trackerCopyAttemptId = 'c0a28707-f458-4075-a12f-8466abf45f43';
     it.each([
-        { kind: 'refused', id: 'attempt' },
-        { kind: 'bind', id: 'attempt', entryRef: {
+        { kind: 'refused', id: trackerCopyAttemptId },
+        { kind: 'bind', id: trackerCopyAttemptId, entryRef: {
             source: { pluginId: 'example.tracker', localId: 'issues' }, kindId: 'issue', collisionScope: 'repo', entryId: '1',
         } },
     ] as const)('records Copy $kind after Stop while other Task edits stay canceled', async trackerCopy => {
@@ -362,9 +364,10 @@ describe('Account Action targeted-contribution services', () => {
                 ...{ taskEditSettlementSignal: settlement.signal },
             });
             const edit = owner.services.actions.execute;
-            const receipt = { taskId: 'task', expectedVersion: 1, trackerCopy };
+            const receipt = InternalTaskEditInputSchema.parse({ taskId: 'task', expectedVersion: 1, trackerCopy });
+            const titleEdit = InternalTaskEditInputSchema.parse({ taskId: 'task', fields: { title: 'Edited' } });
             caller.abort();
-            await expect(edit('tasks.internal.edit', { taskId: 'task', title: 'Edited' })).rejects.toMatchObject({
+            await expect(edit('tasks.internal.edit', titleEdit)).rejects.toMatchObject({
                 code: 'plugin_action_generation_retired',
             });
             await expect(edit('tasks.internal.edit', receipt)).resolves.toMatchObject({ status: 'applied', todo: receipt });
