@@ -351,7 +351,7 @@ export const ConnectedAccountIndexRowView = React.memo(function ConnectedAccount
             <ConnectedAccountIndexUsageBlock testID={props.testID} usage={facts.usage} align="end" />
         </View>
     );
-    // A phone's row keeps only the button beside the account and says why under it: the reason would take the name's room.
+    // A phone's row says why right under the account, before its button: beside the button the reason would take the name's room.
     const reasonBelow = props.compact && props.signedOut ? props.signedOut.reason : null;
     const SignInFix = props.compact ? ConnectedAccountSignInAction : ConnectedAccountSignInRecovery;
     const trailing = props.signedOut ? (
@@ -363,6 +363,7 @@ export const ConnectedAccountIndexRowView = React.memo(function ConnectedAccount
             testID={props.testID}
             title={props.title}
             subtitle={fact || undefined}
+            subtitleAccessory={reasonBelow !== null ? <ConnectedAccountSignInReason testID={props.testID} reason={reasonBelow} /> : undefined}
             icon={<ConnectedServiceMark service={props.service} legacyServiceId={props.legacyServiceId} pluginId={props.pluginId} size="inline" />}
             rightElement={trailing}
             rightElementOutsidePressable={Boolean(props.signedOut) || facts.usage.kind === 'error'}
@@ -371,8 +372,7 @@ export const ConnectedAccountIndexRowView = React.memo(function ConnectedAccount
             keepChevronWithRightElement={!props.signedOut}
             showChevron={!props.signedOut}
             accessoryLayout="adaptive"
-            bottomElement={reasonBelow !== null ? <ConnectedAccountSignInReason testID={props.testID} reason={reasonBelow} />
-                : staleOrFailed ? <ConnectedAccountUsageFreshnessLine testID={props.testID} facts={facts} now={props.now} /> : undefined}
+            bottomElement={staleOrFailed ? <ConnectedAccountUsageFreshnessLine testID={props.testID} facts={facts} now={props.now} /> : undefined}
             bottomElementInset="text"
             showDivider={props.showDivider}
             onPress={props.onOpen}

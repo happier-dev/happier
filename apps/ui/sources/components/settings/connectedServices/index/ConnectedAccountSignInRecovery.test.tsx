@@ -111,7 +111,9 @@ describe('Connected account sign-in recovery', () => {
         const beside = await renderScreen(<>{row.props.rightElement}</>);
         expect(beside.findHostByTestId('account:sign-in-again')).not.toBeNull();
         expect(beside.getTextContent()).not.toContain('no longer accepted');
-        expect(screen.getTextContent()).toContain('Signed out · sign-in no longer accepted');
+        const text = screen.getTextContent();
+        expect(text).toContain('Signed out · sign-in no longer accepted');
+        expect(text.indexOf('no longer accepted')).toBeLessThan(text.indexOf('Sign in again'));
     });
 
     it('opens the account explanation when sign-in cannot run, instead of a disabled sign-in', async () => {
