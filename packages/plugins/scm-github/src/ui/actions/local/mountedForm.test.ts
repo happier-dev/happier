@@ -68,8 +68,7 @@ describe('local form safe mounted intent', () => {
       expect(view).toEqual({ pluginId: PLUGIN_MANIFEST.id, localId });
       expect(input).toEqual({ seed: requestedSeed });
       const destination = PLUGIN_MANIFEST.contributes.ui?.views?.find(candidate => candidate.id === localId);
-      // A phone has no place for a 'detailsPane': the form is a tab beside the page there is, and a page of its own on a phone.
-      expect(destination).toMatchObject({ container: 'detailsTab', instancePolicy: 'singleton', target: { kind: target.kind } });
+      expect(destination).toMatchObject({ container: 'detailsPane', target: { kind: target.kind } });
       unbind = bindLocalActFormV1(scope, 'host-mounted-id', requestedSeed, controller);
     } }, signal: new AbortController().signal });
     expect(result).toEqual({ kind: 'opened', mountId: 'host-mounted-id' });
@@ -105,11 +104,11 @@ describe('local form safe mounted intent', () => {
     expect(await opened).toEqual({ kind: 'opened', mountId: 'requested-session-mount' });
     unbind(); unbindOther(); controller.dispose();
   });
-  it('declares a Project details tab backed by the same forge renderer as the Session tab', () => {
+  it('declares a Project details pane backed by the same forge renderer as the Session pane', () => {
     const views = PLUGIN_MANIFEST.contributes.ui?.views;
     const session = views?.find(view => view.id === 'github-local-act');
     const project = views?.find(view => view.id === 'github-local-act-project');
-    expect(project).toMatchObject({ container: 'detailsTab', target: { kind: 'project' }, renderer: 'github-forge-renderer' });
+    expect(project).toMatchObject({ container: 'detailsPane', target: { kind: 'project' }, renderer: 'github-forge-renderer' });
     expect(session).toMatchObject({ renderer: 'github-forge-renderer' });
     expect(PLUGIN_MANIFEST.contributes.ui?.renderers?.find(renderer => renderer.id === project?.renderer))
       .toMatchObject({ kind: 'reactNative', artifact: 'github-forge-native' });

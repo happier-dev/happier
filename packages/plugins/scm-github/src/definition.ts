@@ -634,14 +634,14 @@ function createGithubPlugin(): GithubPlugin {
       availability: { when: { fact: 'project.repository.kind', operator: 'equals', value: 'github' } },
     }, {
       id: GITHUB_LOCAL_ACT_SESSION_VIEW_ID_V1,
-      container: 'detailsTab',
+      container: 'detailsPane',
       target: { kind: 'session' },
       renderer: GITHUB_FORGE_RENDERER_ID_V1,
       title: { key: 'plugins.github.actions.local.title', fallback: 'Local run' },
       instancePolicy: 'singleton',
     }, {
       id: GITHUB_LOCAL_ACT_PROJECT_VIEW_ID_V1,
-      container: 'detailsTab',
+      container: 'detailsPane',
       target: { kind: 'project' },
       renderer: GITHUB_FORGE_RENDERER_ID_V1,
       title: { key: 'plugins.github.actions.local.title', fallback: 'Local run' },
