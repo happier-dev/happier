@@ -1893,9 +1893,11 @@ it('says that the change is undone only once the restored letter is drawn when U
     const changed = Promise.withResolvers<void>();
     const restored = Promise.withResolvers<void>();
     page.open.mockImplementationOnce(() => changed.promise).mockImplementationOnce(() => restored.promise);
+    const asked = page.action.mock.calls.length;
     page.action.mockResolvedValueOnce({ kind: 'review', state: 'prepared', change });
     await page.changeFile();
-    await settle(() => expect(page.view().review?.state).toBe('prepared'));
+    await settle(() => expect(page.action.mock.calls.length).toBeGreaterThan(asked));
+    await act(async () => { await new Promise(done => setTimeout(done)); });
     page.action.mockResolvedValueOnce({ kind: 'undone', change });
     let undo!: Promise<void>;
     act(() => { undo = page.view().undo(); });
@@ -1905,6 +1907,27 @@ it('says that the change is undone only once the restored letter is drawn when U
     expect(page.view().review).toMatchObject({ state: 'prepared', busy: 'undo' });
     await act(async () => { restored.resolve(); await undo; });
     expect(page.view().review).toBeNull();
+});
+
+it.each(['drawn', 'not drawn'] as const)('says what is new only once the changed letter is %s', async outcome => {
+    const page = await setup('text');
+    page.options.file = { ...file, format: 'docx' };
+    page.action.mockResolvedValueOnce({ kind: 'no_review' });
+    await page.mount();
+    await settle(() => expect(page.view().viewer.status).toBe('ready'));
+    const changed = Promise.withResolvers<void>();
+    page.open.mockImplementationOnce(() => changed.promise);
+    const asked = page.action.mock.calls.length;
+    page.action.mockResolvedValueOnce({ kind: 'review', state: 'prepared', change });
+    await page.changeFile();
+    await settle(() => expect(page.action.mock.calls.length).toBeGreaterThan(asked));
+    await act(async () => { await new Promise(done => setTimeout(done)); });
+    // The words from before still stand on the page.
+    expect(page.view().review).toBeNull();
+    expect(page.mark.mock.lastCall?.[0] ?? []).toEqual([]);
+    await act(async () => { if (outcome === 'drawn') changed.resolve(); else changed.reject(new Error('not drawn')); });
+    await settle(() => expect(page.view().review?.state).toBe('prepared'));
+    expect(page.view().viewer.status).toBe(outcome === 'drawn' ? 'ready' : 'failed');
 });
 
 it('offers Undo again by itself, without the old refusal, once the computer that refused it is back', async () => {

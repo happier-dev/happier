@@ -141,10 +141,13 @@ export function useOfficeDocument({ host, file, container, loadAdapter, makeTrac
         let undoing: Review | null = null;
         /** The version on which a kept file's change was undone, while the restored one is still on its way from the Home. */
         let awaitsRestored: string | null = null;
-        setState(empty);
+        let view: typeof empty = empty;
+        setState(view);
 
-        function publish(patch: Partial<typeof empty> | ((previous: typeof empty) => Partial<typeof empty>)) {
-            if (!signal.aborted) setState(previous => ({ ...previous, ...(typeof patch === 'function' ? patch(previous) : patch) }));
+        function publish(patch: Partial<typeof empty>) {
+            if (signal.aborted) return;
+            view = { ...view, ...patch };
+            setState(view);
         }
 
         function setComputerAway(away: boolean) {
@@ -198,6 +201,8 @@ export function useOfficeDocument({ host, file, container, loadAdapter, makeTrac
 
         function showReview(next: Review | null) {
             review = next?.state === 'could_not_check' && !changeId && !next.refusal ? null : next;
+            // "The paragraph is new" waits until the new one is drawn; a card that stands already stays.
+            if (view.viewer.status === 'ready' && view.viewer.opening && !view.review && next?.state === 'prepared' && !next.busy) return;
             publish({ review: review ?? undoing });
             const change = next?.state === 'prepared' ? next.change : undefined;
             const gone = file.format === 'docx' && change?.notices.includes('earlier_version_gone');
@@ -374,13 +379,13 @@ export function useOfficeDocument({ host, file, container, loadAdapter, makeTrac
             const shown = shownSource();
             previousPictureMayRemain = shown?.kind !== 'artifact' || file.source?.kind === 'artifact' && shown.revision === file.source.revision
                 ? file.previousPictureMayRemain : undefined;
-            publish(previous => ({
+            publish({
                 unshown: null,
                 content: { status: 'ready', revision: result.revision, sha256, preview },
-                viewer: file.format !== 'xlsx' && previous.viewer.status === 'ready' ? { status: 'ready', opening: true } : { status: 'loading' },
+                viewer: file.format !== 'xlsx' && view.viewer.status === 'ready' ? { status: 'ready', opening: true } : { status: 'loading' },
                 selection: null, remarks: null, remarksPlaceless: false, missingFonts: [], fontSubstitutions: [], typing: null, trackedCopy: null,
                 previousPictureMayRemain,
-            }));
+            });
             await Promise.all([startViewer(result), inspectReview(requested ?? undefined)]);
             if (awaitsRestored !== null) endOperation();
         }
@@ -445,6 +450,7 @@ export function useOfficeDocument({ host, file, container, loadAdapter, makeTrac
                 if (revision !== edition.revision) return;
                 unopened = edition;
                 publish({ viewer: { status: 'failed', code: documentFailureCode(error, 'office_viewer_unavailable') } });
+                showReview(review);
             }
         }
 
