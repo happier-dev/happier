@@ -413,7 +413,7 @@ describe('localVoiceTtsController', () => {
         storage.getState().applySettingsLocal(normalizeVoiceSettingsLocalDelta({ voice }, settings));
         account.replaceAccountSettings('voice', { settings: storage.getState().settings, version: 1 });
         account.replaceAccountSettings('other', { settings: { ...settings, voice: writeLocalConversationVoiceSettings({
-            ...voice, executionMachine: { mode: 'fixed', machineId: 'other-machine', autoMachineId: null },
+            ...voice, executionMachine: { mode: 'fixed', machineId: 'other-machine' },
         }, { ...local, tts: { ...local.tts, provider: 'device' } }) }, version: 1 });
         const { createSessionFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
         const target = { serverId: account.homes.voice!.id, sessionId: 'readout-input' };

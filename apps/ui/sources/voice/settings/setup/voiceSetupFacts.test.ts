@@ -13,7 +13,7 @@ const ready: VoiceRoleReadiness = {
 };
 const meta = { happier: { kind: 'conversation_turn.v1', payload: { v: 1 },
     conversationTurnOriginV1: { v: 1, channel: 'realtime_conversation', modality: 'voice' } } } as const;
-const user: Message = { kind: 'user-text', id: 'input', localId: null, seq: 1, createdAt: 10, text: 'hello', meta };
+const user = { kind: 'user-text', id: 'input', localId: null, seq: 1, createdAt: 10, text: 'hello', meta } satisfies Message;
 const reply: Message = { kind: 'agent-text', id: 'reply', localId: null, seq: 2, createdAt: 20, text: 'Hi', meta };
 
 describe('Voice setup facts', () => {
@@ -137,11 +137,11 @@ describe('Voice setup try turn', () => {
     });
 
     it('does not present a reply to the next typed question as the reply to spoken input', () => {
-        const spoken: Message = { ...user, createdAt: 100, seq: 1, meta: spokenMeta };
-        const typed: Message = { ...user, id: 'typed', createdAt: 110, seq: 2, meta: typedMeta, text: 'Different question' };
+        const spoken = { ...user, createdAt: 100, seq: 1, meta: spokenMeta } as Message;
+        const typed = { ...user, id: 'typed', createdAt: 110, seq: 2, meta: typedMeta, text: 'Different question' } as Message;
         const typedReply: Message = { ...reply, createdAt: 120, seq: 3, meta: undefined, text: 'Answer to the typed question' };
         expect(readVoiceSetupTryTurn({ messages: [spoken, typed, typedReply], pending: [], since: 50 }))
-            .toEqual({ said: spoken.text, reply: null });
+            .toEqual({ said: user.text, reply: null });
     });
 
     it('never lights the phrase from typed input or from an earlier call', () => {

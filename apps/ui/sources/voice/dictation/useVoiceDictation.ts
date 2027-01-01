@@ -9,10 +9,10 @@ import type {
 import { voiceDictationController } from './voiceDictationRuntime';
 export { voiceDictationController } from './voiceDictationRuntime';
 
-const IDLE_DICTATION_SNAPSHOT = Object.freeze({
+const IDLE_DICTATION_SNAPSHOT: VoiceDictationSnapshot = Object.freeze({
     sessionId: null,
     status: 'idle',
-} as const);
+});
 const readIdleDictationSnapshot = () => IDLE_DICTATION_SNAPSHOT;
 const subscribeToNothing = (): (() => void) => () => {};
 

@@ -69,10 +69,10 @@ vi.mock('@/voice/runtime/input/loadWebVad.web', () => ({
         MicVAD: {
             new: async (options: VadOptions) => {
                 // The package's own segmentation decides which utterance is long enough.
-                const { FrameProcessor, Message, defaultFrameProcessorOptions } = await import('@ricky0123/vad-web');
+                const { FrameProcessor, Message, getDefaultRealTimeVADOptions } = await import('@ricky0123/vad-web');
                 let isSpeech = 0;
                 const segmentation = new FrameProcessor(async () => ({ isSpeech, notSpeech: 1 - isSpeech }), () => {},
-                    { ...defaultFrameProcessorOptions, positiveSpeechThreshold: 0.5, negativeSpeechThreshold: 0.25, ...options }, 32);
+                    { ...getDefaultRealTimeVADOptions('v5'), positiveSpeechThreshold: 0.5, negativeSpeechThreshold: 0.25, ...options }, 32);
                 return {
                     options: { positiveSpeechThreshold: 0.5, negativeSpeechThreshold: 0.25, ...options },
                     setOptions: segmentation.setOptions,

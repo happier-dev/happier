@@ -380,7 +380,7 @@ describe('ensureVoiceConversationBindingResolution', () => {
     const newer = carrier('newer-voice-home', undefined, 'machine-1', 500);
     for (const [session, at] of [[older, 100], [newer, 500]] as const) {
       metadata.replaceSession(session.id, createPlainSessionCurrentProjectionRecordFixture({
-        id: session.id, createdAt: at, updatedAt: at, meaningfulActivityAt: at, active: true,
+        id: session.id, createdAt: at, updatedAt: at, active: true,
         metadataVersion: 1, metadata: session.metadata!,
       }));
     }

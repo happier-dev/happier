@@ -2558,8 +2558,8 @@ describe('realtime_openai source-composed WebRTC gate', () => {
         expect(await end()).toMatchObject({ status: 'completed' });
         storage.setState(({ settings }) => {
           const voice = structuredClone(settings.voice);
-          voice.providers.local_conversation!.config.agent = {
-            ...voice.providers.local_conversation!.config.agent as object, rootSessionPolicy: 'new' };
+          const config = voice.providers.local_conversation!.config as { agent: object };
+          config.agent = { ...config.agent, rootSessionPolicy: 'new' };
           return { settings: { ...settings, voice } };
         });
         await start();
