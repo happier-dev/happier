@@ -1574,6 +1574,7 @@ describe("planned Session Team credential selection (SQLite)", () => {
         await expect(inTx(tx => resolvePlannedRunnerCredentialSelectionBindingInTx(tx, input)))
             .resolves.toEqual({
                 ok: true,
+                sourceBinding: JSON.parse(current.resource.sourceBindingJson),
                 binding: {
                     v: 1,
                     resourceId: current.resource.id,
@@ -1620,6 +1621,7 @@ describe("planned Session Team credential selection (SQLite)", () => {
         await expect(inTx(tx => resolvePlannedRunnerCredentialSelectionBindingInTx(tx, input)))
             .resolves.toEqual({
                 ok: true,
+                sourceBinding: JSON.parse(current.resource.sourceBindingJson),
                 binding: {
                     v: 1,
                     resourceId: current.resource.id,

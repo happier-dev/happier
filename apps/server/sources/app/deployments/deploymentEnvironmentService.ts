@@ -45,7 +45,7 @@ import { canDeployDeploymentEnvironment, resolveDeploymentEnvironmentAdmissionIn
     admitDeploymentDefinitionMachinesInTx, readDeploymentDefinitionMachinesInTx, admitDeploymentCopyRestoreRecipientInTx,
     canCreateHostedDeploymentEnvironment, isHostedDeploymentOwner, projectDeploymentSourceAdmissionRead, type DeploymentAuthentication, type DeploymentSourceAdmission } from './deploymentAdmission';
 import { createArtifactBodyEnvelopeV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
-import { createHostedDeploymentStoredContentInTx, deploymentContentReference, projectDeploymentHeaderContent, plainDeploymentTargetLinkReadInput, readPlainDeploymentContentsInTx, readPlainDeploymentEnvironmentContentInTx, readPlainDeploymentTargetLinkContentInTx, admitDeploymentStoredContentsInTx, updateDeploymentStoredContentInTx, isTeamHostedDeploymentEnvironmentInTx, retirePreparedDeploymentEnvironmentContentInTx, type DeploymentContentReference, type PlainDeploymentContentReadInput, type PlainDeploymentContentReadResult } from './deploymentStoredContent';
+import { createHostedDeploymentStoredContentInTx, deploymentContentReference, projectDeploymentHeaderContent, plainDeploymentTargetLinkReadInput, readPlainDeploymentContentsInTx, readPlainDeploymentEnvironmentContentInTx, readPlainDeploymentTargetLinkContentInTx, admitDeploymentStoredContentsInTx, updateDeploymentStoredContentInTx, isTeamHostedDeploymentEnvironmentInTx, retirePreparedDeploymentEnvironmentContentInTx, type DeploymentContentReference, type PlainDeploymentContentReadInput } from './deploymentStoredContent';
 import { clearedDeploymentTelemetryPendingAssignment, publishDeploymentChangesInTx, publishDeploymentTelemetryMachinesInTx, projectDeploymentTelemetryCapabilities, readDeploymentTelemetryMachineAudiencesInTx, readWorkersTelemetryCandidate, stampDeploymentTelemetryAssignmentInTx } from './deploymentPublication';
 import { isBuildOnlyEnvironmentSavedSecretCapture, syncEnvironmentSecretGrantsInTx, readEnvironmentMachineSecretGrantsInTx, readEnvironmentCopySourceRequiredUses,
     setEnvironmentCopyRestoreSealInTx } from './environmentSecretGrantRepository';
@@ -1096,7 +1096,7 @@ export class DeploymentPreparedEnvironmentContentError extends Error {
 async function persistPreparedEnvironmentContentInTx(tx: Tx, actorAccountId: string,
     loaded: AdmittedDeploymentEnvironment,
     input: DeploymentContentReference,
-    candidate: Extract<PlainDeploymentContentReadResult<ReturnType<typeof DeploymentEnvironmentContentV1Schema.parse>>, { ok: true }>,
+    candidate: Extract<Awaited<ReturnType<typeof readPlainDeploymentEnvironmentContentInTx>>, { ok: true }>,
     authentication: DeploymentAuthentication,
     publicationAccountIds?: readonly string[],
     telemetryFunnel?: NonNullable<ReturnType<typeof applyDeploymentTelemetryFunnelPatchV1>>,

@@ -2127,7 +2127,11 @@ export async function resolvePlannedRunnerCredentialSelectionBindingInTx(
         selection?: TeamCredentialBrokerPlacementSelection;
     }>,
 ): Promise<
-    | Readonly<{ ok: true; binding: Readonly<{ v: 1; resourceId: string; brokerMachineId: string; revision: number }> }>
+    | Readonly<{
+        ok: true;
+        binding: Readonly<{ v: 1; resourceId: string; brokerMachineId: string; revision: number }>;
+        sourceBinding: Extract<SessionTeamCredentialResourceValidationResult, { ok: true }>['sourceBinding'];
+    }>
     | Readonly<{ ok: false; reason: SessionTeamCredentialBindingRejection }>
 > {
     const resource = await tx.teamCredentialResource.findUnique({
@@ -2169,6 +2173,7 @@ export async function resolvePlannedRunnerCredentialSelectionBindingInTx(
             brokerMachineId,
             revision: admitted.binding.resourceRevision,
         },
+        sourceBinding: admitted.sourceBinding,
     };
 }
 

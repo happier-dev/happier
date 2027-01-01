@@ -262,6 +262,7 @@ function authorizeHostedTargetCheckScope<TEnvironment extends HostedTargetCheckE
         repository: input.admission.source.repository,
         owner: input.admission.owner,
         environment: input.environment,
+        use: undefined,
     };
 }
 
@@ -327,6 +328,7 @@ export async function readHostedTargetCheckScopeInTx(tx: Tx, input: HostedTarget
             repository: input.newProject.repository,
             owner: input.newProject.owner,
             environment: undefined,
+            use: undefined,
         };
     }
     if (!input.projectSourceId) return { ok: false as const, error: 'deployment_unavailable' as const };

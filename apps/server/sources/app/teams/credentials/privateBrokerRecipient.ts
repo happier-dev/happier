@@ -47,7 +47,11 @@ export const teamCredentialBrokerRecipientKeySelect = {
 
 export function readTeamCredentialBrokerRecipientKey(account: Readonly<{
     status: string; encryptionMode: string; pqSigningPublicKey: Uint8Array | null; plainBrokerSigningPublicKey: Uint8Array | null;
-}>) {
+}>): {
+    recipientMode: TeamCredentialRecipientMaterialBatchItemInput['recipientMode'];
+    signingPublicKey: string;
+    fingerprint: string;
+} | null {
     const { encryptionMode: recipientMode } = account;
     if (account.status !== 'active' || (recipientMode !== 'plain' && recipientMode !== 'e2ee')) return null;
     const key = recipientMode === 'plain' ? projectCurrentPlainBrokerSigningKeyFromAccount(account) : account.pqSigningPublicKey;

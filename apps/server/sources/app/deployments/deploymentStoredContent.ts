@@ -397,9 +397,8 @@ export async function readAdmittedTeamHostedReceiptContentInTx(tx: Tx, scope: Te
     const content = openArtifactStoredContentPair({ ...stored, artifactId: stored.id, mode: 'plain',
         owner: { kind: 'team', teamId: scope.teamId } });
     if (!content) return deploymentFailure('deployment_content_unavailable');
-    return projectPlainDeploymentStoredContent({ ...stored, encryptionMode: 'plain',
-        header: privacyKit.encodeBase64(content.header), body: privacyKit.encodeBase64(content.body),
-    }, reference, readDeploymentReceiptArtifactV1);
+    return projectPlainDeploymentStoredContent({ ...stored, ...content, encryptionMode: 'plain' },
+        reference, readDeploymentReceiptArtifactV1);
 }
 
 /** Resolve the built commit of an admitted deployment only when Home can open its receipt. */

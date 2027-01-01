@@ -1,5 +1,6 @@
 import { z } from 'zod/mini';
 import { BROKER_JOBS_PATH_V1, BrokerJobV1Schema, type BrokerJobV1 } from '@happier-dev/protocol/broker/brokerJobV1';
+import type { BrokerPersonJobV1 } from '@happier-dev/protocol/broker/brokerPermissionV1';
 import { DeploymentRevisionV1Schema } from '@happier-dev/protocol/deployments/deploymentIdentifiersV1';
 import { bindPlatformDeploymentReceipt } from '@happier-dev/deployments/platform';
 
@@ -50,7 +51,7 @@ export function projectHostedDeploymentLifecycleOperands(
 }
 
 /** Read the original admitted deployment without opening its credential at the Home. */
-export function observePrivateDeploymentJob(job: BrokerJobV1 | Readonly<{ operationId: string }>, signal: AbortSignal) {
+export function observePrivateDeploymentJob(job: BrokerJobV1 | BrokerPersonJobV1 | Readonly<{ operationId: string }>, signal: AbortSignal) {
     if ('press' in job) {
         return submitPrivateBrokerRequest(BROKER_JOBS_PATH_V1, job, brokerDeploymentEffectResultV1, signal,
             process.env, new URLSearchParams({ observe: '1' }));

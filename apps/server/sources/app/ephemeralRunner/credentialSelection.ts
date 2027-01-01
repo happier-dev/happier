@@ -7,7 +7,6 @@ import {
     type RunnerCredentialSelectionResolutionResponseV1,
 } from '@happier-dev/protocol/teams';
 import { TeamCredentialRequestPolicyV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
-import { type TeamCredentialSourceBindingV1 } from '@happier-dev/protocol/teams/credentials/sourceBindingV1';
 import { readTeamCredentialSourceBinding } from '@/app/teams/credentials/sourceBindingRead';
 
 import {
@@ -15,7 +14,7 @@ import {
     AccountSessionOwnerMetadataFenceAccountNotFoundError,
 } from "@/app/encryption/accountSessionOwnerMetadataFence";
 import type { SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
-import { projectTeamCredentialProviderModels } from "@/app/teams/credentials/providerModelProjection";
+import { projectTeamCredentialProviderModels, type TeamCredentialProviderSource } from "@/app/teams/credentials/providerModelProjection";
 import {
     readTeamCredentialBrokerPlacement,
     readTeamCredentialBrokerPresenceDemand,
@@ -43,7 +42,7 @@ import { acquireRunnerActivationLockInTx } from './activationLock';
 type ProviderProjectionInput = Readonly<{
     custodianAccountId: string;
     brokerMachineId: string;
-    source: TeamCredentialSourceBindingV1;
+    source: TeamCredentialProviderSource;
     request: RunnerCredentialSelectionResolutionRequestV1;
 }>;
 
@@ -51,7 +50,7 @@ type CurrentSelection = Readonly<{
     binding: Readonly<{ v: 1; resourceId: string; brokerMachineId: string; revision: number }>;
     custodianAccountId: string;
     teamId: string | null;
-    source: TeamCredentialSourceBindingV1;
+    source: TeamCredentialProviderSource;
     allowedModelIds: readonly string[] | null;
 }>;
 
@@ -467,7 +466,7 @@ async function readCurrentSelection(input: Readonly<{
                 binding: resolved.binding,
                 custodianAccountId: resource.custodianAccountId,
                 teamId: resource.teamId,
-                source: source.data,
+                source: resolved.sourceBinding,
                 allowedModelIds: policy.data?.allowedModelIds ?? null,
             } } as const;
         }, {

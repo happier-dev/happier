@@ -82,7 +82,7 @@ type HostedTarget = Readonly<{
 }>;
 
 export async function readHostedDeploymentGitTargetInTx(tx: Tx, requesterAccountId: string,
-    loaded: AdmittedDeploymentEnvironment, link: HostedTarget & ((RetainedDeploymentArtifactContentReferenceV1 & { id: string }) | { hostedProvider: { v: DeploymentTargetLinkProviderContentV1 } }),
+    loaded: AdmittedDeploymentEnvironment, link: HostedTarget & ((RetainedDeploymentArtifactContentReferenceV1 & { id?: string }) | { hostedProvider: { v: DeploymentTargetLinkProviderContentV1 } }),
     authentication: DeploymentAuthentication,
 ) {
     const target = readPlatformDeploymentTargetKey(link.pluginId, link.targetKind);
@@ -91,8 +91,8 @@ export async function readHostedDeploymentGitTargetInTx(tx: Tx, requesterAccount
     }
     const owner = loaded.admission.owner;
     if (owner.kind === 'team' && !('hostedProvider' in link)
-        && link.contentArtifactId !== teamHostedDeploymentTargetLinkArtifactId(
-            { teamId: owner.teamId, environmentId: loaded.row.id }, link.id)) {
+        && (link.id === undefined || link.contentArtifactId !== teamHostedDeploymentTargetLinkArtifactId(
+            { teamId: owner.teamId, environmentId: loaded.row.id }, link.id))) {
         return deploymentFailure('deployment_content_unavailable');
     }
     const targetClaim = 'hostedProvider' in link ? { ok: true as const, content: link.hostedProvider.v }

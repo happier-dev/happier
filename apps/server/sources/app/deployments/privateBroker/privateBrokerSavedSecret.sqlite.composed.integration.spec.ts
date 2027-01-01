@@ -4,6 +4,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/actionInputApprovalDigestV1';
 import { homeDomainActionPathForMethod } from '@/app/api/routes/actions/homeDomainActionRoute';
 import { deriveDeploymentTargetLinkIdV1, projectHostedDeploymentOperationV1, projectHostedDeploymentSourceIntentV1 } from '@happier-dev/protocol/deployments/deploymentDeployIntentV1';
+import type { DeploymentHostedCredentialPinV1 } from '@happier-dev/protocol/deployments/deploymentIdentifiersV1';
 import type { DeploymentTargetLinkProviderContentV1 } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 
@@ -71,7 +72,7 @@ import { createPrivateDeploymentBroker } from './privateDeploymentBroker';
 const deviceValues = vi.hoisted(() => new Map<string, string>());
 // Only the installed App may sign for an Account without encryption.
 vi.mock('react-native', async original => {
-    const module = await original<typeof import('react-native')>();
+    const module = await original<{ Platform: object }>();
     return { ...module, Platform: { ...module.Platform, OS: 'ios' } };
 });
 vi.mock('expo-updates', async () => (await import('../../../../../ui/sources/dev/testkit/mocks/expoUpdates')).createExpoUpdatesMock());
@@ -267,7 +268,7 @@ it.each(['e2ee', 'plain'] as const)('uses the pinned Saved Secret in %s Accounts
                 expect((await send(HOME_BROKER_ENTRIES_PATH_V1, sharedEntry.enrollment)).statusCode).toBe(201);
                 const source = { v: 1, kind: 'saved_secret', resourceId: sharedSavedSecretId, resourceRevision: sharedRevision } as const;
                 const { v: _sourceVersion, kind: _sourceKind, ...pin } = source;
-                const sharedPin = { ...pin, teamCredentialResourceId };
+                const sharedPin: DeploymentHostedCredentialPinV1 = { ...pin, teamCredentialResourceId };
                 const carla = encryptionMode === 'plain' ? await db.account.create({ data: { encryptionMode: 'plain' } }) : null;
                 const carlaToken = carla && await createAccountTokenForTests(carla.id, { kind: 'account', authority: 'present_user' });
                 if (carla && carlaToken) {
@@ -307,7 +308,7 @@ it.each(['e2ee', 'plain'] as const)('uses the pinned Saved Secret in %s Accounts
                 const environment = { id: workerEnvironment.id, owner: { kind: 'team' as const, teamId } };
                 const authentication = { authenticationAuthority: 'present_user' } as const;
                 const admit = (
-                    credential: typeof pin & { teamCredentialResourceId?: string },
+                    credential: DeploymentHostedCredentialPinV1,
                     owner = environment.owner,
                     requesterAccountId = otherAccountId,
                 ) => inTx(tx => readHostedDeploymentCredentialUseInTx(tx, {
@@ -354,7 +355,7 @@ it.each(['e2ee', 'plain'] as const)('uses the pinned Saved Secret in %s Accounts
                     invocationSignal: undefined,
                     assertCurrent() {},
                     async resolveAccountEncryption() { return { accountMode: 'plain' as const, encryption: null }; },
-                    async request(path, init) {
+                    async request(path: string, init?: RequestInit) {
                         const headers = new Headers(init?.headers);
                         headers.set('authorization', `Bearer ${token}`);
                         const response = await homeApi.inject({
@@ -537,10 +538,11 @@ it.each(['e2ee', 'plain'] as const)('uses the pinned Saved Secret in %s Accounts
                                 targetLinkRevision: expectedTargetLinkRevision,
                                 observation: { v: 1, state: 'queued', observedAtMs: Date.now() } },
                         }, 'Hosted Git deployment', environmentId, { owner: environment.owner, authentication, deploymentId: id }));
+                    const { role, operands } = prepared.receipt.operation;
                     await db.deployment.create({ data: {
-                        id, environmentId, targetLinkId, actionOperationId: id, operation: prepared.receipt.operation.role,
+                        id, environmentId, targetLinkId, actionOperationId: id, operation: role,
                         state: 'queued', requestKey: id, requestedByAccountId: requester.accountId,
-                        rollbackOfDeploymentId: prepared.receipt.operation.operands.priorDeployment?.deploymentId,
+                        rollbackOfDeploymentId: 'priorDeployment' in operands ? operands.priorDeployment?.deploymentId : undefined,
                         acceptedHostedOperation,
                         ...content,
                     } });
@@ -556,9 +558,10 @@ it.each(['e2ee', 'plain'] as const)('uses the pinned Saved Secret in %s Accounts
                     expect(mismatch.statusCode, mismatch.body).toBe(403);
                 }
                 const signedRollback = await prepareShared(DEPLOYMENT_ROLLBACK_ACTION_ID_V1, 'rollback');
-                const priorDeployment = signedRollback.receipt.operation.operands.priorDeployment;
+                const { operands: rollbackOperands } = signedRollback.receipt.operation;
+                if (!('priorDeployment' in rollbackOperands) || !rollbackOperands.priorDeployment) throw new Error('Expected rollback operands');
                 const changedInput = { target: signedRollback.receipt.target, ...signedRollback.receipt.operation,
-                    operands: { ...signedRollback.receipt.operation.operands, priorDeployment: { ...priorDeployment, deploymentId: randomUUID() } } };
+                    operands: { ...rollbackOperands, priorDeployment: { ...rollbackOperands.priorDeployment, deploymentId: randomUUID() } } };
                 const changedRequest = {
                     ...signedRollback.job.press.request,
                     inputDigest: computeActionInputApprovalDigestV1(DEPLOYMENT_ROLLBACK_ACTION_ID_V1, projectNativeJsonValueForTransport(changedInput)),
@@ -747,8 +750,9 @@ it.each(['e2ee', 'plain'] as const)('uses the pinned Saved Secret in %s Accounts
                         target: { kind: 'hosted', hostedCredential: pin } });
                     const principal = inspected.provider.credentialPrincipal;
                     if (principal.kind !== 'account' || principal.target.kind !== 'hosted') throw new Error('Expected Anna’s key');
-                    const withCredential = (hostedCredential: typeof pin | typeof sharedPin): DeploymentTargetLinkProviderContentV1 => ({
-                        ...inspected.provider, credentialPrincipal: { ...principal, target: { ...principal.target, hostedCredential } },
+                    const target = principal.target;
+                    const withCredential = (hostedCredential: DeploymentHostedCredentialPinV1): DeploymentTargetLinkProviderContentV1 => ({
+                        ...inspected.provider, credentialPrincipal: { ...principal, target: { ...target, hostedCredential } },
                     });
                     const tryLink = (provider: DeploymentTargetLinkProviderContentV1, bearer: string, requestKey = randomUUID()) =>
                         send(path + '/targets', {
@@ -772,6 +776,13 @@ it.each(['e2ee', 'plain'] as const)('uses the pinned Saved Secret in %s Accounts
                     expect((await read(path, outsiderToken)).statusCode).toBe(404);
                     expect((await tryLink(provider, outsiderToken)).statusCode).toBe(404);
                     expect((await tryLink(provider, carlaToken)).json()).toMatchObject({ ok: false, error: 'deployment_access_denied' });
+                    const unsignedManager = await db.account.create({ data: { encryptionMode: 'plain' } });
+                    await db.teamMembership.create({ data: { teamId, accountId: unsignedManager.id, role: 'admin' } });
+                    const unsignedManagerToken = await createAccountTokenForTests(unsignedManager.id,
+                        { kind: 'account', authority: 'present_user' });
+                    const unsignedLink = await tryLink(provider, unsignedManagerToken);
+                    expect(unsignedLink.statusCode, unsignedLink.body).toBe(403);
+                    expect(unsignedLink.json()).toMatchObject({ ok: false, errorCode: 'broker_signer_unavailable' });
                     const colleagueLink = await tryLink(provider, otherToken);
                     expect(colleagueLink.json(), colleagueLink.body).toMatchObject({ ok: false, errorCode: 'broker_credential_owner_required' });
                     const requestKey = randomUUID();

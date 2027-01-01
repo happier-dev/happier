@@ -72,7 +72,7 @@ export async function readHostedDeploymentTarget({ brokerJob, ...input }: Deploy
                 return result.result;
             } };
         }
-        if (!('use' in admitted)) return { ok: false as const, error: 'broker_signer_unavailable' };
+        if (admitted.use === undefined) return { ok: false as const, error: 'broker_signer_unavailable' };
         const adapter = await prepareHostedApiDeploymentTargetRead(tx, admitted.use, key, operation, signal);
         return adapter.ok ? { ...adapter, owner: admitted.owner } : adapter;
     });

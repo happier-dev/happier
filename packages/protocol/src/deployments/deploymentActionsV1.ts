@@ -493,7 +493,7 @@ export const DeploymentMachineUnavailableV1Schema = lazyZodSchema(() => z.strict
 export type DeploymentMachineUnavailableV1 = z.infer<typeof DeploymentMachineUnavailableV1Schema>;
 const hostedDeploymentCredentialFailureCodes = [
   'broker_credential_owner_required', 'broker_credential_withdrawn', 'broker_credential_replaced',
-  'share_again_required', 'access_removed', 'resource_corrupt',
+  'share_again_required', 'access_removed', 'resource_corrupt', 'broker_signer_unavailable',
   'source_owner_required', 'team_seat_required',
 ] as const;
 const HostedDeploymentCredentialFailureSchema = lazyZodSchema(() => z.strictObject({

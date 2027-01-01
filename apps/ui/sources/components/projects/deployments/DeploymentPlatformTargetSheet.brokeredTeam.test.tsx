@@ -2,6 +2,7 @@ import * as React from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { PluginProjectionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { buildQualifiedPluginContributionKey, qualifyPluginContributionReferenceV1 } from '@happier-dev/protocol/plugins/contribution-identity';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
@@ -47,7 +48,6 @@ installHomeGovernanceBoundaries(homes);
 const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
 const { installPortableAccountPluginReleaseForTest } = await import('@/dev/testkit/harness/portableAccountPlugin');
 const { createDeploymentActions } = await import('./deploymentActions');
-const { readPlatformInspectOutcome } = await import('./platformTargetLink');
 const { DeploymentPlatformTargetEditor } = await import('./DeploymentPlatformTargetSheet');
 const { ConnectedAccountPurposeTargetChooser } = await import('@/components/settings/connectedServices/account/ConnectedAccountPurposeTargetChooser');
 const { ActionInputFields } = await import('@/components/sessions/actions/ActionInputFields');
@@ -192,7 +192,11 @@ it('shows the entitled broker-only Team credential when the user has 0 personal 
       ...baseActions,
       checkPlatformTarget: vi.fn(async (input: Parameters<typeof baseActions.checkPlatformTarget>[0]) => {
         checkCalls.push(input);
-        if (checkCalls.length === 1) return readPlatformInspectOutcome({ ok: false, code: 'plugin_ui_action_read_failed' });
+        if (checkCalls.length === 1) {
+          throw createActionExecuteFailureError({
+            ok: false, errorCode: 'plugin_ui_action_read_failed', error: 'plugin_ui_action_read_failed',
+          });
+        }
         return {
           kind: 'ready' as const,
           provider: {
