@@ -2925,6 +2925,95 @@ describe('Project deployments page', () => {
     } finally { await act(async () => { controller.retire(); }); }
   });
 
+  it.each([
+    { press: 'delete', unproven: false },
+    { press: 'unlink', unproven: false },
+    { press: 'delete', unproven: true },
+  ] as const)('reviews an app stopped after eight earlier server lists while its computer is off ($press, one stop unproven $unproven)', async ({ press, unproven }) => {
+    const homeIdentity = `srv_${'e'.repeat(32)}`;
+    scope.serverId = await homes.addHome({ name: 'Stopped app', serverUrl: 'https://stopped-app.test',
+      serverIdentityId: homeIdentity, accountId: scope.accountId, currentAccount: true });
+    const base = environmentDetailForHome();
+    const [row] = base.targetLinks;
+    // Each resize replaced the link. The earlier ones keep their last deploy; only the current one was stopped.
+    const earlier = Array.from({ length: 8 }, (_, index) => ({ ...row, targetLink: { ...row.targetLink, id: `earlier-${index}`,
+      state: 'deployed' as const, activeDeploymentId: `earlier-deploy-${index}`,
+      ...(index ? { predecessorTargetLinkId: `earlier-${index - 1}` } : {}) } }));
+    const detail = { ...base, targetLinks: [...earlier, { ...row, targetLink: { ...row.targetLink,
+      state: 'configured' as const, activeDeploymentId: undefined, predecessorTargetLinkId: 'earlier-7' } }] };
+    const stop = createDeploymentReceiptDetailV1({ deployment: createOpenedReceiptHeaderV1({ id: 'signed-stop',
+      environmentId: detail.environment.id, targetLinkId: row.targetLink.id, operation: 'teardown', state: 'succeeded' }) });
+    const deployed = createDeploymentReceiptDetailV1({ deployment: createOpenedReceiptHeaderV1({ id: 'earlier-deploy-7',
+      environmentId: detail.environment.id, targetLinkId: 'earlier-7', operation: 'deploy', state: 'succeeded' }) });
+    const { controller } = controllerFor({ detail, history: [stop, deployed] });
+    const { ModalProvider } = await import('@/modal');
+    const { t } = await import('@/text');
+    const { createDeploymentActions } = await import('./deploymentActions');
+    const environmentPath = `/v1/deployments/environments/${detail.environment.id}`;
+    const links = detail.targetLinks.map(item => item.targetLink);
+    homes.answer(scope.serverId, `GET ${environmentPath}`, { select: (_body, request) => ({ body: {
+      ok: true, environment: { ...detail.environment, serverId: homeIdentity }, targetLinks: links,
+      ...(new URL(request.url).searchParams.get('includeRetainedTargetLinkCleanup') === 'true'
+        ? { retainedTargetLinkCleanupCompleteIds: links.slice(unproven ? 1 : 0).map(link => link.id) } : {}),
+    } }) });
+    homes.answer(scope.serverId, `POST ${environmentPath}/delete`, { select: body => {
+      expect(body).toMatchObject({ expectedRevision: detail.environment.revision, teardownDeploymentIds: ['signed-stop'] });
+      return { body: { ok: true, environmentId: detail.environment.id, revision: detail.environment.revision + 1, detached: false } };
+    } });
+    const unlinkPath = `${environmentPath}/targets/${row.targetLink.id}/unlink`;
+    homes.answer(scope.serverId, `POST ${unlinkPath}`, { select: body => {
+      expect(body).toMatchObject({ teardownDeploymentId: 'signed-stop' });
+      return { body: { ok: true, environmentId: detail.environment.id, revision: detail.environment.revision + 1,
+        targetLinkId: row.targetLink.id, targetLinkRevision: row.targetLink.revision + 1, detached: false } };
+    } });
+    let machineRequests = 0;
+    await answerTeardownController(detail.environment.controllerMachineId!, () => {
+      machineRequests += 1;
+      return { ok: false, errorCode: 'action_failed', error: 'target_unavailable' };
+    });
+    const lifetime = { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
+    const done = vi.fn();
+    try {
+      const screen = await renderScreen(<ModalProvider><DeploymentEnvironmentDetail controller={controller}
+        environmentId={detail.environment.id} demand={shown} accountId={scope.accountId} serverId={scope.serverId}
+        phone={false} deploy={null} review={noReview} onOpenReceipt={() => {}} lifetime={lifetime}
+        destination={press === 'unlink' ? { tab: 'settings', section: null } : undefined}
+        disposition={createDeploymentActions(lifetime, scope.projectSourceId)} onDeleted={done}
+      /></ModalProvider>);
+      if (press === 'unlink') {
+        await waitForContent(screen, 'project-deployments.environment.settings.servers-build.unlink');
+        await screen.pressByTestIdAsync('project-deployments.environment.settings.servers-build.unlink');
+      } else {
+        await waitForContent(screen, 'project-deployments.environment.menu');
+        await screen.pressByTestIdAsync('project-deployments.environment.menu');
+        await waitForContent(screen, 'project-deployments.environment.menu.delete');
+        await screen.pressByTestIdAsync('project-deployments.environment.menu.delete');
+      }
+      const confirm = 'project-deployments.disposition.confirm';
+      await waitForContent(screen, confirm);
+      if (unproven) {
+        await screen.pressByTestIdAsync('project-deployments.disposition.choice:remove');
+        await waitForContent(screen, 'project-deployments.disposition.volumes.error');
+        expect(screen.findByTestId(confirm)?.props.disabled).toBe(true);
+        expect(screen.getTextContent()).toContain(t('projects.deployments.deleteStopTitle'));
+        return;
+      }
+      await waitForHomeGovernance(() => expect(screen.findByTestId(confirm)?.props.disabled).toBe(false));
+      // Nothing of it runs: no stop is offered, no volume list is asked for, and what stays there is said once.
+      expect(screen.getTextContent()).not.toContain(t('projects.deployments.deleteStopTitle'));
+      if (press === 'delete') expect(screen.getTextContent()).toContain(t('projects.deployments.deleteLeadIdle', { name: detail.content.name }));
+      expect(screen.findByTestId('project-deployments.disposition.volumes.error')).toBeNull();
+      expect(screen.findByTestId('project-deployments.disposition.fact.keeps-running')).not.toBeNull();
+      const removalPath = press === 'unlink' ? unlinkPath : `${environmentPath}/delete`;
+      const previousRemovals = homes.requestsFor(removalPath).length;
+      await screen.pressByTestIdAsync(confirm);
+      await waitForHomeGovernance(() => expect(homes.requestsFor(removalPath)).toHaveLength(previousRemovals + 1));
+      await waitForHomeGovernance(() => expect(screen.findByTestId('project-deployments.disposition')).toBeNull());
+      if (press === 'delete') expect(done).toHaveBeenCalledOnce();
+      expect(machineRequests).toBe(0);
+    } finally { await act(async () => { controller.retire(); }); }
+  });
+
   it('shows an accessible refusal when Delete returns only a typed cleanup code', async () => {
     const base = environmentDetailForHome();
     const detail = { ...base, targetLinks: base.targetLinks.map(item => ({ ...item,

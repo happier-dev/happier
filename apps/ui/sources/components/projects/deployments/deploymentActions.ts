@@ -17,7 +17,7 @@ import { MachineServicesListResultV1Schema } from '@happier-dev/protocol/actions
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import { z } from 'zod/mini';
 import type { DeploymentActionInputSchemasV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
-import { DeploymentDomainAttachedVerifyResultV1Schema, DeploymentActionOutputSchemasV1, DeploymentEnvironmentCreateResultV1Schema, type DeploymentEnvironmentCreateInputV1, type DeploymentEnvironmentCreateIntentInputV1, type DeploymentEnvironmentCreationReviewV1, type DeploymentHostedEnvironmentCreateInputV1Schema, type DeploymentTargetLinkInputV1, type DeploymentTargetLinkIntentInputV1, type DeploymentTargetLinkProviderIntentInputV1, type DeploymentTargetLinkCreateIntentInputV1, type DeploymentHostedTargetLinkInputV1, type DeploymentEnvironmentHeaderV1, type DeploymentEnvironmentUpdateInputV1, type DeploymentDeployInputV1, type DeploymentRollbackInputV1, type DeploymentTargetUnlinkInputV1, type DeploymentEnvironmentDeleteInputV1, type DeploymentCancelInputV1, type DeploymentRestartInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { DeploymentDomainAttachedVerifyResultV1Schema, DeploymentActionOutputSchemasV1, DeploymentEnvironmentCreateResultV1Schema, DeploymentEnvironmentGetResultV1Schema, type DeploymentEnvironmentCreateInputV1, type DeploymentEnvironmentCreateIntentInputV1, type DeploymentEnvironmentCreationReviewV1, type DeploymentHostedEnvironmentCreateInputV1Schema, type DeploymentTargetLinkInputV1, type DeploymentTargetLinkIntentInputV1, type DeploymentTargetLinkProviderIntentInputV1, type DeploymentTargetLinkCreateIntentInputV1, type DeploymentHostedTargetLinkInputV1, type DeploymentEnvironmentHeaderV1, type DeploymentEnvironmentUpdateInputV1, type DeploymentDeployInputV1, type DeploymentRollbackInputV1, type DeploymentTargetUnlinkInputV1, type DeploymentEnvironmentDeleteInputV1, type DeploymentCancelInputV1, type DeploymentRestartInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import type { DeploymentBindingsPatchInputV1, DeploymentTeardownActionInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import type { DeploymentDeployIntentInputV1, DeploymentHostedDeployIntentInputV1, DeploymentHostedRollbackIntentInputV1, HostedDeploymentBrokerEntryV1 } from '@happier-dev/protocol/deployments/deploymentDeployIntentV1';
 import type { DeploymentPromoteIntentInputV1 } from '@happier-dev/protocol/deployments/deploymentPromoteIntentV1';
@@ -190,6 +190,7 @@ export interface DeploymentActions {
     ): Promise<DeploymentActionOutput<typeof DEPLOYMENT_DOMAIN_DNS_CREATE_ACTION_ID_V1>>;
     unlink(input: Omit<DeploymentTargetUnlinkInputV1, 'serverId'>, operation?: UiActionOperation): Promise<DeploymentActionOutput<'deployments.targets.unlink'>>;
     deleteEnvironment(input: Omit<DeploymentEnvironmentDeleteInputV1, 'serverId'>, operation?: UiActionOperation): Promise<DeploymentActionOutput<'deployments.environments.delete'>>;
+    readStoppedTargets(environmentId: string): Promise<readonly string[]>;
     readObservation(
         input: Omit<z.infer<typeof DeploymentActionInputSchemasV1['deployments.observation.get']>, 'serverId'>,
         operation?: UiActionOperation,
@@ -655,6 +656,14 @@ export function createDeploymentActions(lifetime: ServerAccountScopeLifetime, pr
             assertCurrent();
             return DeploymentActionOutputSchemasV1['deployments.targets.unlink'].parse(await invoke(
                 'deployments.targets.unlink', { ...input, serverId: lifetime.scope.serverId }, operation));
+        },
+        /** The target links Home can remove without their Machines: their signed stop is complete. */
+        async readStoppedTargets(environmentId: string) {
+            assertCurrent();
+            const result = DeploymentEnvironmentGetResultV1Schema.parse(await execute('deployments.environments.get',
+                { serverId: lifetime.scope.serverId, environmentId, includeRetainedTargetLinkCleanup: true }));
+            assertCurrent();
+            return result.ok ? result.retainedTargetLinkCleanupCompleteIds ?? [] : [];
         },
         async deleteEnvironment(input: Omit<DeploymentEnvironmentDeleteInputV1, 'serverId'>, operation?: UiActionOperation) {
             assertCurrent();

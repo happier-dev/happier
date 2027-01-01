@@ -537,7 +537,7 @@ describe('Source catalog real SQLite owner', () => {
                     ...await document(DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1, false),
                 } });
                 expect(await readEnvironment(production.id, true)).toMatchObject({
-                    ok: true, retainedTargetLinkCleanupCompleteIds: [retired.id],
+                    ok: true, retainedTargetLinkCleanupCompleteIds: expect.arrayContaining([retired.id]),
                 });
                 const preview = await db.deploymentEnvironment.create({ data: {
                     projectSourceId: project.id, createdByAccountId: owner.id, controllerMachineId: machine.id,

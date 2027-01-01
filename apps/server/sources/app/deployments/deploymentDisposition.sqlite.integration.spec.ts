@@ -558,6 +558,8 @@ it.each(['unlink', 'delete'] as const)('checks live Domains for normal %s and sk
         ? unlinkDeploymentTargetInTx(tx, f.owner.id, { ...f.input, detachKeepRunning })
         : deleteDeploymentEnvironmentInTx(tx, f.owner.id, { ...f.base, detachKeepRunning }));
     expect(await dispose(false)).toMatchObject({ error: 'deployment_teardown_required' });
+    expect(await inTx(tx => readDeploymentEnvironmentInTx(tx, f.owner.id, { serverId, environmentId: f.environment.id,
+        includeRetainedTargetLinkCleanup: true }))).toMatchObject({ ok: true, retainedTargetLinkCleanupCompleteIds: [] });
     await db.machine.update({ where: { id: f.machine.id }, data: { revokedAt: new Date(), active: false } });
     expect(await dispose(false)).toMatchObject({ error: 'machine_unavailable' });
     const domainReads: string[] = [];
@@ -1201,6 +1203,13 @@ async function withFleetDisposition(run: (fleet: {
                     const deploymentId = await operate('teardown');
                     const stopped = await current();
                     expect(stopped.link).toMatchObject({ state: 'configured', activeDeploymentId: null });
+                    // The read a person's Delete review consumes answers as the deletion itself decides.
+                    const review = await app.inject({ method: 'GET', url: `${url}?serverId=${serverId}&includeRetainedTargetLinkCleanup=true`, headers });
+                    expect(review.statusCode, review.body).toBe(200);
+                    const complete: string[] = review.json().retainedTargetLinkCleanupCompleteIds;
+                    const live = await db.deploymentTargetLink.findMany({ where: { environmentId: f.environment.id,
+                        deletedAt: null, detachedAt: null }, select: { id: true } });
+                    expect(live.every(link => complete.includes(link.id))).toBe(!refused);
                     const result = await post('/delete', { ...stopped.input, teardownDeploymentIds: [deploymentId] });
                     expect(result.statusCode, result.body).toBe(refused ? 409 : 200);
                     expect(result.json()).toMatchObject(refused ? { ok: false, error: 'deployment_teardown_required' } : { ok: true });

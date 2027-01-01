@@ -368,6 +368,12 @@ function DeploymentDispositionSheet(
             label: t('projects.deployments.factFrees'),
             value: t('projects.deployments.factFreesValue', { machine }),
           }] : []),
+          // Nothing is stopped there now, so the volumes an earlier stop kept stay as they are.
+          ...(!props.running && !teardownRequired && !props.neverDeployed && props.machine ? [{
+            key: 'keeps-running',
+            label: t('projects.deployments.factKeepsRunning'),
+            value: t('projects.deployments.factKeepsRunningValue', { machine }),
+          }] : []),
           // A never-deployed Environment has no history or backups to keep.
           ...(props.neverDeployed ? [] : [{
             key: 'keeps',

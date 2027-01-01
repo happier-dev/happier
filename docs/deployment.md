@@ -2686,7 +2686,9 @@ shape, so older CLI readers continue to accept it.
 
 Its Environment GET opts into `includeRetainedTargetLinkCleanup: true`. Only
 that read returns `retainedTargetLinkCleanupCompleteIds`, including an empty
-array when no retained link is proven clean. Omission is unavailable evidence,
+array when no retained link is proven clean. Current links are included too when
+their stop is complete and the Environment has no address left, so the App's
+Delete review can offer a deletion that doesn't need the Machine. Omission is unavailable evidence,
 not an empty cleanup set. The server derives this fact from the existing signed
 teardown owner after ordinary Source admission; the client does not
 classify cleanup from deletion flags or receipt state. Ordinary GETs omit

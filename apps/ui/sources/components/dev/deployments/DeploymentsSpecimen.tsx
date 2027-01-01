@@ -1015,6 +1015,9 @@ const SPECIMEN_REMOVALS: Readonly<Record<string, Omit<DeploymentDispositionSheet
   'railway-database': { subject: { kind: 'target', targetLinkId: RAILWAY_DATA_LINK_ID }, name: 'Staging', machine: null,
     provider: 'Railway PostgreSQL', running: false, hasRetainedAssociations: true, canRemove: true,
     providerResource: { name: 'orders-db', consequence: 'Delete this Railway database and its data?', defaultChoice: 'unlink', role: 'data' } },
+  // Stopped earlier; its Machine is off and isn't needed any more.
+  stopped: { subject: { kind: 'environment' }, name: 'dep40-p3-d', machine: 'NLDW3-5-36-32',
+    running: false, teardownRequired: false, hasRetainedAssociations: true, canRemove: true },
   machine: { subject: { kind: 'target', targetLinkId: 'link-machine' }, name: 'Production', machine: 'vps-fra-1',
     running: true, services: ['web', 'worker', 'postgres'], hasRetainedAssociations: true, canRemove: true },
 };

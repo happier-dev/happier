@@ -334,7 +334,7 @@ export const DeploymentEnvironmentDetail = React.memo(
       onNavigate?: (destination: DeploymentEnvironmentDestinationV1) => void;
       /** The Action owner's target-membership Actions (Delete environment, Link and Unlink target); absent where the page cannot write. */
       disposition?: Pick<ReturnType<typeof createDeploymentActions>, 'deleteEnvironment' | 'unlink' | 'teardown' | 'link' | 'setBindings'>
-        & Partial<Pick<ReturnType<typeof createDeploymentActions>, 'updateEnvironment'>> | null;
+        & Partial<Pick<ReturnType<typeof createDeploymentActions>, 'updateEnvironment' | 'readStoppedTargets'>> | null;
       detachReview?: Readonly<{ targetLinkId: string; onOpened: () => void }>;
       proposedServiceEdit?: DeploymentEnvironmentProposedServiceEditV1 | null;
       onDismissProposedServiceEdit?: () => void;
@@ -1186,8 +1186,7 @@ export const DeploymentEnvironmentDetail = React.memo(
       );
     // Earlier settled teardowns are named to the removal, which admits them as proof nothing of it still runs.
     const settledTeardowns = (history.snapshot.value?.items ?? [])
-      .filter((receipt) => receipt.operation === 'teardown' && receipt.state === 'succeeded')
-      .map((receipt) => receipt.id);
+      .filter((receipt) => receipt.operation === 'teardown' && receipt.state === 'succeeded');
     const knownHistory = historyPage;
     const historyScope = knownHistory
       ? { items: knownHistory.items, complete: !knownHistory.hasNextPage && knownHistory.coverage !== 'partial' }
@@ -1195,22 +1194,29 @@ export const DeploymentEnvironmentDetail = React.memo(
     const hasNoDeploymentHistory = (targetLinkId: string | null) => knownHistory !== null && !knownHistory.hasNextPage
       && knownHistory.coverage !== 'partial' && !knownHistory.items.some(receipt => receipt.operation !== 'teardown'
         && receipt.state !== DEPLOYMENT_SKIPPED_STATE_V1 && (!targetLinkId || receipt.targetLinkId === targetLinkId));
-    const openDisposition = (targetLinkId: string | null, initialChoice?: 'detach') => {
+    const openDisposition = async (targetLinkId: string | null, initialChoice?: 'detach') => {
       const links = disposition.review.retainedTargets;
       const subject = targetLinkId ? links.find((link) => link.id === targetLinkId) ?? null : null;
-      const running = subject ? subject.activeDeploymentId !== null : links.some((link) => link.activeDeploymentId !== null);
       const machines = subject ? subject.machines : machineIds;
       const dispositionRow = detail.targetLinks.find(row => row.targetLink.id === (targetLinkId ?? detail.environment.runtimeTargetLinkId));
       // An adoption can have native resources before its first Happier receipt. Ask the teardown owner to review it.
       const imported = dispositionRow?.content?.nativeOrigin !== undefined;
-      const neverDeployed = !imported && !running && hasNoDeploymentHistory(targetLinkId);
       const subjectLinks = targetLinkId
         ? detail.targetLinks.filter(row => row.targetLink.id === targetLinkId).map(row => row.targetLink)
         : detail.targetLinks.map(row => row.targetLink);
-      const requiresTeardown = imported || subjectLinks.some(link => deploymentTargetLinkRequiresTeardownV1(link, historyScope,
-        detail.targetLinks.map(row => row.targetLink)));
-      const { onDeleted } = props;
       const dispositionLink = dispositionRow?.targetLink;
+      const teardownLinks = subjectLinks.filter(link => deploymentTargetLinkRequiresTeardownV1(link, historyScope,
+        detail.targetLinks.map(row => row.targetLink)));
+      // These headers can't prove a finished stop, and earlier servers keep their last deploy. Home decides it from the
+      // signed stops, so a stopped app goes without its Machine. Anything it can't confirm keeps the full review.
+      const stopped = !imported && knownHistory !== null && teardownLinks.length > 0
+        && dispositionLink?.source.kind !== 'plugin' && dispositionLink?.activeDeploymentId === undefined
+        && await props.disposition?.readStoppedTargets?.(detail.environment.id).then(
+          ids => teardownLinks.every(link => ids.includes(link.id)), () => false) === true;
+      const requiresTeardown = imported || (teardownLinks.length > 0 && !stopped);
+      const running = !stopped && (subject ? subject.activeDeploymentId !== null : links.some((link) => link.activeDeploymentId !== null));
+      const neverDeployed = !imported && !running && hasNoDeploymentHistory(targetLinkId);
+      const { onDeleted } = props;
       const dispositionPlatformRef = dispositionLink?.source.kind === 'plugin' ? dispositionLink.source.contribution : null;
       const dispositionPlatform = platforms.state.status === 'ready' && dispositionPlatformRef
         ? platforms.state.targets.find(target => target.pluginId === dispositionPlatformRef.pluginId
@@ -1269,11 +1275,12 @@ export const DeploymentEnvironmentDetail = React.memo(
             : choice === 'remove' && requiresTeardown && (targetLinkId !== null || detail.environment.runtimeTargetLinkId != null)
             ? disposition.stopAndRemove(targetLinkId, undefined, volumes)
             : targetLinkId
-              ? disposition.unlink(targetLinkId, choice === 'detach' ? { kind: 'detachKeepRunning' } : { kind: 'afterTeardown' },
+              ? disposition.unlink(targetLinkId, choice === 'detach' ? { kind: 'detachKeepRunning' }
+                : { kind: 'afterTeardown', deploymentId: settledTeardowns.find(receipt => receipt.targetLinkId === targetLinkId)?.id },
                 { confirmed: true })
               : disposition.deleteEnvironment(choice === 'detach'
                 ? { kind: 'detachKeepRunning' }
-                : { kind: 'afterTeardown', deploymentIds: settledTeardowns },
+                : { kind: 'afterTeardown', deploymentIds: settledTeardowns.map(receipt => receipt.id) },
               { confirmed: true }),
           recovery: { controller: props.controller, environmentId: props.environmentId, environment: detail,
             cancel: props.cancel ?? null, review, onOpenReceipt: props.onOpenReceipt,

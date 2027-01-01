@@ -163,7 +163,7 @@ it('reads target placement once after admitting the Environment and checks curre
         const cleanup = await read(owner.id, true);
         if (!cleanup.ok) throw new Error(cleanup.error);
         expect([...cleanup.retainedTargetLinkCleanupCompleteIds!].sort()).toEqual(
-            retained.filter((_, index) => index !== 1).map(row => row.id).sort());
+            [link, managed, ...retained.filter((_, index) => index !== 1)].map(row => row.id).sort());
         costs.cleanupReceipts = [statementsFrom('Deployment'), 1];
 
         selects.length = 0;

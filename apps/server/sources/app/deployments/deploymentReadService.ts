@@ -536,8 +536,14 @@ export async function readDeploymentEnvironmentInTx(tx: Tx, actorAccountId: stri
                 })()
                 : admitDeploymentStoredContentsInTx(tx, actorAccountId, loaded.admission.owner, storedContentInputs, authentication),
         input.includeRetainedTargetLinkCleanup && !loaded.linkGrantOnly
-            ? readCompleteTeardownTargetLinkIdsInTx(tx, loaded.row.id,
-                targetRows.filter(link => link.deletedAt || link.detachedAt || loaded.row.deletedAt), loaded.row.runtimeTargetLinkId, targetRows)
+            ? (async () => {
+                // A current link counts when Delete would take it without its Machine: no address may remain either.
+                const domain = await tx.deploymentDomain.findFirst({ where: { environmentId: loaded.row.id, deletedAt: null },
+                    select: { id: true } });
+                return readCompleteTeardownTargetLinkIdsInTx(tx, loaded.row.id,
+                    targetRows.filter(link => link.deletedAt || link.detachedAt || loaded.row.deletedAt || !domain),
+                    loaded.row.runtimeTargetLinkId, targetRows);
+            })()
             : Promise.resolve([]),
         includeReadinessProjection
             ? readDeploymentEnvironmentMachinesInTx(tx, {
