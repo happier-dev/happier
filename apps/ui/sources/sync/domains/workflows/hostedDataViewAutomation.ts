@@ -136,16 +136,14 @@ async function readDataViewSeriesMachine(source: SavedAnalyticsViewV1['source'],
 type RangedReadingBinding = Extract<WorkflowReadingBindingV1, { rangeInput: string }>;
 
 /** How a View's number is read for any period, or null for a View whose number can't be. Reads the definition, never the number. */
-export async function readDataViewReading(artifactId: string, operation: ViewOperation): Promise<Readonly<{ binding: RangedReadingBinding; environmentId: string; page: string | null }> | null> {
+export async function readDataViewReading(artifactId: string, operation: ViewOperation): Promise<RangedReadingBinding | null> {
     const artifact = await readViewArtifact(artifactId, operation);
     let view: SavedAnalyticsViewV1;
     // A View this App can't open isn't offered; the others still are.
     try { view = openAnalyticsViewArtifact(artifact); } catch { return null; }
     if (isDatabaseQueryAnalyticsViewV1(view)) return null;
     const binding = bindProductAnalyticsReadingV1({ source: view.source, presentation: view.presentation });
-    if (!binding || !('rangeInput' in binding)) return null;
-    const { environmentId, filters } = view.source.query.input;
-    return { binding, environmentId, page: filters?.flatMap(filter => filter.kind === 'path' && filter.operator === 'is' ? [filter.value] : [])[0] ?? null };
+    return binding && 'rangeInput' in binding ? binding : null;
 }
 
 /** One read of the latest complete period, by the same call a Goal's check makes. */

@@ -4,7 +4,6 @@ import { StyleSheet } from 'react-native-unistyles';
 import { HappierBodyEdgeContext } from '@happier-dev/plugin-ui/presentation';
 
 import { useSavedDataViews, type HostedDataViewSelection, type SavedReading, type SavedReadingPlace } from '@/components/workflows/triggers/useSavedDataViews';
-import { useEnvironmentName } from '@/components/projects/deployments/useEnvironmentName';
 import { CompactSearchField } from '@/components/ui/forms/CompactSearchField';
 import { SkeletonRows } from '@/components/ui/lists/SkeletonRows';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
@@ -19,6 +18,7 @@ import { CheckDiscussionRows } from './CheckDiscussionRows';
 import { CheckEventRows } from './CheckEventRows';
 import { CheckScriptRows } from './CheckScriptRows';
 import { CheckSourceGroup, CheckSourceRow } from './CheckSourceRows';
+import { useSavedReadingPlaceName } from './useSavedReadingPlaceName';
 
 const n = 'projects.deployments.monitoring.metric' as const;
 const TEST_ID = 'check-number';
@@ -110,10 +110,7 @@ export function CheckNothingToPick({ query }: Readonly<{ query: string }>) {
 
 /** Two numbers can have the same name, so a number says where it is counted. */
 function SavedNumberRow({ serverId, place, ...row }: Pick<React.ComponentProps<typeof CheckSourceRow>, 'testID' | 'title' | 'onPress'> & Readonly<{ serverId: string; place?: SavedReadingPlace }>) {
-    const { name, settled } = useEnvironmentName(serverId, place?.environmentId ?? null);
-    const where = [name, place?.page].filter(Boolean).join(' · ');
-    // The line is there before the name is, so the rows below don't move.
-    return <CheckSourceRow {...row} icon="chart-line" subtitle={where || (place && !settled ? '\u00a0' : undefined)} />;
+    return <CheckSourceRow {...row} icon="chart-line" subtitle={useSavedReadingPlaceName(serverId, place ?? null)} />;
 }
 
 const styles = StyleSheet.create(theme => ({ body: { gap: theme.space.s12, paddingBottom: theme.space.s16 } }));

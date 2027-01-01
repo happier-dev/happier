@@ -1907,10 +1907,25 @@ it('says of each saved number where it is counted, so that two with one name dif
     }
     orders.saveChart('prices', 'Unique visitors', { operation: 'trend', input: { ...input, environmentId: 'live', filters: [{ kind: 'path', operator: 'is', value: '/prices' }] } });
     const app = await openApp();
-    await act(async () => { showCheckNumberPickSheet({ lifetime, onPickReading: () => {} }); });
+    const picked: React.ComponentProps<typeof SessionGoalScriptConditions>['drafts'][number][] = [];
+    const pick = () => act(async () => { showCheckNumberPickSheet({ lifetime, onPickReading: ({ title, binding }) => {
+        // As a saved Goal opens again: it keeps only what the number is read with.
+        picked.push({ id: `goal-${picked.length}`, name: title, target: '5', proof: 'self', source: { from: { kind: 'reading', binding }, comparator: 'gte', unit: binding.unit, measures: { measure: binding.measure, subject: binding.subject } } });
+    } }); });
+    await pick();
     const said = (id: string) => app.find(`check-number.pick.${id}`)?.textContent ?? '';
     await app.until(() => said('live').includes('Shop, live') && said('staging').includes('Shop, staging') && said('prices').includes('Shop, live · /prices'));
     expect(said('live')).not.toContain('/prices');
+    for (const id of ['live', 'staging', 'prices']) {
+        if (id !== 'live') await pick();
+        await app.press(`check-number.pick.${id}`);
+    }
+    await close?.();
+    const goal = await openApp(<SessionGoalScriptConditions sessionId="no-session" serverId={serverId} drafts={picked} onChange={() => {}} />);
+    const places = () => [...document.querySelectorAll('[data-testid="session-goal-saved-number-place"]')].map(({ textContent }) => textContent);
+    await goal.until(() => places().join('|') === 'Shop, live|Shop, staging|Shop, live · /prices');
+    // Saying where it is counted reads no number.
+    expect(orders.invoked).toEqual([]);
 });
 
 it('takes the name first after a condition was added, so typing adds no more', async () => {

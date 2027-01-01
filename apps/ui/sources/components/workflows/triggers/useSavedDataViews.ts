@@ -2,6 +2,7 @@ import * as React from 'react';
 import { ArtifactActionOutputSchemasV1, projectAnalyticsViewOptionsV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { ARTIFACT_LIST_PAGE_MAX_ITEMS_V1 } from '@happier-dev/protocol/artifacts/artifactListSelectionV1';
 import { ANALYTICS_VIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { z } from 'zod/mini';
 
 import { callWorkflowAction } from '@/sync/domains/workflows/callWorkflowAction';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
@@ -14,6 +15,17 @@ export type SavedReading = Readonly<{ title: string; binding: Extract<WorkflowRe
 /** Where a saved number is counted: a whole Environment, or one page of it. */
 export type SavedReadingPlace = Readonly<{ environmentId: string; page: string | null }>;
 const DEFINITIONS_AT_ONCE = 10;
+const placedInputsSchema = z.object({ selection: z.object({ source: z.object({ query: z.object({ input: z.object({
+    environmentId: z.string(), filters: z.optional(z.array(z.object({ kind: z.string(), operator: z.optional(z.string()), value: z.optional(z.unknown()) }))),
+}) }) }) }) });
+
+/** Read from what the number is read with, so a saved number still says its place when nothing else of it was kept. */
+export function readSavedReadingPlace(binding: WorkflowReadingBindingV1): SavedReadingPlace | null {
+    const { data } = placedInputsSchema.safeParse(binding.inputs);
+    if (!data) return null;
+    const { environmentId, filters } = data.selection.source.query.input;
+    return { environmentId, page: filters?.flatMap(({ kind, operator, value }) => kind === 'path' && operator === 'is' && typeof value === 'string' ? [value] : [])[0] ?? null };
+}
 
 /** The Account's saved Data Views, a page at a time; nothing is read before `loadPage`. */
 export function useSavedDataViews(input: Readonly<{
@@ -66,14 +78,13 @@ export function useSavedDataViews(input: Readonly<{
 
 async function openReadings(views: readonly HostedDataViewSelection[], operation: Readonly<{ accountLifetime: ServerAccountScopeLifetime; signal: AbortSignal }>) {
     const { readDataViewReading } = await import('@/sync/domains/workflows/hostedDataViewAutomation');
-    const found: (HostedDataViewSelection & SavedReading & { place: SavedReadingPlace })[] = [];
+    const found: (HostedDataViewSelection & SavedReading & { place?: SavedReadingPlace })[] = [];
     for (let start = 0; start < views.length; start += DEFINITIONS_AT_ONCE) {
         const opened = await Promise.all(views.slice(start, start + DEFINITIONS_AT_ONCE)
             .map(async view => ({ ...view, reading: await readDataViewReading(view.artifactId, operation) })));
         found.push(...opened.flatMap(({ reading, ...view }) => {
             if (!reading) return [];
-            const { binding, ...place } = reading;
-            return [{ ...view, binding, place }];
+            return [{ ...view, binding: reading, place: readSavedReadingPlace(reading) ?? undefined }];
         }));
     }
     return found;

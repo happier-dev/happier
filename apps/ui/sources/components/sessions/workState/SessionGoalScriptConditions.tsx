@@ -17,7 +17,9 @@ import { useSessionProjectCheckout } from '@/components/sessions/panes/scripts/S
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { Text } from '@/components/ui/text/Text';
 import { formatCheckPeriod } from '@/components/workflows/checks/checkFormat';
+import { useSavedReadingPlaceName } from '@/components/workflows/checks/useSavedReadingPlaceName';
 import { resolveWorkflowProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
+import { readSavedReadingPlace } from '@/components/workflows/triggers/useSavedDataViews';
 import { Typography } from '@/constants/Typography';
 import { useServerCredentialAccountScopeBindings, type ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { useSession } from '@/sync/domains/state/storage';
@@ -58,7 +60,7 @@ export function SessionGoalScriptConditions({ sessionId, serverId, ...editor }: 
             pickSavedNumber={binding ? onPick => fireAndForget(import('@/components/workflows/checks/CheckNumberPickSheet')
                 .then(({ showCheckNumberPickSheet }) => showCheckNumberPickSheet({ lifetime: binding, onPickReading: onPick }))) : undefined}
             renderReading={({ source, ...line }) => source.kind === 'reading' ? (
-                <SavedNumberReading key={createCanonicalJsonSigningInput(source.binding)} source={source} binding={binding} disabled={line.disabled} />
+                <SavedNumberReading key={createCanonicalJsonSigningInput(source.binding)} source={source} serverId={serverId} binding={binding} disabled={line.disabled} />
             ) : source.input.selection.kind === 'named' ? (
                 <ScriptReading
                     key={source.input.selection.name}
@@ -80,12 +82,15 @@ export function SessionGoalScriptConditions({ sessionId, serverId, ...editor }: 
 type SavedNumberState = Exclude<SessionGoalScriptReadingState, { kind: 'needsPerson' }>;
 
 /** A saved number: nothing is read before the person asks, and one read is all a press does. */
-function SavedNumberReading({ source, binding, disabled }: Readonly<{
+function SavedNumberReading({ source, serverId, binding, disabled }: Readonly<{
     source: SessionGoalCatalogSource;
+    serverId: string;
     binding: ServerCredentialAccountScopeBinding | null;
     disabled: boolean;
 }>) {
     const [state, setState] = React.useState<SavedNumberState>({ kind: 'unread', again: false });
+    const place = React.useMemo(() => readSavedReadingPlace(source.binding), [source.binding]);
+    const where = useSavedReadingPlaceName(serverId, place);
     const active = React.useRef<AbortController | null>(null);
     React.useEffect(() => () => active.current?.abort(), [binding]);
     const read = async (lifetime: ServerCredentialAccountScopeBinding) => {
@@ -107,8 +112,11 @@ function SavedNumberReading({ source, binding, disabled }: Readonly<{
         }
         setState(controller.signal.aborted ? { kind: 'unread', again: false } : next);
     };
-    return <SessionGoalScriptReadingLine state={state} disabled={disabled || binding === null}
-        onRead={() => { if (binding) fireAndForget(read(binding)); }} />;
+    return <>
+        {where === undefined ? null : <Text testID="session-goal-saved-number-place" style={styles.words}>{where}</Text>}
+        <SessionGoalScriptReadingLine state={state} disabled={disabled || binding === null}
+            onRead={() => { if (binding) fireAndForget(read(binding)); }} />
+    </>;
 }
 
 /** "30 Dec", "22 Dec – 28 Dec" or "30 Dec, 14:00 – 15:00": the period the number was counted for. */
