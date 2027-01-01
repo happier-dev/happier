@@ -60,7 +60,7 @@ describe("Session input admission constraints", () => {
             session: { findUnique: async () => ({ id: sessionId, accountId, archivedAt: null, runtimeMachineTarget }) },
             machine: { findFirst: async () => ({
                 accessClass: 'restricted', driveReach: { kind: 'own_machine' },
-                installationKeyIsPredecessor: false, signInId: 'signed-in-carrier', account: { machineDriveReach: null },
+                account: { machineDriveReach: null },
             }) },
         } as unknown as Tx;
         const admit = () => readSessionMachineDriveRefusalInTx(reader, {

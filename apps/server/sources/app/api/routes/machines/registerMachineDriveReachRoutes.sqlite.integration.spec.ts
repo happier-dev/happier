@@ -11,9 +11,10 @@ import { bindHomeDomainActionHttpRequestV1 } from '@happier-dev/protocol/actions
 
 import { auth } from '@/app/auth/auth';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
-import { db } from '@/storage/db';
+import { db, getActivePrismaRuntime } from '@/storage/db';
 import { observeSqliteRequests, selectsField } from '@/testkit/observeSqliteRequests';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { readMachineDriveRefusalInTx } from '@/app/machines/machineDriveReach';
 import { machinesRoutes } from './machinesRoutes';
 import { registerMachineDriveReachRoutes } from './registerMachineDriveReachRoutes';
 
@@ -161,6 +162,36 @@ describe('registerMachineDriveReachRoutes (canonical Home-domain Actions)', () =
         } finally {
             await app.close();
         }
+    });
+
+    it('lets a computer kept from 0.2 drive the Account\'s other computers unless the person set a limit', async () => {
+        const account = await db.account.create({
+            data: { publicKey: `drive-reach-kept-${randomUUID()}`, encryptionMode: 'plain' },
+        });
+        const kept = await db.machine.create({ data: {
+            id: randomUUID(), accountId: account.id, active: true, metadata: '{}',
+            installationKeyIsPredecessor: true, signInId: null,
+        } });
+        const other = await db.machine.create({ data: {
+            id: randomUUID(), accountId: account.id, active: true, metadata: '{}',
+        } });
+        const refusal = () => db.$transaction(tx => readMachineDriveRefusalInTx(tx, {
+            callerMachineId: kept.id, targetMachineId: other.id,
+        }));
+        const refused = (kind: string) => ({ kind: 'denied', code: 'machine_reach_denied', details: { rule: { kind } } });
+
+        expect(await refusal()).toBeNull();
+
+        // 0.2's own "other computers off" arrives as the Account rule.
+        await db.account.update({ where: { id: account.id }, data: { machineDriveReach: { kind: 'own_machine' } } });
+        expect(await refusal()).toMatchObject(refused('own_machine'));
+
+        await db.account.update({ where: { id: account.id }, data: { machineDriveReach: { kind: 'any' } } });
+        await db.machine.update({ where: { id: kept.id }, data: { driveReach: { kind: 'own_machine' } } });
+        expect(await refusal()).toMatchObject(refused('own_machine'));
+
+        await db.machine.update({ where: { id: kept.id }, data: { driveReach: getActivePrismaRuntime().DbNull, accessClass: 'restricted' } });
+        expect(await refusal()).toMatchObject(refused('own_machine'));
     });
 
     it('registers the drive reach routes through machinesRoutes(app)', async () => {

@@ -10,6 +10,12 @@ export type BoundSessionAgentStartPolicyV1 = RequesterAgentStartPolicyV1 | Reado
   machineDriveReach?: MachineReachV1;
 }>;
 
+/** 0.2 kept its limit to this computer in the Account settings. It holds until the App's upgrade moves it to the Home. */
+export function withMachineDriveReach(policy: RequesterAgentStartPolicyV1, homeRule: MachineReachV1): RequesterAgentStartPolicyV1 {
+  const kept = policy.sessionAgentSpawnPolicyV1.machineReach;
+  return { ...policy, machineDriveReach: kept.kind === 'own_machine' ? kept : homeRule };
+}
+
 export function projectRequesterAgentStartPolicyV1(settings: AccountSettings): RequesterAgentStartPolicyV1 {
   return { workDepthLimit: settings.workDepthLimit,
     sessionAgentStartAllowListsV1: settings.sessionAgentStartAllowListsV1,

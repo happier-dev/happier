@@ -31,7 +31,6 @@ export function hasFullMachineCustody(policy: MachineDrivePolicy | undefined): b
 const deniedPolicy: MachineDrivePolicy = Object.freeze({ rule: denied, restricted: true });
 const unrestrictedPolicy: MachineDrivePolicy = Object.freeze({ rule: unrestricted, restricted: false });
 const restrictedOwnMachinePolicy: MachineDrivePolicy = Object.freeze({ rule: ownMachine, restricted: true });
-const predecessorOwnMachinePolicy: MachineDrivePolicy = Object.freeze({ rule: ownMachine, restricted: false });
 
 const requestVerifiedMachineDriveReach = new WeakMap<object, VerifiedMachineDriveReach>();
 
@@ -80,29 +79,20 @@ export async function initializeAccountMachineDriveReachInTx(tx: Tx, accountId: 
 export const machineDriveReachFields = {
     driveReach: true,
     accessClass: true,
-    installationKeyIsPredecessor: true,
-    signInId: true,
     account: { select: { machineDriveReach: true } },
 } as const;
 
 function resolveMachineDrivePolicy(row: Readonly<{
     driveReach: unknown;
     accessClass: unknown;
-    installationKeyIsPredecessor: boolean;
-    signInId: string | null;
     account: Readonly<{ machineDriveReach: unknown }>;
 }>): MachineDrivePolicy {
     const restricted = row.accessClass === 'restricted';
     if (row.driveReach == null) {
         if (restricted) return restrictedOwnMachinePolicy;
-        if (row.account.machineDriveReach == null) {
-            return row.installationKeyIsPredecessor && row.signInId === null
-                ? predecessorOwnMachinePolicy
-                : unrestrictedPolicy;
-        }
+        if (row.account.machineDriveReach == null) return unrestrictedPolicy;
     }
-    const defaultRule = restricted ? ownMachine
-        : row.account.machineDriveReach ?? (row.installationKeyIsPredecessor && row.signInId === null ? ownMachine : null);
+    const defaultRule = restricted ? ownMachine : row.account.machineDriveReach;
     return { rule: resolveStoredMachineDriveReach(row.driveReach, defaultRule), restricted };
 }
 
@@ -133,8 +123,6 @@ export function resolveJoinedMachineDriveReach(row: Readonly<{
     return resolveMachineDrivePolicy({
         accessClass: row.machineAccessClass,
         driveReach: parseRawMachineDriveReachJson(row.machineDriveReach),
-        installationKeyIsPredecessor: false,
-        signInId: null,
         account: { machineDriveReach: parseRawMachineDriveReachJson(row.accountMachineDriveReach) },
     });
 }
@@ -245,7 +233,7 @@ export function readMachineDriveCallerId(auth: Readonly<{
     // A sign-in made for another person's computer reaches what the App that started the work reaches; its own
     // Machine access decides there, and it can never be one of this Account's computers.
     if (auth.authTokenKind !== 'terminal' || auth.authOtherComputer) return undefined;
-    // A 0.2 sign-in belongs to a computer that proves itself first and then drives only itself.
+    // A 0.2 sign-in belongs to a computer that proves itself first, and then drives as that computer.
     return typeof auth.userId === 'string' && !auth.authLegacySignIn ? { unregisteredTerminalAccountId: auth.userId } : null;
 }
 

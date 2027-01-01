@@ -148,7 +148,7 @@ import { readGuestRuntimeActionAdmission } from '../sessionRuntimeActionAdmissio
 
 import { createSessionStartupReadinessHandler } from './sessionStartupReadiness';
 import { CALLER_MACHINE_DRIVE_REACH_PATH_V1, MachineReachV1Schema } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
-import { projectRequesterAgentStartPolicyV1, readRequesterAgentStartPolicyV1 } from '../sessionEncryption/requesterAgentStartPolicy';
+import { projectRequesterAgentStartPolicyV1, readRequesterAgentStartPolicyV1, withMachineDriveReach } from '../sessionEncryption/requesterAgentStartPolicy';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 
 
@@ -16781,7 +16781,7 @@ export async function startDaemonSessionControlRuntime(
                   const machineDriveReach = await reach;
                   if (!machineDriveReach) return unavailable;
                   return { ok: true as const, result: { kind: 'agent_start.policy' as const,
-                    policy: { ...projectRequesterAgentStartPolicyV1(settings), machineDriveReach } } };
+                    policy: withMachineDriveReach(projectRequesterAgentStartPolicyV1(settings), machineDriveReach) } };
                 }
                 const policy = await withSessionAccountHome(requester,
                   () => readRequesterAgentStartPolicyV1({ runtime: requester, signal }));
@@ -16789,7 +16789,7 @@ export async function startDaemonSessionControlRuntime(
                 await assertSessionAccountCurrent(sessionId, requester, attribution, signal);
                 const machineDriveReach = await reach;
                 if (!machineDriveReach) return unavailable;
-                return { ok: true as const, result: { kind: 'agent_start.policy' as const, policy: { ...policy, machineDriveReach } } };
+                return { ok: true as const, result: { kind: 'agent_start.policy' as const, policy: withMachineDriveReach(policy, machineDriveReach) } };
               }, attribution, signal);
             } catch {
               return unavailable;

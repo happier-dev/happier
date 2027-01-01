@@ -43,6 +43,7 @@ afterEach(() => {
 async function withPolicyDaemon(
   guest: ScopedSessionRequester | undefined,
   run: (dispatchPolicyRead: () => Promise<unknown>) => Promise<void>,
+  storedSettings: Record<string, unknown> = {},
 ) {
   const home = await mkdtemp(join(tmpdir(), 'happier-daemon-reach-'));
   env.patch({ HAPPIER_HOME_DIR: home });
@@ -55,7 +56,7 @@ async function withPolicyDaemon(
   const scopeKey = resolveAccountSettingsScopeKey(credentials);
   setActiveAccountSettingsSnapshot({
     source: 'network',
-    settings: accountSettingsParse({ workDepthLimit: 7 }),
+    settings: accountSettingsParse({ workDepthLimit: 7, ...storedSettings }),
     rawSettings: {},
     settingsSecretsReadKeys: [],
     settingsVersion: 1,
@@ -75,7 +76,7 @@ async function withPolicyDaemon(
     isCurrent: async () => true,
     readAccountSettingsSnapshot: () => ({
       source: 'network' as const,
-      settings: accountSettingsParse({ workDepthLimit: 2 }),
+      settings: accountSettingsParse({ workDepthLimit: 2, ...storedSettings }),
       rawSettings: {},
       settingsSecretsReadKeys: [],
       settingsVersion: 1,
@@ -193,6 +194,19 @@ describe('daemon agent_start.policy.read Machine drive reach fail-closed', () =>
         },
       });
     });
+  });
+
+  it("keeps 0.2's stored limit to this computer until the App has moved it to the Home", async () => {
+    vi.spyOn(axios, 'get').mockImplementation(async () => ({ status: 200, data: { rule: { kind: 'any' } } }));
+    const reach = (kind: string) => ({ ok: true, result: { policy: { machineDriveReach: { kind } } } });
+
+    await withPolicyDaemon(undefined, async dispatchPolicyRead => {
+      await expect(dispatchPolicyRead()).resolves.toMatchObject(reach('own_machine'));
+    }, { sessionAgentSpawnPolicyV1: { v: 1, allowCrossMachine: false } });
+    // The App removes the old key in the step that stores the Account rule; the Home decides from then on.
+    await withPolicyDaemon(undefined, async dispatchPolicyRead => {
+      await expect(dispatchPolicyRead()).resolves.toMatchObject(reach('any'));
+    }, { sessionAgentSpawnPolicyV1: { v: 1 } });
   });
 
   it("reads a Full guest's own policy, and keeps a guest without a kept Full start on the scoped side", async () => {

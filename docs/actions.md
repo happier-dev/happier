@@ -10113,8 +10113,8 @@ app lowers to `account_automation` for Voice or plugin UI. Only that app sign-in
 caller gets `present_user_required`. The daemon reads the same rule from
 `/v1/machines/self/drive-reach` for an early local refusal and fails closed when
 it cannot read it; Home still decides. A terminal with a retained predecessor
-installation proves the installation during credential bootstrap. When no
-Machine or Account rule is configured, that predecessor defaults to This machine.
+installation proves the installation during credential bootstrap and then follows
+the same rules and the same default as any other computer of the Account.
 In 0.3 development, a Restricted Machine defaults to This machine. Its Home
 reach is capped at itself and other current Restricted Machines even when a
 stored rule names a wider set.

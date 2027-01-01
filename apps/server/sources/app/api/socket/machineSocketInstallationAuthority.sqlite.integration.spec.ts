@@ -197,8 +197,11 @@ describe("Machine installation authority through the Home socket", () => {
         expect(upgraded.statusCode, upgraded.body).toBe(200);
         const { token } = upgraded.json<{ token: string }>();
         expect((await drive(token, fixture.machineId)).json()).toEqual({ machineId: fixture.machineId });
+        expect((await drive(token, other.machineId)).json()).toEqual({ machineId: fixture.machineId });
+        // The person's own limit still decides. Whose computer the target is, each operation checks itself.
+        await db.account.update({ where: { id: fixture.accountId }, data: { machineDriveReach: { kind: "own_machine" } } });
         expect((await drive(token, other.machineId)).statusCode).toBe(403);
-        expect((await drive(token, foreign.machineId)).statusCode).toBe(403);
+        expect((await drive(token, fixture.machineId)).statusCode).toBe(200);
         await expect(connect({ ...other.machineAuth, token })).rejects.toMatchObject({ data: { error: "invalid-machine" } });
         expect((await drive(fixture.token, fixture.machineId)).statusCode).toBe(403);
         expect((await bootstrap(fixture.token)).statusCode).toBe(401);

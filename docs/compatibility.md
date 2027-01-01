@@ -22473,8 +22473,9 @@ sign-in through key-challenge redemption. On reconnect, a 0.3 terminal with
 a retained predecessor installation proves that installation to its Home.
 The proof binds the exact legacy bearer to the Home's Machine record.
 The resulting bearer carries that Machine identity and remains subject to
-legacy-group revocation. With no configured reach policy, it can drive
-only its own Machine. The retained crypto state and Machine ID continue
+legacy-group revocation. It follows the same Machine reach rules and the same
+default as a newly set up computer. Until an App has moved 0.2's stored limit to
+this computer into the Account rule, an Agent start there still keeps to it. The retained crypto state and Machine ID continue
 through the upgrade. A CLI can sign in again to appear in Devices.
 
 An Account with no recorded group revocation may still have active unrecorded
