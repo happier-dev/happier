@@ -211,7 +211,17 @@ vi.mock('@/components/atmosphere/backdropWorkletCore.generated', () => ({
 }));
 
 vi.mock('@/components/ui/media/pdf/pdfjsWebViewBundle.generated', () => ({
-    PDFJS_WEBVIEW_BUNDLE_JS: '/* stub */',
+    requirePdfjsWebViewBundleAsset: () => 'pdfjs-cost-asset',
+    PDFJS_WEBVIEW_BUNDLE_BYTES: 10,
+}));
+
+vi.mock('expo-asset', () => ({
+    Asset: {
+        fromModule: (asset: string) => ({
+            localUri: `https://assets.local/${asset}`,
+            downloadAsync: async () => {},
+        }),
+    },
 }));
 
 vi.mock('@/components/ui/media/pdf/PdfViewerStates', async () => {
@@ -585,6 +595,14 @@ describe('W69 Mobile Pass 9 — Skia, Reanimated, WebView & RN Motion Cost Contr
     });
 
     it('C6: PdfViewer isolates WebView renders across page updates and CodeMirror/Tiptap avoid per-render Map/Set churn', async () => {
+        const previousFetch = globalThis.fetch;
+        globalThis.fetch = (async () => new Response('/* stub */', { status: 200 })) as typeof fetch;
+        try {
+            const { loadPdfjsWebViewRuntime } = await import('@/components/ui/media/pdf/pdfjsWebViewRuntime');
+            await loadPdfjsWebViewRuntime();
+        } finally {
+            globalThis.fetch = previousFetch;
+        }
         const { PdfViewer } = await import('@/components/ui/media/pdf/PdfViewer');
         let tree!: renderer.ReactTestRenderer;
         act(() => {

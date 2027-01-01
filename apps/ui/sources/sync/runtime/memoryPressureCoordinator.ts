@@ -92,7 +92,7 @@ export function registerNativeMemoryPressureShedder(shedder: NativeMemoryPressur
 
 /**
  * Installs the default native refreshable-cache shedders (`expo-image` decoded memory cache,
- * derived transcript list/turn caches, and the reloadable Mermaid WebView runtime script).
+ * derived transcript list/turn caches, and the reloadable Mermaid and PDF.js WebView runtime scripts).
  * Never drops drafts, transcript continuity, scroll position, or user state. No-op on web.
  */
 export function installDefaultNativeMemoryPressureShedders(): () => void {
@@ -131,6 +131,14 @@ export function installDefaultNativeMemoryPressureShedders(): () => void {
             shed: async () => {
                 const { clearLoadedMermaidWebViewRuntime } = await import('@/components/markdown/mermaidWebViewRuntime');
                 clearLoadedMermaidWebViewRuntime();
+            },
+        }),
+        registerNativeMemoryPressureShedder({
+            id: 'pdfjs-webview-runtime-script',
+            triggers: ['memory_warning', 'background'],
+            shed: async () => {
+                const { clearLoadedPdfjsWebViewRuntime } = await import('@/components/ui/media/pdf/pdfjsWebViewRuntime');
+                clearLoadedPdfjsWebViewRuntime();
             },
         }),
     ];

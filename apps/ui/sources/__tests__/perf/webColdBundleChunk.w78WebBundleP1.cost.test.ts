@@ -54,6 +54,7 @@ describe('W78 Web Cold Bundle & Chunk P1 cost contracts', () => {
         expect(existsSync(webPath)).toBe(true);
         const src = readFileSync(webPath, 'utf8');
         expect(hasDynamicImportOrRequire(src, '@/components/markdown/mermaidWebViewRuntime')).toBe(false);
+        expect(hasDynamicImportOrRequire(src, '@/components/ui/media/pdf/pdfjsWebViewRuntime')).toBe(false);
         expect(hasDynamicImportOrRequire(src, 'expo-image')).toBe(false);
         const mod = await import('@/sync/runtime/memoryPressureCoordinator.web');
         const disposeDefault = mod.installDefaultNativeMemoryPressureShedders();

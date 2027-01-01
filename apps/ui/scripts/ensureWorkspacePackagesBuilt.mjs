@@ -460,9 +460,9 @@ export async function ensureUiWorkspacePackagesBuilt({
         build: () => buildMermaidWebViewBundle({ expoAppDir: uiPackageDir }) });
     }
     if (tasks.includes('vendor-pdfjs-webview-bundle')) {
-      const { buildPdfjsWebViewBundle } = await import('../tools/pdfjs/buildPdfjsWebViewBundle.mjs');
+      const { buildPdfjsWebViewBundle, PDFJS_WEBVIEW_BUNDLE_OUTPUT_RELATIVE_PATHS } = await import('../tools/pdfjs/buildPdfjsWebViewBundle.mjs');
       await buildUiSourceAsset({ retainLastGreen,
-        outputs: [resolve(uiPackageDir, 'sources/components/ui/media/pdf/pdfjsWebViewBundle.generated.ts')],
+        outputs: PDFJS_WEBVIEW_BUNDLE_OUTPUT_RELATIVE_PATHS.map(output => resolve(uiPackageDir, output)),
         build: () => buildPdfjsWebViewBundle({ expoAppDir: uiPackageDir }) });
     }
     return await prepareUiSourcePluginInventory({ uiPackageDir, env });

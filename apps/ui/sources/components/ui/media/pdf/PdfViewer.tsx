@@ -20,7 +20,10 @@ import {
   parsePdfWebViewMessage,
   shouldAllowPdfWebViewNavigation,
 } from './pdfNativeBridge';
-import { PDFJS_WEBVIEW_BUNDLE_JS } from './pdfjsWebViewBundle.generated';
+import {
+  loadPdfjsWebViewRuntime,
+  readLoadedPdfjsWebViewRuntime,
+} from './pdfjsWebViewRuntime';
 import { buildPdfPageCss } from './pdfPageCss';
 import { PdfPasswordPrompt, usePdfPasswordPrompt } from './PdfPasswordPrompt';
 import { usePdfFind } from './usePdfFind';
@@ -77,6 +80,16 @@ export function PdfViewer(props: PdfViewerProps) {
 // An explicit retry starts a fresh preview consumer and WebView readiness lifetime together.
 function PdfViewerBody(props: PdfViewerProps & Readonly<{ onRetry(): void }>) {
   const [stopped, setStopped] = React.useState(false);
+  const [runtime, setRuntime] = React.useState<string | null | undefined>(readLoadedPdfjsWebViewRuntime);
+  React.useEffect(() => {
+    if (runtime !== undefined) return;
+    let current = true;
+    loadPdfjsWebViewRuntime().then(
+      (script) => { if (current) setRuntime(script); },
+      () => { if (current) setRuntime(null); },
+    );
+    return () => { current = false; };
+  }, [runtime]);
   const preview = useFilePreviewSource({
     ...props.source,
     enabled: props.source.enabled && props.isActive && !stopped,
@@ -89,18 +102,19 @@ function PdfViewerBody(props: PdfViewerProps & Readonly<{ onRetry(): void }>) {
     // Loading states are transient objects; report their facts without feeding render identity back to the stage.
   }, [props.onPreviewChange, preview.status, preview.uri, preview.error, progress?.receivedBytes, progress?.totalBytes, byteLength, mimeType]);
 
-  return <PdfViewerDocument key={preview.uri} {...props} preview={preview} stopped={stopped} onCancel={() => setStopped(true)} />;
+  return <PdfViewerDocument key={preview.uri} {...props} preview={preview} runtime={runtime} stopped={stopped} onCancel={() => setStopped(true)} />;
 }
 
 // Document state and readiness belong to this materialized file's mounted WebView.
 function PdfViewerDocument(props: PdfViewerProps & Readonly<{
   preview: FilePreviewSourceState;
+  runtime: string | null | undefined;
   stopped: boolean;
   onCancel(): void;
   onRetry(): void;
 }>) {
   const { theme } = useUnistyles();
-  const { preview, stopped } = props;
+  const { preview, runtime, stopped } = props;
   const documentId = React.useId();
   const webView = React.useRef<WebView>(null);
   const inject = React.useCallback(
@@ -255,9 +269,11 @@ function PdfViewerDocument(props: PdfViewerProps & Readonly<{
   const failed =
     state.status === 'error'
       ? state
-      : preview.status === 'error'
-        ? { failure: 'failed' as const, code: preview.error }
-        : null;
+      : runtime === null
+        ? { failure: 'failed' as const, code: 'pdf_runtime_unavailable' }
+        : preview.status === 'error'
+          ? { failure: 'failed' as const, code: preview.error }
+          : null;
 
   return (
     <PdfViewerFrame testID={props.testID} presentation={props.presentation}>
@@ -280,14 +296,14 @@ function PdfViewerDocument(props: PdfViewerProps & Readonly<{
         />
       ) : (
         <View style={PDF_FLEX_ONE_STYLE}>
-          {preview.status === 'loaded' ? (
+          {preview.status === 'loaded' && typeof runtime === 'string' ? (
           <MemoizedWebView
             ref={webView}
             source={webViewSource}
             style={webViewStyle}
             originWhitelist={PDF_ORIGIN_WHITELIST}
             onShouldStartLoadWithRequest={handleShouldStartLoadWithRequest}
-            injectedJavaScriptBeforeContentLoaded={PDFJS_WEBVIEW_BUNDLE_JS}
+            injectedJavaScriptBeforeContentLoaded={runtime}
             injectedJavaScriptForMainFrameOnly
             javaScriptCanOpenWindowsAutomatically={false}
             setSupportMultipleWindows={false}

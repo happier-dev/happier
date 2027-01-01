@@ -8,7 +8,7 @@ export type NativeMemoryPressureShedder = Readonly<{
 
 const NOOP_DISPOSE = () => {};
 
-/** Native-only on iOS/Android; web exports omit native shedders (mermaidWebViewRuntime, expo-image). */
+/** Native-only on iOS/Android; web exports omit native shedders (mermaidWebViewRuntime, pdfjsWebViewRuntime, expo-image). */
 export function registerNativeMemoryPressureShedder(_shedder: NativeMemoryPressureShedder): () => void {
     return NOOP_DISPOSE;
 }

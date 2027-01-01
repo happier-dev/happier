@@ -6,7 +6,6 @@ import { resolveChromiumExecutable } from '@/dev/testkit/render/measureWebLayout
 
 import { PDF_WEBVIEW_CSP, type PdfWebViewMessage } from './pdfNativeBridge';
 import { buildPdfPageCss } from './pdfPageCss';
-import { PDFJS_WEBVIEW_BUNDLE_JS } from './pdfjsWebViewBundle.generated';
 
 type Message = PdfWebViewMessage & { documentId: string };
 declare global {
@@ -16,7 +15,10 @@ declare global {
 }
 
 it('unlocks the bundled PDF renderer on its locked, opaque origin without requesting new bytes', async () => {
-    const bytes = await readFile(new URL('./fixtures/password-protected.pdf', import.meta.url));
+    const [bytes, pdfjsWebViewBundleJs] = await Promise.all([
+        readFile(new URL('./fixtures/password-protected.pdf', import.meta.url)),
+        readFile(new URL('./pdfjsWebViewBundle.generated.bundle', import.meta.url), 'utf8'),
+    ]);
     const browser = await chromium.launch({ executablePath: resolveChromiumExecutable() });
     try {
         const context = await browser.newContext();
@@ -38,7 +40,7 @@ it('unlocks the bundled PDF renderer on its locked, opaque origin without reques
                 window.__pdfTestMessages = messages;
                 window.ReactNativeWebView = { postMessage: raw => messages.push(JSON.parse(raw)) };
             });
-            await page.evaluate(PDFJS_WEBVIEW_BUNDLE_JS);
+            await page.evaluate(pdfjsWebViewBundleJs);
             await page.evaluate(({ documentId, size, base64 }) => {
                 window.__pdfBind(documentId);
                 window.__pdfBegin(size);

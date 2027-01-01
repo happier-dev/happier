@@ -19,6 +19,7 @@ import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentat
 import { KeyboardShortcutProvider, useFindSurfaceRuntime, useKeyboardCommand } from '@/keyboard/KeyboardShortcutProvider';
 import type { PdfZoom } from './pdfZoom';
 import { createPdfSliceAssembler } from './pdfNativeBridge';
+import { clearLoadedPdfjsWebViewRuntime } from './pdfjsWebViewRuntime';
 import { PdfViewer as NativePdfViewer } from './PdfViewer';
 import { PdfViewer as WebPdfViewer } from './PdfViewer.web';
 import { useFilePreviewSource, type FilePreviewSourceState, type UseFilePreviewSourceInput } from '../useFilePreviewSource';
@@ -29,6 +30,7 @@ const pages = vi.hoisted(() => [] as Array<{
 }>);
 const appearance = vi.hoisted(() => ({ well: '#f0f0f0' }));
 const protectedDocument = vi.hoisted(() => ({ active: false, webLoads: 0, textPages: [''] as string[] }));
+const runtimeAsset = vi.hoisted(() => ({ reads: 0, failNext: false }));
 vi.mock('react-native', async () => {
     const { createReactNativeNativeMock } = await import('@/dev/testkit/mocks/reactNative');
     return createReactNativeNativeMock({ platformOS: 'ios' });
@@ -59,15 +61,35 @@ vi.mock('expo-file-system', () => ({
             this.uri = (typeof parent === 'string' ? parent : parent.uri) + (name ? '/' + name : '');
             if (!files.has(this.uri)) files.set(this.uri, { exists: false, bytes: [] });
         }
+        get exists() { return files.get(this.uri)!.exists; }
         get size() { return files.get(this.uri)!.bytes.length; }
         create() { files.get(this.uri)!.exists = true; }
         delete() { files.get(this.uri)!.exists = false; }
+        async bytes() { return new Uint8Array(files.get(this.uri)!.bytes); }
         open() {
             const file = files.get(this.uri)!;
             return { offset: 0, writeBytes: (bytes: Uint8Array) => file.bytes.push(...bytes),
                 async readBytes(length: number) { const value = new Uint8Array(file.bytes.slice(this.offset, this.offset + length)); this.offset += value.length; return value; },
                 close() {} };
         }
+    },
+}));
+vi.mock('./pdfjsWebViewBundle.generated', () => ({
+    requirePdfjsWebViewBundleAsset: () => 'pdfjs-runtime-asset',
+    PDFJS_WEBVIEW_BUNDLE_BYTES: 0,
+}));
+vi.mock('expo-asset', () => ({
+    Asset: {
+        fromModule: (asset: string) => ({
+            localUri: `file:///app/assets/${asset}`,
+            downloadAsync: async () => {
+                runtimeAsset.reads += 1;
+                if (runtimeAsset.failNext) {
+                    runtimeAsset.failNext = false;
+                    throw new Error('pdf runtime asset unavailable');
+                }
+            },
+        }),
     },
 }));
 // Physical WebView loading/injection is the boundary; execute the real slice assembler.
@@ -158,6 +180,10 @@ describe('PDF rendered recovery', () => {
     beforeEach(() => {
         appearance.well = '#f0f0f0';
         Platform.OS = 'ios'; files.clear(); pages.length = 0;
+        clearLoadedPdfjsWebViewRuntime();
+        runtimeAsset.reads = 0;
+        runtimeAsset.failNext = false;
+        files.set('file:///app/assets/pdfjs-runtime-asset', { exists: true, bytes: Array.from(new TextEncoder().encode('/* pdfjs runtime */')) });
         protectedDocument.active = false; protectedDocument.webLoads = 0; protectedDocument.textPages = [''];
     });
     const setupWorkspace = async (platform: 'web' | 'ios' = 'ios') => {
@@ -525,7 +551,10 @@ describe('PDF rendered recovery', () => {
             enabled: true, source: { kind: 'bytes', name, bytes }, mimeType: 'application/pdf',
         });
         const screen = await renderScreen(<NativePdfViewer {...base} source={source('first.pdf', bytes)} onPreviewChange={onPreviewChange} />);
-        await vi.waitFor(() => expect(observed.at(-1)).toMatchObject({ status: 'loaded' }));
+        await vi.waitFor(() => {
+            expect(observed.at(-1)).toMatchObject({ status: 'loaded' });
+            expect(screen.findAllByType('WebView')).toHaveLength(1);
+        });
         await act(async () => screen.findByType('WebView').props.onLoadEnd());
         await vi.waitFor(() => expect(pages.at(-1)?.opened).toEqual(bytes));
         await act(async () => screen.findByType('WebView').props.onMessage({ nativeEvent: { data: JSON.stringify({ type: 'state', state: 'error', documentId: pages.at(-1)?.documentId }) } }));
@@ -541,6 +570,25 @@ describe('PDF rendered recovery', () => {
         expect(pages.at(-1)?.scripts).toEqual([]);
         await act(async () => screen.findByType('WebView').props.onLoadEnd());
         await vi.waitFor(() => expect(pages.at(-1)?.opened).toEqual(nextBytes));
+        expect(screen.findByTestId('pdf-viewer-failed')).toBeNull();
+        await screen.unmount();
+    });
+
+    it('surfaces failure and recovers on Retry when reading the packaged PDF runtime asset fails transiently', async () => {
+        runtimeAsset.failNext = true;
+        const source: UseFilePreviewSourceInput = {
+            enabled: true, source: { kind: 'bytes', name: 'retry.pdf', bytes }, mimeType: 'application/pdf',
+        };
+        const screen = await renderScreen(<NativePdfViewer {...base} source={source} />);
+        await vi.waitFor(() => expect(screen.findByTestId('pdf-viewer-failed')).not.toBeNull());
+        expect(pages).toHaveLength(0);
+        expect(runtimeAsset.reads).toBe(1);
+
+        await act(async () => screen.findByTestId('pdf-viewer-failed-action')!.props.onPress());
+        await vi.waitFor(() => expect(screen.findAllByType('WebView')).toHaveLength(1));
+        expect(runtimeAsset.reads).toBe(2);
+        await act(async () => screen.findByType('WebView').props.onLoadEnd());
+        await vi.waitFor(() => expect(pages.at(-1)?.opened).toEqual(bytes));
         expect(screen.findByTestId('pdf-viewer-failed')).toBeNull();
         await screen.unmount();
     });

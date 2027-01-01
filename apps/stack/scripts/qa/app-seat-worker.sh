@@ -410,12 +410,17 @@ install_seat_checkout() {
     printf 'Warning: %s\n' "$warning" >&2
   fi
 
-  # PDFJS-GEN-DRIFT-1218: Stack preparation can regenerate this tracked output
+  # PDFJS-GEN-DRIFT-1218: Stack preparation can regenerate these tracked outputs
   # after the scoped install, so apply the exception before starting Stack.
-  local pdf_bundle=apps/ui/sources/components/ui/media/pdf/pdfjsWebViewBundle.generated.ts
-  if [[ $mode != home ]] && git ls-files --error-unmatch -- "$pdf_bundle" >/dev/null 2>&1; then
-    git update-index --assume-unchanged -- "$pdf_bundle"
-  fi
+  local pdf_bundle
+  for pdf_bundle in \
+    apps/ui/sources/components/ui/media/pdf/pdfjsWebViewBundle.generated.ts \
+    apps/ui/sources/components/ui/media/pdf/pdfjsWebViewBundle.generated.bundle
+  do
+    if [[ $mode != home ]] && git ls-files --error-unmatch -- "$pdf_bundle" >/dev/null 2>&1; then
+      git update-index --assume-unchanged -- "$pdf_bundle"
+    fi
+  done
   [[ $(git rev-parse HEAD) == "$revision" && -z $(git status --porcelain) ]] ||
     fail "App checkout must be clean at $revision"
 }
