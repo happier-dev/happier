@@ -1713,6 +1713,8 @@
   "plugins.github.ui.overview.videoAttachment": "Vídeo adjunt",
   "plugins.github.ui.overview.attachment": "Fitxer adjunt",
   "plugins.github.ui.fileDiffReading": "S’estan llegint els canvis del fitxer",
+  "plugins.triage.sourceFailure.github_not_found": "GitHub no ha trobat aquest element.",
+  "plugins.triage.sourceFailure.github_server_error": "No s’ha pogut llegir GitHub.",
   "plugins.triage.sourceFailure.github_review_own_pull_request": "GitHub no permet aprovar la teva pròpia pull request ni sol·licitar-hi canvis. Publica un comentari o demana una revisió a un altre compte.",
   "plugins.github.ui.fileDiffFailed": "Canvis del fitxer no disponibles",
   "plugins.triage.sourceSettings.repositoryAccess.title": "Accés als repositoris",

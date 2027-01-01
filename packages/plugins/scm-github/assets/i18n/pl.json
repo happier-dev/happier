@@ -1713,6 +1713,8 @@
   "plugins.github.ui.overview.videoAttachment": "Załączony film",
   "plugins.github.ui.overview.attachment": "Załącznik",
   "plugins.github.ui.fileDiffReading": "Odczytywanie zmian w pliku",
+  "plugins.triage.sourceFailure.github_not_found": "GitHub nie znalazł tego elementu.",
+  "plugins.triage.sourceFailure.github_server_error": "Nie udało się odczytać danych z GitHub.",
   "plugins.triage.sourceFailure.github_review_own_pull_request": "GitHub nie pozwala zatwierdzić własnego pull requesta ani poprosić w nim o zmiany. Dodaj komentarz albo poproś o recenzję inne konto.",
   "plugins.github.ui.fileDiffFailed": "Zmiany w pliku niedostępne",
   "plugins.triage.sourceSettings.repositoryAccess.title": "Dostęp do repozytoriów",

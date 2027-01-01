@@ -24,6 +24,8 @@ import { TRIAGE_START_PULL_REQUEST_REVIEW_ACTION_LOCAL_ID_V1, TriagePreparePullR
 import { createTriageStartPullRequestReviewActionHandler } from '../../actions/entrySession.js';
 import type { TriagePendingPullRequestReviewV1, TriageReviewChooserPhaseV1 } from './useEntrySessionStart.js';
 import { TriagePullRequestReviewChooser, type TriagePullRequestReviewChooserPropsV1 } from './PullRequestReviewChooser.js';
+import githubTranslations from '../../../../scm-github/assets/i18n/en.json';
+import triageTranslations from '../../../assets/i18n/en.json';
 import { TriageTaskChoicesNotice } from '../TaskChoicesNotice.js';
 import { readTriageActionsForSurface } from '../../actions/actionsCatalog.js';
 import { mutateTriageAction, TRIAGE_ACTIONS_ACCOUNT_KV_KEY_V1 } from '../../settings/actions.js';
@@ -108,9 +110,9 @@ async function mountChooser(executeAction: (
   request: SelectActionInputRequest,
 ) => Promise<SelectActionInputResult> = async () => ({ kind: 'reviewComposition', input: DEFAULT_REVIEW_INPUT }),
 catalog = createReviewCatalog(), notifications: string[] = [],
-pending = PENDING, onPresentFailure?: (failure: PluginUiActionFailureV1) => void,
+pending = PENDING, onPresentFailure?: (failure: PluginUiActionFailureV1) => string | void,
 openResource: (reference: unknown) => Promise<void> = async () => { throw new Error('Unexpected resource'); },
-taskNotice: Pick<TriagePullRequestReviewChooserPropsV1, 'linkedSessionTitle' | 'renderTaskChoices'> = {}): Promise<Readonly<{
+taskNotice: Pick<TriagePullRequestReviewChooserPropsV1, 'linkedSessionTitle' | 'renderTaskChoices' | 'fixIssue'> = {}): Promise<Readonly<{
   fixture: PluginUiTestkit;
   focusedLabels: readonly string[];
   /** The Review button pressed again, as the action row forwards it. */
@@ -153,7 +155,7 @@ taskNotice: Pick<TriagePullRequestReviewChooserPropsV1, 'linkedSessionTitle' | '
     identity: { instanceId: 'fixture-instance-191', mountNonce: 'fixture-mount-191' },
     authorPlugin: { id: 'happier.triage', version: '0.0.0' },
     surface,
-    surfaceContext: createSurfaceContextFixture(),
+    surfaceContext: createSurfaceContextFixture({ translations: { ...githubTranslations, ...triageTranslations } }),
     adapter: createPluginUiRnwSemanticSurfaceAdapter({
       physicalFocus(target) {
         target.focus();
@@ -165,8 +167,8 @@ taskNotice: Pick<TriagePullRequestReviewChooserPropsV1, 'linkedSessionTitle' | '
     handlers: {
       ...(onPresentFailure === undefined ? {} : {
         presentActionFailure: async ({ failure }) => {
-          onPresentFailure(failure);
-          return { reason: 'Review start needs attention.', nextStep: null, technicalDetails: [] };
+          const reason = onPresentFailure(failure);
+          return { reason: typeof reason === 'string' ? reason : 'Review start needs attention.', nextStep: null, technicalDetails: [] };
         },
       }),
       notify: async ({ message }) => { notifications.push(message); },
@@ -488,6 +490,48 @@ describe('the mounted selected-PR review chooser', () => {
     await expect(fixture.getByRole('button', { name: 'Open session' })).resolves.toBeDefined();
   });
 
+  it.each([
+    { sourceClass: 'transient', code: 'github_server_error', wrapped: true, reason: 'GitHub could not be read.' },
+    { sourceClass: 'authentication', code: 'github_unauthorized', wrapped: true, reason: 'no longer authorized' },
+    { sourceClass: 'rateLimit', code: 'github_rate_limited', wrapped: true, reason: 'rate limiting this account' },
+    { sourceClass: 'transient', code: 'github_request_failed', wrapped: false, reason: 'could not be reached' },
+    { sourceClass: 'unknown', code: 'github_not_found', wrapped: false, reason: 'GitHub could not find this item.' },
+  ])('explains a linked issue refusal before Improve starts ($code)', async ({ sourceClass, code, wrapped, reason }) => {
+    const source = { class: sourceClass, code };
+    const { fixture } = await mountChooser(async (action, input) => {
+      expect(action).toBe(TRIAGE_START_PULL_REQUEST_REVIEW_ACTION_LOCAL_ID_V1);
+      expect(input).toHaveProperty('fixIssue');
+      throw new PluginError({ code: source.code, effectAttempted: false,
+        details: wrapped ? { codes: [source.code], source } : source });
+    }, undefined, undefined, undefined, PENDING, () => 'Something went wrong', undefined, {
+      fixIssue: { entryRef: { ...PENDING.review.entryRef, kindId: 'issue' },
+        sourceInstanceId: PENDING.review.instance.instance.sourceInstanceId },
+    });
+
+    expect(document.body.textContent).toContain(reason);
+    expect(document.body.textContent).toContain('Nothing was started.');
+    expect(document.body.textContent).not.toContain(source.code);
+    await expect(fixture.getByRole('button', { name: 'Try again' })).resolves.toBeDefined();
+    await fixture.press(await fixture.getByRole('button', { name: 'Details' }));
+    expect(document.body.textContent).toContain(source.code);
+  });
+
+  it.each([
+    { reason: 'checkout_has_changes', copy: 'The checkout has uncommitted changes.' },
+    { reason: 'checkout_not_at_pull_request_head', copy: 'The checkout isn’t at the pull request’s newest commit.' },
+  ])('explains why the chosen PR workspace refuses Improve ($reason)', async ({ reason, copy }) => {
+    const { fixture } = await mountChooser(async () => {
+      throw new PluginError({ code: 'workspace_unavailable', effectAttempted: false, details: { reason } });
+    }, undefined, undefined, undefined, PENDING, () => 'Something went wrong');
+
+    expect(document.body.textContent).toContain(copy);
+    expect(document.body.textContent).toContain('Nothing was started.');
+    expect(document.body.textContent).not.toContain('workspace_unavailable');
+    await expect(fixture.getByRole('button', { name: 'Try again' })).resolves.toBeDefined();
+    await fixture.press(await fixture.getByRole('button', { name: 'Details' }));
+    expect(document.body.textContent).toContain('workspace_unavailable');
+  });
+
   it('uses the existing Task chooser when Improve finds several Tasks', async () => {
     const opened: string[] = [];
     const { fixture } = await mountChooser(async () => {
@@ -531,7 +575,7 @@ describe('the mounted selected-PR review chooser', () => {
     const failures: PluginUiActionFailureV1[] = [];
     const failureCause = { phase: 'session.scm.status', errorClass: 'Error', errorCode: 'not_authenticated', httpStatus: null } as const;
     await mountChooser(async () => { throw new PluginError({ code: 'not_authenticated', details: { requestId: 'review-auth-request' },
-      failureCause, effectAttempted: false }); }, undefined, undefined, undefined, PENDING, failure => failures.push(failure));
+      failureCause, effectAttempted: false }); }, undefined, undefined, undefined, PENDING, failure => { failures.push(failure); });
 
     expect(failures.at(-1)).toMatchObject({ errorCode: 'not_authenticated', requestId: 'review-auth-request', failureCause });
   });

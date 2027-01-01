@@ -638,6 +638,7 @@ function createHarness(options: Readonly<{
     securityAlert?: boolean;
     nativeRoutingToken?: string;
     authorPullRequest?: boolean;
+    unassigned?: boolean;
     secondInstance?: boolean;
     secondInstanceObservesEntry?: boolean;
     firstInstanceObservesEntry?: boolean;
@@ -773,6 +774,7 @@ function createHarness(options: Readonly<{
             localRef: { kindId: options.securityAlert ? 'dependabot-alert' : 'pull-request', collisionScope: 'example/repository', entryId: '17' },
             locator: testkitLocator(options.nativeRoutingToken === undefined ? {} : { routingToken: options.nativeRoutingToken }),
             snapshot: testkitSnapshot({
+                ...(options.unassigned === true ? { assigneeLabel: null } : {}),
                 ...(options.exactPullRequestState?.() === 'merged' ? { state: { presentation: 'resolved', nativeLabel: 'Merged' } } : {}),
                 title: Reflect.get(operation as object, 'source') === 'other'
                     ? 'Another source matching entry'
@@ -920,6 +922,7 @@ function createHarness(options: Readonly<{
                         localRef: request.localRef,
                         locator: testkitLocator(options.nativeRoutingToken === undefined ? {} : { routingToken: options.nativeRoutingToken }),
                         snapshot: testkitSnapshot({
+                            ...(options.unassigned === true ? { assigneeLabel: null } : {}),
                             ...(options.taskEdit ? { projectionTruncated: true } : {}),
                             ...(pullRequestState === 'merged' ? { state: { presentation: 'resolved', nativeLabel: 'Merged' } }
                                 : pullRequestState === 'closed' ? { state: { presentation: 'closed', nativeLabel: 'Closed' } } : {}),
@@ -1114,6 +1117,7 @@ async function mountShell(
     options: Readonly<{
         exactSource?: ExactSourceFixture;
         exactPullRequestState?: () => 'open' | 'merged' | 'closed';
+        unassigned?: boolean;
         contributesDetail?: boolean;
         resource?: boolean;
         localNavigation?: boolean;
@@ -1216,6 +1220,7 @@ async function mountShell(
     const harness = createHarness({
         ...(options.exactSource === undefined ? {} : { exactSource: options.exactSource }),
         exactPullRequestState: options.exactPullRequestState,
+        unassigned: options.unassigned,
         ...(options.pullRequestFixWrite === undefined ? {} : { authorPullRequest: true }),
         ...(options.securityAlert ? { securityAlert: true, nativeRoutingToken: 'example/repository' } : {}),
         ...(options.sourceOverviewProbe ? { nativeRoutingToken: 'example/repository' } : {}),
@@ -4836,6 +4841,7 @@ describe('opening a row into the source detail', () => {
 
     it.each([
         { linkReadable: true, state: 'active' },
+        { linkReadable: false, state: 'active' },
         { linkReadable: false, state: 'unknown' },
         { linkReadable: true, state: 'loading' },
         { linkReadable: true, state: 'archived' },
@@ -4859,7 +4865,7 @@ describe('opening a row into the source detail', () => {
             ...(state === 'archived' ? { archivedSessionId: sessionId } : {}),
             ...(state === 'loading' ? { readSession: () => loading } : {}),
             ...(state === 'unknown' ? { readSession: () => null } : {}),
-            fixPullRequestState: 'unprojected', accountData: true, sessionTitle: 'Fix from the message field',
+            fixPullRequestState: 'unprojected', accountData: true, unassigned: true, sessionTitle: 'Fix from the message field',
             async watchAccountData(selection, listener) {
                 if (selection.kind === 'internalTasks') listeners.add(listener);
                 return { dispose() { listeners.delete(listener); } };
@@ -4916,8 +4922,14 @@ describe('opening a row into the source detail', () => {
 
         const sessionCard = () => document.querySelector(
             `[data-testid="triage-story-agent"] [data-testid="triage-session-card-${sessionId}"]`);
-        if (linkReadable && state !== 'loading') {
+        if (state === 'active' || state === 'archived') {
             await vi.waitFor(() => expect(sessionCard()?.textContent ?? '').toContain('Fix from the message field'));
+            if (!linkReadable) {
+                const agent = () => document.querySelector('[data-testid="triage-story-agent"]');
+                expect(agent()?.textContent).toContain('You took this on in Happier');
+                await expect(shell.queryByRole('button', { name: 'Start a Session' })).resolves.toBeUndefined();
+                await expect(shell.queryByRole('button', { name: 'Send to a Session…' })).resolves.toBeUndefined();
+            }
         } else if (!linkReadable) {
             expect(sessionCard()).toBeNull();
             await publishTask({ ...claimed, title: 'Fix the duplicated normalizer', updatedAt: 3 });
@@ -4959,6 +4971,7 @@ describe('opening a row into the source detail', () => {
         await vi.waitFor(() => expect(tasks()?.textContent ?? '').toContain('Bob Stone · In progress'));
         expect(tasks()?.querySelector('[aria-label="Bob Stone"], [data-testid*="avatar"]')).not.toBeNull();
         await expect(shell.queryByRole('button', { name: 'Open Session' })).resolves.toBeUndefined();
+        expect(document.querySelector('[data-testid="triage-story-agent"] [data-testid="triage-session-card-bobs"]')).toBeNull();
         await act(async () => { await shell.press(await shell.getByRole('button', { name: 'Open the Task' })); });
         await vi.waitFor(() => expect(opens).toHaveLength(1));
         expect(parseTriageRouteSubPathV1(opens[0].subPath).selection)

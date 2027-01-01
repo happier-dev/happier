@@ -662,6 +662,55 @@ describe('createActionExecutor (review.start)', () => {
     if (composed) expect(workflowTitle).toBe(expectedTitle);
   });
 
+  it.each([
+    { scenario: 'open changes', active: true, headMatches: true, pendingFiles: 1, reason: 'checkout_has_changes' },
+    { scenario: 'older checkout', active: true, headMatches: false, pendingFiles: 0, reason: 'checkout_not_at_pull_request_head' },
+    { scenario: 'clean checkout of a stopped Session', active: false, headMatches: true, pendingFiles: 0, reason: null },
+    { scenario: 'clean running checkout', active: true, headMatches: true, pendingFiles: 0, reason: null },
+  ])('admits Improve only when the selected PR workspace is ready ($scenario)', async ({ active, headMatches, pendingFiles, reason }) => {
+    const records = createInMemoryReviewRecordPortV1();
+    const created = vi.spyOn(records, 'start');
+    const workflowAction = vi.fn(async () => ({ ok: false as const, errorCode: 'content_unavailable', error: 'content_unavailable' }));
+    const source = { kind: 'pullRequest', locator: { providerId: 'github', repository: 'example/repository', number: 42 } } as const;
+    const baseOid = '1'.repeat(40);
+    const headOid = '2'.repeat(40);
+    const executor = createCoreActionExecutor({
+      reviewRecords: () => records,
+      workflowAction,
+      executionRunCheckProtocolV2: async () => ({ ok: true }),
+      reviewEnginesList: async () => ({ items: [{ value: 'codex', label: 'Codex' }] }),
+      sessionStatusGet: async ({ sessionId }) => ({ session: { id: sessionId, createdAt: 1, updatedAt: 1,
+        active, activeAt: 1, encryption: null, path: '/repo', machineId: 'machine-1' } }),
+      scmActionExecute: async ({ actionId }) => {
+        if (actionId === 'scm.status.snapshot') return { success: true, snapshot: {
+          projectKey: 'improve', fetchedAt: 1, detail: 'summary',
+          repo: { isRepo: true, rootPath: '/repo', backendId: 'git', mode: '.git' }, capabilities: createScmCapabilities(),
+          branch: { head: 'main', headOid: headMatches ? headOid : baseOid, upstream: null, ahead: 0, behind: 0, detached: false },
+          hasConflicts: false, entries: [],
+          totals: { includedFiles: 0, pendingFiles, untrackedFiles: 0, includedAdded: 0, includedRemoved: 0,
+            pendingAdded: pendingFiles, pendingRemoved: 0 } } };
+        if (actionId !== 'scm.diffSummary.capture') throw new Error(`Unexpected SCM operation: ${actionId}`);
+        return { success: true, comparison: { id: comparisonId, source, repository: { rootPath: '/repo' },
+          endpoints: { before: baseOid, after: headOid }, pullRequest: { baseOid, title: 'Reconcile on reconnect' },
+          inventory: { state: 'complete', files: [changedFile], reasons: [] }, freshness: 'current' },
+          metadata: { source, sourceKey: comparisonId } };
+      },
+    });
+    const result = await executor.execute('review.start', {
+      sessionId: 's1', cwd: '/repo', instructions: 'Review the selected pull request.',
+      reviewers: [{ kind: 'engine', engineId: 'codex' }], source, then: 'improve',
+    }, { surface: 'ui', defaultSessionId: 's1', agentStartContext: workflowStartContext });
+
+    if (reason === null) {
+      expect(result).toMatchObject({ ok: false, errorCode: 'content_unavailable' });
+      expect(workflowAction).toHaveBeenCalledOnce();
+    } else {
+      expect(result).toMatchObject({ ok: false, errorCode: 'workspace_unavailable', effectAttempted: false, details: { reason } });
+      expect(created).not.toHaveBeenCalled();
+      expect(workflowAction).not.toHaveBeenCalled();
+    }
+  });
+
   it.each(['roster', 'steps', 'people-only'] as const)('refuses an unavailable human request from %s before starting executable reviewers', async selectionSource => {
     let workflowStarts = 0;
     const records = createInMemoryReviewRecordPortV1();

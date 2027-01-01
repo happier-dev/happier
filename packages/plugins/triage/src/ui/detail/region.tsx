@@ -1905,7 +1905,6 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
     refreshedWorkedSessionLinks.current.add(key);
     rereadLinkedSessions();
   }, [linkSubjectKey, linkedSessionIds, refreshLinkedSessions, rereadLinkedSessions, workedTaskSessionId]);
-  const workedSessionId = workedTaskSessionId ?? (canFollowUnlinkedWorker ? liveSessionId : null);
   const tookOnNote = !canFollowUnlinkedWorker || workedTask?.ownership !== 'own' || snapshot?.assigneeLabel !== null || header.sourceLabel === null ? undefined
     : text('plugins.triage.surface.detail.agent.tookOn', 'You took this on in Happier. In {source} nobody has it.', { source: header.sourceLabel });
   const sessionReadIds = React.useMemo(() => {
@@ -1930,12 +1929,17 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
   const sendFixBlock = blockingTask !== null && workedTask === null
     ? { reason: 'task_choices' as const, tasks: taskLinks.work }
     : fixBlock;
-  const worked = workedTask === null || archivedTake !== undefined ? undefined : workedSessionId === null
+  const canOpenWorkedTask = workedTask !== null && archivedTake === undefined;
+  const workedSessionId = canOpenWorkedTask
+    ? workedTaskSessionId ?? (canFollowUnlinkedWorker ? liveSessionId : null) : null;
+  const worked = !canOpenWorkedTask ? undefined : workedSessionId === null
     ? { title: text('plugins.triage.surface.actions.openTask', 'Open the Task'), busy: false,
       open: () => { void taskLinks.openTask(workedTask.address); } }
     : { title: text('plugins.triage.surface.actions.openSession', 'Open Session'), busy: workedSession.busySessionId !== null,
       open: () => { void workedSession.open(workedSessionId); } };
   const liveSession = linkedSessionStates.get(liveSessionId ?? '') ?? { status: 'unavailable' as const, state: null };
+  const issueWorkerId = workflowSubject === 'issue' ? workedSessionId : null;
+  const issueWorker = issueWorkerId === null ? undefined : linkedSessionStates.get(issueWorkerId);
   // Whose work the story shows: whoever has the Task now, otherwise its last worker. A former worker names the work and
   // leads to its chat; only the present one says how the Task is going.
   const workSessionId = liveSessionId ?? [taskReview?.assignedAgent?.sessionId, taskReview?.earlierResult?.by.sessionId, ...linkedSessionIds]
@@ -2537,12 +2541,13 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
                     {...(workflowSubject === 'issue' ? { chapter: 3 } : {})} />}
                   <TriageAgentStep
                     number={workflowSubject === 'issue' && (answered ? !noFixYet : sourceCompletion !== null) ? 4 : 3}
-                    {...(workflowSubject === 'pullRequest' ? {} : { entry: agentEntry })}
+                    {...(workflowSubject === 'pullRequest' || issueWorkerId !== null ? {} : { entry: agentEntry })}
                     {...(tookOnNote === undefined ? {} : { note: tookOnNote })}
                     onSelectSession={selectInlineSession}
                     sessions={workSessions}
                     hasMore={scopedWork === undefined && header.linkedSessionsHasMore}
-                    live={liveSession}
+                    liveSessionId={issueWorkerId ?? undefined}
+                    live={issueWorker ?? liveSession}
                     sessionStates={linkedSessionStates}
                     reviewEntry={reviewEntry} reviewId={reviewId}
                     {...(detail.kind === 'ready' ? {

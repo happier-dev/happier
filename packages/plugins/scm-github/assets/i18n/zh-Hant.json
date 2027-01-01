@@ -1713,6 +1713,8 @@
   "plugins.github.ui.overview.videoAttachment": "影片附件",
   "plugins.github.ui.overview.attachment": "附件",
   "plugins.github.ui.fileDiffReading": "正在讀取檔案差異",
+  "plugins.triage.sourceFailure.github_not_found": "GitHub 找不到此項目。",
+  "plugins.triage.sourceFailure.github_server_error": "無法讀取 GitHub。",
   "plugins.triage.sourceFailure.github_review_own_pull_request": "GitHub 不允許核准自己的拉取請求或對其要求變更。請發表評論，或請其他帳戶審查。",
   "plugins.github.ui.fileDiffFailed": "無法取得檔案差異",
   "plugins.triage.sourceSettings.repositoryAccess.title": "儲存庫存取",

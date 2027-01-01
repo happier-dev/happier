@@ -1713,6 +1713,8 @@
   "plugins.github.ui.overview.videoAttachment": "Video attachment",
   "plugins.github.ui.overview.attachment": "Attachment",
   "plugins.github.ui.fileDiffReading": "Reading file diff",
+  "plugins.triage.sourceFailure.github_not_found": "GitHub could not find this item.",
+  "plugins.triage.sourceFailure.github_server_error": "GitHub could not be read.",
   "plugins.triage.sourceFailure.github_review_own_pull_request": "GitHub blocks approving or requesting changes on your own pull request. Post a comment or ask another account to review.",
   "plugins.github.ui.fileDiffFailed": "File diff unavailable",
   "plugins.triage.sourceSettings.repositoryAccess.title": "Repository access",

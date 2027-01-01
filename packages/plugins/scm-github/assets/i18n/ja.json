@@ -1713,6 +1713,8 @@
   "plugins.github.ui.overview.videoAttachment": "添付動画",
   "plugins.github.ui.overview.attachment": "添付ファイル",
   "plugins.github.ui.fileDiffReading": "ファイルの差分を読み取り中",
+  "plugins.triage.sourceFailure.github_not_found": "GitHubでこの項目が見つかりませんでした。",
+  "plugins.triage.sourceFailure.github_server_error": "GitHubから読み取れませんでした。",
   "plugins.triage.sourceFailure.github_review_own_pull_request": "GitHub では、自分のプルリクエストを承認したり変更をリクエストしたりできません。コメントを投稿するか、別のアカウントにレビューを依頼してください。",
   "plugins.github.ui.fileDiffFailed": "ファイルの差分を取得できません",
   "plugins.triage.sourceSettings.repositoryAccess.title": "リポジトリへのアクセス",

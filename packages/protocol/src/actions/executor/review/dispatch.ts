@@ -71,6 +71,13 @@ import { continueAfterSocketRpcCallerAbort } from '../../../rpc/errorIdentity.js
 
 export { reviewScopeForInput } from '../../../reviews/reviewEngines.js';
 
+function improveWorkspaceRefusal(
+  reason?: 'checkout_has_changes' | 'checkout_not_at_pull_request_head',
+): Extract<ActionExecuteResult, { ok: false }> {
+  return { ok: false, errorCode: 'workspace_unavailable', error: 'workspace_unavailable', effectAttempted: false,
+    ...(reason === undefined ? {} : { details: { reason } }) };
+}
+
 export async function readOtherPersonReviewRefusal(result: unknown, ctx: ActionExecutorContext, deps: ActionExecutorDeps) {
   const review = answerReader(ReviewGetResponseV1Schema.shape.review).safeParse(readRecord(result).review);
   return readOtherPersonRecordRefusal(review.data?.sourceSessionId, ctx, deps);
@@ -648,7 +655,7 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
         const workflowComposition = requiresReviewWorkflowCompositionV1(reviewInput);
         const improve = workflowComposition && reviewInput.then === 'improve';
         if (improve && (!sourceSessionId || reviewInput.scope === 'repository')) {
-          return { ok: false, errorCode: 'workspace_unavailable', error: 'workspace_unavailable', effectAttempted: false };
+          return improveWorkspaceRefusal();
         }
         const reviewers = reviewStepsForStartV1(reviewInput).flatMap(step => step.reviewers);
         const people = reviewers.flatMap(reviewer => reviewer.kind === 'person'
@@ -836,17 +843,22 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
               || (captured.source.kind === 'workingTree' && captured.source.area !== 'included'))
             || !comparisonTarget || session?.machineId !== comparisonTarget.machineId
             || !comparisonCwd || !sessionDirectory || sessionDirectory !== normalizeWorkspaceRootPathV1(comparisonCwd)) {
-            return { ok: false, errorCode: 'workspace_unavailable', error: 'workspace_unavailable', effectAttempted: false };
+            return improveWorkspaceRefusal();
           }
           const pullRequest = captured.source.kind === 'pullRequest';
           if (reviewInput.comparisonId || pullRequest) {
             // Linked worktrees share stored comparisons, so check the Session's actual checkout.
             const snapshot = await readComparisonSnapshot(false, pullRequest ? 'summary' : 'facts');
             const checkout = normalizeWorkspaceRootPathV1(snapshot?.repo.rootPath);
-            if (!checkout || checkout !== normalizeWorkspaceRootPathV1(captured.repository.rootPath)
-              || (pullRequest && (!snapshot || snapshot.detail === 'facts'
-                || snapshot.branch.headOid !== captured.endpoints.after || hasAnyPendingScmChanges(snapshot)))) {
-              return { ok: false, errorCode: 'workspace_unavailable', error: 'workspace_unavailable', effectAttempted: false };
+            if (!checkout || checkout !== normalizeWorkspaceRootPathV1(captured.repository.rootPath)) {
+              return improveWorkspaceRefusal();
+            }
+            if (pullRequest) {
+              if (!snapshot || snapshot.detail === 'facts' || !snapshot.branch.headOid) return improveWorkspaceRefusal();
+              if (snapshot.branch.headOid !== captured.endpoints.after) {
+                return improveWorkspaceRefusal('checkout_not_at_pull_request_head');
+              }
+              if (hasAnyPendingScmChanges(snapshot)) return improveWorkspaceRefusal('checkout_has_changes');
             }
           }
         }

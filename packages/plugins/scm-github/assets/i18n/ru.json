@@ -1713,6 +1713,8 @@
   "plugins.github.ui.overview.videoAttachment": "Вложенное видео",
   "plugins.github.ui.overview.attachment": "Вложение",
   "plugins.github.ui.fileDiffReading": "Чтение изменений файла",
+  "plugins.triage.sourceFailure.github_not_found": "GitHub не нашёл этот элемент.",
+  "plugins.triage.sourceFailure.github_server_error": "Не удалось прочитать данные из GitHub.",
   "plugins.triage.sourceFailure.github_review_own_pull_request": "GitHub не позволяет одобрить собственный пул-реквест или запросить в нём изменения. Оставьте комментарий или попросите другой аккаунт провести проверку.",
   "plugins.github.ui.fileDiffFailed": "Изменения файла недоступны",
   "plugins.triage.sourceSettings.repositoryAccess.title": "Доступ к репозиториям",

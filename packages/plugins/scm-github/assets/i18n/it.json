@@ -1713,6 +1713,8 @@
   "plugins.github.ui.overview.videoAttachment": "Video allegato",
   "plugins.github.ui.overview.attachment": "Allegato",
   "plugins.github.ui.fileDiffReading": "Lettura delle modifiche del file",
+  "plugins.triage.sourceFailure.github_not_found": "GitHub non ha trovato questo elemento.",
+  "plugins.triage.sourceFailure.github_server_error": "Non è stato possibile leggere GitHub.",
   "plugins.triage.sourceFailure.github_review_own_pull_request": "GitHub non consente di approvare la tua pull request né di richiederne modifiche. Pubblica un commento o chiedi una revisione a un altro account.",
   "plugins.github.ui.fileDiffFailed": "Modifiche del file non disponibili",
   "plugins.triage.sourceSettings.repositoryAccess.title": "Accesso ai repository",

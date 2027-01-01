@@ -1713,6 +1713,8 @@
   "plugins.github.ui.overview.videoAttachment": "Videoanhang",
   "plugins.github.ui.overview.attachment": "Anhang",
   "plugins.github.ui.fileDiffReading": "Dateiunterschiede werden gelesen",
+  "plugins.triage.sourceFailure.github_not_found": "GitHub hat diesen Eintrag nicht gefunden.",
+  "plugins.triage.sourceFailure.github_server_error": "GitHub konnte nicht gelesen werden.",
   "plugins.triage.sourceFailure.github_review_own_pull_request": "GitHub lässt nicht zu, dass du deinen eigenen Pull Request freigibst oder Änderungen daran anforderst. Schreibe einen Kommentar oder bitte ein anderes Konto um ein Review.",
   "plugins.github.ui.fileDiffFailed": "Dateiunterschiede nicht verfügbar",
   "plugins.triage.sourceSettings.repositoryAccess.title": "Repository-Zugriff",

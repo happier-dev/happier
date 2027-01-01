@@ -71,7 +71,7 @@ export function TriageAgentStep(props: Readonly<{
   onSelectSession?: (sessionId: TriageLinkedSessionProjectionV1['sessionId']) => void;
   /** The live Session read, owned by the detail so the card and step share one watch. */
   live: SessionStateReadV1;
-  /** The live card's destination when the Task has a designated worker. */
+  /** The designated worker, which may be linked to the fix instead of this issue. */
   liveSessionId?: string;
   /** The detail's live reads of the linked Sessions. */
   sessionStates?: ReadonlyMap<string, SessionStateReadV1>;
@@ -104,6 +104,11 @@ export function TriageAgentStep(props: Readonly<{
   const text = usePluginTranslation();
   const pluralCount = useTriagePluralCount();
   const linkedSessionIds = React.useMemo(() => props.sessions.map((session) => session.sessionId), [props.sessions]);
+  const unlinkedWorker = props.variant !== 'card' && props.liveSessionId !== undefined
+    && (props.live.status === 'ready' || props.live.status === 'loading') && !linkedSessionIds.includes(props.liveSessionId)
+    ? props.liveSessionId : undefined;
+  const sessions = React.useMemo(() => unlinkedWorker === undefined ? props.sessions
+    : [{ sessionId: unlinkedWorker }, ...props.sessions], [props.sessions, unlinkedWorker]);
   const marker = props.number === undefined ? {} : { marker: { kind: 'number' as const, value: props.number } };
   const findings = useReviewCommentProposalsForEntry({
     // Only a linked Session's work can display proposals in this step.
@@ -122,7 +127,7 @@ export function TriageAgentStep(props: Readonly<{
         disabled={agentEntry.disabledReason !== undefined} disabledReason={agentEntry.disabledReason} onPress={agentEntry.handOver} />
     </Row>
   );
-  if (props.sessions.length === 0) {
+  if (sessions.length === 0) {
     if (props.entry === undefined || props.entry === null || props.variant === 'card') return null;
     const entry = props.entry;
     return (
@@ -244,11 +249,14 @@ export function TriageAgentStep(props: Readonly<{
       <Stack gap="small">
       <TriageLinkedSessions
         {...(props.returnedSessionId === undefined ? {} : { returnedSessionId: props.returnedSessionId })}
-        sessions={props.sessions}
+        sessions={sessions}
         hasMore={props.hasMore}
         attention={props.attention}
         labelled={false}
-        onSelect={props.onSelectSession}
+        onSelect={unlinkedWorker === undefined ? props.onSelectSession : sessionId => {
+          if (sessionId === unlinkedWorker) { void opener.open(sessionId); }
+          else props.onSelectSession?.(sessionId);
+        }}
         {...(props.sessionStates === undefined ? {} : { states: props.sessionStates })}
         {...(props.pageState === undefined ? {} : { pageState: props.pageState })}
         {...(props.onLoadMore === undefined ? {} : { onLoadMore: props.onLoadMore })}

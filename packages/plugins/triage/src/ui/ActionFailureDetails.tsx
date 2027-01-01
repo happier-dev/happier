@@ -43,21 +43,24 @@ export function ActionFailureDetails({ code, message, details, requestId, detail
   for (const line of presentation?.technicalDetails ?? []) {
     if (!lines.some(existing => existing.key === line.key)) lines.push(line);
   }
+  const reason = presentation?.reason;
+  const genericReason = text('happier.plugin-ui.state.error', 'Something went wrong');
+  const specific = (value: string | null | undefined) =>
+    value == null || value.trim() === '' || value === code || value === genericReason ? undefined : value;
+  const specificReason = specific(reason);
   if (inline !== undefined) {
-    // A failure without words of its own is presented as its code, which belongs under Details.
-    const reason = presentation?.reason === code ? undefined : presentation?.reason;
-    const title = !showReason || reason == null ? inline.fallback : inline.withReason?.(reason) ?? reason;
+    const title = !showReason || specificReason === undefined ? inline.fallback : inline.withReason?.(specificReason) ?? specificReason;
     return <ErrorState layout="line" kind="unavailable" title={title}
       details={[...new Set([
-        ...(!showReason && reason != null ? [reason] : []),
+        ...(!showReason && specificReason !== undefined ? [specificReason] : []),
         ...lines.map(line => line.value), ...(inline.diagnostics ?? []),
       ])].join('\n') || undefined}
       action={inline.action} />;
   }
   return <Stack gap="small">
     {reasonBannerFallback !== undefined
-      ? <Banner tone="warning" title={presentation?.reason ?? message ?? reasonBannerFallback} />
-      : !showReason || (message === undefined && presentation === null) ? null : <Text>{presentation?.reason ?? message}</Text>}
+      ? <Banner tone="warning" title={specificReason ?? specific(message) ?? reasonBannerFallback} />
+      : !showReason || (message === undefined && presentation === null) ? null : <Text>{specificReason ?? specific(message) ?? reason ?? message}</Text>}
     {presentation?.nextStep == null ? null : <Text>{presentation.nextStep}</Text>}
     <TechnicalDetailsDisclosure title={title ?? text('plugins.triage.surface.detail.tab.details', 'Details')} lines={lines} />
   </Stack>;

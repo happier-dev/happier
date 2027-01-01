@@ -2,6 +2,9 @@ import * as React from 'react';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { readPluginActionFailureAuthorPayload } from '@happier-dev/plugin-sdk/actions';
 import { projectNativeJsonValueForTransport, TodoOutsideTakeFailureV1ProtocolSchema, type TodoOutsideTakeFailureV1 } from '@happier-dev/plugin-sdk/protocol';
+import {
+  describeTriageSourceFailureV1, TRIAGE_SOURCE_FAILURE_COPY_V1, TriageSourceFailureV1Schema,
+} from '@happier-dev/triage-protocol/v1';
 import type { ReviewStartInput } from '@happier-dev/plugin-sdk/reviews';
 import {
   Button,
@@ -183,16 +186,37 @@ export function TriagePullRequestReviewChooser(
         : 'The linked session could not be opened.',
   };
 
-  const takeResult = failed?.failure === 'reviewRefused' && failed.hostFailure?.effectAttempted === false
-    ? TodoOutsideTakeFailureV1ProtocolSchema.safeParse(readPluginActionFailureAuthorPayload(failed.hostFailure.details).details)
-    : undefined;
+  const refusalDetails = failed?.failure === 'reviewRefused' && failed.hostFailure?.effectAttempted === false
+    ? readPluginActionFailureAuthorPayload(failed.hostFailure.details).details : undefined;
+  const takeResult = TodoOutsideTakeFailureV1ProtocolSchema.safeParse(refusalDetails);
+  const sourceResult = TriageSourceFailureV1Schema.safeParse(
+    typeof refusalDetails === 'object' && refusalDetails !== null && 'source' in refusalDetails
+      ? refusalDetails.source : refusalDetails);
+  const sourceFailure = sourceResult.success ? sourceResult.data : undefined;
   const take = takeResult?.success === true ? takeResult.data : undefined;
   const taskCopy = take?.status === 'task_claimed'
     ? { labelKey: TRIAGE_TASK_TAKEN_FIRST_COPY_V1.key, label: TRIAGE_TASK_TAKEN_FIRST_COPY_V1.fallback }
     : take?.status === 'refused' ? readTaskTakeRefusalCopyV1(take.reason) : undefined;
   const holderTitle = take?.status === 'task_claimed' ? props.linkedSessionTitle?.(take.holder.sessionId) : undefined;
-  const failureFallback = take === undefined ? text(notice.labelKey, notice.label)
-    : text('plugins.triage.surface.session.handoffUnavailable', 'This action could not be completed.');
+  const sourceRefusal = sourceFailure === undefined ? undefined : describeTriageSourceFailureV1(sourceFailure,
+    text(`plugins.triage.sourceSettings.failure.${sourceFailure.class}`, TRIAGE_SOURCE_FAILURE_COPY_V1[sourceFailure.class]), text);
+  const workspaceReason = failed?.hostFailure?.code === 'workspace_unavailable'
+    && typeof refusalDetails === 'object' && refusalDetails !== null && 'reason' in refusalDetails
+    ? refusalDetails.reason : undefined;
+  let workspaceRefusal: string | undefined;
+  switch (workspaceReason) {
+    case 'checkout_has_changes':
+      workspaceRefusal = text('plugins.triage.surface.reviewChooser.checkoutHasChanges', 'The checkout has uncommitted changes.');
+      break;
+    case 'checkout_not_at_pull_request_head':
+      workspaceRefusal = text('plugins.triage.surface.reviewChooser.checkoutBehind', 'The checkout isn’t at the pull request’s newest commit.');
+      break;
+  }
+  const refusalReason = workspaceRefusal ?? sourceRefusal;
+  const failureFallback = refusalReason !== undefined
+    ? text('plugins.triage.surface.reviewChooser.refusedBeforeStart', '{reason} Nothing was started.', { reason: refusalReason })
+    : take === undefined ? text(notice.labelKey, notice.label)
+      : text('plugins.triage.surface.session.handoffUnavailable', 'This action could not be completed.');
 
   return (
     <Stack gap="small">
@@ -203,7 +227,8 @@ export function TriagePullRequestReviewChooser(
       ) : failed?.hostFailure === undefined ? (
         <Status tone="warning" {...notice} />
       ) : (
-        <ActionFailureDetails {...failed.hostFailure} inline={{ fallback: failureFallback, diagnostics: failed.hostFailure.diagnostics }} />
+        <ActionFailureDetails {...failed.hostFailure} showReason={refusalReason === undefined}
+          inline={{ fallback: failureFallback, diagnostics: failed.hostFailure.diagnostics }} />
       )}
       {holderTitle ? <Status tone="muted"
         label={text('plugins.triage.tasks.give.started', '{session} started on it.', { session: holderTitle })} /> : null}
