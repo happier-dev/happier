@@ -41,15 +41,27 @@ const NO_TEAMS: readonly [] = [];
 const IDLE: ShareOperationModel = { kind: 'idle' };
 const EMPTY_OPERATIONS: Readonly<Record<string, ShareOperationModel>> = {};
 
-/** Use readable ancestors to distinguish destinations with the same leaf name. */
+function canMoveIntoSharedFolder(folder: ArtifactSharedFolderV1): boolean {
+  return hasResourceAccessLevelV1(folder.access, 'edit');
+}
+
+export function canRestoreSharedFolderPlacement(
+  folderId: string | null | undefined,
+  folder: ArtifactSharedFolderV1 | undefined,
+): folderId is string | null {
+  return folderId !== undefined && (folder === undefined || canMoveIntoSharedFolder(folder));
+}
+
+/** Use readable ancestors to distinguish writable destinations with the same leaf name. */
 export function presentSharedFolderDestinations(
   destinations: readonly ArtifactSharedFolderV1[],
   folders: readonly ArtifactSharedFolderV1[],
 ) {
   const foldersById = new Map(folders.map(folder => [folder.id, folder]));
+  const writable = destinations.filter(canMoveIntoSharedFolder);
   const nameCounts = new Map<string, number>();
-  for (const folder of destinations) nameCounts.set(folder.name, (nameCounts.get(folder.name) ?? 0) + 1);
-  return destinations.map(folder => {
+  for (const folder of writable) nameCounts.set(folder.name, (nameCounts.get(folder.name) ?? 0) + 1);
+  return writable.map(folder => {
     if (nameCounts.get(folder.name) === 1) return { folder, label: folder.name };
     const names = [folder.name];
     const visited = new Set([folder.id]);

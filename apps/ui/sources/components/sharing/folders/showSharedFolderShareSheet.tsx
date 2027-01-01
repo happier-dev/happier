@@ -16,6 +16,7 @@ import { presentShareSheet, type ShareSheetAnchor } from '../presentShareSheet';
 import { sharedFolderGrantLevel } from '../resourceGrantLevels';
 import type { ShareSheetAdapter, ShareUiError, ShareUiReason } from '../shareSheetTypes';
 import {
+  canRestoreSharedFolderPlacement,
   confirmSharedFolderAccessChange,
   listSharedFolderPeople,
   presentSharedFolderDestinations,
@@ -56,12 +57,6 @@ function createSharedFolderShareAdapter(): ShareSheetAdapter {
     ],
   };
 }
-
-const MANAGEABLE_DESTINATION = new Set<ArtifactSharedFolderV1['access']>([
-  'owner',
-  'admin',
-  'edit',
-]);
 
 /** Where the folder sits: the top level or another shared folder the person can add to. The server refuses cycles. */
 function useSharedFolderParentSection(
@@ -105,10 +100,7 @@ function useSharedFolderParentSection(
   }, [accountId, destinationAttempt, editable, serverId]);
   if (!folder || !listing) return;
   const { folders, issue: listIssue } = listing;
-  const destinations = folders.filter(
-    (entry) =>
-      entry.id !== folder.id && MANAGEABLE_DESTINATION.has(entry.access),
-  );
+  const destinations = presentSharedFolderDestinations(folders.filter(entry => entry.id !== folder.id), folders);
   if (destinations.length === 0 && folder.parentId === null && !listIssue) return;
   const moveTo = async (parentId: string | null, undoing?: Readonly<{ restores: readonly string[] }>) => {
     if (busy || (!undoing && parentId === folder.parentId)) return;
@@ -122,8 +114,8 @@ function useSharedFolderParentSection(
         return;
       }
       const previousParent = preview.value.currentFolderId;
-      const previousName = folders.find(entry => entry.id === previousParent)?.name;
-      if (!await confirmSharedFolderAccessChange(previousName, preview.value)) return;
+      const previousFolder = folders.find(entry => entry.id === previousParent);
+      if (!await confirmSharedFolderAccessChange(previousFolder?.name, preview.value)) return;
       const result = await reparentArtifactSharedFolder(scope, folder.id, parentId, undoing ? { shownAccountIds: undoing.restores } : undefined);
       if (!result.ok) {
         setIssue(presentSharedFolderFailure(result.code));
@@ -137,9 +129,9 @@ function useSharedFolderParentSection(
         name: subject?.name ?? t('shareSheet.folders.section'),
         movedInto: result.value.folder.parentId !== null,
         gained: result.value.accessGained,
-        ...(previousParent === undefined ? {} : {
+        ...(canRestoreSharedFolderPlacement(previousParent, previousFolder) ? {
           undo: () => void moveTo(previousParent, { restores: preview.value.accessLost.map(person => person.accountId) }),
-        }),
+        } : {}),
       });
     } finally {
       setBusy(false);
@@ -158,7 +150,7 @@ function useSharedFolderParentSection(
         disabled: busy,
         onSelect: () => void moveTo(null),
       },
-      ...presentSharedFolderDestinations(destinations, folders).map(({ folder: entry, label }) => ({
+      ...destinations.map(({ folder: entry, label }) => ({
         id: `folder-parent:destination:${entry.id}`,
         testID: `shared-folder-share.parent.${entry.id}`,
         label,

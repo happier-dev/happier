@@ -120,6 +120,81 @@ describe('DocumentSharedFolderSection', () => {
     } finally { await screen.unmount(); }
   });
 
+  it('only offers writable folders for a document move, with readable ancestors for the labels', async () => {
+    const view = { id: 'view', name: 'Planning', parentId: null, projectKey: null,
+      ownerAccountId: 'folder-owner', access: 'view' };
+    const comment = { ...view, id: 'comment', name: 'Read through old grant', access: 'comment' };
+    const destination = { ...view, id: 'edit', name: 'Designs', parentId: view.id, access: 'edit' };
+    const other = { ...destination, id: 'other', parentId: null };
+    const path = '/v1/artifacts/art-1/folder';
+    const writes: unknown[] = [];
+    served = await serveActionHomes({
+      homes: [{ key: 'home', serverUrl: 'https://share-folders.test', accountId, currentAccount: true, accountMode: 'plain' }],
+      route: request => {
+        if (request.path === '/v1/artifact-folders') return Response.json({ folders: [view, comment, destination, other] });
+        if (request.path === path && request.method === 'GET') return Response.json({ folder: null });
+        if (request.path === `${path}/preview`) return Response.json({ currentFolderId: null, accessLost: [] });
+        if (request.path === path && request.method === 'PUT') {
+          writes.push(request.body);
+          return Response.json({ folder: writes.length === 1 ? destination : null, prepare: [] });
+        }
+        return undefined;
+      },
+    });
+    const screen = await renderScreen(<DocumentSharedFolderSection
+      scope={{ serverId: served.homes.home!.id, accountId }} artifactId="art-1" editable />);
+    try {
+      const choice = 'document-shared-folder.option.edit';
+      await vi.waitFor(() => expect(screen.findByTestId(choice)).not.toBeNull());
+      expect(screen.getTextContent()).toContain('Planning / Designs');
+      expect(screen.findByTestId('document-shared-folder.option.view')).toBeNull();
+      expect(screen.findByTestId('document-shared-folder.option.comment')).toBeNull();
+      await screen.pressByTestIdAsync(choice);
+      const undo = 'current-session-presentation-notice-undo';
+      await vi.waitFor(() => expect(screen.findByTestId(undo)).not.toBeNull());
+      await screen.pressByTestIdAsync(undo);
+      await vi.waitFor(() => expect(writes).toEqual([{ folderId: 'edit' }, { folderId: null }]));
+    } finally { await screen.unmount(); }
+  });
+
+  it.each(['document', 'folder'] as const)('omits Undo when a %s moves out of a known View-only folder', async kind => {
+    const origin = { id: 'origin', name: 'Planning', parentId: null, projectKey: null,
+      ownerAccountId: 'folder-owner', access: 'view' };
+    const child = { ...origin, id: 'child', name: 'Drafts', parentId: origin.id, ownerAccountId: accountId, access: 'owner' };
+    const documentPath = '/v1/artifacts/art-1/folder';
+    const folderPath = '/v1/artifact-folders/child/parent';
+    const writes: unknown[] = [];
+    served = await serveActionHomes({
+      homes: [{ key: 'home', serverUrl: 'https://share-folders.test', accountId, currentAccount: true, accountMode: 'plain' }],
+      route: request => {
+        if (request.path === '/v1/artifact-folders') return Response.json({ folders: [origin, child] });
+        if (request.path === '/v1/artifact-folders/child/access/grants') return Response.json({ folder: child, grants: [] });
+        if (request.path === documentPath && request.method === 'GET') return Response.json({ folder: origin });
+        if (request.path === `${documentPath}/preview` || (request.path === folderPath && request.method === 'POST')) {
+          return Response.json({ currentFolderId: origin.id, losesAccess: false, accessLost: [] });
+        }
+        if (request.method === 'PUT' && (request.path === documentPath || request.path === folderPath)) {
+          writes.push(request.body);
+          return Response.json({ folder: kind === 'document' ? null : { ...child, parentId: null }, prepare: [] });
+        }
+        return undefined;
+      },
+    });
+    const scope = { serverId: served.homes.home!.id, accountId };
+    const screen = await renderScreen(kind === 'document' ? <DocumentSharedFolderSection scope={scope} artifactId="art-1" editable /> : <>
+      <SharedFolderShareSheet scope={scope} folderId={child.id} />
+      <PresentationNoticeHost />
+    </>);
+    try {
+      const move = kind === 'document' ? 'document-shared-folder.remove' : 'shared-folder-share.parent.top';
+      await vi.waitFor(() => expect(screen.findByTestId(move)).not.toBeNull());
+      await screen.pressByTestIdAsync(move);
+      await vi.waitFor(() => expect(screen.findByTestId('current-session-presentation-notice')).not.toBeNull());
+      expect(writes).toEqual([kind === 'document' ? { folderId: null } : { parentId: null }]);
+      expect(screen.findByTestId('current-session-presentation-notice-undo')).toBeNull();
+    } finally { await screen.unmount(); }
+  });
+
   it.each(['editable', 'hidden'] as const)('offers Undo for a source whose name is not loaded, not for one the person may not see (%s)', async (visibility) => {
     const origin = { id: 'origin', name: 'Planning', parentId: null, projectKey: null,
       ownerAccountId: 'folder-owner', access: 'edit' };

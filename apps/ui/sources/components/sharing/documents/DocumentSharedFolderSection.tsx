@@ -15,7 +15,7 @@ import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { sharedFolderGrantLevel } from '../resourceGrantLevels';
 import { sharedFolderKeyPreparationOption, showSharedFolderShareSheet, type SharedFolderShareRequest } from '@/components/sharing/folders/showSharedFolderShareSheet';
-import { confirmSharedFolderAccessChange, presentSharedFolderDestinations, presentSharedFolderFailure, presentSharedFolderListFailure, useSharedFolderKeyPreparationNotice, useSharedFolderMoveNotice } from '@/components/sharing/folders/useSharedFolderShareController';
+import { canRestoreSharedFolderPlacement, confirmSharedFolderAccessChange, presentSharedFolderDestinations, presentSharedFolderFailure, presentSharedFolderListFailure, useSharedFolderKeyPreparationNotice, useSharedFolderMoveNotice } from '@/components/sharing/folders/useSharedFolderShareController';
 import { resolvePressTriggerAnchor } from '@/components/ui/popover/resolvePointerMenuAnchor';
 import {
   createArtifactSharedFolder,
@@ -157,9 +157,10 @@ export function useDocumentSharedFolderSections(props: DocumentSharedFolderSecti
         const gained = preview.value.accessGained ?? [];
         const lost = preview.value.accessLost;
         const previousFolderId = preview.value.currentFolderId;
-        const previousFolderName = currentFolder && currentFolder.id === previousFolderId
-          ? currentFolder.name
-          : folders?.items.find(folder => folder.id === previousFolderId)?.name;
+        const previousFolder = currentFolder?.id === previousFolderId && currentFolder
+          ? currentFolder
+          : folders?.items.find(folder => folder.id === previousFolderId);
+        const previousFolderName = previousFolder?.name;
         if (!await confirmSharedFolderAccessChange(previousFolderName, preview.value)) return;
         const placed = await placeArtifactInSharedFolder(scope, artifactId, targetFolderId,
           { shownAccountIds: undoing ? undoing.restores : gained.map((person) => person.accountId) });
@@ -179,9 +180,9 @@ export function useDocumentSharedFolderSections(props: DocumentSharedFolderSecti
           name: destination?.name ?? previousFolderName ?? t('shareSheet.folders.section'),
           movedInto: destination !== null,
           gained: placed.value.accessGained,
-          ...(previousFolderId === undefined ? {} : {
+          ...(canRestoreSharedFolderPlacement(previousFolderId, previousFolder) ? {
             undo: () => void move(previousFolderId, { restores: lost.map((person) => person.accountId) }),
-          }),
+          } : {}),
         });
       } finally {
         setBusy(false);
