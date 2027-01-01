@@ -86,6 +86,7 @@ export type SessionPermissionsActionInputById = {
                 details?: string | undefined;
                 about?: ActionDtoShape_6ab95c9fdd88ec7a;
                 howTested?: string | undefined;
+                parts?: string[] | undefined;
                 agent?: ActionDtoShape_db8085eb7e3c408b;
                 blockedBy?: string[] | undefined;
                 baseFromTaskId?: string | undefined;
