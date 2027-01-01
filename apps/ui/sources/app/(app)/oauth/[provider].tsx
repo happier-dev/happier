@@ -1091,7 +1091,9 @@ function OAuthProviderReturnBody() {
                         t('identityAdministration.githubInstallationVerifiedElsewhere'),
                     );
                 } else if (!verified) {
-                    await Modal.alertAsync(t('common.error'), managedGitHubAppFailureMessage(error ?? ''));
+                    await Modal.alertAsync(t('common.error'), error === 'invalid_state'
+                        ? t('identityAdministration.githubVerificationReturnExpired')
+                        : managedGitHubAppFailureMessage(error ?? ''));
                 }
                 safeReplace(fallback);
                 return;

@@ -12079,7 +12079,7 @@ const identityAdministrationTranslations = { ca: build({ ...en, companySignInRea
     githubKeysReplace: "Les claus noves substitueixen les antigues així que deses, fins i tot mentre el canvi espera aprovació. Després d’una filtració, elimina també la clau antiga a GitHub.",
     githubKeyMismatch: "GitHub no accepta aquesta clau per a aquesta App. Comprova l’ID de l’App i fes servir una clau privada creada per a ella.",
     githubAppChanged: "L’adreça de GitHub o l’ID de l’App ja no coincideix amb l’App desada, així que no se n’han substituït les claus. Comprova-ho, o elimina l’App i torna-la a afegir.",
-    githubSetupUnfinished: "Happier no ha pogut acabar la configuració amb la resposta de GitHub. Si l’App ja és a GitHub, elimina-la allà i torna a començar.",
+    githubVerificationReturnExpired: "Aquesta tornada de GitHub ha caducat o ja s’ha fet servir. Obre l’App a GitHub Apps i tria «Verifica la instal·lació».", githubSetupUnfinished: "Happier no ha pogut acabar la configuració amb la resposta de GitHub. Si l’App ja és a GitHub, elimina-la allà i torna a començar.",
     githubCallbackHint: "Introdueix-la com a URL de retorn a la configuració de l’App a GitHub abans de desar.",
     githubOpenAgain: "Torna a obrir GitHub",
     githubOpenAgainHint: "Crea-hi l’App i mantén aquesta pàgina oberta. S’afegirà aquí quan GitHub t’hi retorni.",

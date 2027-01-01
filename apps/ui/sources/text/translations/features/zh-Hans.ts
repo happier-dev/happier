@@ -11974,7 +11974,7 @@ const identityAdministrationTranslations = { zhHans: build({ ...en, companySignI
     githubKeysReplace: "保存后新密钥会立即替换旧密钥，即使更改仍在等待批准。如果密钥已泄露，也请在 GitHub 上删除旧密钥。",
     githubKeyMismatch: "GitHub 不接受此 App 使用该密钥。请检查 App ID，并使用为该 App 创建的私钥。",
     githubAppChanged: "GitHub 地址或 App ID 与已保存的 App 不再一致，因此未替换其密钥。请检查两者，或移除该 App 后重新添加。",
-    githubSetupUnfinished: "Happier 无法根据 GitHub 返回的内容完成设置。如果 App 已在 GitHub 上，请先在那里删除，然后重新开始。",
+    githubVerificationReturnExpired: "此次从 GitHub 返回的链接已过期或已被使用。请在“GitHub Apps”中打开该 App，然后选择“验证安装”。", githubSetupUnfinished: "Happier 无法根据 GitHub 返回的内容完成设置。如果 App 已在 GitHub 上，请先在那里删除，然后重新开始。",
     githubCallbackHint: "保存前，请在 GitHub 上该 App 的设置中将其填为回调 URL。",
     githubOpenAgain: "再次打开 GitHub",
     githubOpenAgainHint: "请在那里创建 App，并保持此页面打开。GitHub 将你带回后，App 会添加到这里。",

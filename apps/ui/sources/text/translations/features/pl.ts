@@ -12109,7 +12109,7 @@ const identityAdministrationTranslations = { pl: build({ ...en, companySignInRea
     githubKeysReplace: "Nowe klucze zastępują stare, gdy tylko zapiszesz, nawet jeśli zmiana czeka jeszcze na zatwierdzenie. Po wycieku usuń też stary klucz na GitHubie.",
     githubKeyMismatch: "GitHub nie przyjmuje tego klucza dla tej aplikacji. Sprawdź identyfikator aplikacji i użyj klucza prywatnego utworzonego dla niej.",
     githubAppChanged: "Adres GitHub lub identyfikator aplikacji nie zgadza się już z zapisaną aplikacją, więc jej kluczy nie zastąpiono. Sprawdź oba albo usuń aplikację i dodaj ją ponownie.",
-    githubSetupUnfinished: "Happier nie mógł dokończyć konfiguracji na podstawie odpowiedzi GitHuba. Jeśli aplikacja jest już na GitHubie, usuń ją tam i zacznij od nowa.",
+    githubVerificationReturnExpired: "Ten powrót z GitHuba wygasł lub został już użyty. Otwórz aplikację w sekcji „GitHub Apps” i wybierz „Zweryfikuj instalację”.", githubSetupUnfinished: "Happier nie mógł dokończyć konfiguracji na podstawie odpowiedzi GitHuba. Jeśli aplikacja jest już na GitHubie, usuń ją tam i zacznij od nowa.",
     githubCallbackHint: "Zanim zapiszesz, wpisz go jako adres URL wywołania zwrotnego w ustawieniach aplikacji na GitHubie.",
     githubOpenAgain: "Otwórz GitHub ponownie",
     githubOpenAgainHint: "Utwórz tam aplikację i zostaw tę stronę otwartą. Zostanie tu dodana, gdy GitHub odeśle cię z powrotem.",

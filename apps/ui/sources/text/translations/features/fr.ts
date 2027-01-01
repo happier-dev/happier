@@ -12112,7 +12112,7 @@ const identityAdministrationTranslations = { fr: build({ ...en, companySignInRea
     githubKeysReplace: "Les nouvelles clés remplacent les anciennes dès que tu enregistres, même si la modification attend encore une approbation. Après une fuite, supprime aussi l’ancienne clé sur GitHub.",
     githubKeyMismatch: "GitHub n’accepte pas cette clé pour cette App. Vérifie l’ID de l’App et utilise une clé privée créée pour elle.",
     githubAppChanged: "L’adresse GitHub ou l’ID de l’App ne correspond plus à l’App enregistrée, donc ses clés n’ont pas été remplacées. Vérifie les deux, ou supprime l’App et ajoute-la à nouveau.",
-    githubSetupUnfinished: "Happier n’a pas pu terminer la configuration avec la réponse de GitHub. Si l’App existe déjà sur GitHub, supprime-la là-bas, puis recommence.",
+    githubVerificationReturnExpired: "Ce retour depuis GitHub a expiré ou a déjà servi. Ouvre l’App dans GitHub Apps et choisis « Vérifier l’installation ».", githubSetupUnfinished: "Happier n’a pas pu terminer la configuration avec la réponse de GitHub. Si l’App existe déjà sur GitHub, supprime-la là-bas, puis recommence.",
     githubCallbackHint: "Saisis-la comme URL de rappel dans les réglages de l’App sur GitHub avant d’enregistrer.",
     githubOpenAgain: "Rouvrir GitHub",
     githubOpenAgainHint: "Crée l’App là-bas et garde cette page ouverte. Elle sera ajoutée ici quand GitHub te renverra.",

@@ -100,6 +100,7 @@ it.each([
   ['github_app_forbidden', 'identityAdministration.errorForbidden'],
   ['team_authentication_required', 'identityAdministration.errorAuthenticationRequired'],
   ['access_denied', 'identityAdministration.error'],
+  ['invalid_state', 'identityAdministration.githubVerificationReturnExpired'],
 ] as const)('says why the verification failed: %s', async (error, message) => {
   recordPendingGitHubAppVerification({
     registrationId: 'registration-1',

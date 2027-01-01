@@ -12088,7 +12088,7 @@ const identityAdministrationTranslations = { de: build({ ...en, companySignInRea
     githubKeysReplace: "Neue Schlüssel ersetzen die alten, sobald du speicherst, auch wenn die Änderung noch auf Genehmigung wartet. Lösche nach einem Leck auch den alten Schlüssel auf GitHub.",
     githubKeyMismatch: "GitHub akzeptiert diesen Schlüssel für diese App nicht. Prüfe die App-ID und verwende einen privaten Schlüssel, der für diese App erstellt wurde.",
     githubAppChanged: "Die GitHub-Adresse oder App-ID passt nicht mehr zur gespeicherten App, daher wurden ihre Schlüssel nicht ersetzt. Prüfe beides oder entferne die App und füge sie erneut hinzu.",
-    githubSetupUnfinished: "Happier konnte die Einrichtung mit der Antwort von GitHub nicht abschließen. Wenn die App bereits auf GitHub ist, lösche sie dort und beginne dann erneut.",
+    githubVerificationReturnExpired: "Diese Rückkehr von GitHub ist abgelaufen oder wurde schon verwendet. Öffne die App unter „GitHub Apps“ und wähle „Installation bestätigen“.", githubSetupUnfinished: "Happier konnte die Einrichtung mit der Antwort von GitHub nicht abschließen. Wenn die App bereits auf GitHub ist, lösche sie dort und beginne dann erneut.",
     githubCallbackHint: "Trage sie in den App-Einstellungen auf GitHub als Callback-URL ein, bevor du speicherst.",
     githubOpenAgain: "GitHub erneut öffnen",
     githubOpenAgainHint: "Erstelle die App dort und lass diese Seite geöffnet. Sie wird hier hinzugefügt, wenn GitHub dich zurückleitet.",

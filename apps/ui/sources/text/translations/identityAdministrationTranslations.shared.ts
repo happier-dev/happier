@@ -155,6 +155,7 @@ export type Words = LocaleCopyShape<typeof providerWords> & Readonly<{
     githubKeyMismatch: string;
     githubAppChanged: string;
     githubSetupUnfinished: string;
+    githubVerificationReturnExpired: string;
     githubCallbackHint: string;
     githubOpenAgain: string;
     githubOpenAgainHint: string;
@@ -399,6 +400,7 @@ export const en: Words = {
     githubKeysReplace: "New keys replace the old ones as soon as you save, even while the change waits for approval. After a leak, also delete the old key on GitHub.",
     githubKeyMismatch: "GitHub doesn’t accept this key for this App. Check the App ID and use a private key made for that App.",
     githubAppChanged: "The GitHub address or App ID no longer matches the saved App, so its keys weren’t replaced. Check both, or remove the App and add it again.",
+    githubVerificationReturnExpired: "This return from GitHub expired or was already used. Open the App under GitHub Apps and choose Verify installation.",
     githubSetupUnfinished: "Happier couldn’t finish the setup with what GitHub sent back. If the App is already on GitHub, delete it there, then start again.",
     githubCallbackHint: "Enter this as the callback URL in the App’s settings on GitHub before you save.",
     githubOpenAgain: "Open GitHub again",

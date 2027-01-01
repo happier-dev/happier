@@ -12087,7 +12087,7 @@ const identityAdministrationTranslations = { it: build({ ...en, companySignInRea
     githubKeysReplace: "Le nuove chiavi sostituiscono le vecchie appena salvi, anche mentre la modifica attende l’approvazione. Dopo una fuga di dati, elimina anche la vecchia chiave su GitHub.",
     githubKeyMismatch: "GitHub non accetta questa chiave per questa App. Controlla l’ID dell’App e usa una chiave privata creata per quell’App.",
     githubAppChanged: "L’indirizzo GitHub o l’ID dell’App non corrisponde più all’App salvata, quindi le sue chiavi non sono state sostituite. Controlla entrambi, oppure rimuovi l’App e aggiungila di nuovo.",
-    githubSetupUnfinished: "Happier non è riuscito a completare la configurazione con la risposta di GitHub. Se l’App è già su GitHub, eliminala lì e ricomincia.",
+    githubVerificationReturnExpired: "Questo ritorno da GitHub è scaduto o è già stato usato. Apri l’App in GitHub Apps e scegli “Verifica installazione”.", githubSetupUnfinished: "Happier non è riuscito a completare la configurazione con la risposta di GitHub. Se l’App è già su GitHub, eliminala lì e ricomincia.",
     githubCallbackHint: "Inseriscilo come URL di callback nelle impostazioni dell’App su GitHub prima di salvare.",
     githubOpenAgain: "Apri di nuovo GitHub",
     githubOpenAgainHint: "Crea lì l’App e tieni aperta questa pagina. Verrà aggiunta qui quando GitHub ti riporta indietro.",

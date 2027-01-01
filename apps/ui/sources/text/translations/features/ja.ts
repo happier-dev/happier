@@ -12034,7 +12034,7 @@ const identityAdministrationTranslations = { ja: build({ ...en, companySignInRea
     githubKeysReplace: "新しいキーは保存するとすぐに古いキーと置き換わります。変更が承認待ちの間も同じです。漏えいした場合は、GitHub 上の古いキーも削除してください。",
     githubKeyMismatch: "GitHub はこの App のキーとして受け付けませんでした。App ID を確認し、その App 用に作成した秘密鍵を使ってください。",
     githubAppChanged: "GitHub のアドレスまたは App ID が保存済みの App と一致しないため、キーは置き換えられていません。両方を確認するか、App を削除して追加し直してください。",
-    githubSetupUnfinished: "GitHub からの応答では設定を完了できませんでした。App がすでに GitHub にある場合は、そこで削除してからやり直してください。",
+    githubVerificationReturnExpired: "GitHub からのこの戻りリンクは期限切れか、すでに使用されています。「GitHub Apps」で App を開き、「インストールを検証」を選んでください。", githubSetupUnfinished: "GitHub からの応答では設定を完了できませんでした。App がすでに GitHub にある場合は、そこで削除してからやり直してください。",
     githubCallbackHint: "保存する前に、GitHub の App 設定でコールバック URL として入力してください。",
     githubOpenAgain: "GitHub をもう一度開く",
     githubOpenAgainHint: "GitHub で App を作成し、このページは開いたままにしてください。GitHub から戻ると、ここに追加されます。",
