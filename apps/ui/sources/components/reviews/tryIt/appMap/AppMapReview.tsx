@@ -6,7 +6,8 @@ import type { ImageRectV1 } from '@happier-dev/protocol/sessions/media/imageMark
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { BrowserStreamedTarget } from '@/components/browser/adapters/BrowserStreamedTarget';
-import { useSessionWorkspacePreviewTarget } from '@/components/sessions/model/useSessionMachineTarget';
+import { useHydrateSession } from '@/hooks/session/useHydrateSessionForRoute';
+import { useSessionWorkspaceNotShared, useSessionWorkspacePreviewTarget } from '@/components/sessions/model/useSessionMachineTarget';
 import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import type { PageHeaderPrimaryAction } from '@/components/ui/layout/PageHeader';
 import type { FilePreviewSource } from '@/components/ui/media/useFilePreviewSource';
@@ -90,16 +91,20 @@ function ExploredApp(props: AppMapReviewProps & Readonly<{ round: Round; lifetim
         return () => { readPart.current = null; };
     }, [live.readPart, readPart, testerSessionId]);
 
+    // A Review opened from a list finds its tester's Session not loaded yet, and the project's folder is in there.
+    useHydrateSession(testerSessionId ?? '', 'AppMapReview.testerSession', { serverId: scope.serverId, hydrateMessages: false });
     const target = useSessionWorkspacePreviewTarget(testerSessionId, scope.serverId);
+    const notShared = useSessionWorkspaceNotShared(testerSessionId ?? '', scope.serverId);
+    const unreachable = target?.status === 'unavailable' && !notShared;
     const project = target?.status === 'ready' ? target : null;
     const projectScope = React.useMemo(() => project ? { serverId: project.serverId, machineId: project.machineId, rootPath: project.rootPath, ...(project.workspace ? { workspace: project.workspace } : {}) } : null,
         [project?.machineId, project?.rootPath, project?.serverId, project?.workspace]); // eslint-disable-line react-hooks/exhaustive-deps
-    const resolvedWriter = useAppMapWriter({ lifetime, scope: projectScope, active: props.active && !phase.making && props.writer === undefined });
-    const writer = props.writer === undefined ? resolvedWriter : props.writer;
+    const [attempt, setAttempt] = React.useState(0);
+    const resolved = useAppMapWriter({ lifetime, scope: projectScope, active: props.active && !phase.making && props.writer === undefined, attempt });
+    const writer = props.writer === undefined ? resolved.writer : props.writer;
     const appName = (projectScope && leafFolderName(projectScope.rootPath)) || props.title;
 
     const [existing, setExisting] = React.useState<ExistingAppFeaturePagesRead | null>(null);
-    const [attempt, setAttempt] = React.useState(0);
     React.useEffect(() => {
         if (phase.making || !projectScope) return undefined;
         const controller = new AbortController();
@@ -245,7 +250,7 @@ function ExploredApp(props: AppMapReviewProps & Readonly<{ round: Round; lifetim
         page = <AppMapOutcome testID="app-map:nothing" title={t('appMap.goingThrough', { app: appName })} headline={props.stopped ?? t('appMap.stoppedEarly')} line={t('appMap.nothingLine')} pictures={[]} />;
     } else {
         page = <AppMapProposal appName={appName} items={items} writer={existing?.state === 'ready' ? writer : null} changes={proposal.pagesToWrite.length + proposal.filesToRemove.length > 0} stopped={props.stopped}
-            unread={existing?.state === 'unavailable' && existing.reason === 'unreadable' ? () => setAttempt(count => count + 1) : null} enterFrom={phase.from} onEdit={edit} onOpenPicture={openPicture} onKeep={keep} onLeave={leave} />;
+            unread={unreachable || resolved.unread || existing?.state === 'unavailable' && existing.reason === 'unreadable' ? () => setAttempt(count => count + 1) : null} enterFrom={phase.from} onEdit={edit} onOpenPicture={openPicture} onKeep={keep} onLeave={leave} />;
     }
     return <>{props.stopWatch}{page}{pictures.holders}</>;
 }

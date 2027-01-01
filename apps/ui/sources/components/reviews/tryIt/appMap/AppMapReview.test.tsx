@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { APP_FEATURE_PAGE_FOLDER, writeAppFeaturePageV1, type AppFeaturePageV1 } from '@happier-dev/protocol/qa/appFeaturePageV1';
 import { ReviewArtifactBodyV1Schema } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import type { ReviewTryItReportV1 } from '@happier-dev/protocol/reviews/reviewTryItV1';
-import { createScmCapabilities } from '@happier-dev/protocol/scm';
+import { createScmCapabilities, SCM_OPERATION_ERROR_CODES } from '@happier-dev/protocol/scm';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { SessionMessageV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 
@@ -351,7 +351,7 @@ const newFile = { path: appPath('find.md'), content: 'new feature' };
 const png = { path: appPath('sale.png'), content: Uint8Array.of(0, 1, 255) };
 const committed = { kind: 'commit', headCommit: MADE, branchName: 'feature' };
 
-function repository(options: { hosted?: boolean; exists?: boolean; act?: (method: string) => unknown } = {}) {
+function repository(options: { hosted?: boolean; exists?: boolean; offline?: boolean; act?: (method: string) => unknown } = {}) {
     const writes: { method: string; input: unknown }[] = [];
     const snapshots = vi.fn();
     const baseReads: unknown[] = [];
@@ -363,6 +363,7 @@ function repository(options: { hosted?: boolean; exists?: boolean; act?: (method
                 return { success: true, backendId: 'git', isRepo: options.exists !== false, capabilities: scmFacts.capabilities };
             case RPC_METHODS.SCM_STATUS_SNAPSHOT:
                 snapshots(input);
+                if (options.offline) return { success: false, errorCode: SCM_OPERATION_ERROR_CODES.BACKEND_UNAVAILABLE, error: 'RPC target unavailable' };
                 return { success: true, snapshot: { ...scmFacts, repo: { ...scmFacts.repo, isRepo: options.exists !== false,
                     ...(options.hosted ? { defaultBranch: 'main', defaultRef: 'origin/main' } : {}) }, hostingProvider: options.hosted ? provider : null } };
             case RPC_METHODS.SCM_LOG_LIST:
@@ -395,7 +396,7 @@ async function writerFor(test: string, repo: ReturnType<typeof repository>) {
         return lifetime ? <WithLifetime lifetime={lifetime} /> : null;
     }
     function WithLifetime({ lifetime }: { lifetime: NonNullable<ReturnType<typeof useServerCredentialAccountScopeBinding>['binding']> }) {
-        writer = useAppMapWriter({ lifetime, scope: projectScope, active: true });
+        ({ writer } = useAppMapWriter({ lifetime, scope: projectScope, active: true }));
         return null;
     }
     const screen = await render(<Probe />);
@@ -420,6 +421,31 @@ it('offers Keep on the proposal when the tester checkout has a branch and no wri
     await map.press('app-map-keep:write');
     await map.there('app-map:committed');
     expect(repo.writes).toEqual([{ method: RPC_METHODS.SCM_COMMIT_CREATE_FOR_FILES, input: expect.objectContaining({ baseCommit: OID, baseBranch: 'feature' }) }]);
+});
+
+it('offers Keep when the Review is opened before its tester’s Session was ever loaded', async () => {
+    const repo = repository();
+    const { storage } = await home('real-writer', repo.rpc);
+    rows = [SALE].map(rowOf);
+    await act(async () => { storage.setState(({ sessions: { [SESSION]: _, ...sessions } }) => ({ sessions, sessionListRowsByServerId: {} })); });
+    expect(storage.getState().sessions[SESSION]).toBeUndefined();
+    const map = await open({ reviewId: 'real-writer' });
+    await map.there('app-map:proposal');
+    await map.there('app-map:keep');
+});
+
+it('says that the project can’t be read when its computer doesn’t answer, and offers Keep after Retry', async () => {
+    const options = { offline: true };
+    const repo = repository(options);
+    await home('real-writer', repo.rpc);
+    rows = [SALE].map(rowOf);
+    const map = await open({ reviewId: 'real-writer' });
+    await map.there('app-map:unread');
+    expect(map.screen.findHostByTestId('app-map:keep')).toBeNull();
+    options.offline = false;
+    await map.press('app-map:unread-action');
+    await map.there('app-map:keep');
+    await map.gone('app-map:unread');
 });
 
 it('commits the changed page, new page and picture with exact file expectations in one Action', async () => {

@@ -796,7 +796,7 @@ Go through the whole app and find each distinct feature. As soon as you finish o
     evidence: { requestId: '<automationRequestId of a successful action on the feature>', targetId: '<targetId>' },
     picture: { kind: 'request', requestId: '<automationRequestId>', crop: { x: 0, y: 0, width: 1280, height: 800 } },
   } })}
-Keep name lower-case with hyphens and use it as scenarioId in the final report, with the same request IDs in its steps. To correct a feature, post it again under the same name. Crop the picture to the feature, 16:10, in pixels of the page as it was shown. Leave picture out if it would show private or sensitive data. For a feature you can't reach, post its page with an empty way and a concrete notReached reason, without worksWhen and picture. Posting features never replaces the final report.`;
+Keep name lower-case with hyphens and use it as scenarioId in the final report, with the same request IDs in its steps. To correct a feature, post it again under the same name. The crop in the example is the whole page: replace it with just the part that shows the feature, 16:10, in pixels of the page as it was shown, so that its words stay readable in a small picture. Leave picture out if it would show private or sensitive data. For a feature you can't reach, post its page with an empty way and a concrete notReached reason, without worksWhen and picture. Posting features never replaces the final report.`;
 
 const TRY_IT_AUTOMATION_FIELDS = { v: 1, automationRequestId: '<new ID>', browserSessionId: '<this Session ID>', viewId: '<viewId>', navigationGeneration: 0,
   requestedBy: 'agent', requesterRef: { kind: 'session', id: '<this Session ID>' }, actionKind: 'snapshot', timeoutMs: 30_000 };

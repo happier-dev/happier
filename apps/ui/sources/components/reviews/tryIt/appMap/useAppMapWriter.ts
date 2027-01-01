@@ -32,7 +32,7 @@ import { openExternalUrl } from '@/utils/url/openExternalUrl';
 import { CHANGED_CODES, readReviewPullRequestBase, readReviewRepositoryFacts, reviewRepositoryPullRequestTarget } from '../../reviewRepositoryFacts';
 import type { AppMapWriter, AppMapWriteResult, AppMapWriteWay } from './appMapWriter';
 
-type Input = Readonly<{ lifetime: ServerAccountScopeLifetime; scope: WorkspaceScopeBase | null; active: boolean }>;
+type Input = Readonly<{ lifetime: ServerAccountScopeLifetime; scope: WorkspaceScopeBase | null; active: boolean; attempt?: number }>;
 type ReviewedFiles = ScmRepositoryFilesPullRequestInputV1['files'];
 type Pending = Readonly<{ files: ReviewedFiles; partial: ScmRepositoryFilesPullRequestPartialV1; prFiles?: ReviewedFiles }>;
 
@@ -64,11 +64,13 @@ function writeFailure(failure: UiScmActionFailure, dispatched: boolean): AppMapW
         ? { kind: 'unknown', message } : { kind: 'refused', message };
 }
 
+/** Null where there is nothing to write into. A repository that couldn't be read throws, so it can be read again. */
 async function openWriter(lifetime: ServerAccountScopeLifetime, scope: WorkspaceScopeBase, ownerSignal: AbortSignal): Promise<AppMapWriter | null> {
     const { machineId, serverId, workspace } = scope;
     const { accountId } = lifetime.scope;
     const reads = { serverId, accountId, workspace, signal: ownerSignal };
     const facts = await readReviewRepositoryFacts(machineId, scope.rootPath, reads);
+    if (facts.kind === 'failed') throw new Error(failureMessage(facts.failure));
     if (facts.kind !== 'ready') return null;
     const { snapshot, rootPath } = facts;
     const relative = resolvePathRelativeToRoot({ path: scope.rootPath, root: rootPath, preservePathSpelling: true });
@@ -218,8 +220,8 @@ async function openWriter(lifetime: ServerAccountScopeLifetime, scope: Workspace
     };
 }
 
-export function useAppMapWriter({ lifetime, scope, active }: Input): AppMapWriter | null {
-    const [opened, setOpened] = React.useState<{ lifetime: ServerAccountScopeLifetime; scope: WorkspaceScopeBase; signal: AbortSignal; writer: AppMapWriter } | null>(null);
+export function useAppMapWriter({ lifetime, scope, active, attempt = 0 }: Input): Readonly<{ writer: AppMapWriter | null; unread: boolean }> {
+    const [opened, setOpened] = React.useState<{ lifetime: ServerAccountScopeLifetime; scope: WorkspaceScopeBase; signal: AbortSignal; writer: AppMapWriter | null } | null>(null);
     React.useEffect(() => {
         if (!active || !scope || scope.serverId !== lifetime.scope.serverId || !lifetime.isCurrent()) return;
         const controller = new AbortController();
@@ -227,11 +229,14 @@ export function useAppMapWriter({ lifetime, scope, active }: Input): AppMapWrite
         void openWriter(lifetime, scope, controller.signal).then(writer => {
             throwIfAborted(controller.signal);
             if (writer) setOpened({ lifetime, scope, signal: controller.signal, writer });
-        }).catch(() => undefined);
+        }).catch(() => {
+            if (!controller.signal.aborted) setOpened({ lifetime, scope, signal: controller.signal, writer: null });
+        });
         return () => {
             controller.abort();
             retirement.dispose();
         };
-    }, [active, lifetime, scope]);
-    return active && opened?.lifetime === lifetime && opened.scope === scope && !opened.signal.aborted && lifetime.isCurrent() ? opened.writer : null;
+    }, [active, attempt, lifetime, scope]);
+    const settled = active && opened?.lifetime === lifetime && opened.scope === scope && !opened.signal.aborted && lifetime.isCurrent() ? opened : null;
+    return { writer: settled?.writer ?? null, unread: settled?.writer === null };
 }
