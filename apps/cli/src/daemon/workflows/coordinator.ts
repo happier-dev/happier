@@ -4068,7 +4068,9 @@ async function executeBlockBody(
             noticeCopy = {
               kind: reading.kind === 'recovery' ? 'recovery' : threshold ? 'threshold' : 'alert',
               latest: toNoticeReading(reading),
-              earlier: folded.earlierReadings.filter(earlier => earlier.periodTo < reading.periodTo).map(toNoticeReading),
+              // A severe reading after the crossing is told in the person's own text, like the crossing itself.
+              earlier: folded.earlierReadings.filter(earlier =>
+                earlier.periodTo < Math.min(reading.periodTo, folded!.noticeCurvePeriodTo ?? reading.periodTo)).map(toNoticeReading),
               ...(threshold ? { threshold } : {}),
               ...(secondThreshold ? { secondThreshold } : {}),
               clock: 'local',

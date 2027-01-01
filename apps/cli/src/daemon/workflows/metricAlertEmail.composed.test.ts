@@ -1395,10 +1395,10 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
         } else if (scenario.kind === 'streak') {
           expect(sentMessage).toBe('Back to 10 on Tuesday.');
         } else if (scenario.kind === 'ordered') {
-          if (offset === 1 || offset === 15) expect(sentMessage).toBe(authoredMessage);
+          if (offset === 1 || offset === 15) expect(sentMessage).toBe(`${authoredMessage} It's also above 30.`);
           if (offset === 13) expect(sentMessage).toBe('Back to 10 on Saturday.');
         } else if (scenario.kind === 'catch-up') {
-          expect(sentMessage).toBe('Order count is 40. The team is watching.');
+          expect(sentMessage).toBe("Order count is 80. The team is watching. It's also above 70.");
           expect(mail).toContain('Subject: Orders alert');
           expect(alertConditionStates?.notice).toMatchObject({ lastObservedPeriodTo: due, lastDeliveredAt: expect.any(Number) });
         }
