@@ -246,6 +246,53 @@ describe('approveTerminalConnect', () => {
     expect(acknowledged).toBe(true);
   });
 
+  it('times out at the approval deadline when the browser stays on the Terminal Connect route', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+    try {
+      let clicked = false;
+      const page = createPage({
+        visibleTestIdCount: () => clicked ? 0 : 1,
+        onVisibleClick: () => { clicked = true; },
+        waitForTimeout: async ms => new Promise(resolve => setTimeout(resolve, ms)),
+        waitForURL: async (_matcher, options) => {
+          await new Promise(resolve => setTimeout(resolve, options?.timeout));
+          throw new Error('still on the terminal connect route');
+        },
+      });
+      const outcome = approveTerminalConnect({ page, timeoutMs: 1_000 }).then(
+        () => 'completed',
+        (error: Error) => error.message,
+      );
+      const deadlineObservation = Promise.race([
+        outcome,
+        new Promise<string>(resolve => setTimeout(() => resolve('still waiting'), 1_001)),
+      ]);
+      await vi.advanceTimersByTimeAsync(1_001);
+      expect(await deadlineObservation).toMatch(/clicked approval.*browser/);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('reports the CLI failure after clicking without waiting for browser navigation', async () => {
+    const failure = new Error('CLI authentication exited 1');
+    let clicked = false;
+    let rejectAuthentication!: (reason: Error) => void;
+    const cliAuthentication = new Promise<void>((_resolve, reject) => {
+      rejectAuthentication = reject;
+    });
+    const page = createPage({
+      visibleTestIdCount: () => clicked ? 0 : 1,
+      onVisibleClick: () => {
+        clicked = true;
+        rejectAuthentication(failure);
+      },
+      waitForURL: async () => { throw new Error('still on the terminal connect route'); },
+    });
+    await expect(approveTerminalConnect({ page, timeoutMs: 1_000, cliAuthentication }))
+      .rejects.toMatchObject({ cause: failure });
+  });
+
   it('accepts confirmed CLI authentication when the browser loses the approval surface without navigating', async () => {
     let approvalVisible = true;
     let resolveCliAuthentication!: () => void;

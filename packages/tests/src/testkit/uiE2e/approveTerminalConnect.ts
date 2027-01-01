@@ -17,46 +17,6 @@ export type TerminalConnectApprovePage = Readonly<{
   waitForURL?: (matcher: (url: URL) => boolean, options?: Readonly<{ timeout?: number }>) => Promise<void>;
 }>;
 
-function resolvePollAttempts(timeoutMs: number, intervalMs: number): number {
-  return Math.max(1, Math.ceil(timeoutMs / intervalMs));
-}
-
-async function waitForLocatorGone(params: Readonly<{
-  locator: TerminalConnectApproveLocator;
-  page: TerminalConnectApprovePage;
-  timeoutMs: number;
-  intervalMs?: number;
-}>): Promise<void> {
-  const intervalMs = params.intervalMs ?? 100;
-  const attempts = resolvePollAttempts(params.timeoutMs, intervalMs);
-  for (let attempt = 0; attempt < attempts; attempt += 1) {
-    if ((await params.locator.count()) === 0) {
-      return;
-    }
-    await params.page.waitForTimeout(intervalMs);
-  }
-}
-
-async function maybeAcknowledgeTerminalConnect(params: Readonly<{ page: TerminalConnectApprovePage; timeoutMs: number }>): Promise<boolean> {
-  const continueButton = first(params.page.locator('[data-testid="terminal-connect-continue"]:visible'));
-  const confirm = first(params.page.locator('[data-testid="web-modal-confirm"]:visible'));
-  const button0 = first(params.page.locator('[data-testid="web-modal-button-0"]:visible'));
-
-  const intervalMs = 200;
-  const attempts = resolvePollAttempts(params.timeoutMs, intervalMs);
-  for (let attempt = 0; attempt < attempts; attempt += 1) {
-    for (const action of [continueButton, confirm, button0]) {
-      if ((await action.count()) === 0) continue;
-      await action.click({ timeout: 15_000, noWaitAfter: true });
-      await waitForLocatorGone({ locator: action, page: params.page, timeoutMs: 60_000 });
-      return true;
-    }
-    await params.page.waitForTimeout(intervalMs);
-  }
-
-  return false;
-}
-
 function first(locator: TerminalConnectApproveLocator): TerminalConnectApproveLocator {
   const maybeWithFirst = locator as TerminalConnectApproveLocator & { first?: () => TerminalConnectApproveLocator };
   return typeof maybeWithFirst.first === 'function' ? maybeWithFirst.first() : locator;
@@ -102,35 +62,69 @@ export async function approveTerminalConnect(params: Readonly<{
   timeoutMs?: number;
   cliAuthentication?: Promise<void>;
 }>): Promise<void> {
-  const timeoutMs = params.timeoutMs ?? 60_000;
+  const { page, timeoutMs = 60_000, cliAuthentication } = params;
   const intervalMs = 250;
-  const attempts = resolvePollAttempts(timeoutMs, intervalMs);
+  const deadlineAt = performance.now() + timeoutMs;
+  const remainingMs = () => Math.max(1, Math.ceil(deadlineAt - performance.now()));
+  let stopped = false;
   let clicked = false;
-  let cliAuthenticated = false;
-  void params.cliAuthentication?.then(() => { cliAuthenticated = true; }, () => {});
+  let expectation = 'waiting for an enabled Accept Connection button';
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(
+      `Terminal Connect did not complete within ${timeoutMs} ms: ${expectation}`,
+    )), timeoutMs);
+  });
+  const authentication = cliAuthentication?.then(() => {
+    if (!clicked) throw new Error('CLI authenticated before the Accept Connection click');
+  }, (cause: unknown) => {
+    throw new Error(`CLI authentication failed: ${expectation}`, { cause });
+  });
+  const acknowledgements = [
+    first(page.locator('[data-testid="terminal-connect-continue"]:visible')),
+    first(page.locator('[data-testid="web-modal-confirm"]:visible')),
+    first(page.locator('[data-testid="web-modal-button-0"]:visible')),
+  ];
 
-  for (let attempt = 0; attempt < attempts; attempt += 1) {
-    if (clicked && cliAuthenticated) return;
-    const approve = await findVisibleApproveLocator(params.page, true);
-    if (approve) {
-      await approve.click({ timeout: 15_000, noWaitAfter: true });
-      clicked = true;
-      await params.page.waitForTimeout(intervalMs);
-    }
-    if (clicked) {
-      const acknowledged = await maybeAcknowledgeTerminalConnect({ page: params.page, timeoutMs: 1_000 });
-      if (cliAuthenticated) return;
-      if ((acknowledged || !(await findVisibleApproveLocator(params.page, false)))
-        && await didLeaveTerminalConnect(params.page, 5_000)) {
-        return;
+  async function driveBrowser() {
+    let acknowledged: TerminalConnectApproveLocator | undefined;
+    while (!stopped) {
+      const approve = await findVisibleApproveLocator(page, true);
+      if (stopped) return;
+      if (approve && !acknowledged) {
+        clicked = true;
+        expectation = 'clicked approval and waiting for the browser to process it';
+        await approve.click({ timeout: remainingMs(), noWaitAfter: true });
       }
+      if (clicked && !stopped) {
+        if (acknowledged && (await acknowledged.count()) === 0) acknowledged = undefined;
+        if (!acknowledged) {
+          for (const action of acknowledgements) {
+            if ((await action.count()) === 0) continue;
+            if (stopped) return;
+            await action.click({ timeout: remainingMs(), noWaitAfter: true });
+            acknowledged = action;
+            break;
+          }
+        }
+        const approvalVisible = await findVisibleApproveLocator(page, false);
+        if (stopped) return;
+        expectation = approvalVisible
+          ? 'clicked approval and the button is still visible in the browser'
+          : 'clicked approval and the button disappeared, browser completion is still pending';
+        if (!authentication && (acknowledged || !approvalVisible)
+          && await didLeaveTerminalConnect(page, Math.min(intervalMs, remainingMs()))) {
+          return;
+        }
+      }
+      if (!stopped) await page.waitForTimeout(Math.min(intervalMs, remainingMs()));
     }
-
-    await params.page.waitForTimeout(intervalMs);
   }
 
-  if (clicked && cliAuthenticated) return;
-  throw new Error(clicked
-    ? 'terminal connect approval did not complete'
-    : 'terminal connect approval button did not appear');
+  try {
+    await Promise.race([deadline, driveBrowser(), ...(authentication ? [authentication] : [])]);
+  } finally {
+    stopped = true;
+    clearTimeout(timer);
+  }
 }
