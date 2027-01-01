@@ -8,6 +8,7 @@ import { encodeGithubTriageConfiguration } from './configuration.js';
 import { GITHUB_REPOSITORY_RESPONSE } from './__fixtures__/githubResponses.js';
 import { GITHUB_TEST_ACCOUNT, createStubGithubTransport } from './testkit/githubTriage.test-support.js';
 import { createGithubSessionRelationTestkit } from '../../testkit/sessionRelations.test-support.js';
+import { githubNativeActionId } from '../actions/actionIds.js';
 import { GITHUB_TRIAGE_ACTION_IDS_V1 } from './contribution.js';
 import { linkGithubTriageSession, readGithubTriageSessionLinks } from './sessionRelations.js';
 import * as sessionRelations from './sessionRelations.js';
@@ -261,6 +262,44 @@ describe('GitHub PR source relationship adapter', () => {
         { sessionId: 'session-1', result: { kind: 'complete', links: [expect.objectContaining({ sessionId: 'session-1', localRef: journey.localRef })] } },
         { sessionId: 'empty', result: { kind: 'complete', links: [] } },
       ] });
+    } finally { await journey.dispose(); }
+  });
+
+  const selectedAccount = { ...GITHUB_TEST_ACCOUNT, accountId: 'selected-for-channels' };
+  it.each([
+    { name: 'Machine sign-in without a selected Account', daemonSource: 'native', setupDefault: undefined,
+      expected: null, authorization: 'Bearer fixture-machine' },
+    { name: 'requester-selected Account for a native source', daemonSource: 'native', setupDefault: selectedAccount,
+      expected: selectedAccount, authorization: 'Bearer fixture-selected-for-channels' },
+    { name: 'exact source Account despite a different default', daemonSource: 'account', setupDefault: selectedAccount,
+      expected: GITHUB_TEST_ACCOUNT, authorization: 'Bearer fixture-account-under-test' },
+  ] as const)('links through the $name and polls the retained connection', async ({ daemonSource, setupDefault, expected, authorization }) => {
+    const journey = await createGithubSessionRelationTestkit({ daemonSource, setupDefault, firstPoll: true });
+    try {
+      await expect(journey.source.invokeAction(githubNativeActionId(GITHUB_TRIAGE_ACTION_IDS_V1.linkSession), {
+        v: 1, instance: journey.instance, localRef: journey.localRef, sessionId: 'session-1', linked: true,
+      }, { surface: 'plugin' })).resolves.toEqual({ status: 'linked' });
+      const connection = [...journey.state.rows.values()].find(row => !row.deleted && row.value['record-kind'] === 'connection');
+      expect(connection?.value.payload).toMatchObject({
+        credentialRef: expected, transportOrigin: { machineId: 'relation-machine' },
+      });
+      const poll = journey.readFirstPoll();
+      expect(poll.result).toMatchObject({ kind: 'committed', connectionId: connection?.rowId });
+      const read = poll.requests.find(request => new URL(request.url).pathname === '/repositories/4210/pulls/1284');
+      expect(new Headers(read?.headers).get('authorization')).toBe(authorization);
+    } finally { await journey.dispose(); }
+  });
+
+  it('refuses the native link for a guest before any GitHub read or connection write', async () => {
+    const journey = await createGithubSessionRelationTestkit({ daemonSource: 'native', guest: true });
+    try {
+      await expect(journey.source.invokeAction(githubNativeActionId(GITHUB_TRIAGE_ACTION_IDS_V1.linkSession), {
+        v: 1, instance: journey.instance, localRef: journey.localRef, sessionId: 'session-1', linked: true,
+      }, { surface: 'plugin' })).rejects.toMatchObject({
+        code: 'plugin_host_access_resource_not_selected', data: { details: { phase: 'credential_acquisition' } },
+      });
+      expect(journey.transport.requests).toEqual([]);
+      expect([...journey.state.rows.values()].some(row => row.value['record-kind'] === 'connection')).toBe(false);
     } finally { await journey.dispose(); }
   });
 

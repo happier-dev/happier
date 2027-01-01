@@ -4997,17 +4997,18 @@ export async function manageSessionPullRequestBindingForInvocation(input: JsonVa
     throw pluginError('channels_pr_link_native_origin_unavailable', 'Native PR attach requires the admitted provider source placement.');
   }
   assertSelectedTransportRoleAvailable({ provider, selectedTransport: 'checkpointedPull' });
-  // Admit the native credential and source once; private continuations consume
-  // these facts without another setup or a public-input bypass.
+  // The native source pins the Machine through sourceOrigin. Repository-only
+  // setup selects the requester's credential on that Machine.
+  const setupCredentialRef = credentialRef ?? undefined;
   const nativeSetup = await context.services.actions.executeAdmittedTargetedOperationWithExecutionOrigin(provider.setup, {
-    repository: request.pullRequest.repository, ...(credentialRef === undefined ? {} : { credentialRef }),
-  }, { signal: context.signal, ...(credentialRef === undefined ? {} : { expectedSelectedConnectedAccountRef: credentialRef }),
+    repository: request.pullRequest.repository, ...(setupCredentialRef === undefined ? {} : { credentialRef: setupCredentialRef }),
+  }, { signal: context.signal, ...(setupCredentialRef === undefined ? {} : { expectedSelectedConnectedAccountRef: setupCredentialRef }),
     ...(sourceOrigin === undefined ? {} : { expectedExecutionRouting: getConversationConnectionExecutionRouting(getConversationConnectionTransportOrigin(sourceOrigin), provider.pluginId) }) });
   const setup = ConversationProviderSetupOutcomeV1Schema.parse(nativeSetup.result);
   if ('kind' in setup) throw pluginError('channels_pr_link_provider_not_ready', 'The selected native SCM account is not ready to attach this PR.', true);
   assertProviderSetupTransportFacts(setup);
   assertProviderExecutionOrigin({ provider, executionOrigin: nativeSetup.executionOrigin, operation: 'setup' });
-  if (credentialRef !== undefined && !pluginJsonValuesEqual(credentialRef, setup.credentialRef)) throw pluginError('channels_pr_link_credential_mismatch', 'The provider did not authenticate the exact configured credential.');
+  if (setupCredentialRef !== undefined && !pluginJsonValuesEqual(setupCredentialRef, setup.credentialRef)) throw pluginError('channels_pr_link_credential_mismatch', 'The provider did not authenticate the exact configured credential.');
   if (request.expectedRepositoryId !== undefined && setup.providerConnectionKey !== `${native.repositoryConnectionKeyPrefix}${request.expectedRepositoryId}`) throw pluginError('channels_pr_link_repository_mismatch', 'The authenticated repository does not match the immutable source identity.');
   const createInput: ConversationConnectionCreateInputV1 = { providerSelection, providerSetupInput: { repository: request.pullRequest.repository, credentialRef: setup.credentialRef }, credentialRef: setup.credentialRef, selectedTransport: 'checkpointedPull' };
   const connectionIdForTest = createConnectionId();
