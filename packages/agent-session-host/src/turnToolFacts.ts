@@ -234,6 +234,20 @@ function afterOptions(
     return index;
 }
 
+function readPackageCommand(words: readonly string[], launcherIndex: number, launcher: string) {
+    let index = afterOptions(words, launcherIndex + 1, launcherOptionsWithValue);
+    if (launcher === 'npx' || launcher === 'bunx') return { index, exec: true };
+    if (launcher === 'yarn' && words[index] === 'workspace') index += 2;
+    if (launcher === 'yarn' && words[index] === 'workspaces' && words[index + 1] === 'foreach') {
+        index = afterOptions(words, index + 2, launcherOptionsWithValue);
+    }
+    if (launcher === 'pnpm' && words[index] === 'recursive') index++;
+    const subcommand = words[index];
+    const exec = subcommand === 'exec' || (subcommand === 'x' && (launcher === 'npm' || launcher === 'bun'))
+        || (subcommand === 'dlx' && (launcher === 'pnpm' || launcher === 'yarn'));
+    return { index: exec ? afterOptions(words, index + 1, launcherOptionsWithValue) : index, exec };
+}
+
 function readTestRunner(words: readonly string[]): string | undefined {
     if (isHelp(words) || words.includes('--version')) return undefined;
     let index = 0;
@@ -256,21 +270,12 @@ function readTestRunner(words: readonly string[]): string | undefined {
                 index = afterOptions(words, index + 1, pythonOptionsWithValue, '-m');
                 if (words[index] === '-m') index++;
                 continue;
-            case 'npm': case 'pnpm': case 'yarn': case 'bun': {
-                index = afterOptions(words, index + 1, launcherOptionsWithValue);
-                if (command === 'yarn' && words[index] === 'workspace') index += 2;
-                if (command === 'yarn' && words[index] === 'workspaces' && words[index + 1] === 'foreach') {
-                    index = afterOptions(words, index + 2, launcherOptionsWithValue);
-                }
-                if (command === 'pnpm' && words[index] === 'recursive') index++;
+            case 'npm': case 'pnpm': case 'yarn': case 'bun': case 'npx': case 'bunx': {
+                const target = readPackageCommand(words, index, command);
+                index = target.index;
+                if (target.exec) continue;
                 const subcommand = words[index] ?? '';
                 if (dependencyCommands.has(subcommand)) return undefined;
-                if (subcommand === 'exec'
-                    || (subcommand === 'x' && (command === 'npm' || command === 'bun'))
-                    || (subcommand === 'dlx' && (command === 'pnpm' || command === 'yarn'))) {
-                    index = afterOptions(words, index + 1, launcherOptionsWithValue);
-                    continue;
-                }
                 if (subcommand === 'run' || subcommand === 'run-script') {
                     index = afterOptions(words, index + 1, launcherOptionsWithValue);
                 }
@@ -278,9 +283,6 @@ function readTestRunner(words: readonly string[]): string | undefined {
                 if (command === 'npm' && subcommand !== 'run' && subcommand !== 'run-script') return undefined;
                 continue;
             }
-            case 'npx': case 'bunx':
-                index = afterOptions(words, index + 1, launcherOptionsWithValue);
-                continue;
             case 'uv': case 'poetry': case 'bundle': {
                 index = afterOptions(words, index + 1, launcherOptionsWithValue);
                 if (command === 'uv' && words[index] === 'tool') index++;
@@ -350,9 +352,17 @@ function isTestRunFollowUp(line: string): boolean {
 
 function isConditionalTestRunFollowUp(words: readonly string[]): boolean {
     const executable = readShellExecutable(words[0]);
-    return isTestRunFollowUp(words.join(' ')) || executable === 'tsc'
-        || (executable === 'git' && words[1] === 'push')
-        || readPullRequestCommand(words)?.action === 'opened';
+    switch (executable) {
+        case 'npm': case 'pnpm': case 'yarn': case 'bun': case 'npx': case 'bunx': {
+            const target = readPackageCommand(words, 0, executable);
+            return target.exec && readShellExecutable(words[target.index]) === 'tsc';
+        }
+        case 'tsc': return true;
+        case 'git':
+            return isTestRunFollowUp(words.join(' ')) || words[1] === 'push' || words[1] === 'commit'
+                || (words[1] === 'diff' && words[2] === '--check');
+        default: return readPullRequestCommand(words)?.action === 'opened';
+    }
 }
 
 function canShareTestOutput(line: string): boolean {
@@ -414,8 +424,9 @@ export function readTestRunCallEvidence(input: unknown): TestRunCallEvidence | n
             || (index > firstRunner && /^git commit(?:\s|$)/.test(words.join(' ')));
     });
     if (!ownsOutput && !sharesOutput) return null;
+    // Once the suffix is admitted, its command names don't affect the order of the runners.
     const order = firstWithSuccess === 0 && parts.every(({ words }, index) =>
-        candidates[index] || words[0] === 'cd' || (conditionalFollowUps && index > lastRunner))
+        candidates[index] || words[0] === 'cd' || index > lastRunner)
         ? 'conditional'
         : parts.every(({ words, followedBy }, index) => index < firstRunner
             ? words[0] === 'cd' && followedBy === '&&'

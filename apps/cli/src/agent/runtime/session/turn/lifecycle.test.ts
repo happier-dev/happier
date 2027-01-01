@@ -807,13 +807,20 @@ describe('createSessionTurnLifecycle', () => {
         { name: 'joined tests: conditional git status leaves an attributable failure', calls: [
             ['pnpm test && git status', 'Tests  1 failed | 2 passed (3)', 1],
         ], failed: true },
-        ...['tsc --noEmit', 'git push', 'gh pr create --fill'].map(followUp => ({
+        ...[
+            'tsc --noEmit', 'git push', 'gh pr create --fill',
+            'pnpm exec tsc --noEmit', 'npx tsc --noEmit', 'pnpm.cmd exec tsc.cmd --noEmit',
+            'git diff --check', 'git commit -m probe && git push',
+        ].map(followUp => ({
             name: `joined tests: a failed runner prevents ${followUp}`,
             calls: [[`vitest run example.test.ts && ${followUp}`, 'Tests  1 failed (1)', 1]] as const,
             failed: true,
         })),
-        { name: 'joined tests: a failing type check after passing tests is neutral', calls: [
-            ['vitest run example.test.ts && tsc --noEmit', 'Tests  1 passed (1)\nexample.ts:1: error TS2322', 1],
+        { name: 'joined tests: a failing launched type check after passing tests is neutral', calls: [
+            ['vitest run example.test.ts && pnpm exec tsc --noEmit', 'Tests  1 passed (1)\nexample.ts:1: error TS2322', 1],
+        ], failed: false },
+        { name: 'joined tests: a launched type check adds no failure without a test summary', calls: [
+            ['vitest run example.test.ts && pnpm exec tsc --noEmit', 'command exited', 1],
         ], failed: false },
         { name: 'joined tests: an arbitrary command after passing tests can replay a failure', calls: [
             ['vitest run example.test.ts && printf "Tests  1 failed (1)\\n" && false', 'Tests  1 passed (1)\nTests  1 failed (1)', 1],
