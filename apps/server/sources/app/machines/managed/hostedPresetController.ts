@@ -33,7 +33,7 @@ import { isMachineReachableV1 } from '@happier-dev/protocol/machines/machineReac
 import { jsonPathEquals } from '@/storage/jsonPathFilter';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { verifyRestrictedMachineProof } from '@/app/machines/installationProof';
-import { takesMachinePoolWork } from '@/app/machines/pools/machinePoolPresetMembers';
+import { readMachinePoolWorkerRunId, takesMachinePoolWork } from '@/app/machines/pools/machinePoolPresetMembers';
 import { auth } from '@/app/auth/auth';
 import { createAccountSignInInTx } from '@/app/auth/accountSignIns';
 import { classifyMachineAvailabilityState } from '@/app/machines/machineStateGuards';
@@ -1228,7 +1228,8 @@ async function selectReusableHostedPresetCandidatesInTx(tx: Tx, input: Readonly<
         const failedForRun = admitted.homeCreation?.errorCode && admitted.computeInput && 'reuse' in admitted.computeInput;
         // One their own Pool made is for whatever work comes next, once it is set up.
         const readyInPool = candidate.machinePoolId && !admitted.homeCreation?.pending && !admitted.homeCreation?.errorCode;
-        if (admitted.workflowRunId || admitted.privateProvisionBroker !== undefined || admitted.homeCreation && !failedForRun && !readyInPool) return false;
+        const reservedRunId = candidate.machinePoolId ? readMachinePoolWorkerRunId(candidate.admittedInput) : admitted.workflowRunId;
+        if (reservedRunId || admitted.privateProvisionBroker !== undefined || admitted.homeCreation && !failedForRun && !readyInPool) return false;
         if (!candidate.enrolledMachineId || !candidate.enrolledMachine?.installationId) return false;
         // A restricted one serves only the Run it was made for.
         if (!takesMachinePoolWork(input.requesterAccountId, candidate.enrolledMachine)) return false;

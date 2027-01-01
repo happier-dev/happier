@@ -2,6 +2,7 @@ import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/i
 import { buildManagedSessionBirthProofPayloadV1, type ManagedSessionBirthProofV1, type SessionManagedCreationV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { SESSION_MANAGED_TARGET_BUSY_CODE } from '@happier-dev/protocol/spawnSession';
 import { afterTx, type Tx } from '@/storage/inTx';
+import { jsonPathEquals } from '@/storage/jsonPathFilter';
 import { emitHostedPresetWake } from '@/app/automations/automationScheduleWake';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import type { Prisma } from '@prisma/client';
@@ -222,12 +223,38 @@ export function readScheduledManagedCreationRunInTx(tx: Pick<Tx, 'automationRun'
     });
 }
 
+/** Release workers acquired for this parent, including allocations that have not enrolled. */
+export async function endWorkflowPoolManagedCreationScopesInTx(tx: Tx, input: Readonly<{
+    runId: string; accountId: string; rootManagedId: string | null; endedAt: number; pendingOnly?: true;
+}>): Promise<void> {
+    const source = { kind: 'run' as const, source: { kind: 'workflow_run' as const, runId: input.runId } };
+    const workers = await tx.managedMachine.findMany({
+        where: {
+            ...(input.rootManagedId ? { id: { not: input.rootManagedId } } : {}),
+            custodianAccountId: input.accountId,
+            archivedAt: null,
+            creationState: 'active',
+            machinePoolId: { not: null },
+            admittedInput: jsonPathEquals(['workflowRunId'], input.runId),
+        },
+        orderBy: { id: 'asc' },
+        select: { id: true },
+    });
+    for (const worker of workers) {
+        await applyManagedCreationScopeEndInTx(tx, {
+            managedId: worker.id, accountId: input.accountId, source, endedAt: input.endedAt,
+            endPoolWorker: input.pendingOnly ? 'pending' : 'all',
+        });
+    }
+}
+
 /** Session/Run owners emit or withdraw their end; submitted native effects retain their settlement owner. */
 export async function applyManagedCreationScopeEndInTx(tx: Tx, input: Readonly<{
     managedId: string | null; accountId: string; source: ManagedMachineBirthSourceV1; endedAt: number | null;
     accountErasure?: boolean;
     cancelled?: boolean;
     onlyWorkflowBirth?: true;
+    endPoolWorker?: 'pending' | 'all';
     failedBeforeStart?: boolean;
     refusedStart?: Readonly<{ homeId: string; publisherMachineId: string; manualBrokerRental?: true }>;
 }>): Promise<true | void> {
@@ -244,6 +271,9 @@ export async function applyManagedCreationScopeEndInTx(tx: Tx, input: Readonly<{
     const ownsWorkflowBirth = input.source.kind === 'run' && input.source.source.kind === 'workflow_run'
         && admission.workflowRunId === input.source.source.runId;
     if (input.onlyWorkflowBirth && !ownsWorkflowBirth) return;
+    if (input.endPoolWorker && (!ownsWorkflowBirth || !row.machinePoolId
+        || (row.enrolledMachineId !== null && (input.endPoolWorker === 'pending'
+            || !sameManagedInput(admission.creationScopeRetention?.source, input.source))))) return;
     // The guest may report a refusal even if its attempted birth carried an incomplete controller binding.
     // Only the allocation's exact admitted Run, enrollment Account and signed guest can end this way.
     const manualRental = input.refusedStart?.manualBrokerRental ? readManagedBrokerRental(admission) : undefined;
@@ -254,7 +284,7 @@ export async function applyManagedCreationScopeEndInTx(tx: Tx, input: Readonly<{
     if (input.refusedStart && (!(input.refusedStart.manualBrokerRental ? ownsManualRental : ownsWorkflowBirth)
         || row.homeId !== input.refusedStart.homeId || row.enrolledMachineId !== input.refusedStart.publisherMachineId)) return;
     if (input.endedAt !== null && ownsWorkflowBirth) {
-        if (input.cancelled && row.enrolledMachineId === null) {
+        if ((input.cancelled || input.endPoolWorker) && row.enrolledMachineId === null) {
             await cancelManagedCreationInTx(tx, row, input.accountId, row.intentRevision, {});
             return true;
         }

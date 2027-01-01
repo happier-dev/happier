@@ -5533,14 +5533,16 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
     const allowedMachineIds = remoteStartRefusal
       ? [params.machineId].filter(machineId => !reachableMachines || reachableMachines.includes(machineId))
       : reachableMachines;
+    const placementPublisher = { runId: claim.runId, publisherMachineId: params.machineId };
     const poolPlacement = stepPlacement && createWorkflowPoolPlacement({
       select: (requestKeys, signal) => retryHomeOperation(poolReplyRetry(signal), async () => {
-        const outcome = await requestPoolPlacement({ operation: 'select', poolId: stepPlacement.poolId, requestKeys }, signal);
+        const outcome = await requestPoolPlacement({ operation: 'select', ...placementPublisher, poolId: stepPlacement.poolId, requestKeys }, signal);
         if (outcome.kind !== 'selected') throw new Error('workflow_pool_placement_response_invalid');
         return outcome.results;
       }),
       wait: (wait, signal, machineId) => retryHomeOperation(poolReplyRetry(signal), async () => {
-        await requestPoolPlacement({ operation: 'wait', poolId: wait.poolId, blockers: wait.blockers,
+        await requestPoolPlacement({ operation: 'wait', ...placementPublisher, poolId: wait.poolId, blockers: wait.blockers,
+          ...(wait.code === undefined ? {} : { code: wait.code }),
           ...(machineId === undefined ? {} : { committed: true }) }, signal,
           machineId === undefined ? allowedMachineIds : allowedMachineIds?.filter(id => id === machineId) ?? [machineId]);
       }),
@@ -5557,12 +5559,14 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       if (remaining > 0) await waitForHomeRetry(remaining, signal);
     });
     async function requestPoolPlacement(input: MachinePoolWorkflowPlacementInputV1, signal: AbortSignal, machineIds = allowedMachineIds) {
-      const response = await axios.post<unknown>(
-        `${resolveServerHttpBaseUrl()}${MACHINE_POOL_WORKFLOW_PLACEMENT_PATH_V1}`,
-        { ...input, ...(machineIds === undefined ? {} : { allowedMachineIds: machineIds }) },
-        { headers: { Authorization: `Bearer ${params.execution.credentials.token}` }, signal, validateStatus: () => true,
-          maxRedirects: 0 },
-      );
+      const body = { ...input, ...(machineIds === undefined ? {} : { allowedMachineIds: machineIds }) };
+      const path = MACHINE_POOL_WORKFLOW_PLACEMENT_PATH_V1;
+      const { signAsThisComputer } = await import('./heldWorkflowSessionStart');
+      const headers = await signAsThisComputer(params.execution.credentials.token)(path, body);
+      if (!headers) throw new WorkflowSessionCompositionError('permission_denied');
+      const response = await axios.post<unknown>(`${resolveServerHttpBaseUrl()}${path}`, body, {
+        headers, signal, validateStatus: () => true, maxRedirects: 0,
+      });
       const refusal = MachinePoolErrorV1Schema.safeParse(response.data);
       if (refusal.success) throw new WorkflowSessionCompositionError(refusal.data.code);
       const outcome = MachinePoolWorkflowPlacementResultV1Schema.safeParse(response.data);

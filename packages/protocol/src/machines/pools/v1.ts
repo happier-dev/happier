@@ -7,7 +7,7 @@ import {
   MachinePoolCountV1Schema,
   MachinePoolPercentageV1Schema, MachinePoolStartOriginV1Schema, MachinePoolWorkerStartV1Schema,
 } from './capacityV1.js';
-import { MachinePoolCapacityBlockerV1Schema, MachinePoolCapacityWaitV1Schema } from './capacityWaitV1.js';
+import { hasMachinePoolCapacityWaitReasonV1, machinePoolCapacityWaitFieldsV1, MachinePoolCapacityWaitV1Schema } from './capacityWaitV1.js';
 import { ResourceTeamShareScopeV1Schema } from '../../teams/resourceGrantAccessV1.js';
 import { WorkspaceExecutionConfigAddressV1Schema } from '../../workspaces/projectWorkerPreferencesV1.js';
 import { ProjectMemoryDemandV1Schema } from '../../workspaces/projectSetup/projectMemoryDemandV1.js';
@@ -22,7 +22,7 @@ import {
 } from '../../crypto/privateLabelSchemaV1.js';
 
 export { MachinePoolIdV1Schema, type MachinePoolIdV1 } from './idV1.js';
-export { MachinePoolCapacityWaitV1Schema, type MachinePoolCapacityWaitV1, type MachinePoolCapacityBlockerV1 } from './capacityWaitV1.js';
+export { MachinePoolCapacityWaitCodeV1Schema, MachinePoolCapacityWaitV1Schema, type MachinePoolCapacityWaitV1, type MachinePoolCapacityBlockerV1 } from './capacityWaitV1.js';
 export {
   MACHINE_POOL_PRESSURE_CHANGE_EVENT_V1, MACHINE_POOL_PRESSURE_WATCH_EVENT_V1,
   MachinePoolPressureChangeV1Schema, MachinePoolPressureReplyV1Schema,
@@ -294,7 +294,7 @@ export type MachinePoolManagedPresetProjectionV1 = z.infer<typeof MachinePoolMan
  * The Home-local selection result. `machineId` alone is returned; the caller binds its own captured
  * `serverId`, because a server cannot manufacture the client's configured Home identity.
  */
-export const MachinePoolResolveResultV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.discriminatedUnion('kind', [
+export const MachinePoolResolveResultV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.union([
   z.strictObject({
     kind: z.literal('resolved'),
     poolId: MachinePoolIdV1Schema,
@@ -326,6 +326,12 @@ export const MachinePoolResolveResultV1Schema = createAnswerReadSchema(lazyZodSc
     poolId: MachinePoolIdV1Schema,
     reason: z.enum(['empty', 'no_available_machine', 'maximum_reached', 'presence_unavailable', 'worker_status_unavailable', 'managed_preset_unavailable']),
     code: z.optional(ManagedRefusalCodeV1Schema),
+  }),
+  z.strictObject({
+    kind: z.literal('unavailable'),
+    poolId: MachinePoolIdV1Schema,
+    reason: z.literal('managed_setup_failed'),
+    code: z.string().check(z.minLength(1)),
   }),
 ])));
 export type MachinePoolResolveResultV1 = z.infer<typeof MachinePoolResolveResultV1Schema>;
@@ -529,6 +535,8 @@ export const MachinePoolResolveActionInputV1Schema = lazyZodSchema(() => z.union
 export const MACHINE_POOL_WORKFLOW_PLACEMENT_PATH_V1 = '/v1/machines/pools/workflow-placement';
 
 const workflowPoolPlacementFields = () => ({
+    runId: z.string().check(z.minLength(1)),
+    publisherMachineId: z.string().check(z.minLength(1)),
     poolId: MachinePoolIdV1Schema,
     allowedMachineIds: z.optional(z.array(z.string().check(z.minLength(1)))),
 });
@@ -542,8 +550,8 @@ export const MachinePoolWorkflowPlacementInputV1Schema = lazyZodSchema(() => z.d
         operation: z.literal('wait'), ...workflowPoolPlacementFields(),
         /** The recorded Session target cannot be replaced by another Pool member. */
         committed: z.optional(z.literal(true)),
-        blockers: z.array(MachinePoolCapacityBlockerV1Schema).check(z.minLength(1)),
-    }),
+        ...machinePoolCapacityWaitFieldsV1(),
+    }).check(z.refine(hasMachinePoolCapacityWaitReasonV1)),
 ]));
 export type MachinePoolWorkflowPlacementInputV1 = z.infer<typeof MachinePoolWorkflowPlacementInputV1Schema>;
 

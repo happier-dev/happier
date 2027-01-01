@@ -18,6 +18,8 @@ import type { Fastify } from "../../../types";
 import { getMachinePoolMemberEligibility } from '@/app/machines/pools/machinePoolMemberAdmission';
 import { readTeamOperationAuthenticationFromRequest } from '@/app/teams/actorContext';
 import { resolveManagedPresetPool } from '@/app/machines/managed/machinePresetPool';
+import { DEFAULT_AUTOMATION_WORKER_PUBLISHER_DEPENDENCIES, resolveWorkflowAutomationWorkerPublisher,
+    type AutomationWorkerPublisherDependencies } from '../../automations/automationWorkerPublisher';
 import { isComputePolicyRefusal } from '@/app/sandboxes/homeComputeProviders';
 
 function statusForError(code: string): 400 | 403 | 404 | 409 {
@@ -37,7 +39,7 @@ function projectPoolResolveReply(value: MachinePoolResolveResultV1, accept: stri
 
 export function registerMachinePoolRoutes(
     app: Fastify,
-    deps: Readonly<{ io: MachineDaemonPresenceSocketServer }>,
+    deps: Readonly<{ io: MachineDaemonPresenceSocketServer; publisher?: AutomationWorkerPublisherDependencies }>,
 ): void {
     const preHandler = [app.authenticate, createServerFeatureGatePreHandler("machines.pools")];
     const config = { allowAdmittedRemoteMcpAction: true as const };
@@ -131,6 +133,13 @@ export function registerMachinePoolRoutes(
         schema: { body: MachinePoolWorkflowPlacementInputV1Schema, response: { 200: MachinePoolWorkflowPlacementResultV1Schema, ...errors } },
     }, async (request, reply) => {
         if (request.validationError) return await reply.code(400).send({ code: 'invalid_request', message: 'Invalid Machine Pool request.' });
+        const { runId, publisherMachineId } = request.body;
+        const publisher = await resolveWorkflowAutomationWorkerPublisher({
+            request, path: MACHINE_POOL_WORKFLOW_PLACEMENT_PATH_V1, runId,
+            dependencies: deps.publisher ?? DEFAULT_AUTOMATION_WORKER_PUBLISHER_DEPENDENCIES,
+            accountId: request.userId, machineId: publisherMachineId,
+        });
+        if (!publisher) return await reply.code(403).send({ error: 'permission_denied' });
         const left = new AbortController();
         const leave = () => { if (!reply.raw.writableFinished) left.abort(); };
         reply.raw.once('close', leave);
@@ -139,9 +148,7 @@ export function registerMachinePoolRoutes(
                 signal: AbortSignal.any([left.signal, shutdown.signal]),
                 authentication: readTeamOperationAuthenticationFromRequest(request) });
             if (left.signal.aborted) return reply;
-            if (request.body.operation === 'wait' && shutdown.signal.aborted) {
-                return await reply.send({ kind: 'server_shutdown' });
-            }
+            if (shutdown.signal.aborted) return await reply.send({ kind: 'server_shutdown' });
             return result.ok ? await reply.send(result.value) : await reply.code(statusForError(result.error.code)).send(result.error);
         } finally {
             reply.raw.off('close', leave);

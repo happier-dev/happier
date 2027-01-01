@@ -118,7 +118,7 @@ import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
 import { db } from '@/storage/db';
 import { jsonPathEquals } from '@/storage/jsonPathFilter';
 import type { RetentionV1 } from '@happier-dev/protocol/machines/managed/retentionV1';
-import { DEFAULT_MACHINE_UNUSED_RETENTION_MS_V1, resolveMachineRetentionNativeIntentV1, resolveMachineWakeNativeIntentV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
+import { DEFAULT_MACHINE_UNUSED_RETENTION_MS_V1, resolveHomeMadeMachineRetentionV1, resolveMachineRetentionNativeIntentV1, resolveMachineWakeNativeIntentV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
 import {
     MachineProvisionerObservationV1Schema,
     MachineProvisionerPowerResultV1Schema,
@@ -126,7 +126,7 @@ import {
 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { resolvePresenceTimeoutConfig } from '@/app/presence/timeout';
 import { MANAGED_SERVER_ENROLLMENT_IDENTITY_V1 } from '@happier-dev/protocol/machines/managed/enrollmentIdentityV1';
-import { readMachinePoolSpareComputers, takesMachinePoolWork } from '@/app/machines/pools/machinePoolPresetMembers';
+import { readMachinePoolSpareComputers, readMachinePoolWorkerRunId, takesMachinePoolWork } from '@/app/machines/pools/machinePoolPresetMembers';
 import { decideHostedMachineLifecycle, observedRunningAt, readHostedMachineActivity } from './hostedMachineLifecycleDecision';
 import { recordPrivateProvisionRenewalRefusalInTx, recordRenewedPrivateProvisionReceiptInTx, reportManagedStoppedObservationInTx, submitHomeManagedStopInTx, updateManagedHostedLifecycleInTx, withdrawHomeManagedStopInTx } from '@/app/machines/managed/managedMutations';
 import { warn } from '@/utils/logging/log';
@@ -469,7 +469,7 @@ async function reapHostedPresetOrphans(input: Readonly<{
             const ownedRun = run?.accountId === row.custodianAccountId ? run : undefined;
             const homeCreation = input.cancelledRunOnly ? undefined : admitted.homeCreation;
             const removalRequested = row.desired === 'delete' || row.creationState === 'canceled';
-            if (admitted.workflowRunId && !removalRequested) return;
+            if (admitted.workflowRunId && !removalRequested && !(row.machinePoolId && homeCreation?.errorCode)) return;
             const removed = !input.cancelledRunOnly && row.allocation === 'confirmed-absent'
                 && (row.desired === 'delete' || row.archivedAt !== null);
             if (!ownedRun && !removed && !(homeCreation && (homeCreation.errorCode || removalRequested))) return;
@@ -981,9 +981,16 @@ async function runHostedLifecycleSweep(input: Readonly<{
                 const machine = row.enrolledMachine;
                 // A person waits for a Run on it. Keeping it says nothing about how long they wait for a Happier that doesn't answer.
                 const endedScope = admission.creationScopeRetention?.endedAt !== undefined;
-                const retention: RetentionV1 = !endedScope && !isFunded && !machine.active && !isNeverReportedMachine(machine)
-                    && admission.homeCreation?.pending && readHeldRunStart(admission.homeCreation.agentStart)
-                    ? { kind: 'unused', afterMs: 0, effect: 'stop' } : projectManagedEffectiveRetention(row, admission);
+                const configuredRetention = projectManagedEffectiveRetention(row, admission);
+                let retention: RetentionV1 = configuredRetention;
+                if (!endedScope && !isFunded && !machine.active && !isNeverReportedMachine(machine)
+                    && admission.homeCreation?.pending && readHeldRunStart(admission.homeCreation.agentStart)) {
+                    retention = { kind: 'unused', afterMs: 0, effect: 'stop' };
+                } else if (isFunded && row.machinePoolId && admission.workflowRunId
+                    && configuredRetention.kind === 'until-delete' && isNeverReportedMachine(machine)) {
+                    // Keeping a Workflow's new computer running takes effect after its first daemon report.
+                    retention = resolveHomeMadeMachineRetentionV1(undefined, true);
+                }
                 const deletesEndedScope = endedScope && retention.kind === 'unused' && retention.effect === 'delete';
                 // Nothing to stop yet: the Run that claimed this stopped computer is starting it. It can report in before that
                 // start is recorded, and how long it was idle before says nothing about this Run.
@@ -1105,6 +1112,7 @@ async function runHostedLifecycleSweep(input: Readonly<{
                     }
                     if (decision.kind !== 'retain' && decision.reason === 'quiet' && retention.kind === 'unused' && row.machinePoolId && row.presetId
                         && takesMachinePoolWork(row.custodianAccountId, machine)
+                        && !readMachinePoolWorkerRunId(row.admittedInput)
                         // One whose stop was cut off is finished, not kept.
                         && admission.submittedEffect?.intent !== 'stop') {
                         const kept = `${row.machinePoolId}:${row.presetId}`;

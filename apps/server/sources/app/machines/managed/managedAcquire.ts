@@ -49,6 +49,9 @@ import {
     readManagedProjectionFactsInTx,
     resolveManagedDeclarationInTx,
 } from "./managedRows";
+import { readWorkflowStepSessionCreationKey } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
+import { acquireWorkflowRunOwnerPublicationLocksInTx } from '@/app/workflows/acquireWorkflowPublicationLocksInTx';
+import { readAdmittedWorkflowPoolFunding } from '@/app/automations/automationRunPresetPlacement';
 import { requireMachinePoolPresetPlaceInTx } from '../pools/machinePoolPresetMembers';
 import { hasMachinePresetAcquireCapacityInTx, requireCapturedMachinePresetAccessInTx, resolveMachinePresetForAcquireInTx, validateManagedLaunchInTx } from "./machinePresetService";
 import { sealHostedTeardownCopyDataKey } from './hostedMachineCleanup';
@@ -196,6 +199,7 @@ type ManagedAcquireParams = Readonly<{
     /** Installed controller selected a preset through its Machine policy on the verified Session child. */
     machinePolicySandbox?: true;
     workflowRunControllerId?: string;
+    workflowPoolWorker?: Readonly<{ runId: string; machineId: string }>;
     authentication?: TeamOperationAuthenticationContext;
     /** Original transport, derived by the route from its verified Workflow root. */
     workflowRoot?: ExternalActionRetainedWorkflowRootV1;
@@ -272,6 +276,18 @@ export async function admitScheduledManagedPresetInTx(tx: Tx, input: Readonly<{ 
                 controller } },
     }, { tx, selected });
     return result.machine.id;
+}
+
+export async function admitWorkflowPoolWorker(params: Readonly<{
+    accountId: string; runId: string; machineId: string; requestId: string; poolId: string;
+    preset: { homeId: string; id: string; revision: number };
+}>): Promise<ManagedAcquireAdmissionResult> {
+    return await admitManagedAcquireWithScope({
+        requesterAccountId: params.accountId, custodianAccountId: params.accountId, homeCreation: { required: true },
+        workflowPoolWorker: { runId: params.runId, machineId: params.machineId },
+        input: { requestId: params.requestId, continuationPresent: false,
+            input: { selection: { kind: 'preset', ...params.preset, poolId: params.poolId } } },
+    });
 }
 
 async function admitManagedAcquireWithScope(params: ManagedAcquireParams & Readonly<{
@@ -358,6 +374,24 @@ async function admitManagedAcquireWithScope(params: ManagedAcquireParams & Reado
         const claim = params.workflowRunControllerId
             ? workflowRunSandboxClaimWhere(request.requestId, params.requesterAccountId, params.workflowRunControllerId)
             : undefined;
+        const poolWorker = params.workflowPoolWorker;
+        const readPoolWorkerRun = async (tx: Tx) => poolWorker && await tx.automationRun.findFirst({
+            where: { ...workflowRunSandboxClaimWhere(poolWorker.runId, params.requesterAccountId, poolWorker.machineId),
+                workflowInvocations: { none: { parentRecordId: null, lifecycle: 'cancel_requested' } } },
+            select: { admittedPresetPlacement: true },
+        });
+        const requirePoolWorkerRun = async (tx: Tx) => {
+            if (!poolWorker) return;
+            const run = await readPoolWorkerRun(tx);
+            const invocationId = request.requestId.slice(readWorkflowStepSessionCreationKey(poolWorker.runId, '').length);
+            if (!run || readWorkflowStepSessionCreationKey(poolWorker.runId, invocationId) !== request.requestId
+                || !await tx.workflowRunInvocation.findFirst({
+                    where: { id: invocationId, runId: poolWorker.runId, parentRecordId: { not: null },
+                        lifecycle: { in: ['pending', 'waiting_for_capacity', 'admitting'] } },
+                    select: { id: true },
+                })) throw new ManagedMachineError('permission_denied');
+            return readAdmittedWorkflowPoolFunding(run.admittedPresetPlacement);
+        };
         const existingAdmission = async (tx: Tx) => {
             await requireOneOffSetupMode(tx);
             const existing = await tx.managedMachine.findUnique({ where: { homeId_admittedActionRequestId: { homeId: review.homeId, admittedActionRequestId: request.requestId } } });
@@ -365,6 +399,9 @@ async function admitManagedAcquireWithScope(params: ManagedAcquireParams & Reado
                 where: { ...claim, managedCreationId: existing?.id ?? null }, select: { id: true },
             })) throw new ManagedMachineError('permission_denied');
             if (!existing) return null;
+            if (poolWorker && readManagedAdmissionState(existing.admittedInput).workflowRunId !== poolWorker.runId) {
+                throw new ManagedMachineError('request_conflict');
+            }
             if (existing.custodianAccountId !== params.custodianAccountId
                 || readManagedEnrollmentAccountId(existing) !== params.requesterAccountId) throw new ManagedMachineError("request_conflict");
             requireReviewedManagedOneOffEnrollment(existing);
@@ -398,6 +435,7 @@ async function admitManagedAcquireWithScope(params: ManagedAcquireParams & Reado
         const retained = scheduled || fundingTransaction ? undefined : await db.managedMachine.findUnique({ where: { homeId_admittedActionRequestId: { homeId: review.homeId, admittedActionRequestId: request.requestId } }, select: { id: true, ...(brokerRental ? { admittedInput: true } : {}) } });
         const replay = () => inReadSnapshot(async tx => {
             await requireManagedHomeInTx(tx, review.homeId);
+            await requirePoolWorkerRun(tx);
             const existing = await existingAdmission(tx);
             if (!existing) throw new ManagedMachineError("managed_not_found");
             return existing;
@@ -424,6 +462,10 @@ async function admitManagedAcquireWithScope(params: ManagedAcquireParams & Reado
             const attachmentDeclaration = attaching && declarationInput ? projection?.declarationFor(declarationInput) : undefined;
             await acquireManagedMachinePublicationAccountsInTx(tx, { controllerMachineId: review.controller?.machineId },
                 { intent: 'serializing', additionalAccountIds: [params.requesterAccountId, params.custodianAccountId] });
+            if (poolWorker) await acquireWorkflowRunOwnerPublicationLocksInTx(tx, {
+                accountId: params.requesterAccountId, runId: poolWorker.runId,
+            });
+            const poolFunding = await requirePoolWorkerRun(tx);
             if (!scheduled) await requireManagedControllerInTx(tx, { homeId: review.homeId, custodianAccountId: params.custodianAccountId, controller: review.controller });
             const existing = await existingAdmission(tx);
             if (existing) {
@@ -458,11 +500,16 @@ async function admitManagedAcquireWithScope(params: ManagedAcquireParams & Reado
                 if (selected.kind === "refused") throw new ManagedMachineError(selected.code);
                 if (selected.delegated && params.managedAcquireDelegation !== true && !admittedSessionPreset) throw new ManagedMachineError('permission_denied');
                 const machinePoolId = request.input.selection.poolId;
+                const fundedPreset = poolFunding?.poolId === machinePoolId && poolFunding?.homeId === review.homeId
+                    ? poolFunding?.presets.find(member => member.presetId === selected.preset.id) : undefined;
+                if (poolWorker && (!fundedPreset || selected.preset.owner.kind !== 'account'
+                    || selected.preset.owner.accountId !== params.requesterAccountId)) throw new ManagedMachineError('permission_denied');
                 const runStart = readManagedAcquireRunStartV1(params.homeCreation?.agentStart);
                 const handRunId = request.input.workflowRunId;
                 if (handRunId && (machinePoolId || keepReady || claim
                     || (runStart ? runStart.workflowRun.runId !== handRunId : request.continuationPresent))) throw new ManagedMachineError('invalid_request');
-                const workflowComputer = params.hostedPreset ? params.hostedWorkflowComputer
+                const workflowComputer = poolWorker && fundedPreset ? { runId: poolWorker.runId, effect: fundedPreset.effect }
+                    : params.hostedPreset ? params.hostedWorkflowComputer
                     : resolveWorkflowRunPresetMachine(selected.preset, machinePoolId || keepReady || claim
                         ? undefined : scheduled ? request.requestId : handRunId ?? runStart?.workflowRun.runId);
                 if (workflowComputer && handRunId && request.requestId !== deriveWorkflowReplacementId([
@@ -585,7 +632,7 @@ async function admitManagedAcquireWithScope(params: ManagedAcquireParams & Reado
                 // Nobody else makes a computer the Home provides, and it can't finish one for an encrypted Account.
                 if (!hostedContent && !brokerRental) requireControllerPresetFunding(presetContent.content);
                 const hostedPresetFacts = escrowCopy?.content ?? (hostedContent?.t === 'plain' ? hostedContent.v : undefined);
-                const homeProvided = homeFunding ?? (!privateAllocationId && hostedPresetFacts?.funding?.kind === 'home' ? hostedPresetFacts.funding : undefined);
+                const homeProvided = fundedPreset?.funding ?? homeFunding ?? (!privateAllocationId && hostedPresetFacts?.funding?.kind === 'home' ? hostedPresetFacts.funding : undefined);
                 if (homeProvided && !homeFunding && hostedContent?.t !== 'plain') throw new ManagedMachineError('acquisition_disabled');
                 const hostedProviderSecretRef = hostedPresetFacts?.hostedProviderSecretRef;
                 if (hostedProviderSecretRef) await acceptHostedTermsOptInInTx(tx, {
@@ -626,7 +673,7 @@ async function admitManagedAcquireWithScope(params: ManagedAcquireParams & Reado
                 if (homeStart && !homeFunding) {
                     const chosen = ManagedMachinePresetStoredContentV1Schema.parse(presetContent.content);
                     if (chosen.t !== 'plain') throw new ManagedMachineError('account_mode_mismatch');
-                    presetContent = { ...presetContent, content: homeComputerContent(chosen.v, homeStart.provider.launch) };
+                    presetContent = { ...presetContent, content: homeComputerContent(fundedPreset ? { ...chosen.v, funding: fundedPreset.funding } : chosen.v, homeStart.provider.launch) };
                 }
                 const presetContentOverride = escrowCopy ? { content: presetContent.content } : homeCreation ? undefined : requestedOverride;
                 // The reviewed Machine policy owns the lifetime of its shared-kept Session guest.

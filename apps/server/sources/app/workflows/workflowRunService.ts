@@ -81,8 +81,9 @@ import type { WorkflowRunUpdateKindV1 } from '@happier-dev/protocol/activity/web
 import type { ForwardWorkflowRunRevision } from '@/app/api/socket/workflowRunRevisionDispatcher';
 import type { WorkflowRunUpdateResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { submitRunAlert } from '@/app/activity/remoteAlerts/submitRunAlert';
-import { applyManagedCreationScopeEndInTx, bindManagedCreationScopeRetentionInTx, hasOwnBrokerComputerInTx, settleHeldRunStartInTx, validateManagedCreationBirthInTx } from '@/app/machines/managed/managedCreationBirth';
+import { applyManagedCreationScopeEndInTx, bindManagedCreationScopeRetentionInTx, endWorkflowPoolManagedCreationScopesInTx, hasOwnBrokerComputerInTx, settleHeldRunStartInTx, validateManagedCreationBirthInTx } from '@/app/machines/managed/managedCreationBirth';
 import { isServerFeatureEnabledForHome, type HomeConfigSource } from "@/app/features/catalog/serverFeatureGate";
+import { captureWorkflowPoolFundingInTx } from '@/app/machines/pools/machinePoolPresetMembers';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { buildMachineAdmissionFactsSelect, isMachineOwnedByAccountInTx, resolveEffectiveMachineAccessClassInTx, resolveMachineAdmissionFromFactsInTx } from '@/app/machines/machineAccess';
 import { withdrawWorkflowRunTasksInTx } from '@/app/session/pending/pendingMessageService';
@@ -623,9 +624,11 @@ async function markWorkflowRunChangedTx(
     const isReleased = run !== null && isReleasedAutomationRunState(run.state);
     // Interruption releases the computer to the preset's retention policy.
     if (run?.workflowCustodyState !== null && isReleased) {
+        const endedAt = (run.finishedAt ?? new Date()).getTime();
         await applyManagedCreationScopeEndInTx(tx, { managedId: run.managedCreationId, accountId,
-            source: { kind: 'run', source: { kind: 'workflow_run', runId } }, endedAt: (run.finishedAt ?? new Date()).getTime(),
+            source: { kind: 'run', source: { kind: 'workflow_run', runId } }, endedAt,
             cancelled: run.state === 'cancelled', failedBeforeStart: run.state === 'failed' && run.claimedByMachineId === null });
+        await endWorkflowPoolManagedCreationScopesInTx(tx, { runId, accountId, rootManagedId: run.managedCreationId, endedAt });
     }
     if (run?.workflowCustodyState !== null && isTerminal) {
         await invalidateRunFollowDestinationsInTx(tx, { kind: 'workflow_run', runId });
@@ -889,6 +892,17 @@ export async function admitWorkflowRunTx(tx: Tx, params: AdmitWorkflowRunInput, 
         }
         if (params.brokerRental && !rentalAdmission) throw new WorkflowRunServiceError('currentness_conflict');
         const rentalWorkflow = rentalAdmission?.kind === 'current' ? rentalAdmission.workflow : undefined;
+        const opened = mode === 'plain' ? openWorkflowAcceptedSnapshotStoredEnvelopeV1({
+            mode, binding: { v: 1, purpose: 'accepted_snapshot', accountId: params.accountId, runId: params.runId },
+            envelope: parseWorkflowStoredContentEnvelopeV1(params.acceptedEnvelope),
+        }) : undefined;
+        const accepted = opened?.kind === 'available' ? opened.content : undefined;
+        const poolPlacement = accepted?.workspaceTarget?.newSessionPlacement;
+        const driveReach = accepted?.authorization.machineDriveReach?.kind;
+        const canAddComputer = accepted && accepted.authorization.principal.kind !== 'api'
+            && driveReach !== 'machines' && driveReach !== 'own_machine';
+        const workflowPoolFunding = poolPlacement?.kind === 'pool' && canAddComputer ? await captureWorkflowPoolFundingInTx(tx,
+            { accountId: params.accountId, authentication: params.authentication }, poolPlacement) : undefined;
         const now = new Date();
         const { assignments: _omitAssignments, workflowInvocations: _omitInvocations, _count: _omitCount, ...workflowRunCreateScalarSelect } = workflowRunSelect;
         const createdScalarRow = await tx.automationRun.create({
@@ -912,6 +926,7 @@ export async function admitWorkflowRunTx(tx: Tx, params: AdmitWorkflowRunInput, 
                     scheduledAt: now,
                     dueAt: now,
                     ...subjectIndex,
+                    ...(workflowPoolFunding ? { admittedPresetPlacement: { workflowPoolFunding } } : {}),
                     workflowAcceptedSnapshotEnvelope: params.acceptedEnvelope,
                     workflowDisplaySummaryEnvelope: params.displayEnvelope ?? null,
                     workflowHasCleanup: params.hasCleanup ?? null,
@@ -5903,6 +5918,10 @@ export async function cancelWorkflowRunTx(
             contentRevision: { increment: 1 },
         },
     });
+    if (!settlesNow) {
+        await endWorkflowPoolManagedCreationScopesInTx(tx, { runId: current.id, accountId: params.accountId,
+            rootManagedId: current.managedCreationId, endedAt: now.getTime(), pendingOnly: true });
+    }
     // A held leaf owns no active input; cancellation closes it even while a
     // sibling's real Machine custody still needs reconciliation.
     await tx.workflowRunInvocation.updateMany({ where: { runId: params.runId, lifecycle: "waiting_for_review" },

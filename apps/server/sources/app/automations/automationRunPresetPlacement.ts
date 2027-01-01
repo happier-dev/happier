@@ -7,8 +7,25 @@ import { ManagedMachinePresetStoredContentV1Schema } from '@happier-dev/protocol
 import type { ManagedMachinePresetV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows';
 import { z } from 'zod';
+import { HomeComputerFundingV1Schema } from '@happier-dev/protocol/machines/managed/homeComputeV1';
 import type { AutomationRun, Prisma } from '@prisma/client';
 import type { AdmittedManagedPresetTarget } from '@/app/machines/managed/managedWake';
+
+const workflowPoolFunding = z.object({
+    homeId: z.string(),
+    poolId: z.string(),
+    presets: z.array(z.object({
+        presetId: z.string(),
+        funding: HomeComputerFundingV1Schema,
+        effect: z.enum(['keep', 'stop', 'delete']),
+    })),
+});
+export type AdmittedWorkflowPoolFunding = z.infer<typeof workflowPoolFunding>;
+
+export function readAdmittedWorkflowPoolFunding(document: unknown): AdmittedWorkflowPoolFunding | undefined {
+    if (typeof document !== 'object' || document === null || !('workflowPoolFunding' in document)) return;
+    return workflowPoolFunding.safeParse(document.workflowPoolFunding).data;
+}
 
 const presetPlacement = z.object({
     homeId: z.string(), presetId: z.string(), templateVersion: z.number().int().nonnegative().optional(),

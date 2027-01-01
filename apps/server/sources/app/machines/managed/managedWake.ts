@@ -1,3 +1,4 @@
+import { WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { projectMachineInstallationRecipient } from '@/app/machines/installationProof';
 import type { Prisma } from '@prisma/client';
 import {
@@ -268,7 +269,9 @@ export async function readEventWakeOutcome(input: EventWakeOutcomeLookup): Promi
 }
 
 /** The Home's worker carries this Start out like one from the computer's page; taking it back ends the caller's wait. */
-async function startHomeRunMachine(target: ManagedWakeTargetV1, actorAccountId: string, signal: AbortSignal): Promise<FiniteWakePreparation | null> {
+export async function startHomeRunMachine(target: Pick<ManagedWakeTargetV1, 'managedId' | 'homeId' | 'enrolledMachineId'>,
+    actorAccountId: string, signal: AbortSignal): Promise<FiniteWakePreparation | null> {
+    if (signal.aborted) return null;
     const row = await db.managedMachine.findUnique({ where: { id: target.managedId } });
     if (!row || !canHomeStartManagedMachine(row)) return null;
     const starting = row.desired === 'start' && row.desiredWhen === 'now';
@@ -603,6 +606,37 @@ function projectManagedWakeTarget(input: ManagedWakeTargetInput,
         && (binding.inspectionRequired || binding.homeStarting || input.acceptWhilePoweringOff && binding.poweringOff))) return undefined;
     return binding && hasManagedWakeAuthority(binding.controllerRole, binding.wakeOnAcceptedMessage, input.origin.kind, input.finiteActionId)
         ? ManagedWakeTargetV1Schema.parse({ ...binding.binding, origin: input.origin }) : undefined;
+}
+
+/** When the Workflow captured a payer, only that payer's funded computers can be woken here. */
+export async function readAdmittedWorkflowPoolWakeTargetsInTx(tx: Tx, input: Readonly<{
+    accountId: string; funding?: Readonly<{ homeId: string; teamId?: string }>; machineIds: readonly string[]; requestId: string;
+}>): Promise<Readonly<{ targets: Map<string, ManagedWakeTargetV1>; fundedMachineIds: ReadonlySet<string> }>> {
+    const targets = new Map<string, ManagedWakeTargetV1>();
+    const fundedMachineIds = new Set<string>();
+    const funding = input.funding;
+    if (!funding || input.machineIds.length === 0) return { targets, fundedMachineIds };
+    const requests = input.machineIds.map(machineId => ({ machineId, actorAccountId: input.accountId,
+        origin: { kind: 'finite-command' as const, actionRequestId: input.requestId }, finiteActionId: WORKFLOW_RUN_START_ACTION_ID_V1 }));
+    const bindings = await readManagedWakeTargetBindingsInTx(tx, requests, { requireWakeAvailability: true });
+    const managedIds = bindings.flatMap(binding => binding?.wakeState ? [binding.binding.managedId] : []);
+    if (managedIds.length === 0) return { targets, fundedMachineIds };
+    const leases = await tx.hostedSandboxLease.findMany({
+        where: { managedMachineId: { in: managedIds } },
+        select: { managedMachineId: true, accountId: true, teamId: true },
+    });
+    const byManagedId = new Map(leases.map(lease => [lease.managedMachineId, lease]));
+    for (const [index, binding] of bindings.entries()) {
+        if (!binding?.wakeState) continue;
+        const lease = byManagedId.get(binding.binding.managedId);
+        if (!lease) continue;
+        fundedMachineIds.add(binding.binding.enrolledMachineId);
+        if (binding.binding.homeId !== funding.homeId || binding.binding.controller
+            || lease.accountId !== input.accountId || lease.teamId !== (funding.teamId ?? null)) continue;
+        const target = projectManagedWakeTarget(requests[index]!, binding);
+        if (target) targets.set(target.enrolledMachineId, target);
+    }
+    return { targets, fundedMachineIds };
 }
 
 export async function resolveManagedWakeTargetInTx(tx: Tx, input: ManagedWakeTargetInput): Promise<ManagedWakeTargetV1 | undefined> {

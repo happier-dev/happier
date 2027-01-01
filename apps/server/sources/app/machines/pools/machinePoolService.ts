@@ -6,12 +6,19 @@ import { readMachineIrohEndpointAuthorityV1 } from '@happier-dev/protocol/machin
 import { serializePrivateLabelStoredV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
 import type { MachinePoolCreateInputV1, MachinePoolDeleteInputV1, MachinePoolDeleteOutputV1, MachinePoolDeleteReviewV1, MachinePoolErrorV1, MachinePoolPrivateViewV1, MachinePoolResolveInputV1, MachinePoolResolveResultV1, MachinePoolUpdateInputV1, MachinePoolWorkflowPlacementInputV1 } from '@happier-dev/protocol/machines/pools/v1';
 import { core } from 'zod/mini';
+import type { ManagedWakeTargetV1 } from '@happier-dev/protocol/machines/managed/managedIntentV1';
 
 import { acquireAccountChangePublicationLocksInTx, markAccountsChanged } from "@/app/changes/markAccountChanged";
 import { db, isPrismaUniqueConstraintError } from "@/storage/db";
 import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { isServerFeatureEnabledForHome, readHomeEffectiveEnv } from '@/app/features/catalog/serverFeatureGate';
+import { admitWorkflowPoolWorker, workflowRunSandboxClaimWhere } from '@/app/machines/managed/managedAcquire';
+import { readManagedAdmissionState } from '@/app/machines/managed/managedMachineProjection';
+import { ManagedMachineError } from '@/app/machines/managed/managedRows';
+import { readAdmittedWorkflowPoolFunding, type AdmittedWorkflowPoolFunding } from '@/app/automations/automationRunPresetPlacement';
+import { SandboxCreditError } from '@/app/sandboxes/sandboxLedger';
+import { readAdmittedWorkflowPoolWakeTargetsInTx, startHomeRunMachine } from '@/app/machines/managed/managedWake';
 import { loadHomeCompute } from '@/app/sandboxes/homeComputeProviders';
 import { readMachineIdsMadeForOneRunInTx, resolveEffectiveMachineAccessClassesInTx } from '@/app/machines/machineAccess';
 import { readActiveTeamMembershipsInTx } from '@/app/teams/actorContext';
@@ -31,7 +38,7 @@ import { machinePoolComputersV1 } from "@happier-dev/protocol/machines/pools";
 import { acquireTeamCredentialBrokerPoolAdmissionInTx, clearTeamCredentialBrokerPoolReferencesInTx, readTeamCredentialBrokerPoolReferenceSummaryInTx } from "@/app/teams/credentials/resourceBrokerPoolLifecycle";
 import { acquireMachinePoolMutationFenceInTx } from "./machinePoolMutationFence";
 import { readPoolMemberIneligibility, validateMachinePoolMembersInTx } from './machinePoolMemberAdmission';
-import { takesMachinePoolWork, validateMachinePoolPresetMembersInTx } from './machinePoolPresetMembers';
+import { readMachinePoolWorkerRunId, takesMachinePoolWork, validateMachinePoolPresetMembersInTx } from './machinePoolPresetMembers';
 import { readActiveSessionCountsInTx, readWakeablePressMachineIdsInTx, selectMachinePoolSessionComputerInTx, selectMachinePoolSessionComputersInTx } from './machinePoolSessionPlacement';
 import { canReadMachinePoolTeamInTx, canSetMachinePoolAudienceInTx, CUSTODIAN_POOL_ACCESS, TEAM_POOL_ACCESS, machinePoolAudience, readableMachinePoolTeamsInTx,
     readMachinePoolPublicationAudienceInTx, resolveMachinePoolAccessInTx, readScopedMachinePoolRelationInTx, type MachinePoolActor, type MachinePoolIdentity } from './machinePoolAccess';
@@ -57,7 +64,7 @@ const poolAggregate = {
         startedMachines: {
             where: { archivedAt: null, allocation: { not: 'confirmed-absent' }, enrolledMachineId: { not: null } },
             select: {
-                presetId: true, desired: true, desiredWhen: true,
+                presetId: true, desired: true, desiredWhen: true, admittedInput: true,
                 enrolledMachine: { select: { id: true, accountId: true, kind: true, revokedAt: true, replacedByMachineId: true, accessClass: true } },
             },
         },
@@ -786,6 +793,9 @@ type MachinePoolPlacementCaller = Readonly<{
 type MachinePoolResolveRequest = MachinePoolPlacementCaller & Readonly<{
     input: MachinePoolResolveInputV1;
     existingOnly?: boolean;
+    workflowRunId?: string;
+    workflowFunding?: AdmittedWorkflowPoolFunding;
+    wakeTargets?: Map<string, ManagedWakeTargetV1>;
 }>;
 
 export async function resolveMachinePool(params: MachinePoolResolveRequest): Promise<PoolResult<MachinePoolResolveResultV1>> {
@@ -795,19 +805,86 @@ export async function resolveMachinePool(params: MachinePoolResolveRequest): Pro
 
 export async function placeWorkflowPoolSessions(params: MachinePoolPlacementCaller & Readonly<{
     input: MachinePoolWorkflowPlacementInputV1;
+    io: MachineDaemonPresenceSocketServer;
     signal: AbortSignal;
 }>): Promise<PoolResult<{ kind: 'changed' } | { kind: 'server_shutdown' }
     | { kind: 'selected'; results: MachinePoolResolveResultV1[] }>> {
     const { input, signal } = params;
+    const workflowWorker = { runId: input.runId, machineId: input.publisherMachineId };
+    const run = await db.automationRun.findFirst({
+        where: workflowRunSandboxClaimWhere(workflowWorker.runId, params.accountId, workflowWorker.machineId),
+        select: { admittedPresetPlacement: true },
+    });
+    if (!run) return { ok: false, error: { code: 'pool_not_found' } };
+    const admittedFunding = readAdmittedWorkflowPoolFunding(run.admittedPresetPlacement);
+    const workflowFunding = admittedFunding?.poolId === input.poolId && input.allowedMachineIds === undefined ? admittedFunding : undefined;
     while (!signal.aborted) {
-        const result = await resolveMachinePoolComputers({
-            ...params,
+        const wakeTargets = new Map<string, ManagedWakeTargetV1>();
+        const placement = {
+            ...params, wakeTargets,
             input: { purpose: 'workflow', startOrigin: 'automatic', poolId: input.poolId, requestKey: 'workflow-placement',
                 ...(input.allowedMachineIds !== undefined ? { allowedMachineIds: input.allowedMachineIds } : {}) },
-            existingOnly: true,
+            existingOnly: !workflowFunding,
+            workflowRunId: workflowWorker.runId,
+            workflowFunding,
             requestKeys: input.operation === 'select' ? input.requestKeys : [],
-            ...(input.operation === 'wait' ? { wait: { blockers: input.blockers, committed: input.committed, signal } } : {}),
-        });
+            ...(input.operation === 'wait' ? { wait: { blockers: input.blockers, code: input.code, committed: input.committed, signal } } : {}),
+        } satisfies Parameters<typeof resolveMachinePoolComputers>[0];
+        let result = await resolveMachinePoolComputers(placement);
+        if (result.ok && input.operation === 'select' && workflowFunding) {
+            const index = result.value.findIndex(choice => choice.kind !== 'resolved');
+            // A committed allocation is looked up by the same step key even when
+            // the pool has since gained room, or a preset's revision has changed.
+            const retained = await db.managedMachine.findMany({
+                where: { homeId: workflowFunding.homeId, machinePoolId: input.poolId, custodianAccountId: params.accountId,
+                    admittedActionRequestId: { in: input.requestKeys.slice(0, index === -1 ? result.value.length : index + 1) } },
+                select: { id: true, admittedInput: true, admittedActionRequestId: true },
+            });
+            const retainedByKey = new Map(retained.flatMap(row =>
+                readManagedAdmissionState(row.admittedInput).workflowRunId === workflowWorker.runId
+                    ? [[row.admittedActionRequestId, row.id] as const] : []));
+            const replayIndex = input.requestKeys.findIndex(requestId => retainedByKey.has(requestId));
+            const chosenIndex = replayIndex === -1 ? index : replayIndex;
+            const choice = result.value[chosenIndex];
+            const requestId = input.requestKeys[chosenIndex];
+            let managedId = retainedByKey.get(requestId);
+            if (!managedId && choice?.kind === 'start_preset') {
+                try {
+                    const admitted = await admitWorkflowPoolWorker({
+                        ...workflowWorker, accountId: params.accountId, requestId, poolId: input.poolId, preset: choice.preset,
+                    });
+                    managedId = admitted.machine.id;
+                } catch (error) {
+                    if (!(error instanceof ManagedMachineError || error instanceof SandboxCreditError)) throw error;
+                    result = await resolveMachinePoolComputers({ ...placement, existingOnly: true, capacityRefusal: error.code });
+                }
+            }
+            if (managedId && result.ok) {
+                const worker = await waitForWorkflowPoolWorker(params.io, params.accountId, managedId, signal);
+                if (signal.aborted) break;
+                if (worker && 'code' in worker) {
+                    result = { ok: true, value: [...result.value.slice(0, chosenIndex),
+                        { kind: 'unavailable', poolId: input.poolId, reason: 'managed_setup_failed', code: worker.code }] };
+                } else {
+                    result = await resolveMachinePoolComputers({ ...placement, existingOnly: true,
+                        ...(worker ? { admittedWorker: { requestId, machineId: worker.machineId } } : {}) });
+                }
+            }
+        }
+        if (result.ok && input.operation === 'select' && wakeTargets.size > 0) {
+            for (const choice of result.value) {
+                const target = choice.kind === 'resolved' ? wakeTargets.get(choice.machineId) : undefined;
+                if (!target) continue;
+                const wake = await startHomeRunMachine(target, params.accountId, signal);
+                const worker = wake?.kind === 'ready' ? await waitForWorkflowPoolWorker(params.io, params.accountId, target.managedId, signal, true) : undefined;
+                if (worker && 'machineId' in worker) continue;
+                const connected = await resolveMachinePoolComputers({ ...placement, existingOnly: true, wakeTargets: undefined });
+                if (!connected.ok) return connected;
+                result = connected;
+                break;
+            }
+        }
+        if (signal.aborted) break;
         if (!result.ok) {
             // A committed hold reopens at Home after a Pool/access change, so the lead
             // never treats removal or a definition edit as room on its recorded computer.
@@ -820,9 +897,56 @@ export async function placeWorkflowPoolSessions(params: MachinePoolPlacementCall
     return { ok: true, value: { kind: 'server_shutdown' } };
 }
 
+async function waitForWorkflowPoolWorker(io: MachineDaemonPresenceSocketServer, accountId: string, managedId: string,
+    signal: AbortSignal, waking?: true): Promise<{ machineId: string } | { code: string } | undefined> {
+    let wake = Promise.withResolvers<void>();
+    let observedMachineId: string | null = null;
+    let releaseJoin: (() => void) | undefined;
+    const changed = () => wake.resolve();
+    const releaseChanges = eventRouter.onAccountChangeDelivery(accountId, delivery => {
+        const { entityIds } = delivery.payload.body;
+        if (delivery.rows?.some(row => row.entityId === managedId || row.entityId === observedMachineId)
+            ?? (Array.isArray(entityIds) && entityIds.some(id => id === managedId || id === observedMachineId))) changed();
+    });
+    signal.addEventListener('abort', changed, { once: true });
+    try {
+        while (!signal.aborted) {
+            const next = wake.promise;
+            const row = await db.managedMachine.findUnique({ where: { id: managedId }, select: {
+                creationState: true, desired: true, enrolledMachineId: true, admittedInput: true,
+            } });
+            if (!row || row.creationState === 'canceled') return;
+            const { homeCreation, refusedStart } = readManagedAdmissionState(row.admittedInput);
+            if (!waking && homeCreation?.errorCode) return { code: homeCreation.errorCode };
+            if (row.creationState !== 'active' || row.desired !== 'start') {
+                return waking ? undefined : { code: refusedStart?.errorCode ?? 'provider_unavailable' };
+            }
+            const machineId = row.enrolledMachineId;
+            if (machineId && machineId !== observedMachineId) {
+                observedMachineId = machineId;
+                releaseJoin?.();
+                releaseJoin = subscribeToSocketRoomJoins(io, getMachineSocketRoom(accountId, machineId), changed);
+            }
+            if (machineId && classifyMachineDaemonPresence(await getMachineDaemonPresenceInventory({
+                io, accountId, machineIds: [machineId],
+            }), machineId) === 'connected') return { machineId };
+            if (!homeCreation?.pending && !machineId) return;
+            await next;
+            wake = Promise.withResolvers<void>();
+        }
+    } finally {
+        releaseJoin?.();
+        releaseChanges();
+        signal.removeEventListener('abort', changed);
+    }
+}
+
 async function resolveMachinePoolComputers(params: MachinePoolResolveRequest & Readonly<{
     requestKeys: readonly string[];
-    wait?: Readonly<{ blockers: Extract<MachinePoolWorkflowPlacementInputV1, { operation: 'wait' }>['blockers']; committed?: true; signal: AbortSignal }>;
+    admittedWorker?: Readonly<{ requestId: string; machineId: string }>;
+    capacityRefusal?: ManagedMachineError['code'];
+    checkFunding?: true;
+    wait?: Readonly<Pick<Extract<MachinePoolWorkflowPlacementInputV1, { operation: 'wait' }>, 'blockers' | 'code' | 'committed'> & { signal: AbortSignal }>;
 }>): Promise<PoolResult<MachinePoolResolveResultV1[]>> {
     const outcome = (value: MachinePoolResolveResultV1) => ({ ok: true as const, value: [value] });
     // Connected workers need exact target status from the Action caller.
@@ -851,12 +975,17 @@ async function resolveMachinePoolComputers(params: MachinePoolResolveRequest & R
         return outcome({ kind: "unavailable", poolId,
             reason: pressPurpose ? "no_available_machine" : "empty" });
     }
+    const scopedWorkers = new Map(stored.startedMachines.flatMap(row => {
+        const runId = readMachinePoolWorkerRunId(row.admittedInput);
+        return row.enrolledMachine && runId ? [[row.enrolledMachine.id, runId] as const] : [];
+    }));
     const computers = [
         ...machines.map(({ machineId, priorityTier, enabled, machine }) => ({ machineId, priorityTier, enabled, machine, deleting: false, presetId: undefined })),
         ...presets.flatMap(({ presetId, priorityTier, enabled }) => startedPoolMachines(stored, presetId)
             .map(started => ({ ...started, presetId, priorityTier, enabled }))),
         // One that serves only the Run it was made for takes no other work. Its place still counts toward the maximum.
-    ].filter(({ machineId, machine }) => (!allowedMachineIds || allowedMachineIds.has(machineId))
+    ].filter(({ machineId, machine }) => (!scopedWorkers.has(machineId) || scopedWorkers.get(machineId) === params.workflowRunId)
+        && (!allowedMachineIds || allowedMachineIds.has(machineId))
         && (pressPurpose ? machine.accountId === stored.accountId : takesMachinePoolWork(params.accountId, machine)));
     const pressAccess = pressPurpose === undefined ? undefined : await inReadSnapshot(async tx => {
         const ids = computers.filter(({ machine, deleting }) => !deleting && !readPoolMemberIneligibility(machine)).map(member => member.machineId);
@@ -874,6 +1003,17 @@ async function resolveMachinePoolComputers(params: MachinePoolResolveRequest & R
     const pressureLimits = {
         ...(stored.maximumCpuBusyPercent === null ? {} : { maximumCpuBusyPercent: stored.maximumCpuBusyPercent }),
         ...(stored.minimumFreeMemoryPercent === null ? {} : { minimumFreeMemoryPercent: stored.minimumFreeMemoryPercent }),
+    };
+    const readWorkflowWakeable = async (tx: Tx, machineIds: readonly string[]) => {
+        const funding = params.workflowFunding;
+        const { targets, fundedMachineIds } = await readAdmittedWorkflowPoolWakeTargetsInTx(tx, {
+            accountId: params.accountId, funding: funding && { homeId: funding.homeId, teamId: funding.presets[0]?.funding.teamId },
+            machineIds, requestId: params.requestKeys[0] ?? params.input.requestKey,
+        });
+        for (const [machineId, target] of targets) params.wakeTargets?.set(machineId, target);
+        const existing = await readWakeablePressMachineIdsInTx(tx, params.accountId,
+            machineIds.filter(machineId => !fundedMachineIds.has(machineId)), 'workflow');
+        return new Set([...targets.keys(), ...existing]);
     };
     if (params.wait && 'io' in params) {
         const { wait, io } = params;
@@ -897,7 +1037,8 @@ async function resolveMachinePoolComputers(params: MachinePoolResolveRequest & R
         const canReachAny = async (presence: MachineDaemonPresenceInventory, machineIds: readonly string[]) => {
             if (machineIds.some(machineId => classifyMachineDaemonPresence(presence, machineId) === 'connected')) return true;
             return pressPurpose !== undefined && machineIds.length > 0 && (await inReadSnapshot(tx =>
-                readWakeablePressMachineIdsInTx(tx, params.accountId, machineIds, pressPurpose))).size > 0;
+                params.workflowRunId ? readWorkflowWakeable(tx, machineIds)
+                    : readWakeablePressMachineIdsInTx(tx, params.accountId, machineIds, pressPurpose))).size > 0;
         };
         let recheckEligibility = false;
         let pendingChange: 'machine' | 'session' | undefined = 'machine';
@@ -912,6 +1053,7 @@ async function resolveMachinePoolComputers(params: MachinePoolResolveRequest & R
             done();
         };
         const releaseChanges = eventRouter.onAccountChangeDelivery(params.accountId, delivery => {
+            if (wait.code) done();
             const { body } = delivery.payload;
             if (delivery.rows?.some(row => row.kind === 'machinePool' && row.entityId === poolId)
                 ?? (Array.isArray(body.changeKinds) && body.changeKinds.includes('machinePool'))) eligibilityChanged();
@@ -936,7 +1078,13 @@ async function resolveMachinePoolComputers(params: MachinePoolResolveRequest & R
         let observation: Awaited<ReturnType<typeof observeMachinePoolPressure>> | undefined;
         try {
             if (wait.signal.aborted) return { ok: true, value: [] };
-            if (otherIds.length > 0) {
+            if (wait.code && !finished) {
+                // A hold or pool slot may have been released while the coordinator was opening the wait.
+                const probe = await resolveMachinePoolComputers({ ...params, wait: undefined,
+                    wakeTargets: undefined, requestKeys: [params.input.requestKey], checkFunding: true });
+                if (!probe.ok || probe.value[0]?.kind !== 'waiting_for_capacity' || probe.value[0].code !== wait.code) done();
+            }
+            if (otherIds.length > 0 && !wait.code) {
                 // A computer may have joined between selection and subscribing.
                 const presence = await getMachineDaemonPresenceInventory({ ...presenceTarget, io, machineIds: otherIds });
                 if (presence.state !== 'unavailable' && presence.machineIds.size > 0) done();
@@ -1023,7 +1171,7 @@ async function resolveMachinePoolComputers(params: MachinePoolResolveRequest & R
     }
     const localRepositoryMachineIds = locality === undefined ? undefined
         : new Set(locality);
-    const env = presets.length > 0 && !existingOnly ? await readHomeEffectiveEnv({ request: params.request }) : undefined;
+    const env = presets.length > 0 && !existingOnly && (!params.workflowFunding || params.checkFunding) ? await readHomeEffectiveEnv({ request: params.request }) : undefined;
     const home = env ? await loadHomeCompute(env, true).catch((error: unknown) => {
         // Invalid provider settings leave the funded start decision to admission. Own computers remain usable.
         if (error instanceof core.$ZodError) return undefined;
@@ -1032,9 +1180,15 @@ async function resolveMachinePoolComputers(params: MachinePoolResolveRequest & R
     const homeCompute = home && env ? { env, home } : undefined;
     const { startOrigin, repository } = params.input;
     const selected = await inReadSnapshot(tx => selectMachinePoolSessionComputersInTx(tx, {
-        ...placement, requestKeys: params.requestKeys, repositoryPresentMachineIds: localRepositoryMachineIds,
+        ...placement, requestKeys: params.requestKeys, admittedWorker: params.admittedWorker,
+        repositoryPresentMachineIds: localRepositoryMachineIds,
         startOrigin, fullMachineIds: pressure?.fullMachineIds, disconnectedWorkflowMemberIds,
         existingOnly, homeCompute, connectedOnly,
+        workflowWakeable: params.workflowRunId ? machineIds => params.wakeTargets || params.checkFunding
+            ? readWorkflowWakeable(tx, machineIds) : Promise.resolve(new Set<string>()) : undefined,
+        fundedPresetIds: params.workflowFunding && new Set(params.workflowFunding.presets.map(member => member.presetId)),
+        fundingCheck: params.checkFunding ? params.workflowFunding : undefined,
+        capacityRefusal: params.capacityRefusal,
     }));
     return { ok: true, value: selected.map(choice => choice.kind !== 'resolved' ? choice : { ...choice,
         ...(localRepositoryMachineIds !== undefined

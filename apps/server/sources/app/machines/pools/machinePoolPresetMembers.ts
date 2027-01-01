@@ -14,6 +14,7 @@ import { isComputePolicyRefusal, planHomeComputerStartInTx, type HomeCompute } f
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { db } from '@/storage/db';
 import type { Tx } from '@/storage/inTx';
+import type { AdmittedWorkflowPoolFunding } from '@/app/automations/automationRunPresetPlacement';
 import type { MachinePoolActor } from './machinePoolAccess';
 
 /** A saved setup this person can see and that isn't archived: their own, or one of a Team they have a seat in. */
@@ -23,6 +24,29 @@ export async function readMachinePoolPresetInTx(tx: Tx, actor: MachinePoolActor,
     const read = await getMachinePresetInTx(tx, { accountId: actor.accountId, authentication: actor.authentication,
         input: { homeId, id: presetId }, includeLastUsedAt: false });
     return read.kind === 'found' && read.preset.archivedAt === undefined ? read.preset : undefined;
+}
+
+/** A pool owned by the requester can use its own Home-funded presets at Run admission. */
+export async function captureWorkflowPoolFundingInTx(tx: Tx, actor: MachinePoolActor,
+    placement: Readonly<{ homeId: string; poolId: string }>): Promise<AdmittedWorkflowPoolFunding | undefined> {
+    if (placement.homeId !== await readCurrentServerIdentityId(process.env, tx)) return;
+    const pool = await tx.machinePool.findFirst({
+        where: { id: placement.poolId, accountId: actor.accountId },
+        select: { presetMembers: { where: { enabled: true }, orderBy: [{ priorityTier: 'asc' }, { presetId: 'asc' }],
+            select: { presetId: true } } },
+    });
+    const presets: AdmittedWorkflowPoolFunding['presets'] = [];
+    for (const member of pool?.presetMembers ?? []) {
+        const preset = await readMachinePoolPresetInTx(tx, actor, member.presetId);
+        if (!preset || !isHomeManagedPreset(preset) || preset.owner.kind !== 'account' || preset.owner.accountId !== actor.accountId) continue;
+        const content = ManagedMachinePresetStoredContentV1Schema.safeParse(preset.content).data;
+        if (content?.t !== 'plain' || content.v.funding?.kind !== 'home') continue;
+        const funding = content.v.funding;
+        const first = presets[0];
+        if (first && first.funding.teamId !== funding.teamId) continue;
+        presets.push({ presetId: preset.id, funding, effect: preset.workflowRunEndEffect ?? 'keep' });
+    }
+    if (presets.length > 0) return { ...placement, presets };
 }
 
 /** New or re-enabled setups need access now. A saved one keeps its place, so an unrelated edit never drops it. */
@@ -55,6 +79,13 @@ export function takesMachinePoolWork(accountId: string, machine: Readonly<{ acco
     return machine.accountId !== accountId || machine.accessClass !== 'restricted';
 }
 
+export function readMachinePoolWorkerRunId(admittedInput: unknown): string | undefined {
+    const retention = readManagedAdmissionState(admittedInput).creationScopeRetention;
+    const source = retention?.source;
+    return retention?.endedAt === undefined && source?.kind === 'run' && source.source.kind === 'workflow_run'
+        ? source.source.runId : undefined;
+}
+
 /** How many quiet computers of a Pool's setup may stop now: all of them, unless the Pool keeps some ready. */
 export async function readMachinePoolSpareComputers(poolId: string, presetId: string): Promise<number> {
     const member = await db.machinePoolPresetMember.findFirst({ where: { poolId, presetId, preset: { archivedAt: null } },
@@ -64,6 +95,7 @@ export async function readMachinePoolSpareComputers(poolId: string, presetId: st
         desired: 'start', enrolledMachine: { active: true } }, select: { observation: true, admittedInput: true,
             enrolledMachine: { select: { accountId: true, accessClass: true } } } });
     const ready = started.filter(row => row.enrolledMachine && takesMachinePoolWork(member.pool.accountId, row.enrolledMachine)
+        && !readMachinePoolWorkerRunId(row.admittedInput)
         && !isManagedMachineObservedAsleep(row)
         && readManagedAdmissionState(row.admittedInput).submittedEffect?.intent !== 'stop');
     return ready.length - member.keepReadyMachines;
@@ -71,7 +103,7 @@ export async function readMachinePoolSpareComputers(poolId: string, presetId: st
 
 /** The setup when a new computer can start from it now, else the refusal of the owner that decided against it: the Pool's own maximum or the setup's. */
 export async function resolveMachinePoolPresetStartInTx(tx: Tx, actor: MachinePoolActor, member: Readonly<{
-    poolId: string; presetId: string; maximumMachines: number; homeCompute?: Readonly<{ home: HomeCompute; env: NodeJS.ProcessEnv }>;
+    poolId: string; presetId: string; maximumMachines: number; fundingCheck?: AdmittedWorkflowPoolFunding; homeCompute?: Readonly<{ home: HomeCompute; env: NodeJS.ProcessEnv }>;
 }>): Promise<ManagedMachinePresetV1 | ManagedMachineError['code'] | 'maximum_reached'> {
     const preset = await readMachinePoolPresetInTx(tx, actor, member.presetId);
     if (!preset) return 'preset_not_found';
@@ -89,12 +121,14 @@ export async function resolveMachinePoolPresetStartInTx(tx: Tx, actor: MachinePo
         if (start.kind === 'ready') {
             if (member.homeCompute && isHomeManagedPreset(start.preset)) {
                 const content = ManagedMachinePresetStoredContentV1Schema.safeParse(start.presetContent.content).data;
-                if (content?.t === 'plain' && content.v.funding?.kind === 'home') {
+                const funding = member.fundingCheck ? member.fundingCheck.presets.find(entry => entry.presetId === preset.id)?.funding
+                    : content?.t === 'plain' && content.v.funding?.kind === 'home' ? content.v.funding : undefined;
+                if (funding) {
                     const { home, env } = member.homeCompute;
-                    const plan = await planHomeComputerStartInTx(tx, home, {
-                        ...content.v.funding, accountId: actor.accountId, env, now: new Date(), mode: 'placement',
-                    });
-                    if (plan.kind === 'count_reached' || (plan.kind === 'refused' && isComputePolicyRefusal(plan.error.code))) return plan.error.code;
+                    const plan = await planHomeComputerStartInTx(tx, home, { ...funding, accountId: actor.accountId, env,
+                        now: new Date(), mode: 'placement' });
+                    if (plan.kind === 'count_reached' || (plan.kind === 'refused'
+                        && (member.fundingCheck || isComputePolicyRefusal(plan.error.code)))) return plan.error.code;
                 }
             }
             return start.preset;
@@ -122,9 +156,10 @@ export async function requireMachinePoolPresetPlaceInTx(tx: Tx, input: Readonly<
         if (member.keepReadyMachines === 0) throw new ManagedMachineError(POOL_KEEP_READY_MET);
         const kept = await tx.managedMachine.findMany({
             where: keptPoolMachines(input.poolId, input.presetId),
-            select: { enrolledMachine: { select: { accountId: true, accessClass: true } } },
+            select: { admittedInput: true, enrolledMachine: { select: { accountId: true, accessClass: true } } },
         });
-        const filling = kept.filter(({ enrolledMachine }) => !enrolledMachine || takesMachinePoolWork(input.accountId, enrolledMachine));
+        const filling = kept.filter(({ admittedInput, enrolledMachine }) => !readMachinePoolWorkerRunId(admittedInput)
+            && (!enrolledMachine || takesMachinePoolWork(input.accountId, enrolledMachine)));
         if (filling.length >= member.keepReadyMachines) throw new ManagedMachineError(POOL_KEEP_READY_MET);
         if (kept.length >= member.maximumMachines) throw new ManagedMachineError('preset_limit_reached');
     } else if (await countMachinePoolPresetMachinesInTx(tx, input.poolId, input.presetId) >= member.maximumMachines) {

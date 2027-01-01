@@ -1,4 +1,4 @@
-import { nativeLaunchBoundary, deliverMuseToSshGuest, startWorkflowWithSelectedFreshSession } from './composedWorkflowHarnessCases.composed.testkit';
+import { nativeLaunchBoundary, deliverMuseToSshGuest, installPoolPublisherFixture, startWorkflowWithSelectedFreshSession } from './composedWorkflowHarnessCases.composed.testkit';
 import { deriveWorkflowSessionInputLocalIdV2 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import type { MachinePoolCapacityWaitV1 } from '@happier-dev/protocol/machines/pools/v1';
 import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/spawnSession';
@@ -13,6 +13,7 @@ import { sealWorkflowRunRevisionStoredEnvelopeV1 } from '@happier-dev/protocol/w
 import { accountId, agentTarget, authorization, authorizedConversations, createDirectRunKeyFixture, currentness, freshSessionCreationTags, freshSessionRecords, leafLabel, machineId, openRowProgress, projectDirectory, readSessionReadiness, retainedConversationDefaults, rowFor, sealDirectAccepted, sessionChanges, sessionId, sessionInputBoundary, sessionReadiness, step, unexpectedWorkflowDefinitions, workflowDaemonProcess, writeSessionReadiness } from './composedWorkflowHarness.composed.testkit';
 import { type WorkflowRunUpdateResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { workflowRunRevisionRecordIdV1, type WorkflowRunRevisionAdmittedSubmissionV1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
+import { MachinePoolWorkflowPlacementInputV1Schema } from '@happier-dev/protocol/machines/pools/v1';
 import { spawn } from 'node:child_process';
 import * as fsPromises from 'node:fs/promises';
 import { writeFile } from 'node:fs/promises';
@@ -743,13 +744,18 @@ it.each(['ui', 'rpc', 'mcp', 'api'] as const)('uses the admitted %s starter for 
   const events: string[] = [];
   let room = false;
   const placement = { kind: 'resolved', poolId, machineId, priorityTier: 0 };
-  vi.mocked(axios.post).mockImplementation(async (url, body) => {
+  await installPoolPublisherFixture();
+  vi.mocked(axios.post).mockImplementation(async (url, body, config) => {
     if (String(url).endsWith('/v1/machines/pools/resolve')) {
       events.push('press');
       return { status: 200, data: placement };
     }
     if (!String(url).endsWith('/v1/machines/pools/workflow-placement')) return await writeSessionReadiness(String(url), body);
-    if (body.operation === 'select') {
+    const input = MachinePoolWorkflowPlacementInputV1Schema.parse(body);
+    expect(input).toMatchObject({ runId, publisherMachineId: machineId, poolId });
+    expect(config?.headers).toHaveProperty('x-happier-plugin-installation-manifest-publisher', 'fixture-proof');
+    if (input.operation === 'select') {
+      expect(input.requestKeys).toEqual([expect.stringMatching(`^workflow:${runId}:`)]);
       events.push('select');
       const result = room ? placement : { kind: 'waiting_for_capacity', poolId, blockers: [{ machineId, reason: 'machine_busy' }] };
       return { status: 200, data: { kind: 'selected', results: [result] } };
@@ -806,9 +812,9 @@ it.each(['ui', 'rpc', 'mcp', 'api'] as const)('uses the admitted %s starter for 
   }
 });
 
-
 it.each(['Try again', 'automatic retry', 'Try again after the Agent exits'] as const)(
 'starts exactly one replacement Session on the receiver after %s', async retryMode => {
+  await installPoolPublisherFixture();
   const directory = await projectDirectory();
   const runId = randomUUID();
   const receiver = 'retry-receiver';
@@ -1006,6 +1012,7 @@ it.each([
   { count: 1, mode: 'plain', restart: false, stop: false, startupFault: 'target preparation offline' },
   { count: 1, mode: 'plain', restart: false, stop: false, startupFault: 'reply lost before discovery' },
 ] as const)('waits once for a batch of $count fresh $mode Sessions (restart=$restart, starter=$starter, stop=$stop, receiver refuses=$receiverRefuses, lost reply=$lostReply, edit=$editWaiting, cut wait=$cutWait, chosen wait cut=$chosenWaitCut, pool emptied=$poolEmptied, local refusal=$localRefusal, Home room=$homeAlreadyHasRoom, lead chosen after wait=$selectLeadAfterWait, Home shutdown=$homeShutdown, refusal=$refusal, startup fault=$startupFault, wait reply lost=$loseReceiverWaitReply, receiver already back=$receiverAlreadyBack, shutdown outcome unproven=$shutdownOutcomeUnproven)', async ({ count, mode, restart, stop, ...scenario }) => {
+  await installPoolPublisherFixture();
   const directory = await projectDirectory();
   const runId = randomUUID();
   const poolId = randomUUID();
@@ -1084,8 +1091,11 @@ it.each([
     }
     if (!String(url).endsWith('/v1/machines/pools/workflow-placement')) return await writeSessionReadiness(String(url), body);
     expect(options?.headers?.Authorization).toBe(`Bearer ${credentials.token}`);
-    if (body.operation === 'select') {
-      batches.push(body.requestKeys);
+    expect(options?.headers).toHaveProperty('x-happier-plugin-installation-manifest-publisher', 'fixture-proof');
+    const input = MachinePoolWorkflowPlacementInputV1Schema.parse(body);
+    expect(input).toMatchObject({ runId, publisherMachineId: machineId, poolId });
+    if (input.operation === 'select') {
+      batches.push(input.requestKeys);
       if (cutWait && observers.length < 3 && batches.length > 1) {
         throw new Error('Workflow selected before its interrupted hold completed');
       }
@@ -1094,13 +1104,13 @@ it.each([
           { kind: 'unavailable', poolId, reason: 'no_available_machine' },
         ] } };
       }
-      const results = room ? body.requestKeys.map(() => ({ kind: 'resolved', poolId, machineId: receiver,
+      const results = room ? input.requestKeys.map(() => ({ kind: 'resolved', poolId, machineId: receiver,
         priorityTier: 0, poolWorkerStart })) : [capacityWait];
       return { status: 200, data: { kind: 'selected', results } };
     }
     const waitingForReceiver = startupFault !== undefined && observers.length > 0;
     const committed = receiverRefuses || localRefusal || waitingForReceiver || (starter !== undefined && room);
-    expect(body).toEqual({ operation: 'wait', poolId, blockers: capacityWait.blockers,
+    expect(body).toEqual({ operation: 'wait', runId, publisherMachineId: machineId, poolId, blockers: capacityWait.blockers,
       ...(committed || starter === 'token' ? { allowedMachineIds: [receiver] } : {}),
       ...(committed ? { committed: true } : {}) });
     if (starter && room) return { status: 200, data: { kind: 'changed' } };

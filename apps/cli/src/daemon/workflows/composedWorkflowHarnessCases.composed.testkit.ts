@@ -1,11 +1,12 @@
 import { accountId, agentTarget, authorization, createDirectRunKeyFixture, currentness, freshSessionRecords, machineId, readNativeLaunchBoundary, openRowProgress, projectDirectory, readSessionReadiness, retainedConversationDefaults, rowFor, sealDirectAccepted, sessionId, sessionInputBoundary, step, unexpectedWorkflowDefinitions, workflowDaemonProcess, writeSessionReadiness } from './composedWorkflowHarness.composed.testkit';
 import { type WorkflowRunUpdateResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { WorkflowRunRevisionSubmissionV1Schema, type WorkflowRunRevisionAdmittedSubmissionV1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
+import { MachinePoolResolveInputV1Schema, MachinePoolWorkflowPlacementInputV1Schema } from '@happier-dev/protocol/machines/pools/v1';
 import { SocketRpcMachineAdmissionContextV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { spawn } from 'node:child_process';
 import { mkdir, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { expect, vi } from 'vitest';
+import { expect, onTestFinished, vi } from 'vitest';
 import axios from 'axios';
 import { randomUUID } from 'node:crypto';
 import { getAgentCliRuntimeSpec } from '@happier-dev/agents/cli/runtime';
@@ -119,6 +120,12 @@ INSTALLER
   }
 }
 
+export async function installPoolPublisherFixture() {
+  const signer = vi.spyOn(await import('@/plugins/installations/publisherProof'),
+    'createDefaultPluginInstallationPublisherHeader').mockResolvedValue('fixture-proof');
+  onTestFinished(() => { signer.mockRestore(); });
+}
+
 export async function startWorkflowWithSelectedFreshSession(input: Readonly<{
   mode: 'plain' | 'e2ee';
   lead: string;
@@ -127,6 +134,7 @@ export async function startWorkflowWithSelectedFreshSession(input: Readonly<{
   principal?: 'agent' | 'api';
   offline?: true;
 }>) {
+  await installPoolPublisherFixture();
   const requester = 'workflow-requester';
   const receiver = 'requesters-worker';
   const poolId = 'c7979cce-b129-49a7-878c-3a4b0765c230';
@@ -183,7 +191,8 @@ export async function startWorkflowWithSelectedFreshSession(input: Readonly<{
     expect(options?.headers?.Authorization).toBe(`Bearer ${credentials.token}`);
     // The worker has higher priority than the lead. Home intersects the
     // admitted Machines with this Pool's candidates before choosing.
-    const allowed: unknown = body?.allowedMachineIds;
+    const placementInput = (automatic ? MachinePoolWorkflowPlacementInputV1Schema : MachinePoolResolveInputV1Schema).parse(body);
+    const allowed = 'allowedMachineIds' in placementInput ? placementInput.allowedMachineIds : undefined;
     const selected = Array.isArray(allowed) ? [receiver, input.lead].find(id => allowed.includes(id)) : receiver;
     const result = selected
       ? { kind: 'resolved', poolId, machineId: selected, priorityTier: selected === receiver ? 0 : 1 }

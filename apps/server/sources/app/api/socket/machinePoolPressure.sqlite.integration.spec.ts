@@ -1,3 +1,4 @@
+import type { AutomationWorkerPublisherDependencies } from '@/app/api/routes/automations/automationWorkerPublisher';
 import { AsyncResource } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import { io, type Socket } from 'socket.io-client';
@@ -7,22 +8,56 @@ import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { serializePrivateLabelStoredV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
 import { MACHINE_POOL_PRESSURE_CHANGE_EVENT_V1, MACHINE_POOL_PRESSURE_WATCH_EVENT_V1, type MachinePoolPressureReplyV1, type MachinePoolPressureWatchV1 } from '@happier-dev/protocol/machines/pools/v1';
+import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows';
 import { registerMachinePoolRoutes } from '@/app/api/routes/machines/pools/registerMachinePoolRoutes';
 import { startSocket } from '@/app/api/socket';
 import { enrollMachineForSocket } from '@/app/api/testkit/machineSocketCredential.testkit';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { classifyMachineDaemonPresence, getMachineDaemonPresenceInventory, observeMachinePoolPressure } from '@/app/machines/machineDaemonPresence';
 import { markSessionProjectionRecipientsChanged } from '@/app/session/changeTracking/markSessionProjectionRecipientsChanged';
+import { admitWorkflowRun } from '@/app/workflows/workflowRunService';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { createAccountTokenForTests, createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { setEligibleMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.testkit';
 import { plainPrivateLabel } from '@/testkit/privateLabelFixture';
+import { materializeWorkflowAcceptedSnapshotFixture } from '@/testkit/workflowAcceptedSnapshot';
 import { readSqlTelemetrySummary, withSqlTelemetryScope } from '@/utils/sqlTelemetry';
 
 const countPlacementReads = () => readSqlTelemetrySummary()!.sqlFingerprints!
     .filter(statement => statement.verb === 'SELECT' && statement.table === 'Session')
     .reduce((count, statement) => count + statement.count, 0);
+
+// This suite exercises the real socket and pool state after the publisher verifier boundary.
+const publisher: AutomationWorkerPublisherDependencies = { verifyPublisher: async ({ expectedMachineId }) => {
+    const machine = await db.machine.findUnique({ where: { id: expectedMachineId } });
+    return machine?.installationId ? { machineId: machine.id, installationId: machine.installationId,
+        requestNonce: randomUUID(), proofExpiresAt: new Date(Date.now() + 60_000) } : null;
+} };
+
+async function claimPoolPlacement(accountId: string) {
+    const publisherMachineId = randomUUID();
+    const installationId = randomUUID();
+    await db.machine.create({ data: { id: publisherMachineId, installationId, accountId, metadata: '{}' } });
+    const runId = randomUUID();
+    const acceptedSnapshot = await materializeWorkflowAcceptedSnapshotFixture({
+        definition: { version: 1, inputs: [], defaults: {}, blocks: [
+            { kind: 'wait', id: 'answer', document: { text: 'Answer', references: [], attachments: [] }, result: { kind: 'text' } },
+        ] },
+        context: { source: { kind: 'inline' }, inputs: {}, machineId: publisherMachineId, executionTarget: { kind: 'session' },
+            workspaceTarget: { project: { machineId: publisherMachineId, directory: '/repo', checkoutRootPath: '/repo' } },
+            origin: { kind: 'direct' }, authorization: { principal: { kind: 'host' } } },
+    });
+    const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+        mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId }, acceptedSnapshot,
+    }));
+    await admitWorkflowRun({ accountId, runId, origin: { kind: 'direct' }, machineId: publisherMachineId,
+        accountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null }, acceptedEnvelope });
+    await db.automationRun.update({ where: { id: runId }, data: {
+        claimedByMachineId: publisherMachineId, leaseExpiresAt: new Date(Date.now() + 120_000),
+    } });
+    return { runId, publisherMachineId };
+}
 
 describe('Pool pressure on the current Machine daemon socket', () => {
     let sqlite: LightSqliteHarness;
@@ -31,6 +66,7 @@ describe('Pool pressure on the current Machine daemon socket', () => {
         sqlite = await createLightSqliteHarness({
             tempDirPrefix: 'happier-machine-pool-pressure-',
             initAuth: true,
+            initEncrypt: true,
             env: { AUTH_REQUIRED_LOGIN_PROVIDERS: '', HAPPIER_SOCKET_ADAPTER: 'memory',
                 HAPPIER_SQL_TELEMETRY: '1', HAPPIER_SQL_TELEMETRY_FINGERPRINTS: '1' },
         });
@@ -47,13 +83,14 @@ describe('Pool pressure on the current Machine daemon socket', () => {
             name: serializePrivateLabelStoredV1(plainPrivateLabel('Shutdown pool')),
             members: { create: { machineId, priorityTier: 0, enabled: true } } } });
         const token = await createAccountTokenForTests(owner.id, { kind: 'account', authority: 'present_user', signIn: 'new' });
+        const worker = await claimPoolPlacement(owner.id);
         const app = createAuthenticatedTestApp({ authentication: 'real' });
         let observations = 0;
-        registerMachinePoolRoutes(app, { io: { in: () => ({ fetchSockets: async () => { observations++; return []; } }) } });
+        registerMachinePoolRoutes(app, { publisher, io: { in: () => ({ fetchSockets: async () => { observations++; return []; } }) } });
         const left = new AbortController();
         try {
             const origin = await app.listen({ host: '127.0.0.1', port: 0 });
-            const waitInput = { operation: 'wait', poolId, blockers: [{ machineId, reason: 'machine_busy' }] };
+            const waitInput = { operation: 'wait', ...worker, poolId, blockers: [{ machineId, reason: 'machine_busy' }] };
             const held = [waitInput, { ...waitInput, allowedMachineIds: [machineId], committed: true }].map(body =>
                 fetch(`${origin}/v1/machines/pools/workflow-placement`, {
                     method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', connection: 'close' },
@@ -86,15 +123,16 @@ describe('Pool pressure on the current Machine daemon socket', () => {
         const pool = await db.machinePool.create({ data: { id: poolId, accountId: owner.id,
             name: serializePrivateLabelStoredV1(plainPrivateLabel('Give up computer')),
             members: { create: { machineId, priorityTier: 0, enabled: true } } } });
+        const worker = await claimPoolPlacement(owner.id);
         const app = createAuthenticatedTestApp();
         let observations = 0;
-        registerMachinePoolRoutes(app, { io: { in: () => ({ fetchSockets: async () => { observations++; return []; } }) } });
+        registerMachinePoolRoutes(app, { publisher, io: { in: () => ({ fetchSockets: async () => { observations++; return []; } }) } });
         const left = new AbortController();
         try {
             const origin = await app.listen({ host: '127.0.0.1', port: 0 });
             const held = fetch(`${origin}/v1/machines/pools/workflow-placement`, {
                 method: 'POST', headers: { 'x-test-user-id': owner.id, 'content-type': 'application/json' },
-                signal: left.signal, body: JSON.stringify({ operation: 'wait', poolId, allowedMachineIds: [machineId], committed: true,
+                signal: left.signal, body: JSON.stringify({ operation: 'wait', ...worker, poolId, allowedMachineIds: [machineId], committed: true,
                     blockers: [{ machineId, reason: 'machine_busy' }] }),
             }).then(async reply => ({ status: reply.status, body: await reply.json() })).catch(() => undefined);
             await expect.poll(() => observations).toBe(1);
@@ -122,12 +160,13 @@ describe('Pool pressure on the current Machine daemon socket', () => {
         } });
         const auth = await enrollMachineForSocket(machineId);
         const token = await createAccountTokenForTests(owner.id, { kind: 'account', authority: 'present_user', signIn: 'new' });
+        const worker = await claimPoolPlacement(owner.id);
         const policy = { poolId, maximumCpuBusyPercent: 70 };
         let reading: MachinePoolPressureReplyV1 = 'full';
         const startHome = async () => {
             const app = createAuthenticatedTestApp({ authentication: 'real' });
             const closeSockets = startSocket(app);
-            registerMachinePoolRoutes(app, { io: app.machineDaemonPresence });
+            registerMachinePoolRoutes(app, { publisher, io: app.machineDaemonPresence });
             const origin = await app.listen({ host: '127.0.0.1', port: 0 });
             const socket = io(origin, { path: '/v1/updates', transports: ['websocket'],
                 forceNew: true, reconnection: false, autoConnect: false, auth });
@@ -151,7 +190,7 @@ describe('Pool pressure on the current Machine daemon socket', () => {
                 await app.close();
             } };
         };
-        const selection = { operation: 'select', poolId, requestKeys: ['workflow-capacity'] };
+        const selection = { operation: 'select', ...worker, poolId, requestKeys: ['workflow-capacity'] };
         const first = await startHome();
         let blockers: unknown;
         try {
@@ -168,7 +207,7 @@ describe('Pool pressure on the current Machine daemon socket', () => {
         } finally {
             await first.close();
         }
-        const wait = { operation: 'wait', poolId, blockers };
+        const wait = { operation: 'wait', ...worker, poolId, blockers };
         const restarted = await startHome();
         try {
             const held = restarted.post('workflow-placement', wait);
@@ -227,6 +266,9 @@ describe('Pool pressure on the current Machine daemon socket', () => {
             { ...plainMachine, id: otherMachineId, accountId: outsider.id },
             { ...plainMachine, id: joiningMachineId, accountId: owner.id },
         ] });
+        const [ownerWorker, requesterWorker, outsiderWorker] = await Promise.all([
+            claimPoolPlacement(owner.id), claimPoolPlacement(requester.id), claimPoolPlacement(outsider.id),
+        ]);
         const accountToken = (accountId: string) =>
             createAccountTokenForTests(accountId, { kind: 'account', authority: 'present_user', signIn: 'new' });
         const [ownerAuth, outsiderAuth, joiningAuth, ownerToken, requesterToken, outsiderToken] = await Promise.all([
@@ -239,7 +281,7 @@ describe('Pool pressure on the current Machine daemon socket', () => {
         expect(grant, JSON.stringify(grant)).toMatchObject({ kind: 'saved' });
         const app = createAuthenticatedTestApp({ authentication: 'real' });
         const closeSockets = startSocket(app);
-        registerMachinePoolRoutes(app, { io: app.machineDaemonPresence });
+        registerMachinePoolRoutes(app, { publisher, io: app.machineDaemonPresence });
         const clients: Socket[] = [];
         const releases: (() => void)[] = [];
 
@@ -299,7 +341,7 @@ describe('Pool pressure on the current Machine daemon socket', () => {
             expect(watches).toEqual([]);
             const deniedBatch = await app.inject({ method: 'POST', url: '/v1/machines/pools/workflow-placement',
                 headers: { authorization: `Bearer ${outsiderToken}` },
-                payload: { operation: 'select', poolId: tight.poolId, requestKeys: ['outsider'] } });
+                payload: { operation: 'select', ...outsiderWorker, poolId: tight.poolId, requestKeys: ['outsider'] } });
             expect(deniedBatch.statusCode).toBe(404);
             expect(watches).toEqual([]);
             const beforePlacement = countPlacementReads();
@@ -320,7 +362,7 @@ describe('Pool pressure on the current Machine daemon socket', () => {
             expect(scoped.json()).toMatchObject({
                 kind: 'waiting_for_capacity', blockers: [{ machineId, reason: 'machine_busy' }],
             });
-            const waitInput = { operation: 'wait', poolId: tight.poolId,
+            const waitInput = { operation: 'wait', ...requesterWorker, poolId: tight.poolId,
                 blockers: [{ machineId, reason: 'machine_busy' }] };
             const resumeWait = app.inject({ method: 'POST', url: '/v1/machines/pools/workflow-placement',
                 headers: { authorization: `Bearer ${requesterToken}` }, payload: waitInput });
@@ -420,7 +462,7 @@ describe('Pool pressure on the current Machine daemon socket', () => {
                 const before = countPlacementReads();
                 const batch = await app.inject({ method: 'POST', url: '/v1/machines/pools/workflow-placement',
                     headers: { authorization: `Bearer ${requesterToken}` },
-                    payload: { operation: 'select', poolId: roomy.poolId, requestKeys: Array.from({ length: count }, (_, n) => `item-${n}`) } });
+                    payload: { operation: 'select', ...requesterWorker, poolId: roomy.poolId, requestKeys: Array.from({ length: count }, (_, n) => `item-${n}`) } });
                 expect(batch.statusCode, batch.body).toBe(200);
                 expect(batch.json()).toMatchObject({ kind: 'selected',
                     results: Array.from({ length: count }, () => ({ kind: 'resolved', machineId })) });
@@ -453,7 +495,7 @@ describe('Pool pressure on the current Machine daemon socket', () => {
             let rentalWoke = false;
             const rentalWake = app.inject({ method: 'POST', url: '/v1/machines/pools/workflow-placement',
                 headers: { authorization: `Bearer ${ownerToken}` },
-                payload: { operation: 'wait', poolId: rentalPoolId, blockers: rentalPlacement.json().blockers },
+                payload: { operation: 'wait', ...ownerWorker, poolId: rentalPoolId, blockers: rentalPlacement.json().blockers },
             }).then(reply => { rentalWoke = true; return reply; });
             await expect.poll(countPlacementReads).toBe(beforeRentalWait + 1);
             expect(rentalWoke).toBe(false);
@@ -476,19 +518,19 @@ describe('Pool pressure on the current Machine daemon socket', () => {
             await db.session.update({ where: { id: sessionId }, data: { active: true } });
             const select = () => app.inject({ method: 'POST', url: '/v1/machines/pools/workflow-placement',
                 headers: { authorization: `Bearer ${ownerToken}` },
-                payload: { operation: 'select', poolId: rentalPoolId, requestKeys: ['joining-computer'] },
+                payload: { operation: 'select', ...ownerWorker, poolId: rentalPoolId, requestKeys: ['joining-computer'] },
             });
             const beforeJoin = await select();
-            const blocker = { machineId, reason: 'session_target_reached' };
+            const blockers = [{ machineId, reason: 'session_target_reached' }, { machineId: joiningMachineId, reason: 'machine_busy' }];
             expect(beforeJoin.json()).toMatchObject({
-                kind: 'selected', results: [{ kind: 'waiting_for_capacity', blockers: [blocker] }],
+                kind: 'selected', results: [{ kind: 'waiting_for_capacity', blockers: expect.arrayContaining(blockers) }],
             });
             const beforeJoinWait = countPlacementReads();
             const controller = new AbortController();
             let joinWoke = false;
             const joinWake = app.inject({ method: 'POST', url: '/v1/machines/pools/workflow-placement',
                 headers: { authorization: `Bearer ${ownerToken}` }, signal: controller.signal,
-                payload: { operation: 'wait', poolId: rentalPoolId, blockers: [blocker] },
+                payload: { operation: 'wait', ...ownerWorker, poolId: rentalPoolId, blockers },
             }).then(reply => { joinWoke = true; return reply; }).catch(() => undefined);
             try {
                 await expect.poll(countPlacementReads).toBe(beforeJoinWait + 1);
