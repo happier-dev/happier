@@ -130,13 +130,14 @@ async function resend({ sessionId, scope, message, executor, drafts, readRow, si
         ...(structuredInput.success ? { structuredInput: structuredInput.data } : {}),
         ...(!pictureSubmission || hasAuthoredMessageMeta ? { messageMeta: { displayText: message.displayText, happier: meta?.happier } } : {}),
     } as const;
-    const execute = pictureSubmission ? createFrontDoorActionExecute(undefined, {
+    const hasComposerAttachments = structuredInput.success && Boolean(structuredInput.data.composerAttachments?.length);
+    const execute = pictureSubmission || hasComposerAttachments ? createFrontDoorActionExecute(undefined, {
         sessionMessageAuthoringInput: () => input,
-        sessionMessageComposerSubmission: {
+        ...(pictureSubmission ? { sessionMessageComposerSubmission: {
             sourceComposerRef: address,
             isCurrent: () => readRow()?.pendingLaunch.homePictures?.draftIds === homePictures?.draftIds,
             homePictureSubmission: pictureSubmission,
-        },
+        } } : {}),
     }) : executor.execute;
     const result = await execute(SESSION_MESSAGE_SEND_ACTION_ID_V1, input, {
         surface: 'ui', authority: 'present_user', serverId: scope.serverId, expectedAccountId: scope.accountId, signal,

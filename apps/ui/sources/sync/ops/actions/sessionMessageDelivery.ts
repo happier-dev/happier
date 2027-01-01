@@ -354,10 +354,12 @@ export function createSessionMessageDelivery(params: Readonly<{
       } : args.inputAdmission ?? (args.callerSurface === 'agent' && actionContext.surface === 'ui'
         ? buildTrustedHostSessionInputAdmissionV1(args.callerSurface) : undefined));
       const composerAttachments = 'message' in authoredInput ? authoredInput.structuredInput?.composerAttachments : undefined;
-      // Mounted and offscreen Composer Send carry their draft through the same submission port.
+      // Text and Task attachments from the mounted field arrive as authored input.
       const pendingTriageReferences = actionContext.surface === 'ui' && actionContext.authority === 'present_user'
-        && composerSubmission?.sourceComposerRef.kind === 'session' && composerSubmission.sourceComposerRef.sessionId === sessionId
-        && !composerSubmission.legacyAttachments && composerAttachments?.length
+        && (composerSubmission
+          ? composerSubmission.sourceComposerRef.kind === 'session' && composerSubmission.sourceComposerRef.sessionId === sessionId
+          : personAuthoredInApp)
+        && !composerSubmission?.legacyAttachments && composerAttachments?.length
         ? composerAttachments.every((await import('../prepareRequesterComposerAttachments')).isTriageEntryAttachment)
         : false;
       const canWaitAtHomeOnScopedMachine = account.credentialAuthorityKind === 'account'
@@ -620,14 +622,14 @@ export function createSessionMessageDelivery(params: Readonly<{
           return { ok: false, errorCode: 'session_input_target_update_required', error: 'session_input_target_update_required' };
         }
       }
-      if (composerSubmission && 'message' in input && input.structuredInput?.composerAttachments?.length) {
+      if ((personAuthoredInApp || composerSubmission) && 'message' in input && input.structuredInput?.composerAttachments?.length) {
         const attachments = input.structuredInput.composerAttachments;
         try {
           const { prepareRequesterComposerAttachments } = await import('../prepareRequesterComposerAttachments');
           const prepared = await withActionAccountRequestSignal(account, signal, readSignal =>
             prepareRequesterComposerAttachments({ attachments, scope: account.accountLifetime.scope, machineId,
               signal: readSignal, account, machineAtHome: stoppedMachineAtHome }));
-          if (!composerSubmission.isCurrent() || !account.accountLifetime.isCurrent() || signal?.aborted) {
+          if (composerSubmission?.isCurrent() === false || !account.accountLifetime.isCurrent() || signal?.aborted) {
             return { ok: false, errorCode: 'session_account_scope_retired', error: 'session_account_scope_retired' };
           }
           if (prepared.some((attachment, index) => attachment !== attachments[index])) {
