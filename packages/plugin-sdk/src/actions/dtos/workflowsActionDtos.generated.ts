@@ -2154,6 +2154,10 @@ export type WorkflowsActionResultById = {
                 }[];
                 lastEdit?: ActionDtoShape_8a77527e24977c64;
             }[];
+            omittedSteps?: undefined | {
+                blockId: string;
+                remainingPieces: null | number;
+            }[];
         } | {
             kind: 'unavailable';
             reason: 'ineligible_state' | 'run_access_denied';
@@ -2221,6 +2225,7 @@ export type WorkflowsActionResultById = {
         kind: 'coordinator_unavailable';
     } | {
         kind: 'invalid_input';
+        issues?: undefined | ActionDtoShape_4ecd2104c53228b2[];
     } | {
         kind: 'needs_new_start';
         blockId?: string | undefined;
