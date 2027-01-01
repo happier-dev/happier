@@ -108,7 +108,9 @@ async function inputSettlementBoundary(
         : command.method === 'Page.createIsolatedWorld' ? { executionContextId: 7 }
         : command.method === 'DOMSnapshot.captureSnapshot' ? createSnapshotMaskingFixture()
         : command.method === 'Runtime.evaluate' ? cdpEvaluateValue(command.params?.expression === browserContextSensitiveFieldsExpression
-          ? false : evaluatePage ? evaluatePage(String(command.params?.expression)) : 'safe page') : {};
+          ? false : evaluatePage ? (command.params?.awaitPromise
+            ? await evaluatePage(String(command.params?.expression))
+            : evaluatePage(String(command.params?.expression))) : 'safe page') : {};
       if (command.method === 'Runtime.evaluate' && state.failedRead) throw new Error('read unavailable');
       if (command.method === 'Runtime.evaluate' && state.dialogOnRead && !state.dialogRaised) {
         state.dialogRaised = true;
@@ -378,6 +380,8 @@ type FakeBridgeElement = Readonly<{
   children: readonly FakeBridgeElement[];
   getAttribute(name: string): string | null;
   hasAttribute(name: string): boolean;
+  matches(selector: string): boolean;
+  closest(selector: string): FakeBridgeElement | null;
   getBoundingClientRect(): Readonly<{ left: number; top: number; width: number; height: number }>;
   getClientRects(): readonly Readonly<{ left: number; top: number; width: number; height: number }>[];
   contains(element: FakeBridgeElement | null): boolean;
@@ -405,6 +409,12 @@ function bridgeElement(input: Readonly<{
     hasAttribute(name) {
       return input.attributes?.[name] !== undefined;
     },
+    matches(selector) {
+      return selector === ':disabled' && input.attributes?.disabled !== undefined;
+    },
+    closest(selector) {
+      return selector === '[aria-disabled="true"]' && input.attributes?.['aria-disabled'] === 'true' ? this : null;
+    },
     getBoundingClientRect() {
       return input.rect;
     },
@@ -423,7 +433,10 @@ function bridgeElement(input: Readonly<{
   };
 }
 
-function evaluateBridgeExpression(expression: string, documentValue: Readonly<{ querySelectorAll(selector: string): readonly FakeBridgeElement[] }>): unknown {
+function evaluateBridgeExpression(expression: string, documentValue: Readonly<{
+  activeElement?: FakeBridgeElement;
+  querySelectorAll(selector: string): readonly FakeBridgeElement[];
+}>): unknown {
   class PageElement {
     static [Symbol.hasInstance](element: unknown): boolean {
       return !!element && typeof element === 'object' && 'tagName' in element;
@@ -438,6 +451,7 @@ function evaluateBridgeExpression(expression: string, documentValue: Readonly<{ 
   return Function('document', 'getComputedStyle', 'window', 'Element', 'HTMLElement', 'HTMLSelectElement', `return ${expression};`)(
     {
       ...documentValue,
+      get activeElement() { return documentValue.activeElement ?? null; },
       elementFromPoint(x: number, y: number) {
         return [...documentValue.querySelectorAll('*')].reverse().find(element => {
           const { left, top, width, height } = element.getBoundingClientRect();

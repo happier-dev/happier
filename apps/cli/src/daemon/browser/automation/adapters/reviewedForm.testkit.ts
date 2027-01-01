@@ -62,8 +62,9 @@ export async function createReviewedFormPage(snapshotFields?: Parameters<typeof 
           input.dispatchEvent(new (globalThis as unknown as { Event: new (type: string, init: object) => unknown }).Event('input', { bubbles: true }));
         }
       } else if (method.startsWith('Input.')) deliver(params);
-      const evaluate = () => {
-        const value: unknown = (0, eval)(String(params?.expression));
+      const evaluate = async () => {
+        const evaluated: unknown = (0, eval)(String(params?.expression));
+        const value = params?.awaitPromise ? await evaluated : evaluated;
         if (params?.returnByValue === false && value && typeof value === 'object') {
           const objectId = String(id);
           remoteObjects.set(objectId, value);
@@ -77,7 +78,7 @@ export async function createReviewedFormPage(snapshotFields?: Parameters<typeof 
         : method === 'Page.getFrameTree' ? { frameTree: { frame: { id: 'main-frame' } } }
         : method === 'Page.createIsolatedWorld' ? { executionContextId: 7 }
         : method === 'Page.getNavigationHistory' ? { currentIndex: 0, entries: [{ url: 'https://mail.example.test/', title: 'Mail' }] }
-        : method === 'Runtime.evaluate' ? evaluate()
+        : method === 'Runtime.evaluate' ? await evaluate()
         : method === 'Runtime.callFunctionOn' ? { result: { value: (0, eval)(`(${String(params?.functionDeclaration)})`)
             .call(remoteObjects.get(String(params?.objectId))) as unknown } }
         : method === 'DOMSnapshot.captureSnapshot' ? createSnapshotMaskingFixture(snapshotFields)

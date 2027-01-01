@@ -14,6 +14,7 @@ import { buildInjectedBrowserDiagnosticsRuntimeScript } from '@happier-dev/peer-
 import { expect, it, vi } from 'vitest';
 import { connectBrowserSidecarCdpTransport } from '../../sidecar/cdpTransport';
 import { createBrowserSidecarCdpControlAdapter } from '../../sidecar/controlAdapter';
+import { interactiveElementsExpression } from '../../context/cdp/snapshotEvaluators';
 import { createBrowserSidecarInteractions } from '../../sidecar/interactions';
 import { createControlAdapterAutomationTransport } from './controlBridge';
 
@@ -123,6 +124,108 @@ it.skipIf(!executable)('edits exactly one visible field in managed Chromium and 
                     .toEqual(['aXb', 'cd']);
                 await evaluate('document.querySelector(".type-fixture").remove()');
             }
+            for (const [carrier, execute] of [['managed', managed], ['installed', installed]] as const) {
+                for (const wrapped of [false, true]) {
+                    const heading = '<h3>Staging</h3>';
+                    await evaluate(`document.body.insertAdjacentHTML('beforeend', ${JSON.stringify(
+                        '<section class="scoped">' + (wrapped ? '<header>' + heading + '</header>' : heading) +
+                        '<label>Scoped replicas<input id="slot-0" value="3"></label></section>',
+                    )})`);
+                    const refs = await evaluate(interactiveElementsExpression()) as { name: string; selector: string }[];
+                    const locator = refs.find(ref => ref.name === 'Scoped replicas')!.selector;
+                    expect.soft(await execute('setValue', { locator, value: '4' }), carrier).toMatchObject({ ok: true });
+                    await evaluate('document.querySelector(".scoped h3").textContent = "Production"; window.edits.length = 0');
+                    expect.soft(await execute('setValue', { locator, value: '7' }), carrier + (wrapped ? ' wrapped' : ' direct'))
+                        .toMatchObject({ ok: false, errorCode: 'selector_not_found' });
+                    expect.soft(await evaluate('[document.querySelector("#slot-0").value, edits]'), carrier).toEqual(['4', []]);
+                    await evaluate('document.querySelector(".scoped").remove()');
+                }
+
+                await evaluate(`document.body.insertAdjacentHTML('beforeend',
+                    '<form id="toggles"><button type="button" id="enabled-button">Enabled</button>' +
+                    '<fieldset disabled><button type="button" id="disabled-button">Disabled</button></fieldset>' +
+                    '<button type="button" id="aria-button" aria-disabled="true">ARIA disabled</button>' +
+                    '<input id="toggle" type="checkbox" name="toggle" value="keep" checked>' +
+                    '<input id="radio-a" type="radio" name="choice" value="a" checked>' +
+                    '<input id="radio-b" type="radio" name="choice" value="b"></form>');
+                    window.toggleEvents = [];
+                    for (const name of ['click', 'input', 'change']) {
+                        document.querySelector('#toggles').addEventListener(name, e => toggleEvents.push([name, e.target.id]));
+                    }`);
+                expect.soft(await execute('tap', { locator: '#enabled-button' }), carrier).toMatchObject({ ok: true });
+                expect.soft(await evaluate('toggleEvents.splice(0)'), carrier).toEqual([['click', 'enabled-button']]);
+                for (const button of ['disabled-button', 'aria-button']) {
+                    expect.soft(await execute('tap', { locator: '#' + button }), carrier + ' ' + button)
+                        .toMatchObject({ ok: false, errorCode: 'field_value_rejected' });
+                    expect.soft(await evaluate('toggleEvents.splice(0)'), carrier + ' ' + button).toEqual([]);
+                }
+                const choices = `[...new FormData(document.querySelector('#toggles'))]`;
+                expect.soft(await execute('setValue', { locator: '#toggle', value: 'false' }), carrier).toMatchObject({ ok: true });
+                expect.soft(await evaluate(`[document.querySelector('#toggle').value, ${choices}, toggleEvents.splice(0)]`), carrier)
+                    .toEqual(['keep', [['choice', 'a']], [['click', 'toggle'], ['input', 'toggle'], ['change', 'toggle']]]);
+                expect.soft(await execute('setValue', { locator: '#toggle', value: 'false' }), carrier).toMatchObject({ ok: true });
+                expect.soft(await evaluate('toggleEvents.splice(0)'), carrier).toEqual([]);
+                expect.soft(await execute('setValue', { locator: '#toggle', value: 'true' }), carrier).toMatchObject({ ok: true });
+                expect.soft(await evaluate(`[${choices}, toggleEvents.splice(0)]`), carrier)
+                    .toEqual([[['toggle', 'keep'], ['choice', 'a']], [['click', 'toggle'], ['input', 'toggle'], ['change', 'toggle']]]);
+                expect.soft(await execute('setValue', { locator: '#radio-a', value: 'false' }), carrier)
+                    .toMatchObject({ ok: false, errorCode: 'field_value_rejected' });
+                expect.soft(await execute('setValue', { locator: '#radio-b', value: 'false' }), carrier).toMatchObject({ ok: true });
+                expect.soft(await evaluate(`[${choices}, toggleEvents.splice(0)]`), carrier)
+                    .toEqual([[['toggle', 'keep'], ['choice', 'a']], []]);
+                expect.soft(await execute('setValue', { locator: '#radio-b', value: 'true' }), carrier).toMatchObject({ ok: true });
+                expect.soft(await evaluate(`[${choices}, toggleEvents.splice(0)]`), carrier)
+                    .toEqual([[['toggle', 'keep'], ['choice', 'b']], [['click', 'radio-b'], ['input', 'radio-b'], ['change', 'radio-b']]]);
+                await evaluate('document.querySelector("#toggles").remove()');
+            }
+
+            await evaluate(`document.body.insertAdjacentHTML('beforeend',
+                '<div id="enter-fixture"><form id="stage-form"><input id="stage-field"><button>Stage</button></form>' +
+                '<form id="prod-form"><input id="prod-field"><button>Production</button></form></div>');
+                window.formEvents = [];
+                const parent = document.querySelector('#enter-fixture');
+                parent.addEventListener('keydown', e => formEvents.push([e.type, e.target.id]));
+                parent.addEventListener('submit', e => { e.preventDefault(); formEvents.push([e.type, e.target.id]); });`);
+            expect.soft(await managed('press', { locator: '#stage-field', key: 'Enter' })).toMatchObject({ ok: true });
+            expect.soft(await evaluate('formEvents.splice(0)')).toEqual([['keydown', 'stage-field'], ['submit', 'stage-form']]);
+            for (const reviewForm of [false, true]) {
+                await evaluate(`document.querySelector('#stage-field').blur();
+                    document.querySelector('#stage-field').addEventListener('focus',
+                    () => queueMicrotask(() => document.querySelector('#prod-field').focus()), { once: true });`);
+                const result = await managed('press', { locator: '#stage-field', key: 'Enter', reviewForm });
+                expect.soft(result, 'reviewForm=' + reviewForm).toMatchObject({ ok: false, errorCode: 'selector_not_found' });
+                expect.soft(await evaluate('formEvents.splice(0)'), 'reviewForm=' + reviewForm).toEqual([]);
+            }
+            await evaluate('document.querySelector("#enter-fixture").remove()');
+
+            const readRefs = interactiveElementsExpression();
+            for (const count of [16, 32, 64]) {
+                const reads = await evaluate(`(() => {
+                    const cards = document.createElement('main');
+                    document.body.append(cards);
+                    function snapshot(distinct) {
+                        cards.innerHTML = Array.from({ length: ${count} }, (_, i) =>
+                            '<section><header><h3>Group' + (distinct ? i : '') + '</h3></header>' +
+                            '<label>Replicas' + (distinct ? i : '') + '<input></label></section>').join('');
+                        const query = document.querySelectorAll;
+                        let calls = 0;
+                        let nodes = 0;
+                        document.querySelectorAll = function (selector) {
+                            const result = query.call(this, selector);
+                            calls++;
+                            nodes += result.length;
+                            return result;
+                        };
+                        try { ${readRefs}; return { calls, nodes }; }
+                        finally { document.querySelectorAll = query; }
+                    }
+                    try { return { repeated: snapshot(false), distinct: snapshot(true) }; }
+                    finally { cards.remove(); }
+                })()`) as { repeated: { calls: number; nodes: number }; distinct: { calls: number; nodes: number } };
+                console.log('snapshot DOM queries', count, reads);
+                expect.soft(reads.repeated, count + ' repeated nested headings').toEqual(reads.distinct);
+            }
+
             await evaluate(`document.body.insertAdjacentHTML("beforeend", '<input id="focused-readonly" readonly>'); document.querySelector("#focused-readonly").focus()`);
             expect.soft(await managed('type', { text: 'X' })).toMatchObject({ ok: false, errorCode: 'field_value_rejected' });
             expect.soft(await installed('type', { text: 'X' })).toMatchObject({ ok: false, errorCode: 'field_value_rejected' });

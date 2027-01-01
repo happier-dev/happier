@@ -3,7 +3,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { BrowserActiveTargetV1Schema, normalizeBrowserActiveTargetRect, readBrowserActiveTargetLabel } from '@happier-dev/protocol/browser/events/activeTarget';
 import { browserViewContextId, browserViewKey } from '@happier-dev/protocol/browser/view/key';
 import type { BrowserCheckExpectationV1 } from '@happier-dev/protocol/browser/automation/v1';
-import { browserLocatorChangeError, isBrowserElementDisabled, namesBrowserAutomationTarget, normalizeBrowserAutomationLocator, parseLocator, prepareBrowserFieldValue, readBrowserAutomationFieldValue, readBrowserFocusedElement, resolveBrowserPointerTarget, resolveBrowserTextEntryTarget, type ParsedLocator } from '@happier-dev/protocol/browser/automation/locators';
+import { browserLocatorChangeError, isBrowserElementDisabled, namesBrowserAutomationTarget, normalizeBrowserAutomationLocator, parseLocator, prepareBrowserFieldValue, readBrowserAutomationFieldValue, readBrowserFocusedElement, resolveBrowserPointerTarget, resolveBrowserTextEntryTarget, setBrowserCheckableField, type ParsedLocator } from '@happier-dev/protocol/browser/automation/locators';
 import { readBrowserCheckUrl, synthesizeBrowserCheckMatcher, synthesizeBrowserCheckPrivacyPredicate, synthesizeBrowserWaitMatcher } from '@happier-dev/protocol/browser/automation/waitFor';
 import type { BrowserAutomationSecretFillRequestV1, BrowserAutomationActionRequestV1, BrowserAutomationJavaScriptDialogSummaryV1 } from '@happier-dev/protocol/browser/automation/v1';
 import type { SecretFillSettlementV1 } from '@happier-dev/protocol/computer/v1';
@@ -198,10 +198,13 @@ function elementCenterReader(
   typing = false,
   clickLookup?: ClickLookup,
   activatesLabel = false,
+  forPress = false,
+  reviewKey?: 'Enter' | 'Space',
 ): string {
-  return `(target => {
+  return `(${forPress ? 'async ' : ''}target => {
     if ('errorCode' in target) return target;
     const el = target.element;
+    ${clickLookup ? `if ((${isBrowserElementDisabled.toString()})(el)) return { errorCode: 'field_value_rejected' };` : ''}
     ${typing ? `const resolveField = () => (${resolveBrowserTextEntryTarget.toString()})(el, ${isBrowserElementDisabled.toString()}, 'type');
     const focusTarget = resolveField();
     if (!focusTarget) return { errorCode: 'field_value_rejected' };` : focus === 'none' ? '' : 'const focusTarget = el;'}
@@ -209,7 +212,7 @@ function elementCenterReader(
       ? "el.scrollIntoView({ block: 'nearest', inline: 'nearest' });" : "el.scrollIntoView({ block: 'center', inline: 'center' });"}
     ${focus === 'none' ? '' : `
     if (typeof focusTarget.focus === 'function') { try { focusTarget.focus(); } catch {} }
-    const current = locate();
+    ${forPress ? 'await 0; // Let focus listeners move focus before the final key-target read.\n    ' : ''}const current = locate();
     const errorCode = (${browserLocatorChangeError.toString()})(el, current);
     if (errorCode) return { errorCode, afterFocus: true };`}
     ${typing ? `if (resolveField() !== focusTarget) return { errorCode: 'field_value_rejected', afterFocus: true };` : ''}
@@ -218,7 +221,8 @@ function elementCenterReader(
     // space between lines. Pointer input belongs inside an actual fragment.
     const pointRect = el.getClientRects()[${focus === 'none' ? 'target' : 'current'}.fragmentIndex];
     if (!pointRect || pointRect.width <= 0 || pointRect.height <= 0) return null;
-    ${focus === 'require' ? `if (${typing ? `(${readBrowserFocusedElement.toString()})(document)` : 'document.activeElement'} !== focusTarget) return null;` : ''}
+    ${focus === 'require' ? `if (${typing || forPress ? `(${readBrowserFocusedElement.toString()})(document)` : 'document.activeElement'} !== focusTarget)
+      return ${forPress ? "{ errorCode: 'selector_not_found', afterFocus: true }" : 'null'};` : ''}
     const point = ${typeof clickLookup === 'object' ? JSON.stringify(clickLookup)
       : '{ x: pointRect.left + pointRect.width / 2, y: pointRect.top + pointRect.height / 2 }'};
     ${clickLookup && clickLookup !== 'beforeMove'
@@ -226,7 +230,8 @@ function elementCenterReader(
     ${!clickLookup || clickLookup === 'afterMove' ? activeTargetExpression(locator) : ''}
     ${observeOperand ? protectedOperandExpression : ''}
     return { ...point ${!clickLookup || clickLookup === 'afterMove' ? ', activeTarget' : ''}
-      ${observeOperand ? `, protectedOperand, ${protectedFieldLocatorExpression}` : ''} };
+      ${observeOperand ? `, protectedOperand, ${protectedFieldLocatorExpression}` : ''}
+      ${reviewKey ? `, sentForm: ${readSentFormExpression(reviewKey, undefined, 'focusTarget')}` : ''} };
   })`;
 }
 
@@ -280,6 +285,11 @@ function fieldEditExpression(selector: string | ParsedLocator, value: string, ac
 const setValueBody = `
     const isField = el => el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement;
     if (!(${resolveBrowserTextEntryTarget.toString()})(el, isDisabled, 'setValue')) return 'field_value_rejected';
+    const checkable = (${setBrowserCheckableField.toString()})(el, value, field => locatorChangeError(field, locate()));
+    if (checkable) {
+      matched = checkable.matched;
+      return checkable.errorCode ?? true;
+    }
     const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
     const prepared = (${prepareBrowserFieldValue.toString()})(el, value, proto);
     if (!prepared) return 'field_value_rejected';
@@ -649,11 +659,11 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
     });
   }
 
-  async function evaluate(handle: BrowserSidecarCdpPageHandle, expression: string, context: BrowserAutomationAdapterExecutionContext = {}, contextId?: number): Promise<unknown> {
+  async function evaluate(handle: BrowserSidecarCdpPageHandle, expression: string, context: BrowserAutomationAdapterExecutionContext = {}, contextId?: number, awaitPromise = false): Promise<unknown> {
     return dispatchPageCommand(handle, 'Runtime.evaluate', {
       expression,
       returnByValue: true,
-      awaitPromise: false,
+      awaitPromise,
       ...(contextId === undefined ? {} : { contextId }),
     }, context);
   }
@@ -1051,11 +1061,11 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
         throw error;
       }
     };
-    const read = async (expression: string, affectsPage = false, contextId?: number) => {
+    const read = async (expression: string, affectsPage = false, contextId?: number, awaitPromise = false) => {
       command.signal?.throwIfAborted();
       requireCurrentDocument();
       try {
-        return await evaluate(handle, expression, effectScope, contextId);
+        return await evaluate(handle, expression, effectScope, contextId, awaitPromise);
       } catch (error) {
         if (affectsPage && !isBrowserSidecarCdpCommandNotDispatched(error)) {
           uncertainEffect = true;
@@ -1064,8 +1074,8 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
       }
     };
 
-    const readAndCheck = async (expression: string, affectsPage = false, contextId?: number) => {
-      const result = await read(expression, affectsPage, contextId);
+    const readAndCheck = async (expression: string, affectsPage = false, contextId?: number, awaitPromise = false) => {
+      const result = await read(expression, affectsPage, contextId, awaitPromise);
       command.signal?.throwIfAborted();
       return result;
     };
@@ -1092,22 +1102,24 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
       locator: string | ParsedLocator,
       focus: 'none' | 'attempt' | 'require',
       { observeOperand = false, clickLookup, review = false, activatesLabel = false }: Readonly<{
-        observeOperand?: boolean; clickLookup?: ClickLookup; review?: boolean; activatesLabel?: boolean;
+        observeOperand?: boolean; clickLookup?: ClickLookup; review?: boolean | 'Enter' | 'Space'; activatesLabel?: boolean;
       }> = {},
     ) => {
       const parsed = parseLocator(locator);
       const target = synthesizeLocatorTargetExpression(parsed, 'rendered');
       const typing = command.actionKind === 'type';
-      const center = elementCenterReader(parsed, focus, observeOperand, typing, clickLookup, activatesLabel);
+      const forPress = command.actionKind === 'press';
+      const center = elementCenterReader(parsed, focus, observeOperand, typing, clickLookup, activatesLabel, forPress,
+        typeof review === 'string' ? review : undefined);
       const position = focus === 'none' ? `${center}(${target})`
         : `(() => { const locate = () => ${target}; return ${center}(locate()); })()`;
-      const expression = review ? `(() => {
+      const expression = review === true ? `(() => {
         const position = ${position};
         return position?.x === undefined ? position : { ...position, sentForm: ${readSentFormExpression('resolvedPoint')} };
       })()` : position;
       const contextId = review ? await reviewedWorld(handle, effectScope) : undefined;
       if (contextId === null) return { ok: false, errorCode: 'view_closed' } as const;
-      const look = async () => evaluateValue(await readAndCheck(expression, typeof clickLookup !== 'object', contextId));
+      const look = async () => evaluateValue(await readAndCheck(expression, typeof clickLookup !== 'object', contextId, forPress));
       const value = clickLookup && clickLookup !== 'beforeMove' ? await look() : await lookWhileLoading(
         look,
         found => {
@@ -1416,8 +1428,6 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
         }
         case 'press': {
           const printable = readBrowserPrintablePressKey(command.payload);
-          const target = selector ? await resolveTargetPoint(selector, 'require', { observeOperand: printable !== undefined }) : null;
-          if (target && !target.ok) return target;
           const key = typeof command.payload.key === 'string' ? command.payload.key : '';
           if (!key) return { ok: false, errorCode: 'unsupported_action' };
           const mask = cdpModifiers(command.payload.modifiers);
@@ -1430,9 +1440,16 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
           // CDP needs the character on keyDown to run the keypress/default-action
           // path (Enter activation/submission and Space activation/editing).
           const text = pressText(command.payload, mask);
-          const stopped = text === '\r' ? await stopBeforeSending('Enter') : text === ' ' ? await stopBeforeSending('Space') : null;
+          const reviewKey = reviewsForms ? text === '\r' ? 'Enter' : text === ' ' ? 'Space' : false : false;
+          const target = selector ? await resolveTargetPoint(selector, 'require', {
+            observeOperand: printable !== undefined, review: reviewKey,
+          }) : null;
+          if (target && !target.ok) return target;
+          const stopped = !reviewKey ? null : target
+            ? asStop(readSentFormResult(target.sentForm)) : await stopBeforeSending(reviewKey);
           if (stopped) return stopped;
-          const protection = printable === undefined ? {} : (await observeOperand(target)).protection;
+          const protection = printable === undefined ? {} : target
+            ? protectedOperandEvidence(target) : (await observeOperand(null)).protection;
           await send('Input.dispatchKeyEvent', { type: 'keyDown', ...keyParams, ...(text ? { text } : {}) });
           await send('Input.dispatchKeyEvent', { type: 'keyUp', ...keyParams });
           return { ok: true, ...protection };

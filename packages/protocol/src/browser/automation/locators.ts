@@ -181,10 +181,14 @@ export function createBrowserElementContextReader(readText: typeof readBrowserLa
   const scopeSelector = rowSelector + ',' + cardSelector;
   const headingSelector = 'h1,h2,h3,h4,h5,h6,[role="heading"]';
   const cardHeadingSelector = ':scope > legend,' + headingSelector.split(',').map(selector => ':scope > ' + selector).join(',');
+  const wrappedHeadingSelector = headingSelector.split(',').map(selector => ':scope > header > ' + selector).join(',');
   const rowHeaderSelector = ':scope > th[scope="row"],:scope > [role="rowheader"]';
   const cellSelector = 'td,th,[role="cell"],[role="gridcell"],[role="rowheader"],[role="columnheader"]';
   // These maps belong to one observation or locator lookup. A later write reads the current DOM.
   const holdersByName = new Map<string, Map<string, Set<BrowserNameNode>>>();
+  const scopeNames = new WeakMap<BrowserLocatorScopeElement, Readonly<{
+    header: BrowserNameNode | null; name: string; ownName: string;
+  }>>();
   const memberContexts = new WeakMap<BrowserLocatorScopeElement, BrowserElementContext>();
   const context = {
     normalize(text: string): string {
@@ -198,8 +202,9 @@ export function createBrowserElementContextReader(readText: typeof readBrowserLa
         || (label ? context.normalize(readText(label, mode)) : '');
     },
     heading(scope: BrowserLocatorScopeElement): BrowserNameNode | null {
-      const heading = scope.querySelector(scope.matches(rowSelector) ? rowHeaderSelector
-        : scope.matches(listOrArticleSelector) ? headingSelector : cardHeadingSelector);
+      const heading = scope.matches(rowSelector) ? scope.querySelector(rowHeaderSelector)
+        : scope.matches(listOrArticleSelector) ? scope.querySelector(headingSelector)
+          : scope.querySelector(cardHeadingSelector) ?? scope.querySelector(wrappedHeadingSelector);
       if (heading || !scope.matches('section')) return heading;
       // A section can present its label as a single direct text span.
       let label: BrowserNameNode | null = null;
@@ -210,23 +215,30 @@ export function createBrowserElementContextReader(readText: typeof readBrowserLa
       }
       return label;
     },
+    name(scope: BrowserLocatorScopeElement) {
+      const known = scopeNames.get(scope);
+      if (known) return known;
+      const header = context.heading(scope);
+      const mode = scope.matches(rowSelector) ? 'row' : 'rendered';
+      const name = context.explicitName(scope, header, mode);
+      // A hidden row keeps its name, so another one cannot take its place under it.
+      const ownName = name || (header ? context.normalize(readText(header, 'hiddenRow')) : '');
+      const result = { header, name, ownName };
+      scopeNames.set(scope, result);
+      return result;
+    },
     /** A distinct name identifies a row or card. Otherwise its text can distinguish it. */
     member(scope: BrowserLocatorScopeElement): BrowserElementContext {
       const known = memberContexts.get(scope);
       if (known) return known;
       const isRow = scope.matches(rowSelector);
       const members = isRow ? rowSelector : cardSelector;
-      const mode = isRow ? 'row' : 'rendered';
-      const header = context.heading(scope);
-      const name = context.explicitName(scope, header, mode);
-      // A hidden row keeps its name, so another one cannot take its place under it.
-      const ownName = name || context.explicitName(scope, header, 'hiddenRow');
+      const { header, name, ownName } = context.name(scope);
       let holders = holdersByName.get(members);
       if (ownName && !holders) {
         holders = new Map();
         for (const other of Array.from(scope.ownerDocument.querySelectorAll?.(members) ?? [scope])) {
-          const label = context.heading(other);
-          const otherName = context.explicitName(other, label, mode) || context.explicitName(other, label, 'hiddenRow');
+          const { header: label, ownName: otherName } = context.name(other);
           if (!otherName) continue;
           // Nested items can share one heading.
           const sameName = holders.get(otherName) ?? new Set();
@@ -364,6 +376,22 @@ export function readBrowserFocusedElement<E extends BrowserFocusNode<E>>(
   let element = page.activeElement;
   while (element?.shadowRoot?.activeElement) element = element.shadowRoot.activeElement;
   return element;
+}
+
+/** Set a checkbox or radio through its native activation and read the resulting checked state. */
+export function setBrowserCheckableField<E extends Readonly<{
+  tagName: string; type?: string; checked?: boolean; click(): void;
+}>>(field: E, value: string, targetChange: (field: E) => string | undefined):
+  Readonly<{ matched: boolean; errorCode?: string }> | null {
+  if (field.tagName.toLowerCase() !== 'input' || (field.type !== 'checkbox' && field.type !== 'radio')) return null;
+  if (value !== 'true' && value !== 'false') return { matched: false, errorCode: 'field_value_rejected' };
+  const checked = value === 'true';
+  if (field.checked === checked) return { matched: false };
+  // Native radio activation selects an option. It cannot deselect the selected option.
+  if (!checked && field.type === 'radio') return { matched: false, errorCode: 'field_value_rejected' };
+  field.click();
+  const errorCode = targetChange(field) ?? (field.checked === checked ? undefined : 'field_value_rejected');
+  return { matched: true, errorCode };
 }
 
 /** Determine a native field's accepted value without touching the live control. Serialized by both page runtimes. */
@@ -569,9 +597,7 @@ export const BROWSER_ELEMENT_REFERENCE_RUNTIME = `
       const anchorIndex = arguments.length < 2 ? { idOwner: new Map(), testIdOwner: new Map() } : undefined;
       // A full document query supplies every sibling in tree order.
       const positions = anchorIndex ? new Map() : undefined;
-      const uniqueHtmlTags = positions && document.contentType === 'text/html' ? new Map() : undefined;
-      // The full observation can disqualify repeated bare tags without another document query.
-      const uniquelyNamesPosition = (el, candidate) => uniqueHtmlTags?.get(candidate) !== false && uniquelyNames(el, candidate);
+      const singleHtmlTagGroups = positions && document.contentType === 'text/html' ? new Map() : undefined;
       const siblingGroups = new Map();
       const scopeSelector = 'tr,[role="row"],li,article,[role="listitem"],[role="article"],section,fieldset,[role="region"],[role="group"]';
       const projectedSelector = 'a,button,input,select,textarea,[role],h1,h2,h3,[aria-label]';
@@ -598,13 +624,15 @@ export const BROWSER_ELEMENT_REFERENCE_RUNTIME = `
             siblingGroups.set(parent, groups);
           }
           const tag = String(el.tagName || '').toLowerCase();
-          if (uniqueHtmlTags && el.namespaceURI === 'http://www.w3.org/1999/xhtml' && /^[a-z][\\w-]*$/u.test(tag)) {
-            uniqueHtmlTags.set(tag, !uniqueHtmlTags.has(tag));
-          }
           let group = groups.get(tag);
           if (!group) {
             group = { count: 0 };
             groups.set(tag, group);
+          }
+          if (singleHtmlTagGroups) {
+            const previous = singleHtmlTagGroups.get(tag);
+            const htmlTag = el.namespaceURI === 'http://www.w3.org/1999/xhtml' && /^[a-z][\\w-]*$/u.test(tag);
+            singleHtmlTagGroups.set(tag, htmlTag && (previous === undefined || previous === group) ? group : null);
           }
           group.count += 1;
           positions.set(el, { ordinal: group.count, group });
@@ -663,7 +691,13 @@ export const BROWSER_ELEMENT_REFERENCE_RUNTIME = `
           : '';
         const anchor = own || (!semantic && !context && !entry.placeOnly && interactiveRole.test(role) ? stableScopeIdentity(el, scopeSelector, anchorIndex) : null);
         const selector = semantic || anchor?.selector;
-        const position = selectorPathFor(el, { positions, uniquelyNames: selector ? undefined : uniquelyNamesPosition });
+        // A tag confined to one sibling group needs at most its ordinal. Otherwise the
+        // full indexed path identifies its position without another document query.
+        const tag = el.tagName.toLowerCase();
+        const group = !selector && singleHtmlTagGroups?.get(tag);
+        const position = group && positions.has(el)
+          ? group.count === 1 ? tag : tag + ':nth-of-type(' + positions.get(el).ordinal + ')'
+          : selectorPathFor(el, { positions, uniquelyNames: selector || positions ? undefined : uniquelyNames });
         return { el, role, name, context, selector, position, anchorValue: anchor?.value, repeated };
       });
     }

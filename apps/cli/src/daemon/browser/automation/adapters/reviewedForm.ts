@@ -174,11 +174,12 @@ export function readReviewedFormExpression(locator: ParsedLocator): string {
 export function readSentFormExpression(
   step: Readonly<{ x: number; y: number }> | 'tap' | 'Enter' | 'Space' | 'resolvedPoint',
   locator?: ParsedLocator,
+  focusedControl?: string,
 ): string {
   const key = step === 'Enter' || step === 'Space';
 
   const hit = step === 'resolvedPoint' ? synthesizeBrowserHitExpression('position.x', 'position.y')
-    : typeof step === 'string' ? `(${readBrowserFocusedElement.toString()})(document)`
+    : typeof step === 'string' ? focusedControl ?? `(${readBrowserFocusedElement.toString()})(document)`
       : synthesizeBrowserHitExpression(String(step.x), String(step.y));
   return `(() => {
     ${PAGE}

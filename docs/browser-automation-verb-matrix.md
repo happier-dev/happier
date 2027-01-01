@@ -306,16 +306,22 @@ including a native select hidden behind a styled dropdown. Otherwise the result 
 Managed pointer input uses a nonempty fragment of the match. Before a locator-based click or tap presses, it
 resolves the locator again and checks the hit through open shadow roots. A native label at the press point can
 activate its own control. Both presses of a double click use the same point.
-The linked page collector checks the locator again before activating a pressed control.
+The linked page collector checks the locator again before activating a pressed control. Both engines
+refuse locator-based clicks and taps on disabled controls, including those marked by `aria-disabled`.
 A named field edit checks the locator after input, before emitting a separate `change` event or reporting success.
-A section with no heading can provide locator context through a single direct text span.
+A section can take its locator context from a heading inside its direct `header`. A section with no heading
+can provide locator context through a single direct text span.
 `setValue` replaces existing content, while `type` appends by default. Both Browser engines reject invalid
 `setValue` input to a numeric field before changing its value or moving focus. An explicit empty value clears the field and
 zero is entered as `0`; without a value or text the input returns `unsupported_action` before any event.
+For a native checkbox or radio, `setValue` accepts `"true"` or `"false"` as the desired checked state.
+An already matching control needs no activation. When a checkbox changes or a radio is selected,
+native activation preserves the submitted value. Clearing a selected radio returns `field_value_rejected`.
 Targeted `type` on a native select returns `field_value_rejected` before scrolling, focusing, or
 dispatching input. Use `select` to choose an option on a CDP-owned page.
 Targeted focus and keyboard input establish focus before dispatch and
-refuse an unfocusable target. Off-screen elements with rendered geometry remain eligible for
+refuse an unfocusable target. Managed named keypresses also refuse when a focus listener
+moves focus away before dispatch. Off-screen elements with rendered geometry remain eligible for
 scrolling. Locator-based upload requires exactly one matching file input, including a hidden one.
 Several matching file inputs return `selector_ambiguous` before any files are attached. Injected uploads attach the
 complete admitted file set or return a typed refusal. `waitFor` uses the containing Action's deadline, and cancellation retires its page timer.

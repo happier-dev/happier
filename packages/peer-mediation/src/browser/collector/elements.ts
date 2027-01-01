@@ -6,7 +6,7 @@ import { normalizeBrowserActiveTargetRect, readBrowserActiveTargetLabel } from '
 import { browserContextSensitiveElementPredicate } from '@happier-dev/protocol/browser/context/privacy';
 import { browserCaptureElements } from '@happier-dev/protocol/browser/context/sensitiveFieldRule';
 import { addBrowserSensitiveTextForms, collectBrowserSensitiveFieldValues } from '@happier-dev/protocol/browser/context/textMasking';
-import { BROWSER_ELEMENT_POSITION_RUNTIME, BROWSER_ELEMENT_REFERENCE_RUNTIME, BROWSER_LOCATOR_READERS_RUNTIME, browserLocatorChangeError, safeBrowserElementReference, isBrowserElementDisabled, namesBrowserAutomationTarget, normalizeBrowserAutomationLocator, parseLocator, prepareBrowserFieldValue, readBrowserAutomationFieldValue, readBrowserFocusedElement, resolveBrowserLocatorElements, resolveBrowserPointerTarget, resolveBrowserTextEntryTarget } from '@happier-dev/protocol/browser/automation/locators';
+import { BROWSER_ELEMENT_POSITION_RUNTIME, BROWSER_ELEMENT_REFERENCE_RUNTIME, BROWSER_LOCATOR_READERS_RUNTIME, browserLocatorChangeError, safeBrowserElementReference, isBrowserElementDisabled, namesBrowserAutomationTarget, normalizeBrowserAutomationLocator, parseLocator, prepareBrowserFieldValue, readBrowserAutomationFieldValue, readBrowserFocusedElement, resolveBrowserLocatorElements, resolveBrowserPointerTarget, resolveBrowserTextEntryTarget, setBrowserCheckableField } from '@happier-dev/protocol/browser/automation/locators';
 import { synthesizeBrowserCheckMatcher, synthesizeBrowserCheckPrivacyPredicate, synthesizeBrowserWaitMatcher } from '@happier-dev/protocol/browser/automation/waitFor';
 
 const ELEMENT_DESCRIPTION_RUNTIME = `
@@ -365,6 +365,7 @@ export const INJECTED_ELEMENTS_RUNTIME = `
 
   var parseLocator = ${parseLocator.toString()};
   var prepareBrowserFieldValue = ${prepareBrowserFieldValue.toString()};
+  var setBrowserCheckableField = ${setBrowserCheckableField.toString()};
   var normalizeBrowserAutomationLocator = ${normalizeBrowserAutomationLocator.toString()};
   var namesBrowserAutomationTarget = ${namesBrowserAutomationTarget.toString()};
   var readBrowserAutomationFieldValue = ${readBrowserAutomationFieldValue.toString()};
@@ -484,13 +485,22 @@ export const INJECTED_ELEMENTS_RUNTIME = `
 
   function handleAutomationClick(command, startedAt, node) {
     try {
+      if (isBrowserElementDisabled(node)) {
+        postAutomationResult(command, startedAt, false, {}, 'field_value_rejected');
+        return;
+      }
       if (typeof node.focus === 'function') {
         node.focus();
         if (!confirmAutomationTarget(command, startedAt, node, 'rendered')) return;
       }
+      if (isBrowserElementDisabled(node)) {
+        postAutomationResult(command, startedAt, false, {}, 'field_value_rejected');
+        return;
+      }
       var pressed = dispatchAutomationEvent(node, 'mousedown');
       var released = dispatchAutomationEvent(node, 'mouseup');
       var errorCode = pressed && released ? locatorChangeError(node, automationEditTarget(command.payload, 'rendered')) : 'runtime_unavailable';
+      if (!errorCode && isBrowserElementDisabled(node)) errorCode = 'field_value_rejected';
       if (errorCode || !dispatchAutomationEvent(node, 'click')) {
         postAutomationResult(command, startedAt, false, pressed ? { matched: true } : {}, errorCode || 'runtime_unavailable');
         return;
@@ -537,20 +547,30 @@ export const INJECTED_ELEMENTS_RUNTIME = `
         return false;
       }
       if (isNativeTextField(field)) {
-        var prototype = field instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
-        var prepared = prepareBrowserFieldValue(field, (append ? field.value : '') + text, prototype);
-        if (!prepared) {
-          postAutomationResult(command, startedAt, false, {}, 'field_value_rejected');
-          return;
-        }
-        if (!directEdit || field.value !== prepared.value) {
-          if (!focusField()) return;
-          var result = setAutomationValue(field, prepared, focused ? null : function () {
-            return automationEditTarget(payload, mode);
-          });
-          if (result.errorCode) {
-            postAutomationResult(command, startedAt, false, { matched: result.matched }, result.errorCode);
+        var checkable = directEdit && setBrowserCheckableField(field, text, function (control) {
+          return locatorChangeError(control, automationEditTarget(payload, mode));
+        });
+        if (checkable) {
+          if (checkable.errorCode) {
+            postAutomationResult(command, startedAt, false, { matched: checkable.matched }, checkable.errorCode);
             return;
+          }
+        } else {
+          var prototype = field instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+          var prepared = prepareBrowserFieldValue(field, (append ? field.value : '') + text, prototype);
+          if (!prepared) {
+            postAutomationResult(command, startedAt, false, {}, 'field_value_rejected');
+            return;
+          }
+          if (!directEdit || field.value !== prepared.value) {
+            if (!focusField()) return;
+            var result = setAutomationValue(field, prepared, focused ? null : function () {
+              return automationEditTarget(payload, mode);
+            });
+            if (result.errorCode) {
+              postAutomationResult(command, startedAt, false, { matched: result.matched }, result.errorCode);
+              return;
+            }
           }
         }
       } else {

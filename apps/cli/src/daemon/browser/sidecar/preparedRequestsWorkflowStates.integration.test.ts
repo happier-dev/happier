@@ -38,6 +38,7 @@ import { createSidecarCdpDiagnosticsRuntime } from './diagnostics/runtime';
 import { writeReviewedHar } from '../diagnostics/saveHar';
 import { createBrowserAutomationCdpAdapter } from '../automation/adapters/cdp';
 import { createControlAdapterAutomationTransport } from '../automation/adapters/controlBridge';
+import { createBrowserAutomationRoutes } from '../automation/routes';
 import { createBrowserAutomationDaemonService } from '../automation/service';
 import { createBrowserDaemonRuntimeActionExecutor } from '../actions/runtimeActionExecutor';
 import { createBrowserDaemonControlBroker } from '../control/broker';
@@ -62,6 +63,11 @@ describe.skipIf(!hasPreparedRequestsChromium)('prepared Browser actions across W
     const leaked: string[] = [];
     const profileVisits: string[] = [];
     const sealed = createServer((q, r) => {
+      if (q.url === '/tap-batch') {
+        r.setHeader('content-type', 'text/html');
+        r.end('<!doctype html><link rel="icon" href="data:,"><button id="disabled" disabled>Disabled</button><button id="enabled">Enabled</button>');
+        return;
+      }
       if (q.url === '/missing-open' || q.url === '/missing-navigate') {
         r.writeHead(404, { 'Content-Type': 'text/html' });
         r.end('<!doctype html><link rel="icon" href="data:,"><body>' + q.url);
@@ -139,7 +145,8 @@ describe.skipIf(!hasPreparedRequestsChromium)('prepared Browser actions across W
           beforeSaveRecording?.();
           return writeReviewedHar({ ...review, rootPath: root, signal: context.signal });
         } });
-      return { runtime: { ...runtime, requestRules: runtime.requestRules }, execute: createBrowserDaemonRuntimeActionExecutor({ control, featureGate: { isEnabled: () => true, refresh: async () => {} },
+      return { runtime: { ...runtime, requestRules: runtime.requestRules }, execute: createBrowserDaemonRuntimeActionExecutor({
+        control, automation: createBrowserAutomationRoutes({ service: automation }), featureGate: { isEnabled: () => true, refresh: async () => {} },
         resolveRunFilmRecorder: () => finishFilm && (async () => ({ finish: finishFilm!, discard: discardFilm })) }) };
     };
     let { runtime, execute } = await start();
@@ -227,8 +234,11 @@ describe.skipIf(!hasPreparedRequestsChromium)('prepared Browser actions across W
         ...(approvalDeps ? { serverId: 'home', serverIdentityId: 'home', runtimeAccountId: 'account',
           expectedAccountId: 'account', defaultSessionMachineId: 'machine' } : {}),
         actionsSettings: setActionApprovalOverride({
-          settings: setActionApprovalOverride({ settings: normalizeActionsSettingsV1(undefined), actionId: 'browser.view.open', surface: 'agent', approvalRequired: approvalDeps !== undefined }),
-          actionId: 'browser.navigate', surface: 'agent', approvalRequired: false,
+          settings: setActionApprovalOverride({
+            settings: setActionApprovalOverride({ settings: normalizeActionsSettingsV1(undefined), actionId: 'browser.view.open', surface: 'agent', approvalRequired: approvalDeps !== undefined }),
+            actionId: 'browser.navigate', surface: 'agent', approvalRequired: false,
+          }),
+          actionId: 'browser.automation.tap', surface: 'agent', approvalRequired: false,
         }) }),
         observeRun: async () => { throw new Error('none'); } } });
     const childRef = randomUUID();
@@ -281,6 +291,27 @@ describe.skipIf(!hasPreparedRequestsChromium)('prepared Browser actions across W
 
   const act = (t: Awaited<ReturnType<typeof setup>>, actionId: string, input: unknown) =>
     t.execute({ actionId: ActionIdSchema.parse(actionId), context: actionContext('cli'), input } as Parameters<typeof t.execute>[0]);
+
+  it.each([false, true])('stops a Browser Action sequence at a disabled tap (disabled: %s)', async disabled => {
+    const t = await setup();
+    try {
+      const open = t.leaf('open', 'browser.view.open', {
+        ...t.open(), target: { kind: 'externalUrl', targetId: 'tap-batch', url: t.address + '/tap-batch' },
+      });
+      const tap = t.leaf('tap', 'browser.automation.tap', {
+        v: 1, automationRequestId: 'tap', browserSessionId: 'b', viewId: 'v', actionKind: 'tap',
+        requestedBy: 'system', requesterRef: { kind: 'workflow', id: 'tap-batch' }, timeoutMs: 2000,
+        payload: { locator: disabled ? '#disabled' : '#enabled' },
+      });
+      const accepted = await t.accept(t.def([open, tap, t.msg('next')]));
+      const result = await t.coordinator().run({ ...accepted, runId: randomUUID(), observesRunFromStart: true });
+      expect(t.rows()).toContainEqual(['open', 'completed', undefined]);
+      expect(t.rows()).toContainEqual(disabled ? ['tap', 'failed', 'field_value_rejected'] : ['tap', 'completed', undefined]);
+      expect(result.state).toBe(disabled ? 'interrupted' : 'succeeded');
+      expect(t.rows().some(([id]) => id === 'next')).toBe(!disabled);
+      expect(t.sent).toEqual(disabled ? [] : ['next']);
+    } finally { await t.close(); }
+  });
 
   it.each([
     ['decide', 'prepared'], ['replay', 'prepared'], ['decide', 'suite setup'], ['replay', 'suite setup'], ['decide', 'live suite setup'], ['decide', 'live named suite setup'], ['decide', 'named suite setup'], ['replay', 'named suite setup'], ['replay', 'default id'], ['replay', 'sibling'],
