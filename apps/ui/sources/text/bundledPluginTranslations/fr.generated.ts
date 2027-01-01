@@ -11364,6 +11364,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.actions.field.promptNone": "Aucun prompt",
   "plugins.triage.surface.actions.field.promptRequiresSession": "Nécessite une session existante",
   "plugins.triage.surface.actions.field.takesTask": "Prend en charge la tâche",
+  "plugins.triage.surface.actions.field.takesTaskDetail": "L’issue montre qui y travaille, et personne d’autre ne la commence. Si l’option est désactivée, la session est seulement liée.",
   "plugins.triage.surface.actions.field.workspaceMode": "Elle nécessite",
   "plugins.triage.surface.actions.findSession": "Trouver une session…",
   "plugins.triage.surface.actions.fixDeploy": "Corriger ce déploiement",

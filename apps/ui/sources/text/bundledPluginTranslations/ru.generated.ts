@@ -11364,6 +11364,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.actions.field.promptNone": "Без промпта",
   "plugins.triage.surface.actions.field.promptRequiresSession": "Требуется существующий сеанс",
   "plugins.triage.surface.actions.field.takesTask": "Берёт задачу",
+  "plugins.triage.surface.actions.field.takesTaskDetail": "В задаче видно, кто над ней работает, и никто другой её не начнёт. Если выключено, сессия только привязывается.",
   "plugins.triage.surface.actions.field.workspaceMode": "Требуется",
   "plugins.triage.surface.actions.findSession": "Найти сессию…",
   "plugins.triage.surface.actions.fixDeploy": "Исправить это развёртывание",

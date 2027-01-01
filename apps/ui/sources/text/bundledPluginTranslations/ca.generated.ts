@@ -11364,6 +11364,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.actions.field.promptNone": "Sense prompt",
   "plugins.triage.surface.actions.field.promptRequiresSession": "Requereix una sessió existent",
   "plugins.triage.surface.actions.field.takesTask": "Assumeix la tasca",
+  "plugins.triage.surface.actions.field.takesTaskDetail": "La issue mostra qui hi treballa i ningú més la comença. Si està desactivat, la sessió només s’enllaça.",
   "plugins.triage.surface.actions.field.workspaceMode": "Necessita",
   "plugins.triage.surface.actions.findSession": "Cerca una sessió…",
   "plugins.triage.surface.actions.fixDeploy": "Corregeix aquest desplegament",

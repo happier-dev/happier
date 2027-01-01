@@ -11364,6 +11364,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.actions.field.promptNone": "不使用提示词",
   "plugins.triage.surface.actions.field.promptRequiresSession": "需要已有的会话",
   "plugins.triage.surface.actions.field.takesTask": "接手任务",
+  "plugins.triage.surface.actions.field.takesTaskDetail": "议题会显示谁在处理，其他人不会再开始。关闭时，会话只会被关联。",
   "plugins.triage.surface.actions.field.workspaceMode": "需要",
   "plugins.triage.surface.actions.findSession": "查找会话…",
   "plugins.triage.surface.actions.fixDeploy": "修复此次部署",
