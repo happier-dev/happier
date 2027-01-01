@@ -6,6 +6,7 @@ import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invoc
 import { randomUUID } from '@/platform/randomUUID';
 import { ArtifactTemplateAcceptedVersionResponseV1Schema, readArtifactWriteAccessRefusalV1, type ArtifactTemplateAcceptedVersionInputV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { ArtifactKindCoverageV1Schema, type ArtifactCoarseKindV1, type ArtifactKindCoverageV1, type ArtifactKindWriteBatchInputV1, type ArtifactTeamResourceKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { createAnswerReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { requireArtifactKindCoverageV1, requireArtifactSharedFolderListScopeV1 } from '@happier-dev/protocol/artifacts/artifactListSelectionV1';
 import type { ApprovalArtifactStateV1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
 import { ArtifactRestoreHttpSuccessV1Schema } from '@happier-dev/protocol/artifacts/artifactRevisionV1';
@@ -57,6 +58,8 @@ import {
     runCoalescedConditionalHttpRequest,
     writeConditionalHttpCache,
 } from '@/sync/api/httpConditionalCache';
+const ArtifactKindCoverageAnswerSchema = createAnswerReadSchema(ArtifactKindCoverageV1Schema);
+
 /** The /v1/artifacts transport cursor; shared by complete sync and Action paging. */
 export function encodeArtifactListCursor(row: Readonly<{ artifactId: string; updatedAt: number }>): string {
     return encodeBase64(new TextEncoder().encode(JSON.stringify({ updatedAt: row.updatedAt, id: row.artifactId })), 'base64url');
@@ -894,7 +897,7 @@ export async function fetchArtifactListPage(credentials: AuthCredentials,
                 const items: unknown = filtered && value && typeof value === 'object' ? Reflect.get(value, 'items') : value;
                 const hasUnclassified: unknown = filtered && value && typeof value === 'object' ? Reflect.get(value, 'hasUnclassified') : undefined;
                 const rawCoverage: unknown = filtered && value && typeof value === 'object' ? Reflect.get(value, 'coverage') : undefined;
-                const kindCoverage = rawCoverage === undefined ? undefined : ArtifactKindCoverageV1Schema.parse(rawCoverage);
+                const kindCoverage = rawCoverage === undefined ? undefined : ArtifactKindCoverageAnswerSchema.parse(rawCoverage);
                 if (opts.kinds !== undefined || opts.browserListed || approvalSelected || opts.audience || scopeSelected) requireArtifactKindCoverageV1(kindCoverage);
                 if (!Array.isArray(items) || (filtered && typeof hasUnclassified !== 'boolean')) {
                     throw new HappyError('Artifact content is unavailable', false, { code: 'artifact_content_unavailable' });

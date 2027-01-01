@@ -118,6 +118,19 @@ describe('Artifact coarse-kind transport', () => {
         expect(paths).toEqual(['/v1/artifacts?browserListed=true']);
         expect(page).toMatchObject({ items: [{ kindHint: null }], kindCoverage: { status: 'complete', unclassifiedCount: 0 } });
     });
+    it.each([
+        { status: 'complete', unclassifiedCount: 0 },
+        { status: 'partial', unclassifiedCount: 2, reason: 'unclassified_legacy_rows' },
+    ] as const)('reads $status coverage with additive fields', async coverage => {
+        const page = await fetchArtifactListPage({ token: 't' }, {
+            kinds: ['prompt_doc.v2'], retry: 'none',
+            request: async () => Response.json({
+                items: [], hasUnclassified: coverage.status === 'partial',
+                coverage: { ...coverage, zzNewField: true },
+            }),
+        });
+        expect(page.kindCoverage).toEqual(coverage);
+    });
     it.each([false, true])('rejects exact-kind HTTP without typed coverage with hasUnclassified=%s', async hasUnclassified => {
         let requests = 0;
         await expect(fetchArtifactListPage({ token: 't' }, { kinds: ['prompt_doc.v2'],
