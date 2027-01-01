@@ -21,8 +21,10 @@ declare module '*.js' {
     export const LIBRARY: any[][];
     export const untested: string;
     export function overview(groups: [string, string[][]][]): string;
-    export function shelf(library: unknown[][]): string;
-    export function hall(library: unknown[][]): string;
+    export function shelf(library: unknown[][], questions: Record<string, [string, string]>): string;
+    export function tips(id: string): string;
+    export function share(count: number): string;
+    export function hall(library: unknown[][], questions: Record<string, [string, string]>): string;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     export const castReady: Promise<any>;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any

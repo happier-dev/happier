@@ -1,6 +1,7 @@
 // What the chapters of /studies are made of. An experiment always names who ran it and how many took part, and leads to its entry in the library.
 import { LIBRARY } from './library.js';
 import { replay } from './replay.js';
+import { TIPS } from './tips.js';
 
 export { pc, per, plain, times, usd } from './units.js';
 
@@ -19,6 +20,7 @@ const SHORT = {
   'handoff-debt': ['University of Tennessee and others', '2,172 takeovers'], dejavubench: ['NVIDIA and EPFL', '3 rounds each'], 'what-was-i-doing': ['Hokkaido University, testing its own method', 'One session, 105 runs'], vibemembench: ['Chinese Academy of Sciences and Alibaba', '111 tasks'], 'reminder-gates': ['Zhejiang, Oxford and Xidian', '1 agent', '200 accounts in each round'], 'instr-decay': ['Damon McMillan, HxAI Australia', '1,650 sessions'], agentless: ['University of Illinois', '300 issues'], 'turn-control': ['ByteDance', '1 agent', '100 bugs'],
   skillsbench: ['BenchFlow and many universities', '87 tasks'], 'skill-shadowing': ['Databricks', '2,545 runs'], 'advanced-tool-use': ['Anthropic, testing its own product', 'Number of tasks not given'], mcpverse: ['SenseTime', '250 tasks'], 'agentsmd-eval': ['ETH Zurich and LogicStar', '138 issues'], 'agentsmd-efficiency': ['Singapore, Heidelberg, Bamberg and King’s College', '124 small changes'], 'agentsmd-khatri': ['Prakhar Khatri', '17 tasks, 288 runs'], 'lost-middle': ['Stanford, Berkeley and Samaya AI', '2,655 questions'],
   'lost-multiturn': ['Microsoft and Salesforce', 'Over 200,000 simulated chats'], 'complexity-trap': ['JetBrains and TU Munich', '500 tasks'], 'same-model-harness': ['Sydney Lewis', '169 tasks'], harnesstax: ['UC Berkeley and Arena', '7,092 runs'], agentdojo: ['ETH Zurich and Invariant Labs', '629 attacks'], 'attacker-second': ['Google DeepMind, Anthropic, ETH Zurich and others', '12 protections', '500 people attacked'], 'injection-competition': ['Gray Swan, with makers of the models', '464 people attacked'], 'contain-claude': ['Anthropic, about its own product', '25 tries'], sabotage: ['Northeastern University', '107 people'],
+  agentcoder: ['University of Hong Kong'], 'llm-as-verifier': ['Stanford, Berkeley and NVIDIA'], 'shen-skill-formation': ['Anthropic'], 'go-home-copilot': ['Saskatchewan, Singapore and Monash'], 'adversarial-review': ['Cornell and Stanford'], 'correlated-errors': ['Cornell University'], 'limited-attention': ['University of Sydney and Amazon'], 'rem-memory': ['Yale and Amazon'], 'execute-code-ablation': ['Rochester Institute of Technology'],
   'metr-q4': ['METR', '258 tasks'], 'anthropic-autonomy': ['Anthropic, about its own product', '500,000 sessions'], 'long-running-harness': ['Anthropic, about its own product', '1 agent', 'No numbers given'], 'magentic-ui': ['Microsoft, testing its own tool', 'A team of agents', '162 questions'],
 };
 export const ref = (id) => { const [who, ...size] = SHORT[id]; return `<p class="sy-ref"><a href="#s-${id}">${who}</a><span>${[...size, BY[id][3].replace(/ \(v\d+\)$/, '')].join(' · ')}</span></p>`; };
@@ -31,5 +33,7 @@ export const others = (list) =>
   `<h3 class="sy-but">What others found</h3><div class="sy-row sy-row--o" data-k="${list.length}">${list.join('')}</div>`;
 export const choice = (us, you) =>
   `<dl class="sy-us"><div><dt>In Happier</dt><dd>${us}</dd></div><div><dt>Your choice</dt><dd>${you}</dd></div></dl>`;
+/** What anybody can do with it (tips.js), each with the study it comes from. */
+export const tips = (id) => `<h3 class="sy-but">Try this</h3><ul class="sy-tip">${TIPS[id].map(([what, why, study]) => `<li><b>${what}</b><span>${why}</span><a href="#s-${study}">${SHORT[study][0].replace(/, (about|testing) .*/, '')}</a></li>`).join('')}</ul>`;
 export const chapter = (lead, rest, us, you) =>
   `<div class="sy"><div class="sy-row" data-k="${lead.length}">${lead.join('')}</div>${others(rest)}${choice(us, you)}</div>`;

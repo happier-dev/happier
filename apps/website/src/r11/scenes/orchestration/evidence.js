@@ -58,7 +58,7 @@ export const QUESTIONS = [
 
 export const UNTESTED = [
   ['Happier', 'None of them used it. They looked at similar ways of working, with other programs. That’s a good reason to do it like this, and no proof that it’s best for your work.'],
-  ['You, over weeks', 'In most tests a model plays the person, one that knows everything and always answers. Nobody has followed real people with several agents for weeks.'],
+  ['You, over weeks', 'In most tests a model plays the person, one that knows everything and always answers. We found no study that followed how well real people look after several agents for weeks.'],
   ['A thousand, for the same money', 'Above 17 agents, nearly every test was run by the makers of the system. None set hundreds beside one at the same cost.'],
   ['Everyday work', 'Most coding tests repair one bug, or build a program again from nothing. A project that’s three years old, with customers waiting, is hardly ever in there.'],
   ['A sandbox, with and without', 'We found no study that let the same attacks loose on coding agents, once with a sandbox and once without.'],
@@ -130,7 +130,7 @@ const SHOW = {
   'when-finished': [RULES],
   'should-they-talk': [LETTA],
   'lead-or-equals': [TWENTY],
-  'who-writes': [{ title: 'Rebuilding programs, eight agents: tests passed', unit: (v) => `${v}%`, sum: '<b>One folder for all of them, twice the score.</b> With one model, on one of five tests.', arms: [['apart', 8, 'A folder each', 19.1, 'Eight agents, each in a folder of its own: 19.1%.'], ['shared', 8, 'One folder', 37.9, 'Eight agents in one shared folder: 37.9%.', 'best']] }],
+  'who-writes': [{ title: 'Rebuilding programs, eight agents: tests passed', unit: (v) => `${v}%`, sum: '<b>One folder for all of them, twice the score.</b> With one model, on one of five tests.', arms: [['apart', 8, 'A folder each', 19.1, 'Eight agents, each in a folder of its own: 19.1%.', 'base'], ['shared', 8, 'One folder', 37.9, 'Eight agents in one shared folder: 37.9%.', 'yes']] }],
   'who-checks': [KINDER],
   'alone-first': [AGREE],
 };

@@ -7,19 +7,23 @@ import * as mix from '../scenes/studies/mix.js';
 import * as puzzles from '../scenes/studies/puzzles.js';
 import { mountReplays } from '../scenes/studies/replay.js';
 import * as room from '../scenes/studies/room.js';
+import * as share from '../scenes/studies/share.js';
 import * as shelf from '../scenes/studies/shelf.js';
 import * as toast from '../scenes/studies/toast.js';
+import { WAYS } from '../scenes/studies/ways/index.js';
 import * as yes from '../scenes/studies/yes.js';
 
 const more = (...links) =>
   `<p class="ed-more">${links.map(([href, label]) => `<a href="${href}">${label} →</a>`).join('')}</p>`;
+/** A question: its picture from edge to edge (../scenes/studies/ways), then the experiments behind it. */
 const question = (id, title, lede, scene) => ({
   type: 'custom',
   id,
   title,
   lede,
-  html: `{${id}}`,
+  html: `${WAYS[id] ? `<div class="sy-w">${WAYS[id].html}</div>` : ''}{${id}}`,
   mount: (section) => {
+    WAYS[id]?.mount(section);
     scene?.mount(section);
     mountReplays(section);
   },
@@ -40,6 +44,14 @@ export default {
   },
 
   sections: [
+    {
+      type: 'custom',
+      id: 'questions',
+      title: 'What works.<br>And what&nbsp;doesn’t.',
+      lede: 'Nineteen questions people really ask, with the short answer to each. Press one for the experiments behind&nbsp;it.',
+      html: '{questions}',
+      mount: share.mount,
+    },
     {
       type: 'custom',
       id: 'how-to-read',
@@ -68,17 +80,10 @@ export default {
       type: 'custom',
       id: 'how-large',
       title: 'Three agents or a thousand?<br>Look there&nbsp;first.',
-      lede: 'Most studies put two to ten agents to work at once. Three went beyond a hundred. Press a number, and that many come&nbsp;in.',
+      lede: 'Most studies put two to ten agents to work at once. Three went beyond a hundred. Press a number, and that many come in. Press a dot, and you see what that study&nbsp;found.',
       html: '{how-large}',
       mount: room.mount,
       bleed: true,
-    },
-    {
-      type: 'custom',
-      id: 'questions',
-      title: 'Nineteen questions<br>people really&nbsp;ask.',
-      lede: 'Each with the experiments, what others found, how Happier does it, and what you can&nbsp;change.',
-      html: '{questions}',
     },
 
     question(
@@ -127,7 +132,7 @@ export default {
     question(
       'faster',
       'Feels faster.<br>Is&nbsp;it?',
-      'Sixteen experienced developers, 246 tasks, a stopwatch. They were sure that AI had helped. The clock saw it&nbsp;differently.',
+      'Sixteen experienced developers, 246 tasks, every hour written down. They were sure that AI had helped. Their own notes said something&nbsp;else.',
     ),
     question(
       'ask',
@@ -240,7 +245,7 @@ export default {
       type: 'custom',
       id: 'all',
       title: 'All {count} studies,<br>to read&nbsp;yourself.',
-      lede: 'What they tried, what came out, what to keep in mind, and who found something else. We read each one at its source: the set-up, the main results and the limits. None of them used&nbsp;Happier.',
+      lede: 'What they tried, what came out, what to keep in mind, and who found something else. We read each one at its source: the set-up, the main results and the limits. Then another model read them all again and looked for our mistakes. None of them used&nbsp;Happier.',
       html: '{all}',
       mount: shelf.mount,
     },

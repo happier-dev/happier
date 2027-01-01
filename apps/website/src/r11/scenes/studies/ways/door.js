@@ -1,0 +1,21 @@
+// A door, and everybody pushes. Nobody could know that it opens the other way. One word tells them. Forty notices tell them, too, somewhere.
+import { STILL, body, clamp, hash, move, n, on, outExpo, pose, says, ways } from './ways.js';
+
+const H = 620, F = 540, NOTES = ['Mind the step', 'No ball games', 'Wi-Fi: ask inside', 'Lost: one glove', 'Open 9 to 5', 'Please smile', 'Founded in 1987', 'No parking', 'Bell is broken', 'We love dogs', 'Keep left', 'Cash only', 'Wet paint (2019)', 'Our values'];
+const note = (x, y, a, text, c, i) => `<g transform="translate(${x} ${y}) rotate(${a})"><path d="M-62-20h124v${40 + (i % 3) * 8}h-124z" fill="${c}"/><text y="5" style="font-size:14px">${text}</text><path d="M-46 15h${60 + (i % 4) * 10}" stroke="#221c1a" stroke-opacity=".35" stroke-width="3"/></g>`;
+
+export const scene = ways({
+  name: 'agents-md', h: H, label: 'What the door says', names: ['Nothing', 'One word', 'Everything'], when: [1.7, 1.7, 2.4], len: 5,
+  verdicts: [['no', 'They all push'], ['yes', 'In at once'], ['same', 'It’s on there somewhere']],
+  lines: ['<b>Some things nobody can guess.</b> You have to have been there once.', '<b>Say what nobody could guess.</b> When such a file named a tool, agents used it. Without it, almost never.', '<b>All of it is true, and it costs time to read.</b> In one careful study, such files brought no clear gain and cost up to a fifth more.'],
+  art: `<path d="M-1000 0h2000v${H}h-2000z" fill="var(--wall)"/><g stroke="var(--brick)" stroke-width="4">${Array.from({ length: 11 }, (_, r) => `<path d="M-1000 ${44 + r * 46}h2000"/>${Array.from({ length: 21 }, (_, i) => `<path d="M${-1000 + i * 100 + (r % 2) * 50} ${44 + r * 46}v46"/>`).join('')}`).join('')}</g><path d="M-1000 ${F - 20}h2000v${H}h-2000z" fill="var(--street)"/><path d="M-176 110h352v${F - 128}h-352z" fill="var(--frame)"/><path d="M-150 136h300v${F - 154}h-300z" fill="var(--inside)"/><circle cy="220" r="26" fill="#ffe9a8"/><path d="M0 136v58" stroke="#221c1a" stroke-width="4"/>
+    <g class="dr-d"><path d="M-150 136h300v${F - 154}h-300z" fill="var(--door)"/><path d="M-118 168h236v170h-236z" fill="var(--glass)"/><path d="M92 372v86" stroke="#e0b64a" stroke-width="14" stroke-linecap="round"/><g class="s1"><path d="M-74 214h148v70h-148z" fill="#fffaf0"/><text y="266" style="font-size:46px">PULL</text></g><g class="s2">${Array.from({ length: 26 }, (_, i) => note(n(-96 + (i % 3) * 96 + (hash(i) - 0.5) * 20), n(166 + Math.floor(i / 3) * 40), n((hash(i, 2) - 0.5) * 16), i === 16 ? 'Pull' : NOTES[i % NOTES.length], ['#fffaf0', '#ffe9a8', '#cfe6f5', '#f9cfd6', '#d5efd0'][i % 5], i)).join('')}</g></g>
+    ${body('gemini', 150, F + 26, 'dr-w')}${body('claude', -230, F + 30, 'dr-w')}${body('opencode', -350, F + 20, 'dr-w')}${body('kimi', -470, F + 32, 'dr-w')}`,
+  words: `${says('It’s stuck!', -250, 306, 'wy-q ac-r dr-q0')}${says('Push harder!', -380, 250, 'wy-q ac-r dr-q1')}${says('… founded in 1987 …', -250, 306, 'wy-q ac-r dr-q2')}`,
+  refs: (g) => ({ door: g('.dr-d')[0], who: g('.dr-w'), q: [0, 1, 2].map((i) => g(`.dr-q${i}`)[0]) }),
+  frame({ t, at, since, door, who, q }) {
+    const open = at === 1 ? outExpo((since - 0.6) / 0.6) : 0, shove = at === 0 && !STILL ? Math.max(0, Math.sin(t * 7)) : 0; move(door, `translate(${n(150 * open)} 0) translate(${n(shove * -3)} 0) skewY(${n(open * -7)}) scale(${n((1 - open * 0.78) * 100) / 100} 1)`);
+    who.forEach((w, i) => { const walk = at === 1 ? clamp((since - 1.1 - [0, 0.25, 0.5, 0.75][i]) / 0.7) : 0, x0 = [-96, -230, -350, -470][i], x = x0 + (0 - x0) * walk, y = [F + 26, F + 30, F + 20, F + 32][i] - walk * 40; move(w, `translate(${n(x + (at === 0 && i < 2 ? shove * 9 : 0))} ${n(y - (walk > 0 && walk < 1 && !STILL ? Math.abs(Math.sin(t * 13)) * 9 : 0))}) scale(${n((1 - walk * 0.2) * 100) / 100})`); w.style.opacity = walk > 0.92 ? 0 : 1; pose(w, at === 2 && i === 0 ? [-40, -150] : [-44, -40], at === 0 && i < 2 ? [64, -108 - shove * 8] : at === 1 && i === 0 && walk === 0 ? [88, -118] : at === 2 && i === 0 ? [74, -190 + (STILL ? 0 : Math.sin(t * 2) * 60)] : [44, -40]); });
+    on(q[0], 'data-on', at === 0 && since > 0.3); on(q[1], 'data-on', at === 0 && !STILL && since > 1.2); on(q[2], 'data-on', at === 2 && since > 0.7);
+  },
+});

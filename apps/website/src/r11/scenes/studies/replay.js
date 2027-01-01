@@ -36,11 +36,15 @@ const KINDS = {
 };
 export const arrangement = (kind, k) => { const { who, says, one } = KINDS[kind](k); return `<svg viewBox="0 0 ${W} ${H}" aria-hidden="true"${one ? ' data-one' : ''}>${says.map((s) => `<path class="rp-e" d="M${s.map(n).slice(0, 2).join(' ')}L${s.map(n).slice(2).join(' ')}"/>`).join('')}${says.map(() => '<circle class="rp-m" r="4.500" opacity="0"/>').join('')}${who}</svg>`; };
 
-/** `arms`: [arrangement, how many, its name, the value, what the number says in one sentence, 'best' | '']. `show(v)` writes a value. Values may lie below zero. */
+const ICON = { yes: 'M4.500 11l4.500 5L17 6', no: 'M6 6l9 9M15 6l-9 9', same: 'M5.500 8.500h10M5.500 13h10', ask: 'M7.500 8.500q0-4 3.500-4t3.500 4q0 2.600-3.500 4.200v1.300M11 17.600v.1' }, SAID = { yes: 'Worked', no: 'Did worse', same: 'No clear difference', ask: 'Uncertain', base: 'For comparison' };
+/** How they look about it: eyes that smile, or that hang. Only what worked or didn't has a face of its own. */
+const moods = (svg, how) => (how === 'yes' ? svg.replaceAll('<path d="M-5.500-3v5M5.500-3v5"', '<path class="rp-eye" d="M-8.500 2q3-6 6 0M2.500 2q3-6 6 0"') : how === 'no' ? svg.replaceAll('<path d="M-5.500-3v5M5.500-3v5"', '<path class="rp-eye" d="M-8.500-2.500l6 2.500M8.500-2.500l-6 2.500"') : svg);
+/** `arms`: [arrangement, how many, its name, the value, what the number says in one sentence, how it did]: 'yes' it worked, 'no' it did worse, 'same' no clear
+ *  difference, 'ask' uncertain, 'base' what the others are compared with, '' none of these. Values may lie below zero. */
 export function replay({ title, unit = '', arms, sum, max, min }) {
   const values = arms.map((a) => a[3]).filter((v) => v !== null), top = max ?? Math.max(0, ...values), low = min ?? Math.min(0, ...values), span = top - low || 1;
   const said = (v) => (v === null ? '' : `${typeof unit === 'function' ? unit(v) : `${v}${unit}`}`);
-  return `<figure class="rp" data-say="${sum.replace(/"/g, '&quot;')}"><figcaption>${title}</figcaption><div class="rp-g" style="--k:${arms.length};--zero:${((top / span) * 100).toFixed(2)}%">${arms.map(([kind, k, name, v, say, best]) => `<button type="button" class="rp-a${best ? ' rp-a--best' : ''}" data-say="${say.replace(/"/g, '&quot;')}"><span class="rp-b">${v === null ? '' : `<i class="${v < 0 ? 'rp-neg' : ''}" style="--v:${((Math.abs(v) / span) * 100).toFixed(2)}%"><b>${said(v)}</b></i>`}</span>${arrangement(kind, k)}<span class="rp-n">${name}</span></button>`).join('')}</div><p class="rp-s"><span>${sum}</span></p></figure>`;
+  return `<figure class="rp" data-say="${sum.replace(/"/g, '&quot;')}"><figcaption>${title}</figcaption><div class="rp-g" style="--k:${arms.length};--zero:${((top / span) * 100).toFixed(2)}%">${arms.map(([kind, k, name, v, say, how]) => `<button type="button" class="rp-a"${how ? ` data-how="${how}"` : ''} data-say="${say.replace(/"/g, '&quot;')}"><span class="rp-b">${v === null ? '' : `<i class="${v < 0 ? 'rp-neg' : ''}" style="--v:${((Math.abs(v) / span) * 100).toFixed(2)}%"><b>${said(v)}</b></i>`}</span>${moods(arrangement(kind, k), how)}<span class="rp-n">${name}</span>${how ? `<span class="rp-j">${ICON[how] ? `<svg viewBox="0 0 22 22" aria-hidden="true"><path d="${ICON[how]}"/></svg>` : ''}${SAID[how]}</span>` : ''}</button>`).join('')}</div><p class="rp-s"><span>${sum}</span></p></figure>`;
 }
 
 /** Plays every experiment inside `root` once it comes into view. */

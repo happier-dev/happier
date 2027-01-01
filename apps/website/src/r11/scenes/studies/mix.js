@@ -12,7 +12,7 @@ const SAY = {
   equals: ['All equal, and they talk.', 'Here studies disagree. With a shared notebook it went well, without a plan it went badly. Want to see for yourself? Go ahead.', 'hand-out'],
 };
 const which = ([many, lead, talk]) => (many === 0 ? 'alone' : lead === 0 ? (talk === 0 ? 'lead' : 'talk') : talk === 0 ? 'apart' : 'equals');
-const draw = (at) => `<div class="rp" data-say=""><span class="rp-a rp-a--best">${arrangement(which(at), which(at) === 'lead' || which(at) === 'talk' ? Math.max(1, MANY[at[0]] - 1) : MANY[at[0]])}</span><p class="rp-s"><span></span></p></div>`;
+const draw = (at) => `<div class="rp" data-say=""><span class="rp-a" data-how="yes">${arrangement(which(at), which(at) === 'lead' || which(at) === 'talk' ? Math.max(1, MANY[at[0]] - 1) : MANY[at[0]])}</span><p class="rp-s"><span></span></p></div>`;
 const line = (at) => { const [name, text, to] = SAY[which(at)]; return `<b>${name}</b> ${text} <a href="#${to}">What was tried</a>`; };
 const first = ROWS.map((r) => r[2]);
 export const html = `<div class="mx"><div class="mx-d" aria-hidden="true">${draw(first)}</div><div class="mx-r">${ROWS.map(([name, options, at]) => `<div><h3>${name}</h3><div class="ac-k" role="group" aria-label="${name}">${options.map((o, i) => `<button type="button" aria-pressed="${i === at}">${o}</button>`).join('')}</div></div>`).join('')}<p class="mx-l" aria-live="polite"><span>${line(first)}</span></p></div></div>`;

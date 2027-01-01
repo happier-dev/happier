@@ -7,12 +7,16 @@ type Study = [string, string, string, string, string, string, number | null, ...
 type Scene = { mount(host: Element): void };
 const { LIBRARY } = await vi.importActual<{ LIBRARY: Study[] }>('./library.js');
 const shelf = await vi.importActual<Scene>('./shelf.js'), mix = await vi.importActual<Scene>('./mix.js'), yes = await vi.importActual<Scene>('./yes.js');
+const room = await vi.importActual<Scene>('./room.js'), { WAYS } = await vi.importActual<{ WAYS: Record<string, Scene> }>('./ways/index.js');
 const html = renderToString(StudiesPage());
 const all = <T extends Element>(q: string, root: ParentNode = document) => [...root.querySelectorAll<T>(q)];
 const button = (words: string, root: ParentNode = document) => all<HTMLButtonElement>('button', root).find((b) => b.textContent === words)!;
 
 beforeAll(() => {
     vi.stubGlobal('IntersectionObserver', class { observe() {} disconnect() {} });
+    vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+    Element.prototype.scrollIntoView = () => {}; // jsdom draws nothing: no scrolling, no typefaces
+    Object.defineProperty(document, 'fonts', { value: { ready: new Promise(() => {}) } });
     document.body.innerHTML = html;
 });
 
@@ -27,9 +31,24 @@ it('says beside every experiment how Happier does it and what can be changed', (
     for (const chapter of all('.sy')) expect(all('.sy-us dt', chapter).map((dt) => dt.textContent)).toEqual(['In Happier', 'Your choice']);
 });
 
-it('draws as many agents in the hall as the largest study had', () => {
-    expect(all('.rm-c button').map((b) => b.querySelectorAll('i').length).reduce((a, b) => a + b)).toBe(LIBRARY.filter((s) => s[6]).length);
-    expect(all<HTMLElement>('.rm-c button').at(-1)!.dataset.n).toBe('1024');
+it('asks every question with a picture that plays each way and says how it went', () => {
+    for (const chapter of all('.sy')) {
+        const id = chapter.closest('section')!.id, host = document.getElementById(id)!; WAYS[id].mount(host);
+        const el = host.querySelector<HTMLElement>('.wy')!, keys = all<HTMLButtonElement>('.ac-k button', el);
+        expect(keys.length, id).toBeGreaterThan(1);
+        expect(all('.wy-v', el).filter((v) => v.textContent!.trim()), id).toHaveLength(keys.length);
+        keys.forEach((key, i) => { key.click(); expect([el.dataset.at, key.getAttribute('aria-pressed')], id).toEqual([String(i), 'true']); });
+    }
+});
+
+it('has a dot in the hall for every study that counted its agents, and shows what the pressed one found', () => {
+    const dots = all<HTMLButtonElement>('.rm-c [data-s]'), host = document.querySelector('.rm')!.parentElement!;
+    expect(dots.map((d) => d.dataset.s).sort()).toEqual(LIBRARY.filter((s) => s[6]).map((s) => s[0]).sort());
+    room.mount(host);
+    const dot = dots[0]; dot.click();
+    const card = document.getElementById(`rm-${dot.dataset.s}`)!;
+    expect([dot.getAttribute('aria-pressed'), card.hasAttribute('data-on'), card.hidden]).toEqual(['true', true, false]);
+    for (const a of all<HTMLAnchorElement>('.rm-w a')) expect(document.getElementById(a.hash.slice(1)), a.hash).toBeTruthy();
 });
 
 it('finds studies by topic and by how many took part, and opens the one a link leads to', () => {
