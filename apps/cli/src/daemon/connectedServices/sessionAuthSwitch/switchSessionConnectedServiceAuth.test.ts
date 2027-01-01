@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import axios from 'axios';
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
@@ -1789,6 +1790,121 @@ describe('switchSessionConnectedServiceAuth', () => {
       emitSessionEvent: () => {},
       request: { sessionId: 'sess_idle', agentId: 'claude', bindings: bindings('new-profile') },
     })).resolves.toMatchObject({ ok: true, action: 'metadata_updated' });
+  });
+
+  it('continues a refused Claude Turn ahead of waiting input after an acknowledged deferred account choice', async () => {
+    const sessionId = 'c123456789012345678901234';
+    const turnId = 'first-refused-turn';
+    const serviceId = 'happier.agent.claude/anthropic';
+    const resumes = Promise.withResolvers<void>();
+    const retired = Promise.withResolvers<void>();
+    const restarted = Promise.withResolvers<void>();
+    const settled = Promise.withResolvers<void>();
+    const accountId = 'fixture-owner';
+    const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.sig`, encryption: null };
+    const refusedPool: ConnectedServiceBindingsV2 = { v: 2, bindingsByServiceId: {
+      [serviceId]: { source: 'connected', selection: 'group', groupId: 'refused-pool', profileId: 'old-profile' },
+    } };
+    const tracked = trackedSession({ pid: process.pid, happySessionId: sessionId, activeTurnId: turnId,
+      spawnOptions: { directory: '/tmp/project', backendTarget: { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' },
+        connectedServices: refusedPool } });
+    const turnInput = createTurnInputFixture({ inputAdmissionReceipt: { v: 1, issuer: 'authenticatedAccount',
+      actorAccountId: accountId, sessionRelationship: 'owner' } });
+    const waiting = ['newer-message'];
+    let turnStatus: 'in_progress' | 'failed' = 'in_progress';
+    let selectedProfile = 'old-profile';
+    const get = vi.spyOn(axios, 'get').mockImplementation(async url => {
+      const path = String(url);
+      const turnRead = answerLatestTurnInputsRead(path, sessionId, turnId, [turnInput]);
+      if (turnRead) return turnRead;
+      if (path.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: {
+        mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
+        recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' },
+      } };
+      if (path.endsWith(`/v2/sessions/${sessionId}`)) return { status: 200, data: {
+        session: createSessionRecordFixture({ ...createSessionNotificationContextFixture(sessionId),
+          active: true, encryptionMode: 'plain', metadata: JSON.stringify({ connectedServices:
+            selectedProfile === 'old-profile' ? refusedPool : bindings(selectedProfile) }),
+          latestTurnId: turnId, latestTurnStatus: turnStatus,
+          ...(turnStatus === 'failed' ? { lastRuntimeIssue: {
+            v: 1, status: 'failed', scope: 'primary_session', agentId: 'claude', agentTurnId: turnId,
+            code: 'claude_authentication_failed', source: 'auth_error', occurredAt: 1,
+            usageLimit: { v: 1, resetAtMs: null, retryAfterMs: null, quotaScope: 'account', recoverability: 'unknown',
+              connectedService: { serviceId, profileId: 'old-profile', groupId: 'refused-pool' } },
+            failureCause: { phase: 'authentication', failureReason: 'authentication_required', httpStatus: 401 },
+          } } : {}) }),
+      } };
+      throw new Error(`Unexpected Home read: ${path}`);
+    });
+    const PendingBodySchema = z.object({ localId: z.string(), deliveryMode: z.string().optional() });
+    let localId: string | undefined;
+    const post = vi.spyOn(axios, 'post').mockImplementation(async (url, data) => {
+      const body = PendingBodySchema.parse(data);
+      expect(new URL(String(url)).pathname).toBe(`/v2/sessions/${sessionId}/pending`);
+      expect(selectedProfile).toBe('new-profile');
+      localId = body.localId;
+      if (body.deliveryMode === 'continuation_if_no_queued_user_input' && waiting.length) {
+        return { status: 200, data: { didWrite: false, terminal: false, suppressed: true } };
+      }
+      waiting.unshift(body.localId);
+      return { status: 200, data: { didWrite: true, terminal: false } };
+    });
+    onTestFinished(() => { get.mockRestore(); post.mockRestore(); });
+    const queue = createConnectedServiceSwitchDeferralQueue({ disableDeferral: false, emitSessionEvent: (_, event) => {
+      if (event && typeof event === 'object' && 'type' in event && event.type === 'connected_service_account_switch_deferral_completed') {
+        settled.resolve();
+      }
+    } });
+    const lifetime = new AbortController();
+    const rpc = new RpcHandlerManager({ scopePrefix: sessionId, encryptionMode: 'plain', logger: () => {} });
+    const receiveAdmission = createSessionRunnerRestartAdmission(() => rpc, {
+      observeForegroundInputBoundary: async (_signal, onBoundary) => {
+        await resumes.promise;
+        onBoundary?.();
+        return true;
+      },
+      readHoldCurrent: async () => true,
+    });
+    queue.recordTurnLifecycleEvent({ sessionId, event: 'task_started' });
+    const result = await switchSessionConnectedServiceAuth({
+      core: createCore(), postSwitchVerificationMode: testOnlyPostSwitchVerificationBypass(),
+      getChildren: () => [tracked],
+      turnDeferral: { queue, signal: lifetime.signal,
+        prepareRunnerHold: (signal, acknowledge) => prepareSessionRunnerRestartAdmission({
+          expectedPid: tracked.pid, signal, acknowledgeForegroundWait: acknowledge, accountChoice: true,
+          callRpc: (request, requestSignal) => receiveAdmission(request, requestSignal ?? signal),
+        }) },
+      api: { listConnectedServiceProfiles: async () => ({ serviceId,
+        profiles: [{ profileId: 'new-profile', status: 'connected' }] }) },
+      resolveContinuity: async () => ({ mode: 'restart_rematerialize' }),
+      restartSession: async () => { retired.resolve(); await restarted.promise; },
+      persistSessionBindings: async () => { selectedProfile = 'new-profile'; },
+      hotApply: async () => { throw new Error('Claude account switch must replace its runner'); },
+      registerHotApplyTargets: () => {},
+      emitSessionEvent: () => {},
+      continueAfterRuntimeAuthSwitch: createConnectedServiceContinuationHandler({
+        credentials, interruptedOriginId: turnId, resumePromptMode: 'standard', resolveInterruption: () => 'clean_boundary',
+      }),
+      request: { sessionId, agentId: 'claude', bindings: bindings('new-profile') },
+    });
+    try {
+      expect(SessionConnectedServiceAuthSwitchReceiptSchema.parse(result)).toEqual({ ok: true, action: 'restart_requested' });
+      expect(selectedProfile).toBe('old-profile');
+      expect(waiting).toEqual(['newer-message']);
+      turnStatus = 'failed';
+      await queue.recordTurnLifecycleEvent({ sessionId, event: 'assistant_message_end' });
+      resumes.resolve();
+      await retired.promise;
+      restarted.resolve();
+      await settled.promise;
+      expect(waiting).toEqual([expect.stringMatching(/^connected-service-continuation:/), 'newer-message']);
+      expect(waiting[0]).toBe(localId);
+    } finally {
+      resumes.resolve();
+      restarted.resolve();
+      lifetime.abort();
+      await queue.cancelAll('daemon_shutdown');
+    }
   });
 
   it.each(['new continuation', 'queued input', 'prior admission'] as const)(

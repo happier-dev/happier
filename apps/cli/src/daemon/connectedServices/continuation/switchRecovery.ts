@@ -9,6 +9,7 @@ import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readPendingQueueV2DeliveryEntryByLocalIdFromServer } from '@/api/session/pendingQueueV2Transport';
 import { findTranscriptEncryptedMessageByLocalIdV2 } from '@/api/session/transcriptMessageLookup';
 import { ConnectedServicesBindingsIngressSchema } from '@/daemon/connectedServices/parseConnectedServicesBindings';
+import { resolvePersistedConnectedServiceSwitchSessionState } from '../sessionAuthSwitch/persistedState';
 import { readPendingWaitForReplacedAccount } from '@/daemon/connectedServices/sessionAuthSwitch/bindingPersistence';
 import { hasSameUsageLimitRecoveryIdentity } from '@/session/usageLimitRecoveryControls/mergeUsageLimitRecoveryIntent';
 import { readLatestUsageLimitFailureIssue } from '@/session/usageLimitRecoveryControls/readLatestUsageLimitFailureIssue';
@@ -169,7 +170,7 @@ export function createConnectedServiceContinuationHandler(
     const { token } = params.credentials;
     // A Turn that a sign-in ended is no longer running, so only the Session's own record still names it.
     const repair = params.signInRepair;
-    const afterSignIn = !endedWait && !params.interruptedOriginId?.trim() && (repair || input.switchReason === 'manual')
+    const afterSignIn = !endedWait && (repair || input.switchReason === 'manual')
       && serviceIds && previousBindings ? { serviceIds, previousBindings } : null;
     const interruptedSession = endedWait || afterSignIn
       ? await fetchSessionByIdCompat({ reason: 'session-control', token, sessionId, signal: repair?.signal }) : null;
@@ -214,8 +215,13 @@ export function createConnectedServiceContinuationHandler(
       ? input.normalizedBindings?.bindingsByServiceId : undefined;
     // The person can commit a different selection after the automatic switch,
     // while its continuation is still preparing to enter Pending.
-    const isAutomaticSelectionCurrent = async (metadata: Readonly<Record<string, unknown>> | null | undefined) => {
+    const isAutomaticSelectionCurrent = async () => {
       if (!automaticBindings) return true;
+      // The message can start assembling before the person commits a new selection.
+      // Read the committed selection at admission, after that earlier Session snapshot.
+      const { metadata } = await resolvePersistedConnectedServiceSwitchSessionState({
+        token, credentials: params.credentials, sessionId,
+      });
       const current = params.readModelSourceSelection ? undefined
         : ConnectedServicesBindingsIngressSchema.safeParse(metadata?.connectedServices).data?.bindingsByServiceId;
       for (const [serviceId, target] of Object.entries(automaticBindings)) {
@@ -269,7 +275,7 @@ export function createConnectedServiceContinuationHandler(
       recoveryKind: endedWait ? 'usage_limit' : params.recoveryKind,
       runtimeAuthRecovery: params.runtimeAuthRecovery,
       ...(endedWait ? { isCurrent: async ({ rawSession, metadata }) => {
-        if (!(await isAutomaticSelectionCurrent(metadata))) return false;
+        if (!(await isAutomaticSelectionCurrent())) return false;
         if (rawSession.archivedAt != null || (rawSession.latestTurnStatus ?? 'failed') !== 'failed'
           || rawSession.latestTurnId !== interruptedSession?.latestTurnId) return false;
         if (!metadata) return false;
@@ -277,7 +283,7 @@ export function createConnectedServiceContinuationHandler(
         return Boolean(current && isPendingUsageLimitRecoveryStatus(current.status)
           && (hasSameUsageLimitRecoveryIdentity(current, endedWait)
             || readPendingWaitForReplacedAccount(metadata, endedWait)));
-      } } : { isCurrent: ({ metadata }) => isAutomaticSelectionCurrent(metadata) }),
+      } } : { isCurrent: isAutomaticSelectionCurrent }),
       ...(afterSignIn && signInTurnId ? {
         continueBeforeQueuedInput: true,
         isCurrent: ({ rawSession, metadata }) => !isAfterRefusal(rawSession)

@@ -1023,24 +1023,35 @@ describe('continueSessionAfterUsageLimitReset', () => {
       expect(http.post).toHaveBeenCalledTimes(model === 'unchanged' ? 1 : 0);
     });
 
-    it('sends one continuation when the person commits a choice before the automatic continuation goes out', async () => {
+    it('sends one continuation when the person commits a choice after the automatic handoff reads the Session', async () => {
       const afterAutomaticCommit = selection({ source: 'connected', selection: 'group', groupId: 'pool-1', profileId: 'B' });
       const chosen = selection({ source: 'connected', selection: 'profile', profileId: 'E' });
       const { rawSession, metadata } = fixture({ active, lastRuntimeIssue: signedOut('pool-1', 'A') });
       rawSession.metadata = JSON.stringify({ ...metadata, connectedServices: afterAutomaticCommit });
-      const resolvingPolicy = Promise.withResolvers<void>();
-      const policy = Promise.withResolvers<'standard'>();
+      const readSession = Promise.withResolvers<void>();
+      const sendSnapshot = Promise.withResolvers<void>();
+      const read = http.get.getMockImplementation()!;
+      let sessionReads = 0;
+      http.get.mockImplementation(async (url: string) => {
+        if (url.endsWith(`/v2/sessions/${sessionId}`) && ++sessionReads === 3) {
+          // After resolving the sender, the handoff opens its own message target.
+          const snapshot = { ...rawSession };
+          readSession.resolve();
+          await sendSnapshot.promise;
+          return { status: 200, data: { session: snapshot } };
+        }
+        return read(url);
+      });
       const automatic = createConnectedServiceContinuationHandler({
         credentials, interruptedOriginId: 'old-recovery-report', resumePromptMode: 'standard', recoveryKind: 'auth_expired',
-        resolveResumePromptMode: () => { resolvingPolicy.resolve(); return policy.promise; },
         resolveInterruption: () => 'provider_failed_turn',
       })(buildRuntimeGroupSwitchContinuation({
         tracked: null, sessionId, serviceId, groupId: 'pool-1', activeProfileId: 'B', generation: 2, action: 'hot_applied',
       }));
-      await resolvingPolicy.promise;
-      // Home has committed E while the automatic continuation is still preparing its admission.
+      await readSession.promise;
+      // Home commits E after the automatic handoff read the old pool, with no attempt yet.
       rawSession.metadata = JSON.stringify({ ...metadata, connectedServices: chosen });
-      policy.resolve('standard');
+      sendSnapshot.resolve();
       await automatic;
 
       // The chooser offers its own continuation for the same refused turn.
