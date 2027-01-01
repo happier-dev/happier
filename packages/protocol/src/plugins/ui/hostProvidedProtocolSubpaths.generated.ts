@@ -1845,6 +1845,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/machines/machineStoredContent',
     '@happier-dev/protocol/machines/machineTargetNotCurrentReasonV1',
     '@happier-dev/protocol/machines/machineWorkSummaryV1',
+    '@happier-dev/protocol/machines/maintenanceActionIdsV1',
     '@happier-dev/protocol/machines/maintenanceWindowV1',
     '@happier-dev/protocol/machines/managed/acquireActionIdV1',
     '@happier-dev/protocol/machines/managed/actionIdsV1',
