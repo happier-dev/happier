@@ -334,7 +334,9 @@ export function HandOverForm({ sessionId, title, agentId, agent, lifetime, accou
         }, onTryAgain: (run, previous) => {
             if (!destination || !lifetime.isCurrent()) return;
             setMoves(current => new Map([...current, [run.key, { kind: 'run', outcome: { state: 'moving' } } as const]]));
-            void moveRun(destination, run, previous).then(outcome => outcome.state === 'over' && noteHandover(destination));
+            void moveRun(destination, run, previous).then(outcome => {
+                if (outcome.state === 'over') return noteHandover(destination);
+            });
         } }),
         ...describeRefusedJobs({ outcomes: jobOutcomes, moving: jobs?.state === 'moving', onTryAgain: destination && !waits ? refused => {
             const key = buildTaskAddressKeyV1(refused);

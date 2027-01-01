@@ -11,6 +11,7 @@ import {
     type PluginProjectedComposerAttachmentEntryV1,
     type PluginProjectionV2,
 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { SessionFollowInputV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
 import type { SessionPeerWakeV1 } from '@happier-dev/protocol/sessions/awareness/projectionV1';
 import { SessionPendingMessageComposerAdmissionPrepareRequestV1Schema } from '@happier-dev/protocol/sessions/userMessageRpc';
 import { MachineAgentInventoryItemSchema } from '@happier-dev/protocol/capabilities/machineAgentInventory';
@@ -847,6 +848,29 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         clearSessionDraftValuesForSession(scope(), 's1', { reason: 'composerClear' });
         clearAgentInputLocalUiState(scope(), draftOwner);
         (globalThis as { __DEV__?: boolean }).__DEV__ = previousDev;
+    });
+
+    it('counts the owner’s queued Follow as an update waiting for the next turn', async () => {
+        const { getSyncSingleton } = await import('@/sync/runtime/getSyncSingleton');
+        const ownerAccountId = 'account-a';
+        updateSession({ ownerAccountId, active: true, activeAt: Date.now(), presence: 'online' });
+        const follow = SessionFollowInputV1Schema.parse({ v: 1, delivery: 'next_turn',
+            original: { sourceSessionId: 'worker', sourceTurn: { id: 'turn-1', status: 'completed' } },
+            event: { kind: 'finished' } });
+        pendingReadOverride = () => Response.json({ pending: [{
+            localId: 'queued-follow', messageRole: 'user', authorAccountId: ownerAccountId, hostFollowInput: follow,
+            accountActor: { v: 1, accountId: ownerAccountId, profile: null },
+            content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Followed work finished' } } },
+            status: 'queued', position: 0, createdAt: 200, updatedAt: 200,
+        }] });
+        await getSyncSingleton().fetchPendingMessages('s1');
+        expect(storage.getState().sessionPending.s1?.messages).toEqual([
+            expect.objectContaining({ localId: 'queued-follow', accountActor: expect.objectContaining({ accountId: ownerAccountId }) }),
+        ]);
+        const screen = await renderSessionView();
+        try {
+            expect(queueLine(screen)?.text).toContain('session.pendingMessages.updatesWaiting');
+        } finally { await screen.unmount(); }
     });
 
     it('opens a new Session draft instead of retrying a non-retryable continuation refusal', async () => {

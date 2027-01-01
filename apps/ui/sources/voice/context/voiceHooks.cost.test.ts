@@ -127,9 +127,9 @@ it('keeps Voice turns out of coding summaries and reconnect context while retain
         meta: buildRealtimeConversationTurnMeta() };
     const prefs = { voiceShareRecentMessages: true, voiceShareFilePaths: true };
     expect(formatters.summarizeMessagesForVoiceHuman([coding, voice], prefs)).toBe(coding.text);
-    expect(formatters.formatNewMessages('s1', [voice], prefs)).toBeNull();
-    const initialContext = formatters.formatSessionFull(createSessionFixture({ id: 's1', encryptionMode: 'plain' }),
-        [coding, voice], prefs);
+    const session = createSessionFixture({ id: 's1', encryptionMode: 'plain', ownerAccountId: 'owner-account' });
+    expect(formatters.formatNewMessages(session.id, [voice], prefs, session.ownerAccountId)).toBeNull();
+    const initialContext = formatters.formatSessionFull(session, [coding, voice], prefs);
     expect(initialContext).toContain(coding.text);
     expect(initialContext).not.toContain(voice.text);
 });

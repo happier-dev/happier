@@ -97,7 +97,7 @@ function SpendScene({ reached = false, paused = false, undecided = false }: Read
 
 type AskedPerson = React.ComponentProps<typeof HandOverForm>['person'];
 const nobodyAsked: AskedPerson = { answer: null, busy: false, refusal: null, refusalOf: 'question', note: null, person: null, gaveBack: null, ready: true,
-    newLead: null, askedBefore: false, otherAsk: null, current: null, jobTitle: 'Gift cards', readFailed: false, hadQuestion: false, retryRead: noop, shareFailures: null, canStillOpen: undefined, opensPart: false, partlyShared: false, canRetry: false, accessKept: [], othersWhoEdit: [], endAccess: noop, openSharing: noop,
+    newLead: null, canTakeBackAccepted: false, askedBefore: false, otherAsk: null, current: null, jobTitle: 'Gift cards', readFailed: false, hadQuestion: false, retryRead: noop, shareFailures: null, canStillOpen: undefined, opensPart: false, partlyShared: false, canRetry: false, accessKept: [], othersWhoEdit: [], endAccess: noop, openSharing: noop,
     choose: async () => false, clear: noop, ask: async () => undefined, postAgain: noop, takeBack: async () => undefined };
 const askedMoments: Readonly<Record<string, Partial<AskedPerson>>> = {
     chosen: { canStillOpen: false, current: { workSpendingLimit: {} } as unknown as AskedPerson['current'] }, asked: { answer: 'asked', note: { state: 'over', text: 'Gift cards are almost done.', localId: 'specimen' } }, resumed: { answer: 'asked', partlyShared: true, canRetry: true, canStillOpen: true }, taken: { answer: 'taken' },

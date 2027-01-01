@@ -1,10 +1,12 @@
 import * as React from 'react';
+import { WORKFLOW_RUN_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { WorkflowRunUpdateRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { WorkflowDefinitionV1Schema, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 
 import { WorkflowRunStepsEditor } from '@/components/workflows/screens/WorkflowRunStepsEditor';
 import { createWorkflowRunStepsFixture } from '@/dev/testkit/fixtures/workflowRunStepsFixture';
 import type { WorkflowActionExecute } from '@/sync/domains/workflows/callWorkflowAction';
+import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storage';
 
 const SCENES = ['open', 'other', 'newStart', 'newer', 'away', 'view', 'ended'] as const;
@@ -29,8 +31,8 @@ export function WorkflowRunStepsSpecimen(props: Readonly<{ scene: WorkflowRunSte
         let revision = 4;
         let definition: WorkflowDefinitionV1 = catalogue('Compare each price with the price list and mark what differs.');
         let history = [{ revision: 3, blockIds: ['check'], attribution: { editorAccountId: accountId ?? 'nora', editedAtMs: Date.now() - 720_000 } }];
-        return async (actionId, input) => {
-            if (actionId !== 'workflow.run.update') return { ok: true, result: createWorkflowRunStepsFixture({ runId: RUN_ID, title: 'Spring catalogue', revision, definition, history,
+        const dispatch: WorkflowActionExecute['confirmed'] = async (actionId, input) => {
+            if (actionId !== WORKFLOW_RUN_UPDATE_ACTION_ID_V1) return { ok: true, result: createWorkflowRunStepsFixture({ runId: RUN_ID, title: 'Spring catalogue', revision, definition, history,
                 remaining: { collect: 0, describe: 14, check: null },
                 ownerAccountId: props.scene === 'other' ? 'nora' : accountId, ...(props.scene === 'other' ? { held: { describe: [{}, { roleId: 'reviewer' }] } } : {}),
                 ...(props.scene === 'view' ? { unavailable: 'run_access_denied' } : props.scene === 'ended' ? { unavailable: 'ineligible_state' } : {}) }) };
@@ -43,6 +45,7 @@ export function WorkflowRunStepsSpecimen(props: Readonly<{ scene: WorkflowRunSte
             history = [...history, { revision, blockIds: [stale ? 'check' : 'describe'], attribution: { editorAccountId: accountId ?? 'nora', editedAtMs: Date.now() } }];
             return { ok: true, result: { kind: stale ? 'stale_revision' : 'accepted', revision } };
         };
+        return createFrontDoorActionExecute({ execute: dispatch, executeConfirmed: dispatch });
     }, [accountId, props.scene]);
     return lifetime === null ? null : <WorkflowRunStepsEditor runId={RUN_ID} lifetime={lifetime} onBackToRun={() => {}} execute={execute} />;
 }

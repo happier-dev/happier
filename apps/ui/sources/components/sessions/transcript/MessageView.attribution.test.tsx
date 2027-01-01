@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { afterEach, describe, expect, it, vi, onTestFinished } from 'vitest';
+import { afterEach, assert, describe, expect, it, vi, onTestFinished } from 'vitest';
 import { act } from 'react-test-renderer';
 import type { Message, UserTextMessage } from "@happier-dev/session-core/messages";
 import { installMessageViewCommonModuleMocks } from './messageViewTestHelpers';
@@ -371,6 +371,7 @@ describe('MessageView Account attribution', () => {
         const onboarding = buildSessionHostOnboardingInputV1({ templateName: 'Garden', templateVersion: '1.2.3',
             authorDisplayName: 'Ana', firstTask: 'Review my change' });
         const prompt = onboarding.initialInput.text;
+        assert(typeof prompt === 'string');
         const messages = [committedHostMessage('onboarding', 'creation-first-input', prompt,
             settleHostMessage(onboarding.inputAdmission, displayFacts ? onboarding.meta : undefined))];
         const source = createReadOnlySessionTranscriptSource({ sessionId: 'bot', messages,
@@ -536,10 +537,10 @@ describe('MessageView Account attribution', () => {
                 happierProvenanceV1: { v: 1, kind: 'host', producer: 'sessionAction' },
                 happierInputAuthorityV1: { v: 1, producer: 'sessionAction', caller: { kind: 'host' },
                     permission: { admittedPermissionCeiling: 'default' },
-                    ...(kind === 'generated' ? {} : { followDeliveryV1: { v: 1, delivery: 'next_turn',
+                    followDeliveryV1: { v: 1, delivery: 'next_turn',
                         original: { sourceSessionId: 'cmvgukay000kdmcyhj5avwapl',
                             sourceMessage: { localId: '73a3dbcc-6d07-4fac-b2bb-671af06ccf80', seq: 6 } },
-                        event: { kind: 'message' } } }) },
+                        event: { kind: 'message' } } },
             } },
         };
         const screen = await renderBareScreen(<AppSessionTranscriptSourceProvider sessionId="bot">

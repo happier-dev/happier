@@ -196,7 +196,7 @@ describe('WorkflowRunStepsEditor', () => {
 
     it('puts only my own setting on a step somebody else changed, and forgets the conflict once mine is undone', async () => {
         const told = (text: string) => { const value = definition(); return { ...value, blocks: value.blocks.map(block =>
-            block.kind === 'step' && block.id === 'write' ? { ...block, document: { text } } : block) }; };
+            block.kind === 'step' && block.id === 'write' ? { ...block, document: { ...block.document, text } } : block) }; };
         const state = { run: { revision: 4, definition: definition() } as Opened, answer: (input: Record<string, unknown>): Answer => {
             if (input.expectedRevision === 5) return { kind: 'accepted', revision: 6 };
             state.run = { revision: 5, definition: told('Write the release notes for Nora') };

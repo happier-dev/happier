@@ -6876,8 +6876,8 @@ export function useSessionComposerController({
         );
         // Only host updates in the queue (a worker's finish, told quietly): they wait for the next turn, not for a send.
         const queuedAreNextTurnUpdates = React.useMemo(
-            () => mainQueuedMessages.length > 0 && mainQueuedMessages.every(isNextTurnHostInput),
-            [mainQueuedMessages],
+            () => mainQueuedMessages.length > 0 && mainQueuedMessages.every(message => isNextTurnHostInput(message, session.ownerAccountId)),
+            [mainQueuedMessages, session.ownerAccountId],
         );
         // The account chooser the usage-limit card also opens ("Runs through"), not a second picker.
         const openSessionAccountChooser = useEventCallback(() => {
