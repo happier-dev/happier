@@ -1,6 +1,7 @@
 import { readProjectSourceRepositoryIdentityV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { normalizeScmHostingRepositoryIdentity, sameScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
 import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
+import { DeploymentEnvironmentCreateInputV1Schema } from '@happier-dev/protocol/deployments/deploymentEnvironmentCreateV1';
 import { DeploymentTargetLinkProviderContentV1Schema } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
 import { applyEnvironmentSecretBindingsPatchV1, captureDeploymentBindingSavedSecretRevisionsV1, keepsAuthoredDeploymentVariableBindingV1, type DeploymentBindingsPatchInputV1 } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
 import { readDeploymentTargetLinkArtifactV1 } from '@happier-dev/protocol/deployments/deploymentTargetLinkContentV1';
@@ -249,8 +250,46 @@ export async function recoverUiDeploymentActionResult(params: Readonly<{
     if (actionId === DEPLOYMENT_TEARDOWN_ACTION_ID_V1 && hasAcknowledgedTeardownOutcome(execution.details)) return execution;
     const spec = getActionSpec(actionId);
     const isCreate = actionId === DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1;
-    if (!spec.operation || isDeploymentPreviewActionOperationBypassV1(actionId, input)
-        || (isCreate && !isDeploymentCatalogCreateApplyV1(input))) return execution;
+    if (isCreate && !isDeploymentCatalogCreateApplyV1(input)) {
+        const prepared = DeploymentEnvironmentCreateInputV1Schema.safeParse(input);
+        if (!prepared.success || execution.effectAttempted === false) return execution;
+        const create = prepared.data;
+        const environmentId = create.preparedEnvironmentId;
+        if (!environmentId || create.purpose !== 'standard' || create.firstTargetLink || create.copyFrom
+            || create.previewCompanionOfEnvironmentId) return execution;
+
+        // The receiving Machine chose this ID and content in the review. Read the
+        // exact durable record so a lost Create reply does not strand Setup before Link.
+        const action = DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1;
+        const transport = resolveDeploymentHomeHttpTransportV1(action, getActionSpec(action).serverTransport);
+        if (!transport) return execution;
+        try {
+            const request = bindHomeDomainHttpRequestV1({
+                transport, inputSchema: DeploymentActionInputSchemasV1[action],
+                input: { serverId: account.serverIdentityId ?? account.serverId, environmentId },
+            });
+            return await withActionAccountRequestSignal(account, context.signal, async signal => {
+                const result = await requestHomeDomain({
+                    scope: account.accountLifetime.scope, path: request.path, method: request.method, input: request.body,
+                    effect: 'read', schema: DeploymentEnvironmentGetResultV1Schema, signal,
+                    requestAuthority: { request: account.request, assertCurrent: () => account.assertCurrent() },
+                });
+                account.assertCurrent();
+                if (signal?.aborted || !result.ok || !result.value.ok) return execution;
+                const { environment } = result.value;
+                if (environment.id !== environmentId || environment.revision !== 1 || environment.deletedAtMs !== undefined
+                    || environment.runtimeTargetLinkId !== undefined || environment.controllerMachineId !== create.controllerMachineId
+                    || environment.contentArtifactId !== create.contentArtifactId || environment.contentHeaderVersion !== create.contentHeaderVersion
+                    || environment.contentBodyVersion !== create.contentBodyVersion
+                    || (create.projectSourceId !== undefined && environment.projectSourceId !== create.projectSourceId)) return execution;
+                return { ok: true, result: { ok: true, environmentId, projectSourceId: environment.projectSourceId, revision: environment.revision } };
+            });
+        } catch {
+            // The read can be unavailable too. Preserve the original outcome.
+            return execution;
+        }
+    }
+    if (!spec.operation || isDeploymentPreviewActionOperationBypassV1(actionId, input)) return execution;
     const isRollout = isDeploymentRolloutActionIdV1(actionId);
     if (isRollout && execution.effectAttempted === false) return execution;
     const wireInput = isRollout ? projectPortableActionHomeInput(input, account) : input;
