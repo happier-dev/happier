@@ -15,7 +15,6 @@ import { spawnTestProcess } from '../../testkit/core/spawn_test_process.mjs';
 import { buildWorkerFixtureEnv } from '../../testkit/core/build_lock_fixture.mjs';
 import { join } from 'node:path';
 import { ensureWebUiDependencies } from '../../build/build_web_artifact.mjs';
-import { once } from 'node:events';
 
 async function dependencyReadScopeFixture(t) {
   const fixture = await createTempFixture(t, { prefix: 'hstack-read-scope-' });
@@ -583,35 +582,71 @@ test('workspace resource contention never retries an entered publisher', async t
 
 test('a build outside a run waits for its turn without holding an output, then runs with the memory limit of a build', {
   skip: process.platform !== 'linux',
+  timeout: 30_000,
 }, async t => {
   const fixture = await createTempFixture(t, { prefix: 'happier-build-turn-' });
   await mkdir(fixture.path('apps/stack/bin'), { recursive: true });
-  await mkdir(fixture.path('.git/direct-tests'), { recursive: true });
+  await mkdir(fixture.path('node_modules/.pnpm'), { recursive: true });
+  await writeFile(fixture.path('node_modules/.pnpm/lock.yaml'), '');
+  await mkdir(fixture.path('bin'));
   const launcherPath = fixture.path('apps/stack/bin/hstack-exec');
   await copyFile(new URL('../../../bin/hstack-exec', import.meta.url), launcherPath);
   const git = promisify(execFile);
   await git('git', ['init', '-q', fixture.root]);
   await git('git', ['-C', fixture.root, 'config', 'happier.directTests', 'true']);
   await git('git', ['-C', fixture.root, 'config', 'happier.directTestFreeMemory', '0']);
+
+  // Drive the real launcher's admission through the host load and memory inputs.
+  const loadPath = fixture.path('load');
+  await writeFile(loadPath, '10\n');
+  await writeFile(fixture.path('bin/cut'), `#!/bin/sh
+case "$*" in *loadavg*) cat "$PWD/load" ;; *) PATH="\${PATH#*:}" exec cut "$@" ;; esac
+`, { mode: 0o755 });
+  await writeFile(fixture.path('bin/nproc'), '#!/bin/sh\necho 4\n', { mode: 0o755 });
+  await writeFile(fixture.path('bin/awk'), `#!/bin/sh
+case "$*" in
+  *MemAvailable:*) echo 64 ;;
+  *memory.max*) exit 0 ;;
+  *) PATH="\${PATH#*:}" exec awk "$@" ;;
+esac
+`, { mode: 0o755 });
+
+  // Observe the scope request with or without a systemd user session on the host.
+  await writeFile(fixture.path('bin/systemctl'), `#!/bin/sh
+case "$2" in show-environment|stop) exit 0 ;; *) exit 1 ;; esac
+`, { mode: 0o755 });
+  await writeFile(fixture.path('bin/systemd-run'), `#!/bin/sh
+for arg do
+  case "$arg" in
+    MemoryMax=*) printf '%s\\n' "$arg" ;;
+    --) shift; exec "$@" ;;
+  esac
+  shift
+done
+exit 1
+`, { mode: 0o755 });
+
   const lockPath = fixture.path('output.lock');
-  const env = { ...process.env, HSTACK_RUNNING: '', CI: '', HAPPIER_DEV_TARGET_EXECUTION: '' };
-  const ahead = spawnTestProcess('flock', [fixture.path('.git/direct-tests/turn'), 'cat'], { stdio: ['pipe', 'pipe', 'inherit'] });
-  ahead.stdin.write('holds the turn');
-  await once(ahead.stdout, 'data');
-  let waiting;
+  const env = { ...buildWorkerFixtureEnv(), HSTACK_RUNNING: '', CI: '', HAPPIER_DEV_TARGET_EXECUTION: '',
+    PATH: `${fixture.path('bin')}:${process.env.PATH}` };
+  let waiting, stderr = '';
   const waits = new Promise(resolve => { waiting = resolve; });
   const build = runWorkspaceBuildAdmission({ command: 'sh', args: ['-c',
-    'echo "$HSTACK_RUNNING"; cat "/sys/fs/cgroup$(sed -n "s/^0:://p" /proc/self/cgroup)/memory.max"; ls "$1"', 'sh', lockPath],
+    'echo "$HSTACK_RUNNING"; ls "$1"', 'sh', lockPath],
     locks: [{ path: lockPath }], launcherPath, cwd: fixture.root, env, signal: t.signal, stdio: ['ignore', 'pipe', 'pipe'],
-    onStderr: value => { if (String(value).includes('waiting for the runs before you')) waiting(); } });
-  await Promise.race([waits, build.then(result => assert.fail(`the build did not wait: ${result.stderr}`))]);
-  await assert.rejects(lstat(lockPath), { code: 'ENOENT' });
-  ahead.stdin.end();
-  const result = await build;
+    onStderr: value => {
+      stderr += value;
+      if (stderr.includes('waiting for memory') && stderr.includes('load 10')) waiting();
+    } });
+  let result;
+  try {
+    await Promise.race([waits, build.then(result => assert.fail(`the build did not wait: ${result.stderr}`))]);
+    await assert.rejects(lstat(lockPath), { code: 'ENOENT' });
+  } finally {
+    await writeFile(loadPath, '0\n');
+    result = await build;
+  }
   assert.equal(result.status, 0, result.stderr);
-  const [running, limit, held] = result.stdout.split('\n');
-  assert.equal(running, 'here');
-  assert.equal(limit, String(16 * 1024 ** 3));
-  assert.equal(held, lockPath);
+  assert.deepEqual(result.stdout.trimEnd().split('\n'), ['MemoryMax=16G', 'here', lockPath]);
   await assert.rejects(lstat(lockPath), { code: 'ENOENT' });
 });
