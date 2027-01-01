@@ -31,30 +31,26 @@ const stylesheet = StyleSheet.create((theme) => ({
     },
 }));
 
+export function SessionMediaUnavailableNotice({ testID }: Readonly<{ testID?: string }>): React.ReactElement {
+    const { theme } = useUnistyles();
+    const label = t('files.sessionMedia.imageUnavailable');
+    return (
+        <View testID={testID} accessibilityRole="text" accessibilityLabel={label} style={stylesheet.item}>
+            <Icon name="warning-circle" size={16} color={theme.colors.state.danger.foreground} />
+            <Text style={stylesheet.label}>{label}</Text>
+        </View>
+    );
+}
+
 export const SessionMediaUnavailableItems = React.memo(function SessionMediaUnavailableItems(props: Readonly<{
     items: readonly SessionMediaUnavailableSummary[];
 }>): React.ReactElement | null {
-    const { theme } = useUnistyles();
-    const styles = stylesheet;
     if (props.items.length === 0) return null;
 
     return (
-        <View testID="message-session-media-unavailable" style={styles.container}>
+        <View testID="message-session-media-unavailable" style={stylesheet.container}>
             {props.items.map((item) => (
-                <View
-                    key={item.id}
-                    testID={`message-session-media-unavailable:${item.id}`}
-                    accessibilityRole="text"
-                    accessibilityLabel={t('files.sessionMedia.imageUnavailable')}
-                    style={styles.item}
-                >
-                    <Icon
-                        name="warning-circle"
-                        size={16}
-                        color={theme.colors.state.danger.foreground}
-                    />
-                    <Text style={styles.label}>{t('files.sessionMedia.imageUnavailable')}</Text>
-                </View>
+                <SessionMediaUnavailableNotice key={item.id} testID={`message-session-media-unavailable:${item.id}`} />
             ))}
         </View>
     );

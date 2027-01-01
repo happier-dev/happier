@@ -38,6 +38,18 @@ afterEach(() => standardCleanup());
 
 const DETAILS_UNAVAILABLE = 'tools.workflowActivityView.unavailable';
 
+function createImageRead(path: string, sizeBytes = 80): ToolCallMessage {
+    return {
+        kind: 'tool-call', id: 'read-image', localId: null, createdAt: 1, children: [],
+        tool: { id: 'read-1', name: 'Read', state: 'completed', input: { file_path: 'comparison.png' }, createdAt: 1, startedAt: 1, completedAt: 2, description: null, result: {} },
+        meta: { happierMedia: { kind: 'session_media.v1', payload: { media: [{
+            id: 'media-1', role: 'output', category: 'tool-artifact', mediaKind: 'image',
+            mimeType: 'image/png', name: 'comparison.png', path, sizeBytes,
+            origin: { source: 'tool-output', toolCallId: 'read-1' },
+        }] } } },
+    };
+}
+
 describe('tool-result media disclosure', () => {
     it.each([
         { mode: 'cards', viewer: 'owner' },
@@ -53,15 +65,7 @@ describe('tool-result media disclosure', () => {
         const path = '.happier/uploads/artifacts/read-image/comparison.png';
         const tileId = `message-session-media-inline-image:${path}`;
         const previewId = `message-session-media-inline-image-preview:${path}`;
-        const message: ToolCallMessage = {
-            kind: 'tool-call', id: 'read-image', localId: null, createdAt: 1, children: [],
-            tool: { id: 'read-1', name: 'Read', state: 'completed', input: { file_path: 'comparison.png' }, createdAt: 1, startedAt: 1, completedAt: 2, description: null, result: {} },
-            meta: { happierMedia: { kind: 'session_media.v1', payload: { media: [{
-                id: 'media-1', role: 'output', category: 'tool-artifact', mediaKind: 'image',
-                mimeType: 'image/png', name: 'comparison.png', path, sizeBytes: 80,
-                origin: { source: 'tool-output', toolCallId: 'read-1' },
-            }] } } },
-        };
+        const message = createImageRead(path);
         for (const detail of ['title', 'summary'] as const) {
             collapsedDetail = detail;
             const screen = await renderScreen(<MessageView message={message} metadata={null} sessionId="s1" interaction={interaction} />);
@@ -82,6 +86,21 @@ describe('tool-result media disclosure', () => {
             expect(screen.getTextContent().includes(DETAILS_UNAVAILABLE)).toBe(detail === 'summary');
             await screen.unmount();
         }
+    });
+
+    it('explains an unavailable image preview where it would have displayed the image', async () => {
+        chromeMode = 'cards';
+        collapsedDetail = 'title';
+        const { MessageView } = await import('./MessageView');
+        const path = '.happier/uploads/artifacts/read-image/too-large.png';
+        const message = createImageRead(path, settingsDefaults.filesImagePreviewMaxBytes + 1);
+        const interaction = deriveTranscriptInteraction({ kind: 'session', accessLevel: 'admin', canApprovePermissions: true });
+        const screen = await renderScreen(<MessageView message={message} metadata={null} sessionId="s1" interaction={interaction} />);
+        await act(async () => { screen.pressByTestId('tool-view-header-primary'); });
+        expect(screen.findByTestId(`message-session-media-inline-image:${path}`)).not.toBeNull();
+        expect(screen.findByTestId(`message-session-media-inline-image-preview:${path}`)).toBeNull();
+        expect(screen.getTextContent()).toContain('files.sessionMedia.imageUnavailable');
+        expect(screen.getTextContent()).not.toContain(DETAILS_UNAVAILABLE);
     });
 
     it.each(['cards', 'activity_feed'] as const)('says details are unavailable when an expanded %s read returned nothing', async (mode) => {

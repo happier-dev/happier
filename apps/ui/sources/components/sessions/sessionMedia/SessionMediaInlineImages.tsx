@@ -20,6 +20,7 @@ import { SafeNativeSvgXml } from '@/components/ui/media/SafeNativeSvgXml';
 import type { SessionMediaInlineImageSummary } from '@/sync/domains/sessionMedia/sessionMediaMessageMeta';
 
 import { resolveSessionMediaImageMimeType } from './sessionMediaPresentation';
+import { SessionMediaUnavailableNotice } from './SessionMediaUnavailableItems';
 import { Icon } from '@/components/ui/icons/Icon';
 
 const FALLBACK_THUMBNAIL_SIZE = 84;
@@ -147,15 +148,18 @@ function SessionMediaInlineImagePreviewTile(props: Readonly<{
         mimeType: props.mimeType,
         sizeBytes: props.media.sizeBytes,
     });
+    const previewUnavailable = preview.status === 'error';
     const accessibilityLabel = resolveSessionMediaAccessibilityLabel(props.media);
 
     return (
         <Pressable
             testID={`${props.imageTestIDPrefix}:${props.media.path}`}
             accessibilityRole="imagebutton"
-            accessibilityLabel={accessibilityLabel}
+            accessibilityLabel={previewUnavailable
+                ? `${accessibilityLabel}. ${t('files.sessionMedia.imageUnavailable')}`
+                : accessibilityLabel}
             onPress={() => {
-                if (preview.status === 'error') {
+                if (previewUnavailable) {
                     if (props.fileOpenEnabled) {
                         props.onOpenPath(props.media.path);
                     }
@@ -163,7 +167,7 @@ function SessionMediaInlineImagePreviewTile(props: Readonly<{
                 }
                 props.onOpenPreview(props.imageIndex);
             }}
-            style={[styles.tile, thumbnailSize]}
+            style={previewUnavailable ? undefined : [styles.tile, thumbnailSize]}
         >
             {preview.status === 'loaded' ? (
                 Platform.OS !== 'web' && preview.svgXml ? (
@@ -179,10 +183,12 @@ function SessionMediaInlineImagePreviewTile(props: Readonly<{
                         style={styles.image}
                     />
                 )
+            ) : previewUnavailable ? (
+                <SessionMediaUnavailableNotice />
             ) : (
                 <View style={styles.placeholder}>
                     <Icon
-                        name={preview.status === 'error' ? 'warning-circle' : 'image'}
+                        name="image"
                         size={20}
                         color={theme.colors.text.secondary}
                     />
