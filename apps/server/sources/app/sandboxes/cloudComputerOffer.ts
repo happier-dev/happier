@@ -8,7 +8,7 @@ import type { Tx } from '@/storage/inTx';
 import { readPaidComputeTeamGuestTeamsInTx, readSeatedComputeTeamsInTx } from '@/app/plans/accountPlanEntitlement';
 import { matchesSignedBrokerRentalTerms, readComputeLeaseEntryInTx, readComputeProviderSlotsInTx, readTeamComputeProviderSlotsInTx, STANDING_COMPUTE_LEASE_STATUSES } from './homeComputeProviderStorage';
 import { isHomeComputeStartAllowedInTx, resolveHomeComputerPlans } from './homeComputeSettings';
-import { isComputeProviderPaused, readAllowedNewHomeComputerSize, readHomeComputerProvisioners, supportsBrokerPresetLaunch, withinComputeProviderLimits } from './homeComputeProviders';
+import { isComputeProviderPaused, readAllowedNewHomeComputerSize, readHomeComputerProvisioners, supportsBrokerPresetLaunch, readComputeProviderLimitRefusal } from './homeComputeProviders';
 import { planHostedSandboxStartInTx, readHomeComputerSourcesInTx, readSandboxWalletInTx, readTeamProviderOfferUsageInTx, resolveSandboxResourceTier, sandboxAwakeSecondsForCredits } from './sandboxLedger';
 
 function offeredSizes(providers: Awaited<ReturnType<typeof readComputeProviderSlotsInTx>>,
@@ -118,7 +118,9 @@ export async function readCloudComputerOfferInTx(tx: Tx, accountId: string, now:
     const directSizes = new Map<string, CloudComputerOfferV1['sizes']>();
     const teamBrokerProviders: NonNullable<CloudComputerOfferV1['providers']> = [];
     let hasUnreadyTeamBroker = false;
-    for (const { team: { id: teamId } } of seated ?? []) {
+    type TeamFundingRefusal = NonNullable<CloudComputerOfferV1['teamFundingRefusals']>[number];
+    const limitRefusals: TeamFundingRefusal[] = [];
+    for (const { team: { id: teamId, name } } of seated ?? []) {
         const slots = entries.get(teamId) ?? [];
         if (reportSizePolicyRefusals) {
             const teamPolicy = readSizePolicy(slots, supportsStart);
@@ -130,22 +132,35 @@ export async function readCloudComputerOfferInTx(tx: Tx, accountId: string, now:
                 else if (home === 'excluded') sizePolicyRefusals.push({ size, teamId, code: 'home_compute_policy_excluded' });
             }
         }
-        const withinLimits = (id: string, entry: Entry) => withinComputeProviderLimits(entry, usage.get(id)!);
-        const direct = offeredSizes(slots, (id, entry) => !entry.broker && supportsStart(entry) && withinLimits(id, entry));
+        const limit = (id: string, entry: Entry) => readComputeProviderLimitRefusal(entry, usage.get(id)!);
+        const withinLimits = (id: string, entry: Entry) => limit(id, entry) === undefined;
+        const directSlots = slots.filter(({ entry }) => entry && !entry.broker && supportsStart(entry));
+        const direct = offeredSizes(directSlots, withinLimits);
         const teamBrokerSlots = reportBrokerRentalOffer && brokerProvisioners ? slots.filter(({ entry }) => {
             const broker = entry?.broker;
             return entry && broker && broker.signedEntry.entry.settings.rentalTeamId === teamId
                 && matchesSignedBrokerRentalTerms(entry, broker.entryDigest);
         }) : [];
-        const canStartBroker = (id: string, entry: Entry) =>
-            brokerProvisioners !== undefined && supportsNativeStart(entry, brokerProvisioners) && withinLimits(id, entry);
-        const brokerSizes = offeredSizes(teamBrokerSlots, canStartBroker);
+        const readyBrokerSlots = brokerProvisioners
+            ? teamBrokerSlots.filter(({ entry }) => entry && supportsNativeStart(entry, brokerProvisioners)) : [];
+        const brokerSizes = offeredSizes(readyBrokerSlots, withinLimits);
         if (!encryptedProvisioners && brokerProvisioners && !hasUnreadyTeamBroker) {
             hasUnreadyTeamBroker = offeredSizes(teamBrokerSlots,
                 (id, entry) => !supportsNativeStart(entry, brokerProvisioners) && withinLimits(id, entry)).length > 0;
         }
         const candidates = HomeComputeSizeV1Schema.options.filter(size => direct.includes(size) || brokerSizes.includes(size));
-        if (candidates.length === 0) continue;
+        if (candidates.length === 0) {
+            if (reportTeamFundingRefusals) {
+                const caps = [...directSlots, ...readyBrokerSlots].flatMap(slot => {
+                    if (!slot.entry || offeredSizes([slot], () => true).length === 0) return [];
+                    const code = limit(slot.id, slot.entry);
+                    return code ? [code] : [];
+                });
+                const code = caps.includes('concurrent_computer_limit_reached') ? 'concurrent_computer_limit_reached' : caps[0];
+                if (code) limitRefusals.push({ team: { id: teamId, name }, code });
+            }
+            continue;
+        }
         const eligible: CloudComputerOfferV1['sizes'] = [];
         for (const size of candidates) {
             const plan = await planHostedSandboxStartInTx(tx, { accountId, teamId, now, env, resourceTier: resolveSandboxResourceTier(size),
@@ -154,8 +169,8 @@ export async function readCloudComputerOfferInTx(tx: Tx, accountId: string, now:
         }
         // An empty list records an exhausted member limit on a Team provider that could otherwise start.
         directSizes.set(teamId, eligible);
-        for (const slot of teamBrokerSlots) {
-            const sizes = offeredSizes([slot], canStartBroker).filter(size => eligible.includes(size) && !direct.includes(size));
+        for (const slot of readyBrokerSlots) {
+            const sizes = offeredSizes([slot], withinLimits).filter(size => eligible.includes(size) && !direct.includes(size));
             const broker = slot.entry?.broker;
             if (broker && sizes.length) teamBrokerProviders.push({
                 providerId: slot.id, sizes, entryDigest: broker.entryDigest, signedTerms: broker.signedEntry,
@@ -197,9 +212,15 @@ export async function readCloudComputerOfferInTx(tx: Tx, accountId: string, now:
             ...(broker ? { entryDigest: broker.entryDigest, signedTerms: broker.signedEntry } : {}) }];
     }) : [];
     const providers = [...teamBrokerProviders, ...homeProviders];
-    const teamFundingRefusals = reportTeamFundingRefusals
-        ? (await readPaidComputeTeamGuestTeamsInTx(tx, accountId, now)).map(team => ({ team, code: 'team_seat_required' as const }))
+    const teamFundingRefusals: TeamFundingRefusal[] = reportTeamFundingRefusals
+        ? (await readPaidComputeTeamGuestTeamsInTx(tx, accountId, now)).map(team => ({ team, code: 'team_seat_required' }))
         : [];
+    for (const refusal of limitRefusals) {
+        const remaining = sources.find(({ team }) => team?.id === refusal.team.id)?.availableMillicredits;
+        const hasAlternativeHours = remaining === null || (remaining !== undefined &&
+            sizes.some(size => sandboxAwakeSecondsForCredits(remaining, resolveSandboxResourceTier(size)) > 0));
+        if (!hasAlternativeHours) teamFundingRefusals.push(refusal);
+    }
     const reportNativeStart = encryptedProvisioners || teamBrokerProviders.length > 0 || hasUnreadyTeamBroker;
     const startReady = sizes.length > 0 || sources.some(source => source.directTeamProviderSizes?.length);
     return { sizes, sources, ...existingOffer, ...(reportNativeStart ? { encryptedStartReady: startReady } : {}), ...(teamFundingRefusals.length ? { teamFundingRefusals } : {}), ...(providers.some(provider => provider.entryDigest) ? { providers } : {}),

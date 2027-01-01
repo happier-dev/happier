@@ -1462,6 +1462,28 @@ it('releases the Home hold on a definitive old guest refusal without trying anot
     }
 }, 60_000);
 
+it.each(['spend_limit_reached', 'concurrent_computer_limit_reached'] as const)(
+    'keeps the name of a Team without fallback hours when its provider reports %s', async code => {
+        process.env.HAPPIER_PLANS__CONFIG = 'cloud';
+        const team = await db.team.create({ data: { name: 'Paying Team', paidSeats: 2 } });
+        const { account, offer } = await openHome([], undefined, {}, { teamId: team.id });
+        await worker.stop();
+        await db.account.update({ where: { id: account.id }, data: { plan: 'pro', planSource: 'admin' } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: account.id, role: 'member' } });
+        const providerEntry = entry('team-provider', code === 'spend_limit_reached'
+            ? { allowedSizes: ['small'], standardHourUsd: 1, monthlySpendUsd: 0 }
+            : { allowedSizes: ['small'], machinesAtOnce: 1 });
+        await db.teamComputeProvider.create({ data: { id: providerEntry.id, teamId: team.id, position: 0, revision: 1,
+            entry: providerEntry, encryptedSecrets: sealTeamComputeProviderKey(team.id, providerEntry.id, 'provider-key') } });
+        if (code === 'concurrent_computer_limit_reached') {
+            await reserveHostedSandboxLease({ accountId: account.id, teamId: team.id, suppliedByTeam: true,
+                managedMachineId: randomUUID(), provider: providerEntry.id, resourceTier: 'standard_2vcpu_4gb', now: new Date() });
+        }
+        expect(await offer(BROKER_CLOUD_COMPUTER_START_OFFER_PATH_V1 + '&teamFundingRefusals=1')).toMatchObject({
+            sources: [], teamFundingRefusals: [{ team: { id: team.id, name: team.name }, code }],
+        });
+    }, 60_000);
+
 it('answers whether the Home is ready for an encrypted cloud computer when asked', async () => {
     const ssh = entry('ssh', { provider: { pluginId: 'happier.machine.digitalocean', localId: 'digitalocean' } });
     const e2b = entry('e2b');

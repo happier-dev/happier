@@ -168,7 +168,7 @@ export const CloudComputerOfferV1Schema = createAnswerReadSchema(lazyDefinition(
   /** Paid Teams the requester is a guest of. Only sent when requested. */
   teamFundingRefusals: z.optional(z.array(z.strictObject({
     team: z.strictObject({ id: z.string(), name: z.string() }),
-    code: z.literal('team_seat_required'),
+    code: z.enum(['team_seat_required', 'concurrent_computer_limit_reached', 'spend_limit_reached']),
   }))),
   /** Funding for the requester's selected existing computer, when it has a Team payer. */
   existingTeamFunding: z.optional(z.enum(['provider', 'usedUp', 'gone'])),

@@ -94,10 +94,21 @@ export function buildCloudComputerOffers(params: Readonly<{
         refusal ? [{ ...base, ...params.partsFor?.(funding.size), title: preset.name,
             id: managedMachineSelectionOptionId({ kind: 'preset', homeId, id: preset.id, revision: preset.revision }),
             presetId: preset.id, disabled: true, unavailableText: refusal }] : []);
-    // A guest of a Team that pays for computers sees its row, and what to ask for.
-    const refusedTeams: ManagedMachineSelectionOffer[] = (params.personalOnly ? [] : offer.teamFundingRefusals ?? []).map(({ team }) => ({
-        ...base, mark: params.partsFor?.('standard').mark, id: `managed-machine:${homeId}:cloud:${team.id}`, title: cloudComputerName({ team }),
-        disabled: true, unavailableText: t('cloudComputers.teamSeatRequired') }));
+    const teamRefusals = new Map((params.personalOnly ? [] : offer.teamFundingRefusals ?? []).map(({ team, code }) => [team.id, { team, code }]));
+    // A member can't change the Team's provider: each reason says when it ends and who can do something about it.
+    const teamRefusalText = ({ code }: NonNullable<CloudComputerOffer['teamFundingRefusals']>[number]) => {
+        switch (code) {
+            case 'team_seat_required': return t('cloudComputers.teamSeatRequired');
+            case 'concurrent_computer_limit_reached': return t('cloudComputers.teamComputersInUse');
+            case 'spend_limit_reached': return t('cloudComputers.teamProviderLimitReached', { date: formatCloudComputerHoursReset(params.nowMs) });
+        }
+    };
+    const refusedTeams: ManagedMachineSelectionOffer[] = [...teamRefusals.values()]
+        .filter(({ team }) => !offer.sources.some(source => source.team?.id === team.id))
+        .map(refusal => ({
+            ...base, mark: params.partsFor?.('standard').mark, id: `managed-machine:${homeId}:cloud:${refusal.team.id}`,
+            title: cloudComputerName(refusal), disabled: true, unavailableText: teamRefusalText(refusal),
+        }));
     const poolPreset = params.poolPresetId === undefined ? undefined : fundedPresets[0];
     if (params.poolPresetId !== undefined && (!poolPreset || poolPreset.refusal)) return refusedPresets;
     // The smallest offered size makes the hours last longest. A Team's own provider has sizes of its own.
@@ -110,7 +121,7 @@ export function buildCloudComputerOffers(params: Readonly<{
     if (firstSize && (offer.encryptedStartReady === false || (offer.encrypted && offer.encryptedStartReady !== true))) {
         return [{ ...base, mark: params.partsFor?.(sizeOf(firstSize)!).mark, id: `managed-machine:${homeId}:cloud`, title: t('cloudComputers.title'),
             disabled: true, unavailableText: offer.encrypted ? t('cloudComputers.encrypted', { home: homeName })
-                : t('session.startFailure.cause.provider_unavailable') }, ...refusedTeams, ...refusedPresets];
+                : t('cloudComputers.teamProviderNotReady') }, ...refusedTeams, ...refusedPresets];
     }
     const only = sources.length === 1;
     const runningOn = (source: CloudComputerSource) => (params.running ?? []).filter(computer => computer.teamId === source.team?.id);
@@ -139,7 +150,9 @@ export function buildCloudComputerOffers(params: Readonly<{
                     onOpen: managedId => params.onOpenRunning?.(managedId),
                 } }] : [];
         };
-        if (!size) return [{ ...base, id, title, sectionNote: note, disabled: true, unavailableText: hoursUnavailable() }, ...stop()];
+        const refusal = source.team && teamRefusals.get(source.team.id);
+        if (refusal || !size) return [{ ...base, id, title, sectionNote: note, disabled: true,
+            unavailableText: refusal ? teamRefusalText(refusal) : hoursUnavailable() }, ...stop()];
         const funding: CloudComputerFunding = { kind: 'home', size, ...(source.team ? { teamId: source.team.id } : {}) };
         const forSource = fundedPresets.filter(candidate => !candidate.refusal && candidate.funding.teamId === funding.teamId);
         const defaultPreset = params.separatesFreshPreset ? null : forSource.find(candidate => candidate.funding.size === size

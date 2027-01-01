@@ -117,8 +117,10 @@ function withinMonthlySpend(entry: HomeComputeProviderV1, usage: Readonly<{ mill
     return withinHomeProviderMonthlySpend(entry, usage.millicredits + usage.unusedHoldMillicredits);
 }
 
-export function withinComputeProviderLimits(entry: HomeComputeProviderV1, usage: Parameters<typeof withinMonthlySpend>[1] & { on: number }): boolean {
-    return withinComputerCount(entry, usage) && withinMonthlySpend(entry, usage);
+export function readComputeProviderLimitRefusal(entry: HomeComputeProviderV1, usage: Parameters<typeof withinMonthlySpend>[1] & { on: number }) {
+    if (!withinMonthlySpend(entry, usage)) return 'spend_limit_reached' as const;
+    if (!withinComputerCount(entry, usage)) return 'concurrent_computer_limit_reached' as const;
+    return undefined;
 }
 
 type HomeComputerProvider = Readonly<{ id: string; launch: HomeComputerLaunch }>;
@@ -190,10 +192,9 @@ async function selectHomeComputeProviderInTx(tx: Tx, home: HomeCompute, input: R
     if (refusal) return { kind: 'refused', error: refusal };
     let countReached = false;
     for (const { entry, launch } of offers) {
-        const providerUsage = usage.get(entry.id)!;
-        if (!withinMonthlySpend(entry, providerUsage)) continue;
-        if (withinComputerCount(entry, providerUsage)) return { kind: 'ready', provider: { id: entry.id, launch } };
-        countReached = true;
+        const limit = readComputeProviderLimitRefusal(entry, usage.get(entry.id)!);
+        if (!limit) return { kind: 'ready', provider: { id: entry.id, launch } };
+        if (limit === 'concurrent_computer_limit_reached') countReached = true;
     }
     if (countReached) return { kind: 'count_reached', error: new SandboxCreditError('spend_limit_reached') };
     return { kind: 'refused', error: computeSpendingLimitError(input.now, {

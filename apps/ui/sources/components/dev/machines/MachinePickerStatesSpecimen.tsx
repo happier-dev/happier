@@ -43,7 +43,8 @@ import { CloudComputerMark, MANAGED_PROVISIONER_MARK_SIZE } from '@/components/s
  * offer builder: one, two or four sources of hours, one of two without hours left, an encrypted Account, and a person
  * who has no computer yet. `cloud-team|cloud-team-own|cloud-all-none|cloud-loading|cloud-failed`: only a Team pays, two Teams
  * pay their own provider (one also has hours), no source has hours left, the first read, and a failed one.
- * `cloud-team-guest`: a Team pays, but this person is its guest.
+ * `cloud-team-guest`: a Team pays, but this person is its guest. `cloud-team-not-ready|cloud-team-in-use|cloud-team-limit`: the
+ * Team's own provider can't start here yet, has all its computers in use, or reached its monthly limit.
  * `cloud-stop`: the person's hours are used up and three computers run, so the Stop entry opens them with their Sessions (five,
  * none, not known); those Sessions belong to a Home of this specimen's own, never to the signed-in one.
  * `schedule`: a schedule's "Triggers run on" chips, whose Machine list names two people's computers, one of them Restricted.
@@ -169,6 +170,9 @@ const CLOUD_SOURCES: Readonly<Record<string, Parameters<typeof buildCloudCompute
   'cloud-team': { sizes: ['small'], encrypted: false, sources: [team('fathom', 'Fathom', 30)] },
   'cloud-team-own': { sizes: ['small'], encrypted: false, sources: [own(24.5), { ...team('fathom', 'Fathom', 0), directTeamProviderSizes: ['small'] }, { ...team('studio', 'Studio', 12), directTeamProviderSizes: ['standard'] }] },
   'cloud-team-guest': { sizes: ['small'], encrypted: false, sources: [own(24.5)], teamFundingRefusals: [{ team: { id: 'fathom', name: 'Fathom' }, code: 'team_seat_required' }] },
+  'cloud-team-not-ready': { sizes: [], encrypted: false, encryptedStartReady: false, sources: [{ ...team('fathom', 'Fathom', 0), directTeamProviderSizes: ['small'] }] },
+  'cloud-team-in-use': { sizes: ['small'], encrypted: false, sources: [own(24.5)], teamFundingRefusals: [{ team: { id: 'fathom', name: 'Fathom' }, code: 'concurrent_computer_limit_reached' }] },
+  'cloud-team-limit': { sizes: ['small'], encrypted: false, sources: [own(24.5)], teamFundingRefusals: [{ team: { id: 'fathom', name: 'Fathom' }, code: 'spend_limit_reached' }] },
   'cloud-all-none': { sizes: ['small'], encrypted: false, sources: [own(0), team('fathom', 'Fathom', 0)] },
   'cloud-stop': { sizes: ['small'], encrypted: false, sources: [own(0), team('fathom', 'Fathom', 30)] },
   'cloud-first': { sizes: ['small'], encrypted: false, sources: [own(30)] },

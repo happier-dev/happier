@@ -63,9 +63,22 @@ describe('cloud computer offers', () => {
         const source = { ...acme, directTeamProviderSizes: ['small' as const] };
         const options = build([source], { offer: { sizes: [], sources: [source], encrypted: false, encryptedStartReady: false } });
         expect(options).toHaveLength(1);
-        expect(options[0]).toMatchObject({ disabled: true, unavailableText: t('session.startFailure.cause.provider_unavailable') });
+        expect(options[0]).toMatchObject({ disabled: true, unavailableText: t('cloudComputers.teamProviderNotReady') });
         expect(options[0]?.onSelect).toBeUndefined();
     });
+
+    it.each([
+        ['spend_limit_reached', () => t('cloudComputers.teamProviderLimitReached', { date: formatCloudComputerHoursReset(nowMs) })],
+        ['concurrent_computer_limit_reached', () => t('cloudComputers.teamComputersInUse')],
+    ] as const)(
+        'keeps the capped Team’s row disabled and says what a member can do (%s)', (code, sentence) => {
+            const options = build([], { offer: { sizes: [], sources: [], encrypted: false,
+                teamFundingRefusals: [{ team: acme.team, code }] } });
+            expect(options).toHaveLength(1);
+            expect(options[0]).toMatchObject({ title: t('cloudComputers.forTeam', { team: acme.team.name }),
+                disabled: true, unavailableText: sentence() });
+            expect(options[0]?.onSelect).toBeUndefined();
+        });
 
     it('keeps a phone line short and speaks of every computer when there are several', () => {
         expect(build([own], { compact: true })[0]?.subtitle).toBe(t('cloudComputers.hoursLeftShort', { hours: '24.5' }));
