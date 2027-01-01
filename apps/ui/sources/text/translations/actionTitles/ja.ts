@@ -2143,6 +2143,7 @@ export const jaApprovalSummaries = {
     "Accept this saved version of a document.": "保存されたこの版のドキュメントを承認します。",
     "Delete old versions of a document, keeping the current version, the files it uses, and any versions pinned by a Project.": "ドキュメントの古いバージョンを削除します。現在のバージョンとそのファイル、プロジェクトで固定されたバージョンは保持されます。",
     "See scoped storage totals and one page of the largest stored items.": "選んだ範囲のストレージ使用量と、容量が大きい項目の一覧を1ページ分表示します。",
+    "Change who may comment, the expiry or the number of openings of an existing public link, or renew its copy.": "既存の公開リンクでコメントできる人、有効期限、開ける回数を変更するか、リンク先のコピーを更新します。",
     "Change the comment settings on an existing public link.": "既存の公開リンクのコメント設定を変更します。",
     "See guest comments on a public document link, with their owner-only email.": "ドキュメントの公開リンクに付いたゲストコメントを確認します。メールアドレスは所有者にだけ表示されます。",
     "Hide or show a comment on a public document link.": "ドキュメントの公開リンクのコメントを非表示または再表示にします。",

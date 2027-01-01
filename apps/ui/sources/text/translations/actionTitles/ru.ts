@@ -2143,6 +2143,7 @@ export const ruApprovalSummaries = {
     "Accept this saved version of a document.": "Принять эту сохранённую версию документа.",
     "Delete old versions of a document, keeping the current version, the files it uses, and any versions pinned by a Project.": "Удалить старые версии документа. Текущая версия, её файлы и версии, закреплённые в проектах, сохранятся.",
     "See scoped storage totals and one page of the largest stored items.": "Посмотреть общий объём хранилища в выбранной области и страницу самых крупных элементов.",
+    "Change who may comment, the expiry or the number of openings of an existing public link, or renew its copy.": "Изменить, кто может комментировать, срок действия или число открытий существующей публичной ссылки, либо обновить доступную по ней копию.",
     "Change the comment settings on an existing public link.": "Изменить настройки комментариев для существующей публичной ссылки.",
     "See guest comments on a public document link, with their owner-only email.": "Посмотреть комментарии гостей по публичной ссылке на документ. Их почту видит только владелец.",
     "Hide or show a comment on a public document link.": "Скрыть или показать комментарий по публичной ссылке на документ.",

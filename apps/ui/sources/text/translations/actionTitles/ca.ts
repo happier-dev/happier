@@ -2143,6 +2143,7 @@ export const caApprovalSummaries = {
     "Accept this saved version of a document.": "Accepta aquesta versió desada d’un document.",
     "Delete old versions of a document, keeping the current version, the files it uses, and any versions pinned by a Project.": "Suprimeix versions antigues d’un document. Es conserven la versió actual, els fitxers que fa servir i les versions fixades per un projecte.",
     "See scoped storage totals and one page of the largest stored items.": "Consulta l’ús d’emmagatzematge de l’àmbit triat i una pàgina amb els elements més grans.",
+    "Change who may comment, the expiry or the number of openings of an existing public link, or renew its copy.": "Canvia qui pot comentar, la caducitat o el nombre d’obertures d’un enllaç públic existent, o actualitza’n la còpia.",
     "Change the comment settings on an existing public link.": "Canvia la configuració dels comentaris d’un enllaç públic existent.",
     "See guest comments on a public document link, with their owner-only email.": "Consulta els comentaris dels convidats en un enllaç públic al document. Només el propietari veu les seves adreces electròniques.",
     "Hide or show a comment on a public document link.": "Amaga o mostra un comentari en un enllaç públic al document.",

@@ -2143,6 +2143,7 @@ export const zhHansApprovalSummaries = {
     "Accept this saved version of a document.": "接受文档的这个已保存版本。",
     "Delete old versions of a document, keeping the current version, the files it uses, and any versions pinned by a Project.": "删除文档的旧版本，保留当前版本、它使用的文件以及项目固定的版本。",
     "See scoped storage totals and one page of the largest stored items.": "查看所选范围内的存储用量和一页占用空间最大的项目。",
+    "Change who may comment, the expiry or the number of openings of an existing public link, or renew its copy.": "更改现有公开链接的评论权限、有效期或打开次数，或更新链接指向的副本。",
     "Change the comment settings on an existing public link.": "更改现有公开链接的评论设置。",
     "See guest comments on a public document link, with their owner-only email.": "查看文档公开链接上的访客评论。只有所有者能看到访客的电子邮箱。",
     "Hide or show a comment on a public document link.": "隐藏或显示文档公开链接上的评论。",

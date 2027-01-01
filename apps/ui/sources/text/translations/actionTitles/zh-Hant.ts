@@ -2143,6 +2143,7 @@ export const zhHantApprovalSummaries = {
     "Accept this saved version of a document.": "接受文件的這個已儲存版本。",
     "Delete old versions of a document, keeping the current version, the files it uses, and any versions pinned by a Project.": "刪除文件的舊版本，保留目前版本、它使用的檔案以及專案釘選的版本。",
     "See scoped storage totals and one page of the largest stored items.": "查看所選範圍內的儲存用量以及一頁最佔空間的項目。",
+    "Change who may comment, the expiry or the number of openings of an existing public link, or renew its copy.": "變更現有公開連結的留言權限、有效期限或開啟次數，或更新連結所指向的副本。",
     "Change the comment settings on an existing public link.": "變更現有公開連結的留言設定。",
     "See guest comments on a public document link, with their owner-only email.": "查看文件公開連結上的訪客留言。只有擁有者能看到訪客的電子郵件地址。",
     "Hide or show a comment on a public document link.": "隱藏或顯示文件公開連結上的留言。",

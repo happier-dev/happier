@@ -2143,6 +2143,7 @@ export const deApprovalSummaries = {
     "Accept this saved version of a document.": "Diese gespeicherte Dokumentversion annehmen.",
     "Delete old versions of a document, keeping the current version, the files it uses, and any versions pinned by a Project.": "Frühere Versionen eines Dokuments löschen. Die aktuelle Version, die von ihr verwendeten Dateien und in Projekten angeheftete Versionen bleiben erhalten.",
     "See scoped storage totals and one page of the largest stored items.": "Den Speicherverbrauch im gewählten Bereich und eine Seite mit den größten Einträgen anzeigen.",
+    "Change who may comment, the expiry or the number of openings of an existing public link, or renew its copy.": "Ändere, wer kommentieren darf, wann ein bestehender öffentlicher Link abläuft oder wie oft er geöffnet werden kann, oder aktualisiere seine Kopie.",
     "Change the comment settings on an existing public link.": "Die Kommentareinstellungen für einen bestehenden öffentlichen Link ändern.",
     "See guest comments on a public document link, with their owner-only email.": "Gastkommentare zu einem öffentlichen Dokumentlink anzeigen. Nur du als Eigentümer siehst die E-Mail-Adressen.",
     "Hide or show a comment on a public document link.": "Einen Kommentar zu einem öffentlichen Dokumentlink aus- oder wieder einblenden.",

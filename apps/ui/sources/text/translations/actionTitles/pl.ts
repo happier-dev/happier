@@ -2143,6 +2143,7 @@ export const plApprovalSummaries = {
     "Accept this saved version of a document.": "Zaakceptuj tę zapisaną wersję dokumentu.",
     "Delete old versions of a document, keeping the current version, the files it uses, and any versions pinned by a Project.": "Usuń stare wersje dokumentu. Bieżąca wersja, jej pliki i wersje przypięte w projekcie zostaną zachowane.",
     "See scoped storage totals and one page of the largest stored items.": "Zobacz łączne użycie pamięci w wybranym zakresie i stronę z największymi elementami.",
+    "Change who may comment, the expiry or the number of openings of an existing public link, or renew its copy.": "Zmień, kto może komentować, kiedy wygasa istniejący link publiczny lub ile razy można go otworzyć. Możesz też odświeżyć jego kopię.",
     "Change the comment settings on an existing public link.": "Zmień ustawienia komentarzy istniejącego linku publicznego.",
     "See guest comments on a public document link, with their owner-only email.": "Zobacz komentarze gości pod publicznym linkiem do dokumentu. Tylko właściciel widzi ich adresy e-mail.",
     "Hide or show a comment on a public document link.": "Ukryj lub pokaż komentarz pod publicznym linkiem do dokumentu.",

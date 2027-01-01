@@ -2143,6 +2143,7 @@ export const esApprovalSummaries = {
     "Accept this saved version of a document.": "Aceptar esta versión guardada de un documento.",
     "Delete old versions of a document, keeping the current version, the files it uses, and any versions pinned by a Project.": "Eliminar versiones antiguas de un documento. Se conservan la versión actual, los archivos que usa y las versiones fijadas por un proyecto.",
     "See scoped storage totals and one page of the largest stored items.": "Consultar el uso de almacenamiento en el ámbito elegido y una página con los elementos más grandes.",
+    "Change who may comment, the expiry or the number of openings of an existing public link, or renew its copy.": "Cambia quién puede comentar, cuándo caduca un enlace público existente o cuántas veces se puede abrir, o actualiza su copia.",
     "Change the comment settings on an existing public link.": "Cambiar la configuración de comentarios de un enlace público existente.",
     "See guest comments on a public document link, with their owner-only email.": "Consultar los comentarios de invitados en un enlace público al documento. Solo el propietario ve sus correos electrónicos.",
     "Hide or show a comment on a public document link.": "Ocultar o mostrar un comentario en un enlace público al documento.",
