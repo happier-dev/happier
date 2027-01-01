@@ -10,6 +10,12 @@ import { GITHUB_RESPONSE_FAILURE_CODE } from '../../observations/githubResponseF
 import type { GithubRepositoryCapabilitiesV1 } from '../../triage/capabilities.js';
 import type { GithubReadStateV1 } from './panelState.js';
 
+/**
+ * A write shares a wrapping row with its sibling. Its words (a notice, a reason) are never wider than that row, so
+ * they wrap on a line of their own instead of running, with the next button, past a phone's edge.
+ */
+export const GITHUB_WRITE_IN_ROW_STYLE = Object.freeze({ maxWidth: '100%' as const });
+
 /** The settled answer one write owes the reader who pressed it. */
 export function describeGithubWriteFailure(
   failure: TriageSourceFailureV1,
@@ -69,7 +75,7 @@ export function UnavailableOperationWrite({
   variant?: 'primary' | 'secondary';
 }>): React.ReactElement {
   return (
-    <Stack gap="small">
+    <Stack gap="small" style={GITHUB_WRITE_IN_ROW_STYLE}>
       <Button
         title={title}
         titleKey={titleKey}

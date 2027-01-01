@@ -106,7 +106,7 @@ import { GithubChecksRunDrilldown } from './detail/checksRunDrilldown.js';
 import { describeGithubReadFailure, GithubReadFailure, GithubReadFailureDetails, incompleteDescription, isRetryableGithubReadFailure } from './detail/readFailure.js';
 import { GithubThreadReplyProposalNotice, PullRequestReviewPublicationWrite, SingleProposalPublicationWrite, singleProposalPublicationApplies } from './detail/reviewPublicationControls.js';
 import { useGithubWrite, type GithubObservedEntryHandlerV1, type GithubWriteControllerV1 } from './detail/useGithubWrite.js';
-import { describeGithubWriteFailure, githubOperationCapabilityReason, UnavailableOperationWrite } from './detail/writeFeedback.js';
+import { describeGithubWriteFailure, GITHUB_WRITE_IN_ROW_STYLE, githubOperationCapabilityReason, UnavailableOperationWrite } from './detail/writeFeedback.js';
 import { GithubEntryPropertyPicker } from './detail/entryPropertyPicker.js';
 import { GithubIssueNotifications } from './detail/notifications.js';
 import { TriageHappierReviewSummary } from '@happier-dev/triage-sources/ui';
@@ -887,7 +887,7 @@ function ExactWrite({
     return <UnavailableOperationWrite title={title} titleKey={titleKey} reason={capabilityReason} variant={variant} />;
   }
   return (
-    <Stack gap="small">
+    <Stack gap="small" style={GITHUB_WRITE_IN_ROW_STYLE}>
       {primaryWrite === undefined ? <Action.Control action={write.action} controller={write.controllerFor(payload, onApplied)}
         title={title} titleKey={titleKey} variant={variant} disabled={payload === null || write.pending} />
         : <Action.Control action={primaryWrite.actionRef!} controller={primaryWrite.controllerFor!()}
@@ -987,7 +987,7 @@ function PullRequestReviewerWrites({
         value={teamValue}
         onChange={setTeamValue}
       />
-      <Row gap="small">
+      <Row gap="small" wrap>
         <ExactWrite
           localId={GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.pullRequestAddReviewers}
           payload={add}
@@ -3322,15 +3322,17 @@ function GithubReviewLifecycleActions({ context, reviewId, state, item }: Readon
   if (normalized !== 'PENDING') return null;
   const payload = buildGithubPendingReviewDeleteInputV1(context.input, reviewId);
   return (
-    <Row gap="small">
-      <Button title="Submit" titleKey="plugins.github.ui.review.submit" variant="plain"
-        accessibilityLabel={text('plugins.github.ui.review.submitItem', 'Submit {item}', { item })}
-        onPress={() => context.edits.openReview(reviewId, 'submit')} />
-      <Action.Control action={remove.action} controller={remove.controllerFor(payload)}
-        title="Delete draft review" titleKey="plugins.github.ui.review.deleteDraft" variant="plain"
-        disabled={payload === null || remove.pending} />
+    <Stack gap="small" style={GITHUB_WRITE_IN_ROW_STYLE}>
+      <Row gap="small" wrap>
+        <Button title="Submit" titleKey="plugins.github.ui.review.submit" variant="plain"
+          accessibilityLabel={text('plugins.github.ui.review.submitItem', 'Submit {item}', { item })}
+          onPress={() => context.edits.openReview(reviewId, 'submit')} />
+        <Action.Control action={remove.action} controller={remove.controllerFor(payload)}
+          title="Delete draft review" titleKey="plugins.github.ui.review.deleteDraft" variant="plain"
+          disabled={payload === null || remove.pending} />
+      </Row>
       {remove.outcome === null || remove.outcome.kind === 'applied' ? null : <WriteOutcome outcome={remove.outcome} />}
-    </Row>
+    </Stack>
   );
 }
 
@@ -3397,12 +3399,12 @@ function GithubRemarkDeleteButton({ context, target }: Readonly<{
   const write = useGithubWrite(GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.commentDelete, parseCommentDeleteResult, context.onObserved);
   const payload = buildGithubCommentDeleteInputV1(context.input, target);
   return (
-    <Row gap="small">
+    <Stack gap="small" style={GITHUB_WRITE_IN_ROW_STYLE}>
       <Action.Control action={write.action} controller={write.controllerFor(payload, () => context.edits.deleted(target.id))}
         title="Delete comment" titleKey="plugins.github.mutations.commentDelete.label" variant="plain"
         disabled={payload === null || write.pending} />
       {write.outcome === null || write.outcome.kind === 'applied' ? null : <WriteOutcome outcome={write.outcome} />}
-    </Row>
+    </Stack>
   );
 }
 
@@ -3486,7 +3488,7 @@ function ThreadReplyRow({
   const editing = edit !== undefined && edit.edits.editingId === reply.id;
   return (
     <Stack gap="small">
-      <Row gap="small">
+      <Row gap="small" wrap>
         <Text variant="micro">{author}</Text>
         {reply.createdAtMs === null
           ? null
