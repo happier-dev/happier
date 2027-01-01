@@ -3,7 +3,7 @@ import { View, ViewStyle, StyleProp } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
-import { Icon } from '@/components/ui/icons/Icon';
+import { Icon, type IconName } from '@/components/ui/icons/Icon';
 
 export interface BadgeGridItem {
     id: string;
@@ -19,10 +19,10 @@ export interface BadgeGridProps {
     style?: StyleProp<ViewStyle>;
 }
 
-const STATUS_ICON: Record<BadgeGridItem['status'], { name: string; color: string }> = {
-    positive: { name: 'checkmark-circle', color: '#34C759' },
-    negative: { name: 'close-circle', color: '#FF3B30' },
-    neutral: { name: 'ellipse', color: '#8E8E93' },
+const STATUS_ICON: Record<BadgeGridItem['status'], { name: IconName; color: string }> = {
+    positive: { name: 'check-circle', color: '#34C759' },
+    negative: { name: 'x-circle', color: '#FF3B30' },
+    neutral: { name: 'circle', color: '#8E8E93' },
     warning: { name: 'warning', color: '#FF9500' },
 };
 
@@ -39,7 +39,7 @@ export const BadgeGrid = React.memo<BadgeGridProps>(({ items, columns = 3, testI
                 return (
                     <View key={item.id} style={[styles.badge, { minWidth }]}>
                         <Icon
-                            name={icon.name as any}
+                            name={icon.name}
                             size={16}
                             color={icon.color}
                             style={styles.icon}

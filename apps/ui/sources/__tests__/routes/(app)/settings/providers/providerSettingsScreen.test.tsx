@@ -248,6 +248,7 @@ vi.mock('@/components/ui/lists/ItemList', () => passThrough('ItemList'));
 vi.mock('@/components/ui/lists/ItemGroup', () => passThrough('ItemGroup'));
 
 vi.mock('@/components/ui/lists/Item', () => passThrough('Item'));
+vi.unmock('@/components/ui/icons/Icon');
 
 vi.mock('@/components/ui/forms/Switch', () => ({
     Switch: 'Switch',
@@ -621,6 +622,17 @@ describe('ProviderSettingsScreen', () => {
         featureEnabledById.clear();
         featureEnabledById.set('connectedServices', true);
         featureEnabledById.set('connectedServices.accountGroups', true);
+    });
+
+    it('draws the CLI status indicator while detection is pending', async () => {
+        cliDetectionState.available = { codex: null };
+        cliDetectionState.isDetecting = true;
+
+        const screen = await renderProviderSettingsScreen();
+        const statusRow = screen.findAllByType('Item').find((item) => item.props.mode === 'info');
+        expect(statusRow?.props.icon).toBeTruthy();
+        const indicator = await renderScreen(statusRow!.props.icon);
+        expect(indicator.findAllByType('Path').length).toBeGreaterThan(0);
     });
 
     it('surfaces provider CLI install via capability installer item', async () => {
