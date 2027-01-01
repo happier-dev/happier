@@ -3672,6 +3672,7 @@
 | `./resources` | `ArtifactDocumentV1Schema` | value | any |
 | `./resources` | `ArtifactHistoryWriterV1` | type | any |
 | `./resources` | `ArtifactHistoryWritersV1Schema` | value | any |
+| `./resources` | `ArtifactRevisionProvenanceV1` | type | any |
 | `./resources` | `ArtifactRevisionV1` | type | any |
 | `./resources` | `ArtifactRevisionV1Schema` | value | any |
 | `./resources` | `ArtifactSavedByV1Schema` | value | any |
