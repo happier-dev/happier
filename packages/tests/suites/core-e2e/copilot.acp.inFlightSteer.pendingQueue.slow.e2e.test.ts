@@ -7,6 +7,8 @@ import { SessionRuntimeFailureCauseV1Schema } from '@happier-dev/protocol/sessio
 import { SpawnSessionErrorCodeSchema } from '@happier-dev/protocol/sessions/spawnSession';
 import { SessionTurnsProjectionV1Schema } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
 
+import { createCliActionExecutorFromCredentials } from '../../../../apps/cli/src/session/actions/createCliActionExecutorFromCredentials';
+
 import { createRunDirs } from '../../src/testkit/runDir';
 import { createTempDirHandle, type TempDirHandle } from '../../src/testkit/fs/tempDir';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
@@ -55,6 +57,7 @@ function readSteerFacts(state: unknown) {
   return {
     controlledByUser: flag(root?.controlledByUser),
     steerSupported: flag(root?.capabilities?.inFlightSteerSupported ?? root?.capabilities?.inFlightSteer),
+    publishedSteerSupported: flag(root?.capabilities?.inFlightSteerSupported),
     steerAvailable: flag(root?.capabilities?.inFlightSteerAvailable),
   };
 }
@@ -75,9 +78,12 @@ describe('core e2e: ACP in-flight steer (mid-turn)', () => {
     }
   });
 
-  it('copilot sends a refused pending steer exactly once in a distinct turn', async () => {
+  it.each([
+    { name: 'delivers a refused conditional steer once in a distinct turn', steerSupported: true },
+    { name: 'refuses a known unsupported steer at Action admission and delivers the following message', steerSupported: false },
+  ])('$name', async ({ steerSupported }) => {
     const agent = 'copilot';
-    const testName = `${agent}-acp-in-flight-steer-pending-queue`;
+    const testName = `${agent}-acp-in-flight-steer-pending-queue-${steerSupported}`;
     const testDir = run.testDir(testName);
     const startedAt = new Date().toISOString();
 
@@ -99,13 +105,15 @@ describe('core e2e: ACP in-flight steer (mid-turn)', () => {
 
     const fakeAgentPath = resolve(join(fakeBinDir, agent));
     const promptLogPath = resolve(join(testDir, 'prompt-log.jsonl'));
+    const releaseFile = 'release-primary';
+    const releasePath = join(testDir, releaseFile);
     const readPromptLog = async (): Promise<{ kind: string; text?: string }[]> =>
       (await readFile(promptLogPath, 'utf8').catch(() => '')).trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
     await writeFile(
       fakeAgentPath,
       `#!/usr/bin/env node
 import { Readable, Writable } from "node:stream";
-import { appendFileSync } from "node:fs";
+import { appendFileSync, watch } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { pathToFileURL } from "node:url";
 
@@ -125,6 +133,13 @@ log({ kind: "peer_sdk_loaded" });
 let primary = "";
 let promptCount = 0;
 const primaryHold = Promise.withResolvers();
+if (!${steerSupported}) {
+  const watcher = watch(${JSON.stringify(testDir)}, (_event, fileName) => {
+    if (fileName !== ${JSON.stringify(releaseFile)}) return;
+    watcher.close();
+    primaryHold.resolve();
+  });
+}
 
 class FakeAgent {
   connection;
@@ -150,7 +165,7 @@ class FakeAgent {
         sessionId: params.sessionId,
         update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Working. " } },
       });
-      // Only a steering request releases the first prompt. Worker speed cannot turn it idle.
+      // The test releases the first prompt independently of worker speed.
       await primaryHold.promise;
       const primaryContainsHello = primary.includes("hello");
       await this.connection.sessionUpdate({
@@ -174,7 +189,7 @@ const stream = acp.ndJsonStream(Writable.toWeb(process.stdout), Readable.toWeb(p
 let agent;
 const connection = acp.agent({ name: 'e2e-copilot-steering-refusal' })
   .onConnect(({ client }) => { agent = new FakeAgent({ sessionUpdate: params => client.notify('session/update', params) }); })
-  .onRequest('initialize', async () => ({ ...await agent.initialize(), authMethods: [], _meta: { steering: { supported: true } } }))
+  .onRequest('initialize', async () => ({ ...await agent.initialize(), authMethods: [], _meta: { steering: { supported: ${steerSupported} } } }))
   .onRequest('authenticate', ({ params }) => agent.authenticate(params))
   .onRequest('session/new', ({ params }) => agent.newSession(params))
   .onRequest('session/prompt', ({ params }) => agent.prompt(params))
@@ -294,14 +309,50 @@ await connection.closed;
         expect(enqueue.status).toBe(200);
       }
 
-      stage = 'ACP prompt held and steering published available';
+      stage = 'ACP prompt held and steering capability published';
       await waitWhileRunning(async () => {
         const peerEvents = await readPromptLog();
         const state = await readReadiness();
         return peerEvents.some(entry => entry.kind === 'primary_prompt_received')
           && !peerEvents.some(entry => entry.kind === 'primary_prompt_finished')
-          && state.steerSupported === true && state.steerAvailable === true;
+          && (steerSupported
+            ? state.steerSupported === true && state.steerAvailable === true
+            : state.latestTurnStatus === 'in_progress' && state.publishedSteerSupported === false);
       }, 30_000);
+
+      if (!steerSupported) {
+        stage = 'explicit steer refused at Action admission';
+        const serverId = 'acp-steer-test-home';
+        const executor = createCliActionExecutorFromCredentials({
+          credentials: {
+            token: auth.token,
+            encryption: { type: 'legacy', secret: auth.accountSigningSeed },
+            credentialProvenance: 'stored_session',
+          },
+          serverId,
+          serverApiUrl: serverBaseUrl,
+        });
+        const rejectedLocalId = `msg-${randomUUID()}`;
+        const result = await executor.execute('session.message.send', {
+          sessionId,
+          localId: rejectedLocalId,
+          message: 'must not enter pending',
+          reply: 'none',
+          requestedAction: { v: 1, kind: 'steer_now' },
+        }, { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' }, serverId });
+        const pending = await listPendingQueueV2(pendingTarget);
+        expect(pending.status).toBe(200);
+        expect(result).toMatchObject({
+          ok: true,
+          result: {
+            status: 'rejected',
+            code: 'session_input_invalid',
+            effectAttempted: false,
+            failureCause: { errorCode: 'unsupported_action', nativeErrorCode: 'steering_unavailable' },
+          },
+        });
+        expect(pending.data.pending).toEqual([]);
+      }
 
       const localIdSteer = `msg-${randomUUID()}`;
       const msgSteer = {
@@ -317,7 +368,14 @@ await connection.closed;
         requestedAction: { v: 1, kind: 'steer_if_active' },
       });
       expect(enqueued.status).toBe(200);
-      await waitWhileRunning(async () => (await readPromptLog()).some(entry => entry.kind === 'steer_refused'), 30_000);
+      if (steerSupported) {
+        await waitWhileRunning(async () => (await readPromptLog()).some(entry => entry.kind === 'steer_refused'), 30_000);
+      } else {
+        const pending = await listPendingQueueV2(pendingTarget);
+        expect(pending.status).toBe(200);
+        expect(pending.data.pending?.map(row => row.localId)).toEqual([localIdSteer]);
+        await writeFile(releasePath, '');
+      }
 
       const readTurns = async () => {
         const response = await fetchJson<unknown>(`${serverBaseUrl}/v1/sessions/${sessionId}/turns`, {
@@ -350,7 +408,7 @@ await connection.closed;
       expect(trace.map(entry => entry.kind)).toEqual(expect.arrayContaining([...peerStartupEvents]));
       expect(trace.filter(entry => !peerStartupEvents.some(kind => kind === entry.kind))).toEqual([
         { kind: 'primary_prompt_received', text: expect.stringContaining('hello'), at: expect.any(Number) },
-        { kind: 'steer_refused', text: expect.stringContaining('steer-now'), at: expect.any(Number) },
+        ...(steerSupported ? [{ kind: 'steer_refused', text: expect.stringContaining('steer-now'), at: expect.any(Number) }] : []),
         { kind: 'primary_prompt_finished', at: expect.any(Number) },
         { kind: 'next_turn_prompt_received', text: expect.stringContaining('steer-now'), at: expect.any(Number) },
       ]);

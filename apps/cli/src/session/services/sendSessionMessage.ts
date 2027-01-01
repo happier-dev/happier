@@ -7,6 +7,9 @@ import { isPendingDeliveryProviderEffectPossibleV1, projectPendingDeliveryFailur
 import { ActionFailureCauseV1Schema, createActionExecuteFailureError, parseActionExecuteFailure, projectActionFailureCauseV1, readActionErrorCodeV1,
   type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { randomUUID } from 'node:crypto';
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
+import { isActiveLatestTurnStatus } from '@/api/session/sessionTurnStatusSnapshot';
+import { readSessionAgentState } from '@/session/actions/cliActionDeps/sessionStateReaders';
 import { isApiTokenGrantRestrictedV1, isModelRefGrantedByConstraintsV1, type CallerInputConstraintsV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { isOriginalSessionInputExternalActionCustody } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import { projectUsageSessionMessageTimingV1 } from '@happier-dev/protocol/usage/usageWorkEvidence';
@@ -2140,7 +2143,12 @@ export async function sendSessionMessage(
   // Exact Execution Runs retain their own lifecycle and turn availability.
   const receiverControlled = executionRunRecipient === undefined
     && (informationDelivery || senderSessionId !== undefined || discussionAddressing !== undefined || interSessionSteer);
-  if (receiverControlled && params.requestedAction?.kind === 'steer_now' && !interSessionSteer) {
+  if (params.requestedAction?.kind === 'steer_now' && (
+    (receiverControlled && !interSessionSteer)
+    || (executionRunRecipient === undefined && !params.recovery
+      && sessionTarget.rawSession.active === true && isActiveLatestTurnStatus(sessionTarget.rawSession.latestTurnStatus)
+      && readRecord(readSessionAgentState(sessionTarget)?.capabilities).inFlightSteerSupported === false)
+  )) {
     return { ok: false, code: 'admission_rejected', admissionResult: {
       status: 'rejected', code: 'session_input_invalid', effectAttempted: false,
       failureCause: { phase: 'session.message.send', errorClass: 'UnknownThrownValue', errorCode: 'unsupported_action',
