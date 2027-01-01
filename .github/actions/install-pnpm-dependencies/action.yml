@@ -35,6 +35,12 @@ outputs:
 runs:
   using: composite
   steps:
+    # Every job that compiles comes through here. The TypeScript compiler and the bundler are Go programs; from
+    # this size on they collect unused memory. Without it one type check took 15 GB of a hosted 16 GB machine
+    # and the job was lost without a result.
+    - name: Bound the compiler's memory
+      shell: bash
+      run: echo "GOMEMLIMIT=${GOMEMLIMIT:-9GiB}" >> "$GITHUB_ENV"
     - name: Install integrity-checked pinned pnpm
       shell: bash
       working-directory: ${{ inputs.working-directory }}

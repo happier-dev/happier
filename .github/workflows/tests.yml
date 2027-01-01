@@ -2620,9 +2620,6 @@ jobs:
       HAPPIER_CLI_VITEST_PARTS: "8"
       # Three processes per part: one for all its files ran the hosted machine out of memory.
       HAPPIER_CLI_VITEST_SHARDS: "24"
-      # The compiler and the bundler collect unused memory from this size on. Without it one compile of the
-      # whole CLI took 14.7 GB of this 16 GB machine, and the part was lost.
-      GOMEMLIMIT: 9GiB
       TMPDIR: /tmp
     steps:
       - name: Checkout
@@ -2841,9 +2838,6 @@ jobs:
       contents: read
     runs-on: ubuntu-24.04
     timeout-minutes: 360
-    env:
-      # As in the CLI tests: a bound for the compiler and the bundler on this 16 GB machine.
-      GOMEMLIMIT: 9GiB
     strategy:
       fail-fast: false
       matrix:
@@ -3745,8 +3739,6 @@ jobs:
     # Install and the full CLI build alone took 116 minutes here.
     timeout-minutes: 180
     env:
-      # As in the CLI tests: without it, compiling the whole CLI used up this 16 GB machine and the job was lost.
-      GOMEMLIMIT: 9GiB
       PORT: "3005"
       HAPPIER_SERVER_URL: http://localhost:3005
       HAPPIER_WEBAPP_URL: http://localhost:3005
