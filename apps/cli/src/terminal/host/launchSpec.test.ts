@@ -10,6 +10,33 @@ import { logger } from '@/ui/logger';
 import { createBundledTerminalLauncher } from '@/testkit/process/terminalLauncher';
 
 describe('terminal native startup receipt', () => {
+  it('starts the unbundled terminal launcher from the source runtime without inherited preloads', async () => {
+    const launch = await createTerminalLaunchSpec({
+      workingDirectory: process.cwd(),
+      spawnArgv: [process.execPath, '-e', 'process.stdout.write("native fixture started")'],
+      spawnEnv: {}, envPassthroughKeys: [],
+    });
+    try {
+      const result = await promisify(execFile)(launch.argv[0]!, [...launch.argv.slice(1)], { env: {} });
+      expect(result.stdout).toBe('native fixture started');
+      await expect(stat(launch.specPath)).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally { await launch.discard(); }
+  });
+
+  it('reports the native OS failure code without exposing its command, arguments, or environment', async () => {
+    const launch = await createTerminalLaunchSpec({
+      workingDirectory: process.cwd(),
+      spawnArgv: [join(process.cwd(), 'missing-private-command'), 'private-argument-value'],
+      spawnEnv: { WALK_TEST_SECRET: 'private-environment-value' }, envPassthroughKeys: [],
+    });
+    try {
+      const result = await promisify(execFile)(launch.argv[0]!, [...launch.argv.slice(1)], { env: {} }).catch(error => error);
+      expect(result).toMatchObject({ code: 127 });
+      expect(result.stderr).toContain('ENOENT');
+      expect(result.stderr).not.toContain('private-');
+    } finally { await launch.discard(); }
+  });
+
   it.each(['spawned', 'failed'] as const)('reports %s only from a real native executable outcome without an IPC parent', async (expected) => {
     const launcher = await createBundledTerminalLauncher();
     const launch = await createTerminalLaunchSpec({

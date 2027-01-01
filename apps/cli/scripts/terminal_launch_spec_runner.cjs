@@ -4,6 +4,7 @@ const fs = require('node:fs/promises');
 const fsSync = require('node:fs');
 const { spawn } = require('node:child_process');
 const path = require('node:path');
+const { pathToFileURL } = require('node:url');
 const { createProcessTreeOwner, taskkillWindowsProcessTree } = require('./process_tree.cjs');
 const { reportNativeProcessExited } = require('./native_process_exit.cjs');
 
@@ -270,6 +271,10 @@ async function main(argv) {
         console.error('Usage: terminal_launch_spec_runner.cjs <launch-spec.json>');
         return 64;
     }
+    // The authored sidecar runs in a new Node process. Staged sidecars carry
+    // their dependencies, while the source tree resolves them via its registrar.
+    const sourceRegistrar = path.resolve(__dirname, '../../../packages/cli-common/registerSourceRuntime.mjs');
+    if (fsSync.existsSync(sourceRegistrar)) await import(pathToFileURL(sourceRegistrar).href);
     return await runLaunchSpecFile(argv[2]);
 }
 
@@ -286,7 +291,11 @@ if (require.main === module) {
             process.exit(code);
         },
         (error) => {
-            console.error('Terminal native launch failed (terminal_native_launch_failed)');
+            // Only the code: messages can hold the command, its arguments or paths.
+            const code = typeof error?.code === 'string' && /^[A-Z][A-Z0-9_]*$/.test(error.code) ? error.code : null;
+            console.error(code
+                ? `Terminal native launch failed (terminal_native_launch_failed: ${code})`
+                : 'Terminal native launch failed (terminal_native_launch_failed)');
             process.exit(127);
         },
     );
