@@ -58,7 +58,7 @@ export function retainsDeploymentVersionSteps(steps: DeploymentVersionStoredStep
         && steps.previous.every(audience => !('versionId' in audience) || versions.has(audience.versionId));
 }
 
-type AudienceStepChange = { steps?: DeploymentVersionStoredStepsV1 | null; kind?: DeploymentVersionStepHistoryKindV1; restoredRuleId?: string };
+type AudienceStepChange = { steps?: DeploymentVersionStoredStepsV1 | null; kind?: DeploymentVersionStepHistoryKindV1 };
 
 export function changeDeploymentVersionSteps(current: DeploymentVersionServingV1, rules: DeploymentVersionRuleV1[],
     existing: DeploymentVersionStoredStepsV1 | undefined, input: DeploymentVersionStepsInputV1 | undefined): AudienceStepChange | null {
@@ -74,7 +74,7 @@ export function changeDeploymentVersionSteps(current: DeploymentVersionServingV1
     // A return to a checkpoint consumes it even when the slider sends the plan again.
     const checkpoint = previous.findIndex(audience => sameStepAudience(audience, after));
     if (checkpoint !== -1) return {
-        steps: { ...plan, previous: previous.slice(0, checkpoint) }, kind: 'stepRestored', restoredRuleId: plan.ruleId,
+        steps: { ...plan, previous: previous.slice(0, checkpoint) }, kind: 'stepRestored',
     };
 
     const beforePercent = livePercent(before, plan.versionId);

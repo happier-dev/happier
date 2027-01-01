@@ -1145,6 +1145,15 @@ describe('Deployment wording versions through the Home', () => {
             expect(DeploymentVersionAnswerV1Schema.parse(publicAnswer.json()).versions).toHaveLength(1);
             expect(publicAnswer.body).not.toContain('steps');
 
+            revision = await changed(start(revision));
+            const runningAtFifty = await reopen();
+            expect(runningAtFifty).toMatchObject({ serving: { test: { state: 'running', round: expect.any(Number) } } });
+            const back = await audience(revision, rule(10));
+            expect(back.statusCode, back.body).toBe(409);
+            expect(back.json()).toMatchObject({ error: 'deployment_conflict', details: { reason: 'deployment_version_test_running' } });
+            expect(await reopen()).toEqual(runningAtFifty);
+
+            revision = await changed(write(DEPLOYMENT_VERSION_STOP_ACTION_ID_V1, { expectedRevision: revision }));
             revision = await changed(audience(revision, rule(10)));
             expect(await reopen()).toMatchObject({ serving: { rules: [rule(10)] } });
             revision = await changed(audience(revision, rule(10), steps));
@@ -1158,8 +1167,11 @@ describe('Deployment wording versions through the Home', () => {
             expect(await reopen()).toHaveProperty('steps.restore', { kind: 'off', percent: 20, versionId: 'old' });
             revision = await changed(start(revision));
             await held(revision);
-            revision = await changed(audience(revision, off));
-            expect(await reopen()).toMatchObject({ serving: { rules: [off], test: { state: 'stopped' } } });
+            const backToOff = await audience(revision, off);
+            expect(backToOff.statusCode, backToOff.body).toBe(409);
+            expect(backToOff.json()).toMatchObject({ error: 'deployment_conflict', details: { reason: 'deployment_version_test_running' } });
+            revision = await changed(write(DEPLOYMENT_VERSION_TURN_OFF_ACTION_ID_V1, { expectedRevision: revision }));
+            expect(await reopen()).toMatchObject({ serving: { rules: [{ id: 'rollout', off: true }], test: { state: 'stopped' } } });
 
             const endActions = [
                 DEPLOYMENT_VERSION_TURN_OFF_ACTION_ID_V1, DEPLOYMENT_VERSION_STOP_ACTION_ID_V1,

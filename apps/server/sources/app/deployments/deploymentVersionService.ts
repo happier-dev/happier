@@ -498,7 +498,6 @@ async function writeDeploymentVersionChangeInTx(tx: Tx, actor: string, authentic
     const storedSteps = previous?.steps == null ? undefined : DeploymentVersionStoredStepsV1Schema.parse(previous.steps);
     let steps: DeploymentVersionStoredStepsV1 | null | undefined;
     let stepHistory: DeploymentVersionStepHistoryKindV1 | undefined;
-    let restoredRuleId: string | undefined;
     let preparedContent: PreparedVersionContent | undefined;
     let publicationAccountIds: readonly string[] | undefined;
     const refuseHostedFilter = async (comparison: Parameters<typeof hasHostedVersionComparisonFilter>[0]) => {
@@ -542,13 +541,12 @@ async function writeDeploymentVersionChangeInTx(tx: Tx, actor: string, authentic
         if (change.kind === 'setAudience') {
             const stepChange = changeDeploymentVersionSteps(retained.data, change.input.rules, storedSteps, change.input.steps);
             if (!stepChange) return deploymentFailure('deployment_invalid');
-            ({ steps, kind: stepHistory, restoredRuleId } = stepChange);
+            ({ steps, kind: stepHistory } = stepChange);
         }
         const stoppingStepsOnly = change.kind === 'stop' && storedSteps && !activeDeploymentVersionTest(retained.data.test);
         if (stoppingStepsOnly) stepHistory = 'stepsEnded';
         const updated = change.kind === 'setAudience'
-            ? changeOrdinaryServing(retained.data, { ...retained.data, rules: change.input.rules },
-                restoredRuleId === undefined ? undefined : { ruleId: restoredRuleId, nowMs })
+            ? changeOrdinaryServing(retained.data, { ...retained.data, rules: change.input.rules })
             : change.kind === 'start' && running && !reweights && (active || running.endsAtMs !== undefined)
                 ? moveVersionDates(change.input, retained.data, running, active, nowMs)
                 : stoppingStepsOnly ? retained.data : applyChange(change, retained.data, nowMs, lastRound, running, reweights, scheduledStart);
@@ -682,7 +680,7 @@ async function writeDeploymentVersionChangeInTx(tx: Tx, actor: string, authentic
         const schedule = { ...where, allocationRevision: previousTest.allocationRevision };
         if (!test || test.state !== 'running') {
             if (previousTest.state === 'running' && nowMs >= previousTest.startedAtMs
-                && (change.kind === 'stop' || change.kind === 'keep' || change.kind === 'turnOff' || restoredRuleId === previousTest.ruleId)) {
+                && (change.kind === 'stop' || change.kind === 'keep' || change.kind === 'turnOff')) {
                 if (afterWithdrawal) {
                     stoppedComparison = partialRoundComparison(active.comparison, nowMs);
                 } else {
