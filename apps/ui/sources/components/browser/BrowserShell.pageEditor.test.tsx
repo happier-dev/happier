@@ -217,10 +217,10 @@ describe('changing a page in the Browser', () => {
         await openEditor();
         const press = screen.root.findByType(BrowserViewHost).props.onPagePress;
         if (!press) throw new Error('Expected a page editor press handler');
-        await act(async () => { await press({ x: 5, y: 5 }); });
+        await act(async () => { await press({ x: 5, y: 5 }, { width: 1280, height: 800 }); });
         await vi.waitFor(() => expect(screen.findByTestId('page-editor.selected')).toBeTruthy());
         expect(press.writing).toBe(false);
-        await act(async () => { void press({ x: 5, y: 5 }); });
+        await act(async () => { void press({ x: 5, y: 5 }, { width: 1280, height: 800 }); });
         await vi.waitFor(() => expect(press.writing).toBe(true));
         await act(async () => { page.leave('Buy now'); });
         await vi.waitFor(() => expect(press.writing).toBe(false));

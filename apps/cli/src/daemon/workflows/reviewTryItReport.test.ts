@@ -340,7 +340,7 @@ describe('Try it report', () => {
     expect(evidence.get('lost')).toMatchObject({ scenarioId: 'filter', stepId: 'reload' });
   });
 
-  it.each(['semanticSnapshot', 'queryElements'])('lets several expectations cite one %s', kind => {
+  it.each(['semanticSnapshot', 'queryElements'] as const)('lets several expectations cite one %s', kind => {
     const step = (stepId: string) => ({ stepId, targetId: 'desktop', title: stepId, verdict: 'failed', requestIds: ['after-reload'] });
     const { tryIt: report } = joinReviewTryItReport({ round, reviewerId, machineId: 'machine', tryIt,
       views: new Map([['desktop', { actions: [{ requestId: 'after-reload', actionId: `browser.automation.${kind}`, status: 'succeeded' }], recordings: [] }]]),
