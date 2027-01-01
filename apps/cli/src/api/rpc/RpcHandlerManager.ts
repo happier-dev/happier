@@ -1279,14 +1279,39 @@ export class RpcHandlerManager {
             // consumes that decision, including for an encrypted Open only D can open.
             const forwardedByOpenMachine = workspaceSyncTargetRouting?.success
                 && workspaceSyncTargetRouting.data.targetMachineId !== this.scopePrefix;
+            let admittedTargetRouting = workspaceSyncTargetRouting?.success ? workspaceSyncTargetRouting.data : undefined;
+            const admittedWriterTarget = workspaceSyncSourceWriterTargetRouting?.success
+                ? workspaceSyncSourceWriterTargetRouting.data : undefined;
+            if (!admittedTargetRouting && writerTargetInputAuthorizationMatchesRequest
+                && admittedWriterTarget?.source.sourceContext && machineAdmission?.success
+                && this.scopePrefix !== admittedWriterTarget.target.targetMachineId) {
+                // Home has independently admitted D and this installed receiver. Keep the
+                // original caller ceiling; the target owner must still prove D maps to this
+                // physical Machine/root through its current native bind before any effect.
+                admittedTargetRouting = WorkspaceSyncTargetRoutingV1Schema.parse({ ...admittedWriterTarget.target,
+                    targetContext: { ...admittedWriterTarget.source.sourceContext, machineAdmission: machineAdmission.data } });
+            }
+
+            const qualifiesProjectCopyTarget = projectWriterTarget && writerTargetInputAuthorizationMatchesRequest
+                && (admittedWriterTarget?.target.phase === 'preflight' || admittedWriterTarget?.target.phase === 'prepare');
+            const projectOpenCopyTarget = qualifiesProjectCopyTarget && parsedInputAuthorization?.success && !admittedTargetRouting
+                ? this.resolveProjectOpenCopyTarget?.(parsedInputAuthorization.data) : undefined;
+            if (qualifiesProjectCopyTarget && restrictedProjectCopy && !projectOpenCopyTarget) return await deny('workspace_target_routing');
+
+            // Restricted Open binds its protected input here before publishing its new workspace and capture.
+            // SOURCE carries the sealed envelope without its key. Consume the same Open's matched capture.
+            const admittedProtectedCopyTarget = source === 'authenticated_home_socket' && restrictedProjectCopy
+                && admittedWriterTarget?.source.originalActionEnvelope?.v === 2
+                && projectOpenCopyTarget && workspaceSyncPrivateExecution
+                && workspaceSyncPrivateExecution.input.operationId === parsedInputAuthorization.data.binding.requestId
+                && admittedWriterTarget.source.operationId === workspaceSyncPrivateExecution.input.operationId
+                && projectOpenCopyTarget.id === workspaceSyncPrivateExecution.input.targetWorkspaceRefId;
+
             if (parsedInputAuthorization?.success && parsedInputAuthorization.data.binding.actionId === 'projects.open'
                 && (machineInputAuthorizationMatchesRequest && targetMethod === RPC_METHODS.PROJECTS_OPEN
-                    || writerTargetInputAuthorizationMatchesRequest && !forwardedByOpenMachine && workspaceSyncSourceWriterTargetRouting?.success
+                    || writerTargetInputAuthorizationMatchesRequest && !forwardedByOpenMachine && !admittedProtectedCopyTarget
+                        && workspaceSyncSourceWriterTargetRouting?.success
                         && workspaceSyncSourceWriterTargetRouting.data.target.phase !== 'release')) {
-                // Only D can open its original protected Project input. P1/P2
-                // retain the exact envelope and D's packet, never D's key. Any other
-                // receiver of D's writer-target call cannot bind the Open to this
-                // Machine below, so it refuses rather than skipping the comparison.
                 const authorization = parsedInputAuthorization.data;
                 const binding = authorization.binding;
                 const sourcePacket = workspaceSyncSourceWriterTargetRouting?.success
@@ -1333,19 +1358,6 @@ export class RpcHandlerManager {
                 if (!matches || controller.signal.aborted) {
                     return await deny(controller.signal.aborted ? 'request_cancelled' : 'project_input_binding');
                 }
-            }
-
-            let admittedTargetRouting = workspaceSyncTargetRouting?.success ? workspaceSyncTargetRouting.data : undefined;
-            const admittedWriterTarget = workspaceSyncSourceWriterTargetRouting?.success
-                ? workspaceSyncSourceWriterTargetRouting.data : undefined;
-            if (!admittedTargetRouting && writerTargetInputAuthorizationMatchesRequest
-                && admittedWriterTarget?.source.sourceContext && machineAdmission?.success
-                && this.scopePrefix !== admittedWriterTarget.target.targetMachineId) {
-                // Home has independently admitted D and this installed receiver. Keep the
-                // original caller ceiling; the target owner must still prove D maps to this
-                // physical Machine/root through its current native bind before any effect.
-                admittedTargetRouting = WorkspaceSyncTargetRoutingV1Schema.parse({ ...admittedWriterTarget.target,
-                    targetContext: { ...admittedWriterTarget.source.sourceContext, machineAdmission: machineAdmission.data } });
             }
 
             if (sourceInputAuthorizationMatchesRequest && parsedInputAuthorization?.success) {
@@ -1666,11 +1678,6 @@ export class RpcHandlerManager {
             const actingAccountId = source === 'authenticated_home_socket' && (admitsSessionActor || admitsMachineGoalActor)
                 && typeof request.actingAccountId === 'string' && request.actingAccountId.length > 0
                 ? request.actingAccountId : undefined;
-            const qualifiesProjectCopyTarget = projectWriterTarget && writerTargetInputAuthorizationMatchesRequest
-                && (admittedWriterTarget?.target.phase === 'preflight' || admittedWriterTarget?.target.phase === 'prepare');
-            const projectOpenCopyTarget = qualifiesProjectCopyTarget && callerInputAuthorization && !admittedTargetRouting
-                ? this.resolveProjectOpenCopyTarget?.(callerInputAuthorization) : undefined;
-            if (qualifiesProjectCopyTarget && restrictedProjectCopy && !projectOpenCopyTarget) return await deny('workspace_target_routing');
             const sharedSessionModelRequester = source === 'authenticated_home_socket'
                 && this.scopeKind === 'session'
                 && targetMethod === SESSION_RPC_METHODS.SESSION_MODEL_TRANSITION
