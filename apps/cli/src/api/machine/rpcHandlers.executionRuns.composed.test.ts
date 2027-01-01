@@ -658,7 +658,7 @@ describe('detached execution-run Machine composition', () => {
       }
       expect(action, JSON.stringify(action)).toMatchObject({ runId: expect.any(String) });
       const runs = ExecutionRunListResponseSchema.parse(await deps.executionRunList(null, {}, options));
-      expect(runs).toMatchObject({ runs: [expect.objectContaining({ intent: 'review', permissionMode: 'read-only' })] });
+      expect(runs).toMatchObject({ runs: [expect.objectContaining({ intent: 'review', permissionMode: 'read_only' })] });
       const runId = runs.runs[0]!.runId;
       onTestFinished(async () => {
         await deps.executionRunStop(null, { runId }, options);
@@ -666,7 +666,7 @@ describe('detached execution-run Machine composition', () => {
       });
       await vi.waitFor(async () => expect(await readRetainedExecutionRunRecord(runId)).toMatchObject({ state: {
         runId, sessionId: null, roleId: 'custom-review', intent: 'review',
-        permissionMode: 'read-only', workspaceWrites: 'allow',
+        permissionMode: 'read_only', workspaceWrites: 'allow',
       } }));
       return;
     }
@@ -751,13 +751,13 @@ describe('detached execution-run Machine composition', () => {
     if (roleId) {
       phase = 'admitted Role Run projection';
       expect(await deps.executionRunGet(null, { runId }, options)).toMatchObject({ run: {
-        runId, intent: 'task', permissionMode: 'read-only', retentionPolicy: 'ephemeral', runClass: 'bounded',
+        runId, intent: 'task', permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded',
       } });
       // The real persisted Run records the canonical admission output.
       await vi.waitFor(async () => {
         expect(await readRetainedExecutionRunRecord(runId)).toMatchObject({ state: {
           runId, sessionId: null, roleId: 'scout', intent: 'task', depth: 0,
-          permissionMode: 'read-only', workspaceWrites: 'deny',
+          permissionMode: 'read_only', workspaceWrites: 'deny',
         } });
       });
       await deps.executionRunStop(null, { runId }, options);
@@ -825,25 +825,22 @@ describe('detached execution-run Machine composition', () => {
     expect(h.nativeEffects()).toBe(1);
     expect(h.accountReads()).not.toContain('Bearer custodian-token');
 
-    phase = 'resumable native Run admission';
-    const retainedStart = await deps.executionRunStart(null, { intent: 'agent', backendTarget: { kind: 'backend', backendId: `${pluginId}/agent` },
-      instructions: 'Prepare the retained native Run.', permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'request_response' }, options);
-    expect(retainedStart, JSON.stringify(retainedStart)).toMatchObject({ runId: expect.any(String) });
-    const retainedRunId = ExecutionRunStartResponseSchema.parse(retainedStart).runId;
-    onTestFinished(async () => {
-      await deps.executionRunStop(null, { runId: retainedRunId }, options);
-      await deps.executionRunWait(null, { runId: retainedRunId }, options);
-    });
-    phase = 'retained native Run checkpoint and idle';
-    await vi.waitFor(async () => {
-      expect(await deps.executionRunGet(null, { runId: retainedRunId }, options)).toMatchObject({
-        run: { runId: retainedRunId, turnInFlight: false, resumeHandle: { kind: 'provider_session.v1', providerSessionId: 'native-project-thread' } },
-      });
-    }, { timeout: 30_000 });
     for (const method of ['ensure', 'send'] as const) {
+      // Each cold entry needs a terminal Run. Stop on a reopened Run only acts on its current turn.
+      phase = `resumable native Run admission for cold ${method}`;
+      const retainedStart = await deps.executionRunStart(null, { intent: 'agent', backendTarget: { kind: 'backend', backendId: `${pluginId}/agent` },
+        instructions: 'Prepare the retained native Run.', permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'request_response' }, options);
+      expect(retainedStart, JSON.stringify(retainedStart)).toMatchObject({ runId: expect.any(String) });
+      const retainedRunId = ExecutionRunStartResponseSchema.parse(retainedStart).runId;
+      phase = `retained native Run checkpoint and idle before cold ${method}`;
+      await vi.waitFor(async () => {
+        expect(await deps.executionRunGet(null, { runId: retainedRunId }, options)).toMatchObject({
+          run: { runId: retainedRunId, turnInFlight: false, resumeHandle: { kind: 'provider_session.v1', providerSessionId: 'native-project-thread' } },
+        });
+      }, { timeout: 30_000 });
       phase = `native Run stop before cold ${method}`;
-      expect(await deps.executionRunStop(null, { runId: retainedRunId }, options)).toMatchObject({ ok: true });
-      await deps.executionRunWait(null, { runId: retainedRunId }, options);
+      expect(await deps.executionRunStop(null, { runId: retainedRunId }, options)).toMatchObject({ ok: true, status: 'cancelled' });
+      expect(await deps.executionRunWait(null, { runId: retainedRunId }, options)).toMatchObject({ ok: true, status: 'cancelled' });
       currentIngress.abort();
       currentIngress = new AbortController();
       const beforeResume = h.nativeEffects();
@@ -856,8 +853,14 @@ describe('detached execution-run Machine composition', () => {
       const resumedChild = JSON.parse(await readFile(receipt, 'utf8'));
       expect(resumedChild.args).toEqual(['--cold-run', 'resume']);
       expect(parseProcessOwnerTag(resumedChild.owner)?.owner).toEqual({ kind: 'run', runId: retainedRunId });
+      if (method === 'ensure') {
+        phase = 'Stop with no active turn on a reopened native Run';
+        expect(await deps.executionRunStop(null, { runId: retainedRunId }, options)).toMatchObject({ ok: true });
+        expect(await deps.executionRunGet(null, { runId: retainedRunId }, options)).toMatchObject({
+          run: { runId: retainedRunId, status: 'running', turnInFlight: false },
+        });
+      }
     }
-    await deps.executionRunStop(null, { runId: retainedRunId }, options);
     const nativeBeforeSetup = h.nativeEffects();
 
     await h.requireSetup();
