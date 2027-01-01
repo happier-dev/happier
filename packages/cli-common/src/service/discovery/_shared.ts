@@ -107,7 +107,7 @@ export function parseSystemdCommandLine(raw: string): string[] {
 
     if (!inQuotes && /\s/u.test(ch)) {
       if (current) {
-        tokens.push(current.replaceAll('%%', '%'));
+        tokens.push(current);
         current = '';
       }
       continue;
@@ -117,8 +117,11 @@ export function parseSystemdCommandLine(raw: string): string[] {
   }
 
   if (escaping) current += '\\';
-  if (current) tokens.push(current.replaceAll('%%', '%'));
-  return tokens;
+  if (current) tokens.push(current);
+  return tokens.map((token, index) => {
+    const unescaped = token.replaceAll('%%', '%');
+    return index === 0 ? unescaped : unescaped.replaceAll('$$', () => '$');
+  });
 }
 
 export function parsePowerShellQuotedText(raw: string): string {

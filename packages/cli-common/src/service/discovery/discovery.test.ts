@@ -98,6 +98,26 @@ describe('parseLaunchdPlist', () => {
 });
 
 describe('parseSystemdUnit', () => {
+  it('round-trips literal dollars in the executable path and service arguments', () => {
+    const programArgs = ['/opt/$$bin/node', '/opt/$app/happier', '$LITERAL_DOLLAR', '${VAR}', '/opt/$$dir/app', '100%'];
+    const unit = renderSystemdServiceUnit({ description: 'Happier Daemon', execStart: programArgs });
+
+    expect(unit.split('\n').find((line) => line.startsWith('ExecStart='))).toBe(
+      'ExecStart="/opt/$$bin/node" "/opt/$$app/happier" "$$LITERAL_DOLLAR" "$${VAR}" "/opt/$$$$dir/app" 100%%',
+    );
+    expect(parseSystemdUnit({ contents: unit, sourcePath: '/tmp/happier.service' })?.programArgs).toEqual(programArgs);
+  });
+
+  it('decodes dollar escapes in bare arguments read from an existing unit', () => {
+    expect(parseSystemdUnit({
+      contents: '[Service]\nExecStart=/opt/$$bin/node /opt/$$app/happier daemon start-sync\nEnvironment=HAPPIER_HOME_DIR="/opt/$$home"\n',
+      sourcePath: '/tmp/happier.service',
+    })).toMatchObject({
+      programArgs: ['/opt/$$bin/node', '/opt/$app/happier', 'daemon', 'start-sync'],
+      env: { HAPPIER_HOME_DIR: '/opt/$$home' },
+    });
+  });
+
   it('parses systemd service definition primitives', () => {
     const unit = renderSystemdServiceUnit({
       description: 'Happier Daemon',
