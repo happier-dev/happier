@@ -371,7 +371,8 @@ async function reportSourceStatus(params: SourceStatusParams): Promise<void> {
             observedAt: gapObservedAt == null ? new Date() : new Date(gapObservedAt),
             sourceMachineId: params.caller.machineId,
             entries: [{ automationId: params.input.automationId, triggerId: params.input.triggerId,
-                ...(gapObservedAt == null ? {} : { id: `gap:${params.input.triggerId}:${params.input.triggerRevision}:${gapObservedAt}` }),
+                // Without the revision: a report sent again after the trigger was edited is about the same gap.
+                ...(gapObservedAt == null ? {} : { id: `gap:${params.input.triggerId}:${gapObservedAt}` }),
                 disposition: 'source_unavailable', reasonCode: params.input.code }],
         });
     }

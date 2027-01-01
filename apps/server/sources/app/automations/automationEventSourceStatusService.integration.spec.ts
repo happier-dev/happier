@@ -409,6 +409,28 @@ describe("Automation Event source status", () => {
         ]);
     });
 
+    it('keeps one History row for a gap that is reported again after the trigger was edited', async () => {
+        await seed();
+        const reportGap = (triggerRevision: number, lastObservedAt: number) => reportAutomationEventSourceStatusV1({
+            accountId: ACCOUNT_ID, caller, input: { kind: 'source', automationId: AUTOMATION_ID,
+                triggerId: TRIGGER_ID, triggerRevision,
+                eventRef: { pluginId: PLUGIN_ID, localId: EVENT_LOCAL_ID }, sourceSelectorId: SOURCE_SELECTOR_ID,
+                state: 'attention', code: 'observation_gap', lastObservedAt,
+                nextRetryAt: null, observedDelta: 0, admittedDelta: 0, skippedDelta: 0 },
+        });
+        const gap = 1_723_247_200_000;
+        await reportGap(TRIGGER_REVISION, gap);
+        // The computer could not save its baseline, and the person edits the trigger before it reports again.
+        await db.automationTrigger.update({ where: { id: TRIGGER_ID }, data: { revision: TRIGGER_REVISION + 1 } });
+        await reportGap(TRIGGER_REVISION + 1, gap);
+        const gaps = () => db.automationTriggerDisposition.findMany({ where: { triggerId: TRIGGER_ID, reasonCode: 'observation_gap' } });
+        expect(await gaps()).toHaveLength(1);
+        expect(await db.automationEventSourceStatus.findUniqueOrThrow({ where: { triggerId: TRIGGER_ID } }))
+            .toMatchObject({ triggerRevision: TRIGGER_REVISION + 1, code: 'observation_gap' });
+        await reportGap(TRIGGER_REVISION + 1, gap + 1_000);
+        expect(await gaps()).toHaveLength(2);
+    });
+
     it("keeps a restarted source's history gap until Catch up without affecting another source", async () => {
         await seed();
         const firstTrigger = await db.automationTrigger.findUniqueOrThrow({ where: { id: TRIGGER_ID } });
