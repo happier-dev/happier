@@ -1201,6 +1201,17 @@ export class VoiceAgentManager {
     );
   }
 
+  private onDirectPromptCommitted(voiceAgent: VoiceAgentInstance): () => void {
+    const generation = voiceAgent.chatGeneration;
+    const instructions = voiceAgent.systemAppendBlocks;
+    return () => {
+      if (voiceAgent.chatGeneration !== generation) return;
+      voiceAgent.chatSessionSeeded = true;
+      // Preparation replaces these blocks whenever any instruction input changes.
+      if (voiceAgent.systemAppendBlocks === instructions) voiceAgent.chatInstructionsDirty = false;
+    };
+  }
+
   async sendTurn(params: Readonly<{ voiceAgentId: string; userText: string; personInput?: true }>): Promise<VoiceAgentSendTurnResult> {
     const voiceAgent = this.voiceAgents.get(params.voiceAgentId);
     if (!voiceAgent) throw new VoiceAgentError('VOICE_AGENT_NOT_FOUND', 'Voice agent not found');
@@ -1212,13 +1223,14 @@ export class VoiceAgentManager {
       ensureCurrent();
       const direct = await voiceAgent.chatBackend.streamDirectVoiceTurn?.({
         userText: params.userText, prompt, signal: voiceAgent.chatBackend.getRuntimeLifetimeSignal(),
+        onPromptCommitted: this.onDirectPromptCommitted(voiceAgent),
       });
       if (!direct) await runVoiceAgentTurn(voiceAgent.chatBackend,
         () => this.deliverPrompt(voiceAgent, voiceAgent.chatBackend, voiceAgent.chatSessionId, prompt, undefined, followContext),
         this.resolveResponseTimeoutMs());
-      if (!direct?.actions.length) {
+      if (!direct) {
         voiceAgent.chatSessionSeeded = true;
-        if (!direct || direct.sentPreparedPrompt) voiceAgent.chatInstructionsDirty = false;
+        voiceAgent.chatInstructionsDirty = false;
       }
       voiceAgent.welcomed = true;
       const assistantText = direct?.text ?? this.readChatOutput(voiceAgent).assistantText;
@@ -1396,6 +1408,7 @@ export class VoiceAgentManager {
               }),
               images: params.images,
               signal: stream.preparationAbortController.signal,
+              onPromptCommitted: this.onDirectPromptCommitted(voiceAgent),
               onRejectedAttempt: () => { stream.outputSpeechBuffer = ''; },
               onTextDelta: (delta) => {
                 if (stream.cancelled) return;
@@ -1444,12 +1457,9 @@ export class VoiceAgentManager {
           }
         }
         if (settleCancelled()) return;
-        if (!direct?.actions.length) {
-          // A barge-in can abandon a proposed tool round before its results
-          // commit the Broker history. Keep pending instructions available.
+        if (!direct) {
           voiceAgent.chatSessionSeeded = true;
-          // Tool results commit the thread without sending any refreshed prompt.
-          if (!direct || direct.sentPreparedPrompt) voiceAgent.chatInstructionsDirty = false;
+          voiceAgent.chatInstructionsDirty = false;
         }
         voiceAgent.welcomed = true;
         if (settleCancelled()) return;

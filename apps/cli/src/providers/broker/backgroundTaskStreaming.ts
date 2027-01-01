@@ -27,6 +27,7 @@ type StreamTurnInput = Readonly<{
     text: string;
     images?: readonly ExecutionRunVoiceTurnImage[];
     priorToolResults?: readonly ToolResult[];
+    onPromptCommitted?: () => void;
 }> | ToolResultsInput);
 
 export type StreamBackgroundTaskTurn = (turn: StreamTurnInput) => Promise<Readonly<{
@@ -190,15 +191,22 @@ function projectTools(protocol: GenerationProtocol, tools: readonly BackgroundTa
 
 type Round = Readonly<{ continueWith: JsonObject[]; calls: ToolArguments[]; finishedAnswer: boolean }>;
 
+/** Keep the provider's raw round for correlation and expose only text that precedes known calls. */
 async function readRound(
     protocol: GenerationProtocol,
     frames: AsyncIterable<string>,
-    publishText: (delta: string) => void,
+    publishText: ((delta: string) => void) | undefined,
 ): Promise<Round> {
     if (protocol === 'openai_responses') {
         for await (const frame of frames) {
             const event = readJson(frame);
-            if (event.type === 'response.output_text.delta') publishText(readString(event.delta));
+            if (event.type === 'response.output_item.added' && record(event.item)?.type === 'function_call') {
+                publishText = undefined;
+            }
+            if (event.type === 'response.output_text.delta') {
+                const delta = readString(event.delta);
+                publishText?.(delta);
+            }
             if (event.type === 'error' || event.type === 'response.failed' || event.type === 'response.incomplete') throw invalidStream();
             if (event.type !== 'response.completed') continue;
             const output = record(event.response)?.output;
@@ -243,12 +251,8 @@ async function readRound(
             finishReason = choice.finish_reason ?? finishReason;
             const delta = record(choice.delta);
             if (delta?.refusal) refused = true;
-            if (typeof delta?.content === 'string') {
-                text += delta.content;
-                publishText(delta.content);
-            }
-            if (!Array.isArray(delta?.tool_calls)) continue;
-            for (const rawCall of delta.tool_calls) {
+            if (Array.isArray(delta?.tool_calls)) for (const rawCall of delta.tool_calls) {
+                publishText = undefined;
                 const call = record(rawCall);
                 const index = readIndex(call?.index);
                 const entry = pending.get(index) ?? { arguments: '' };
@@ -257,6 +261,10 @@ async function readRound(
                 if (typeof fn?.name === 'string') entry.name = fn.name;
                 if (typeof fn?.arguments === 'string') entry.arguments += fn.arguments;
                 pending.set(index, entry);
+            }
+            if (typeof delta?.content === 'string') {
+                text += delta.content;
+                publishText?.(delta.content);
             }
         }
         throw invalidStream();
@@ -283,7 +291,11 @@ async function readRound(
             const block = record(event.content_block);
             if (!block || active.has(index) || blocks.has(index)) throw invalidStream();
             active.set(index, { block, args: '' });
-            if (block.type === 'text') publishText(readString(block.text));
+            if (block.type === 'tool_use') publishText = undefined;
+            if (block.type === 'text') {
+                const text = readString(block.text);
+                publishText?.(text);
+            }
         } else if (event.type === 'content_block_delta') {
             const entry = active.get(readIndex(event.index));
             const delta = record(event.delta);
@@ -291,7 +303,7 @@ async function readRound(
             if (delta.type === 'text_delta') {
                 const text = readString(delta.text);
                 entry.block.text = readString(entry.block.text) + text;
-                publishText(text);
+                publishText?.(text);
             } else if (delta.type === 'input_json_delta') {
                 entry.args += readString(delta.partial_json);
             } else if (delta.type === 'thinking_delta') {
@@ -323,6 +335,7 @@ export function createBackgroundTaskStreaming(input: Readonly<{
     const history: JsonObject[] = [];
     let pendingTurn: {
         inputItems: JsonObject[];
+        onPromptCommitted?: () => void;
         items: JsonObject[];
         rejectedItems: JsonObject[];
         toolIds: Set<string>;
@@ -342,10 +355,12 @@ export function createBackgroundTaskStreaming(input: Readonly<{
         if (sending) throw invalidStream();
         const admitsToolResults = 'toolResults' in turn && !turn.repair;
         let next: JsonObject[];
+        let onPromptCommitted: (() => void) | undefined;
         let rejectedItems: JsonObject[] = [];
         if ('toolResults' in turn) {
             const { pending, results } = pairToolResults(turn);
             next = pending.inputItems;
+            onPromptCommitted = pending.onPromptCommitted;
             if (turn.repair) {
                 // A correction sees its rejected exchanges. Only accepted inputs enter history.
                 rejectedItems = [...pending.rejectedItems, ...pending.items, ...results];
@@ -357,10 +372,16 @@ export function createBackgroundTaskStreaming(input: Readonly<{
             turn.signal.throwIfAborted();
             if (pendingTurn?.completedResults) {
                 history.push(...pendingTurn.inputItems, ...pendingTurn.items, ...pendingTurn.completedResults);
+                pendingTurn.onPromptCommitted?.();
             }
             pendingTurn = null;
             next = projectTurnInput(protocol, turn);
+            onPromptCommitted = turn.onPromptCommitted;
         }
+        const commitInput = () => {
+            history.push(...next);
+            onPromptCommitted?.();
+        };
         sending = true;
         try {
             turn.signal.throwIfAborted();
@@ -408,19 +429,27 @@ export function createBackgroundTaskStreaming(input: Readonly<{
             if (ids.size !== toolCalls.length || (silent && (!('toolResults' in turn) || !round.finishedAnswer))) {
                 throw invalidStream();
             }
-            const inputItems = admitsToolResults ? [] : next;
-            if (admitsToolResults) history.push(...next);
+            if (silent && 'toolResults' in turn && turn.repair) {
+                // An empty correction settles the rejected exchange. Completed effects are already in history.
+                pendingTurn = null;
+                return { text: '', toolCalls };
+            }
+            if (admitsToolResults || !ids.size) commitInput();
             if (ids.size) {
-                pendingTurn = { inputItems, items: round.continueWith, rejectedItems, toolIds: ids };
+                pendingTurn = {
+                    inputItems: admitsToolResults ? [] : next,
+                    onPromptCommitted: admitsToolResults ? undefined : onPromptCommitted,
+                    items: round.continueWith, rejectedItems, toolIds: ids,
+                };
             } else {
-                history.push(...inputItems, ...round.continueWith);
+                history.push(...round.continueWith);
                 pendingTurn = null;
             }
             return { text: silent ? '' : text, toolCalls };
         } catch (error) {
             if ('toolResults' in turn && turn.signal.aborted) {
                 // Stop discards the unfinished answer but leaves completed effects in the conversation.
-                history.push(...next);
+                if (admitsToolResults) commitInput();
                 pendingTurn = null;
             }
             throw error;

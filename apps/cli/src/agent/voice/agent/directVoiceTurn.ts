@@ -16,6 +16,7 @@ export type DirectVoiceTurn = ((input: Readonly<{
   signal: AbortSignal;
   onTextDelta?: (delta: string) => void;
   onRejectedAttempt?: () => void;
+  onPromptCommitted?: () => void;
 }>) => Promise<Readonly<{ text: string; actions: VoiceAssistantAction[]; sentPreparedPrompt: boolean }>>) & Readonly<{ imageDestination?: string }>;
 
 type PendingCall = Readonly<{ id: string; action: VoiceAssistantAction }>;
@@ -43,8 +44,12 @@ export function bindDirectVoiceTurn(
   const repairInstruction = 'To correct an invalid Voice Action, use the returned input issues to retry that same function with corrected arguments. Do not repeat successful Actions. If you cannot complete the request, explain that plainly.';
   const stream = createStreaming(tools);
   let pending: Readonly<{ firstEffectId?: string; calls: readonly PendingCall[] }> | undefined;
-  const send: DirectVoiceTurn = async ({ userText, prompt, firstEffectId, interruptedResults, signal, onTextDelta, onRejectedAttempt, images }) => {
-    let turn: Parameters<typeof stream>[0] = { text: prompt, signal, onTextDelta, ...(imageDestination ? { images } : {}) };
+  const send: DirectVoiceTurn = async ({
+    userText, prompt, firstEffectId, interruptedResults, signal, onTextDelta, onRejectedAttempt, onPromptCommitted, images,
+  }) => {
+    let turn: Parameters<typeof stream>[0] = {
+      text: prompt, signal, onTextDelta, onPromptCommitted, ...(imageDestination ? { images } : {}),
+    };
     const payload = parseVoiceToolResultsFollowUp(userText);
     // A new Run never made the call these results answer; it reads them as text.
     if (payload !== null && pending) {
@@ -63,7 +68,7 @@ export function bindDirectVoiceTurn(
       pending = undefined;
     }
     const sentPreparedPrompt = 'text' in turn;
-    const rejectedBatches: { name: string; args: unknown }[][] = [];
+    const rejectedBatches: { calls: { name: string; args: unknown }[]; refusal: string }[] = [];
     while (true) {
       const result = await stream(turn).catch(error => {
         if (signal.aborted) pending = undefined;
@@ -78,7 +83,10 @@ export function bindDirectVoiceTurn(
           firstEffectId,
           calls: decoded.actions.map((action, index) => ({ id: result.toolCalls[index].id, action })),
         } : undefined;
-        return { text: result.text, actions: decoded.actions, sentPreparedPrompt };
+        const rejection = rejectedBatches.at(-1);
+        const text = !result.text.trim() && !decoded.actions.length && rejection ? rejection.refusal : result.text;
+        if (rejection && text) onTextDelta?.(text);
+        return { text, actions: decoded.actions, sentPreparedPrompt };
       }
 
       // No Action of a refused answer reaches the App. Reply to every provider
@@ -87,11 +95,11 @@ export function bindDirectVoiceTurn(
       onRejectedAttempt?.();
       // Provider call IDs can change even when a repair repeats the same inputs.
       const rejectedBatch = result.toolCalls.map(({ name, args }) => ({ name, args }));
-      if (rejectedBatches.some(previous => isDeepStrictEqual(rejectedBatch, previous))) {
+      if (rejectedBatches.some(previous => isDeepStrictEqual(rejectedBatch, previous.calls))) {
         onTextDelta?.(decoded.assistantText);
         return { text: decoded.assistantText, actions: decoded.actions, sentPreparedPrompt };
       }
-      rejectedBatches.push(rejectedBatch);
+      rejectedBatches.push({ calls: rejectedBatch, refusal: decoded.assistantText });
       const toolResults = result.toolCalls.map(({ id }, index) => ({
         id,
         output: JSON.stringify(decoded.callFailures[index] ?? {
@@ -99,7 +107,8 @@ export function bindDirectVoiceTurn(
           error: 'This call was not run because another call in this answer was invalid. Send it again if still needed.',
         }),
       }));
-      turn = { toolResults, followUpInstruction: repairInstruction, repair: true, signal, onTextDelta };
+      // A repair already belongs to a rejected exchange. Speak its answer only after decoding it.
+      turn = { toolResults, followUpInstruction: repairInstruction, repair: true, signal };
     }
   };
   return Object.assign(send, { imageDestination });
