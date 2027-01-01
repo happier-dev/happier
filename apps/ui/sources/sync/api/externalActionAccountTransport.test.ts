@@ -21,7 +21,9 @@ import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSession
 import { resolveSessionModelSelectionDisposition } from '@/sync/domains/models/resolveSessionModelSelectionDisposition';
 import { createOtherComputerSignInTokenForTests } from '@/dev/testkit/fixtures/otherComputerSignIn';
 import { PROFILE_RECORD_READ_ROUTE_V1, ProfileRecordV1Schema } from '@happier-dev/protocol/profiles/profileRecordV1';
-import { SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
+import { DaemonLocalServiceLauncherSnapshotRequestV1Schema, type DaemonLocalServiceLauncherSnapshotRequestV1,
+    type DaemonLocalServiceLauncherSnapshotResponseV1 } from '@happier-dev/protocol/local/services/launcher/v1';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { ACP_CATALOG_ROWS_ROUTE_V1, sealAcpCatalogContentV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { AcpCatalogRecordV1Schema } from '@happier-dev/protocol/acp/catalog/catalogSchemasV1';
@@ -722,7 +724,7 @@ it.each([
     const { projectAutomationDatabaseFindingSubjectV1 } = await import('@happier-dev/protocol/automations/automationSubjectV1');
     const secret = new Uint8Array(32).fill(59);
     const starter = await captureEncryptedActionHome(secret);
-    if (!starter) throw new Error('Expected an encrypted starter');
+    if (!starter?.serverIdentityId) throw new Error('Expected an encrypted starter with a server identity');
     const home = starter.serverIdentityId;
     const machineId = 'machine-1';
     const installationId = 'installation-1';
@@ -746,12 +748,16 @@ it.each([
     });
     homes.answer(serverId, `POST ${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`, { body: { status: 'listed', coverage: 'complete', rows } });
     const workspace = { workspaceId, serverId: home, machineId, rootPath };
-    const snapshot = vi.fn((_request: { workspaceRoot: string }) => ({ protocolVersion: 1, snapshot: { v: 1, machineId, updatedAt: 1,
-        targets: running ? [{ id: serviceId, machineId, workspace, source: 'managed_service', startedByAccountId: starter.accountId,
-            sourceClass: { kind: 'managed_service', managedServiceId: 'running-1' }, serviceState: 'running',
-            title: 'orders', confidence: 'high', state: 'available', actions: [], databaseFindingMembers: ['DATABASE_URL'] }] : [],
-    } }));
-    launcherRpc.snapshot = snapshot;
+    const snapshot = vi.fn((_request: DaemonLocalServiceLauncherSnapshotRequestV1): DaemonLocalServiceLauncherSnapshotResponseV1 => ({
+        protocolVersion: 1,
+        snapshot: {
+            v: 1, machineId, updatedAt: 1,
+            targets: running ? [{ id: serviceId, machineId, workspace, source: 'managed_service', startedByAccountId: starter.accountId,
+                sourceClass: { kind: 'managed_service', managedServiceId: 'running-1' }, serviceState: 'running',
+                title: 'orders', confidence: 'high', state: 'available', actions: [], databaseFindingMembers: ['DATABASE_URL'] }] : [],
+        },
+    }));
+    launcherRpc.snapshot = payload => snapshot(DaemonLocalServiceLauncherSnapshotRequestV1Schema.parse(payload));
     const subject = projectAutomationDatabaseFindingSubjectV1(home, {
         kind: 'worktree', installationId, accountId: starter.accountId, projectKey, workspace,
         source: { kind: 'service', serviceId, variable: 'DATABASE_URL' },
@@ -8895,9 +8901,9 @@ async function answerPressedWorkflowReplay(params: {
     const targetKey = 'agent:happier.agent.codex/codex';
     const roleOverrides = [{ roleId, engine: { agentTargetKey: targetKey, providerConnectionId, modelId: 'writer-model' } }];
     const installationId = params.deletedPresetInstallationId;
-    const preset = installationId ? {
+    const preset = installationId ? LaunchProfileV2Schema.parse({
         v: SESSION_PRESET_BODY_VERSION, id: 'guest-deleted-preset', name: 'Guest Preset', createdAt: 1, updatedAt: 1,
-    } : undefined;
+    }) : undefined;
     const definition = params.ownAgents ? {
         version: 1, defaults: {}, blocks: [
             { kind: 'step', id: 'check', document: { text: 'Write it' }, execution: { agentTarget: replayOwnAgentTarget('mine'),

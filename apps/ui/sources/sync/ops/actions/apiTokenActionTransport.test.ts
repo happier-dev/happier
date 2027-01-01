@@ -73,7 +73,7 @@ describe('API-token Action transport', () => {
         const session = createSessionFixture({ metadataLayoutVersion: 1, ownerMetadataView: null,
             composerOptionsInput: { acpSessionModelsV1: legacyCatalog } });
         const snapshot = { agentId: 'codex', permissionMode: 'default' as const,
-            modelId: 'snapshot-model', profileId: null, directory: '/' };
+            modelId: 'snapshot-model', modelUpdatedAt: 1, profileId: null, directory: '/' };
 
         expect(resolveSessionComposerState({ session, snapshot }).modelMode).toBe('legacy-model');
         expect(resolveSessionComposerState({ snapshot, session: {
@@ -86,7 +86,7 @@ describe('API-token Action transport', () => {
         const session = createSessionFixture({ metadataLayoutVersion: 1, metadata, ownerMetadataView: metadata,
             composerOptionsInput: { modelOverrideV1: { v: 1, modelId: 'stored-model', updatedAt: 1 } } });
         expect(resolveSessionComposerState({ session, snapshot: { agentId: 'codex', permissionMode: 'default',
-            modelId: 'current-owner-selection', profileId: null, directory: '/' } }).modelMode).toBe('current-owner-selection');
+            modelId: 'current-owner-selection', modelUpdatedAt: 1, profileId: null, directory: '/' } }).modelMode).toBe('current-owner-selection');
     });
     it.each(['session.permission_mode.set', 'session.model.set'] as const)('projects %s only after the server acknowledges its value', async (actionId) => {
         let session = createSessionFixture({ id: 'session-1', metadataLayoutVersion: 1, ownerMetadataView: null,
