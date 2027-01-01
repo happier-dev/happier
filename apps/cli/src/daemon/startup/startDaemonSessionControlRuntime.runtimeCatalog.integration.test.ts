@@ -21626,7 +21626,11 @@ describe('startDaemonSessionControlRuntime', () => {
             'manual pin joins the active shared pool', 'share withdrawn while the manual switch waits'] as const)
             .map(scenario => ({ scenario, ...poolMoveAgents[5] })),
         ...(['hot pinned account after daemon replacement', 'hot pool member after daemon replacement',
-            'hot pinned account when the marker write fails'] as const)
+            'hot pinned account when the marker write fails',
+            'held deleted pool to an account', 'held deleted pool to another pool',
+            'held exhausted pool to an account', 'held exhausted pool to another pool',
+            'choice before input to an account', 'choice before input to another pool',
+            'held deleted pool interrupted before the choice'] as const)
             .map(scenario => ({ scenario, ...poolMoveAgents[5] })),
     ])('handles pending input when the pool account changes ($agent, $localId, $scenario)', async ({ scenario, agent, pluginId, localId, legacyService }) => {
         const sharedSwitchWithRun = scenario === 'shared to own with an attached Run';
@@ -21673,6 +21677,12 @@ describe('startDaemonSessionControlRuntime', () => {
         const manualAtBoundary = scenario === 'manual choice at a busy terminal receipt';
         const queuedAtTurnEnd = manualAtBoundary || scenario.startsWith('queued at turn end');
         const hotApply = agent === 'codex';
+        const choiceBeforeInput = scenario.startsWith('choice before input');
+        const leavesHeldPool = choiceBeforeInput || scenario.startsWith('held ');
+        const heldPoolIsExhausted = scenario.startsWith('held exhausted pool');
+        const choosesAnotherPool = scenario.includes('to another pool');
+        const stopsHeldInput = scenario === 'held deleted pool interrupted before the choice';
+        let usedPoolDeleted = false;
         const hotMarkerWriteFails = scenario === 'hot pinned account when the marker write fails';
         const reattachesHotProfile = hotMarkerWriteFails || scenario === 'hot pinned account after daemon replacement';
         const reattachesHotAccount = reattachesHotProfile || scenario === 'hot pool member after daemon replacement';
@@ -21934,7 +21944,8 @@ describe('startDaemonSessionControlRuntime', () => {
         let pool: { accountId: string | null; generation: number } = { accountId: accountA, generation: accountChangeWake ? 2 : 1 };
         let activeShared = startsShared || stoppedOwnToLent || manualPinJoinsPool;
         let poolRuntimeStateRevision = 1;
-        let otherPool = changesOtherPool || readsAcrossPages || manualChoosesOtherPool ? { accountId: accountA, generation: 1 } : null;
+        let otherPool = choosesAnotherPool ? { accountId: accountB, generation: 1 }
+            : changesOtherPool || readsAcrossPages || manualChoosesOtherPool ? { accountId: accountA, generation: 1 } : null;
         let accountChangePublished = false;
         const pageReads: number[] = [];
         const { buildConnectedServicesAccountChangeV1 } = await import('@happier-dev/protocol/changes');
@@ -22016,7 +22027,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 const { groupId: requestedGroupId } = JSON.parse(request.searchParams.get('group')!) as { groupId: string };
                 const sibling = deletedSibling && requestedGroupId === siblingGroupId;
                 const current = sibling ? (siblingDeleted ? null : { accountId: siblingAccount, generation: 4 })
-                    : requestedGroupId === groupId ? pool : requestedGroupId === otherGroupId ? otherPool : null;
+                    : requestedGroupId === groupId ? (usedPoolDeleted ? null : pool) : requestedGroupId === otherGroupId ? otherPool : null;
                 if (!current) return homePoolNotFound;
                 const manualPool = manualChoosesOtherPool && requestedGroupId === otherGroupId;
                 const usesShare = activeShared || manualPool;
@@ -22030,7 +22041,11 @@ describe('startDaemonSessionControlRuntime', () => {
                     runtimeStateRevision: poolRuntimeStateRevision, state: {}, createdAt: 1, updatedAt: 2,
                     members: [
                         ...(sibling ? [siblingAccount] : switchesToNonmember ? [accountA] : [accountA, accountB]).map((connectedAccountId, priority) => ({
-                            v: 1, connectedAccountId, priority, enabled: true, state: {}, createdAt: 1, updatedAt: 1,
+                            v: 1, connectedAccountId, priority,
+                            enabled: true,
+                            state: heldPoolIsExhausted && requestedGroupId === groupId && current.accountId === null
+                                ? { exhaustedUntilMs: Date.now() + 60_000 } : {},
+                            createdAt: 1, updatedAt: 1,
                         })),
                         ...(crossesSharedAccount ? [{
                             v: 1, memberKey: 'borrowed-account', teamCredential: manualPool ? manualCredential : sharedCredential, priority: 2,
@@ -22134,6 +22149,7 @@ describe('startDaemonSessionControlRuntime', () => {
         const codexLogins: string[] = [];
         let sendCodexInput: ((message: string) => Promise<void>) | undefined;
         let finishCodexAnswer: (() => Promise<void>) | undefined;
+        let handleHeldPoolAdmission: RpcHandler | undefined;
         const codexRpc = new Map<string, RpcHandler>();
         if (hotApply) {
             const { createCodexAppServerRuntime } = await import('../../../../../packages/plugins/codex/src/agent/runtime/appServer/runtime');
@@ -22257,7 +22273,7 @@ describe('startDaemonSessionControlRuntime', () => {
                         await recipient.handleAdmission({ action: 'enforce', reason: 'generation_pending', serviceId, groupId, epochId: 'newer-epoch' });
                     }
                 }
-                return await recipient.handleAdmission(request);
+                return await (handleHeldPoolAdmission?.(request) ?? recipient.handleAdmission(request));
             }
             const codexHandler = [...codexRpc].find(([rpcMethod]) => method.endsWith(rpcMethod))?.[1];
             if (codexHandler) return await codexHandler(request);
@@ -22752,6 +22768,142 @@ describe('startDaemonSessionControlRuntime', () => {
                 registry.registerTarget({ pid: tracked.pid, sessionId, agentId: agent, spawnTrackingKey: tracked.trackingKey,
                     connectedServicesBindingsRaw: bindings, connectedServiceSelectionsEnv: tracked.spawnOptions?.environmentVariables,
                     connectedServiceMaterializationIdentityV1: connectedServiceMaterializationIdentity });
+            }
+            if (leavesHeldPool) {
+                const { runPermissionModePromptLoop } = await import('@/agent/runtime/runPermissionModePromptLoop');
+                const { createSessionProviderInputConsumerSessionAdapter } = await import('@/agent/runtime/waitForNextPermissionModeMessage');
+                const { createMutableApiSessionClientFixture } = await import('@/testkit/backends/sessionFixtures');
+                const { MessageBuffer } = await import('@/ui/ink/messageBuffer');
+                const { combinePermissionModeQueuedPrompts } = await import('@/agent/runtime/permissions/queuedPrompt');
+                const queue = new MessageQueue2<
+                    import('@/agent/runtime/permissions/queuedPrompt').PermissionModeQueuedPromptMode,
+                    import('@/agent/runtime/permissions/queuedPrompt').PermissionModeQueuedPrompt
+                >(() => 'codex', {
+                    batcher: combinePermissionModeQueuedPrompts,
+                });
+                const waitingForPool = Promise.withResolvers<unknown>();
+                const loopAbort = new AbortController();
+                let inputAbort = new AbortController();
+                const observeProviderInputSettlement = vi.fn(async () => true);
+                const session = createMutableApiSessionClientFixture({
+                    sessionId,
+                    metadata: createTestMetadata(),
+                    overrides: {
+                        observeProviderInputSettlement,
+                        materializeNextPendingMessageSafely: async () => {
+                            const localId = pending.shift();
+                            if (!localId) return { type: 'no_pending' };
+                            queue.pushImmediate({ text: localId, localId }, { permissionMode: 'default' });
+                            return { type: 'materialized', localId, seq: null, content: null };
+                        },
+                    },
+                });
+                const input = createSessionProviderInputConsumer({
+                    messageQueue: queue,
+                    session: createSessionProviderInputConsumerSessionAdapter(session),
+                });
+                registerSessionProviderInputAdmissionRpc({
+                    consumer: input,
+                    rpcHandlerRegistrar: { registerHandler: (_method, handler) => { handleHeldPoolAdmission = handler; } },
+                });
+                let saved = { connectedServices: bindings, connectedServicesUpdatedAt: 1 };
+                fetchSessionByIdCompatMock.mockImplementation(async () => ({
+                    ...sessionRecord(sessionId), metadata: JSON.stringify(saved),
+                }));
+                const writeMetadata = updateSessionMetadataWithRetryMock.getMockImplementation()!;
+                updateSessionMetadataWithRetryMock.mockImplementation(async ({ updater }) => {
+                    saved = { ...saved, ...await updater(saved) };
+                    return { version: 2, metadata: saved };
+                });
+                onTestFinished(() => { updateSessionMetadataWithRetryMock.mockImplementation(writeMetadata); });
+                const firstAnswer = Promise.withResolvers<void>();
+                const stayAfterAnswer = Promise.withResolvers<void>();
+                const loop = runPermissionModePromptLoop({
+                    providerName: 'Codex', agentMessageType: 'codex', explicitPermissionMode: undefined,
+                    session, messageQueue: queue, inputConsumer: input,
+                    runtime: {
+                        beginTurnLifecycle() {},
+                        async sendTurnPrompt(prompt) { await sendCodexInput!(prompt); },
+                        subscribeRuntimeEvents: () => () => {},
+                        async waitForTurnCompletion() {
+                            await finishCodexAnswer!();
+                            if (vendor.mock.calls.length === 1) {
+                                firstAnswer.resolve();
+                                await stayAfterAnswer.promise;
+                            }
+                        },
+                        async cancelTurn() {},
+                        async steerInFlightTurn() { throw new Error('Expected a new turn'); },
+                        readSessionIdentity: () => ({ sessionId: 'native-thread' }),
+                        async updateSessionRuntimeConfig() {},
+                        async resetOrDisposeRuntime() {},
+                    },
+                    permissionHandler: { setPermissionMode() {}, reset() {} },
+                    createOverrideSynchronizer: () => ({ syncFromMetadata() {}, async flushPendingAfterStart() {} }),
+                    messageBuffer: new MessageBuffer(), shouldExit: () => loopAbort.signal.aborted,
+                    getAbortSignal: () => inputAbort.signal, keepAlive() {}, setThinking() {}, sendReady() {},
+                    currentPermissionModeUpdatedAt: 0, setCurrentPermissionMode() {}, setCurrentPermissionModeUpdatedAt() {},
+                    formatPromptErrorMessage: String, onPromptFailure: error => { waitingForPool.resolve(error); },
+                    registerProviderAcceptedEffect() {},
+                });
+                try {
+                    await vi.waitFor(() => expect(vendor.mock.calls).toEqual([[accountA, 'birch']]));
+                    await firstAnswer.promise;
+                    if (heldPoolIsExhausted) pool = { accountId: null, generation: 2 };
+                    else usedPoolDeleted = true;
+                    await runtime.reconcileConnectedServicesProjection({
+                        source: 'changes', executionAuthority: 'runtime_recovery', signal: stopInput.signal,
+                        connectedServiceRefs: [service], ...emptyConnectedServicesProjection,
+                    });
+                    const refusal = heldPoolIsExhausted ? 'no_eligible_member'
+                        : 'connected_service_auth_group_authority_group_missing';
+                    expect(input.readProviderInputAdmission()).toMatchObject({ kind: 'action_required', serviceId, groupId });
+                    if (!choiceBeforeInput) {
+                        pending.push('cedar');
+                        stayAfterAnswer.resolve();
+                        await expect(waitingForPool.promise).resolves.toMatchObject({ code: refusal });
+                    }
+                    expect(vendor.mock.calls).toEqual([[accountA, 'birch']]);
+                    if (stopsHeldInput) {
+                        inputAbort.abort();
+                        inputAbort = new AbortController();
+                        await vi.waitFor(() => expect(observeProviderInputSettlement).toHaveBeenCalledWith(
+                            expect.objectContaining({ localId: 'cedar', kind: 'rejected_before_effect', diagnostic: expect.objectContaining({ code: 'input_stopped_before_read' }) }),
+                        ));
+                    } else if (!choiceBeforeInput) {
+                        pending.push('dogwood');
+                    }
+                    const handlers = vi.mocked(startDaemonControlServer).mock.calls.at(-1)![0];
+                    const result = await handlers.handleSessionConnectedServiceAuthSwitch!({
+                        sessionId, agentId: agent,
+                        bindings: choosesAnotherPool ? { v: 2, bindingsByServiceId: {
+                            [serviceId]: { source: 'connected', selection: 'group', groupId: otherGroupId, profileId: accountB },
+                        } } : pinnedBindings(accountB),
+                    }, stopInput.signal);
+                    expect(result).toMatchObject({ ok: true, action: 'hot_applied' });
+                    expect(codexLogins).toEqual([accountB]);
+                    if (choiceBeforeInput) {
+                        expect(pending).toEqual([]);
+                        pending.push('cedar', 'dogwood');
+                        stayAfterAnswer.resolve();
+                    }
+                    expect(input.readProviderInputAdmission()).toEqual({ kind: 'admitted' });
+                    if (stopsHeldInput) {
+                        expect(vendor.mock.calls).toEqual([[accountA, 'birch']]);
+                        queue.pushImmediate({ text: 'dogwood', localId: 'dogwood' }, { permissionMode: 'default' });
+                        await vi.waitFor(() => expect(vendor.mock.calls).toEqual([[accountA, 'birch'], [accountB, 'dogwood']]));
+                    } else {
+                        await vi.waitFor(() => expect(vendor.mock.calls).toEqual([
+                            [accountA, 'birch'], [accountB, 'cedar'], [accountB, 'dogwood'],
+                        ]));
+                    }
+                } finally {
+                    loopAbort.abort();
+                    inputAbort.abort();
+                    stayAfterAnswer.resolve();
+                    await loop;
+                }
+                return;
             }
             if (deletedSibling) {
                 const { persistAcceptedSpawnMarker } = await import('../spawn/persistAcceptedSpawnMarker');

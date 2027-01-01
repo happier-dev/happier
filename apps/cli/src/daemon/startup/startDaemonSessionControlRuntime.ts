@@ -11679,12 +11679,18 @@ export async function startDaemonSessionControlRuntime(
       scopeKey,
       admission,
     ] of enforcedUnavailableProviderInputAdmissions) {
+      // Hot apply withdraws applied bindings before the provider mutation.
+      // The unavailable hold belongs to the runner and its previous pool
+      // selection, which survive that registry revision.
       if (
-        admission.target !== previousTarget ||
-        admission.targetWitness.targetReference !== previousTarget ||
-        admission.targetWitness.runtimeIdentityKey !==
-          previousTarget.runtimeIdentityKey ||
-        admission.targetWitness.revision !== previousTarget.revision
+        admission.target.sessionId !== previousTarget.sessionId ||
+        admission.target.pid !== previousTarget.pid ||
+        admission.target.spawnTrackingKey !== previousTarget.spawnTrackingKey ||
+        !previousTarget.connectedServiceSelections.some(selection =>
+          selection.kind === 'group' &&
+          selection.serviceId === admission.serviceId &&
+          selection.groupId === admission.groupId,
+        )
       )
         continue;
       const currentAdmission = {
