@@ -24,7 +24,7 @@ import {
     type BrokerPressTimeSettings, type BrokerPressV1, type BrokerSealedSecretV1,
 } from '@happier-dev/protocol/broker/brokerJobV1';
 import {
-    BROKER_PERMISSIONS_PATH_V1, BROKER_WITHDRAW_PERMISSION_PATH_V1,
+    BROKER_PERMISSIONS_PATH_V1, BROKER_PERMISSION_UNCONFIRMED_V1, BROKER_WITHDRAW_PERMISSION_PATH_V1,
     createBrokerRentalEventSigningInputV1, deriveBrokerRentalEventIdsV1,
     type BrokerRentalEventJobV1, type BrokerRentalEventProofV1,
     BrokerPersonPermissionBatchV1Schema, BrokerPersonPermissionEnrollmentV1Schema,
@@ -68,6 +68,8 @@ type PermissionRow = Readonly<{
         receipt?: BrokerPermissionWithdrawalReceiptV1;
         occurrenceOperationId?: string | ScheduleOccurrenceIdentity;
         manualOperations?: Record<string, string>;
+        /** Left out when the owner's signing key changed. `withdrawn` holds it back; only a confirmation clears both. */
+        signerChange?: true;
     };
     signing_public_key: string;
     envelope: BrokerSealedSecretV1 | null;
@@ -76,6 +78,12 @@ type PermissionRow = Readonly<{
 
 const signerUnavailable = () => brokerFailure('broker_signer_unavailable');
 const withdrawn = () => brokerFailure('broker_credential_withdrawn');
+const unconfirmed = () => brokerFailure(BROKER_PERMISSION_UNCONFIRMED_V1);
+/** Why a permission with `withdrawn` set does not work. */
+const heldBack = ({ target }: { target: Pick<PermissionRow['target'], 'signerChange'> }) => target.signerChange ? unconfirmed() : withdrawn();
+/** A real withdrawal or replacement takes the mark away, so no later confirmation opens the permission again. */
+const endPermission = (binding = '') => `withdrawn = true, target = ${binding}target - 'signerChange'`;
+const canStillEnd = (binding = '') => `(NOT ${binding}withdrawn OR ${binding}target ? 'signerChange')`;
 const permissionResourceId = (id: string) => `permission:${id}`;
 const delegate = z.strictObject({ receiptSeed: z.string() });
 const eventDelegate = z.extend(delegate, { target: StrictJsonValueSchema });
@@ -112,6 +120,7 @@ export async function admitPrivateBrokerDataViewDeliverySchedulePress(
     const ref = request.schedulePermission;
     const row = await readPermission(store, ref.permissionId);
     if (!matchesPermission(row, ref, { ...request, ownerAccountId: request.requester.accountId })) return signerUnavailable();
+    if (row.target.signerChange) return unconfirmed();
     const { permission } = row.target;
     if (isBrokerEventPermissionV1(permission) || !('endsAt' in permission)) return signerUnavailable();
     const { subject, startsAt, endsAt, issuedAt, privateAnalytics } = permission;
@@ -188,14 +197,50 @@ export async function admitPrivateBrokerMachinePermission(
         || !verifyPluginInstallationPublisherSignature(proof, Buffer.from(binding.installationMlDsa65Pk, 'base64url'))) return null;
     if (rental) {
         if (!rental.active || (schedule && now >= schedule.endsAt)) return brokerFailure('run_not_found');
-        if (row.withdrawn) return withdrawn();
-    } else if (row.withdrawn) return null;
+        if (row.withdrawn) return heldBack(row);
+    } else if (row.withdrawn) return row.target.signerChange ? unconfirmed() : null;
     return {
         ok: true as const, binding, placement: rental ? 'rented' as const : 'own' as const,
         permissionResourceId: permissionResourceId(delivery.permission.permissionId),
         requester: subject.kind === 'schedule' ? subject.requester : { accountId: delivery.accountId, sessionId: null },
         openDeliverySigningSeed: () => openReceiptSeed(permission, row.envelope, settings),
     };
+}
+
+/** What an owner's signing key still allows, or allowed until its last change. Ended, used and withdrawn permissions are not in it. */
+export async function listStandingBrokerPermissions(
+    client: PoolClient, scope: PermissionScope, signingPublicKey: string, settings: Pick<BrokerPressTimeSettings, 'restoredAt'>,
+) {
+    const { rows } = await client.query<PermissionRow & { resource_id: string }>(`
+        SELECT resource_id, revision, scope, target, signing_public_key, envelope, withdrawn FROM broker_credential_binding
+        WHERE scope = $1::jsonb AND target->>'kind' = 'permission' AND signing_public_key = $2
+            AND envelope IS NOT NULL AND ${canStillEnd()}
+        ORDER BY resource_id FOR UPDATE
+    `, [scope, signingPublicKey]);
+    const now = Date.now();
+    const standing = rows.flatMap(({ resource_id: resourceId, target: { permission, digest, occurrenceOperationId: origin, signerChange } }) => {
+        if (!isAfterBrokerRestore(permission.issuedAt, settings.restoredAt)
+            || ('endsAt' in permission && permission.endsAt !== undefined && permission.endsAt <= now)) return [];
+        const scheduled = !isBrokerEventPermissionV1(permission) && 'endsAt' in permission ? permission : undefined;
+        const { schedule } = scheduled?.subject ?? {};
+        const onceOperationId = !scheduled || schedule?.kind !== 'once' ? undefined
+            : typeof origin === 'string' ? origin : scheduledOperationId(scheduled, schedule.scheduledAt, scheduled.actions[0]!.actionId, origin);
+        return [{ resourceId, permission, permissionDigest: digest, paused: signerChange === true, onceOperationId,
+            // These bodies, or the certificate inside, name the owner's former key.
+            confirmable: !isBrokerMachinePermissionV1(permission) && !isRentalEventPermission(permission)
+                && !scheduled?.computer && !scheduled?.privateAnalytics }];
+    });
+    const { rows: used } = await client.query<{ operation_id: string }>('SELECT operation_id FROM broker_operation WHERE operation_id = ANY($1::uuid[])',
+        [standing.flatMap(({ onceOperationId }) => onceOperationId ?? [])]);
+    const usedOperationIds = new Set(used.map(row => row.operation_id));
+    return standing.filter(({ onceOperationId }) => !onceOperationId || !usedOperationIds.has(onceOperationId));
+}
+
+/** The mark and `withdrawn` change together, so every existing check of `withdrawn` holds a paused permission back. */
+export async function setBrokerPermissionsPaused(client: PoolClient, resourceIds: readonly string[], paused: boolean): Promise<void> {
+    await client.query(`UPDATE broker_credential_binding SET withdrawn = $2,
+        target = CASE WHEN $2 THEN target || '{"signerChange":true}' ELSE target - 'signerChange' END
+        WHERE resource_id = ANY($1::text[])`, [resourceIds, paused]);
 }
 
 async function openPermissionDelegate<T extends z.ZodMiniType>(
@@ -260,9 +305,9 @@ type PersonEnrollment = z.output<typeof BrokerPersonPermissionEnrollmentV1Schema
 type PersonPermission = PersonEnrollment['permission'];
 type PersonRow = Omit<PermissionRow, 'target'> & Readonly<{
     revision: string;
-    target: { permission: PersonPermission; digest: string };
+    target: { permission: PersonPermission; digest: string; signerChange?: true };
 }>;
-type PersonEnrollmentFailure = ReturnType<typeof signerUnavailable | typeof brokerUnavailable | typeof withdrawn>
+type PersonEnrollmentFailure = ReturnType<typeof signerUnavailable | typeof brokerUnavailable | typeof heldBack>
     & { details?: { previousPermission: BrokerPermissionRefV1 } };
 type PersonEnrollmentResult =
     | { status: 200 | 201; body: { ok: true; permissionId: string; permissionDigest: string } }
@@ -314,10 +359,11 @@ export async function enrollPrivateBrokerPersonPermissions(store: Store, setting
         || !items.every(({ permission }) => samePersonScope(permission, scope, teamId))) return null;
 
     const digests = [...new Set(items.flatMap(({ permission }) => permission.entries.map(pin => pin.entryDigest)))];
-    const pins = teamOffer ? [teamOffer.entry] : await store.readEntries(digests);
-    const byDigest = new Map(pins.map(pin => [pin.pinned_digest, pin]));
     const now = Date.now();
     const admit = async (client: PoolClient): Promise<PersonEnrollmentResult[]> => {
+        // Under the Account lock, so a signer change can't come between the key that is checked and the one that is stored.
+        const pins = teamOffer ? [teamOffer.entry] : await store.readEntries(digests, { client });
+        const byDigest = new Map(pins.map(pin => [pin.pinned_digest, pin]));
         const rows = await readPersonRows(client, scope, teamId, accountIds, ids);
         const byAccount = groupPersonRows(rows);
         const existingById = new Map(rows.map(row => [row.target.permission.permissionId, row]));
@@ -333,6 +379,7 @@ export async function enrollPrivateBrokerPersonPermissions(store: Store, setting
                 if (!matchesPermission(existing, ref, permission)
                     || computeBrokerPermissionDelegateDigestV1(sealedDelegate) !== permission.sealedDelegateDigest
                     || !await verifyBrokerOwnerSignatureV1(existing.signing_public_key, signature, signing)) return reject();
+                if (existing.target.signerChange) return reject(unconfirmed());
                 return { status: 200, body: { ok: true, ...ref } } as const;
             }
             if (!hasValidBrokerPressTime({ issuedAt: permission.issuedAt, expiresAt: permission.issuedAt + settings.proofLifetimeMs },
@@ -390,9 +437,9 @@ export async function enrollPrivateBrokerPersonPermissions(store: Store, setting
                 SELECT resource_id, revision, $1::jsonb, target, signing_public_key, envelope FROM submitted
                 ON CONFLICT (resource_id) DO NOTHING RETURNING resource_id
             ), replaced AS (
-                UPDATE broker_credential_binding AS old SET withdrawn = true
+                UPDATE broker_credential_binding AS old SET ${endPermission('old.')}
                 FROM enrolled JOIN submitted USING (resource_id)
-                WHERE NOT old.withdrawn AND old.resource_id = ANY(submitted.supersedes)
+                WHERE ${canStillEnd('old.')} AND old.resource_id = ANY(submitted.supersedes)
             ) SELECT resource_id FROM enrolled
         `, [scope, JSON.stringify(writes)]);
         const accepted = new Set(added.map(row => row.resource_id));
@@ -456,7 +503,7 @@ async function enrollMachinePermissions(
                         || !await verifyBrokerOwnerSignatureV1(existing.signing_public_key, signature, signingBytes)) {
                         return { error: signerUnavailable() };
                     }
-                    if (existing.withdrawn) return { error: withdrawn() };
+                    if (existing.withdrawn) return { error: heldBack(existing) };
                     return {};
                 }
                 const issuedAt = permission.issuedAt;
@@ -526,8 +573,8 @@ export function registerPrivateBrokerPermissionRoutes(app: FastifyInstance, stor
         const input = parsed.data;
         if (input.kind === 'withdraw') {
             await store.pool.query(`
-                UPDATE broker_credential_binding SET withdrawn = true
-                WHERE NOT withdrawn AND scope->>'homeId' = $1 AND scope->>'brokerId' = $2
+                UPDATE broker_credential_binding SET ${endPermission()}
+                WHERE ${canStillEnd()} AND scope->>'homeId' = $1 AND scope->>'brokerId' = $2
                     AND target->>'kind' = 'permission' AND target #>> '{permission,subject,kind}' = 'person'
                     AND target #>> '{permission,computerStart}' = 'true' AND target #>> '{permission,subject,teamId}' = $3
                     AND ($4::text[] IS NULL OR EXISTS (SELECT 1 FROM jsonb_array_elements(target #> '{permission,entries}') AS pin
@@ -636,6 +683,7 @@ export function registerPrivateBrokerPermissionRoutes(app: FastifyInstance, stor
                 || !await verifyBrokerOwnerSignatureV1(existing.signing_public_key, signature, signingBytes)) {
                 return reply.code(403).send(signerUnavailable());
             }
+            if (existing.target.signerChange) return reply.code(403).send(unconfirmed());
             return reply.code(200).send({ ok: true, ...ref });
         }
 
@@ -737,9 +785,15 @@ export function registerPrivateBrokerPermissionRoutes(app: FastifyInstance, stor
         }
         type EnrollmentResult = { resource_id: string | null; previous_permission: BrokerPermissionRefV1 | null };
         const write = await admitBrokerAccount(store.pool, scope, async client => {
+            const held = digests.length ? await store.readEntries(digests, { client }) : [];
+            if (held.some((pin, index) => pin.scope.ownerSigningPublicKey !== pins[index]?.scope.ownerSigningPublicKey)) {
+                return 'signer_changed' as const;
+            }
             if (subject.kind === 'apiKey') {
                 const rows = await readApiKeyPermissionRows(client, scope, subject.tokenId, entries[0]!.entryDigest);
                 if (rows.some(row => !row.withdrawn)) return 'duplicate_api_key_permission' as const;
+                await client.query(`UPDATE broker_credential_binding SET ${endPermission()} WHERE ${apiKeyPermission} AND target ? 'signerChange'`,
+                    readApiKeyPermissionArgs(scope, subject.tokenId, entries[0]!.entryDigest));
             }
             return client.query<EnrollmentResult>(`
             WITH predecessor AS (
@@ -753,11 +807,11 @@ export function registerPrivateBrokerPermissionRoutes(app: FastifyInstance, stor
                 WHERE $8 = 'event' AND successor.scope = $2::jsonb AND successor.signing_public_key = $4
                   AND successor.target->>'kind' = 'permission' AND successor.target #>> '{permission,subject,kind}' = 'event'
                   AND successor.target #>> '{permission,replaces,permissionDigest}' = $7
-                ORDER BY successor.withdrawn, (successor.target #>> '{permission,issuedAt}')::bigint DESC
+                ORDER BY ${canStillEnd('successor.')} DESC, (successor.target #>> '{permission,issuedAt}')::bigint DESC
                 LIMIT 1
             ), superseded_event AS (
                 SELECT resource_id FROM event_successor
-                WHERE NOT withdrawn
+                WHERE ${canStillEnd()}
                   AND (target #>> '{permission,issuedAt}')::bigint < ($3::jsonb #>> '{permission,issuedAt}')::bigint
                   AND target #> '{permission,subject,endpoint}' = $3::jsonb #> '{permission,subject,endpoint}'
                   AND target #>> '{permission,subject,githubInstallationId}' IS NOT DISTINCT FROM $3::jsonb #>> '{permission,subject,githubInstallationId}'
@@ -770,8 +824,8 @@ export function registerPrivateBrokerPermissionRoutes(app: FastifyInstance, stor
                   AND (NOT EXISTS (SELECT 1 FROM event_successor) OR EXISTS (SELECT 1 FROM superseded_event))
                 ON CONFLICT (resource_id) DO NOTHING RETURNING resource_id
             ), replaced AS (
-                UPDATE broker_credential_binding SET withdrawn = true
-                WHERE NOT withdrawn AND EXISTS (SELECT 1 FROM enrolled)
+                UPDATE broker_credential_binding SET ${endPermission()}
+                WHERE ${canStillEnd()} AND EXISTS (SELECT 1 FROM enrolled)
                   AND NOT $9::boolean AND resource_id IN (
                       SELECT resource_id FROM predecessor
                       UNION ALL
@@ -788,6 +842,7 @@ export function registerPrivateBrokerPermissionRoutes(app: FastifyInstance, stor
             ownerKey, sealedDelegate, replaces ? permissionResourceId(replaces.permissionId) : null, replaces?.permissionDigest ?? null,
             subject.kind, Boolean(stagedReplacement)]);
         });
+        if (write === 'signer_changed') return reply.code(403).send(signerUnavailable());
         const result = write === 'duplicate_api_key_permission' ? undefined : write?.rows[0];
         if (result?.resource_id) return reply.code(201).send({ ok: true, ...ref });
         const concurrent = (write || subject.kind === 'apiKey') ? await readPermission(store, permissionId) : undefined;
@@ -838,7 +893,7 @@ export function registerPrivateBrokerPermissionRoutes(app: FastifyInstance, stor
         const signed: BrokerPermissionWithdrawalReceiptV1 = { ...body, receiptSignature };
         const stored = await store.pool.query<{ receipt: BrokerPermissionWithdrawalReceiptV1 }>(`
             UPDATE broker_credential_binding SET withdrawn = true, envelope = NULL,
-                target = jsonb_set(target, '{receipt}', COALESCE(target->'receipt', $2::jsonb))
+                target = jsonb_set(target - 'signerChange', '{receipt}', COALESCE(target->'receipt', $2::jsonb))
             WHERE resource_id = $1 AND (envelope IS NOT NULL OR target ? 'receipt')
             RETURNING target->'receipt' AS receipt
         `, [permissionResourceId(permissionId), signed]);
@@ -866,8 +921,8 @@ export async function admitPrivateBrokerRentalPerson(
         accountId: string; signingPublicKey: string; entryDigest: string;
     }>,
 ) {
-    const { rows } = await database.query<{ resource_id: string; withdrawn: boolean; issued_at: string }>(`
-        SELECT resource_id, withdrawn, target #>> '{permission,issuedAt}' AS issued_at
+    const { rows } = await database.query<{ resource_id: string; withdrawn: boolean; target: PersonRow['target'] }>(`
+        SELECT resource_id, withdrawn, target
         FROM broker_credential_binding
         WHERE scope = $1::jsonb AND target->>'kind' = 'permission'
           AND target->'permission' @> $2::jsonb
@@ -880,21 +935,24 @@ export async function admitPrivateBrokerRentalPerson(
     }, Date.now()]);
     const grant = rows[0];
     if (!grant) return brokerFailure('share_again_required');
-    if (grant.withdrawn) return withdrawn();
-    if (!isAfterBrokerRestore(Number(grant.issued_at), settings.restoredAt)) return brokerUnavailable();
+    if (grant.withdrawn) return heldBack(grant);
+    if (!isAfterBrokerRestore(grant.target.permission.issuedAt, settings.restoredAt)) return brokerUnavailable();
     return { ok: true as const, permissionResourceId: grant.resource_id };
 }
+
+const apiKeyPermission = `scope = $1::jsonb AND target->>'kind' = 'permission' AND target->'permission' @> $2::jsonb`;
+const readApiKeyPermissionArgs = (scope: PermissionScope, tokenId: string, entryDigest: string) =>
+    [scope, { subject: { kind: 'apiKey', accountId: scope.accountId, tokenId }, entries: [{ entryDigest }] }];
 
 async function readApiKeyPermissionRows(
     database: Pool | PoolClient, scope: PermissionScope, tokenId: string, entryDigest: string,
 ) {
     const { rows } = await database.query<Pick<PermissionRow, 'withdrawn' | 'target'> & { resource_id: string }>(`
         SELECT resource_id, withdrawn, target FROM broker_credential_binding
-        WHERE scope = $1::jsonb AND target->>'kind' = 'permission'
-          AND target->'permission' @> $2::jsonb
+        WHERE ${apiKeyPermission}
         ORDER BY withdrawn, (target #>> '{permission,issuedAt}')::bigint DESC, resource_id
         LIMIT 2
-    `, [scope, { subject: { kind: 'apiKey', accountId: scope.accountId, tokenId }, entries: [{ entryDigest }] }]);
+    `, readApiKeyPermissionArgs(scope, tokenId, entryDigest));
     return rows;
 }
 
@@ -942,7 +1000,7 @@ export async function admitPrivateBrokerApiKeyPermission(
         || !await verifyBrokerOwnerSignatureV1(permission.subject.signingPublicKey, signature, signingInput)) {
         return signerUnavailable();
     }
-    if (row.withdrawn) return withdrawn();
+    if (row.withdrawn) return heldBack(row);
     const now = Date.now();
     if (now < permission.startsAt || !isAfterBrokerRestore(permission.issuedAt, settings.restoredAt)
         || !hasValidBrokerPressTime(request, now, settings)) return brokerUnavailable();
@@ -967,7 +1025,7 @@ export async function admitPrivateBrokerPersonPermission(
     }
     const signingInput = createBrokerPersonPressSigningInputV1(request, ref, sealedInput);
     if (!await verifyBrokerOwnerSignatureV1(subject.signingPublicKey, signature, signingInput)) return signerUnavailable();
-    if (row.withdrawn) return withdrawn();
+    if (row.withdrawn) return heldBack(row);
     if (now < startsAt || !isAfterBrokerRestore(issuedAt, settings.restoredAt)
         || !hasValidBrokerPressTime(request, now, settings)) return brokerUnavailable();
     const wrapping = readBrokerEntryWrappingKey(settings, sealedInput.keyId);
@@ -1017,7 +1075,7 @@ export async function admitPrivateBrokerScheduledJob(
 ) {
     const row = await readPermission(store, occurrence.permission.permissionId);
     if (!matchesPermission(row, occurrence.permission, occurrence)) return brokerUnavailable();
-    if (row.withdrawn && computer) return withdrawn();
+    if (row.withdrawn && computer) return heldBack(row);
     const { permission } = row.target;
     if (isBrokerEventPermissionV1(permission) || !('endsAt' in permission)) return signerUnavailable();
     if (permission.computer?.renterSigningPublicKey !== computer?.renterSigningPublicKey) return signerUnavailable();
@@ -1041,7 +1099,7 @@ export async function admitPrivateBrokerScheduledJob(
     ]);
     // A withdrawn permission can still name an already-consumed occurrence.
     const replay = { operationId, digest };
-    if (row.withdrawn) return { ...withdrawn(), replay };
+    if (row.withdrawn) return { ...heldBack(row), replay };
     const digests = permission.entries.map(pin => pin.entryDigest);
     const entries = computer ? await store.readEntries(digests).catch(() => undefined) : [];
     if (!entries || (computer && entries.length !== digests.length)) return brokerUnavailable();
@@ -1139,7 +1197,7 @@ export async function admitPrivateBrokerRentalEvent(
     const { permission: ref, eventId, actionId } = occurrence;
     const row = await readPermission(store, ref.permissionId);
     if (!matchesPermission(row, ref, occurrence)) return brokerUnavailable();
-    if (row.withdrawn) return withdrawn();
+    if (row.withdrawn) return heldBack(row);
     const { permission } = row.target;
     // Only this service holds the receipt key, so its signature covers the trigger, the event and the time it was verified.
     if (!isRentalEventPermission(permission) || !isAfterBrokerRestore(permission.issuedAt, settings.restoredAt)

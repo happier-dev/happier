@@ -286,6 +286,21 @@ describe('Team › Cloud computers', () => {
         BrokerJobV1Schema.parse((prepared as { brokerJob: unknown }).brokerJob).input);
       expect(replacement.teamStartPermissions?.map(({ permission }) => permission.subject.accountId)).toEqual(['member-unchanged']);
       const { enrollment: { entry, signature } } = replacement;
+      // The Home's row can't widen or move what this person signed.
+      const renew = async (claimed: Partial<typeof read.providers[number]>, review?: { revision: number; terms: { machinesAtOnce: number } }) => {
+        const result = await prepareComputeProviderReplace({ scope: { serverId: team.serverId, accountId }, teamId: 'team-1',
+          read: { ...read, providers: read.providers.map(item => ({ ...item, ...claimed })) },
+        }, { providerId: row.entry.id, key: 'new-provider-key', ...(review ? { review } : {}) });
+        return 'brokerJob' in result ? BrokerHomeComputeSaveV1Schema.parse(BrokerJobV1Schema.parse(result.brokerJob).input)
+          .enrollment.entry.settings.rental : result;
+      };
+      const claimedEntry = { ...read.providers[0].entry, machinesAtOnce: 99 };
+      expect(await renew({ entry: claimedEntry })).toMatchObject({ provider: row.entry });
+      expect(await renew({ entry: claimedEntry })).not.toHaveProperty('provider.machinesAtOnce');
+      expect(await renew({ entry: claimedEntry }, { revision: read.revision, terms: { machinesAtOnce: 2 } }))
+        .toMatchObject({ provider: { ...row.entry, machinesAtOnce: 2 } });
+      expect(await renew({ entry: { ...claimedEntry, provider: e2b.provider } })).toMatchObject({ kind: 'failed' });
+      expect(await renew({ service: e2b.service })).toMatchObject({ kind: 'failed' });
       team.meanwhile({ revision: 4, providers: [{ ...row, entry: {
         ...row.entry, broker: { signedEntry: { entry, signature }, entryDigest: computeBrokerEntryDigestV1(entry) },
       } }] });

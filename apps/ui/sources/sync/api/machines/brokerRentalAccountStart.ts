@@ -68,13 +68,13 @@ export async function prepareInstalledUiBrokerRentalStart(authority: InstalledBr
         for (const { providerId, entryDigest, signedTerms } of providers) {
             if (!entryDigest || !signedTerms) break;
             const candidate = await verifySelectedBrokerEntry({ entryDigest, signedEntry: signedTerms },
-                { homeId, brokerId, accountId: signedTerms.entry.accountId }, signedTerms.entry.ownerSigningPublicKey);
+                { homeId, brokerId, accountId: signedTerms.entry.accountId });
             const terms = BrokerHomeComputeTermsV1Schema.safeParse(candidate?.entry.settings.rental);
             if (!terms.success || terms.data.provider.id !== providerId) return null;
             const matchesPreset = launch && presetLaunchDigest && terms.data.provider.provider.pluginId === launch.provider.pluginId
                 && terms.data.provider.provider.localId === launch.provider.localId
                 && allowsBrokerRentalPresetLaunchV1(terms.data, funding.size, {
-                    ownsEntry: signedTerms.entry.accountId === accountId && signedTerms.entry.ownerSigningPublicKey === renterSigningPublicKey,
+                    ownsEntry: signedTerms.entry.accountId === accountId,
                     digest: presetLaunchDigest,
                 });
             if (launch && !matchesPreset) continue;

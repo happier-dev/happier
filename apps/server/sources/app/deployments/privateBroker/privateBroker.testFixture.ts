@@ -4,6 +4,7 @@ import { randomBytes } from 'node:crypto';
 import { deriveAccountMlDsa65PublicKey, signInitialAccountMlDsa65Proof } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { createAccountPqEnrollmentSigningInput, createAccountPqPossessionSigningInput } from '@happier-dev/protocol/crypto/accountPqEnrollment';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { createBrokerSignerChangeSigningInputV1, type BrokerSignerChangeRequestV1, type BrokerSignerChangeV1 } from '@happier-dev/protocol/broker/brokerJobV1';
 import { deriveEd25519KeyPair, signEd25519Message } from '@happier-dev/protocol/crypto/ed25519';
 import { deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
@@ -34,6 +35,16 @@ export async function createBrokerTestDatabase(loadDataDir?: Blob) {
     return { database, url: `postgresql://postgres@${listener.getServerConn()}/postgres?sslmode=disable`, async close() {
         try { await listener.stop(); } finally { await database.close(); }
     } };
+}
+
+/** The entries request in which an Account's former key names its next one. */
+export async function signBrokerSignerChange(
+    { confirmed = [], ...change }: Omit<BrokerSignerChangeV1, 'v' | 'confirmed'> & Partial<Pick<BrokerSignerChangeV1, 'confirmed'>>,
+    sign: (bytes: Uint8Array) => Promise<string>,
+    confirmations: Extract<BrokerSignerChangeRequestV1, { signerChange: unknown }>['signerChange']['confirmations'] = [],
+) {
+    const statement: BrokerSignerChangeV1 = { v: 1, ...change, confirmed };
+    return { signerChange: { statement, signature: await sign(createBrokerSignerChangeSigningInputV1(statement)), confirmations } };
 }
 
 export async function createBrokerTestAccount(scope: Readonly<{ homeId: string; accountId: string }>) {

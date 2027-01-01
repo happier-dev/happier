@@ -16,6 +16,7 @@ import { planLimitTranslations } from './planLimitTranslations';
 import { planIntervalTranslations } from './planIntervalTranslations';
 import { cloudComputersTranslations } from './cloudComputersTranslations';
 import { stayInChargeTranslations } from './stayInChargeTranslations';
+import { standingPermissionTranslations } from './standingPermissionTranslations';
 import { stepInTranslations } from './stepInTranslations';
 import { machineMaintenanceTranslations } from './machineMaintenanceTranslations';
 import { localModelsTranslations } from './localModelsTranslations';
@@ -1489,6 +1490,7 @@ export const ca: TranslationStructure = {
     planInterval: planIntervalTranslations['ca'],
     cloudComputers: cloudComputersTranslations['ca'],
     stayInCharge: stayInChargeTranslations['ca'],
+    standingPermissions: standingPermissionTranslations['ca'],
     stepIn: stepInTranslations['ca'],
     machineMaintenance: machineMaintenanceTranslations['ca'],
     localModels: localModelsTranslations['ca'],

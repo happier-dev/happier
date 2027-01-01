@@ -19,6 +19,7 @@ import { useDeploymentAccountController } from '@/components/projects/deployment
 import { useDeploymentEnvironmentRecord } from '@/components/projects/deployments/useDeploymentReads';
 import { useProjectSource } from '@/components/projects/sources/useProjectSources';
 import { presentProjectSourceReadIssue } from '@/components/projects/sources/projectSourceIssue';
+import { usePausedTriggerIds } from '@/components/settings/account/standingPermissions/pausedPermissions';
 import { useActiveServerAccountScope, useMachineListForServer } from '@/sync/domains/state/storage';
 import { listWorkflowTriggerSets, type addWorkflowTrigger, type WorkflowTriggerWriteResult } from '@/sync/domains/workflows/workflowTriggerActions';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
@@ -128,12 +129,14 @@ type SessionEditorContext = Readonly<{ sessionId: string; sets: readonly Workflo
  * the Session's loaded sets (the same ones its editor and Scheduled use), so an inline target keeps its name.
  */
 function useSelectedAutomationRows(sets: readonly WorkflowTriggerSetV1[], attachedPage: ReturnType<typeof useWorkflowTriggerSets>['attachedPage'],
-    accountId: string | undefined,
+    accountLifetime: ServerAccountScopeLifetime | null | undefined,
     { resolveWorkflowTitle, isWorkflowTitlePending }: Pick<ReturnType<typeof useTriggerThenOptions>,
         'resolveWorkflowTitle' | 'isWorkflowTitlePending'>, setsPending = false) {
+    const accountId = accountLifetime?.scope.accountId;
+    const pausedTriggers = usePausedTriggerIds(accountLifetime);
     return React.useMemo(() => attachedPage ? projectAccountTriggerRows({
-        sets, attachedPage, accountId, resolveWorkflowTitle, isWorkflowTitlePending, setsPending,
-    }) : EMPTY_ROWS, [sets, attachedPage, accountId, resolveWorkflowTitle, isWorkflowTitlePending, setsPending]);
+        sets, attachedPage, accountId, resolveWorkflowTitle, isWorkflowTitlePending, setsPending, pausedTriggers,
+    }) : EMPTY_ROWS, [sets, attachedPage, accountId, resolveWorkflowTitle, isWorkflowTitlePending, setsPending, pausedTriggers]);
 }
 
 function useSelectedAutomationsProjection(read: ReturnType<typeof useWorkflowTriggerSets>,
@@ -141,7 +144,7 @@ function useSelectedAutomationsProjection(read: ReturnType<typeof useWorkflowTri
     const sets = session ? session.sets : read.sets;
     const editor = useAccountWorkflowEditor({ read: session ? { ...read, sets } : read, accountLifetime,
         ...(session ? { lifetimeSessionId: session.sessionId } : {}) });
-    const projected = useSelectedAutomationRows(sets, read.attachedPage, accountLifetime?.scope.accountId, editor, session?.pending);
+    const projected = useSelectedAutomationRows(sets, read.attachedPage, accountLifetime, editor, session?.pending);
     const rows = React.useMemo(() => projected.filter(row => row.attachment?.relation === 'direct'), [projected]);
     const also = React.useMemo(() => projectAlsoRunsHereRows(projected.filter(row => row.attachment?.relation === 'context')), [projected]);
     const skippedNotSharedCount = read.attachedPage?.skippedNotSharedCount ?? 0;
@@ -231,7 +234,7 @@ export function useResourceAutomationPreview(subject: AutomationSubjectV1, optio
     const sessionRead = useWorkflowTriggerSets(namesOwnSteps ? { lifetimeSession: { sessionId: subject.sessionId } } : null,
         accountLifetime, { demanded });
     const selectedRows = useSelectedAutomationRows(namesOwnSteps ? sessionRead.sets : read.sets, read.attachedPage,
-        accountLifetime?.scope.accountId, titles, namesOwnSteps && sessionRead.status === 'loading');
+        accountLifetime, titles, namesOwnSteps && sessionRead.status === 'loading');
     const loadMore = demanded && read.status === 'ready' && read.attachedPage?.nextCursor ? read.loadMore : undefined;
     const loadNextRequiredPage = readAllPages ? loadMore : undefined;
     React.useEffect(() => {

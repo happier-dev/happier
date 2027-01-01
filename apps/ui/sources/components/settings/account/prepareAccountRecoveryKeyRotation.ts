@@ -10,6 +10,7 @@ import {
     type AccountRecoveryRotationFactsV1,
     type AccountRecoveryRotationRequestV1,
 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
+import type { BrokerSignerChangeDeliveryV1 } from '@happier-dev/protocol/broker/brokerJobV1';
 import { encodePasswordCredentialFieldV1, type PasswordEnvelopeKdfV1 } from '@happier-dev/protocol/auth/accountPasswordCredential';
 import { openAccountRecoveryHistoryLegacySecretV1, openAccountRecoveryHistoryV1, sealAccountRecoveryHistoryV1 } from '@happier-dev/protocol/auth/recoveryHistoryV1';
 import { formatRecoveryKey, parseRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
@@ -22,12 +23,14 @@ import { sealRotatedPasswordEnvelope } from '@/auth/password/passwordEnvelope';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { deriveLegacyAccountContentKey } from '@/sync/encryption/encryption';
 import type { ServerFetch } from '@/sync/http/client';
+import { prepareBrokerSignerChange, type ChooseContinuedBrokerPermissions } from '@/sync/ops/account/brokerSignerChange';
 
 export class AccountRecoveryRotationError extends Error {
     constructor(
         readonly code: AccountRecoveryRotationErrorCodeV1 | 'invalid_backup' | 'history_unavailable' | 'action_outcome_unknown',
+        options?: ErrorOptions,
     ) {
-        super(code);
+        super(code, options);
         this.name = 'AccountRecoveryRotationError';
     }
 }
@@ -39,7 +42,17 @@ export async function prepareAccountRecoveryKeyRotation(input: Readonly<{
     homeOrigin: string;
     currentBackup: string;
     password: Readonly<{ authKey: Uint8Array; wrappingKey: Uint8Array; kdf: PasswordEnvelopeKdfV1 }> | null;
-}>): Promise<Readonly<{ backup: string; commit(): Promise<boolean> }>> {
+    /** The private service that keeps entries under this key; left out for a Home without one. */
+    broker?: Parameters<typeof prepareBrokerSignerChange>[0];
+    /** Left out: every standing permission is paused until the person allows it again. */
+    chooseBrokerPermissions?: ChooseContinuedBrokerPermissions;
+    /** The service can't be asked. True is the person's choice to go on: it takes the new key over later and pauses every standing permission. */
+    continueWithoutBroker?: () => Promise<boolean>;
+}>): Promise<Readonly<{
+    backup: string;
+    /** What became of the entries in the private service, or true when nothing was handed over. */
+    commit(): Promise<BrokerSignerChangeDeliveryV1 | true>;
+}>> {
     const { request, currentBackup, homeId, homeOrigin } = input;
     const mutate = async (data: AccountRecoveryRotationRequestV1) => {
         const response = await request(ACCOUNT_RECOVERY_ROTATION_PATH_V1, {
@@ -101,6 +114,13 @@ export async function prepareAccountRecoveryKeyRotation(input: Readonly<{
         const mlDsa65Pk = encodeBase64(await deriveAccountMlDsa65PublicKey(nextSigningSeed), 'base64url');
         const recipient = await createXWingDraft11Recipient(keep(deriveAccountXWingSeedV1(nextRoot)));
         keep(recipient.secretKey);
+        const handover = input.broker && await prepareBrokerSignerChange(input.broker, {
+            accountId: input.accountId, seed: outgoingSeed, nextSeed: nextSigningSeed, choose: input.chooseBrokerPermissions,
+            continueUnread: input.continueWithoutBroker,
+        }).then(change => change && { brokerSignerChange: change }, (cause: unknown) => {
+            throw new AccountRecoveryRotationError('broker_signer_change_undelivered', { cause });
+        });
+        if (handover === null) throw new DOMException('The person stopped the replacement', 'AbortError');
         const history = sealAccountRecoveryHistoryV1({
             scope, recoverySecret: nextRecovery,
             legacyContentKey, legacySecretboxKey,
@@ -122,7 +142,7 @@ export async function prepareAccountRecoveryKeyRotation(input: Readonly<{
         const commitFacts = {
             operation: 'commit' as const, binding: facts, historyCapsule: encodeBase64(history, 'base64url'),
             possessionSignature: encodeBase64(await signAccountMlDsa65(createAccountRecoveryRotationPossessionSigningInputV1(facts), nextSigningSeed, getRandomBytes), 'base64url'),
-            passwordEnvelope,
+            passwordEnvelope, ...handover,
         };
         return {
             backup: formatRecoveryKey(nextRecovery, locator),
@@ -150,7 +170,8 @@ export async function prepareAccountRecoveryKeyRotation(input: Readonly<{
                     ...commitFacts, challengeId: issued.challenge.challengeId, signature: encodeBase64(signature, 'base64url'),
                 };
                 try {
-                    if ((await mutate(payload)).status === 'rotated') return true;
+                    const committed = await mutate(payload);
+                    if (committed.status === 'rotated') return committed.brokerSignerChange ?? true;
                 } catch (error) {
                     if (error instanceof AccountRecoveryRotationError) throw error;
                 }

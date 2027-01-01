@@ -96,6 +96,8 @@ model Account {
     pqSigningPublicKey Bytes?
     /// Plain Account's nominated Broker discovery key. Existing signed permissions keep their own pin.
     plainBrokerSigningPublicKey Bytes?
+    /// A signer change that the Broker has not received yet, with its confirmations. Holds no secret.
+    brokerSignerChange Json?
     pqRecoveryRotationProofV1 Json?
     pqRecoveryHistoryCapsule Bytes?
     xWingContentPublicKey Bytes?

@@ -86,6 +86,8 @@ import { WorkflowTriggerRunHistory } from './WorkflowTriggerRunHistory';
 import { formatTriggerSummary } from './formatTriggerSummary';
 import { presentSpentOnceSchedule } from './triggerSchedule';
 import { readTriggerScheduleHold } from './scheduleHoldPresentation';
+import { PausedPermissionLine } from '@/components/settings/account/standingPermissions/PausedPermissionLine';
+import { usePausedTriggerIds } from '@/components/settings/account/standingPermissions/pausedPermissions';
 import { ScheduleLimitPause } from './ScheduleLimitPause';
 import { canLimitScheduleSpending, canLimitWhen, ScheduleSpendingLimit, type ScheduleLimit } from './ScheduleSpendingLimit';
 
@@ -205,9 +207,10 @@ export function AccountTriggerEditorPopover(props: Readonly<{
     const openEnabled = open.set.turnOffPending === true || (open.set.enabled && openTrigger?.enabled !== false);
     // A one-time schedule that already ran stays enabled on the server; Turn off/on would read as armed (R12 M12).
     const openSpent = openTrigger ? presentSpentOnceSchedule(openTrigger) : null;
-    const limitPause = (part: string) => open.triggerId !== null && open.set.enabled ? <ScheduleLimitPause testID={`workflows-column-trigger-limit-pause${part}`}
+    const limitPause = (part: string) => open.triggerId !== null && open.set.enabled ? <><PausedPermissionLine testID={`workflows-column-trigger-key-pause${part}`}
+        automationId={open.set.automationId} triggerId={open.triggerId} accountLifetime={props.accountLifetime} /><ScheduleLimitPause testID={`workflows-column-trigger-limit-pause${part}`}
         set={open.set} triggerId={open.triggerId} accountLifetime={props.accountLifetime}
-        onResumed={(written) => { refresh(written); setOpen(null); }} /> : null;
+        onResumed={(written) => { refresh(written); setOpen(null); }} /></> : null;
     // History reads the current list's occurrence, not the revision kept open for editing.
     const liveSet = open.history ? sets.find(set => set.automationId === open.set.automationId) ?? open.set : undefined;
     const liveTrigger = liveSet?.triggers.find(trigger => trigger.id === open.triggerId);
@@ -229,7 +232,7 @@ export function AccountTriggerEditorPopover(props: Readonly<{
         set={open.set} triggerId={openTrigger.id} artifactId={open.set.hostedDataViewArtifactId}
         anchorRef={open.anchor} {...actionOptions} onRequestClose={() => setOpen(null)}
         onHistory={() => setOpen({ ...open, history: true })} pushedPage={history} onToggleEnabled={onToggleEnabled}
-        onWritten={refresh} />;
+        pause={openEnabled ? limitPause('') : null} onWritten={refresh} />;
     return (
         <AccountTriggerPopover
             key={`${open.set.automationId}:${open.triggerId ?? 'manual'}`}
@@ -266,9 +269,10 @@ export function AccountTriggersReadContent(props: AccountTriggerRowsProps & Read
         [sets],
     );
     const machineNamesById = useMachineDisplayNamesById(triggerMachineIds, { serverId: props.accountLifetime?.scope.serverId });
-    const rows = React.useMemo(() => projectAccountTriggerRows({ sets, resolveWorkflowTitle,
+    const pausedTriggers = usePausedTriggerIds(props.accountLifetime);
+    const rows = React.useMemo(() => projectAccountTriggerRows({ sets, resolveWorkflowTitle, pausedTriggers,
         resolveMachineTitle: (id) => machineNamesById[id] ?? getMachineDisplayName({ id, absence: 'unlisted' }) }),
-        [sets, resolveWorkflowTitle, machineNamesById]);
+        [sets, resolveWorkflowTitle, machineNamesById, pausedTriggers]);
     const setsById = React.useMemo(() => new Map(sets.map((set) => [set.automationId, set])), [sets]);
     const firstRowByAutomationId = React.useMemo(() => {
         const first = new Map<string, AccountTriggerRow>();

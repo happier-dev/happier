@@ -43,7 +43,8 @@ export async function runAccountEncryptionModeMigration(
   }
   const report = params.reportLocalFailure
     ?? (error => console.info('[accountEncryption] local step after a committed change', error));
-  if (params.brokerWithdrawal) {
+  // With a signer change the former key no longer owns these permissions: the Broker paused them.
+  if (params.brokerWithdrawal && !params.request.brokerSignerChange) {
     // Open and sign with the migration's credentials before local mode adoption retires their read scope.
     await dispatchMigratedBrokerWithdrawals(params.brokerWithdrawal, params.request).catch(() => undefined);
   }

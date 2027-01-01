@@ -91,8 +91,11 @@ export function createBrokerEntryRenewal(
                 },
                 async mutateCredential({ mutation }) {
                     if (mutation.content.t !== 'encrypted') throw new Error('Broker renewal requires a sealed credential');
-                    const nextVersion = await store.settleEntryRenewal(digest, version, ownerId,
-                        { envelope: { keyId: key.keyId, ciphertext: mutation.content.c } });
+                    const prepared = { keyId: key.keyId, ciphertext: mutation.content.c };
+                    const nextVersion = await store.settleEntryRenewal(digest, version, ownerId, {
+                        seal: async scope => scope.ownerSigningPublicKey === row.scope.ownerSigningPublicKey ? prepared
+                            : sealBrokerEntrySecret(key, createBrokerEntrySealContextV1(scope, key.keyId), credential),
+                    });
                     if (!nextVersion) throw new Error('Broker renewal did not settle on the admitted entry');
                     return { credentialRevision: nextVersion, configurationRevision: null };
                 },

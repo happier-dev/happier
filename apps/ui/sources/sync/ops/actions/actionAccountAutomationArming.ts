@@ -256,7 +256,8 @@ type InstalledBrokerEntryInput = Readonly<{
     brokerId: string;
     wrappingKey: Readonly<{ keyId: string; publicKey: string }>;
     entry: Omit<BrokerEntryHeaderV1, 'v' | 'brokerId' | 'homeId' | 'accountId' | 'ownerSigningPublicKey'>;
-    previousOwnerSigningPublicKey?: string;
+    /** Replaces an entry the person already has, so a device without a signing key gets none for it. */
+    renews?: boolean;
 }>;
 
 export async function prepareInstalledBrokerEntry(authority: InstalledBrokerJobAuthority,
@@ -268,9 +269,8 @@ async function prepareSignedInstalledBrokerEntry(authority: InstalledBrokerJobAu
     secret: JsonValue, completion?: BrokerEntryV1['completion']): Promise<PreparedBrokerEntry | null> {
     if (!decodeCanonicalBase64UrlFixedLength(input.wrappingKey.publicKey, XWING_DRAFT11_PUBLIC_KEY_BYTES)) return null;
     const { BrokerEntryHeaderV1Schema } = await import('@happier-dev/protocol/broker/brokerJobV1');
-    return withInstalledBrokerJobSigningSeed(authority, input.previousOwnerSigningPublicKey === undefined, async (homeId, seed) => {
+    return withInstalledBrokerJobSigningSeed(authority, !input.renews, async (homeId, seed) => {
         const ownerSigningPublicKey = encodeBase64(await deriveAccountMlDsa65PublicKey(seed), 'base64url');
-        if (input.previousOwnerSigningPublicKey !== undefined && ownerSigningPublicKey !== input.previousOwnerSigningPublicKey) return null;
         const parsed = BrokerEntryHeaderV1Schema.safeParse({
             ...input.entry, v: 1, brokerId: input.brokerId, homeId, accountId: authority.accountId, ownerSigningPublicKey,
         });
@@ -455,18 +455,18 @@ export async function prepareInstalledScopedBrokerOAuthEntry(authority: Installe
     };
 }
 
+/** The record is whole. The entry names the key that signed it; only the Broker knows whether a later key took over from it. */
 export async function verifySelectedBrokerEntry(selected: SelectedBrokerEntry,
-    scope: Readonly<Pick<BrokerEntryHeaderV1, 'brokerId' | 'homeId' | 'accountId'>>, ownerSigningPublicKey: string) {
+    scope: Readonly<Pick<BrokerEntryHeaderV1, 'brokerId' | 'homeId' | 'accountId'>>) {
     const { SignedBrokerEntryV1Schema, computeBrokerEntryDigestV1, createBrokerEntrySigningInputV1, verifyBrokerOwnerSignatureV1 }
         = await import('@happier-dev/protocol/broker/brokerJobV1');
     const parsed = SignedBrokerEntryV1Schema.safeParse(selected.signedEntry);
     if (!parsed.success) return null;
     const { entry, signature } = parsed.data;
-    if (entry.brokerId !== scope.brokerId || entry.homeId !== scope.homeId || entry.accountId !== scope.accountId
-        || entry.ownerSigningPublicKey !== ownerSigningPublicKey) return null;
+    if (entry.brokerId !== scope.brokerId || entry.homeId !== scope.homeId || entry.accountId !== scope.accountId) return null;
     const entryDigest = computeBrokerEntryDigestV1(entry);
     if (entryDigest !== selected.entryDigest
-        || !await verifyBrokerOwnerSignatureV1(ownerSigningPublicKey, signature, createBrokerEntrySigningInputV1(entry))) return null;
+        || !await verifyBrokerOwnerSignatureV1(entry.ownerSigningPublicKey, signature, createBrokerEntrySigningInputV1(entry))) return null;
     return { entry, entryDigest };
 }
 
@@ -494,7 +494,7 @@ export async function prepareInstalledBrokerPress(authority: InstalledBrokerJobA
         input.entries.every(entry => verified.has(entry)) ? body.data : undefined);
 }
 
-/** Build a batch input from the entries verified for the installed signer. */
+/** Build a batch input from the entries whose records are whole. */
 export async function prepareInstalledBrokerPressForVerifiedEntries(authority: InstalledBrokerJobAuthority,
     input: InstalledBrokerPressInput, projectInput: (verified: ReadonlySet<SelectedBrokerEntry>) => JsonValue | undefined,
 ): Promise<BrokerJobV1 | null> {
@@ -502,10 +502,9 @@ export async function prepareInstalledBrokerPressForVerifiedEntries(authority: I
         const { brokerId } = input;
         const accountId = authority.accountId;
         const scope = { brokerId, homeId, accountId };
-        const publicKey = encodeBase64(await deriveAccountMlDsa65PublicKey(seed), 'base64url');
         const verified = new Set<SelectedBrokerEntry>();
         for (const selected of input.entries) {
-            if (await verifySelectedBrokerEntry(selected, scope, publicKey)) verified.add(selected);
+            if (await verifySelectedBrokerEntry(selected, scope)) verified.add(selected);
         }
         const body = projectInput(verified);
         if (body === undefined) return null;
@@ -579,8 +578,7 @@ export async function prepareInstalledBrokerWithdrawal(authority: InstalledBroke
     return withInstalledBrokerJobSigningSeed(authority, false, async (homeId, seed) => {
         const { brokerId } = input;
         const accountId = authority.accountId;
-        const publicKey = encodeBase64(await deriveAccountMlDsa65PublicKey(seed), 'base64url');
-        const verified = await verifySelectedBrokerEntry(input.entry, { brokerId, homeId, accountId }, publicKey);
+        const verified = await verifySelectedBrokerEntry(input.entry, { brokerId, homeId, accountId });
         if (!verified) return null;
         const { entry, entryDigest } = verified;
         let target = { entryId: entry.entryId, entryDigest, entryVersion: entry.entryVersion };

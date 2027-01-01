@@ -2415,8 +2415,9 @@ function automationMigrationItemsMatchInventory(
         if (
             params.compareTargetContent
             && (
-                (row.cloudJobKind === 'data_view_run' ? retireSavedBrokerCheckInput(item.templateCiphertext) : item.templateCiphertext)
-                    !== row.templateCiphertext
+                // A saved check keeps its input when a signer change travelled with the switch.
+                (item.templateCiphertext !== row.templateCiphertext
+                    && (row.cloudJobKind !== 'data_view_run' || retireSavedBrokerCheckInput(item.templateCiphertext) !== row.templateCiphertext))
                 || !migrationItemMatchesTriggerDefinitionPostState(row, item)
             )
         ) {

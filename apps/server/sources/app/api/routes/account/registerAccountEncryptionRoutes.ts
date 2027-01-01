@@ -12,7 +12,9 @@ import {
     PlainBrokerSigningNominationConflictV1Schema,
     SignedPlainBrokerSigningNominationV1Schema,
 } from '@happier-dev/protocol/broker/plainBrokerSigningDirectoryV1';
+import { BROKER_SIGNER_CHANGE_UNDELIVERED_V1 } from '@happier-dev/protocol/broker/brokerJobV1';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { createRequestAbortSignal } from '@/app/api/utils/createRequestAbortSignal';
 import { plainBrokerSigningDirectoryAccountSelect, projectCurrentPlainBrokerSigningKeyFromAccount } from '@/app/encryption/plainBrokerSigningDirectory';
 import { completeAccountScopedResealInTx } from '@/app/encryption/completeAccountScopedReseal';
 import {
@@ -24,6 +26,7 @@ import {
     AccountRecoveryRotationRequestV1Schema,
     AccountRecoveryRotationResponseV1Schema,
 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
+import { BrokerSignerChangeRefusedError, deliverBrokerSignerChange } from '@/app/encryption/brokerSignerChange';
 import { applyAccountRecoveryRotation, AccountRecoveryRotationRevisionConflict, readAccountRecoveryHistoryForSignedCredentialInTx } from '@/app/encryption/applyAccountRecoveryRotation';
 import { readRequestHomeEnv } from '@/app/home/settings/requestHomeEnv';
 import { InactiveAccountError } from "@/app/auth/accountStatus";
@@ -138,7 +141,7 @@ export function registerAccountEncryptionRoutes(app: Fastify): void {
                 const { user, currentness, recipient } = await inTx(async tx => {
                     const user = await tx.account.findUnique({
                         where: { id: actorAccountId },
-                        select: { ...accountEncryptionCurrentnessSelect, encryptionOffStatement: true },
+                        select: { ...accountEncryptionCurrentnessSelect, encryptionOffStatement: true, brokerSignerChange: true },
                     });
                     const currentness = user ? projectAccountEncryptionCurrentnessFromRow(user) : null;
                     // A seal needs the exact refusal even if no signed recipient can be returned.
@@ -164,14 +167,17 @@ export function registerAccountEncryptionRoutes(app: Fastify): void {
                     return sendJsonWithHttpEntityTag(request, reply, { ...currentness,
                         recipientEnvelopeReadiness: recipient ?? { status: 'unavailable', reason: 'encryption_inconsistent' } });
                 }
+                const ownDevice = request.authTokenKind !== 'api_token';
+                const current = ownDevice && user.brokerSignerChange !== null
+                    ? { ...currentness, brokerSignerChangeUndelivered: true as const } : currentness;
                 return sendJsonWithHttpEntityTag(request, reply, recipient?.status === 'available' ? {
-                    ...currentness,
+                    ...current,
                     signedXWingRecipient: recipient.value.signedXWingRecipient,
                     recipientEd25519Pk: recipient.value.recipientEd25519Pk,
-                } : currentness.mode === 'plain' && user.encryptionOffStatement && request.authTokenKind !== 'api_token'
+                } : currentness.mode === 'plain' && user.encryptionOffStatement && ownDevice
                     // Only the person's own devices hold the keys that open it.
-                    ? { ...currentness, encryptionOffStatement: user.encryptionOffStatement }
-                    : currentness);
+                    ? { ...current, encryptionOffStatement: user.encryptionOffStatement }
+                    : current);
             } catch (error) {
                 if (error instanceof InactiveAccountError || readDatabaseErrorCode(error)) throw error;
                 return reply.code(500).send({ error: "internal" });
@@ -298,10 +304,16 @@ export function registerAccountEncryptionRoutes(app: Fastify): void {
                 return reply.code(404).send({ error: 'not_found' });
             }
             const env = await readRequestHomeEnv(request);
+            const signal = createRequestAbortSignal(reply);
+            // An earlier change goes first. One that still can't be delivered stays in front of this one.
+            if (request.body.operation === 'commit') await deliverBrokerSignerChange(accountId, signal);
             const result = await applyAccountRecoveryRotation({
                 accountId, tokenEpoch, signInId,
             }, request.body, env).catch(error => {
                 if (error instanceof AccountRecoveryRotationRevisionConflict) return { status: 'credential_revision_conflict' as const };
+                if (error instanceof BrokerSignerChangeRefusedError) {
+                    return { status: error.reason === 'invalid' ? 'invalid_proof' as const : error.reason };
+                }
                 throw error;
             });
             switch (result.status) {
@@ -313,12 +325,13 @@ export function registerAccountEncryptionRoutes(app: Fastify): void {
                     return reply.code(403).send({ error: result.status });
                 case 'stale_binding':
                 case 'credential_revision_conflict':
+                case BROKER_SIGNER_CHANGE_UNDELIVERED_V1:
                     return reply.code(409).send({ error: result.status });
                 case 'challenge_unavailable':
                     return reply.code(503).send({ error: result.status });
                 case 'rotated':
                     if (typeof app.disconnectAccountSockets === 'function') app.disconnectAccountSockets(request.userId);
-                    return reply.send(result);
+                    return reply.send({ ...result, brokerSignerChange: (await deliverBrokerSignerChange(accountId, signal))?.delivery });
                 default:
                     return reply.send(result);
             }

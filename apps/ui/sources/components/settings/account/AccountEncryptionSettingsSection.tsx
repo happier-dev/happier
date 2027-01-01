@@ -10,6 +10,10 @@ import { describeKeyHandoffRefusal } from '@/components/artifacts/teamArtifactCu
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { Modal } from '@/modal';
 import { presentEncryptionOnNotice } from './presentSharedReadersEncryptionNotice';
+import { chooseStandingPermissions } from './standingPermissions/chooseStandingPermissions';
+import { describeKeyChangeOutcome } from './standingPermissions/describeKeyChangeOutcome';
+import { withAccount } from './standingPermissions/pausedPermissions';
+import { readSavedSignIns } from './standingPermissions/savedSignInNames';
 import { MACHINE_PRESETS_ROUTE, machinePresetCollectionHref } from '@/components/settings/machines/collection/machineCollectionModel';
 import { t } from '@/text';
 import { useSetting } from '@/sync/domains/state/storage';
@@ -28,7 +32,7 @@ import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useDestinationNavigation } from '@/components/appShell/workspace/destinationInstanceContext';
 import { AccountEncryptionMigrateInvalidParamsReasonSchema } from '@happier-dev/protocol/account/encryptionMigrate';
 import { retryPendingAccountEncryptionFirstKeyExternalAuth } from '@/sync/ops/account/accountEncryptionFirstKeyExternalAuth';
-import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
+import { captureActiveServerAccountScopeLifetime, getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { resolveUiClientEncryptionRequirement } from '@/sync/domains/settings/clientEncryptionRequirement';
 import { Icon } from '@/components/ui/icons/Icon';
@@ -58,8 +62,10 @@ type AccountEncryptionModePresentation = Readonly<{
 
 
 /** A refused switch changed nothing, so it is named as a refusal rather than an error. */
-function encryptionRefusalTitle(error: unknown): string {
-    if (error instanceof HappyError && error.code === 'broker_operation_unavailable') return t('settingsAccount.encryptionStaysOnTitle');
+function encryptionRefusalTitle(error: unknown, turningOn = false): string {
+    if (error instanceof HappyError && (error.code === 'broker_operation_unavailable' || error.code === 'broker_signer_change_undelivered')) {
+        return t(turningOn ? 'settingsAccount.encryptionSwitchBlockedTitle' : 'settingsAccount.encryptionStaysOnTitle');
+    }
     return error instanceof HappyError && (error.code === 'plugin_webhooks_pending'
         || error.code === 'pets_not_empty' || error.code === 'artifacts_not_empty')
         ? t('settingsAccount.encryptionSwitchBlockedTitle') : t('common.error');
@@ -413,6 +419,9 @@ export const AccountEncryptionSettingsSection = React.memo(function AccountEncry
                                         } as const;
                                         const context = { surface: 'ui', serverId: settingsScope.serverId, expectedAccountId: settingsScope.accountId } as const;
                                         let confirmedReview: string | undefined;
+                                        let chosen: Readonly<{ list: string; digests: readonly string[] }> | undefined;
+                                        const lifetime = captureActiveServerAccountScopeLifetime();
+                                        const readSignIns = async () => lifetime ? await withAccount(lifetime, account => readSavedSignIns(account)) : new Map();
                                         const execute = createFrontDoorActionExecute(undefined, {
                                             confirmEncryptionModeConversion: async ({ retained, reason, audience, optOutUnavailable, signal }) => {
                                                 if (!isCurrent() || !canPresentConversionDialog()) return false;
@@ -424,6 +433,17 @@ export const AccountEncryptionSettingsSection = React.memo(function AccountEncry
                                                     : await confirmEncryptionSwitch(question, [], false, [], retained);
                                                 if (agreed) confirmedReview = review;
                                                 return agreed && isCurrent();
+                                            },
+                                            chooseBrokerPermissions: async (permissions) => {
+                                                // The same switch can run twice; the person answers the same list once.
+                                                const list = permissions.map(({ permissionDigest }) => permissionDigest).join();
+                                                if (chosen?.list === list) return chosen.digests;
+                                                const signIns = await readSignIns().catch(() => new Map());
+                                                if (!isCurrent() || !canPresentConversionDialog()) return null;
+                                                const digests = await chooseStandingPermissions({ permissions, signIns, lifetime });
+                                                if (!digests || !isCurrent()) return null;
+                                                chosen = { list, digests };
+                                                return digests;
                                             },
                                         });
                                         const invoke = async () => {
@@ -473,10 +493,14 @@ export const AccountEncryptionSettingsSection = React.memo(function AccountEncry
                                             }
                                             publishAccountEncryptionPresentation(presentationScope, converted.data.mode);
                                             const { sharedReadersAwaitingEncryption } = converted.data;
+                                            const keyChange = await describeKeyChangeOutcome(converted.data.brokerSignerChange, readSignIns);
+                                            const keyChangeRoute = keyChange?.route;
                                             const presets = enabled ? cloudComputers.cloudRunsPresets.current : [];
-                                            if (!sharedReadersAwaitingEncryption && presets.length === 0
+                                            if (!sharedReadersAwaitingEncryption && presets.length === 0 && !keyChange
                                                 || !canPresentConversionDialog()
                                                 || !presentConversionNoticeForFocusedAccount(settingsScope, { sharedReadersAwaitingEncryption,
+                                                    ...(keyChange ? { keyChange: { message: keyChange.message, mode: converted.data.mode,
+                                                        ...(keyChangeRoute ? { open: () => router.push(keyChangeRoute) } : {}) } } : {}),
                                                     ...(presets.length > 0 ? { cloudRuns: { presets, open: () => router.push(presets.length === 1
                                                         ? machinePresetCollectionHref({ serverId: settingsScope.serverId, presetId: presets[0]!.id }) : MACHINE_PRESETS_ROUTE) } } : {}) })) {
                                                 announceAccessibilityMessage(t('common.success'));
@@ -499,8 +523,9 @@ export const AccountEncryptionSettingsSection = React.memo(function AccountEncry
                                                     await Modal.alertAsync(encryptionRefusalTitle(e), withRequestId(t('homesJourneys.certificate.gatewayElsewhere', { address: gatewayUrl })));
                                                     return;
                                                 }
-                                                if (e.code === 'broker_operation_unavailable') {
-                                                    await Modal.alertAsync(encryptionRefusalTitle(e), withRequestId(t('settingsAccount.encryptionCloudItemsBlock')));
+                                                if (e.code === 'broker_operation_unavailable' || e.code === 'broker_signer_change_undelivered') {
+                                                    await Modal.alertAsync(encryptionRefusalTitle(e, enabled), withRequestId(e.message && e.message !== e.code
+                                                        ? e.message : t('settingsAccount.encryptionCloudItemsBlock')));
                                                     return;
                                                 }
                                                 if (nextMode === 'e2ee') {

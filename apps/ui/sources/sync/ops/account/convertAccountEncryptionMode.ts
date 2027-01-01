@@ -113,7 +113,10 @@ import { isOwnedSavedSecretInSourceMode } from '@/sync/ops/account/buildAccountE
 import { qualifiedConnectedAccountLegacyProjectionKeys } from '@/sync/ops/account/resealQualifiedConnectedAccountMigrationCredentials';
 import { materializeSavedSecretResources } from '@/sync/engine/settings/materializeSavedSecretResources';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
+import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { BrokerSignerChangeDeliveryV1Schema } from '@happier-dev/protocol/broker/brokerJobV1';
 import { inspectUiDeploymentBrokerCustody } from '@/sync/ops/connectedAccounts/connectedAccountBroker';
+import { bindSwitchBroker, prepareModeSwitchBrokerSignerChange, type ChooseContinuedBrokerPermissions } from '@/sync/ops/account/brokerSignerChange';
 import { homeDomainFailureCode } from '@/sync/api/home/homeDomainActions';
 import type { HomeDomainFailure } from '@/sync/api/home/homeServerActionTransport';
 import { readSavedSecretResourceRecipientReadiness } from '@/sync/ops/settings/savedSecretResourceOperations';
@@ -181,6 +184,8 @@ const AccountEncryptionModeSchema = z.enum(['plain', 'e2ee']);
 export const AccountEncryptionModeConversionResultSchema = z.object({
     mode: AccountEncryptionModeSchema,
     sharedReadersAwaitingEncryption: z.optional(z.literal(true)),
+    /** What became of the entries and permissions in the private service. Left out when it holds nothing. */
+    brokerSignerChange: z.optional(z.union([BrokerSignerChangeDeliveryV1Schema, z.strictObject({ status: z.literal('formerKeyElsewhere') })])),
 });
 /** The `settings.invoke` value of an unavailable conversion; `mode` is set when the Account mode moved underneath it. */
 export const AccountEncryptionModeConversionFailureSchema = z.object({
@@ -270,6 +275,8 @@ export async function convertAccountEncryptionMode(params: Readonly<{
     toMode: 'plain' | 'e2ee';
     admitSettings: () => Promise<void>;
     confirmFinishedRunHistory?: (review: AccountEncryptionHistoryReview) => Promise<boolean>;
+    /** Left out: every standing permission is paused until the person allows it again. */
+    chooseBrokerPermissions?: ChooseContinuedBrokerPermissions;
     persistCredentials: AuthContextType['loginWithCredentials'];
     signal?: AbortSignal;
 }>): Promise<Readonly<z.infer<typeof AccountEncryptionModeConversionResultSchema>> | 'interaction_opened' | null> {
@@ -403,13 +410,13 @@ export async function convertAccountEncryptionMode(params: Readonly<{
             return catalog.ok ? catalog.resources : undefined;
         };
         let savedSecretResourcesRead: ReturnType<typeof readSavedSecretResources> | undefined;
+        const home = getServerProfileById(target.serverId);
+        const custody = inspectUiDeploymentBrokerCustody({
+            homeId: home?.serverIdentityId,
+            endpointUrl: capturedRequest.endpointUrl,
+            configuredHomeUrls: [home?.canonicalServerUrl, home?.serverUrl],
+        });
         if (currentness.mode === 'e2ee' && nextMode === 'plain') {
-            const home = getServerProfileById(target.serverId);
-            const custody = inspectUiDeploymentBrokerCustody({
-                homeId: home?.serverIdentityId,
-                endpointUrl: capturedRequest.endpointUrl,
-                configuredHomeUrls: [home?.canonicalServerUrl, home?.serverUrl],
-            });
             if ('cloud' in custody && custody.cloud) {
                 const refuseReadableCredentials = () => {
                     throw new HappyError(t('settingsAccount.encryptionCloudItemsBlock'), false, { code: 'broker_operation_unavailable' });
@@ -1212,6 +1219,24 @@ export async function convertAccountEncryptionMode(params: Readonly<{
                 writePolicy: sourceStorage.writePolicy, randomBytes: getRandomBytes,
             }) });
         }
+        // The former key hands over what the private service holds. Without an answer from it, nothing is switched.
+        const switchBroker = bindSwitchBroker(custody, { request: homeRequest, token: credentials.token, signal: params.signal });
+        const brokerSignerChange = switchBroker ? await prepareModeSwitchBrokerSignerChange(switchBroker, {
+            homeId: switchBroker.pin.homeId, accountId, credentials, isCurrent: capturedRequest.isCurrent, signal: params.signal,
+            encryptionMode: currentness.mode,
+        }, preparedE2eeKey?.credentials, params.chooseBrokerPermissions).catch((error: unknown) => {
+            params.signal?.throwIfAborted();
+            const code = parseActionExecuteFailure(error)?.errorCode ?? readServerUnreachableFetchCode(error);
+            throw code ? new HappyError(t(code === 'broker_signer_change_undelivered' ? 'standingPermissions.switchWaiting'
+                : code === 'broker_operation_unavailable' || readServerUnreachableFetchCode(error) ? 'standingPermissions.switchUnreachable'
+                    : 'settingsAccount.encryptionUpdateFailed'),
+            true, { code, cause: error }) : error;
+        }) : undefined;
+        requireCurrentScope();
+        if (brokerSignerChange === null) return null;
+        if (brokerSignerChange && brokerSignerChange !== 'formerKeyElsewhere') {
+            request = AccountEncryptionMigrateRequestSchema.parse({ ...request, brokerSignerChange });
+        }
         const linkedProviderIds = (profile.linkedProviders ?? []).map(provider => provider.id);
         let preparedAuthorization: Awaited<ReturnType<typeof prepareAccountEncryptionFirstKeyExternalAuth>> | undefined;
         const addPreparedProof = (candidate: AccountEncryptionMigrateRequest) =>
@@ -1268,7 +1293,7 @@ export async function convertAccountEncryptionMode(params: Readonly<{
             return candidate;
         };
         const baseRequest = request;
-        request = await bindRequest(baseRequest);
+        request = await bindRequest(baseRequest, request.brokerSignerChange !== undefined);
         const fitsRequest = (candidate: AccountEncryptionMigrateRequest) =>
             readServerHttpRequestBodyUtf8ByteLengthV1(addPreparedProof(candidate)) <= SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1;
         let selectedFinishedRuns: Awaited<ReturnType<typeof selectAccountEncryptionMigrationFinishedRuns>> = [];
@@ -1437,7 +1462,9 @@ export async function convertAccountEncryptionMode(params: Readonly<{
         if (!result) return null;
         // Kept history may be trimmed to fit the signed request. Activated uploads are already gone.
         await Promise.allSettled(cancelStagedRunFiles());
-        return { mode: result.mode, ...(sharedReadersAwaitingEncryption ? { sharedReadersAwaitingEncryption: true } : {}) };
+        const signerOutcome = brokerSignerChange === 'formerKeyElsewhere' ? { status: brokerSignerChange } : result.brokerSignerChange;
+        return { mode: result.mode, ...(sharedReadersAwaitingEncryption ? { sharedReadersAwaitingEncryption: true } : {}),
+            ...(signerOutcome ? { brokerSignerChange: signerOutcome } : {}) };
 
     } catch (error) {
         retainStagedArtifactUploads = await shouldRetainAccountEncryptionMigrationArtifactUploads({

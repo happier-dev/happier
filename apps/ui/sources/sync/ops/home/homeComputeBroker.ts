@@ -8,7 +8,7 @@ import {
     HOME_COMPUTE_PROVIDER_CONNECT_ACTION_ID_V1, HOME_COMPUTE_PROVIDER_REPLACE_ACTION_ID_V1,
     type HomeComputeProviderConnectInputV1, type HomeComputeProviderKeyReplaceInputV1, type HomeComputeProviderRemoveInputV1, type HomeComputeReadV1,
 } from '@happier-dev/protocol/home/governance';
-import { HomeComputeProviderV1Schema, type HomeComputeProviderV1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
+import { BrokerHomeComputeTermsV1Schema, HomeComputeProviderV1Schema, type HomeComputeProviderV1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
 import { z } from 'zod/mini';
 
 import { randomUUID } from '@/platform/randomUUID';
@@ -25,6 +25,7 @@ import type { HomeActionFailure } from './homeActionOutcome';
 
 type Provider = HomeComputeProviderV1['provider'];
 type BrokerEntry = NonNullable<HomeComputeProviderV1['broker']>;
+type ComputeProviderTerms = Pick<HomeComputeProviderV1, 'machinesAtOnce' | 'allowedSizes' | 'monthlySpendUsd' | 'standardHourUsd'>;
 export type HomeComputeBrokerRemoval =
     | Readonly<{ kind: 'withdrawal' }>
     | Readonly<{ kind: 'abandonment'; managedIds: readonly string[] }>
@@ -48,23 +49,40 @@ async function bindAccount(scope: ServerAccountScope) {
     }
 }
 
+async function readFormerTerms(authority: InstalledBrokerJobAuthority, brokerId: string,
+    row: Readonly<{ id: string; provider: Provider; service: Provider; teamId?: string; broker: BrokerEntry }>) {
+    const { homeId, accountId } = authority;
+    const entry = (await verifySelectedBrokerEntry(row.broker, { brokerId, homeId, accountId }))?.entry;
+    const terms = BrokerHomeComputeTermsV1Schema.safeParse(entry?.settings.rental);
+    const service = entry && 'service' in entry.ref ? entry.ref.service : undefined;
+    const isSame = (former: Provider | undefined, shown: Provider) =>
+        former?.pluginId === shown.pluginId && former.localId === shown.localId;
+    return entry && terms.success && entry.entryId === row.id && terms.data.provider.id === row.id
+        && entry.settings.rentalTeamId === row.teamId && terms.data.authority === (row.teamId ? 'team' : 'operator')
+        && isSame(terms.data.provider.provider, row.provider) && isSame(service, row.service) ? terms.data : null;
+}
+
 async function prepareHomeComputeBrokerSave(input: Readonly<{
     scope: ServerAccountScope; provider: Provider; service: Provider; key: string;
-    configuration?: Record<string, string>; previous?: HomeComputeProviderV1; teamId?: string;
+    configuration?: Record<string, string>; previous?: HomeComputeProviderV1; reviewed?: ComputeProviderTerms; teamId?: string;
 }>) {
     const bound = await bindAccount(input.scope);
     if (!bound) return null;
     const { brokerId, wrappingKey, proofLifetimeMs } = bound.pin;
     const authority = await bound.authority();
     const provider: HomeComputeProviderV1 = input.previous ?? { id: randomUUID(), provider: input.provider, state: 'active' };
-    const { broker: previous, ...terms } = HomeComputeProviderV1Schema.parse(provider);
+    const { broker: previous, ...current } = HomeComputeProviderV1Schema.parse(provider);
+    // A renewal signs only what the former entry says and the terms that the person just reviewed, never the Home's own row.
+    const former = previous ? await readFormerTerms(authority, brokerId, { ...input, id: current.id, broker: previous }) : undefined;
+    if (former === null) return null;
+    const terms = former ? { ...former.provider, ...input.reviewed } : { ...current, ...input.reviewed };
     const signedTerms = Object.fromEntries(Object.entries(terms).filter(([, value]) => value !== undefined));
     const prepared = await prepareInstalledBrokerEntry(authority, {
         brokerId, wrappingKey,
         entry: { entryId: terms.id, entryVersion: (previous?.signedEntry.entry.entryVersion ?? 0) + 1,
             ref: { service: input.service, accountId: terms.id }, authenticationModeId: 'token', destination: null,
             settings: { ...(input.teamId ? { rentalTeamId: input.teamId } : {}),
-                rental: { authority: input.teamId ? 'team' : 'operator', provider: signedTerms } } },
+                rental: { ...former, authority: input.teamId ? 'team' : 'operator', provider: signedTerms } } },
         secret: { credentialValues: { token: input.key }, configurationValues: input.configuration ?? {} },
     });
     if (!prepared) return null;
@@ -126,7 +144,7 @@ export async function prepareComputeProviderConnect({ scope, read, teamId }: Com
 }
 
 export async function prepareComputeProviderReplace({ scope, read, teamId }: ComputeWriteTarget, input: DirectReplace & Readonly<{
-    review?: { revision: number; terms: Pick<HomeComputeProviderV1, 'machinesAtOnce' | 'allowedSizes' | 'monthlySpendUsd' | 'standardHourUsd'> };
+    review?: { revision: number; terms: ComputeProviderTerms };
 }>): Promise<HomeComputeProviderKeyReplaceInputV1 | ComputePreparationFailure> {
     const { review, ...key } = input;
     const request = { expectedRevision: read.revision, providerId: input.providerId };
@@ -137,7 +155,7 @@ export async function prepareComputeProviderReplace({ scope, read, teamId }: Com
     if (!row?.entry.broker && !homeComputeRequiresBroker(scope, read)) return { ...key, ...request };
     try {
         const brokerJob = row?.service ? await prepareHomeComputeBrokerSave({ ...key, scope, teamId,
-            provider: row.entry.provider, service: row.service, previous: { ...row.entry, ...review?.terms } }) : null;
+            provider: row.entry.provider, service: row.service, previous: row.entry, reviewed: review?.terms }) : null;
         return brokerJob ? { ...request, includeProviderPolicy: true as const, brokerJob } : brokerComputeUnavailable;
     } catch (error) {
         return computePreparationFailure(error);
@@ -177,14 +195,15 @@ export async function previewHomeComputeBrokerRemoval(scope: ServerAccountScope,
         const { accountId, homeId } = entry.signedEntry.entry;
         const { brokerId } = bound.pin;
         const ownerKey = entry.signedEntry.entry.ownerSigningPublicKey;
-        if (homeId !== authority.homeId || !await verifySelectedBrokerEntry(entry, { brokerId, homeId, accountId }, ownerKey)) {
+        if (homeId !== authority.homeId || !await verifySelectedBrokerEntry(entry, { brokerId, homeId, accountId })) {
             return brokerOperationUnavailable;
         }
         const signingKey = await withInstalledBrokerJobSigningSeed(authority, false, async (_homeId, seed) =>
             encodeBase64(await deriveAccountMlDsa65PublicKey(seed), 'base64url'));
         if (!authority.isCurrent()) return brokerOperationUnavailable;
-        if (accountId !== authority.accountId || signingKey !== ownerKey) return succeed({ kind: 'homeOnly' });
-        if (!entry.withdrawn) return succeed({ kind: 'withdrawal' });
+        if (accountId !== authority.accountId || !signingKey) return succeed({ kind: 'homeOnly' });
+        if (!entry.withdrawn && signingKey === ownerKey) return succeed({ kind: 'withdrawal' });
+        // This device's key may have taken over from the one that signed the entry. The Broker knows.
         const job = await prepareAbandonment(bound, authority, entry);
         if (!job) return brokerComputeUnavailable;
         const response = brokerJobAnswer.safeParse(await bound.post(HOME_BROKER_JOBS_PATH_V1, job));
@@ -192,6 +211,8 @@ export async function previewHomeComputeBrokerRemoval(scope: ServerAccountScope,
         if (preview.success) return succeed({ kind: 'abandonment', managedIds: preview.data.managedIds });
     } catch (error) {
         const refusal = parseActionExecuteFailure(error);
+        if (!entry.withdrawn && refusal?.errorCode === 'broker_rental_entry_active') return succeed({ kind: 'withdrawal' });
+        if (refusal?.errorCode === 'broker_signer_unavailable') return succeed({ kind: 'homeOnly' });
         if (refusal) return { kind: 'failed' as const, failure: homeDomainFailureFromActionFailure(refusal) };
     }
     return brokerOperationUnavailable;

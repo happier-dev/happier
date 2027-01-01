@@ -17,7 +17,7 @@ import { lazyZodSchema } from '../lazyZodSchema.js';
 import { decodeCanonicalBase64UrlFixedLength } from '../machines/peer/mediation/strictBase64Url.js';
 import { parseQualifiedPluginActionId, QualifiedPluginActionIdSchema } from '../plugins/actions/qualifiedActionId.js';
 import { z } from '../zodRuntimePolicy.js';
-import { BrokerPermissionRefV1Schema } from './brokerPermissionReferenceV1.js';
+import { BrokerPermissionPublicKeyV1Schema, BrokerPermissionRefV1Schema } from './brokerPermissionReferenceV1.js';
 export { BrokerPermissionRefV1Schema, type BrokerPermissionRefV1 } from './brokerPermissionReferenceV1.js';
 import {
     BrokerSavedSecretRefV1Schema,
@@ -202,10 +202,73 @@ export const BrokerScopedEntryReadV1Schema = lazyZodSchema(() => z.strictObject(
 export const BrokerScopedEntryWithSignerV1Schema = lazyZodSchema(() => z.strictObject({
     ok: z.literal(true), entryDigest: digest, signingPublicKey: z.string().check(base64url),
 }));
+const signerScope = () => ({
+    ...fields(), accountId: id, signingPublicKey: BrokerPermissionPublicKeyV1Schema,
+});
+const confirmedPermissions = () => z.array(digest).check(z.refine(digests => new Set(digests).size === digests.length));
+
+/** An Account's signing key names its successor. Everything the Broker holds under the old key moves with it. */
+export const BrokerSignerChangeV1Schema = lazyZodSchema(() => z.strictObject({
+    ...signerScope(), nextSigningPublicKey: BrokerPermissionPublicKeyV1Schema,
+    /** Digests of the permissions the person kept. The signature binds the choice to this one change. */
+    confirmed: confirmedPermissions(),
+    issuedAt: DeploymentTimestampV1Schema,
+}).check(z.refine(change => change.signingPublicKey !== change.nextSigningPublicKey)));
+export type BrokerSignerChangeV1 = z.output<typeof BrokerSignerChangeV1Schema>;
+
+/** The current key allows permissions that the last signer change left paused. */
+export const BrokerPermissionConfirmationV1Schema = lazyZodSchema(() => z.strictObject({
+    ...signerScope(), confirmed: confirmedPermissions(),
+    /** `issuedAt` of the last accepted signer change, so an earlier confirmation by a returning key counts for nothing. */
+    signerChangeIssuedAt: DeploymentTimestampV1Schema,
+}));
+export type BrokerPermissionConfirmationV1 = z.output<typeof BrokerPermissionConfirmationV1Schema>;
+
+/** The Broker answers under the sealed key, so the Home cannot add a permission to what the person signs. */
+export const BrokerPermissionListRequestV1Schema = lazyZodSchema(() => z.strictObject({
+    ...signerScope(), ...time(), answerKey: BrokerSealedSecretV1Schema,
+}));
+export type BrokerPermissionListRequestV1 = z.output<typeof BrokerPermissionListRequestV1Schema>;
+
+export const SignedBrokerSignerChangeV1Schema = lazyZodSchema(() => z.strictObject({
+    statement: BrokerSignerChangeV1Schema, signature: z.string().check(base64url),
+    /** The next key's signatures over the unchanged permissions. One that the statement does not name is ignored. */
+    confirmations: z.array(z.extend(BrokerPermissionRefV1Schema, { signature: z.string().check(base64url) })),
+}));
+export type SignedBrokerSignerChangeV1 = z.output<typeof SignedBrokerSignerChangeV1Schema>;
+
+export const BrokerSignerChangeRequestV1Schema = lazyZodSchema(() => z.union([
+    z.strictObject({ signerChange: SignedBrokerSignerChangeV1Schema }),
+    z.strictObject({ permissionConfirmation: z.strictObject({
+        statement: BrokerPermissionConfirmationV1Schema, signature: z.string().check(base64url),
+    }) }),
+    z.strictObject({ permissionList: z.strictObject({
+        request: BrokerPermissionListRequestV1Schema, signature: z.string().check(base64url),
+    }) }),
+]));
+export type BrokerSignerChangeRequestV1 = z.output<typeof BrokerSignerChangeRequestV1Schema>;
+/** `reconnect` names the entries that could not be opened and stayed behind. */
+export const BrokerSignerChangeSuccessV1Schema = lazyZodSchema(() => z.strictObject({ ok: z.literal(true), reconnect: z.array(digest) }));
+/** The Home still holds an earlier change that the Broker has not received. Only a new recovery key may follow it. */
+export const BROKER_SIGNER_CHANGE_UNDELIVERED_V1 = 'broker_signer_change_undelivered';
+/** What the Broker said to the change that travelled with a switch. While it is undelivered, the former key still counts there. */
+export const BrokerSignerChangeDeliveryV1Schema = lazyZodSchema(() => z.discriminatedUnion('status', [
+    z.strictObject({ status: z.literal('delivered'), reconnect: z.array(digest) }),
+    z.strictObject({ status: z.literal('undelivered') }),
+    /** Final. Nothing moved, so everything under the former key is connected again. */
+    z.strictObject({ status: z.literal('refused'), reason: z.string() }),
+]));
+export type BrokerSignerChangeDeliveryV1 = z.output<typeof BrokerSignerChangeDeliveryV1Schema>;
+/** Only the named permissions that work now. A withdrawn or ended one is missing. */
+export const BrokerPermissionConfirmationSuccessV1Schema = lazyZodSchema(() =>
+    z.strictObject({ ok: z.literal(true), confirmed: z.array(digest) }));
+export const BrokerPermissionListSuccessV1Schema = lazyZodSchema(() =>
+    z.strictObject({ ok: z.literal(true), sealedAnswer: z.string().check(base64url) }));
+
 export const BrokerEntryEnrollmentV1Schema = lazyZodSchema(() => z.union([
     BrokerEntrySubmissionV1Schema, BrokerScopedEntrySubmissionV1Schema, BrokerScopedEntryReadV1Schema, z.strictObject({
         pin: BrokerEntryKeyPinV1Schema, signature: z.string().check(base64url),
-    }),
+    }), BrokerSignerChangeRequestV1Schema,
 ]));
 export const BrokerEntryWithdrawalV1Schema = lazyZodSchema(() =>
     z.union([SignedBrokerWithdrawalV1Schema, BrokerScopedEntryWithdrawalV1Schema]));
@@ -214,6 +277,28 @@ export const BrokerScopeEndSuccessV1Schema = lazyZodSchema(() =>
 
 export function createBrokerEntryPinSigningInputV1(pin: BrokerEntryKeyPinV1): Uint8Array {
     return canonicalBytes({ domain: 'happier:broker:entry-pin:v1', pin });
+}
+
+export function createBrokerSignerChangeSigningInputV1(statement: BrokerSignerChangeV1): Uint8Array {
+    return canonicalBytes({ domain: 'happier:broker:signer-change:v1', statement });
+}
+
+export function createBrokerPermissionConfirmationSigningInputV1(statement: BrokerPermissionConfirmationV1): Uint8Array {
+    return canonicalBytes({ domain: 'happier:broker:permission-confirmation:v1', statement });
+}
+
+export function createBrokerPermissionListSigningInputV1(request: BrokerPermissionListRequestV1): Uint8Array {
+    return canonicalBytes({ domain: 'happier:broker:permission-list:v1', request });
+}
+
+export function createBrokerPermissionListSealContextV1({ answerKey: _, ...request }: Omit<BrokerPermissionListRequestV1, 'answerKey'>
+    & { answerKey?: BrokerSealedSecretV1 }, keyId: string): Uint8Array {
+    return canonicalBytes({ domain: 'happier:broker:permission-list-answer-key:v1', keyId, request });
+}
+
+/** Binds the sealed answer to this one signed request. */
+export function computeBrokerPermissionListDigestV1(request: BrokerPermissionListRequestV1): string {
+    return computeCanonicalDomainSeparatedDigest('happier:broker:permission-list-digest:v1', [createBrokerPermissionListSigningInputV1(request)]);
 }
 
 export function createBrokerPressSigningInputV1(request: BrokerPressSigningRequestV1, sealedInput?: BrokerSealedSecretV1): Uint8Array {

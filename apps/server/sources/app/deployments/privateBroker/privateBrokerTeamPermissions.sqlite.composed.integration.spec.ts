@@ -13,7 +13,7 @@ import { z } from 'zod/mini';
 import { BrokerMachineCredentialSuccessV1Schema, createBrokerMachineCredentialSealContextV1 } from '@happier-dev/protocol/broker/brokerMachineCredentialV1';
 import { openXWingBoxV1WithPortableKem } from '@happier-dev/protocol/crypto/xWingBoxV1';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
-import { BROKER_JOBS_PATH_V1, HOME_BROKER_ENTRIES_PATH_V1, HOME_BROKER_JOBS_PATH_V1, BrokerJobSuccessV1Schema, readBrokerEntryHeaderV1 } from '@happier-dev/protocol/broker/brokerJobV1';
+import { BROKER_ENTRIES_PATH_V1, BROKER_JOBS_PATH_V1, HOME_BROKER_ENTRIES_PATH_V1, HOME_BROKER_JOBS_PATH_V1, BrokerJobSuccessV1Schema, readBrokerEntryHeaderV1 } from '@happier-dev/protocol/broker/brokerJobV1';
 import {
     BrokerPermissionEnrollmentSuccessV1Schema, createBrokerPersonPressSigningInputV1, HOME_BROKER_PERMISSIONS_PATH_V1,
 } from '@happier-dev/protocol/broker/brokerPermissionV1';
@@ -75,7 +75,7 @@ vi.mock('@react-native-async-storage/async-storage', () => {
 });
 
 const { prepareInstalledBrokerPermission } = appPermission;
-import { createBrokerTestDatabase } from './privateBroker.testFixture';
+import { createBrokerTestDatabase, signBrokerSignerChange } from './privateBroker.testFixture';
 import { defineBrokerHostedOperation } from './privateBrokerJobs';
 import { createPrivateDeploymentBroker } from './privateDeploymentBroker';
 import { connectPrivateBrokerStore } from './privateBrokerStore';
@@ -85,8 +85,10 @@ const encode = (value: Uint8Array) => encodeBase64(value, 'base64url');
 it('enrolls only an installation certified by the entry owner', () => exercisePermissions(true));
 it('refuses another key for an enrolled Team member without the predecessor, and accepts an explicit replacement',
     () => exercisePermissions(false));
+it('still compares a member key with the one the sharer allowed before their own signing key changed',
+    () => exercisePermissions(false, true));
 
-async function exercisePermissions(machine: boolean) {
+async function exercisePermissions(machine: boolean, sharerChangesKey = false) {
     const brokerOrigin = 'https://broker.example.test';
     const submitToken = encode(randomBytes(32));
     const home = await createLightSqliteHarness({
@@ -385,6 +387,40 @@ async function exercisePermissions(machine: boolean) {
 
                 const original = await signForMember(member.id, member.publicKey);
                 await expectEnrolled(original);
+                if (sharerChangesKey) {
+                    const nextSecret = randomBytes(32);
+                    const nextAuthority = { ...authority, credentials: { token, secret: encode(nextSecret) } };
+                    const change = await signBrokerSignerChange({
+                        brokerId, homeId, accountId: sharer.id, signingPublicKey: sharer.publicKey,
+                        nextSigningPublicKey: encode(await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(nextSecret))), issuedAt: Date.now(),
+                    }, async bytes => encode(await signAccountMlDsa65(bytes, deriveAccountSigningSeedV2(sharer.secret), randomBytes)));
+                    const changed = await broker.app.inject({ method: 'POST', url: BROKER_ENTRIES_PATH_V1,
+                        headers: { authorization: `Bearer ${submitToken}` }, payload: change });
+                    expect.soft(changed.statusCode, `The service accepts the change: ${changed.body}`).toBe(200);
+
+                    const later = await prepareInstalledBrokerEntry(nextAuthority, {
+                        brokerId, wrappingKey,
+                        entry: {
+                            entryId: randomUUID(), entryVersion: 1, authenticationModeId: 'token', destination: null, settings: {},
+                            ref: { ...account, accountId: 'connected-after-change' },
+                        },
+                        secret: { credentialValues: { apiKey: 'fixture-key-after-change' }, configurationValues: {} },
+                    });
+                    if (!later) throw new Error('Expected the sharer to sign with the next key');
+                    const connected = await post(HOME_BROKER_ENTRIES_PATH_V1, later.enrollment);
+                    expect(connected.statusCode, connected.body).toBe(201);
+                    const swapped = await prepareInstalledBrokerPermission(nextAuthority, {
+                        brokerId, wrappingKey, entries: [later],
+                        subject: { kind: 'person', teamId: team.id, resourceId, accountId: member.id, signingPublicKey: intruder.publicKey },
+                    });
+                    if (!swapped) throw new Error('Expected the App to sign the permission');
+                    const refused = await admit(swapped);
+                    expect.soft(refused.statusCode, `Another member key needs the earlier permission: ${refused.body}`).toBe(403);
+                    expect.soft(refused.json()).toMatchObject({
+                        errorCode: 'broker_signer_unavailable', details: { previousPermission: original.ref },
+                    });
+                    return;
+                }
                 const substitute = await signForMember(member.id, intruder.publicKey);
                 const unapproved = await admit(substitute);
                 expect(unapproved.statusCode, unapproved.body).toBe(403);

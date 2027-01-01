@@ -59,6 +59,7 @@ import { openPrivateBrokerDataViewDeliveryOperand, runPrivateBrokerDataViewDeliv
 import { createPrivateBrokerJobProgress } from './privateBrokerJobProgress';
 import { BROKER_SESSIONS_PATH, privateBrokerApiKeyHintInputSchema, readPrivateBrokerApiKeyHostedAction } from './privateBrokerSessionContract';
 import { createPrivateBrokerSessions } from './privateBrokerSessions';
+import { answerBrokerSignerChange } from './privateBrokerSignerChange';
 import { admitPrivateBrokerApiKeyPermission, admitPrivateBrokerDataViewDeliverySchedulePress, admitPrivateBrokerMachinePermission, admitPrivateBrokerPersonPermission, admitPrivateBrokerScopedPermission, admitPrivateBrokerScheduledJob, admitPrivateBrokerSchedulePress, readPrivateBrokerApiKeyPressDetails, registerPrivateBrokerPermissionRoutes } from './privateBrokerPermissions';
 import { brokerEntrySecret, openBrokerEntrySecret, openBrokerStoredEntrySecret, readBrokerEntryWrappingKey, type BrokerEntryKeyring } from './privateBrokerEntrySecret';
 import { createBrokerEntryRenewal, type HostedBrokerCredentialLifecycle } from './privateBrokerEntryRenewal';
@@ -177,6 +178,7 @@ type BrokerJobSettings = Readonly<{
     oauthAppCallbackUrl?: string;
     restoredAt?: number;
     proofLifetimeMs: number;
+    rentalOperatorSigningPublicKey?: string;
     growthMediaEnv?: NodeJS.ProcessEnv;
     analyticsEnv?: NodeJS.ProcessEnv;
     analyticsHomeId?: string;
@@ -360,6 +362,11 @@ export function registerPrivateBrokerJobRoutes(
             return { ok: true, entryDigest: entry.entryDigest,
                 ...(parsed.data.includeSigner ? { signingPublicKey: entry.signingPublicKey } : {}) };
         }
+        if ('signerChange' in parsed.data || 'permissionConfirmation' in parsed.data || 'permissionList' in parsed.data) {
+            reply.header('Cache-Control', 'no-store');
+            const answer = await answerBrokerSignerChange(store, settings, settings.authenticatedHome(request), parsed.data);
+            return reply.code(answer.ok ? 200 : 403).send(answer);
+        }
         if ('pin' in parsed.data) {
             const { pin, signature } = parsed.data;
             if (!matchesHome(pin, request)
@@ -431,9 +438,10 @@ export function registerPrivateBrokerJobRoutes(
         if (incumbent && isHomeManagedBrokerRentalEntry(incumbent)) return reply.code(403).send(brokerUnavailable());
         const outcome = await store.enrollEntry(header, sealedSecret, entryDigest);
         if (outcome === true) return reply.code(201).send({ ok: true, entryDigest });
-        return outcome
-            ? reply.header('Cache-Control', 'no-store').code(409).send({ ...withdrawn(), details: outcome })
-            : reply.code(403).send(brokerUnavailable());
+        if (outcome) return reply.header('Cache-Control', 'no-store').code(409).send({ ...withdrawn(), details: outcome });
+        const heldUnderAnotherKey = incumbent && incumbent.homeId === header.homeId && incumbent.accountId === header.accountId
+            && incumbent.ownerSigningPublicKey !== header.ownerSigningPublicKey;
+        return reply.code(403).send(heldUnderAnotherKey ? signerUnavailable() : brokerUnavailable());
     });
 
     app.post(BROKER_WITHDRAW_ENTRY_PATH_V1, (request, reply) => withdrawEntry(request, reply, false));

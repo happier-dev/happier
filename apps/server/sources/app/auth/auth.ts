@@ -3162,7 +3162,7 @@ class AuthModule {
         return inTx((tx) => this.signOutEverywhereInTx(tx, userId));
     }
 
-    async signOutEverywhereInTx(tx: Tx, userId: string): Promise<number> {
+    async signOutEverywhereInTx(tx: Tx, userId: string, confirmedBrokerPermissions?: ReadonlySet<string>): Promise<number> {
         await acquireAccountSessionOwnerMetadataFenceInTx(tx, userId, "exclusive");
         // This owner invalidates signed sessions only. API tokens are explicit
         // long-lived automation credentials and retain their separate
@@ -3176,15 +3176,17 @@ class AuthModule {
         await retireSignInBoundStateInTx(tx, userId, "all");
         // The new epoch already refuses arms sealed for this Home. A private Broker arm has no epoch check, so deleting the
         // Home's record is what stops it; the Broker keeps its own copy.
-        await withdrawHostedEscrowArmsInTx(tx, userId, new Date(), 'account_change');
+        await withdrawHostedEscrowArmsInTx(tx, userId, new Date(), 'account_change', confirmedBrokerPermissions);
         // Every reader is withdrawn here, so the pending PQ upgrade may complete (as revoke-one and legacy sign-out do).
         await completeAccountContentRootUpgradeInTx(tx, userId);
         return account.tokenEpoch;
     }
 
     /** Lifecycle retirement composes both credential owners without opening a nested transaction. */
-    async revokeAllAccountCredentialsInTx(tx: Tx, accountId: string, options?: { preserveEmbedSetup: true }): Promise<void> {
-        await this.signOutEverywhereInTx(tx, accountId);
+    async revokeAllAccountCredentialsInTx(tx: Tx, accountId: string, options?: {
+        preserveEmbedSetup: true; confirmedBrokerPermissions?: ReadonlySet<string>;
+    }): Promise<void> {
+        await this.signOutEverywhereInTx(tx, accountId, options?.confirmedBrokerPermissions);
         await this.revokeAllApiTokensInTx(tx, accountId, options);
     }
 

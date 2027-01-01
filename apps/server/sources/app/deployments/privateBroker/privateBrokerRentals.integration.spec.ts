@@ -41,7 +41,7 @@ import { ACCOUNT_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/accou
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/actionInputApprovalDigestV1';
 import {
     BROKER_JOBS_PATH_V1, BROKER_WITHDRAW_ENTRY_PATH_V1, HOME_BROKER_ENTRIES_PATH_V1, HOME_BROKER_JOBS_PATH_V1, HOME_BROKER_WITHDRAW_ENTRY_PATH_V1,
-    computeBrokerEntryDigestV1, computeBrokerSealedSecretDigestV1, createBrokerWithdrawalSealContextV1, createBrokerWithdrawalSigningInputV1,
+    BROKER_ENTRIES_PATH_V1, computeBrokerEntryDigestV1, computeBrokerSealedSecretDigestV1, createBrokerWithdrawalSealContextV1, createBrokerWithdrawalSigningInputV1,
     createBrokerEntrySealContextV1, createBrokerEntrySigningInputV1, createBrokerPressSigningInputV1,
     BrokerJobSuccessV1Schema, type BrokerEntryHeaderV1, type BrokerPressV1, type BrokerWithdrawalV1,
 } from '@happier-dev/protocol/broker/brokerJobV1';
@@ -87,7 +87,7 @@ import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 import { createEphemeralTlsServerFixture } from '../../../../../../packages/tests/src/testkit/tls/ephemeralTlsServerFixture.mjs';
 
 import { sweepHomeBrokerRentalLeases } from './homeBrokerRentalLifecycle';
-import { createBrokerTestDatabase } from './privateBroker.testFixture';
+import { createBrokerTestDatabase, signBrokerSignerChange } from './privateBroker.testFixture';
 import { connectPrivateBrokerStore } from './privateBrokerStore';
 import { BROKER_RENTAL_HOME_PATH_V1, brokerRentalOperandContext, type BrokerRentalStartV1, BROKER_RENTAL_PROVIDER_WITHDRAW_PATH_V1 } from './privateBrokerRentalWire';
 import { sealBrokerEntrySecret } from './privateBrokerEntrySecret';
@@ -135,7 +135,13 @@ it.each([
     { title: 'lets a different encrypted Account rent on operator entries by press and by authorized repeating slot', failedState: null },
     { title: 'lets a failed Boat rental (error) change key and be deleted', failedState: 'error' },
     { title: 'lets a failed Boat rental (cancelled) change key and be deleted', failedState: 'cancelled' },
-] as const)('$title', async ({ failedState }) => {
+    { title: 'lets the renter delete a computer that was rented before their signing key changed', failedState: null, signerChange: 'renter' },
+    { title: 'keeps the rental right of the operator when their signing key changes', failedState: null, signerChange: 'operator' },
+    { title: 'moves nothing for a signer change of another key or Account, and refuses a second one that names another key', failedState: null, signerChange: 'foreign' },
+    { title: 'moves nothing when the former signing key did not sign the change', failedState: null, signerChange: 'unsigned' },
+] as const)('$title', async testCase => {
+    const { failedState } = testCase;
+    const signerChange = 'signerChange' in testCase ? testCase.signerChange : undefined;
     const homeId = `srv_${'a'.repeat(32)}`;
     const brokerId = 'rental-broker';
     const token = randomBytes(32).toString('base64url');
@@ -495,6 +501,75 @@ it.each([
             expect(response.statusCode, response.body).toBe(status);
             return { response, payload, input: { ...input, lease: routing.lease }, managedId, operationId, answerKey };
         };
+        if (signerChange) {
+            const withNextKey = async (owner: typeof renter): Promise<typeof renter> => {
+                const seed = randomBytes(32);
+                closing.push(() => { seed.fill(0); });
+                return { ...owner, publicKey: encodeBase64(await deriveAccountMlDsa65PublicKey(seed), 'base64url'),
+                    sign: async bytes => encodeBase64(await signAccountMlDsa65(bytes, seed, randomBytes), 'base64url') };
+            };
+            const change = async (former: typeof renter, next: typeof renter, signer = former, accountId = former.accountId, issuedAt = Date.now()) =>
+                signBrokerSignerChange({ brokerId, homeId, accountId, signingPublicKey: former.publicKey,
+                    nextSigningPublicKey: next.publicKey, issuedAt }, signer.sign);
+            const submit = async (payload: object) => {
+                const response = await toBroker(BROKER_ENTRIES_PATH_V1, payload);
+                return { status: response.status, body: await response.json() };
+            };
+            const refused = { status: 403, body: { ok: false, errorCode: 'broker_signer_unavailable' } };
+            const control = async (command: 'inspect' | 'delete', managedId: string, signer: typeof renter) => (await toBroker(
+                BROKER_JOBS_PATH_V1, await signed(command === 'delete' ? MANAGED_DELETE_ACTION_ID_V1 : MANAGED_INSPECT_ACTION_ID_V1,
+                    { kind: 'rental-control', command, managedIds: [managedId] }, [entryDigest], signer),
+            )).json();
+            const present = (managedId: string) => ({ ok: true, result: { rentals: [{ managedId, availability: 'present' }] } });
+
+            if (signerChange === 'operator') {
+                const next = await withNextKey(operator);
+                const providerId = randomUUID();
+                const scope = { ...header, entryId: providerId, ref: { ...header.ref, accountId: providerId },
+                    settings: { rental: { ...header.settings.rental, provider: { ...header.settings.rental.provider, id: providerId } } } };
+                const original = await prepareRentalKey(scope, operator, 'key-of-operator-before-change');
+                expect((await sendRoutedJob(original.payload)).statusCode).toBe(200);
+                expect.soft(await submit(await change(operator, next)), 'The service accepts the change').toMatchObject({ status: 200, body: { ok: true } });
+                const renewed = await prepareRentalKey({ ...scope, entryVersion: 2, ownerSigningPublicKey: next.publicKey },
+                    next, 'key-of-operator-after-change', original.digest);
+                const saved = await sendRoutedJob(renewed.payload);
+                expect(saved.statusCode, `The next key replaces the operator's entry: ${saved.body}`).toBe(200);
+                // Another person rents on it, so the service must still count its owner as the operator.
+                await start(renewed.digest, renter, undefined, undefined, 200, undefined, undefined, { providerId });
+                return;
+            }
+
+            const { managedId } = await start(entryDigest, renter, 86_400_000);
+            const next = await withNextKey(renter);
+            expect(await control('inspect', managedId, renter)).toMatchObject(present(managedId));
+            if (signerChange === 'unsigned') {
+                expect.soft(await submit(await change(renter, next, next)), 'Only the next key signed').toMatchObject(refused);
+                expect(await control('inspect', managedId, renter), 'The former key still counts').toMatchObject(present(managedId));
+                expect(await control('inspect', managedId, next)).toMatchObject(refused.body);
+                return;
+            }
+            if (signerChange === 'foreign') {
+                expect.soft(await submit(await change(renter, next, stranger)), 'Signed by another key').toMatchObject(refused);
+                const nothing = { status: 200, body: { ok: true, reconnect: [] } };
+                expect.soft(await submit(await change(stranger, next, stranger, renter.accountId)), 'A key this Account never used').toMatchObject(nothing);
+                expect.soft(await submit(await change(renter, next, renter, stranger.accountId)), 'For another Account').toMatchObject(nothing);
+                expect(await control('inspect', managedId, renter), 'None of them moves anything').toMatchObject(present(managedId));
+                const accepted = await change(renter, next);
+                expect.soft(await submit(accepted), 'The service accepts the change').toMatchObject({ status: 200, body: { ok: true } });
+                expect.soft(await submit(accepted), 'The same statement again').toMatchObject({ status: 200, body: { ok: true } });
+                expect.soft(await submit(await change(renter, await withNextKey(renter), renter, renter.accountId, Date.now() + 1)),
+                    'A second statement names another key').toMatchObject(refused);
+                expect.soft(await control('inspect', managedId, next), 'The first named key counts').toMatchObject(present(managedId));
+                return;
+            }
+            expect.soft(await submit(await change(renter, next)), 'The service accepts the change').toMatchObject({ status: 200, body: { ok: true } });
+            expect.soft(await control('inspect', managedId, renter), 'The former key signs nothing any more').toMatchObject(refused.body);
+            expect.soft(await control('delete', managedId, next), 'The next key deletes the computer').toMatchObject({
+                ok: true, result: { rentals: [{ managedId, availability: 'absent' }] },
+            });
+            expect.soft([...provider.sandboxes.values()].some(sandbox => sandbox.managedId === managedId), 'The provider removed it').toBe(false);
+            return;
+        }
         if (failedState) {
             const providerId = randomUUID();
             const scope = { ...header, entryId: providerId, ref: { ...header.ref, accountId: providerId },

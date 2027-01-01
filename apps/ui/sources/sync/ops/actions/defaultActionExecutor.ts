@@ -121,6 +121,7 @@ import { setModelFavoriteV1 } from '@happier-dev/protocol/providers/modelFavorit
 import { getCurrentAuth } from '@/auth/context/currentAuth';
 import { forgetHistoricalEncryptionKey } from '@/sync/ops/account/forgetHistoricalEncryptionKey';
 import { AccountEncryptionModeChangedError, convertAccountEncryptionMode, refuseEncryptionWithoutAccountKey, type ConfirmAccountEncryptionModeConversion } from '@/sync/ops/account/convertAccountEncryptionMode';
+import type { ChooseContinuedBrokerPermissions } from '@/sync/ops/account/brokerSignerChange';
 import { ACCOUNT_ENCRYPTION_OPT_OUT_UNAVAILABLE, canChangeAccountEncryptionMode } from '@happier-dev/protocol/encryption/storagePolicyDecisions';
 import { fetchAccountEncryptionCurrentness } from '@/sync/api/account/apiAccountEncryptionMode';
 import type { ProviderModelDescriptorV1 } from '@happier-dev/protocol/models/descriptor';
@@ -1057,6 +1058,7 @@ function deferActionPort<T>(create: () => T): () => T {
   presentUserActionConfirmation?: NonNullable<ActionExecutorDeps['presentUserActionConfirmation']>;
   /** History consent stays with the mounted Settings switch for this conversion. */
   confirmEncryptionModeConversion?: ConfirmAccountEncryptionModeConversion;
+  chooseBrokerPermissions?: ChooseContinuedBrokerPermissions;
   defaultUiConfirmationActionId?: ActionId;
   /** The originating App view presents the destination Setup owner's review. */
   reviewProjectServiceMoveSetup?: import('./moveServiceFromDevice').ReviewProjectServiceMoveSetup;
@@ -3349,6 +3351,7 @@ function deferActionPort<T>(create: () => T): () => T {
                   ...(confirm ? {
                     confirmFinishedRunHistory: (review) => confirm({ ...review, toMode, optOutUnavailable, signal }),
                   } : {}),
+                  chooseBrokerPermissions: opts?.chooseBrokerPermissions,
                   admitSettings: async () => {
                     const settings = await accountContext.readSettings();
                     assertUiAccountEncryptionModeAllowed({ mode: toMode, syncedSettings: settings, localSettings: settings });

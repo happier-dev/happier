@@ -48,7 +48,7 @@ describe('Action failure presentation', () => {
         // Sent to an App by the Home, by the service that keeps keys, or by the App's own signing step.
         'plain_broker_signer_on_another_device', 'plain_broker_signer_changed', 'broker_signer_unavailable',
         'broker_operation_unavailable', 'broker_unavailable', 'broker_not_configured', 'broker_operation_outcome_uncertain',
-        'broker_credential_withdrawn', 'broker_credential_replaced', 'broker_credential_changed', 'broker_permission_not_found',
+        'broker_credential_withdrawn', 'broker_credential_replaced', 'broker_credential_changed', 'broker_permission_not_found', 'broker_permission_unconfirmed',
         'broker_credential_owner_required', 'broker_scope_mismatch', 'broker_enrollment_invalid',
         'broker_rental_routing_mismatch', 'broker_rental_entry_active', 'broker_rental_entry_changed', 'broker_rental_busy',
         'broker_rental_retention_unavailable', 'broker_ssh_custody_unverified', 'broker_computer_unavailable',

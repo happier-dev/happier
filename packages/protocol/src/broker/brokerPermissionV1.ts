@@ -195,6 +195,25 @@ export function isBrokerEventPermissionV1(permission: BrokerStandingPermissionV1
     return permission.subject.kind === 'event';
 }
 
+/** The owner's signing key changed and this permission was left out. Only the owner's current key allows it again. */
+export const BROKER_PERMISSION_UNCONFIRMED_V1 = 'broker_permission_unconfirmed';
+export const BROKER_PERMISSION_LIST_ANSWER_KIND_V1 = 'permission-list';
+/** What the Broker holds under one signing key, before that key names its successor. */
+export const BrokerPermissionListAnswerV1Schema = lazyZodSchema(() => z.strictObject({
+    /** False when no entry, rental or permission would move: no signer change is needed. */
+    holdsAnything: z.boolean(),
+    /** The next signer change must be newer. */
+    lastSignerChangeIssuedAt: z.nullable(timestamp),
+    permissions: z.array(z.strictObject({
+        permission: z.union([BrokerPermissionV1Schema, BrokerEventPermissionV1Schema]),
+        permissionDigest: BrokerPermissionRefV1Schema.shape.permissionDigest,
+        paused: z.boolean(),
+        /** False when the body or its certificate names the former key. That permission continues only as a new one. */
+        confirmable: z.boolean(),
+    })),
+}));
+export type BrokerPermissionListAnswerV1 = z.output<typeof BrokerPermissionListAnswerV1Schema>;
+
 export const SignedBrokerPermissionV1Schema = lazyZodSchema(() => z.strictObject({
     permission: BrokerPermissionV1Schema, signature: signature(),
 }));

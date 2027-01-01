@@ -126,11 +126,11 @@ async function prepareInstalledBrokerPermissions<Permission extends BrokerPermis
         const accountId = authority.accountId;
         const accountPublicKey = encodeBase64(await deriveAccountMlDsa65PublicKey(signingSeed), 'base64url');
         const verified = await Promise.all(entries.entries.map(selected => {
-            if (!computer) return verifySelectedBrokerEntry(selected, { homeId, brokerId, accountId }, accountPublicKey);
+            if (!computer) return verifySelectedBrokerEntry(selected, { homeId, brokerId, accountId });
             const signed = SignedBrokerEntryV1Schema.safeParse(selected.signedEntry);
             if (!signed.success) return null;
             const entry = signed.data.entry;
-            return verifySelectedBrokerEntry(selected, { homeId, brokerId, accountId: entry.accountId }, entry.ownerSigningPublicKey);
+            return verifySelectedBrokerEntry(selected, { homeId, brokerId, accountId: entry.accountId });
         }));
         if (verified.some(entry => entry === null)) return null;
         const kem = await loadXWingDraft11();

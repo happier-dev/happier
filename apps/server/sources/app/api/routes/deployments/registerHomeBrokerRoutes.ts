@@ -23,6 +23,8 @@ import {
     HOME_BROKER_SOCIAL_MEDIA_PATH_V1,
     HOME_BROKER_WITHDRAW_ENTRY_PATH_V1,
     BrokerEntryEnrollmentV1Schema,
+    BrokerPermissionConfirmationSuccessV1Schema,
+    BrokerPermissionListSuccessV1Schema,
     BrokerScopedEntryWithSignerV1Schema,
     BrokerEntryWithdrawalV1Schema,
     BrokerScopedOwnerV1Schema,
@@ -56,6 +58,7 @@ import { publishWorkosBrokerPlatformBindingInTx } from '@/app/home/settings/home
 import { authorizeTeamIdentityAdministrationInTx } from '@/app/teams/identity/teamIdentityAdministrationAuthority';
 import { readTeamOperationAuthenticationFromRequest } from '@/app/teams/actorContext';
 import { readCurrentAccountPqBindingInTx } from '@/app/encryption/accountContentKeyAdmission';
+import { deliverBrokerSignerChange } from '@/app/encryption/brokerSignerChange';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { admitHostedAnalyticsReadInTx } from '@/app/deployments/hostedAnalyticsReadAdmission';
 import { isHostedDeploymentOwner } from '@/app/deployments/deploymentAdmission';
@@ -116,6 +119,9 @@ function registerHomeBrokerRoute<TBody extends z.ZodMiniType, TAnswer extends z.
         const refusal = await route.admit?.(body, request);
         if (refusal) return reply.code(refusal.status).send(refusal.body);
         const signal = createRequestAbortSignal(reply);
+        // A signer change that the Broker has not received goes first. This request may already be signed with the next key.
+        const earlier = await deliverBrokerSignerChange(request.userId, signal);
+        if (earlier && earlier.delivery.status !== 'delivered') return reply.code(earlier.response.status).send(earlier.response.body);
         const response = await submitPrivateBrokerRequestWithStatus(
             route.privatePath, route.privateBody ? route.privateBody(body) : body, route.answer, signal,
         );
@@ -255,9 +261,15 @@ export function registerHomeBrokerRoutes(app: Fastify): void {
         privatePath: BROKER_ENTRIES_PATH_V1,
         body: BrokerEntryEnrollmentV1Schema,
         answer: z.union([BrokerEntrySuccessV1Schema, BrokerScopedEntryWithSignerV1Schema, BrokerOAuthPendingAnswerV1Schema,
-            BrokerOAuthSealedStartAnswerV1Schema, BrokerOAuthSealedCompletionAnswerV1Schema]),
-        accountId: body => 'entry' in body && 'accountId' in body.entry ? body.entry.accountId : undefined,
+            BrokerOAuthSealedStartAnswerV1Schema, BrokerOAuthSealedCompletionAnswerV1Schema,
+            BrokerPermissionConfirmationSuccessV1Schema, BrokerPermissionListSuccessV1Schema]),
+        accountId: body => 'permissionList' in body ? body.permissionList.request.accountId
+            : 'permissionConfirmation' in body ? body.permissionConfirmation.statement.accountId
+            : 'entry' in body && 'accountId' in body.entry ? body.entry.accountId : undefined,
         admit: async (body, request) => {
+            // The Home sends a signer change itself, after it has adopted the next key.
+            if ('signerChange' in body) return { status: 403, body: brokerUnavailable() };
+            if ('permissionList' in body || 'permissionConfirmation' in body) return;
             const failure = 'read' in body ? await admitScopedBrokerOwner(body.read, request)
                 : 'pin' in body ? await admitScopedBrokerOwner(body.pin, request)
                 : 'owner' in body.entry ? await admitScopedBrokerOwner(body.entry, request, body.entry.ownerSigningPublicKey)

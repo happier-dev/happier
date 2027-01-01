@@ -7,7 +7,7 @@ import {
 import { BrokerConnectedAccountCredentialV1Schema, createBrokerEntrySigningInputV1 } from '@happier-dev/protocol/broker/brokerEntryV1';
 import { sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { verifyBrokerOwnerSignatureV1 } from '@happier-dev/protocol/broker/brokerJobV1';
+import { verifyBrokerOwnerSignatureV1, type SignedBrokerSignerChangeV1 } from '@happier-dev/protocol/broker/brokerJobV1';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 import { ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES } from '@happier-dev/protocol/crypto/accountMlDsa65';
@@ -110,8 +110,10 @@ export async function writeTeamCredentialBrokerPermissionsInTx(tx: Tx, input: Re
     const plainOwner = ownerAccount?.encryptionMode === 'plain' ? await readPlainBrokerPermissionOwnerInTx(tx, {
         accountId: resource.custodianAccountId, homeId: input.homeId, ref: input.ref,
     }) : null;
-    const ownerSigningPublicKey = ownerAccount?.encryptionMode === 'plain' ? plainOwner?.signingPublicKey
-        : ownerAccount?.encryptionMode === 'e2ee' ? readLegacyBrokerPermissionOwnerKey(ownerAccount) : null;
+    // An entry keeps the key it was signed with. After a signer change, the owner signs with the key in the directory.
+    const ownerSigningPublicKeys = new Set((ownerAccount?.encryptionMode === 'plain'
+        ? plainOwner ? [plainOwner.signingPublicKey, accountsById.get(resource.custodianAccountId)?.signingPublicKey] : []
+        : ownerAccount?.encryptionMode === 'e2ee' ? [readLegacyBrokerPermissionOwnerKey(ownerAccount)] : []).flatMap(key => key ?? []));
     const rows = await tx.teamCredentialRecipientMaterial.findMany({
         where: { resourceId: resource.id, sourceMemberKey: source.sourceMemberKey, recipientAccountId: { in: recipientIds } },
     });
@@ -133,7 +135,7 @@ export async function writeTeamCredentialBrokerPermissionsInTx(tx: Tx, input: Re
                 ? 'team_seat_required' : 'access_removed' });
             continue;
         }
-        if (!ownerSigningPublicKey || !recipient || recipient.fingerprint !== item.recipientContentPublicKeyFingerprint
+        if (!ownerSigningPublicKeys.size || !recipient || recipient.fingerprint !== item.recipientContentPublicKeyFingerprint
             || recipient.recipientMode !== item.recipientMode) {
             results.push({ ok: false, reason: 'recipient_binding_changed' });
             continue;
@@ -146,13 +148,14 @@ export async function writeTeamCredentialBrokerPermissionsInTx(tx: Tx, input: Re
         seen.add(recipientAccountId);
         const { permission, signature } = candidate.data;
         const { subject, replaces } = permission;
+        const ownerSigningPublicKey = await findOwnerSigningKey(ownerSigningPublicKeys, permission, signature);
         if (subject.kind !== 'person' || subject.resourceId !== resource.id || subject.teamId !== resource.teamId
             || subject.accountId !== recipientAccountId || subject.signingPublicKey !== recipient.signingPublicKey
             || permission.ownerAccountId !== resource.custodianAccountId || permission.homeId !== input.homeId
             || permission.entries.length !== 1
             || (plainOwner !== null && (plainOwner.brokerId !== permission.brokerId
                 || plainOwner.entryDigest !== permission.entries[0]?.entryDigest))
-            || !await verifyBrokerOwnerSignatureV1(ownerSigningPublicKey, signature, createBrokerPermissionSigningInputV1(permission))) {
+            || !ownerSigningPublicKey) {
             results.push({ ok: false, reason: 'invalid_material' });
             continue;
         }
@@ -189,6 +192,37 @@ export async function writeTeamCredentialBrokerPermissionsInTx(tx: Tx, input: Re
         results.push({ ok: true, ...key, sourceVersion: source.sourceVersion, changed: !same || previous?.sourceVersion !== source.sourceVersion });
     }
     return results;
+}
+
+async function findOwnerSigningKey(keys: Iterable<string>, permission: TeamCredentialBrokerPermissionStoredV1['permission'], signature: string) {
+    for (const key of keys) {
+        if (await verifyBrokerOwnerSignatureV1(key, signature, createBrokerPermissionSigningInputV1(permission))) return key;
+    }
+    return undefined;
+}
+
+/**
+ * The owner's next key takes over. A confirmed permission gets its new signature. The others keep the key they were signed with,
+ * so the member's App still accepts them and shows the Broker's own reason.
+ */
+export async function carryTeamBrokerPermissionsInTx(tx: Tx, { statement, confirmations }: SignedBrokerSignerChangeV1): Promise<void> {
+    const { accountId, signingPublicKey, nextSigningPublicKey } = statement;
+    const confirmed = new Set(statement.confirmed);
+    const signatures = new Map(confirmations.map(({ permissionDigest, signature }) => [permissionDigest, signature]));
+    const rows = await tx.teamCredentialRecipientMaterial.findMany({
+        where: { resource: { custodianAccountId: accountId } }, select: brokerPermissionWithdrawalRowSelect,
+    });
+    for (const row of rows) {
+        const stored = readActiveTeamCredentialBrokerPermission(row);
+        if (!stored || stored.permission.ownerAccountId !== accountId
+            || (stored.ownerSigningPublicKey !== undefined && stored.ownerSigningPublicKey !== signingPublicKey)) continue;
+        const digest = computeBrokerPermissionDigestV1(stored.permission);
+        const signature = confirmed.has(digest) ? signatures.get(digest) : undefined;
+        const moved = signature !== undefined && await findOwnerSigningKey([nextSigningPublicKey], stored.permission, signature)
+            ? { signature, ownerSigningPublicKey: nextSigningPublicKey } : { ownerSigningPublicKey: signingPublicKey };
+        await tx.teamCredentialRecipientMaterial.update({ where: { id: row.id }, select: { id: true },
+            data: { storedMaterial: encodeTeamCredentialRecipientMaterial(row, { ...stored, ...moved }) } });
+    }
 }
 
 export async function readTeamCredentialBrokerPermissionInTx(tx: Tx, input: Readonly<{

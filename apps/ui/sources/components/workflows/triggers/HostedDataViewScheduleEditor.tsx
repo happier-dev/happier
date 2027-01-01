@@ -37,6 +37,8 @@ type EditorProps = Readonly<{
     pushedPage?: React.ComponentProps<typeof TriggerPopover>['pushedPage'];
     onToggleEnabled?: React.ComponentProps<typeof TriggerPopover>['onToggleEnabled'];
     onWritten: () => void;
+    /** Why it doesn't start at the moment, with the way to go on. */
+    pause?: React.ReactNode;
 }>;
 
 /** The When a saved schedule was written with; its listed and its reviewed copy read the same way. */
@@ -104,11 +106,13 @@ export function HostedDataViewScheduleEditor(props: EditorProps) {
         newTitle={formatTriggerSetSummary([savedTrigger], { offSaidElsewhere: true })}
         setRows={canEdit && lifetime && delivery
             ? <>
+                {props.pause}
                 {needsRearm ? <Item mode="info" title={t('workflows.bi.hostedResultNeedsRearm')} showChevron={false} /> : null}
                 <HostedDataViewScheduleFields lifetime={lifetime} artifactId={artifactId}
                     editing={needsRearm ? undefined : true} draft={delivery} onChange={setEdited} />
             </>
             : <>
+                {props.pause}
                 {known ? <HostedScheduleResultRow outcome={known.kind} /> : null}
                 {known && !enabled ? <Item mode="info" title={t('workflows.bi.scheduledDestination')}
                     subtitle={known.destination?.endpoint.label ?? known.destination?.endpoint.id} subtitleLines={0} showChevron={false} />

@@ -304,7 +304,7 @@ it.each([
             const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
             const { prepareInstalledBrokerEntry, prepareInstalledBrokerWithdrawal, verifyInstalledBrokerWithdrawalReceipt } = await import('@/sync/ops/actions/actionAccountAutomationArming');
             const { bindUiBrokerAccount } = await import('@/sync/ops/connectedAccounts/connectedAccountBroker');
-            const { prepareHostedDataViewBrokerDelivery, readHostedDataViewBrokerReview } = await import('./hostedDataViewDeliveryBroker');
+            const { enrollHostedDataViewBrokerDelivery, prepareHostedDataViewBrokerDelivery, readHostedDataViewBrokerReview } = await import('./hostedDataViewDeliveryBroker');
             const signal = new AbortController().signal;
             const operation = { accountLifetime, signal };
             if (companionCheck === 'databaseLogin') {
@@ -1563,8 +1563,9 @@ it.each([
                         delivery: revisedDelivery, startsAt: nextPrivateStart, schedule: nextPrivateSchedule, name: newName,
                         source: { ...databaseSource, entryDigest: login.entryDigest }, entries: [login],
                     });
-                    // The login connected before the switch still answers to the earlier key.
-                    await expect(approvalWith(database)).rejects.toMatchObject({ rawCode: 'broker_signer_unavailable', rawDetails: { databaseLogin: true } });
+                    // Nothing handed the login connected before the switch to the new key, so the service refuses the approval.
+                    await expect(approvalWith(database).then(approval =>
+                        enrollHostedDataViewBrokerDelivery(newCustody.broker, approval))).rejects.toMatchObject({ rawCode: 'broker_signer_unavailable', rawDetails: { databaseLogin: true } });
                     const newApproval = await approvalWith(newDatabase);
                     const rearmDraft = newHostedDataViewAutomationDraft(artifactId, revisedDelivery);
                     rearmDraft.brokerAttempt = { reviewed: { schedule: nextPrivateSchedule, startsAt: nextPrivateStart }, target, prepared: newApproval };

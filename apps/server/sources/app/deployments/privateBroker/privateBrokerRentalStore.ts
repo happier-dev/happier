@@ -170,6 +170,12 @@ export type BrokerRentalRow = Readonly<{
     abandoned: boolean;
 }>;
 
+/** The right to inspect, wake and delete goes to the renter's next signing key. */
+export async function moveBrokerRentalSigner(client: PoolClient, { homeId, accountId }: { homeId: string; accountId: string }, from: string, to: string) {
+    await client.query(`UPDATE broker_rental SET renter_signing_public_key = $4
+        WHERE home_id = $1 AND account_id = $2 AND renter_signing_public_key = $3`, [homeId, accountId, from, to]);
+}
+
 export async function readBrokerRentals(database: Pool | PoolClient, homeId: string, managedIds: readonly string[]) {
     const { rows } = await database.query<BrokerRentalRow>(`SELECT * FROM broker_rental
         WHERE home_id = $1 AND managed_id = ANY($2::uuid[]) ORDER BY managed_id`, [homeId, managedIds]);

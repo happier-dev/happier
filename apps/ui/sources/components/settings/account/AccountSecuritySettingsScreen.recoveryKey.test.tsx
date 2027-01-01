@@ -422,6 +422,7 @@ it.each([
     { reply: 'closed' },
     { reply: 'confirmed' },
     { reply: 'confirmed after password unlock' },
+    { reply: 'confirmed while the old key still counts' },
     { reply: 'lost' },
     { reply: 'stale' },
 ])('settles recovery key replacement with a $reply outcome', async ({ reply }) => {
@@ -470,7 +471,8 @@ it.each([
                 if (Date.now() >= challengeExpiresAt) return { status: 409, body: { error: 'stale_binding' } };
                 if (reply === 'lost') return { dispatchThenFail: true };
                 if (reply === 'stale') return { status: 409, body: { error: 'stale_binding' } };
-                return { body: { status: 'rotated' } };
+                return { body: { status: 'rotated', ...(reply === 'confirmed while the old key still counts'
+                    ? { brokerSignerChange: { status: 'undelivered' } } : {}) } };
         }
     } });
     const screen = await renderSecurity();
@@ -528,6 +530,10 @@ it.each([
             vi.unstubAllGlobals();
         }
     }
+    let signedInAtNotice: boolean | undefined;
+    modal.alert.mockImplementation((title: string) => {
+        if (title === 'standingPermissions.keyReplacedTitle') signedInAtNotice = Boolean(getCurrentAuth()?.credentials);
+    });
     const backup = modal.show.mock.lastCall?.[0] as { props: { secret: string; onSaved(): Promise<void> } };
     const parsed = parseRecoveryKey(backup.props.secret);
     expect(parsed).toMatchObject({ ok: true, locator });
@@ -555,5 +561,46 @@ it.each([
         expect(getCurrentAuth()?.credentials).toEqual(priorCredentials);
     } else {
         await vi.waitFor(() => expect(Boolean(getCurrentAuth()?.credentials)).toBe(false));
+        // What is left to do stands there before the person is signed out.
+        expect(signedInAtNotice).toBe(reply === 'confirmed while the old key still counts' ? true : undefined);
+        if (signedInAtNotice) expect(modal.alert).toHaveBeenCalledWith('standingPermissions.keyReplacedTitle',
+            'standingPermissions.undelivered\n\nstandingPermissions.signInFirst');
     }
+});
+
+it.each([false, true])('asks before a new recovery key gives up what the private service keeps (go on = %s)', async goOn => {
+    await prepare({ email: null, localSecret: true });
+    const path = '/v1/account/encryption/recovery/rotation';
+    const secret = new Uint8Array(32).fill(7);
+    const root = deriveAccountContentRootV2(secret);
+    const recipient = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(root));
+    const origin = 'https://security-recovery-key.example.test';
+    const appConfig = await import('@/sync/runtime/appConfig');
+    const config = vi.spyOn(appConfig, 'loadAppConfig').mockReturnValue({ happierCloudBrokerPin: { v: 1, homeId: serverIdentityId, homeOrigin: origin,
+        brokerId: 'private-service', wrappingKey: { keyId: 'key', publicKey: encodeBase64(recipient.publicKey, 'base64url') },
+        callbackUrl: 'https://service.test/v1/broker/oauth/callback', appCallbackUrl: 'https://app.test/oauth/connected-account/callback', proofLifetimeMs: 55_000 } });
+    homes.answer(homeId, '/v1/account/security', { body: { ...projection('e2ee', null), recoveryKeyRotation: 'available' } });
+    homes.answer(homeId, `POST ${path}`, { body: { status: 'ready', homeId: serverIdentityId, accountId: 'account-a',
+        locator: encodeBase64(deriveAccountSigningPublicKey(secret), 'base64url'),
+        mlDsa65Pk: encodeBase64(await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(secret)), 'base64url'),
+        xWingDraft11Pk: encodeBase64(recipient.publicKey, 'base64url'), passwordRevision: null, historyCapsule: null,
+        bindingDigest: computeAccountRecoveryHistoryDigestV1(root) } });
+    modal.confirm.mockResolvedValue(goOn);
+    try {
+        const screen = await renderSecurity();
+        await vi.waitFor(() => expect(screen.findByTestId('settings-account-rotate-recovery-key')).not.toBeNull());
+        await pressRotationReview(screen, true);
+        await vi.waitFor(() => expect(modal.confirm).toHaveBeenCalledWith('standingPermissions.rotateUnreachableTitle',
+            'standingPermissions.rotateUnreachableBody', expect.objectContaining({ confirmText: 'standingPermissions.continueAnyway' })));
+        // Going on shows the new key to save; stopping ends quietly with nothing changed.
+        if (goOn) {
+            await vi.waitFor(() => expect(modal.show).toHaveBeenCalledTimes(2));
+            (modal.show.mock.lastCall?.[0] as { onHostUnmount?(): void }).onHostUnmount?.();
+        } else {
+            await act(async () => {});
+            expect(modal.show).toHaveBeenCalledOnce();
+        }
+        expect(modal.alert).not.toHaveBeenCalled();
+        expect(homes.requestsFor(path).map(request => AccountRecoveryRotationRequestV1Schema.parse(request.input).operation)).toEqual(['read']);
+    } finally { config.mockRestore(); }
 });

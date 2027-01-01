@@ -14,6 +14,7 @@ import { zhHantCrews } from './features/crews.zh-Hant';
 import { planIntervalTranslations } from './planIntervalTranslations';
 import { cloudComputersTranslations } from './cloudComputersTranslations';
 import { stayInChargeTranslations } from './stayInChargeTranslations';
+import { standingPermissionTranslations } from './standingPermissionTranslations';
 import { stepInTranslations } from './stepInTranslations';
 import { sessionRewindTranslations } from './sessionRewindTranslations';
 import { localModelsTranslations } from './localModelsTranslations';
@@ -1668,6 +1669,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
     planInterval: planIntervalTranslations['zh-Hant'],
     cloudComputers: cloudComputersTranslations['zh-Hant'],
     stayInCharge: stayInChargeTranslations['zh-Hant'],
+    standingPermissions: standingPermissionTranslations['zh-Hant'],
     stepIn: stepInTranslations['zh-Hant'],
     planSurface: {
         publishGitHubLogin: '公開我的 GitHub 使用者名稱，以便使用 Supporter 標籤',

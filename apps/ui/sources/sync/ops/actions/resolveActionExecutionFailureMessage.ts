@@ -346,6 +346,7 @@ const savedKeyRefusalKeys = {
     broker_credential_replaced: 'errors.savedKeyReplaced',
     broker_credential_changed: 'errors.savedKeyReplaced',
     broker_permission_not_found: 'errors.savedKeyReplaced',
+    broker_permission_unconfirmed: 'standingPermissions.pausedProblem',
     broker_credential_owner_required: 'errors.savedKeyOwnerOnly',
     broker_scope_mismatch: 'errors.savedKeyMismatch',
     broker_enrollment_invalid: 'errors.savedKeyMismatch',

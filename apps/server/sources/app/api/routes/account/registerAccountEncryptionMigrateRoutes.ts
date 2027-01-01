@@ -2,6 +2,8 @@ import { cleanupReplacedWorkflowRunFiles, prepareWorkflowRunFileConversions } fr
 import { AccountRecipientKeyUnavailableError, projectVerifiedOtherResourceRecipientV1,
     type VerifiedOtherResourceRecipientV1 } from "@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1";
 import type { AccountPqEnrollmentV1 } from "@happier-dev/protocol/crypto/accountPqEnrollment";
+import { createRequestAbortSignal } from "@/app/api/utils/createRequestAbortSignal";
+import { adoptBrokerSignerChangeInTx, BrokerSignerChangeRefusedError, deliverBrokerSignerChange } from "@/app/encryption/brokerSignerChange";
 import { completeAccountContentRootUpgradeInTx } from "@/app/encryption/completeAccountContentRootUpgrade";
 import { InactiveAccountError } from "@/app/auth/accountStatus";
 import { AccountEncryptionMigrateSettingsHistoryInventoryPageSchema, AccountEncryptionMigrateBlockersResponseSchema, AccountEncryptionMigrateCollectionRowInventorySchema, AccountEncryptionMigratePluginRecordsSchema } from '@happier-dev/protocol/account/encryptionMigrate';
@@ -745,7 +747,10 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
             }
         }
 
+        const signal = createRequestAbortSignal(reply);
         try {
+            // An earlier signer change goes first. While the Broker can't be reached, this switch is refused below.
+            await deliverBrokerSignerChange(userId, signal);
             const preparedRunFiles = await prepareWorkflowRunFileConversions(userId, automations);
             const preparedArtifactBlobs = await prepareArtifactAccountEncryptionConversionBlobs({ accountId: userId, directive: artifacts });
             const preparedDiscussionAttachments = await prepareDiscussionAttachmentAccountEncryptionConversions({ accountId: userId, directive: discussions });
@@ -1796,6 +1801,7 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                             } }
                             : {}),
                         encryptionOffStatement: migrationRequest.encryptionOffStatement,
+                        brokerSignerChange: migrationRequest.brokerSignerChange,
                         accountChangeHint,
                     });
                 if (finalized.status === 'collections_invalid_content') {
@@ -1808,6 +1814,7 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                 if (firstKeyEnrollment) {
                     await completeAccountContentRootUpgradeInTx(tx, userId, firstKeyEnrollment, "account_mode_conversion");
                 }
+                await adoptBrokerSignerChangeInTx(tx, { accountId: userId, change: migrationRequest.brokerSignerChange, toPlain: toMode === "plain" });
                 afterTx(tx, () => {
                     eventRouter.emitUpdate({
                         userId,
@@ -1881,7 +1888,9 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
             await cleanupReplacedWorkflowRunFiles(userId).catch(error => request.log.error({ err: error }, 'Run file conversion cleanup retained for retry'));
             await cleanupRejectedArtifactBlobUploads(userId).catch(error => request.log.error({ err: error }, 'Artifact conversion cleanup retained for retry'));
             await cleanupRejectedDiscussionAttachmentUploads(userId).catch(error => request.log.error({ err: error }, 'Discussion conversion cleanup retained for retry'));
+            const brokerSignerChange = (await deliverBrokerSignerChange(userId, signal, migrationRequest.brokerSignerChange))?.delivery;
             return reply.send(admitResponse(AccountEncryptionMigrateSuccessResponseSchema, {
+                ...(brokerSignerChange ? { brokerSignerChange } : {}),
                 success: true,
                 mode: result.mode,
                 accountVersion: result.accountVersion,
@@ -1914,6 +1923,10 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
             if (error instanceof MigrationAccountProofRejected) {
                 return error.reason ? reply.code(400).send({ error: "invalid-params", reason: error.reason })
                     : reply.code(400).send(refuseWithoutReason(request, error.message));
+            }
+            if (error instanceof BrokerSignerChangeRefusedError) {
+                return error.reason === 'invalid' ? reply.code(400).send(refuseWithoutReason(request, error.message))
+                    : reply.code(400).send({ error: "invalid-params", reason: error.reason });
             }
             if (error instanceof AccountRecipientKeyUnavailableError) {
                 return reply.code(400).send({ error: "invalid-params", reason: error.code });

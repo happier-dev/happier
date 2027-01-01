@@ -22,6 +22,8 @@ import { planLimitTranslations } from './planLimitTranslations';
 import { planIntervalTranslations } from './planIntervalTranslations';
 import { cloudComputersTranslations } from './cloudComputersTranslations';
 import { stayInChargeTranslations } from './stayInChargeTranslations';
+import { standingPermissionTranslations } from './standingPermissionTranslations';
+import type { StandingPermissionTranslation } from './standingPermissionTranslations.shared';
 import { stepInTranslations } from './stepInTranslations';
 import { machineMaintenanceTranslations } from './machineMaintenanceTranslations';
 import { backgroundTasksTranslations } from './backgroundTasksTranslations';
@@ -28135,6 +28137,7 @@ export const en: TranslationStructure = {
     planInterval: planIntervalTranslations['en'],
     cloudComputers: cloudComputersTranslations['en'],
     stayInCharge: stayInChargeTranslations['en'],
+    standingPermissions: standingPermissionTranslations['en'],
     stepIn: stepInTranslations['en'],
     machineMaintenance: machineMaintenanceTranslations['en'],
     localModels: enLocalModels,
@@ -29477,6 +29480,7 @@ export type TranslationsEn = EnglishNamespaces33 & Readonly<{
   planInterval: typeof planIntervalTranslations.en;
   cloudComputers: typeof cloudComputersTranslations.en;
   stayInCharge: typeof stayInChargeTranslations.en;
+  standingPermissions: StandingPermissionTranslation;
   stepIn: typeof stepInTranslations.en;
   machineMaintenance: typeof machineMaintenanceTranslations.en;
   localModels: typeof enLocalModels;

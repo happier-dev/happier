@@ -58,7 +58,7 @@ export async function eraseRetainedAccountContentInTx(
         name: null, firstName: null, lastName: null, username: null, avatar: DbNull,
         settings: null, remoteAlertPolicy: DbNull, machineDriveReach: DbNull,
         encryptionOffStatement: null, deliveryMutes: null, preferredHomeServerIdentityId: null,
-        plainBrokerSigningPublicKey: null,
+        plainBrokerSigningPublicKey: null, brokerSignerChange: DbNull,
         pqSigningPublicKey: null, pqRecoveryRotationProofV1: DbNull, pqRecoveryHistoryCapsule: null,
         xWingContentPublicKey: null, pqEnrollmentIncumbentSignature: null, pqEnrollmentPossessionSignature: null,
         pqEnrollmentPredecessorInstallations: DbNull, customerReferralCode: null,

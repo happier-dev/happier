@@ -585,6 +585,9 @@ function resolveWorkflowProblemCopy(
             ...GENERIC_SHAPE, messageKey: details && typeof details === 'object' && 'databaseLogin' in details
                 ? 'workflows.bi.hostedBrokerSignerOrLoginUnavailable' : 'workflows.bi.hostedBrokerSignerUnavailable', repair: 'none',
         });
+        if (brokerCode === 'broker_permission_unconfirmed') return present(null, {
+            ...GENERIC_SHAPE, messageKey: 'standingPermissions.pausedProblem', repair: 'none',
+        });
         if (brokerCode === 'broker_enrollment_invalid' || brokerCode === 'broker_scope_mismatch') return present(null, {
             ...GENERIC_SHAPE, messageKey: 'workflows.bi.hostedBrokerPackageInvalid', repair: 'none',
         });
@@ -960,6 +963,9 @@ export function describeKnownWorkflowRunFailure(
     if (resultContractFailure !== null) return { ...present(null, GENERIC_RUN_FAILURE), message: resultContractFailure };
     if (code === 'broker_operation_unavailable') return present(null, {
         ...GENERIC_RUN_FAILURE, messageKey: 'workflows.triggers.custody.refusals.savedKeyUnusable',
+    });
+    if (code === 'broker_permission_unconfirmed') return present(null, {
+        ...GENERIC_RUN_FAILURE, messageKey: 'standingPermissions.pausedProblem',
     });
     if (code === 'code_step_timeout') return present(null, {
         ...GENERIC_RUN_FAILURE, messageKey: 'workflows.recovery.stepTimedOut',

@@ -134,7 +134,7 @@ export function isRentalEntrySuccessor(previous: BrokerEntryHeaderV1, next: Brok
 }
 
 // All Team enrollments share their Home lock so ending the Home and creating an entry cannot race.
-const lockScopedBrokerHome = (client: PoolClient, { brokerId, homeId }: BrokerScopedAddressV1) =>
+export const lockScopedBrokerHome = (client: PoolClient, { brokerId, homeId }: Pick<BrokerScopedAddressV1, 'brokerId' | 'homeId'>) =>
     client.query('SELECT pg_advisory_xact_lock(hashtext($1), hashtext($2))', ['broker-entry-owner', JSON.stringify([brokerId, homeId])]);
 
 // The entry header is authenticated by the sealed envelope. A null value in the pins
@@ -640,15 +640,20 @@ export async function connectPrivateBrokerStore(databaseUrl: string) {
                 WHERE entry_digest = $1 AND storage_version = $2 AND renewal_owner = $3`, [digest, version, owner]);
         },
         async settleEntryRenewal(digest: string, version: string, owner: string,
-            replacement: { envelope: BrokerSealedSecretV1 } | { reauthRequired: true },
+            replacement: { seal(scope: BrokerEntryRow['scope']): Promise<BrokerSealedSecretV1> } | { reauthRequired: true },
         ): Promise<string | null> {
-            const { rows } = await pool.query<{ storage_version: string }>(`UPDATE broker_credential_binding
-                SET storage_version = storage_version + 1, renewal_owner = NULL, renewal_ends_at = NULL,
-                    envelope = COALESCE($4, envelope), reauth_required = $5
-                WHERE entry_digest = $1 AND storage_version = $2 AND renewal_owner = $3 AND NOT withdrawn
-                RETURNING storage_version`, [digest, version, owner, 'envelope' in replacement ? replacement.envelope : null,
-                'reauthRequired' in replacement]);
-            return rows[0]?.storage_version ?? null;
+            return inBrokerTransaction(pool, async client => {
+                // The owner's key can change during the provider call. The stored scope is what the next reader opens with.
+                const { rows: [held] } = await client.query<Pick<BrokerEntryRow, 'scope'>>(`SELECT scope FROM broker_credential_binding
+                    WHERE entry_digest = $1 AND storage_version = $2 AND renewal_owner = $3 AND NOT withdrawn FOR UPDATE`, [digest, version, owner]);
+                if (!held) return null;
+                const envelope = 'seal' in replacement ? await replacement.seal(held.scope) : null;
+                const { rows } = await client.query<{ storage_version: string }>(`UPDATE broker_credential_binding
+                    SET storage_version = storage_version + 1, renewal_owner = NULL, renewal_ends_at = NULL,
+                        envelope = COALESCE($2, envelope), reauth_required = $3
+                    WHERE entry_digest = $1 RETURNING storage_version`, [digest, envelope, 'reauthRequired' in replacement]);
+                return rows[0]?.storage_version ?? null;
+            });
         },
         async readEntries(digests: readonly string[], { standingRental = false, exactEntry = false, client = pool }:
             { standingRental?: boolean; exactEntry?: boolean; client?: Pick<PoolClient, 'query'> } = {}) {

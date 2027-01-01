@@ -45,6 +45,7 @@ export async function enrollInstalledBrokerWebhookVerifier(account: Omit<BrokerV
         if (!authority.isCurrent()) return brokerVerifierFailure('broker_signer_unavailable');
         const prepared = await prepareInstalledBrokerEntry(authority, {
             brokerId: account.pin.brokerId, wrappingKey: account.pin.wrappingKey, secret: target.homeToken ? { homeToken: true } : { signingSecret },
+            renews: Boolean(previous),
             entry: {
                 entryId: randomUUID(), entryVersion: 1, authenticationModeId: BROKER_WEBHOOK_VERIFIER_AUTHENTICATION_MODE_V1,
                 ref: { service: target.contribution, accountId: target.webhookEndpointId }, destination: null,
@@ -55,8 +56,7 @@ export async function enrollInstalledBrokerWebhookVerifier(account: Omit<BrokerV
                     ...(target.homeToken ? { homeToken: true } : {}) } },
             },
         });
-        if (!prepared || (previous && prepared.signedEntry.entry.ownerSigningPublicKey !==
-            previous.signedEntry.entry.ownerSigningPublicKey)) return brokerVerifierFailure('broker_signer_unavailable');
+        if (!prepared) return brokerVerifierFailure('broker_signer_unavailable');
         return prepared;
     };
     const post = async (prepared: Awaited<ReturnType<typeof prepare>>) => {
@@ -91,23 +91,30 @@ export async function enrollInstalledBrokerWebhookVerifier(account: Omit<BrokerV
     return installed;
 }
 
+/** The prepared call answers false when the Broker holds the entry under a key that this device doesn't have. */
 export async function prepareInstalledBrokerWebhookVerifierWithdrawal(account: BrokerVerifierAccount, entry: SelectedBrokerEntry) {
     const authority = await account.authority();
     const withdrawal = await prepareInstalledBrokerWithdrawal(authority, {
         ...account.pin, entry,
     });
     if (!withdrawal) return null;
-    return async () => {
+    return async (): Promise<boolean> => {
         if (!authority.isCurrent()) return brokerVerifierFailure('broker_signer_unavailable');
-        const receipt = await account.post(HOME_BROKER_WITHDRAW_ENTRY_PATH_V1, withdrawal);
+        let receipt: unknown;
+        try {
+            receipt = await account.post(HOME_BROKER_WITHDRAW_ENTRY_PATH_V1, withdrawal);
+        } catch (error) {
+            if (parseActionExecuteFailure(error)?.errorCode === 'broker_signer_unavailable') return false;
+            throw error;
+        }
         if (!await verifyInstalledBrokerWithdrawalReceipt(authority, withdrawal, receipt)) {
             return brokerVerifierFailure('broker_operation_outcome_uncertain');
         }
+        return true;
     };
 }
 
 export async function withdrawInstalledBrokerWebhookVerifier(account: BrokerVerifierAccount, entry: SelectedBrokerEntry) {
     const withdraw = await prepareInstalledBrokerWebhookVerifierWithdrawal(account, entry);
-    if (!withdraw) return brokerVerifierFailure('broker_signer_unavailable');
-    await withdraw();
+    if (!await withdraw?.()) return brokerVerifierFailure('broker_signer_unavailable');
 }

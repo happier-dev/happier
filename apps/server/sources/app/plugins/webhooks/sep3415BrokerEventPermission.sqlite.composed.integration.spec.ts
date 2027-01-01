@@ -17,6 +17,7 @@ import {
     renewPluginWebhookDeliveryV1,
 } from "./claimStore";
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import {
@@ -24,6 +25,7 @@ import {
     prepareInstalledBrokerWebhookVerifierWithdrawal,
     withdrawInstalledBrokerWebhookVerifier,
 } from '../../../../../ui/sources/sync/api/plugins/webhooks/brokerVerifier';
+import { withInstalledBrokerJobSigningSeed } from '../../../../../ui/sources/sync/ops/actions/actionAccountAutomationArming';
 import { plainInstalledBrokerSignerKey } from '../../../../../ui/sources/sync/ops/actions/plainInstalledBrokerSigner';
 import { writeDeviceLocalStorageString } from '../../../../../ui/sources/auth/storage/deviceLocalStorage';
 import { BROKER_ENTRIES_PATH_V1 } from '@happier-dev/protocol/broker/brokerJobV1';
@@ -41,7 +43,7 @@ import type { ForwardManagedPluginWebhookOperation } from '@/app/api/socket/mana
 import { renewManagedSep3415WebhooksOnMachineOnline } from './sep3415WebhookIngress';
 import { registerHomeBrokerRoutes } from '@/app/api/routes/deployments/registerHomeBrokerRoutes';
 import { createPrivateDeploymentBroker } from '@/app/deployments/privateBroker/privateDeploymentBroker';
-import { createBrokerTestDatabase } from '@/app/deployments/privateBroker/privateBroker.testFixture';
+import { createBrokerTestDatabase, signBrokerSignerChange } from '@/app/deployments/privateBroker/privateBroker.testFixture';
 import { randomBytes, randomUUID } from "node:crypto";
 import tweetnacl from "tweetnacl";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -934,7 +936,7 @@ describe("SEP-3415 Broker Workflow permissions", () => {
                 expect(await db.automationRun.count({ where: { accountId: scope.accountId, triggerId: fixture.triggerId } })).toBe(4);
             }
 
-            const currentRevision = (await readConfig(true)).json().revision;
+            let currentRevision = (await readConfig(true)).json().revision;
             await workflows.update({ automationId: workflow.id, expectedRevision: workflow.templateVersion, patch: { enabled: false } });
             await sendHeldReplacement?.();
             expect((await storage.database.query(
@@ -951,6 +953,7 @@ describe("SEP-3415 Broker Workflow permissions", () => {
             expect(deleted).toMatchObject({ automationId: workflow.id, deleted: true });
             expect((await readConfig(true)).json().brokerVerifier.current.eventPermissions).toEqual([]);
 
+            const formerSeed = await withInstalledBrokerJobSigningSeed(authority, false, async (_homeId, seed) => Uint8Array.from(seed));
             const differentSecret = randomBytes(32);
             if (mode === 'plain') await writeDeviceLocalStorageString(
                 await plainInstalledBrokerSignerKey(scope.homeId, scope.accountId), encodeBase64(differentSecret, 'base64url'),
@@ -958,15 +961,29 @@ describe("SEP-3415 Broker Workflow permissions", () => {
             const lostAuthority = mode === 'plain' ? authority : {
                 ...authority, credentials: { token, secret: encodeBase64(differentSecret, 'base64url') },
             };
-            expect(await prepareInstalledBrokerWebhookVerifierWithdrawal(
+            // The service refuses a withdrawal by another key; the screen then asks before it removes the webhook here.
+            const withdrawWithLostKey = await prepareInstalledBrokerWebhookVerifierWithdrawal(
                 { ...installedAccount, authority: async () => lostAuthority }, replacement,
-            )).toBeNull();
+            );
+            expect(await withdrawWithLostKey?.()).toBe(false);
             await expect(enrollInstalledBrokerWebhookVerifier({ ...installedAccount, authority: async () => lostAuthority }, {
                 ...targetVerifier, revision: currentRevision, replaces: replacement,
             })).rejects.toMatchObject({ code: 'broker_signer_unavailable' });
-            if (mode === 'plain') await writeDeviceLocalStorageString(
-                await plainInstalledBrokerSignerKey(scope.homeId, scope.accountId), encodeBase64(signer, 'base64url'),
-            );
+            // Once the former key has handed its entries over, the next key renews the same webhook.
+            const nextAccount = { ...installedAccount, authority: async () => lostAuthority };
+            const nextSeed = await withInstalledBrokerJobSigningSeed(lostAuthority, false, async (_homeId, seed) => Uint8Array.from(seed));
+            if (!formerSeed || !nextSeed) throw new Error('Expected both signing keys on this device');
+            const change = await signBrokerSignerChange({ brokerId: scope.brokerId, homeId: scope.homeId, accountId: scope.accountId,
+                signingPublicKey: encodeBase64(await deriveAccountMlDsa65PublicKey(formerSeed), 'base64url'),
+                nextSigningPublicKey: encodeBase64(await deriveAccountMlDsa65PublicKey(nextSeed), 'base64url'), issuedAt: Date.now() },
+            async message => encodeBase64(await signAccountMlDsa65(message, formerSeed, randomBytes), 'base64url'));
+            const handedOver = await broker.app.inject({ method: 'POST', url: BROKER_ENTRIES_PATH_V1, payload: change,
+                headers: { authorization: `Bearer ${submitToken}` } });
+            expect(handedOver.statusCode, handedOver.body).toBe(200);
+            replacement = await enrollInstalledBrokerWebhookVerifier(nextAccount, {
+                ...targetVerifier, revision: currentRevision, replaces: replacement,
+            });
+            currentRevision = replacement.endpointRevision;
             const rawBody = Buffer.from(JSON.stringify(body));
             const timestamp = String(Math.trunc(now / 1000));
             const verifyAtBroker = (verifierEntryDigest: string) => {
@@ -986,7 +1003,7 @@ describe("SEP-3415 Broker Workflow permissions", () => {
             const verifiedAtOriginalPin = await verifyAtBroker(installed.entryDigest);
             expect(verifiedAtOriginalPin.statusCode, verifiedAtOriginalPin.body).toBe(200);
             // A Disconnect signed for the original pin ends the current key.
-            await withdrawInstalledBrokerWebhookVerifier(installedAccount, installed);
+            await withdrawInstalledBrokerWebhookVerifier(nextAccount, installed);
             expect((await readConfig(true)).json().brokerVerifier.current.entryDigest).toBe(replacement.entryDigest);
             const verifiedAfterWithdrawal = await verifyAtBroker(replacement.entryDigest);
             expect(verifiedAfterWithdrawal.statusCode, verifiedAfterWithdrawal.body).toBe(403);

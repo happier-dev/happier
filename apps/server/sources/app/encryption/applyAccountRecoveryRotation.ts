@@ -27,6 +27,7 @@ import { readAccountRecoveryHistoryInTx, readCurrentAccountPqBindingInTx, readRo
 import { acquireAccountSessionOwnerMetadataFenceInTx, AccountSessionOwnerMetadataFenceAccountNotFoundError } from './accountSessionOwnerMetadataFence';
 import { completeAccountContentRootUpgradeInTx } from './completeAccountContentRootUpgrade';
 import { publishSessionRecipientReadinessAfterTx } from './accountEncryptionCurrentness';
+import { adoptBrokerSignerChangeInTx, readConfirmedBrokerPermissions } from './brokerSignerChange';
 
 export class AccountRecoveryRotationRevisionConflict extends Error {}
 
@@ -129,7 +130,7 @@ async function applyAccountRecoveryRotationInTx(
         return challenge ? { status: 'challenge', challenge } : { status: 'challenge_unavailable' };
     }
 
-    const { challengeId, historyCapsule, passwordEnvelope, possessionSignature, signature } = request;
+    const { challengeId, historyCapsule, passwordEnvelope, possessionSignature, signature, brokerSignerChange } = request;
     const previousHistory = await readAccountRecoveryHistoryInTx(tx, current.proof);
     if (current.binding.v === 2 && !previousHistory) return { status: 'unavailable' };
     const incomingHistoryBytes = decodeBase64(historyCapsule, 'base64url');
@@ -167,11 +168,14 @@ async function applyAccountRecoveryRotationInTx(
         pqRecoveryRotationProofV1: { binding: facts, possessionSignature },
         pqRecoveryHistoryCapsule: incomingHistoryBytes,
     }, select: { id: true } });
+    await adoptBrokerSignerChangeInTx(tx, { accountId, change: brokerSignerChange, follows: true });
     // Pairing approvers re-check their signed credential under this same fence.
     await tx.authPairingSession.deleteMany({ where: { accountId, flow: 'direct_qr' } });
     await tx.accountAuthRequest.deleteMany({ where: { responseAccountId: accountId } });
     await tx.terminalAuthRequest.deleteMany({ where: { responseAccountId: accountId } });
-    await auth.revokeAllAccountCredentialsInTx(tx, accountId, { preserveEmbedSetup: true });
+    await auth.revokeAllAccountCredentialsInTx(tx, accountId, {
+        preserveEmbedSetup: true, confirmedBrokerPermissions: readConfirmedBrokerPermissions(brokerSignerChange),
+    });
     // The Q11 owner linearizes write-mode admission against the same Account fence.
     if (!await completeAccountContentRootUpgradeInTx(tx, accountId, undefined, 'recovery_rotation')) {
         throw new AccountRecoveryRotationRevisionConflict();

@@ -172,6 +172,48 @@ login public key. The Broker applies the existing outgoing-address rule and
 pins the host before authenticating. A legacy personal enrolment keeps its
 Home key until the first verified Broker connection succeeds.
 
+#### When an Account's signing key changes
+
+A new recovery key, and turning Account encryption on or off, change the key that
+the Broker checks. The old key signs one statement that names the Home, Broker,
+Account, both keys, the time, and the digests of the permissions the person kept.
+The Broker accepts it only from the old key and only if it is newer than the last
+one. In one transaction it seals the Account's entries again and moves the
+entries, rentals, permissions and the operator's right to the next key. From then
+on the old key signs nothing for them. An entry that the Broker can't open stays
+behind and is named, so that the person can connect it again.
+
+A permission stays usable if the statement names it and the next key signed its
+unchanged text. Every other live one is paused and refused with
+`broker_permission_unconfirmed`. Only the current key can allow it again, with a
+signature bound to the time of the last change. An earlier signature by a key that
+came back counts for nothing. Permissions that contain the former key, such as a
+scheduled cloud computer, need a new permission. Withdrawing a paused permission
+ends it for good. Standing permissions on a Team's or Home's entries stay in force,
+as when an administrator replaces their key. If a person replaces a key because
+somebody else may know it, they should open each Team or Home sign-in that they
+manage and remove permissions they don't recognize: the list shown during the
+change names only their own.
+
+The Broker keeps the last accepted statement for each Account and no list of old
+keys. The public Home route refuses the statement. It travels inside the request
+that replaces the recovery key or turns encryption on or off. The Home checks that
+it names the key that request commits, stores it in that transaction
+(`Account.brokerSignerChange`) and sends it right after. If the Broker can't be
+reached, the change stands and the Account's next Broker request sends the
+statement first. Until then encryption can't be turned on or off again. A new
+recovery key still can be made: if the App can't ask the Broker what it holds, the
+person may continue, and the old key signs a statement that keeps no permission.
+The Home stores it behind one that already waits. It sends them in order and stops
+at the first one the Broker hasn't decided. Until the Broker has the statement, the
+old key still signs for the sign-ins. If the old key holds nothing there, the
+Broker accepts the statement and changes nothing. A refusal is final: the Home
+deletes that statement and any behind it, returns the reason, and the sign-ins must be connected
+again. So must those that were connected on a device whose signing key isn't at
+hand, for example another computer of an Account without encryption. The earlier
+entry then stays with the Broker under its former key, so its access ends only at
+the provider. The App says so when the person removes such an account.
+
 #### Set up the private Broker
 
 1. **Create the database.** Use a dedicated PostgreSQL database on the isolation
@@ -274,6 +316,8 @@ Home key until the first verified Broker connection succeeds.
    - `HAPPIER_PRIVATE_DEPLOYMENT_BROKER_RENTAL_OPERATOR_SIGNING_PUBLIC_KEY` is the
      operator's base64url Account signing public key. It lets their provider entries
      serve other Accounts. Without it, provider entries serve their owners only.
+     When the operator's signing key changes through a signed change, the right goes
+     along and this value can stay. If the old key is lost, enter the new one here.
 6. **Start it under a supervisor.** With the [worker image](../apps/docs/content/docs/self-hosting/docker.mdx),
    for example:
 

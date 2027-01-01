@@ -286,6 +286,16 @@ export function createBoundUiConnectedAccountBroker(bound: Extract<ReturnType<ty
                 answer = await postEnrollment(prepared);
             }
         }
+        // The Broker holds the former entry under a key that this device doesn't have. The account gets one of its own.
+        if (!answer.ok && answer.errorCode === 'broker_signer_unavailable' && attempt.retry) {
+            const fresh = await attempt.retry();
+            if (fresh) {
+                prepared = fresh;
+                attempt = { prepared };
+                pending.set(request, attempt);
+                answer = await postEnrollment(prepared);
+            }
+        }
         if (!answer.ok) return { status: 'unavailable', code: answer.errorCode };
         const metadata = readConnectedAccountSettlementMetadata(request);
         const kept = { v: 1 as const, entryDigest: prepared.entryDigest, signedEntry: prepared.signedEntry };
@@ -679,6 +689,8 @@ export function createBoundUiConnectedAccountBroker(bound: Extract<ReturnType<ty
                 return await submit(withdrawal);
             } catch (error) {
                 const refusal = parseActionExecuteFailure(error);
+                // The Broker holds the entry under a key that this device doesn't have.
+                if (refusal?.errorCode === 'broker_signer_unavailable') return false;
                 if (refusal?.errorCode !== 'broker_credential_withdrawn') throw error;
                 const replacement = BrokerWithdrawalReplacementDetailsV1Schema.safeParse(refusal.details);
                 if (!replacement.success) throw error;

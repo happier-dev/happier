@@ -74,7 +74,10 @@ export function projectAccountTriggerRows(params: Readonly<{
     resolveMachineTitle?: (id: string) => string | null;
     /** The sets that say what an attached row's own steps are, are still being read. */
     setsPending?: boolean;
+    /** Triggers that wait for the person since their key changed. */
+    pausedTriggers?: ReadonlySet<string>;
 }>): readonly AccountTriggerRow[] {
+    const keyPause = (triggerId: string, on: boolean) => on && params.pausedTriggers?.has(triggerId) ? t('standingPermissions.pausedTitle') : null;
     if (params.attachedPage) {
         const setsById = new Map(params.sets.map(set => [set.automationId, {
             set, triggers: new Map(set.triggers.map(trigger => [trigger.id, trigger])),
@@ -93,9 +96,9 @@ export function projectAccountTriggerRows(params: Readonly<{
                 : clearRef ? { kind: 'workflow' as const, ref: clearRef } : undefined;
             // The page only lists an automation that holds its own steps: unread steps never make it a deleted workflow.
             const ownStepsUnread = !set && !target;
-            const sourceWarning = attachment.summary.kind === 'pluginEvent'
+            const sourceWarning = keyPause(attachment.triggerId, attachment.enabled) ?? (attachment.summary.kind === 'pluginEvent'
                 ? formatAutomationSourceSetupWarning(attachment.summary.sourceSetupRequired)
-                : set?.enabled && attachment.enabled ? presentSpendingLimitPause(set, attachment.triggerId, Date.now())?.text : null;
+                : set?.enabled && attachment.enabled ? presentSpendingLimitPause(set, attachment.triggerId, Date.now())?.text : null);
             return {
                 automationId: attachment.automationId,
                 triggerId: attachment.triggerId,
@@ -136,11 +139,11 @@ export function projectAccountTriggerRows(params: Readonly<{
         // what it runs leads and "Manual" is the quiet line (a legacy row keeps its own name).
         const leadsWithThen = trigger === null && !legacy;
         const off = set.turnOffPending !== true && (!set.enabled || trigger?.enabled === false);
-        const sourceWarning = trigger?.kind === 'pluginEvent'
+        const sourceWarning = (trigger && keyPause(trigger.id, !off)) ?? (trigger?.kind === 'pluginEvent'
             ? formatAutomationSourceSetupWarning(trigger.sourceSetupRequired)
                 ?? (off ? null : formatAutomationWebhookTerminationReason(trigger.webhookTerminationReason))
                 ?? formatAutomationSourceRemoval(trigger.sourceStatus)?.label
-            : trigger && !off ? presentSpendingLimitPause(set, trigger.id, Date.now())?.text : null;
+            : trigger && !off ? presentSpendingLimitPause(set, trigger.id, Date.now())?.text : null);
         return {
             automationId: set.automationId,
             triggerId: trigger?.id ?? null,

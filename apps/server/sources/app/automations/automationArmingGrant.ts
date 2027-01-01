@@ -918,9 +918,13 @@ export function retireSavedBrokerCheckInput(templateCiphertext: string): string 
     });
 }
 
-/** The caller holds the exclusive Account fence used by arming and erasure. */
+/**
+ * The caller holds the exclusive Account fence used by arming and erasure.
+ * `confirmedBrokerPermissions` are the digests the person kept when a new signing key takes over what the Broker holds.
+ * Their saved checks go on. The others are switched off and keep their sealed input, so they work again once allowed.
+ */
 export async function withdrawHostedEscrowArmsInTx(
-    tx: Tx, accountId: string, now: Date, scope: 'hosted_escrow' | 'account_change',
+    tx: Tx, accountId: string, now: Date, scope: 'hosted_escrow' | 'account_change', confirmedBrokerPermissions?: ReadonlySet<string>,
 ): Promise<void> {
     const where = heldStartArmsWhere(accountId, scope);
     const arms = await tx.automation.findMany({ where, select: { id: true }, orderBy: { id: 'asc' } });
@@ -940,9 +944,14 @@ export async function withdrawHostedEscrowArmsInTx(
         orderBy: { id: 'asc' },
     });
     for (const check of checks) {
-        const templateCiphertext = retireSavedBrokerCheckInput(check.templateCiphertext);
-        if (templateCiphertext === check.templateCiphertext) continue;
-        await tx.automation.update({ where: { id: check.id }, data: { templateCiphertext } });
+        if (confirmedBrokerPermissions) {
+            const pin = parseAutomationObservationOnlyDefinitionV1(check.templateCiphertext)?.brokerDelivery;
+            if (!pin?.input || confirmedBrokerPermissions.has(pin.permission.permissionDigest)) continue;
+        } else {
+            const templateCiphertext = retireSavedBrokerCheckInput(check.templateCiphertext);
+            if (templateCiphertext === check.templateCiphertext) continue;
+            await tx.automation.update({ where: { id: check.id }, data: { templateCiphertext } });
+        }
         await disableAutomationInTx(tx, { accountId, automationId: check.id });
         await invalidateCloudAutomationRunsInTx(tx, { accountId, automationId: check.id, now });
     }

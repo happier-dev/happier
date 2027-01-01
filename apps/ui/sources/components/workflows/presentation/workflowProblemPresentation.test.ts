@@ -241,6 +241,7 @@ describe('workflowProblemPresentation', () => {
     it.each([
         ['broker_signer_unavailable', 'workflows.bi.hostedBrokerSignerUnavailable'],
         ['broker_scope_mismatch', 'workflows.bi.hostedBrokerPackageInvalid'],
+        ['broker_permission_unconfirmed', 'standingPermissions.pausedProblem'],
     ])('keeps the Broker refusal visible after a failed Stop Action (%s)', (rawCode, message) => {
         const failure = normalizeWorkflowActionThrownError(
             actionError(rawCode), undefined, true, WORKFLOW_TRIGGER_UPDATE_ACTION_ID,
@@ -312,6 +313,7 @@ describe('workflowProblemPresentation', () => {
         ['cloud_runs_required', 'workflows.triggers.composerSentence.needsCloudRuns'],
         ['native_ssh_host_key_unavailable', 'pluginSurfaces.state.unreachable.title'],
         ['broker_operation_unavailable', 'workflows.triggers.custody.refusals.savedKeyUnusable'],
+        ['broker_permission_unconfirmed', 'standingPermissions.pausedProblem'],
         ['home_not_guest_reachable', 'managedMachines.creation.homeNotGuestReachable'],
         ['terms_acceptance_required', 'session.startFailure.cause.terms_acceptance_required'],
         ['manager_forbidden', 'sessionWork.putUnder.errors.forbidden'],

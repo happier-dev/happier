@@ -38,6 +38,7 @@ import { createBrokerRentalControl } from './privateBrokerRentalControl';
 import type { WorkflowRunSignInsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import { admitBrokerPress, type MaterializeBrokerPersonalSessionCredential } from './privateBrokerJobs';
 import { registerManualRentalCompletion } from './privateBrokerManualRental';
+import { readBrokerRentalOperatorKey } from './privateBrokerSignerChange';
 import { admitPrivateBrokerRentalEvent, admitPrivateBrokerRentalPerson, admitPrivateBrokerScheduledJob } from './privateBrokerPermissions';
 import { signBrokerReceipt } from './privateBrokerReceiptSigning';
 import { readAuthorizedRentalWorkflow, registerScheduledRentalCompletion } from './privateBrokerScheduledRental';
@@ -246,8 +247,8 @@ export function createPrivateBrokerRentalPress(store: Store, settings: BrokerRen
             let permissionResourceId = authority.permissionResourceId;
             if (!recovering) {
                 const teamId = entry.scope.settings.rentalTeamId;
-                const operator = terms.data.authority === 'operator'
-                    && entry.scope.ownerSigningPublicKey === settings.rentalOperatorSigningPublicKey;
+                const operator = terms.data.authority === 'operator' && entry.scope.ownerSigningPublicKey
+                    === await readBrokerRentalOperatorKey(store.pool, { brokerId: settings.brokerId, homeId }, settings.rentalOperatorSigningPublicKey);
                 if (terms.data.authority === 'team' && (typeof teamId !== 'string' || body.funding.teamId !== teamId)) {
                     return reply.code(403).send(brokerFailure('broker_signer_unavailable'));
                 }

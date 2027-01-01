@@ -82,6 +82,8 @@ export const AccountEncryptionCurrentnessResponseSchema = exactAnswerPart(lazyZo
   recipientEnvelopeReadiness: z.optional(AccountRecipientEnvelopeReadinessSchema),
   // The person's sealed choice behind a Plain mode, for their own devices. The Home stores it and can't read it.
   encryptionOffStatement: z.optional(AccountEncryptionOffCiphertextSchema),
+  // The Broker has not received the last change of the signing key: the former key still counts there.
+  brokerSignerChangeUndelivered: z.optional(z.literal(true)),
   // Only the authenticated Account's current public binding and independently pinned locator.
   signedXWingRecipient: z.optional(AccountPqCurrentBindingProofSchema),
   recipientEd25519Pk: z.optional(AccountPqEnrollmentFactsV1Schema.shape.ed25519Pk),

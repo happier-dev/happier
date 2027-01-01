@@ -55,6 +55,7 @@ import {
 } from './formatTriggerSummary';
 import { useSessionLifecycleScopeNames } from './useSessionLifecycleScopeNames';
 import { readOfflineTriggerEventName } from './readOfflineTriggerEventName';
+import { PausedPermissionLine } from '@/components/settings/account/standingPermissions/PausedPermissionLine';
 import { ScheduleLimitPause } from './ScheduleLimitPause';
 import { canLimitScheduleSpending, canLimitWhen, ScheduleSpendingLimit, type ScheduleLimit } from './ScheduleSpendingLimit';
 import { readTriggerScheduleHold } from './scheduleHoldPresentation';
@@ -720,10 +721,14 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                         ? <ScheduleSpendingLimit flush testID={testID} when={when} placement={runsOn?.sessionPlacement}
                             limit={row.spendingLimit} {...usage} onChange={(limit) => changeSpendingLimit(row, limit)} />
                         : undefined}
+                    {...(row.kind === 'saved' && props.set?.enabled && row.enabled ? { savedPause: <>
+                        <PausedPermissionLine testID={`${props.testIDPrefix}-trigger:${row.key}-key-pause`}
+                            automationId={props.set.automationId} triggerId={row.triggerId} accountLifetime={props.accountLifetime} />
+                        {savedSchedule ? <ScheduleLimitPause testID={`${props.testIDPrefix}-trigger:${row.key}-limit-pause`}
+                            set={props.set} triggerId={row.triggerId} accountLifetime={props.accountLifetime} onResumed={props.onRetry} /> : null}
+                    </> } : {})}
                     {...(savedSchedule ? { savedNextRunAt: props.set?.enabled ? readNextRunAt(row) : null,
                         savedScheduleHold: readTriggerScheduleHold(props.set, row.kind === 'saved' ? row.triggerId : null),
-                        ...(row.kind === 'saved' && props.set?.enabled && row.enabled ? { schedulePause: <ScheduleLimitPause testID={`${props.testIDPrefix}-trigger:${row.key}-limit-pause`}
-                            set={props.set} triggerId={row.triggerId} accountLifetime={props.accountLifetime} onResumed={props.onRetry} /> } : {}),
                         spentOnce: presentSpentOnceSchedule(row.trigger) } : {})}
                     {...(isViewOnlySubjectTrigger(row.trigger, when, edited !== undefined) ? { viewOnlySubject: true } : {})}
                     {...(row.kind === 'saved' && props.set && row.trigger.kind === 'pluginEvent'

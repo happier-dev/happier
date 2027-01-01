@@ -32,6 +32,14 @@ export async function readPlainInstalledBrokerSigningSeed(storageKey: string): P
     return encoded === null ? null : decodeSeed(encoded);
 }
 
+/** Turning encryption off gives the Plain Account a new signer. The one before it has handed everything on already. */
+export async function renewPlainInstalledBrokerSigningSeed(storageKey: string): Promise<Uint8Array | null> {
+    if (readInstalledBrokerClient() === null) return null;
+    const seed = getRandomBytes(32);
+    await writeDeviceLocalStorageString(storageKey, encodeBase64(seed, 'base64url'));
+    return seed;
+}
+
 export async function enrollPlainInstalledBrokerSigningSeed(storageKey: string, signal?: AbortSignal): Promise<Uint8Array> {
     if (readInstalledBrokerClient() === null) throw signerUnavailable();
     const encoded = await plainSignerEnrollment.run(storageKey, async pending => {

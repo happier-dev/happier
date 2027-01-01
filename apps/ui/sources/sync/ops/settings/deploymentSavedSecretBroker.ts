@@ -147,7 +147,7 @@ export async function consentDeploymentSavedSecretWithBroker(broker: SavedSecret
     const authority = await broker.authority();
     const prepared = await prepareInstalledBrokerEntry(authority, {
         brokerId, wrappingKey, secret: value,
-        previousOwnerSigningPublicKey: input.previous?.signedEntry.entry.ownerSigningPublicKey,
+        renews: Boolean(input.previous),
         entry: { entryVersion: 1, entryId: randomUUID(), ref,
             authenticationModeId: BROKER_SAVED_SECRET_AUTHENTICATION_MODE_V1, destination: null, settings: {} },
     });

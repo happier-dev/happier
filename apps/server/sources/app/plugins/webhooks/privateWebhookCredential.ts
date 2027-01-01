@@ -158,7 +158,7 @@ function selectWebhookVerifierEnrollment(
         // The provider and private verifier must continue to use the same enrolled secret.
         if (prior.repositoryRegistration) return;
         if (reference.verifierEntryDigest === (target.homeEntryDigest ?? entry.replaces)
-            && prior.signedVerifierEntry?.entry.ownerSigningPublicKey === entry.ownerSigningPublicKey
+            && prior.signedVerifierEntry
             && current.revision === endpoint.endpointRevision - 1) return 'replace';
         return;
     }

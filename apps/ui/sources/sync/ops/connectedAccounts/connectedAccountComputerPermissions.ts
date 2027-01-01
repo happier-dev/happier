@@ -74,12 +74,11 @@ export function createUiConnectedAccountComputerPermissions(input: Readonly<{
             && machine.access?.custodian.accountId === account.accountId && machine.access.accessState === 'ready'
             && !hasPermission(kept, machine.installationId, machine.installationMlDsa65PublicKey)));
         if (!remaining.length) return [];
-        const { ownerSigningPublicKey } = kept.signedEntry.entry;
         const encrypted = signer.encryptionMode !== 'plain' ? (await account.resolveAccountEncryption(signal)).encryption : null;
         const contentRoot = await encrypted?.copyCurrentAccountContentRoot();
         try {
             return await withInstalledBrokerJobSigningSeed(signer, false, async (homeId, seed) => {
-                if (encodeBase64(await deriveAccountMlDsa65PublicKey(seed), 'base64url') !== ownerSigningPublicKey) return [];
+                const accountMlDsa65Pk = encodeBase64(await deriveAccountMlDsa65PublicKey(seed), 'base64url');
                 const certified = await Promise.all(remaining.map(async machine => {
                     const expected = MachineInstallationBindingPayloadV1Schema.safeParse({
                         v: 1, homeId, accountId: account.accountId, machineId: machine.id, installationId: machine.installationId,
@@ -94,7 +93,7 @@ export function createUiConnectedAccountComputerPermissions(input: Readonly<{
                     if (machine.id.startsWith(MANAGED_GUEST_MACHINE_ID_PREFIX)) return null;
                     if (machine.installationBinding?.v === 1) {
                         const binding = await verifyMachineInstallationBindingV1({ binding: machine.installationBinding,
-                            expected: expected.data, accountMlDsa65Pk: ownerSigningPublicKey });
+                            expected: expected.data, accountMlDsa65Pk });
                         if (binding?.v === 1) return binding;
                     }
                     const own = contentRoot && readOwnMachineExecutorKeyPinV1({ homeId, accountId: account.accountId, contentRoot, machine });

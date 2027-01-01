@@ -10,11 +10,16 @@ import { Modal } from '@/modal';
 import { t } from '@/text';
 import { fetchAccountSecurity } from '@/sync/api/auth/accountSecurity';
 import { areServerProfileIdentifiersEquivalent, getActiveServerSnapshot } from '@/sync/domains/server/serverProfiles';
+import { isAbortError } from '@/sync/http/abortError';
 import type { ServerFetch } from '@/sync/http/client';
 import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
+import { bindUiBrokerAccount } from '@/sync/ops/connectedAccounts/connectedAccountBroker';
 import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
 import { accountSecurityProjectionScopeKey, getLastKnownAccountSecurityProjection, readAccountSecurityProjection } from './accountSecurityProjectionStore';
 import { AccountRecoveryRotationError, prepareAccountRecoveryKeyRotation } from './prepareAccountRecoveryKeyRotation';
+import { chooseStandingPermissions } from './standingPermissions/chooseStandingPermissions';
+import { describeKeyChangeOutcome } from './standingPermissions/describeKeyChangeOutcome';
+import { readSavedSignIns, type SavedSignIns } from './standingPermissions/savedSignInNames';
 import { readFocusedHomeUnlockAddress, withLocalHomeRecoveryKey } from './useRecoveryKeyDisclosure';
 
 const cancelled = { ok: true, result: { status: 'cancelled' } } as const;
@@ -58,6 +63,7 @@ export async function rotateAccountRecoveryKeyOnClient(
         const localKey = isLegacyAuthCredentials(account.credentials) ? account.credentials : null;
         if (projection.recoveryKeyRotation !== 'available' || (!email && !localKey)) return refuse('not_found');
 
+        const broker = bindUiBrokerAccount(account, operation.signal);
         return await new Promise<ActionExecuteResult>(resolve => {
             let modalId: string | undefined;
             let saving = false;
@@ -80,11 +86,32 @@ export async function rotateAccountRecoveryKeyOnClient(
                 abort();
                 return;
             }
+            // Read while the person is still signed in: the result names them after every sign-in has ended.
+            let signIns: Promise<SavedSignIns> | undefined;
+            const readSignIns = () => signIns ??= readSavedSignIns(account, operation.signal).catch(() => new Map());
+            let stopped = false;
             const prepare = async (backup: string, password: Parameters<typeof prepareAccountRecoveryKeyRotation>[0]['password']) => {
                 try {
                     const candidate = await prepareAccountRecoveryKeyRotation({ request, currentBackup: backup, password,
-                        homeId: audience.serverIdentityId, homeOrigin: audience.origin, accountId: account.accountId });
+                        homeId: audience.serverIdentityId, homeOrigin: audience.origin, accountId: account.accountId,
+                        ...(broker.kind === 'bound' ? {
+                            broker: broker.broker,
+                            chooseBrokerPermissions: async permissions => {
+                                const names = await readSignIns();
+                                return isCurrent() ? await chooseStandingPermissions({
+                                    permissions, signIns: names, lifetime: account.accountLifetime, signal: operation.signal,
+                                }) : null;
+                            },
+                            continueWithoutBroker: async () => {
+                                if (!isCurrent()) return false;
+                                const goOn = await Modal.confirm(t('standingPermissions.rotateUnreachableTitle'), t('standingPermissions.rotateUnreachableBody'),
+                                    { cancelText: t('common.cancel'), confirmText: t('standingPermissions.continueAnyway'), destructive: true });
+                                stopped = !goOn;
+                                return goOn && isCurrent();
+                            },
+                        } : {}) });
                     if (!isCurrent()) return finish(cancelled);
+                    if (broker.kind === 'bound') void readSignIns();
                     backupPresented = true;
                     const dismissBackup = () => { if (!saving) dismiss(); };
                     modalId = Modal.show({
@@ -98,7 +125,14 @@ export async function rotateAccountRecoveryKeyOnClient(
                                 saving = true;
                                 try {
                                     const completed = await completeApiTokenSettingsSignOutEverywhere({
-                                        signOutEverywhere: candidate.commit,
+                                        signOutEverywhere: async () => {
+                                            const committed = await candidate.commit();
+                                            const notice = committed === true ? null : await describeKeyChangeOutcome(committed, readSignIns);
+                                            // The person is signed out next, so this is where they can still read it.
+                                            if (notice) await Modal.alertAsync(t('standingPermissions.keyReplacedTitle'),
+                                                `${notice.message}\n\n${t('standingPermissions.signInFirst')}`);
+                                            return true;
+                                        },
                                         logout: auth.logout,
                                         replace: openRoute,
                                     });
@@ -113,7 +147,7 @@ export async function rotateAccountRecoveryKeyOnClient(
                     });
                     if (!modalId) finish(refuse('target_unavailable'));
                 } catch (error) {
-                    finish(isCurrent() ? rotationFailure(error) : cancelled);
+                    finish(isCurrent() && !stopped && !isAbortError(error) ? rotationFailure(error) : cancelled);
                 }
             };
             if (email) {

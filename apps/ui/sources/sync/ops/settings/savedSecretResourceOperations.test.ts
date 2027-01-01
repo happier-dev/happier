@@ -3891,8 +3891,14 @@ describe('Saved Secret operations through their real Account and Action owners',
         const installedPin = vi.spyOn(appConfig, 'loadAppConfig').mockReturnValue({ ...config, happierCloudBrokerPin: undefined });
         const confirmDeletion = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(false).mockResolvedValueOnce(true);
         const options = { scope: account.scope, resourceId, expectedRevision, expectedSettingsVersion: 7, confirmDeletion };
+        let refusedWithdrawals = 0;
         account.setEffect((path, body) => {
             expect(path).toBe(SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.delete']);
+            if (body && typeof body === 'object' && 'brokerWithdrawal' in body) {
+                // The App signs with the key it has. Only the service knows whether that key took the entry over.
+                refusedWithdrawals += 1;
+                return Response.json({ ok: false, errorCode: 'broker_signer_unavailable', error: 'broker_signer_unavailable' }, { status: 403 });
+            }
             expect(body).toMatchObject({ resourceId, expectedRevision, removeWithoutBrokerWithdrawal: true });
             expect(body).not.toHaveProperty('brokerWithdrawal');
             account.resources.delete(resourceId);
@@ -3906,13 +3912,17 @@ describe('Saved Secret operations through their real Account and Action owners',
             expect(account.writes).toEqual([]);
             expect(account.resources.has(resourceId)).toBe(true);
             installedPin.mockReturnValue(pinnedConfig);
-            expect(await updateSavedSecretResource({ scope: account.scope, resourceId, expectedRevision,
-                nextValue: 'replacement-credential', decryptDataKeyEnvelope: async () => key.slice(),
-            })).toMatchObject({ ok: false, failure: { code: 'broker_signer_unavailable' } });
-            expect(account.writes).toEqual([]);
+            if (mode === 'plain') {
+                expect(await updateSavedSecretResource({ scope: account.scope, resourceId, expectedRevision,
+                    nextValue: 'replacement-credential', decryptDataKeyEnvelope: async () => key.slice(),
+                })).toMatchObject({ ok: false, failure: { code: 'broker_signer_unavailable' } });
+                expect(account.writes).toEqual([]);
+            }
             expect(await deleteSavedSecretResource(options)).toMatchObject({ ok: false });
             expect(confirmDeletion).toHaveBeenLastCalledWith(expect.objectContaining({ brokerWithdrawalUnavailable: true }));
-            expect(account.writes).toEqual([]);
+            expect(refusedWithdrawals).toBe(mode === 'plain' ? 0 : 1);
+            expect(account.resources.has(resourceId)).toBe(true);
+            account.writes.length = 0;
             installedPin.mockReturnValue({ ...config, happierCloudBrokerPin: undefined });
             expect(await deleteSavedSecretResource(options)).toEqual({ ok: true });
             expect(confirmDeletion).toHaveBeenLastCalledWith(expect.objectContaining({ brokerWithdrawalUnavailable: true }));

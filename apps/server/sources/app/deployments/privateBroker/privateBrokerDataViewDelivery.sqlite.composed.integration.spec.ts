@@ -14,7 +14,7 @@ import { SHARED_SAVED_SECRET_ACTION_PATHS_V1 } from '@happier-dev/protocol/accou
 import { sealSavedSecretResourceStoredContentV1, SavedSecretResourceStoredContentV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import {
     BROKER_JOBS_PATH_V1, BROKER_WITHDRAW_ENTRY_PATH_V1, BROKER_SAVED_SECRET_AUTHENTICATION_MODE_V1,
-    BROKER_BINARY_CONTENT_TYPE_V1, HOME_BROKER_ENTRIES_PATH_V1, HOME_BROKER_JOBS_PATH_V1,
+    BROKER_BINARY_CONTENT_TYPE_V1, BROKER_ENTRIES_PATH_V1, HOME_BROKER_ENTRIES_PATH_V1, HOME_BROKER_JOBS_PATH_V1,
     createBrokerPressSigningInputV1, deriveBrokerDataViewDeliverySchedulePressOperationIdV1, encodeBrokerBinaryHeaderV1,
     type BrokerDataViewDeliverySchedulePressV1, type BrokerPressV1,
 } from '@happier-dev/protocol/broker/brokerJobV1';
@@ -95,7 +95,7 @@ import { createEphemeralTlsServerFixture } from '../../../../../../packages/test
 import { prepareInstalledBrokerEntry, prepareInstalledBrokerWithdrawal, verifyInstalledBrokerWithdrawalReceipt, withInstalledBrokerJobSigningSeed } from '../../../../../ui/sources/sync/ops/actions/actionAccountAutomationArming';
 import { prepareInstalledBrokerPermission, signInstalledBrokerPermissionWithdrawal } from '../../../../../ui/sources/sync/ops/actions/actionBrokerSchedulePermission';
 
-import { createBrokerTestDatabase } from './privateBroker.testFixture';
+import { createBrokerTestDatabase, signBrokerSignerChange } from './privateBroker.testFixture';
 
 const historyRouter = vi.hoisted(() => ({ push: vi.fn<(href: unknown) => void>() }));
 vi.mock('expo-router', async () => {
@@ -2123,16 +2123,26 @@ it.each([
             await runDue(analyticsAutomation, originalDueAt, 'succeeded');
             expect(retainedJobs.get(approval.ref.permissionId)).toMatchObject({ ok: true });
 
+            const change = await withInstalledBrokerJobSigningSeed(analyticsAuthority, false, (_homeId, seed) => signBrokerSignerChange({
+                brokerId, homeId, accountId, issuedAt: Date.now(),
+                signingPublicKey: enrollment.permission.privateAnalytics.signingPublicKey,
+                nextSigningPublicKey: rotatedApproval.enrollment.permission.privateAnalytics.signingPublicKey,
+            }, async bytes => encodeBase64(await signAccountMlDsa65(bytes, seed, randomBytes), 'base64url')));
+            if (!change) throw new Error('Expected the former Account key to sign the change');
+            const moved = await broker.app.inject({ method: 'POST', url: BROKER_ENTRIES_PATH_V1, payload: change,
+                headers: { authorization: `Bearer ${home.envBase.HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN}` } });
+            expect.soft(moved.statusCode, `The service accepts the change: ${moved.body}`).toBe(200);
+
             const nextStartsAt = originalDueAt + analyticsCadence;
             const { input: replacementInput, approval: replacement } = await analyticsApproval(analyticsEnvironment, {
-                answerKey: replacementAnswerKey,
+                answerKey: replacementAnswerKey, signer: rotatedAuthority,
                 replaces: approval.ref, triggerRevision: nextAnalyticsRevision, startsAt: nextStartsAt,
             });
             if (!replacement || !('privateAnalytics' in replacement.enrollment.permission) || !replacement.enrollment.permission.privateAnalytics) {
-                throw new Error('Expected the original Account key to sign the Analytics replacement');
+                throw new Error('Expected the next Account key to sign the Analytics replacement');
             }
             expect(replacement.enrollment.permission.privateAnalytics.signingPublicKey)
-                .toBe(enrollment.permission.privateAnalytics.signingPublicKey);
+                .not.toBe(enrollment.permission.privateAnalytics.signingPublicKey);
             const staged = await post(HOME_BROKER_PERMISSIONS_PATH_V1, replacement.enrollment);
             expect(staged.statusCode, staged.body).toBe(201);
             const editedAnalytics = await api.inject({
