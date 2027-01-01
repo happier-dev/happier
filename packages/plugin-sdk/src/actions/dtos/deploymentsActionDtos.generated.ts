@@ -629,8 +629,8 @@ export type DeploymentsActionInputById = {
             providerAccountId: string;
             providerEnvironment: ActionDtoShape_0f6ad4f0c125ff07;
             credentialRef: ActionDtoShape_d1bd0ffea13a85f9;
-            credentialPrincipal: ActionDtoShape_0e062fe544bda702;
             resourceName: string;
+            credentialPrincipal: ActionDtoShape_0e062fe544bda702;
             repository?: ActionDtoShape_49531d7a13e3a6bb;
             targetLinkId?: undefined;
             expectedTargetLinkRevision?: undefined;

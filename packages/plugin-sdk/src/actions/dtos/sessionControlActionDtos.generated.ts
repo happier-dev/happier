@@ -64,7 +64,8 @@ export type SessionControlActionInputById = {
         sessionId: string;
         serverId: string;
         expectedMetadataRevision: number;
-        approvalProfileId: null | string;
+        approvalProfileId?: null | string | undefined;
+        approvalInvolvement?: 'ask' | 'imp' | 'own' | undefined;
     };
     readonly "session.coordinator.enable": {
         roleId: string;
