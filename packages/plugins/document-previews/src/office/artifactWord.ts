@@ -18,7 +18,17 @@ function bodyVersion(revision: string) {
     return version;
 }
 
-export async function readWordArtifact(context: PluginInvocationContext, artifactId: string, revision?: string) {
+/** Written out: the built package's declarations can't name the edition facts on their own. */
+type OpenedWordArtifact = {
+    artifact: NonNullable<Awaited<ReturnType<typeof readOfficeArtifactRevision>>>;
+    bytes: Uint8Array;
+    mime: string;
+    edition: ArtifactBodyEditionFactsV1 | undefined;
+};
+
+export async function readWordArtifact(
+    context: PluginInvocationContext, artifactId: string, revision?: string,
+): Promise<OpenedWordArtifact> {
     let bytes: Uint8Array | undefined;
     let edition: ArtifactBodyEditionFactsV1 | undefined;
     const { artifact } = completed(await context.services.actions.execute('artifact.get', {
