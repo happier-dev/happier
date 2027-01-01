@@ -215,7 +215,7 @@ describe('WorkflowRunStepsEditor', () => {
             admission: { kind: 'user' },
             effects: { resolveTargetAvailability: async () => true },
             context: {
-                source: { kind: 'inline' }, inputs: { tries: 9, duration: 60_000 }, machineId,
+                source: { kind: 'inline' }, metadata: { title: 'Open day' }, inputs: { tries: 9, duration: 60_000 }, machineId,
                 executionTarget: { kind: 'detached_run' },
                 workspaceTarget: { project: { machineId, directory: '/repo', checkoutRootPath: '/repo' } },
                 origin: { kind: 'direct' }, authorization: { principal: { kind: 'host' } },
@@ -333,9 +333,26 @@ describe('WorkflowRunStepsEditor', () => {
             expect.objectContaining({ blockId: 'timed', loopLimits: { maxIterations: 9, maxElapsedMs: 120_000 } }),
             expect.objectContaining({ blockId: 'untimed', loopLimits: { maxIterations: 3 } }),
         ]) });
+        expect(screen.getTextContent()).toContain('Open day');
         await vi.waitFor(() => expect(screen.findByTestId(`${P}-timed-edited`)).not.toBeNull());
         expect(screen.findByTestId(`${P}-untimed-edited`)).not.toBeNull();
         expect(screen.findByTestId(`${P}-save`)).toBeNull();
+    });
+
+    it('refuses to save an unreadable step time limit after its settings close', async () => {
+        boundary.window = { width: 390, height: 844 };
+        serve({ run: { revision: 4, definition: definition() }, answer: () => ({ kind: 'invalid_input' }) });
+        const screen = await open();
+        await screen.pressByTestIdAsync(`${P}-step-write-open`);
+        await screen.pressByTestIdAsync(`${P}-step-io-tabs:settings`);
+        const timeout = `${P}-inspector-timeout`;
+        await act(async () => { screen.changeTextByTestId(timeout, '20'); });
+        expect(screen.findByTestId(`${timeout}.error`)).not.toBeNull();
+        await screen.pressByTestIdAsync(`${P}-step-io-close`);
+        await save(screen);
+        expect(sent()).toEqual([]);
+        const reason = t('workflows.issue.fieldInvalid', { field: t('workflows.editor.timeoutTitle') });
+        expect(screen.getTextContent()).toContain(`Write notes · ${reason}`);
     });
 
     it('lets an Action that has not begun change how long it may take, and only that kind of thing', async () => {

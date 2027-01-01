@@ -782,13 +782,13 @@ export function readWorkflowCommandFacts(draft: WorkflowEditorDraft, validation:
         draft, validation, targetResolved: input.targetResolved,
         ...(input.runPending === undefined ? {} : { pending: input.runPending }),
     });
-    // A Run may contain problems outside the fields it accepts. Only the open loop limits share the authoring Save gate.
+    // A Run may contain problems outside the fields it accepts. Only the open limits share the authoring Save gate.
     const runLimitIssue = input.runStep === undefined ? undefined : validation.issues.find(issue => {
         if (issue.severity !== 'error') return false;
-        const match = /\/repetition\/(maxIterations|maxElapsedMs)(?:\/|$)/.exec(issue.path);
+        const match = /\/repetition\/(maxIterations|maxElapsedMs)(?:\/|$)|\/(timeoutMs)$/.exec(issue.path);
         if (match === null) return false;
         const blockId = resolveWorkflowIssueBlockId(draft, issue);
-        const field = match[1] === 'maxIterations' ? 'maxIterations' : 'maxElapsedMs';
+        const field = match[1] === 'maxIterations' ? 'maxIterations' : match[1] === 'maxElapsedMs' ? 'maxElapsedMs' : 'timeLimit';
         return blockId !== null && input.runStep?.(blockId)?.openFields?.has(field) === true;
     });
     const saveValidation = input.documentEditable ? validation : runLimitIssue === undefined ? null : {

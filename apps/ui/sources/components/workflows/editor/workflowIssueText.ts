@@ -55,7 +55,9 @@ export function formatWorkflowIssueText(
         const field = workflowInput ?? (inputKey !== undefined && !/^\d+$/u.test(inputKey) ? inputKey
             : [...segments].reverse().find((segment) => !/^\d+$/u.test(segment) && !STRUCTURAL_SEGMENTS.has(segment)));
         if (field !== undefined) {
-            const label = formatWorkflowFieldLabel(field, inputKey === undefined ? undefined : readActionFieldTitle(draft, issue, field));
+            const label = inputKey === undefined && last === 'timeoutMs'
+                ? t('workflows.editor.timeoutTitle')
+                : formatWorkflowFieldLabel(field, inputKey === undefined ? undefined : readActionFieldTitle(draft, issue, field));
             return issue.code === 'missing_required_input'
                 ? t('workflows.issue.fieldMissing', { field: label })
                 : t('workflows.issue.fieldInvalid', { field: label });

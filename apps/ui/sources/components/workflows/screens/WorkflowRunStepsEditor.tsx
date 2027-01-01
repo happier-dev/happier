@@ -37,6 +37,7 @@ import { useWorkflowEditorHistory } from '../editor/useWorkflowEditorHistory';
 import type { WorkflowSaveConflict, WorkflowSaveStatusState } from '../editor/WorkflowSaveStatus';
 import { describeWorkflowRunState } from '../presentation/workflowLifecyclePresentation';
 import { formatWorkflowProblemMessage } from '../presentation/workflowProblemPresentation';
+import { presentWorkflowRunTitle, resolveWorkflowRunDisplayName } from '../presentation/workflowRunDisplayName';
 import { readWorkflowStepEdits, useWorkflowStepEditLabels } from '../run/workflowStepEdits';
 import { WorkflowAccountLifetimeProvider } from '../workflowAccountScope';
 import { useWorkflowAuthoringHost } from './useWorkflowAuthoringHost';
@@ -166,7 +167,13 @@ function OpenedStepsEditor(props: Readonly<{
 }>): React.ReactElement {
     const { runId, lifetime, opened, actions } = props;
     const { editor, detail } = opened;
-    const name = detail.displayMetadata?.title ?? t('workflows.run.untitled');
+    const { title: name } = presentWorkflowRunTitle(
+        resolveWorkflowRunDisplayName(
+            detail.displayMetadata === undefined ? undefined : { kind: 'available', value: detail.displayMetadata },
+            detail.acceptedContext,
+        ),
+        { pending: false, state: detail.run.state },
+    );
     const draftOf = (definition: WorkflowDefinitionV1) => buildWorkflowEditorDraftFromDefinition({ draftId: `run-steps:${runId}`, name, definition });
     /** The revision these edits stand on: the newest one, until there is something of the person's own to keep. */
     const [base, setBase] = React.useState(() => readEditorBase(editor));
