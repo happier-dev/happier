@@ -70,7 +70,7 @@ export async function recordSubscriberPeriodInTx(
     });
 }
 
-/** Rebase a Restore that backdated the recipient to the Store's original purchase month. */
+/** Rebase a Restore that backdated the recipient before the month it observed the purchase. */
 export async function settleTransferredSubscriberPeriodInTx(
     tx: Tx, accountId: string, purchase: NonNullable<PaidSubscriptionFacts['plan']>, observedAt: Date,
 ): Promise<Date> {
@@ -79,11 +79,12 @@ export async function settleTransferredSubscriberPeriodInTx(
     const restored = await tx.planSubscriberPeriod.findFirst({
         where: {
             subjectKind: 'account', subjectId: accountId, planId: purchase.planId,
-            startedMonth, startedByChange: false, recordedMonth: { gt: startedMonth, lte: monthOf(observedAt)! },
+            startedMonth: { gte: startedMonth }, startedByChange: false, recordedMonth: { gt: startedMonth, lte: monthOf(observedAt)! },
         },
-        select: { id: true, recordedMonth: true },
+        orderBy: [{ recordedMonth: 'desc' }, { startedMonth: 'desc' }],
+        select: { id: true, startedMonth: true, recordedMonth: true },
     });
-    if (!restored) return observedAt;
+    if (!restored?.startedMonth || restored.startedMonth >= restored.recordedMonth) return observedAt;
     await tx.planSubscriberPeriod.update({
         where: { id: restored.id }, data: { startedMonth: restored.recordedMonth }, select: { id: true },
     });

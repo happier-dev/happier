@@ -3,6 +3,9 @@ import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 
 import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
+import { buildOperatorEconomicsGroupCsv } from "@/app/economics/operatorEconomicsCsv";
+import { readOperatorEconomicsAnalysis } from "@/app/economics/operatorEconomicsAnalysis";
+import { createAccountTokenForTests } from "@/testkit/lightSqliteHarness";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { createDatabaseIntegrationHarness } from "@/testkit/databaseIntegrationHarness";
@@ -216,5 +219,103 @@ it("keeps a Supporter number after a yearly refund when an earlier own renewal h
     } finally {
         vi.useRealTimers();
         await app.close();
+    }
+}, 120_000);
+
+function transferFixture() {
+    const { app, snapshots, send } = createStore();
+    const dates = [
+        new Date("2026-01-15T00:00:00Z"),
+        new Date("2026-02-15T00:00:00Z"),
+        new Date("2026-03-15T00:00:00Z"),
+        new Date("2026-04-15T00:00:00Z"),
+    ] as const;
+    const transactions = [randomUUID(), randomUUID(), randomUUID()] as const;
+    const snapshot = (month: 0 | 1 | 2, refunded = false, cancelled = false) => {
+        const value = subscriber(monthlyProduct, dates[0], dates[month], dates[month + 1]!, refunded);
+        Object.assign(value.subscriptions[monthlyProduct]!, { store_transaction_id: transactions[month] });
+        if (cancelled) Object.assign(value.subscriptions[monthlyProduct]!, { unsubscribe_detected_at: dates[month].toISOString() });
+        return value;
+    };
+    const notice = async (type: "INITIAL_PURCHASE" | "RENEWAL" | "CANCELLATION" | "REFUND_REVERSED", month: 0 | 1 | 2, accountId: string) => {
+        const refund = type === "CANCELLATION";
+        const transaction = transactions[month];
+        await send({
+            ...receipt(monthlyProduct, transactions[0], transaction, dates[month], dates[month + 1]!, refund ? -4 : 4),
+            id: transaction + ":" + type, type, app_user_id: accountId, event_timestamp_ms: Date.now(),
+            ...(refund ? { cancel_reason: "CUSTOMER_SUPPORT" } : {}),
+        });
+    };
+    const buy = async (month: 0 | 1 | 2, accountId: string) => {
+        vi.setSystemTime(dates[month]);
+        snapshots.set(accountId, snapshot(month));
+        await notice(month === 0 ? "INITIAL_PURCHASE" : "RENEWAL", month, accountId);
+    };
+    const transfer = (from: string, to: string) =>
+        send({ type: "TRANSFER", transferred_from: [from], transferred_to: [to] });
+    const restore = async (id: string) => {
+        const token = await createAccountTokenForTests(id, { kind: "account", authority: "present_user" });
+        const response = await app.inject({
+            method: "POST", url: "/v1/billing/refresh", headers: { authorization: "Bearer " + token }, payload: {},
+        });
+        expect(response.statusCode, response.body).toBe(200);
+    };
+    const record = (accountId: string) => db.supporterRecord.findUnique({ where: { accountId } });
+    const cash = () => db.billingRevenueEntry.findMany({
+        where: { providerTransactionId: { in: [...transactions] } }, orderBy: { id: "asc" },
+        select: { accountId: true, grossCents: true, netCents: true, relatedEntryId: true },
+    });
+    return { app, snapshots, send, snapshot, dates, buy, notice, transfer, restore, record, cash };
+}
+
+async function newTransferAccounts() {
+    const account = () => db.account.create({ data: { publicKey: randomUUID() }, select: { id: true } });
+    return Promise.all([account(), account()]);
+}
+
+it.each(["Restore first", "notice first"])("preserves February subscriber history on a return transfer with %s", async order => {
+    const [a, b] = await newTransferAccounts();
+    const store = transferFixture();
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+        await store.buy(0, a.id);
+        const original = await store.record(a.id);
+        vi.setSystemTime(new Date("2026-02-10T00:00:00Z"));
+        store.snapshots.delete(a.id);
+        store.snapshots.set(b.id, store.snapshot(0));
+        await store.transfer(a.id, b.id);
+        await store.buy(1, b.id);
+        vi.setSystemTime(new Date("2026-03-10T00:00:00Z"));
+        const february = async () => {
+            const report = await readOperatorEconomicsAnalysis({ view: "byPlan", fromDay: "2026-02-01", toDay: "2026-04-01" }, env);
+            if (report.view !== "byPlan") throw new Error("Expected analysis by plan");
+            return {
+                month: report.subscriptions?.months.find(row => row.month === "2026-02"),
+                csv: buildOperatorEconomicsGroupCsv(report).split("\n").filter(line => line.includes(",2026-02,account,")),
+            };
+        };
+        const before = await february();
+        const cash = await store.cash();
+        expect(cash).toHaveLength(2);
+        store.snapshots.delete(b.id);
+        store.snapshots.set(a.id, store.snapshot(1));
+        if (order === "Restore first") await store.restore(a.id);
+        await store.transfer(b.id, a.id);
+        await store.transfer(b.id, a.id);
+        await store.restore(a.id);
+
+        expect(await store.cash()).toEqual(cash);
+        expect(await store.record(b.id)).toBeNull();
+        expect(await store.record(a.id)).toMatchObject({ number: original?.number, revokedAt: null });
+        expect(await february()).toEqual(before);
+        expect(await db.planSubscriberPeriod.findMany({
+            where: { subjectId: a.id }, orderBy: { recordedMonth: "asc" },
+        })).toMatchObject([
+            { startedMonth: "2026-01", endedMonth: "2026-02" },
+            { startedMonth: "2026-03", endedMonth: null },
+        ]);
+    } finally {
+        vi.useRealTimers();
+        await store.app.close();
     }
 }, 120_000);
