@@ -39,7 +39,7 @@ import { useVersionEffect } from './useVersionEffect';
 import { VersionFigure } from './VersionFigure';
 import { shareLine, VersionLanes, type VersionLaneLine } from './VersionLanes';
 import { VersionEffectLine, VersionNotes, type VersionNote } from './VersionNotes';
-import { audienceWords, changeTitle, takingPartWords, testLeavesSomeOut, versionLetter, versionTestRuns } from './versionWords';
+import { audienceWords, changeTitle, testLeavesSomeOut, testTakingPartWords, versionLetter, versionTestRuns } from './versionWords';
 import { joinList } from '@/utils/text/joinList';
 
 const formatDay = testDayWords;
@@ -220,7 +220,7 @@ export const DeploymentTestView = React.memo(function DeploymentTestView({ chang
         : kept ? more ? t('visitorVersions.moreIfItStays', more) : answer?.description
         : choose ? [answer?.description ?? (test.countedCloseUnavailable ? closeWords(test.countedCloseRefusal) : null), keepsUntil !== null ? t(canChoose ? 'visitorVersions.overKeepsVersions' : 'visitorVersions.overKeepsToEnd', { end: formatDay(keepsUntil), version: today }) : canChoose ? t('visitorVersions.overUntilYouChoose', { version: today }) : null].filter(Boolean).join(' ')
         : (running || planned) && test ? [testProgressWords(test, version.serving, nowMs, false, roundsApart(version).length > 0) ?? t('visitorVersions.startedAt', { when: formatMoment(test.startedAtMs ?? version.changedAtMs, nowMs) }),
-            takingPartWords(test, test.groups)].filter(Boolean).join(' ')
+            testTakingPartWords(version)].filter(Boolean).join(' ')
         : stopped ? ran && reading ? t('visitorVersions.stoppedAfter', { ...ran, version: today }) : t('visitorVersions.stoppedLine', { when: formatMoment(test?.endedAtMs ?? version.changedAtMs, nowMs), version: today })
             : t('visitorVersions.readyLine');
     const notes: VersionNote[] = [];
@@ -271,6 +271,9 @@ export const DeploymentTestView = React.memo(function DeploymentTestView({ chang
     const perWeek = React.useMemo(() => reading ? visitorsPerWeek(reading.comparison) : null, [reading]);
     // Beside the days that have come: how long new visitors come in.
     const days = test?.startedAtMs && test.newVisitorsUntilMs ? Math.max(1, Math.round((test.newVisitorsUntilMs - test.startedAtMs) / 86_400_000)) : 0;
+    // The ruler needs no numbers: its dates are known from the start.
+    const cohorts = begun ? [] : reading?.comparison.cohorts ?? [];
+    const firstDayMs = !running || !(cohorts.length > 0 || test?.newVisitorsUntilMs || (reading && begun)) ? null : test?.startedAtMs ?? cohorts[0]?.at ?? null;
     const steps = testSteps(links);
     const making = steps.includes('hidden') ? links.some((link) => link.kind === 'release') ? 'hidden' as const : 'built' as const : 'ready' as const;
     const grid = React.useMemo(() => phone && over ? [originalId, ...(aboutId === null ? [] : [aboutId])] : undefined, [aboutId, originalId, over, phone]);
@@ -340,7 +343,7 @@ export const DeploymentTestView = React.memo(function DeploymentTestView({ chang
                         </View>
                     ) : null}
                     <VersionLanes testID="visitor-test.version" choices={choices} shares={percents} arriving={arriving} active={takesNew} line={line} weights={weights} winnerId={winnerId} replaced={kept !== null && !kept.original} below={below} foot={designLink} perWeek={perWeek} grid={grid} onOpen={setOpenId} openId={openId} />
-                    {reading && running && (begun || reading.comparison.cohorts.length > 0) ? <TestDays cohorts={begun ? [] : reading.comparison.cohorts} startedAtMs={test?.startedAtMs ?? reading.comparison.cohorts[0]!.at}
+                    {firstDayMs !== null ? <TestDays cohorts={cohorts} startedAtMs={firstDayMs}
                         newVisitorsUntilMs={test?.newVisitorsUntilMs ?? null} resultOnMs={test?.resultOnMs ?? null} endsAtMs={test?.endsAtMs} day={formatDay} /> : null}
                     {readOnly ? null : <RoundsApart version={version} />}
                     {check && kept && !kept.original && !readOnly ? <GoalCheckLine check={check} environmentName={environmentName} /> : null}

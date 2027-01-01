@@ -17,6 +17,7 @@ vi.mock('expo-router', () => router.module);
 const { t } = await import('@/text');
 const { DeploymentFlagView } = await import('./DeploymentFlagView');
 const { projectDeploymentVersionReadRow } = await import('./deploymentVersionReadRow');
+const { Modal } = await import('@/modal');
 const { FlagPanel } = await import('./FlagPanel');
 const { FlagWhy } = await import('./FlagWhy');
 const { VersionPicture } = await import('./VersionPicture');
@@ -253,8 +254,16 @@ it.each(['people', 'groups'] as const)('offers a copy when the audience differs 
     }));
     expect(screen.findByTestId('visitor-flag.copy')).toBeNull();
 
-    await screen.update(page({ ...audience, [kind]: [{ ...audience[kind][0]!, id: 'different' }, audience[kind][1]!] }));
-    expect(screen.findByTestId('visitor-flag.copy')).not.toBeNull();
+    await screen.update(page({ ...audience, [kind]: [{ id: 'different', name: 'Somebody else' }, audience[kind][1]!] }));
+    // The share is the same, so the confirmation names who is different.
+    const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValue(false);
+    await screen.pressByTestIdAsync('visitor-flag.copy');
+    const [now, then] = confirm.mock.lastCall![2]!.facts![0]!.value.split(' → ');
+    confirm.mockRestore();
+    expect(now).toContain('Somebody else');
+    expect(now).not.toContain(audience[kind][0]!.name);
+    expect(then).toContain(audience[kind][0]!.name);
+    expect(then).not.toContain('Somebody else');
 });
 
 it('changes a number only here with − and +, and gives it out only with Save', async () => {

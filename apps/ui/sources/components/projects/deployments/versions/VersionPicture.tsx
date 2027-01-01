@@ -10,7 +10,7 @@ import { t } from '@/text';
 
 import type { DeploymentVersionChoiceView } from './deploymentVersionViews';
 import { useDeploymentVersionPicture } from './useDeploymentVersionPicture';
-import { pictureBinding, type VersionPictureBinding } from './versionPictureBinding';
+import { hasPicturePlace, pictureBinding, type VersionPictureBinding } from './versionPictureBinding';
 import { versionValueWords } from './versionWords';
 
 const PICTURE_RATIO = 320 / 236;
@@ -21,6 +21,14 @@ const LARGEST_WORDS_PX = 52;
 const TILE_WORDS = 0.1;
 /** A name in the code says little: it never takes a picture's room. */
 const CODE_HEIGHT_PX = 96;
+
+/** A page nobody has photographed and a name in the code say themselves in a small tile; other words and numbers fill theirs. */
+const isTile = ({ value }: Pick<DeploymentVersionChoiceView, 'value'>) => value.kind === 'page' || value.kind === 'branch' || (value.kind === 'text' && value.text === '');
+
+/** Beside each other all versions stand in one proportion: a page's as soon as one is pictured or they are of different kinds. */
+export function versionsStandAsPages(choices: readonly DeploymentVersionChoiceView[]): boolean {
+    return choices.some(hasPicturePlace) || (choices.some(isTile) && !choices.every(isTile));
+}
 
 /** The size at which a short value fills its card: a number large, a sentence as a headline. */
 function wordSize(text: string, widthPx: number, heightPx: number): number {
@@ -63,12 +71,14 @@ function sizeAbove(text: string, most: number, widthPx: number, roomPx: number):
  * A page nobody has photographed yet says its name, also one whose name in the code is only an ID.
  * Nothing is drawn that somebody could take for a screenshot.
  */
-export const VersionPicture = React.memo(function VersionPicture({ version, heightPx, page = false, footPx = 0, tone, testID }: Readonly<{
+export const VersionPicture = React.memo(function VersionPicture({ version, heightPx, page = false, letter, footPx = 0, tone, testID }: Readonly<{
     version: Pick<DeploymentVersionChoiceView, 'value'> & Partial<Pick<DeploymentVersionChoiceView, 'name' | 'original' | 'codeIsId'>> & VersionPictureBinding & Readonly<{ picture: Readonly<{ uri: string }> | null }>;
     /** A picture in a strip of its own height; otherwise it stands in its own proportions. */
     heightPx?: number;
     /** Every version in a page's proportions, also words, where pictures lie on each other or stand in rows. */
     page?: boolean;
+    /** Its letter, for a version that has neither a picture nor words. */
+    letter?: string;
     /** Room at its lower edge for what lies on it: words stand above that. */
     footPx?: number;
     /** A tile of its own colour, for a value that stands alone as its picture. */
@@ -97,10 +107,11 @@ export const VersionPicture = React.memo(function VersionPicture({ version, heig
         );
     }
     // Beside changed pages, today's page is kept without any words.
-    const today = version.original && value.kind === 'text' && value.text === '';
+    const wordless = value.kind === 'text' && value.text === '';
     const named = value.kind === 'page' || version.codeIsId === true && value.kind === 'branch';
-    const unseen = named || today, code = value.kind === 'branch' && !named, small = code || unseen;
-    const words = today ? t('visitorVersions.original') : named && version.name || versionValueWords(version);
+    const unseen = named || wordless, code = value.kind === 'branch' && !named, small = isTile(version);
+    const words = wordless ? version.original ? t('visitorVersions.original') : version.name || letter || t('visitorVersions.newOne')
+        : named && version.name || versionValueWords(version);
     const free = wordSize(words, width || 320, heightPx ?? (width || 320) / (page || place ? PICTURE_RATIO : WORDS_RATIO));
     // Before its width is known nothing is drawn.
     const room = width > 0 && heightPx !== undefined && footPx > 0 ? heightPx - footPx - FOOTED_TOP_PX : null;

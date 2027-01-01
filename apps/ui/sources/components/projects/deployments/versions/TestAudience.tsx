@@ -37,13 +37,14 @@ export const TestAudience = React.memo(function TestAudience({ version, ruleId, 
     const then = newShare === null ? now : shareDuringTest(version.serving, ruleId, newShare, continuedShareRuleId, participation);
     const more = (then ?? now) - now;
     const difference = t(more > 0 ? 'visitorVersions.moreThanNow' : more < 0 ? 'visitorVersions.fewerThanNow' : 'visitorVersions.sameAsNow', { count: Math.abs(more) });
+    const changes = compared && more !== 0 ? difference : null;
     const tested = version.serving.rules.find((rule) => rule.id === ruleId);
     const row = (id: string, name: string, share: number | 'chosen' | null, words: string, beside?: string) => (
         <View key={id} style={[styles.row, id === 'now' ? null : styles.divided]}>
             <Text variant="body" style={[styles.name, styles.quiet]} numberOfLines={1}>{name}</Text>
             {share === null ? null : <ShareBar share={share} />}
-            <Text variant="body" style={styles.words}>{words}</Text>
-            {beside ? <Text variant="body" style={[styles.quiet, compared && narrow ? styles.under : null]}>{beside}</Text> : null}
+            <Text variant="body" style={[styles.words, off && narrow && id === 'now' ? styles.under : null]}>{words}</Text>
+            {beside ? <Text variant="body" emphasis={beside === changes ? 'semiBold' : undefined} style={[beside === changes ? styles.changes : styles.quiet, compared && narrow ? styles.under : null]}>{beside}</Text> : null}
         </View>
     );
     return (
@@ -67,4 +68,5 @@ const styles = StyleSheet.create((theme) => ({
     /** Below the bar it belongs to. */
     under: { width: '100%', paddingLeft: 110 + theme.space.s14 },
     quiet: { color: theme.colors.text.secondary },
+    changes: { color: theme.colors.text.primary },
 }));

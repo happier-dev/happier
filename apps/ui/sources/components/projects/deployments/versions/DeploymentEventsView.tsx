@@ -36,13 +36,15 @@ export const DeploymentEventsView = React.memo(function DeploymentEventsView({ e
     const phone = useDeviceType() === 'phone';
     const [query, setQuery] = React.useState('');
     const wanted = query.trim().toLocaleLowerCase();
-    const found = events.filter((event) => `${eventMeaning(event) ?? ''} ${event.name}`.toLocaleLowerCase().includes(wanted));
     const [waited] = React.useState(() => new Set<string>());
     for (const event of events) if (event.waitsForFirst) waited.add(event.name);
+    // What was just added stands on top, and stays there when its first one arrives.
+    const found = events.filter((event) => `${eventMeaning(event) ?? ''} ${event.name}`.toLocaleLowerCase().includes(wanted))
+        .sort((a, b) => Number(waited.has(b.name)) - Number(waited.has(a.name)));
     const add = onAdd ? { title: t('visitorVersions.addEvent'), icon: 'plus' as const, testID: 'visitor-events.add', onPress: onAdd } : undefined;
     return (
         <ItemList testID="visitor-events" pageColumn="wide">
-            <PageHeader title={t('visitorVersions.events')} alwaysShowTitle description={t('visitorVersions.eventsPurpose')} actionsPlacement="page" primaryAction={events.length > 0 ? add : undefined} />
+            <PageHeader title={t('visitorVersions.events')} alwaysShowTitle description={t('visitorVersions.eventsPurpose')} actionsPlacement="page" actionsLayout={phone ? 'hang' : 'wrap'} primaryAction={events.length > 0 ? add : undefined} />
             <ItemGroup surface="none" header="none"><BareSectionContent>
                 {events.length === 0 ? <EmptyState testID="visitor-events.empty" layout="centered" iconName="cursor" title={t('visitorVersions.eventsEmptyTitle')} subtitle={t(onAdd ? 'visitorVersions.eventsEmptyBody' : 'visitorVersions.eventsEmptyCode')}
                     {...(onAdd ? { primaryAction: { label: t('visitorVersions.addEvent'), onPress: onAdd } } : {})} /> : (

@@ -124,15 +124,15 @@ function Chrome({ active, screen, lifetime, title, compact, address }: Editing &
     useNativeBackLayerBackHandler(ownsBar, () => { back(); return true; });
     const top = alone && above > 0 ? <View style={[styles.edge, { height: above }]} /> : null;
     if (mode === 'look') return request.look ? <>{top}<PageLookBar editor={editor} look={request.look} phone={compact} address={address} onBack={back} /></> : null;
-    const startComparison = async ({ row, draft, publication, reopenStarted }: PageEditorComparison, share: number) => {
+    const startComparison = async ({ row, draft, publication, turnedOff, reopenStarted }: PageEditorComparison, share: number) => {
         const actions = createDeploymentVersionActions(lifetime, projectSourceId);
         const projected = projectDeploymentVersionReadRow(row, row.serving, draft);
-        const version = projected.environment;
+        const version = turnedOff ? { ...projected.environment, off: true } : projected.environment;
         const change = { key: row.key, title: projected.title, sentence: projected.sentence };
         const [today, ...others] = version.choices;
         const each = Math.floor(share / Math.max(1, others.length));
         const shares = today ? [{ versionId: today.id, percent: 100 - each * others.length }, ...others.map(choice => ({ versionId: choice.id, percent: each }))] : undefined;
-        const result = await openTestStart({ change, version, counted: true, pageAddress: request.address, goalEvent: request.goalEvent, shares, onOpenApproval: openApproval,
+        const result = await openTestStart({ change, version, compared: true, counted: true, pageAddress: request.address, goalEvent: request.goalEvent, shares, onOpenApproval: openApproval,
             onTurnOnInsights: () => router.pushRetainingCurrent(buildDeploymentInsightsHref({ serverId, projectSourceId, environmentId },
                 deploymentInsightsPath({ id: environmentId, projectSourceId }, 'enable'))),
             numberSource: { lifetime, projectSourceId, demand: DEMAND },

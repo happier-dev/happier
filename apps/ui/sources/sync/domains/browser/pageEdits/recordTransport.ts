@@ -235,7 +235,8 @@ export function createPageEditorRecordTransport(
             changedAtMs: before?.changedAtMs ?? 0, lastAskedOnDay: before?.lastAskedOnDay ?? null,
             content: before?.content ?? null, serving, audience: before?.audience ?? now?.audience, offFor: now?.offFor,
         } satisfies DeploymentVersionReadableItemV1;
-        return { ok: true as const, result: { row, draft, publication: { expectedRevision, ...publication } } satisfies PageEditorPreparedComparison };
+        return { ok: true as const, result: { row, draft, publication: { expectedRevision, ...publication },
+            turnedOff: before?.serving?.rules.every(rule => rule.off) ?? false } satisfies PageEditorPreparedComparison };
     }
 
     const ports: PageEditorRecordPorts = {

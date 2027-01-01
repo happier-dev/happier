@@ -48,6 +48,8 @@ const { openChangeShares } = await import('./openChangeShares');
 const { planTestAnew } = await import('./testAnew');
 const { TestStartPlan } = await import('./TestStartPlan');
 const { versionPaneTitle } = await import('./TestVersionPane');
+const { VersionPicture } = await import('./VersionPicture');
+const { StyleSheet } = await import('react-native');
 const { NavigationTitleChromeProvider } = await import('@/components/ui/layout/PageHeader');
 const { RouteRemovalStepConsumer } = await import('@/utils/navigation/RouteRemovalStepConsumer');
 const { testAnswer } = await import('./testReading');
@@ -326,6 +328,44 @@ describe('a test with visitors', () => {
             expect(said).not.toContain(ofThose);
         }
         expect(everybody).toContain(t('visitorVersions.tests'));
+        // A test narrowed only by its rule says so in the same sentence.
+        const named = onRules({ ...all, kind: 'group', groupIds: ['trade'] });
+        expect(await page({ ...named, audience: { ...named.audience, groups: trade } })).toContain(t('visitorVersions.takePartGroup', { group }));
+        expect(await page(onRules({ ...all, kind: 'share', percent: 20 }))).toContain(t('visitorVersions.takePartOfHundred', { count: 20 }));
+        expect(await page(onRules({ ...all, id: 'some', kind: 'share', percent: 20 }, all))).toContain(t('visitorVersions.takePartOfHundred', { count: 80 }));
+    });
+
+    it('says on a narrow page only the percent under a version, with the days of the test below, before anything was counted', async () => {
+        const version: DeploymentVersionView = { ...running, test: { ...running.test!, participation: 10 } };
+        const screen = await renderScreen(<HappierListDetailLayout list={null} minListWidth={300} minDetailWidth={300} preferredListRatio={0.6} testID="pane" detail={
+            <DeploymentTestView change={change} version={version} actions={createVisitorVersionActions()} counted nowMs={VISITOR_VERSIONS_NOW} onBack={() => {}} onStart={() => {}} onTurnOnInsights={() => {}} onOpenApproval={() => {}} />} />);
+        await act(async () => { screen.root.findAll((candidate) => typeof candidate.props.onLayout === 'function')[0]!.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 1000, height: 900 } } }); });
+        const said = t('visitorVersions.shareTakingPart', { percent: '25%' });
+        expect(screen.getTextContent()).toContain('25%');
+        expect(screen.getTextContent()).not.toContain(said);
+        expect(screen.getTextContent()).toContain(t('visitorVersions.takePartOfHundred', { count: 10 }));
+        expect(screen.findByTestId('visitor-test.version.b')?.props.accessibilityLabel).toContain(said);
+        const days = screen.findByTestId('visitor-test.days')?.props.accessibilityLabel;
+        for (const at of [version.test!.startedAtMs!, version.test!.newVisitorsUntilMs!, version.test!.resultOnMs!]) expect(days).toContain(testDayWords(at));
+    });
+
+    it('lets every version say which one it is without a picture or a name, all in one proportion', async () => {
+        const unnamed = { name: null, sentence: null, picture: null };
+        const original = { ...unnamed, id: 'original', original: true, value: { kind: 'page' as const, address: 'https://little-kiln.example/b.json' } };
+        const cards = async (value: DeploymentVersionView['choices'][number]['value']) => {
+            const choices = [original, { ...unnamed, id: 'a', original: false, value }];
+            const screen = await renderScreen(<DeploymentTestView change={change} version={{ ...running, choices, test: { ...running.test!, shares: choices.map(({ id }) => ({ versionId: id, percent: 50 })) } }}
+                actions={createVisitorVersionActions()} counted nowMs={VISITOR_VERSIONS_NOW} onBack={() => {}} onStart={() => {}} onTurnOnInsights={() => {}} onOpenApproval={() => {}} />);
+            const frames = () => screen.tree.findAllByType(VersionPicture).map((picture) => picture.findAll((node) => typeof node.props.onLayout === 'function')[0]!);
+            await act(async () => { for (const frame of frames()) frame.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 300, height: 200 } } }); });
+            const found = frames().map((frame) => { const { aspectRatio, height } = StyleSheet.flatten(frame.props.style); return { words: screen.getTextContent(frame), stands: { aspectRatio, height } }; });
+            standardCleanup();
+            expect(found[1]!.stands).toEqual(found[0]!.stands);
+            return found.map(({ words }) => words);
+        };
+        expect(await cards({ kind: 'text', text: '' })).toEqual([t('visitorVersions.original'), 'A']);
+        expect(await cards({ kind: 'text', text: 'Take it home' })).toEqual([t('visitorVersions.original'), 'Take it home']);
+        expect(await cards({ kind: 'page', address: 'https://little-kiln.example/c.json' })).toEqual([t('visitorVersions.original'), t('visitorVersions.newOne')]);
     });
 
     it('names the better version and keeps exactly that one', async () => {
@@ -502,10 +542,10 @@ describe('a test with visitors', () => {
 
     it('says who has the change now and who gets it while it runs, wherever the test is started from', async () => {
         const original = { id: 'original', kind: 'everyone' as const, versionId: 'original', off: false };
-        const open = async (version: DeploymentVersionView) => {
+        const open = async (version: DeploymentVersionView, compared?: boolean) => {
             modal.spies.hideAll();
             const sheet = await renderScreen(<modal.module.ModalProvider><></></modal.module.ModalProvider>);
-            await act(async () => { void openTestStart({ change, version, actions: { start: async () => ({ status: 'done' }) }, counted: true, shares: [{ versionId: 'original', percent: 75 }, { versionId: 'a', percent: 25 }],
+            await act(async () => { void openTestStart({ change, version, ...(compared ? { compared } : {}), actions: { start: async () => ({ status: 'done' }) }, counted: true, shares: [{ versionId: 'original', percent: 75 }, { versionId: 'a', percent: 25 }],
                 numbers: { ...createVisitorStartNumbers(), loadTraffic: async () => null } }); });
             const audience = sheet.findByTestId('visitor-start.audience');
             return audience && sheet.getTextContent(audience);
@@ -520,8 +560,11 @@ describe('a test with visitors', () => {
         standardCleanup();
         expect(await open(edited)).toContain(t('visitorVersions.chosenKeep'));
         standardCleanup();
-        // Nobody has it yet: there is nothing to compare with.
+        // Nobody has it yet: there is nothing to compare with, unless the page it was made on asks for it.
         expect(await open(createVisitorVersion())).toBeNull();
+        standardCleanup();
+        const first = await open(createVisitorVersion(), true);
+        for (const words of [t('visitorVersions.nobody'), t('visitorVersions.ofHundred', { count: 25 }), t('visitorVersions.moreThanNow', { count: 25 })]) expect(first).toContain(words);
         await act(async () => { modal.spies.hideAll(); });
     });
 

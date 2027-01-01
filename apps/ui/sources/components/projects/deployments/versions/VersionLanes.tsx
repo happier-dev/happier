@@ -8,10 +8,11 @@ import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlForm
 
 import type { DeploymentVersionChoiceView } from './deploymentVersionViews';
 import { VersionBadge } from './VersionBadge';
-import { VersionPicture } from './VersionPicture';
+import { useNarrowPage } from './useNarrowPage';
+import { VersionPicture, versionsStandAsPages } from './VersionPicture';
 import { VisitorStream } from './VisitorStream';
 import { versionLaneBoxes, versionLaneGapPx, visitorStreamHeightPx } from './visitorStreamGeometry';
-import { versionName, versionSpokenName } from './versionWords';
+import { versionLetter, versionName, versionSpokenName } from './versionWords';
 
 /** Below this a lane has room for its badge and its share, not for a name. */
 const NAMED_LANE_PX = 132;
@@ -61,7 +62,11 @@ export const VersionLanes = React.memo(function VersionLanes({ choices, shares, 
     const place = (id: string) => { const at = grid?.indexOf(id) ?? -1; return at < 0 ? choices.length : at; };
     const lanes = choices.map((version, index) => ({ version, index }));
     if (grid) lanes.sort((a, b) => place(a.version.id) - place(b.version.id) || a.index - b.index);
-    const narrow = width > 0 && boxes.some((box) => box.width < NAMED_LANE_PX);
+    const lines = choices.map(line);
+    // On a phone a share is only its number, also where two lanes would have room for more.
+    const sharesOnly = useNarrowPage() && !grid && lines.some((words) => words?.strong !== undefined);
+    const narrow = sharesOnly || (width > 0 && boxes.some((box) => box.width < NAMED_LANE_PX));
+    const asPages = versionsStandAsPages(choices);
     const count = perWeek === null ? null : formatWithCachedNumberFormatter(perWeek);
     const [before, after] = count === null ? [t('visitorVersions.yourVisitors'), ''] : t('visitorVersions.visitorsPerWeek', { count }).split(count, 2);
     return (
@@ -73,13 +78,13 @@ export const VersionLanes = React.memo(function VersionLanes({ choices, shares, 
             <View style={[styles.lanes, grid ? styles.lanesGrid : { gap: versionLaneGapPx(width) }]}>
                 {lanes.map(({ version, index }) => {
                     const name = versionName(version);
-                    const words = line(version, index);
+                    const words = lines[index]!;
                     const [before, after] = words === null ? ['', ''] : words.strong === undefined ? [words.text, ''] : words.text.split(words.strong, 2);
                     const named = name !== '' && !narrow;
                     const share = words === null ? null : (
-                        <Text variant="body" style={[styles.line, narrow ? styles.lineNarrow : null]} numberOfLines={2}>
+                        <Text variant="body" style={[styles.line, narrow ? styles.lineNarrow : null]} numberOfLines={2} accessibilityLabel={narrow && words.strong ? words.text : undefined}>
                             {narrow && words.strong ? null : before}
-                            {words.strong ? <Text variant="body" emphasis="semiBold" style={styles.strong}>{words.strong}</Text> : null}
+                            {words.strong ? <Text variant={narrow ? 'label' : 'body'} emphasis="semiBold" style={styles.strong}>{words.strong}</Text> : null}
                             {narrow && words.strong ? null : after}
                         </Text>
                     );
@@ -88,7 +93,7 @@ export const VersionLanes = React.memo(function VersionLanes({ choices, shares, 
                             accessibilityLabel={[versionSpokenName(version, index), words?.text].filter(Boolean).join('. ')}>
                             <Pressable testID={testID ? `${testID}.${version.id}.open` : undefined} disabled={!onOpen} onPress={() => onOpen?.(version.id)} accessibilityRole={onOpen ? 'button' : undefined}
                                 accessibilityLabel={onOpen ? versionSpokenName(version, index) : undefined} accessibilityState={onOpen ? { expanded: version.id === openId } : undefined}>
-                                <View style={[version.id === winnerId || version.id === openId ? styles.winner : null, version.id === openId ? styles.open : null]}><VersionPicture version={version} /></View>
+                                <View style={[version.id === winnerId || version.id === openId ? styles.winner : null, version.id === openId ? styles.open : null]}><VersionPicture version={version} page={asPages} letter={versionLetter(index)} /></View>
                                 <View style={[styles.caption, narrow ? styles.captionNarrow : null]}>
                                     <VersionBadge original={version.original} index={index} winner={version.id === winnerId} replaced={replaced} />
                                     {named ? <Text variant="label" emphasis="semiBold" style={styles.name} numberOfLines={1}>{name}</Text> : narrow ? null : share}

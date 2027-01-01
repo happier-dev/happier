@@ -143,7 +143,7 @@ describe('changing a page in the Browser', () => {
         expect(reported.at(-1)).toBeNull();
     });
 
-    it('sends one counted Start with the edited live page only after Start is pressed', async () => {
+    it.each(['everybody', 'turnedOff', 'never'] as const)('sends one counted Start with the edited page only after Start is pressed, and says who has it now (%s)', async (before) => {
         const serverUrl = 'https://comparison-home.test';
         const serverIdentityId = `srv_${'e'.repeat(32)}`;
         const accountId = lifetime.scope.accountId;
@@ -185,9 +185,12 @@ describe('changing a page in the Browser', () => {
         const domainId = 'public-domain';
         const { serving } = preparePageEditorServing({ pages: [page], versionId: 'b', domainId, current: null,
             audience: 'everybody', compareWithToday: false, share: null });
-        const live: DeploymentVersionReadableItemV1 = { environmentId, environmentName: 'Production', key, production: true,
+        const published: DeploymentVersionReadableItemV1 = { environmentId, environmentName: 'Production', key, production: true,
             mayChange: true, revision: 3, changedAtMs: 1, latestPublication: { revision: 3, publishedAtMs: 1, accountId },
             lastAskedOnDay: null, content, serving: { ...serving, test: null }, audience: { us: false, people: [], groups: [], share: 100 } };
+        const live: DeploymentVersionReadableItemV1 = before === 'everybody' ? published
+            : before === 'turnedOff' ? { ...published, serving: { ...serving, rules: serving.rules.map(rule => ({ ...rule, off: true })), test: null }, audience: { us: false, people: [], groups: [], share: 0 } }
+                : { ...published, latestPublication: null, serving: null, audience: undefined };
         transport.openDraft.mockResolvedValue({ ok: true, content: privateDraft });
         transport.prepareDraft.mockImplementation(async (_lifetime, _source, _environment, draft) => {
             transport.openDraft.mockResolvedValue({ ok: true, content: draft });
@@ -228,7 +231,7 @@ describe('changing a page in the Browser', () => {
                 return { ok: true, result: { v: 1, commandId: 'open', status: 'dispatched', adapterKind: 'chromiumSidecar', events: [], outcome: 'workspaceTab' } };
             } }); });
         const editor = () => slot.getSnapshot()?.editing?.active.editor;
-        expect(editor()?.publishState).toMatchObject({ audience: 'everybody', revision: 3 });
+        if (before === 'everybody') expect(editor()?.publishState).toMatchObject({ audience: 'everybody', revision: 3 });
         await act(async () => { editor()?.selectVersion('b'); editor()?.change({
             kind: 'put', entry: { ...entry, payload: { ...entry.payload, text: 'Edited B' } },
         }); });
@@ -266,10 +269,13 @@ describe('changing a page in the Browser', () => {
             expect(screen.findByTestId('visitor-start.start')?.props.disabled, screen.getTextContent()).toBeFalsy();
         });
         expect(writes).toEqual([]);
-        // Everybody has the page from before this edit, which the edited one replaces.
+        // Everybody has the page from before this edit, which the edited one replaces; turned off or never published, nobody has it.
         const audience = screen.getTextContent(screen.findByTestId('visitor-start.audience')!);
-        expect(audience).toContain(t('visitorVersions.everybody'));
+        expect(audience).toContain(t(before === 'everybody' ? 'visitorVersions.everybody' : before === 'turnedOff' ? 'visitorVersions.startOffNow' : 'visitorVersions.nobody'));
+        expect(audience.includes(t('visitorVersions.startOffNow'))).toBe(before === 'turnedOff');
         expect(audience).toContain(t('visitorVersions.ofHundred', { count: 25 }));
+        expect(audience).toContain(before === 'everybody' ? t('visitorVersions.fewerThanNow', { count: 75 }) : t('visitorVersions.moreThanNow', { count: 25 }));
+        if (before !== 'everybody') return;
         await screen.pressByTestIdAsync('visitor-start.start');
         expect(writes).toEqual([[DEPLOYMENT_VERSION_START_ACTION_ID_V1, expect.objectContaining({
             serverId: serverIdentityId, key, environmentId, expectedRevision: 4,

@@ -46,11 +46,11 @@ function Rows({ title, rows, columns }: Readonly<{ title: string; rows: readonly
     );
 }
 
-const nameOf = (choice: DeploymentVersionChoiceView) => versionName(choice) || versionValueWords(choice) || t('visitorVersions.original');
 
 /** "B: Two columns"; today's version has no letter. */
 export function versionPaneTitle(choice: DeploymentVersionChoiceView, place: number): string {
-    return choice.original ? nameOf(choice) : `${versionLetter(place)}: ${nameOf(choice)}`;
+    const name = versionName(choice) || versionValueWords(choice);
+    return choice.original ? name || t('visitorVersions.original') : [versionLetter(place), name].filter(Boolean).join(': ');
 }
 
 /** One version, large, with its numbers below it. It stands beside the test, and is a page of its own where there is no room for both. */
@@ -108,7 +108,7 @@ export const TestVersionPane = React.memo(function TestVersionPane({ choices, ve
                         <IconButton testID="visitor-test.version.previous" iconName="arrow-left" variant="plain" disabled={place === 0} accessibilityLabel={t('visitorVersions.previousVersion')} onPress={() => step(-1)} />
                         <IconButton testID="visitor-test.version.next" iconName="arrow-right" variant="plain" disabled={place === choices.length - 1} accessibilityLabel={t('visitorVersions.nextVersion')} onPress={() => step(1)} />
                     </View>
-                    <VersionPicture version={choice} />
+                    <VersionPicture version={choice} letter={versionLetter(place)} />
                     {choice.sentence ? <Text variant="label" style={styles.quiet}>{choice.sentence}</Text> : null}
                     {counted && counted.value !== null ? (
                         <View>

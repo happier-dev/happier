@@ -48,14 +48,16 @@ export const EventRow = React.memo(function EventRow({ event, nowMs, first, phon
     const meaning = eventMeaning(event);
     const count = readDeploymentEventWeek(event);
     const tests = event.uses.filter((use) => use.kind === 'test');
+    // Somebody added it on the page to use it, so the next step stays until something counts on it.
+    const unused = event.uses.length === 0 && (arrivedNow || (event.source === 'page' && !event.waitsForFirst));
     const links: EventLink[] = event.missing && (onPointAgain || onMakePartOfCode) ? [
         ...(onPointAgain ? [{ key: 'again', icon: 'cursor-click' as const, title: t('visitorVersions.pointAgain'), onPress: () => onPointAgain(event) }] : []),
         ...(onMakePartOfCode ? [{ key: 'code', icon: 'code' as const, title: t('visitorVersions.makePartOfCode'), onPress: () => onMakePartOfCode(event) }] : []),
     ] : [
         ...event.uses.filter((use) => use.kind !== 'test' || tests.length < 3).map((use): EventLink => ({ key: `${use.kind}.${use.id}`, icon: USE_ICONS[use.kind], title: use.title, ...(onOpenUse ? { onPress: () => onOpenUse(use, event.name) } : {}) })),
         ...(tests.length < 3 ? [] : [{ key: 'tests', icon: USE_ICONS.test, title: t('visitorVersions.testCount', { count: tests.length }), ...(onOpenTests ? { onPress: onOpenTests } : {}) }]),
-        ...(arrivedNow && event.uses.length === 0 && onUseInTest ? [{ key: 'use', icon: USE_ICONS.test, title: t('visitorVersions.useInTest'), onPress: () => onUseInTest(event.name) }] : []),
-        ...(arrivedNow && event.uses.length === 0 && onTellMe ? [{ key: 'tell', icon: USE_ICONS.check, title: t('visitorVersions.tellMe'), onPress: () => onTellMe(event) }] : []),
+        ...(unused && onUseInTest ? [{ key: 'use', icon: USE_ICONS.test, title: t('visitorVersions.useInTest'), onPress: () => onUseInTest(event.name) }] : []),
+        ...(unused && onTellMe ? [{ key: 'tell', icon: USE_ICONS.check, title: t('visitorVersions.tellMe'), onPress: () => onTellMe(event) }] : []),
     ];
     const quietWeek = event.waitsForFirst || arrivedNow || event.missing;
     const words = (

@@ -26,6 +26,8 @@ export type PageEditorPreparedComparison = Readonly<{
     publication: DeploymentVersionStartPublicationV1;
     row: DeploymentVersionReadableItemV1 & { serving: DeploymentVersionServingV1 };
     draft: DeploymentVersionDraftV1;
+    /** Nobody has the change now because it was turned off; the proposed rules can't say. */
+    turnedOff: boolean;
 }>;
 
 export type PageEditorRecordDraft = Readonly<{

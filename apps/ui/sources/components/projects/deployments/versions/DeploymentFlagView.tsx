@@ -43,7 +43,7 @@ import { useVersionEffect, versionEffectNote } from './useVersionEffect';
 import { shareLine } from './VersionLanes';
 import { VersionEffectLine, VersionNotes, type VersionNote } from './VersionNotes';
 import { Icon } from '@/components/ui/icons/Icon';
-import { audienceWords, backWords, changeTitle, offForWords, offInTest, ruleWords, testLeavesSomeOut, versionLetter, versionName, versionTestHolds } from './versionWords';
+import { audienceWords, backWords, changeTitle, chosenAudienceWords, offForWords, offInTest, ruleWords, testLeavesSomeOut, versionLetter, versionName, versionTestHolds } from './versionWords';
 
 /** When a step comes. On a phone the clock stands under the day, so two dates beside each other don't meet. */
 function stepMoment(atMs: number, phone: boolean): string {
@@ -209,9 +209,11 @@ export const DeploymentFlagView = React.memo(function DeploymentFlagView({ chang
         actions.setAudience({ environmentId: version.environmentId, key, expectedRevision: revision, ...restore })) : null;
     const production = change.environments.find((candidate) => candidate.production && candidate.environmentId !== version.environmentId);
     const copyToProduction = async (to: DeploymentVersionView) => {
+        const sameChosen = sameDeploymentVersionAudience({ off: false, audience: { ...to.audience, share: 0 } }, { off: false, audience: { ...audience, share: 0 } });
+        const who = sameChosen ? audienceWords : chosenAudienceWords;
         const confirmed = await Modal.confirm(t('visitorVersions.copyToProduction'), changeTitle(change), {
             confirmText: t('visitorVersions.copyToProduction'),
-            facts: [{ label: to.environmentName, value: `${audienceWords(to)} → ${audienceWords(version)}` }],
+            facts: [{ label: to.environmentName, value: `${who(to)} → ${who(version)}` }],
         });
         if (confirmed) await run('copy', () => version.off
             ? actions.turnOff({ environmentId: to.environmentId, key, expectedRevision: to.revision })

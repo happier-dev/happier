@@ -33,7 +33,7 @@ export function versionValueWords({ value, codeIsId, original }: Pick<Deployment
         case 'text': return value.text;
         case 'number': return formatWithCachedNumberFormatter(value.number);
         case 'branch': return !codeIsId ? value.name : t(original ? 'visitorVersions.original' : 'visitorVersions.newOne');
-        case 'page': return t('visitorVersions.newOne');
+        case 'page': return t(original ? 'visitorVersions.original' : 'visitorVersions.newOne');
     }
 }
 
@@ -47,7 +47,7 @@ export function versionName(version: DeploymentVersionChoiceView): string {
 
 export function versionSpokenName(version: DeploymentVersionChoiceView, index: number): string {
     const words = versionName(version) || versionValueWords(version);
-    return `${version.original ? t('visitorVersions.today') : versionLetter(index)}. ${words}`;
+    return [version.original ? t('visitorVersions.today') : versionLetter(index), words].filter(Boolean).join('. ');
 }
 
 /** A version in a sentence, away from its picture. Of several new ones without a name, its letter says which. */
@@ -125,24 +125,49 @@ export function takingPartWords({ participation = 100, groupIds = [] }: Pick<Dep
     return participation < 100 ? t('visitorVersions.takePartGroupOfHundred', { group, count: participation }) : t('visitorVersions.takePartGroup', { group });
 }
 
-/** Some visitors never come into the test: few or only some groups take part, or its rule doesn't reach everybody. */
-export function testLeavesSomeOut({ test, serving }: Pick<DeploymentVersionView, 'test' | 'serving'>): boolean {
-    if (test && takingPartWords(test) !== null) return true;
+type TestedVersion = Pick<DeploymentVersionView, 'test' | 'serving' | 'audience' | 'offFor'>;
+
+/** Who takes part in a version's test, in one sentence: whom its rule reaches, and how many of them. Null when everybody does. */
+export function testTakingPartWords(version: TestedVersion): string | null {
+    const { test, serving } = version;
+    const { participation = 100, groupIds = [] } = test ?? {};
     const rule = serving.rules.find((candidate) => candidate.id === serving.test?.ruleId);
+    const some = (reach: number) => takingPartWords({ participation: Math.ceil(participation * reach / 100) });
+    const named = (group: string) => participation < 100 ? t('visitorVersions.takePartGroupOfHundred', { group, count: participation }) : t('visitorVersions.takePartGroup', { group });
+    if (groupIds.length > 0) return named(testGroupWords(groupIds, test?.groups ?? []));
     switch (rule?.kind) {
-        case undefined: return false;
-        case 'share': return rule.percent < 100;
-        // Whoever gets a share of their own is asked first, unless the test goes on with that share.
-        case 'everyone': return serving.rules.some((candidate) => candidate.kind === 'share' && candidate.id !== serving.test?.continuedShareRuleId);
-        default: return true;
+        case undefined: return some(100);
+        case 'share': return some(rule.percent);
+        case 'everyone': {
+            // Whoever gets a share of their own is asked first, unless the test goes on with that share.
+            const before = serving.rules.find((candidate) => candidate.kind === 'share' && candidate.id !== serving.test?.continuedShareRuleId);
+            return some(before?.kind === 'share' ? 100 - before.percent : 100);
+        }
+        case 'team': return participation < 100 ? some(100) : `${t('visitorVersions.onlyUs')}.`;
+        case 'person': return named(ruleWords(rule, version));
+        case 'group': return named(testGroupWords(rule.groupIds, [...version.audience.groups, ...(version.offFor?.groups ?? [])]));
     }
+}
+
+/** Some visitors never come into the test. */
+export function testLeavesSomeOut(version: TestedVersion): boolean {
+    return testTakingPartWords(version) !== null;
+}
+
+/** Everybody an audience reaches, each by name. */
+function audienceNames({ us, people, groups, share }: DeploymentVersionView['audience']): string | null {
+    const names = [...(us ? [t('visitorVersions.us')] : []), ...people.map((person) => person.name ?? person.id), ...groups.map((group) => group.name),
+        ...(share >= 100 ? [t('visitorVersions.everybodyElse')] : share > 0 ? [t('visitorVersions.ofHundred', { count: share })] : [])];
+    return names.length > 0 ? names.join(', ') : null;
 }
 
 /** For whom it is off while others have it. */
 export function offForWords(version: DeploymentVersionView): string | null {
-    if (version.off || !version.offFor) return null;
-    const { us, people, groups, share } = version.offFor;
-    const names = [...(us ? [t('visitorVersions.us')] : []), ...people.map((person) => person.name ?? person.id), ...groups.map((group) => group.name),
-        ...(share >= 100 ? [t('visitorVersions.everybodyElse')] : share > 0 ? [t('visitorVersions.ofHundred', { count: share })] : [])];
-    return names.length > 0 ? names.join(', ') : null;
+    return version.off || !version.offFor ? null : audienceNames(version.offFor);
+}
+
+/** Who gets it with everybody who was chosen, where the share alone wouldn't tell two audiences apart. */
+export function chosenAudienceWords(version: DeploymentVersionView): string {
+    const { off, audience } = version;
+    return !off && (hasNames(audience) || (audience.us && audience.share > 0 && audience.share < 100)) ? audienceNames(audience) ?? audienceWords(version) : audienceWords(version);
 }

@@ -25,6 +25,29 @@ it('says when the first one of a waiting event arrives, and offers it to a test'
     expect(useInTest).toHaveBeenCalledWith('ask_pressed');
 });
 
+it('stands what was just added on top, also once its first one arrives', async () => {
+    const [added, ...others] = createVisitorEvents();
+    const page = (event: NonNullable<typeof added>) => <DeploymentEventsView events={[...others, event]} nowMs={VISITOR_VERSIONS_NOW} />;
+    const screen = await renderScreen(page(added!));
+    const order = () => [...others, added!].map(({ name }) => ({ name, at: screen.getTextContent().indexOf(name) })).sort((a, b) => a.at - b.at).map(({ name }) => name);
+    const expected = [added!, ...others].map(({ name }) => name);
+    expect(order()).toEqual(expected);
+    await screen.update(page({ ...added!, waitsForFirst: false, total: 1, lastArrivedAtMs: VISITOR_VERSIONS_NOW }));
+    expect(screen.findByTestId('visitor-events.ask_pressed.first')).not.toBeNull();
+    expect(order()).toEqual(expected);
+});
+
+it('offers an event from the page for a test and a message until something counts on it, also when the list is opened later', async () => {
+    const events = createVisitorEvents().map((event) => event.name === 'ask_pressed' ? { ...event, waitsForFirst: false, total: 9, lastArrivedAtMs: VISITOR_VERSIONS_NOW - 60_000 } : event);
+    const useInTest = vi.fn(), tellMe = vi.fn();
+    const screen = await renderScreen(<DeploymentEventsView events={events} nowMs={VISITOR_VERSIONS_NOW} onUseInTest={useInTest} onTellMe={tellMe} />);
+    await screen.pressByTestIdAsync('visitor-events.ask_pressed.use');
+    expect(useInTest).toHaveBeenCalledWith('ask_pressed');
+    await screen.pressByTestIdAsync('visitor-events.ask_pressed.tell');
+    expect(tellMe).toHaveBeenCalledWith(events[0]);
+    for (const name of ['newsletter_signed_up', 'present_opened']) for (const way of ['use', 'tell']) expect(screen.findByTestId(`visitor-events.${name}.${way}`)).toBeNull();
+});
+
 it('opens what counts on an event, and brings many tests together', async () => {
     const openUse = vi.fn(), openTests = vi.fn(), pointAgain = vi.fn(), inCode = vi.fn();
     const events = createVisitorEvents();

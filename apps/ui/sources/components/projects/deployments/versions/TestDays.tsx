@@ -36,8 +36,11 @@ export const TestDays = React.memo(function TestDays({ cohorts, startedAtMs, new
     const after = newVisitorsUntilMs === null || resultOnMs === null ? 0 : Math.max(0, Math.round((resultOnMs - newVisitorsUntilMs) / DAY_MS));
     const count = Math.max(1, enrol + after);
     const gap = Math.min(4, width / count * 0.2);
-    const bar = Math.min(28, (width - gap * (count - 1)) / count);
-    const x = (index: number) => index * (bar + gap);
+    const room = (width - gap * (count - 1)) / count;
+    const bar = Math.min(28, room);
+    // With a result date the days reach it, however few they are.
+    const cell = resultOnMs === null ? bar : room;
+    const x = (index: number) => index * (cell + gap);
     const most = Math.max(1, ...came.map((entry) => entry.assigned));
     const flagAt = newVisitorsUntilMs === null ? null : x(enrol) - gap / 2;
     const ink = theme.colors.text.primary;
@@ -52,11 +55,11 @@ export const TestDays = React.memo(function TestDays({ cohorts, startedAtMs, new
                     </Pattern></Defs>
                     {Array.from({ length: enrol }, (_, index) => {
                         const entry = came[index];
-                        if (!entry || !entry.known || entry.assigned === 0) return <Rect key={index} x={x(index)} y={HEIGHT - 5} width={bar} height={5} rx={2.5} fill={theme.colors.border.default} />;
+                        if (!entry || !entry.known || entry.assigned === 0) return <Rect key={index} x={x(index)} y={HEIGHT - 5} width={cell} height={5} rx={2.5} fill={theme.colors.border.default} />;
                         const height = Math.max(5, entry.assigned / most * (HEIGHT - 6));
-                        return <Rect key={index} x={x(index)} y={HEIGHT - height} width={bar} height={height} rx={2} fill={entry.waiting ? `url(#${stripes})` : ink} />;
+                        return <Rect key={index} x={x(index) + (cell - bar) / 2} y={HEIGHT - height} width={bar} height={height} rx={2} fill={entry.waiting ? `url(#${stripes})` : ink} />;
                     })}
-                    {Array.from({ length: after }, (_, index) => <Circle key={index} cx={x(enrol + index) + bar / 2} cy={HEIGHT - 3} r={Math.min(2.2, bar / 3)} fill="none" stroke={theme.colors.border.default} strokeWidth={1.4} />)}
+                    {Array.from({ length: after }, (_, index) => <Circle key={index} cx={x(enrol + index) + cell / 2} cy={HEIGHT - 3} r={Math.min(2.2, bar / 3)} fill="none" stroke={theme.colors.border.default} strokeWidth={1.4} />)}
                     {flagAt === null ? null : <Path d={`M${flagAt} ${HEIGHT}V6l13 5-13 5`} stroke={ink} strokeWidth={1.2} fill={ink} fillOpacity={0.9} />}
                 </Svg>
             )}
