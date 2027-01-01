@@ -6399,7 +6399,7 @@ model EphemeralRunnerActivation {
     activationExpiresAt        DateTime?
     workspacePolicy            String
     homeServerIdentityId       String
-    activationSigningPublicKey String
+    activationSigningPublicKey String @db.Text
     authoringCommitment        String
     artifact                   Json
     endpointFactsRecipient     Json
