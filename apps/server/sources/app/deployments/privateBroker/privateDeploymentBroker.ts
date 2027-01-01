@@ -29,7 +29,7 @@ import {
 import { normalizeScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
 import { decodeCanonicalBase64UrlFixedLength } from '@happier-dev/protocol/machines/peer/mediation/strictBase64Url';
 
-import type { HostedBrokerOperatorOptions } from '@/app/plugins/readHostedBrokerContributions';
+import { readHostedBrokerContributions, type HostedBrokerOperatorOptions } from '@/app/plugins/readHostedBrokerContributions';
 import { createHostedDeploymentHttp, prepareHostedDeploymentTargetRead } from '@/app/workers/hostedDeploymentTargetRead';
 import { DEPLOYMENT_BROKER_PRIVATE_ACCOUNT_CLOSE_HTTP_PATH_V1, DeploymentBrokerAccountCloseV1Schema } from '@happier-dev/protocol/deployments/deploymentBrokerGrantV1';
 import { createPrivateDeploymentPress } from './privateDeploymentJobs';
@@ -185,7 +185,8 @@ export async function createPrivateDeploymentBroker(settings: WorkerBrokerSettin
                 hostedContributions: [createWorkosHostedBrokerContribution(), ...(settings.hostedContributions ?? [])],
             });
         } else {
-            registerPrivateWebhookBroker(app, store, { ...settings, authenticatedHome });
+            const { readRepositoryWebhookProjector } = readHostedBrokerContributions([]);
+            registerPrivateWebhookBroker(app, store, { ...settings, readRepositoryWebhookProjector, authenticatedHome });
         }
         const provisionStore = await connectPrivateProvisionBrokerStore(store.pool);
         registerPrivateProvisionBrokerRoutes(app, { ...settings, store: provisionStore, authenticatedHome });

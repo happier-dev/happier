@@ -288,7 +288,8 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
             if (operation.kind !== "subscribeSep3415") return { kind: "unavailable", code: "target_unavailable" };
             calls.push({
                 operationId: operation.operationId, publicUrl: operation.publicUrl,
-                sameSigningKey: deliveryKey?.equals(Buffer.from(operation.signingSecret.slice("whsec_".length), "base64")) ?? false,
+                sameSigningKey: operation.signingSecret !== undefined
+                    && deliveryKey?.equals(Buffer.from(operation.signingSecret.slice("whsec_".length), "base64")) === true,
             });
             return refusal ? { kind: "unavailable", code: "target_unavailable" } : {
                 kind: "subscribedSep3415",
@@ -2311,18 +2312,20 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
             });
             return stagedEndpoint;
         }) : undefined;
-        const endpoint = await setupSep3415WebhookSubscriptionAt(now, {
+        const subscription = {
             accountId: fixture.account.id, automationId: fixture.automation.id, triggerId: fixture.triggerId,
             triggerRevision: 1, publicBaseUrl: "https://home.happier.example",
-            ...(staged ? { mode: "e2ee", existingEndpointId: staged.endpointId } : { serverId: "linear-server", eventName: "issues.opened" }),
-            subscribe: async (request) => {
-                signingSecret = request.signingSecret;
+            subscribe: async (request: { signingSecret?: string }) => {
+                signingSecret = request.signingSecret ?? "";
                 return {
                     subscription: { id: subscriptionId, refreshBefore: encryptionMode === "e2ee" ? null : new Date(now.getTime() + 60_000).toISOString(), cursor: "old-cursor" },
                     requiresMachineOnlySecret: false,
                 };
             },
-        });
+        };
+        const endpoint = await setupSep3415WebhookSubscriptionAt(now, staged
+            ? { ...subscription, mode: "e2ee", existingEndpointId: staged.endpointId }
+            : { ...subscription, serverId: "linear-server", eventName: "issues.opened" });
         const app = createAuthenticatedTestApp();
         registerAutomationV3Routes(app);
         registerPluginWebhookIngressRoute(app, {
