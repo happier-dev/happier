@@ -12,7 +12,7 @@ export const reviewImprove = createReviewImproveTranslations({
     nextRound: ({ round }) => `La ronda ${round} comprova les correccions`,
     earlierResult: 'Resultat anterior a sota',
     limit: 'S’ha arribat al límit de correccions',
-    openAfterRounds: ({ count, rounds }) => count === 1 ? `1 troballa continua oberta després de ${rounds} rondes` : `${count} troballes continuen obertes després de ${rounds} rondes`,
+    openAfterRounds: ({ count, rounds }) => count === 1 ? `1 troballa continua oberta després de ${rounds} ${rounds === 1 ? 'ronda' : 'rondes'}` : `${count} troballes continuen obertes després de ${rounds} ${rounds === 1 ? 'ronda' : 'rondes'}`,
     nothingOpen: 'Ja no queda res obert',
     fixedFoundAgain: ({ count }) => count === 1 ? 'S’ha tornat a trobar una troballa marcada com a corregida' : `S’han tornat a trobar ${count} troballes marcades com a corregides`,
     goneInRound: ({ round }) => `Resolta a la ronda ${round}`,

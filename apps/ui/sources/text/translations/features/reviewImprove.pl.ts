@@ -12,7 +12,7 @@ export const reviewImprove = createReviewImproveTranslations({
     nextRound: ({ round }) => `Runda ${round} sprawdza poprawki`,
     earlierResult: 'Poniżej wcześniejszy wynik',
     limit: 'Osiągnięto limit poprawek',
-    openAfterRounds: ({ count, rounds }) => `Nadal otwarte: ${count} (po ${rounds} rundach)`,
+    openAfterRounds: ({ count, rounds }) => `Nadal otwarte: ${count} (po ${rounds} ${rounds === 1 ? 'rundzie' : 'rundach'})`,
     nothingOpen: 'Nic już nie jest otwarte',
     fixedFoundAgain: ({ count }) => {
         const ten = count % 10, hundred = count % 100;

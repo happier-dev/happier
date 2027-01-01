@@ -12,7 +12,7 @@ export const reviewImprove = createReviewImproveTranslations({
     nextRound: ({ round }) => `A rodada ${round} verifica as correções`,
     earlierResult: 'Resultado anterior abaixo',
     limit: 'Limite de correções atingido',
-    openAfterRounds: ({ count, rounds }) => count === 1 ? `1 achado continua aberto depois de ${rounds} rodadas` : `${count} achados continuam abertos depois de ${rounds} rodadas`,
+    openAfterRounds: ({ count, rounds }) => count === 1 ? `1 achado continua aberto depois de ${rounds} ${rounds === 1 ? 'rodada' : 'rodadas'}` : `${count} achados continuam abertos depois de ${rounds} ${rounds === 1 ? 'rodada' : 'rodadas'}`,
     nothingOpen: 'Nada mais está aberto',
     fixedFoundAgain: ({ count }) => count === 1 ? 'Um achado marcado como corrigido foi encontrado de novo' : `${count} achados marcados como corrigidos foram encontrados de novo`,
     goneInRound: ({ round }) => `Resolvido na rodada ${round}`,

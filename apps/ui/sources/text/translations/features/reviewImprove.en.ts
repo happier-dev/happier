@@ -12,7 +12,7 @@ export const reviewImprove = createReviewImproveTranslations({
     nextRound: ({ round }) => `Round ${round} checks the fixes`,
     earlierResult: 'Earlier result below',
     limit: 'Correction limit reached',
-    openAfterRounds: ({ count, rounds }) => count === 1 ? `1 finding is still open after ${rounds} rounds` : `${count} findings are still open after ${rounds} rounds`,
+    openAfterRounds: ({ count, rounds }) => count === 1 ? `1 finding is still open after ${rounds} ${rounds === 1 ? 'round' : 'rounds'}` : `${count} findings are still open after ${rounds} ${rounds === 1 ? 'round' : 'rounds'}`,
     nothingOpen: 'Nothing is open any more',
     fixedFoundAgain: ({ count }) => count === 1 ? 'A finding marked fixed was found again' : `${count} findings marked fixed were found again`,
     goneInRound: ({ round }) => `Gone in round ${round}`,
