@@ -6954,7 +6954,8 @@ expectedConnectionAuthorityEpoch: 1, pairingRequestId: 'pairing-request-1',
     else expect(leader).toBeUndefined();
   });
 
-  it.each(['no phone', 'unknown', 'quiet'] as const)('sends one Notify push and settles its update when the outcome is %s', async outcome => {
+  it.each(['no phone', 'unknown', 'quiet', 'no Home address a phone can reach'] as const)('sends at most one Notify push and settles its update when the outcome is %s', async outcome => {
+    const reachable = outcome !== 'no Home address a phone can reach';
     const endpoint = { kind: 'githubPullRequest' as const, audience: 'shared' as const,
       id: 'github:repo:77:issue:5', parentId: '77', pullRequest: { repository: 'acme/widgets', number: 5 } };
     const input = observation({ occurrenceId: 'notify-retained', messageRevision: 'notify:1' });
@@ -6969,7 +6970,7 @@ expectedConnectionAuthorityEpoch: 1, pairingRequestId: 'pairing-request-1',
     } } };
     let polls = 0;
     const harness = createIngressHarness({
-      sessionSummary: id => ({ id, address: { sessionId: id, serverId: 'srv_home', serverUrl: 'https://home.example' },
+      sessionSummary: id => ({ id, ...(reachable ? { address: { sessionId: id, serverId: 'srv_home', serverUrl: 'https://home.example' } } : {}),
         state: 'archived', runtimeAvailability: { status: 'unavailable', code: 'session_archived' },
         storagePolicy: 'optional', encryptionMode: 'plain', updatedAtMs: 1 }),
       notificationSend: async () => ({ replayed: false, deliveries: outcome === 'quiet' ? []
@@ -6990,17 +6991,19 @@ expectedConnectionAuthorityEpoch: 1, pairingRequestId: 'pairing-request-1',
     await runConversationCheckpointedPollForInvocation({ connectionId: 'connection-1', waitMs: 0 }, harness.context);
     const leader = [...harness.rows.values()].find(row => record(row.value.payload).prUpdate !== undefined);
     if (!leader) throw new Error('Expected the retained Notify leader');
-    expect(harness.notify).toHaveBeenCalledTimes(1);
+    expect(harness.notify).toHaveBeenCalledTimes(reachable ? 1 : 0);
     expect(leader.value).toMatchObject({ terminal: true, payload: { lifecycle: { phase: 'terminal' } } });
-    const request = harness.notify.mock.calls[0]![0];
-    expect(request).not.toHaveProperty('type');
-    expect(request).toMatchObject({ clientRequestId: leader.rowId, categoryId: 'session-pull-request-updates',
-      data: { sessionId: 'session-1', serverId: 'srv_home', serverUrl: 'https://home.example' } });
-    expect(request.body).toContain('1 comment');
-    expect(request).not.toHaveProperty('itemId');
+    if (reachable) {
+      const request = harness.notify.mock.calls[0]![0];
+      expect(request).not.toHaveProperty('type');
+      expect(request).toMatchObject({ clientRequestId: leader.rowId, categoryId: 'session-pull-request-updates',
+        data: { sessionId: 'session-1', serverId: 'srv_home', serverUrl: 'https://home.example' } });
+      expect(request.body).toContain('1 comment');
+      expect(request).not.toHaveProperty('itemId');
+    }
     await runConversationIngressDueWorkForInvocation({ now: Date.now() }, harness.context);
     await runConversationCheckpointedPollForInvocation({ connectionId: 'connection-1', waitMs: 0 }, harness.context);
-    expect(harness.notify).toHaveBeenCalledTimes(1);
+    expect(harness.notify).toHaveBeenCalledTimes(reachable ? 1 : 0);
     expect(harness.send).not.toHaveBeenCalled();
     expect(harness.execute).not.toHaveBeenCalled();
   });
