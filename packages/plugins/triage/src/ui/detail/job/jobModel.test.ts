@@ -192,10 +192,14 @@ it('offers only Parent candidates with a known chain outside the opened subtree'
 it('says which job a Task belongs to, and counts a phase only while all its Tasks can be seen', () => {
   const list = inventory([
     task('job', { group: true, title: 'New checkout' }), task('build', { group: true, parentId: 'job' }), task('empty', { group: true, parentId: 'job' }),
-    task('basket', { parentId: 'build' }), task('address', { parentId: 'build' }), task('alone'),
+    task('basket', { parentId: 'build' }), task('nested', { parentId: 'build', group: true }),
+    task('address', { parentId: 'nested' }), task('pickup', { parentId: 'nested', state: 'canceled' }),
+    task('basket-detail', { parentId: 'basket' }), task('alone'),
   ]);
   const place = (id: string, from: TaskList | undefined = list) => readTriageTaskPlaceV1(from, ref(id));
-  expect(place('build')).toEqual({ job: 'New checkout', ref: ref('job'), phase: true, tasks: 2 });
+  const progress = triageJobPhaseTally(readTriageJobProgressPieces(buildTriageJob(list, ref('build'))!));
+  expect(progress).toMatchObject({ total: 3, done: 1 });
+  expect(place('build')).toEqual({ job: 'New checkout', ref: ref('job'), phase: true, tasks: progress.total });
   expect(place('empty')).toEqual({ job: 'New checkout', ref: ref('job'), phase: true, tasks: 0 });
   expect(place('basket')).toEqual({ job: 'New checkout', ref: ref('job'), phase: false, tasks: null });
   expect(place('job')).toBeNull();

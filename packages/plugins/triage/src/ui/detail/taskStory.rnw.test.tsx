@@ -17,6 +17,8 @@ import type { TriageTaskChangeRequestControlV1 } from './taskChangeRequest.js';
 import type { TriageEditTaskPlacementV1 } from './taskFields.js';
 import { createTaskActionControlTestkit as createPluginUiTestkit } from './taskActionControl.test-support.js';
 import { useAskForChange } from './taskAskChange.js';
+import { taskChangeDraftKey } from '../taskDraftHandoff.js';
+import { createTriageEphemeralSharedScopeFixture } from '../window/ephemeralSharedScope.test-support.js';
 import { TriageTaskReturned } from './taskReturned.js';
 import { TriageTaskStory, TriageTaskTopScope } from './taskStory.js';
 import { PluginUiPresentationHostProviderInternal, useOptionalPluginUiPresentationHost } from '../../../../../plugin-ui/src/presentationHost/context.js';
@@ -67,7 +69,8 @@ async function mountStory(entryRef: TriageEntryRefV1, editable: boolean, extra: 
 }
 
 async function mountNode(node: React.ReactElement, mountNonce: string,
-  presentActionFailure?: NonNullable<Parameters<typeof createPluginUiTestkit>[0]['handlers']>['presentActionFailure'], resolvePrompt?: () => string) {
+  presentActionFailure?: NonNullable<Parameters<typeof createPluginUiTestkit>[0]['handlers']>['presentActionFailure'], resolvePrompt?: () => string,
+  ephemeralSharedScope?: ReturnType<typeof createTriageEphemeralSharedScopeFixture>) {
   const surface = defineUiSurface(() => node);
   let fixture!: PluginUiTestkit;
   await act(async () => {
@@ -79,7 +82,8 @@ async function mountNode(node: React.ReactElement, mountNonce: string,
       authorPlugin: { id: 'happier.triage', version: '0.0.0' },
       surface,
       surfaceContext: createSurfaceContextFixture({ accountScope: { serverId: 'home-server', accountId: 'home' } }),
-      adapter: (bindings) => createPluginUiRnwSemanticSurfaceAdapter({ hostWork: true, overlays: true, actionBindings: { commit: bindings.commit } }),
+      adapter: (bindings) => createPluginUiRnwSemanticSurfaceAdapter({ hostWork: true, overlays: true, actionBindings: { commit: bindings.commit },
+        ...(ephemeralSharedScope === undefined ? {} : { ephemeralSharedScope }) }),
       handlers: { ...(presentActionFailure === undefined ? {} : { presentActionFailure }), executeAction: ({ action, input }) => {
         if (action === 'prompts.invocation.resolve' && resolvePrompt !== undefined) {
           expect(input).toEqual({ invocationId: 'draft-changes' });
@@ -263,7 +267,8 @@ it('offers Accept again when the last acceptance was taken back', async () => {
 
 type Offered = Extract<TriageTaskChangeRequestControlV1, { offered: true }>;
 /** The page of a Task whose Session takes it back with the words: from then on the Task waits for no answer, until the Session gave its own. */
-function AskedTask({ outcome, sent, comesBack = true, newer, answered, mergeFailure, requestChangesPrompt }: Readonly<{ requestChangesPrompt?: string; outcome: Awaited<ReturnType<Offered['send']>>; sent: string[]; comesBack?: boolean;
+function AskedTask({ outcome, sent, comesBack = true, newer, answered, mergeFailure, requestChangesPrompt, changeDraftKey }: Readonly<{
+  changeDraftKey?: string; requestChangesPrompt?: string; outcome: Awaited<ReturnType<Offered['send']>>; sent: string[]; comesBack?: boolean;
   /** Brings another result while the person writes. */ newer?: { bring?: () => void };
   /** The Session's answer comes with this. */ answered?: Promise<void>;
   /** What its merged pull request said; the page asks no more once the Task is taken. */ mergeFailure?: React.ComponentProps<typeof TriageTaskReturned>['mergeFailure'] }>) {
@@ -272,7 +277,7 @@ function AskedTask({ outcome, sent, comesBack = true, newer, answered, mergeFail
   const [taken, setTaken] = React.useState(false);
   return <TaskPage own entryRef={HAPPIER_TASK} notes={null} renderAgentStep={() => null} returnedBy="Claude" mergeFailure={taken ? null : mergeFailure} requestChangesPrompt={requestChangesPrompt}
     review={{ state: taken ? 'in_progress' : 'ready_for_review', ...(mergeFailure === undefined || taken ? {} : { acceptance: { returnVersion: 3, pullRequest: 'open' as const } }), earlierResult: { by: { sessionId: 'lead' }, version: 3, report: 'Both emails are written.' } }}
-    task={{ ...placement(true), complete: taken ? null : COMPLETE, askForChange: taken ? { offered: false } : { offered: true, kind: 'returned', recipient: 'agent', edition, async send(words) {
+    task={{ ...placement(true), ...(changeDraftKey === undefined ? {} : { changeDraftKey }), complete: taken ? null : COMPLETE, askForChange: taken ? { offered: false } : { offered: true, kind: 'returned', recipient: 'agent', edition, async send(words) {
       sent.push(words);
       setTaken(true);
       await (answered ?? new Promise(resolve => setTimeout(resolve, 20)));
@@ -314,6 +319,8 @@ it('sends what should change to the agent, and shows the result once while its S
   const fixture = await mountNode(<AskedTask sent={sent} answered={answered} outcome={{ kind: 'sent' }} />, 'asked-sent');
   await askForChange(fixture, 'Say the date as well.');
   expect(sent).toEqual(['Say the date as well.']);
+  expect(document.querySelector('textarea')).toBeNull();
+  expect(await fixture.queryByRole('button', { name: 'Ask for a change' })).toBeUndefined();
   expect(document.body.textContent!.split('Both emails are written.')).toHaveLength(2);
   await act(async () => { answer(); });
   await vi.waitFor(async () => { await act(async () => {}); expect(document.querySelector('[data-testid="triage-task-review"]')).toBeNull(); });
@@ -345,6 +352,29 @@ it('keeps the words of a refused request with the Task that waits again', async 
   expect(document.querySelector('textarea')!.value).toBe('Say the date as well.');
   await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Cancel' })); });
   expect(await fixture.getByRole('button', { name: 'Mark as done' })).toBeTruthy();
+});
+
+it('restores every word after leaving during a send that is refused', async () => {
+  const changeDraftKey = taskChangeDraftKey(createSurfaceContextFixture().mount, HAPPIER_TASK, 'internal-instance');
+  const sent: string[] = [];
+  let refuse = () => {};
+  const answered = new Promise<void>(resolve => { refuse = resolve; });
+  let showTask!: (show: boolean) => void;
+  function Location() {
+    const [show, setShow] = React.useState(true);
+    showTask = setShow;
+    return show ? <AskedTask changeDraftKey={changeDraftKey} sent={sent} answered={answered}
+      outcome={{ kind: 'refused', reason: 'session_input_refused' }} /> : null;
+  }
+  const fixture = await mountNode(<Location />, 'asked-after-navigation', undefined, undefined, createTriageEphemeralSharedScopeFixture());
+  const words = 'Say the date as well.\nKeep the rest of the draft.';
+  await askForChange(fixture, words);
+  expect(document.querySelector('textarea')).toBeNull();
+  expect(sent).toEqual([words]);
+  await act(async () => { showTask(false); });
+  await act(async () => { refuse(); });
+  await act(async () => { showTask(true); });
+  expect(document.querySelector('textarea')?.value).toBe(words);
 });
 
 it('says what is missing when nothing could be sent', async () => {

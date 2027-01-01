@@ -1303,7 +1303,7 @@ export function TriageEditTaskScope(props: Readonly<{
   const isTask = kind?.task === true;
   const snapshot = selected?.observation.snapshot;
   const changeRequestPress = React.useRef<Readonly<{
-    version: number; kind: 'returned' | 'finished'; recipient: 'agent' | 'person'; taskId: string; send: ReturnType<typeof createTriageTaskChangeRequestV1>;
+    edition: string | number; recipient: 'agent' | 'person'; taskId: string; send: ReturnType<typeof createTriageTaskChangeRequestV1>;
   }> | null>(null);
   const [reopenRetry, setReopenRetry] = React.useState<Readonly<{
     offer: TriageTaskChangeRequestOfferV1; edition: string;
@@ -1829,10 +1829,11 @@ export function TriageEditTaskScope(props: Readonly<{
       edition: editionKey,
       async send(words) {
       const taskId = edition.taskId ?? changeRequest.anchorTask.entryId;
+      // Giving a returned Task back may advance its version without changing the result being answered.
+      const pressEdition = edition.kind === 'finished' ? edition.version : editionKey;
       let press = changeRequestPress.current;
-      if (press?.version !== edition.version || press.kind !== edition.kind || press.recipient !== edition.recipient
-        || press.taskId !== taskId) {
-        press = { version: edition.version, kind: edition.kind, recipient: edition.recipient, taskId,
+      if (press?.edition !== pressEdition || press.recipient !== edition.recipient || press.taskId !== taskId) {
+        press = { edition: pressEdition, recipient: edition.recipient, taskId,
           send: createTriageTaskChangeRequestV1(host, { ...edition, ...changeRequest }, retryOffer !== null,
             input => write.commitNativeTransition({
               ...buildTriageTaskTransitionV1(address, reopenTransition?.id ?? input.state), expectedVersion: edition.version,
@@ -1840,12 +1841,11 @@ export function TriageEditTaskScope(props: Readonly<{
         changeRequestPress.current = press;
       }
       const sentEdition = edition;
-      return settle(await press.send(words));
+      return settle(await press.send(words, edition.version));
 
       async function settle(result: TriageTaskChangeRequestResultV1): Promise<TriageTaskChangeRequestResultV1> {
         // The answer, a newer result and a Task given back are all a new version of it.
-        if (sentEdition.kind === 'finished' || result.kind === 'sent') void props.onApplied().catch(() => undefined);
-        else if (result.kind !== 'composerOpened') await props.onApplied().catch(() => undefined);
+        if (sentEdition.kind === 'finished' || result.kind !== 'composerOpened') void props.onApplied().catch(() => undefined);
         if (sentEdition.kind === 'finished') {
           setReopenRetry(result.kind !== 'refused' || result.retryVersion === undefined ? null
             : { offer: { ...sentEdition, version: result.retryVersion }, edition: editionKey });

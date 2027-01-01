@@ -224,7 +224,7 @@ export function readTriageTaskPlaceV1(list: TaskList | undefined, opened: Triage
   if (row === undefined || job === undefined || job === row) return null;
   const owner = row.task.ownerAccountId ?? viewer;
   const complete = owner === viewer && !list.unavailableTasks?.some(task => task.ownerAccountId === owner);
-  return { job: job.task.title, ref: internalTaskRef(job.task.id, job.task.ownerAccountId ?? viewer, viewer), phase: row.group === true, tasks: row.group === true && complete ? row.children.length : null };
+  return { job: job.task.title, ref: internalTaskRef(job.task.id, job.task.ownerAccountId ?? viewer, viewer), phase: row.group === true, tasks: row.group === true && complete ? visitJobPieces(row) : null };
 }
 
 export function countJobTaskWaiters(list: TaskList, key: string): number {
@@ -352,6 +352,51 @@ function projectRoot(root: Row, viewer: string): TriageJobTask {
   return projectTask(root, (root.task.blockedBy ?? []).map(ref => internalTaskBlockerRef(ref, owner, viewer)));
 }
 
+type JobPieceVisitor = Readonly<{
+  piece(row: Row, group: PieceGroup): void;
+  openPhase(row: Row, start: number): void;
+  closePhase(row: Row, end: number): void;
+}>;
+
+/** Count and project the same pieces, walking through phases and stopping at ordinary Tasks. */
+function visitJobPieces(root: Row, activity?: JobOptions['activity'], visitor?: JobPieceVisitor): number {
+  const seen = new Set([root.key]);
+  const pending: { row: Row; closing?: true }[] = [];
+  let count = 0;
+  function visitChildren(parent: Row) {
+    for (let index = parent.children.length - 1; index >= 0; index -= 1) {
+      pending.push({ row: parent.children[index]! });
+    }
+  }
+  visitChildren(root);
+  while (pending.length > 0) {
+    const { row, closing } = pending.pop()!;
+    if (closing) {
+      visitor?.closePhase(row, count);
+      continue;
+    }
+    if (seen.has(row.key)) continue;
+    seen.add(row.key);
+    if (row.group) {
+      if (visitor) {
+        visitor.openPhase(row, count);
+        pending.push({ row, closing: true });
+      }
+      visitChildren(row);
+      continue;
+    }
+    const current = activity?.get(row.key);
+    const group = resolvePieceGroup({
+      state: row.task.state, readiness: row.task.readiness, ...current,
+      lastAttempt: row.task.state === 'completed' ? undefined : current?.lastAttempt,
+    });
+    if (group === null) continue;
+    count += 1;
+    visitor?.piece(row, group);
+  }
+  return count;
+}
+
 function projectJob(list: TaskList, rows: ReadonlyMap<string, Row>, root: Row, options: JobOptions): TriageJobModel | null {
   if (root.children.length === 0) return null;
   const viewer = list.scope.accountId;
@@ -360,42 +405,24 @@ function projectJob(list: TaskList, rows: ReadonlyMap<string, Row>, root: Row, o
   const directKey = root.key;
   const nodes = new Map<string, Node>();
   const pieceNodes: Node[] = [];
-  function groupOf(row: Row): PieceGroup | null {
-    const activity = options.activity?.get(row.key);
-    return resolvePieceGroup({
-      state: row.task.state, readiness: row.task.readiness, ...activity,
-      lastAttempt: row.task.state === 'completed' ? undefined : activity?.lastAttempt,
-    });
-  }
   const phaseRanges = new Map<Row, { start: number; end: number }>();
-  const pending: { row: Row; close?: { end: number } }[] = [];
-  function visitChildren(parent: Row) {
-    for (let index = parent.children.length - 1; index >= 0; index -= 1) {
-      pending.push({ row: parent.children[index]! });
-    }
-  }
-  // Walk the saved order through phases. An ordinary Task remains one piece even if it has sub-tasks.
-  visitChildren(root);
-  while (pending.length > 0) {
-    const { row, close } = pending.pop()!;
-    if (close !== undefined) {
-      close.end = pieceNodes.length;
-      continue;
-    }
-    if (nodes.has(row.key) || row === root) continue;
-    const group = row.group ? null : groupOf(row);
-    if (group === null && !row.group) continue;
-    const phaseKey = row.group ? row.key : row.parent?.key ?? directKey;
+  function addNode(row: Row, phaseKey: string, group: PieceGroup | null): Node {
     const node: Node = { row, phaseKey, group, after: [], before: [], waitsFor: [], blockers: [], column: 0 };
     nodes.set(row.key, node);
-    if (group !== null) pieceNodes.push(node);
-    else {
-      const range = { start: pieceNodes.length, end: pieceNodes.length };
-      phaseRanges.set(row, range);
-      pending.push({ row, close: range });
-      visitChildren(row);
-    }
+    return node;
   }
+  visitJobPieces(root, options.activity, {
+    piece(row, group) {
+      pieceNodes.push(addNode(row, row.parent?.key ?? directKey, group));
+    },
+    openPhase(row, start) {
+      addNode(row, row.key, null);
+      phaseRanges.set(row, { start, end: start });
+    },
+    closePhase(row, end) {
+      phaseRanges.get(row)!.end = end;
+    },
+  });
 
   for (const node of nodes.values()) {
     const seen = new Set<string>();

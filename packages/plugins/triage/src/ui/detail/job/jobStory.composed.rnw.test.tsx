@@ -14,7 +14,9 @@ import { createPluginUiTestkit, createSurfaceContextFixture, type PluginUiTestki
 import { TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_ID_V1, TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_VERSION_V1 } from '@happier-dev/triage-protocol/v1';
 import { WORKFLOW_DEFINITION_CREATE_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/protocol';
 import { TodoReorderInputV1Schema } from '@happier-dev/protocol/actions';
-import { InternalTaskEditInputSchema } from '@happier-dev/protocol/actions/internalTaskActions';
+import { InternalTaskEditInputSchema, InternalTaskListOutputSchema, InternalTaskPlanCreateAppliedSchema,
+  InternalTaskWorkflowPlanCreateInputSchema } from '@happier-dev/protocol/actions/internalTaskActions';
+import { executeInternalTaskAction, type AccountJsonKvCollectionPort } from '@happier-dev/protocol/todos/todoActionOperationsV1';
 import { createTodoStateReaderV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
 import { reobserveTriageEntry } from '../../../actions/reobserveEntry.js';
 import { TRIAGE_REOBSERVE_ENTRY_ACTION_LOCAL_ID_V1, TriageReobserveEntryInputV1Schema } from '../../../actions/reobserveEntryProtocol.js';
@@ -151,6 +153,8 @@ async function openStory(open: Task, inventory: readonly Task[], viewer = 'owner
   let refuseDeleteOf: string | undefined;
   let answering: Promise<void> | undefined;
   let answeringTransition: Promise<void> | undefined;
+  const workflowSave = Promise.withResolvers<void>();
+  let holdWorkflowSave = false;
   const settleDeletion: NonNullable<React.ComponentProps<typeof TriageTaskStory>['settleJobDeletion']> = {
     current: async () => true,
   };
@@ -255,6 +259,7 @@ async function openStory(open: Task, inventory: readonly Task[], viewer = 'owner
     handlers: { presentActionFailure: ({ failure }) => presentActionFailure(failure), notify: async ({ message }) => { notifications.push(message); }, openSurface: ({ view, subPath }: { view: unknown; subPath?: string }) => { opens.push(view); openedRefs.push(parseTriageRouteSubPathV1(subPath).selection); }, async executeAction({ action, input, signal }) {
       if (action === WORKFLOW_DEFINITION_CREATE_ACTION_ID_V1) {
         keptWorkflows.push(input);
+        if (holdWorkflowSave) await workflowSave.promise;
         return {};
       }
       if (action === 'workspace.tabs.open') {
@@ -381,6 +386,7 @@ async function openStory(open: Task, inventory: readonly Task[], viewer = 'owner
     } },
   }); });
   return { listReads: () => lists, opens, keptWorkflows, workflowTabs, openedRefs, edits, accepts, creates, expected, notifications, reorders, sends, refuseDelete: (reason: NonNullable<typeof refuseDelete> = 'task_graph_changed', of?: string) => { refuseDelete = reason; refuseDeleteOf = of; },
+    holdWorkflowSave: () => { holdWorkflowSave = true; return () => act(async () => { workflowSave.resolve(); }); },
     holdTransition: () => {
       const answer = Promise.withResolvers<void>();
       answeringTransition = answer.promise;
@@ -1568,6 +1574,27 @@ it('keeps focus and the cursor when searching a job with phases switches the pha
   } finally { await short.dispose(); }
 });
 
+it('dismisses and reopens the reuse sheet without abandoning a pending Workflow save', async () => {
+  const phase: Task = { ...build, state: 'completed', done: true };
+  const piece: Task = { ...review, state: 'completed', done: true };
+  const ui = await openStory(phase, [job, phase, piece]);
+  const answer = ui.holdWorkflowSave();
+  const open = () => act(async () => { ui.getMenu().find(item => item.id === 'reuse')!.onPress(); });
+  try {
+    await open();
+    await pressLabel('Keep it');
+    await pressLabel('Not now');
+    expect(document.querySelector('[data-testid="triage-phase-reuse"]')).toBeNull();
+    await open();
+    expect(section('triage-phase-reuse').querySelector('[aria-label="Done"]')).toBeNull();
+    await pressLabel('Not now');
+    await answer();
+    await open();
+    await pressLabel('Done');
+    expect(ui.keptWorkflows).toHaveLength(1);
+  } finally { await answer(); await ui.dispose(); }
+});
+
 it('offers a reader the reuse sheet for a finished shared phase', async () => {
   const grant = { access: 'view' as const, ownerAccountId: 'owner' };
   const sharedJob = { ...job, ...grant };
@@ -1617,6 +1644,56 @@ it('offers a reader the reuse sheet for a finished shared phase', async () => {
     } finally { await ui.dispose(); }
   }
 });
+
+it('keeps phase reuse and the new Job in oldest finish order', async () => {
+  const phase: Task = { ...build, state: 'completed', done: true };
+  const finished = [3, 1, 4, 2].map(at => task(`finish-${at}`, `Finished ${at}`, {
+    parentId: phase.id, state: 'completed', done: true, completedAt: at, howTested: `Check ${at}`,
+  }));
+  const expected = [1, 2, 3, 4].map(at => `Finished ${at}`);
+  let keptInput: unknown;
+  const done = await openStory(phase, [job, phase, ...finished]);
+  try {
+    await act(async () => { done.getMenu().find(item => item.id === 'reuse')!.onPress(); });
+    expect(section('triage-phase-reuse').textContent).toContain('Check 1');
+    await pressLabel('Keep it');
+    expect(done.keptWorkflows).toHaveLength(1);
+    keptInput = done.keptWorkflows[0];
+  } finally { await done.dispose(); }
+
+  const kept = z.object({ definition: z.object({ blocks: z.array(z.object({
+    input: z.object({ plan: z.object({ value: z.unknown() }) }),
+  })) }) }).parse(keptInput);
+  const input = InternalTaskWorkflowPlanCreateInputSchema.parse({ plan: kept.definition.blocks[0]!.input.plan.value });
+  expect(input.plan.tasks.map(({ title }) => title)).toEqual(expected);
+
+  const rows = new Map<string, { key: string; value: unknown; version: number }>();
+  const port: AccountJsonKvCollectionPort = {
+    read: async key => rows.get(key) ?? { value: null, version: -1 },
+    list: async () => Array.from(rows.values()),
+    mutate: async mutations => {
+      const results = mutations.map(row => ({ ...row, version: row.version + 1 }));
+      for (const row of results) rows.set(row.key, row);
+      return { success: true, results };
+    },
+  };
+  const actionContext = { port, scope: { serverId: 'home', accountId: 'owner' }, requireCurrent() {}, createId: () => 'unused' };
+  const applied = InternalTaskPlanCreateAppliedSchema.parse(await executeInternalTaskAction({
+    ...actionContext, actionId: 'tasks.internal.create', input,
+    workflowPlanOrigin: { runId: 'reused-run', invocationRecordId: 'save-plan', workspaceRefId: 'target-project' },
+  }));
+  expect(applied.jobTaskId).toBeDefined();
+  const list = InternalTaskListOutputSchema.parse(await executeInternalTaskAction({
+    ...actionContext, actionId: 'tasks.internal.list', input: {},
+  }));
+  if (list.status !== 'ok') throw new Error(list.status);
+  const created = new Map(list.todos.map(row => [row.id, row]));
+  expect(list.undoneOrder.flatMap(id => {
+    const row = created.get(id);
+    return row !== undefined && row.parentId === applied.jobTaskId ? [{ title: row.title, state: row.state }] : [];
+  })).toEqual(expected.map(title => ({ title, state: 'unstarted' })));
+});
+
 
 it('uses the updated phase after the reader closes a sheet without Keeping it', async () => {
   const phase: Task = { ...build, state: 'completed', done: true };

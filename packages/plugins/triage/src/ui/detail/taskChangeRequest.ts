@@ -142,8 +142,9 @@ export function createTriageTaskChangeRequestV1(
     edition: TriageTaskChangeRequestEditionV1 & Readonly<{ entry: TriageTaskChangeRequestEntryV1; anchorTask: TriageEntryRefV1 }>,
     alreadyOpened = false,
     commitOpen?: (input: OpenTaskInput) => Promise<unknown>,
-): (words: string) => Promise<TriageTaskChangeRequestResultV1> {
+): (words: string, version?: number) => Promise<TriageTaskChangeRequestResultV1> {
     let press: Promise<TriageTaskChangeRequestResultV1> | undefined;
+    let returnedDelivery: { words: string; key: string } | undefined;
 
     function createAgentUndo(
         sessionId: string,
@@ -252,9 +253,9 @@ export function createTriageTaskChangeRequestV1(
         return { kind: 'opened', version: actionVersion(opened) };
     }
 
-    async function send(words: string): Promise<TriageTaskChangeRequestResultV1> {
+    async function send(words: string, version: number): Promise<TriageTaskChangeRequestResultV1> {
         if (words.trim().length === 0) return { kind: 'refused', reason: 'invalid_input' };
-        if (edition.kind !== 'finished') return sendToAgent(words, edition.version);
+        if (edition.kind !== 'finished') return sendToAgent(words, version);
         const opened = alreadyOpened ? { kind: 'opened' as const, version: edition.version } : await openFinishedTask();
         if (opened.kind !== 'opened') return opened;
         if (edition.recipient === 'person') {
@@ -311,7 +312,8 @@ export function createTriageTaskChangeRequestV1(
         const machineId = session.workspace?.machineId;
         const sessionId = edition.attempt.sessionId;
         const sessionServerId = session.serverId;
-        const takeKey = mintTriageOpaqueIdV1();
+        const takeKey = returnedDelivery?.words === words ? returnedDelivery.key : mintTriageOpaqueIdV1();
+        if (edition.kind === 'returned') returnedDelivery = { words, key: takeKey };
         return sendMessage(words, takeKey);
 
         function sendMessage(words: string, localId: string, retrySignal?: AbortSignal): Promise<TriageTaskChangeRequestResultV1> {
@@ -340,8 +342,9 @@ export function createTriageTaskChangeRequestV1(
                     const accepted = await watchInputAcceptance(host, sessionId, inputLocalId, sessionServerId, signal);
                     if (accepted && !signal.aborted) return await recordAccepted();
                 },
-                retry: (next, signal) => next === words ? submit(signal) : sendMessage(next, mintTriageOpaqueIdV1(), signal),
-                discard: () => { press = undefined; },
+                retry: (next, signal) => edition.kind !== 'finished' || next === words
+                    ? submit(signal) : sendMessage(next, mintTriageOpaqueIdV1(), signal),
+                discard: () => { press = undefined; returnedDelivery = undefined; },
             });
             return submit(retrySignal);
 
@@ -397,9 +400,10 @@ export function createTriageTaskChangeRequestV1(
         }
     }
 
-    return words => {
-        press ??= send(words).then(result => {
-            if (result.kind === 'refused' || result.kind === 'composerOpened') press = undefined;
+    return (words, version = edition.version) => {
+        press ??= send(words, version).then(result => {
+            if (result.kind === 'refused' || result.kind === 'composerOpened'
+                || (result.kind === 'changed' && edition.kind === 'returned')) press = undefined;
             return result;
         });
         return press;

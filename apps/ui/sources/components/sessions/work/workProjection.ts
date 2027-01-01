@@ -220,6 +220,7 @@ export type WorkItem = Readonly<{
     /** What it does now or said last, without where it runs and whom it reports to. */
     doing?: string;
     managedWorkflowState?: WorkflowRunSummaryV1['state'];
+    workflowOriginSessionId?: string;
     workflowStepRunId?: string;
     workflowStepProgress?: NonNullable<WorkflowRunSummaryV1['stepProgress']>;
     /** Observations for Timeline, independent of present-day reporting and last activity. */
@@ -717,6 +718,7 @@ export function projectWork(input: WorkProjectionInput, previous?: WorkProjectio
             ...(cause ? { cause } : {}),
             kind: 'workflow_run',
             managedWorkflowState: source.run.state,
+            workflowOriginSessionId: source.run.origin?.originSessionId,
             title: source.title,
             agentId: null,
             facts: [...(source.time ? [source.time] : []), ...progressFacts(progress, input.describeProgress)],
@@ -963,6 +965,7 @@ function retainWorkItems(next: readonly WorkItem[], previous: readonly WorkItem[
             && item.managerSessionId === old.managerSessionId && item.startedByRun === old.startedByRun
             && shallow(item.folderSession, old.folderSession)
             && item.managedWorkflowState === old.managedWorkflowState && item.workflowStepRunId === old.workflowStepRunId
+            && item.workflowOriginSessionId === old.workflowOriginSessionId
             && item.timelineStarterKey === old.timelineStarterKey
             && item.timelineStartedAtMs === old.timelineStartedAtMs && item.timelineEndedAtMs === old.timelineEndedAtMs
             && shallow(item.timelineReturn, old.timelineReturn)

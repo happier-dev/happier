@@ -32,13 +32,13 @@ export function PhaseReuseWindow({ model, text, busy, kept = false, failure, onC
   if (model !== null && (shown.model !== model || shown.kept !== kept)) setShown({ model, kept });
   const phase = shown.model;
   const count = useTriagePluralCount();
-  return <FlowSheet open={model !== null} onOpenChange={open => { if (!open && !busy) onClose(); }} testID={TRIAGE_PHASE_REUSE_TEST_ID_V1}
+  return <FlowSheet open={model !== null} onOpenChange={open => { if (!open) onClose(); }} testID={TRIAGE_PHASE_REUSE_TEST_ID_V1}
     title={text('plugins.triage.tasks.job.reuseTitle', '{phase}, for the next time', { phase: phase?.title ?? '' })}
     subtitle={count('tasks.job.reuseSub', phase?.tasks.length ?? 0, {
       one: 'The same Task again, for another project or another year.', other: 'The same Tasks again, for another project or another year.' })}
     footer={shown.kept ? <ModalCardFooterActions>
       <Button title={text('plugins.triage.tasks.job.reuseDone', 'Done')} onPress={onClose} />
-    </ModalCardFooterActions> : <ModalCardFooterActions cancel={{ onPress: onClose, disabled: busy, bordered: true }}
+    </ModalCardFooterActions> : <ModalCardFooterActions cancel={{ onPress: onClose, bordered: true }}
       cancelLabel={text('plugins.triage.tasks.job.reuseNotNow', 'Not now')} noteIcon="locked"
       note={text('plugins.triage.tasks.job.reusePrivacy', 'Titles and tests go along as written. Look them over for names, prices or keys.')}
       {...(failure === undefined ? {} : { failure })}>

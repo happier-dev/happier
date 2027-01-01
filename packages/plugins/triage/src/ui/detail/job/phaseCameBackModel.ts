@@ -28,8 +28,8 @@ export type PhaseCameBackModel = Readonly<{
 }>;
 
 type Finished = Readonly<{ completedAt?: number }> | null;
-/** Lists run newest finished first; what came back is told in the order of the work. */
-const firstFinished = (a: Finished, b: Finished) =>
+/** Phase reuse and the return summary use the recorded finish time, oldest first. */
+export const comparePhaseFinishTime = (a: Finished, b: Finished) =>
   (a?.completedAt ?? Number.MAX_SAFE_INTEGER) - (b?.completedAt ?? Number.MAX_SAFE_INTEGER);
 
 export function readFinishedPhaseMembers(model: TriageJobModel) {
@@ -45,7 +45,7 @@ export function phaseCameBackModel(model: TriageJobModel, around: TriageJobModel
   finishedPhase = readFinishedPhaseMembers(model)): PhaseCameBackModel | null {
   if (finishedPhase === null) return null;
   const { tasks } = finishedPhase;
-  const members = [...finishedPhase.members].sort(firstFinished);
+  const members = [...finishedPhase.members].sort(comparePhaseFinishTime);
   const completed = tasks.filter(task => task.state === 'completed');
   const canceled = tasks.length - completed.length;
 
@@ -54,8 +54,8 @@ export function phaseCameBackModel(model: TriageJobModel, around: TriageJobModel
     task, say: reportOpening(task.report, 2), editions: task.results ?? [],
   }));
   const said = new Map(returned.map(({ task }) => [task.key, reportOpening(task.report, 1)]));
-  const finished = [...model.phases].sort((a, b) => firstFinished(a.task, b.task)).flatMap(({ task, pieces }): readonly FinishedPart[] => {
-    const done = pieces.filter(piece => piece.state === 'completed').sort(firstFinished);
+  const finished = [...model.phases].sort((a, b) => comparePhaseFinishTime(a.task, b.task)).flatMap(({ task, pieces }): readonly FinishedPart[] => {
+    const done = pieces.filter(piece => piece.state === 'completed').sort(comparePhaseFinishTime);
     if (task === null) return done.map(({ key, title }) => ({ key, title, say: said.get(key), names: [] }));
     if (done.length === 0 && task.state !== 'completed') return [];
     return [{ key: task.key, title: task.title, say: said.get(task.key), names: done.slice(0, 2).map(piece => piece.title), count: done.length }];

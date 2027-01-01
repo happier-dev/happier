@@ -318,7 +318,8 @@ export function TriageTaskReturned(props: Readonly<{
   const completion = complete === null ? null : <TriageTaskCompletion complete={complete} acceptance={acceptance} inJob={props.place != null}
     narrow={asking !== null && props.narrow === true} />;
   // An accepted Task ends with its merge. Where that merge doesn't count, the person ends it.
-  const actions = accepted ? <>{acceptedWords}{merged === undefined ? null : completion}</> : complete === null ? null : <>
+  const actions = asking?.busy === true ? null
+    : accepted ? <>{acceptedWords}{merged === undefined ? null : completion}</> : complete === null ? null : <>
         {completion}
         {props.reviewAction}
         {asking === null ? null : <TriageReturnedStep narrow={completion !== null && props.narrow}>

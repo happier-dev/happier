@@ -2,13 +2,14 @@ import type { TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
 import { isInternalTaskReferenceV1 } from '../../../internalTasks/identity.js';
 import { triageEntryRowKey } from '../../../projection/listWindow.js';
 import type { TriageJobModel } from './jobModel.js';
-import { readFinishedPhaseMembers } from './phaseCameBackModel.js';
+import { comparePhaseFinishTime, readFinishedPhaseMembers } from './phaseCameBackModel.js';
 
 export function readPhaseReuse(model: TriageJobModel, phase = readFinishedPhaseMembers(model), options?: Readonly<{
   readIssue?: (ref: TriageEntryRefV1) => { designation: string | null } | undefined;
   personName?: (accountId: string) => string | undefined;
 }>) {
-  const members = phase?.tasks.filter(task => task.state !== 'canceled');
+  const members = phase?.tasks.filter(task => task.state !== 'canceled').sort((left, right) =>
+    Number(left.state !== 'completed') - Number(right.state !== 'completed') || comparePhaseFinishTime(left, right));
   if (!members?.length || model.readPhaseRecipe === undefined) return null;
   const readRecipe = model.readPhaseRecipe;
   const ids = new Map(members.map(({ key }, index) => [key, `task-${index + 1}`]));

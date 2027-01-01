@@ -1,6 +1,7 @@
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { describe, expect, it, vi } from 'vitest';
 
+import { TriageStartEntrySessionInputV1Schema } from '../../actions/entrySessionProtocol.js';
 import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '../../internalTasks/identity.js';
 import { testkitLocator } from '../../corpus/testkit/observations.test-support.js';
 import { createTriageTaskChangeRequestV1, readTriageTaskChangeRequestOfferV1 } from './taskChangeRequest.js';
@@ -69,23 +70,60 @@ describe('asking for a change on the returned Task edition', () => {
         expect(post).not.toHaveBeenCalled();
     });
 
+    it('retries the same returned result after a newer Task version is shown', async () => {
+        const { host, start, post } = boundary();
+        start.mockResolvedValueOnce({ v: 1, type: 'linkPending', sessionId: 'original', disposition: 'existing',
+            takeRefusal: 'task_version_conflict' });
+        const send = createTriageTaskChangeRequestV1(host, { ...offer, kind: 'returned' });
+        await expect(send('Change it')).resolves.toMatchObject({ kind: 'changed' });
+        expect(post).not.toHaveBeenCalled();
+        await expect(send('Change it', 13)).resolves.toMatchObject({ kind: 'sent' });
+        const first = TriageStartEntrySessionInputV1Schema.parse(start.mock.calls[0]?.[0]);
+        const repeated = TriageStartEntrySessionInputV1Schema.parse(start.mock.calls[1]?.[0]);
+        expect(repeated.delivery).toEqual(first.delivery);
+        expect(repeated.take).toMatchObject({ expectedVersion: 13 });
+        expect(post).toHaveBeenCalledTimes(1);
+    });
+
     it('says nothing was sent, and lets the person send again, when the App never started the send', async () => {
         const { host, start, post } = boundary();
         // The App's own refusal, before any computer or Home was asked: registration/actionHandlerInvocation.ts.
         const error = new PluginError({ code: 'plugin_action_machine_required', message: 'Add or connect a machine to use this here.' });
         start.mockRejectedValueOnce(Object.assign(error, { actionHandlerInvocation: 'notStarted' }));
-        const send = createTriageTaskChangeRequestV1(host, offer);
+        const send = createTriageTaskChangeRequestV1(host, { ...offer, kind: 'returned' });
         await expect(send('Change it')).resolves.toMatchObject({
             kind: 'refused', reason: 'plugin_action_machine_required', message: 'Add or connect a machine to use this here.',
         });
         expect(post).not.toHaveBeenCalled();
-        await expect(send('Change it')).resolves.toMatchObject({ kind: 'sent' });
+        await expect(send('Change it', 13)).resolves.toMatchObject({ kind: 'sent' });
+        const first = TriageStartEntrySessionInputV1Schema.parse(start.mock.calls[0]?.[0]);
+        const repeated = TriageStartEntrySessionInputV1Schema.parse(start.mock.calls[1]?.[0]);
+        expect(repeated.delivery).toEqual(first.delivery);
+        expect(repeated.take).toMatchObject({ expectedVersion: 13 });
+        expect(post).toHaveBeenCalledTimes(1);
     });
 
     it('stays unclear when the send began and its answer was lost', async () => {
         const { host, start } = boundary();
         start.mockRejectedValueOnce(new PluginError({ code: 'timeout' }));
         await expect(createTriageTaskChangeRequestV1(host, offer)('Change it')).resolves.toMatchObject({ kind: 'uncertain' });
+    });
+
+    it('replays the original delivery and records one Activity comment after an unknown result', async () => {
+        const { host, start, post } = boundary();
+        start.mockResolvedValueOnce({ ...delivery, delivery: 'outcomeUnknown' });
+        const send = createTriageTaskChangeRequestV1(host, { ...offer, kind: 'returned' });
+        const unknown = await send('Keep the title');
+        if (unknown.kind !== 'uncertain' || unknown.confirm === undefined) throw new Error('Expected to be able to retry');
+        const signal = new AbortController().signal;
+        await expect(unknown.retry('Another version', signal)).resolves.toMatchObject({ kind: 'sent' });
+        const first = TriageStartEntrySessionInputV1Schema.parse(start.mock.calls[0]?.[0]);
+        const repeated = TriageStartEntrySessionInputV1Schema.parse(start.mock.calls[1]?.[0]);
+        expect(first.delivery?.text).toBe('Keep the title');
+        expect(repeated.delivery).toEqual(first.delivery);
+        expect(post).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+            content: { v: 1, parts: [{ t: 'text', text: 'Keep the title' }], taskChangeRequest: true },
+        }));
     });
 
     it('keeps acceptance when the Activity write fails', async () => {

@@ -65,19 +65,30 @@ function* workItems(projection: WorkProjection) {
     yield* projection.workflows;
 }
 
-export function readWorkTaskSaveRuns({ projection, sessionId }: Pick<WorkTasksToSaveInput, 'projection' | 'sessionId'>): readonly WorkTaskSaveRun[] {
-    const leadKey = readWorkSessionKey(sessionId);
-    return projection.workflows.flatMap(item =>
-        item.managedWorkflowState !== undefined && item.open.kind === 'workflow_run' && item.timelineStarterKey === leadKey
-            ? [{ runId: item.open.runId, succeeded: item.managedWorkflowState === 'succeeded' }] : []);
+function* readShownManagedRuns(projection: WorkProjection) {
+    for (const item of projection.workflows) {
+        if (item.managedWorkflowState !== undefined && item.open.kind === 'workflow_run') yield { item, runId: item.open.runId };
+    }
+}
+
+function* readOwnManagedRuns({ projection, sessionId }: Pick<WorkTasksToSaveInput, 'projection' | 'sessionId'>) {
+    for (const run of readShownManagedRuns(projection)) {
+        if (run.item.workflowOriginSessionId === sessionId) yield run;
+    }
+}
+
+export function readWorkTaskSaveRuns(input: Pick<WorkTasksToSaveInput, 'projection' | 'sessionId'>): readonly WorkTaskSaveRun[] {
+    return Array.from(readOwnManagedRuns(input), ({ item, runId }) => ({
+        runId, succeeded: item.managedWorkflowState === 'succeeded',
+    }));
 }
 
 function* readCandidates(input: WorkTasksToSaveInput, includeRepresented = false) {
     const { projection, sessionId } = input;
     const leadKey = readWorkSessionKey(sessionId);
-    const managedRunIds = new Set(readWorkTaskSaveRuns(input).map(({ runId }) => runId));
+    const managedRunIds = new Set(Array.from(readShownManagedRuns(projection), ({ runId }) => runId));
     for (const item of workItems(projection)) {
-        // The Run's authored parts already represent its step Sessions.
+        // Step Sessions belong to the Work Run, even when that Run cannot be saved here.
         if (item.managedWorkflowState !== undefined || (item.workflowStepRunId && managedRunIds.has(item.workflowStepRunId))) continue;
         if (item.kind === 'session' ? item.managerSessionId !== sessionId : item.timelineStarterKey !== leadKey) continue;
         const runIntent = item.kind === 'background_run' ? input.readRunIntent(item) : undefined;
@@ -105,8 +116,16 @@ function* readCandidates(input: WorkTasksToSaveInput, includeRepresented = false
 
 /** The closed menu asks only for as many candidates as its words need, from existing Work facts. */
 export function hasWorkTasksToSave(input: Pick<WorkTasksToSaveInput, 'sessionId' | 'projection' | 'readRunIntent'>, atLeast = 1): boolean {
+    let found = 0;
+    for (const { item } of readOwnManagedRuns(input)) {
+        if (atLeast === 1) return true;
+        const progress = item.workflowStepProgress;
+        if (progress === undefined) continue;
+        found += progress.total - (progress.skipped ?? 0);
+        if (found >= atLeast) return true;
+    }
     const candidates = readCandidates(input);
-    for (let found = readWorkTaskSaveRuns(input).length; found < atLeast; found += 1) if (candidates.next().done) return false;
+    for (; found < atLeast; found += 1) if (candidates.next().done) return false;
     return true;
 }
 

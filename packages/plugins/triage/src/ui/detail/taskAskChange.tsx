@@ -115,7 +115,8 @@ export function useAskForChange(control: TriageTaskChangeRequestControlV1 | unde
   }
 
   return {
-    offered: offer?.kind === 'returned', open: about?.kind === 'returned', words,
+    offered: offer?.kind === 'returned', open: about?.kind === 'returned' && !busy, words,
+    uncertainty: waiting ? currentPress.current?.pending?.result.failure : undefined,
     setWords: (value: string) => { cancelPreparation(); setWords(value); },
     answer: (!waiting && moved && !settled) || answer === 'changed' ? 'changed' as const : refusal,
     notice: waiting ? text('plugins.triage.tasks.returned.unsure', 'It isn’t clear whether it arrived. Look in the session before you send it again.') : null,
@@ -183,7 +184,7 @@ export function useAskForChange(control: TriageTaskChangeRequestControlV1 | unde
 
 /** What should change, written where the result stands (lab 13-8): the words go back to the agent whose work it is. */
 export function TriageAskForChange({ ask, agentName, narrow, onSend }: Readonly<{
-  ask: Pick<TriageAskForChangeV1, 'words' | 'setWords' | 'answer' | 'notice' | 'failureDetails' | 'busy' | 'waiting' | 'close'>;
+  ask: Pick<TriageAskForChangeV1, 'words' | 'setWords' | 'answer' | 'notice' | 'uncertainty' | 'failureDetails' | 'busy' | 'waiting' | 'close'>;
   agentName: string | undefined;
   narrow: boolean | undefined;
   onSend: () => void;
@@ -193,8 +194,11 @@ export function TriageAskForChange({ ask, agentName, narrow, onSend }: Readonly<
   return (
     <Stack gap="medium">
       <Form.TextField presentation="field" multiline minLines={2} autoFocus label={what} placeholder={what}
-        value={ask.words} onChange={ask.setWords} disabled={ask.busy} onEscape={() => { ask.close(); return true; }} />
-      {ask.notice !== null ? <Status tone="warning" label={ask.notice} /> : null}
+        value={ask.words} onChange={ask.setWords} disabled={ask.waiting} onEscape={() => { ask.close(); return true; }} />
+      {ask.notice === null ? null : ask.uncertainty === undefined
+        ? <Status tone="warning" label={ask.notice} />
+        : <ActionFailureDetails code={ask.uncertainty.codes[0]} requestId={ask.uncertainty.requestId}
+          inline={{ fallback: ask.notice, withReason: reason => [ask.notice, reason].join(' ') }} />}
       {ask.answer === null ? null : ask.answer === 'changed'
         ? <Status tone="warning" label={text('plugins.triage.tasks.returned.changed', 'It changed while you were reading. Look at it again first.')} />
         : <ActionFailureDetails code={ask.answer.reason} message={ask.answer.message} details={ask.failureDetails}

@@ -233,9 +233,15 @@ it('says what a job offers in the menu only when several helpers would become Ta
     expect(hint()).toBe(words(true));
 });
 
-function mountWorkflowWork(options: { repeat?: boolean; otherWork?: boolean } = {}) {
+function mountWorkflowWork(options: {
+    repeat?: boolean; otherWork?: boolean; startedBy?: 'agent' | 'user'; originSessionId?: string; fourthStep?: boolean; stepSession?: boolean;
+    withoutStepCount?: boolean; skipped?: number;
+} = {}) {
+    const startedBy = options.startedBy ?? 'agent';
+    const origin = { kind: 'direct' as const, originSessionId: options.originSessionId ?? 'lead' };
     const run = createWorkflowRunSummaryFixture({
-        ownerAccountId: 'owner', origin: { kind: 'direct', originSessionId: 'lead' }, startedBy: 'agent',
+        ownerAccountId: 'owner', origin, startedBy,
+        ...(options.withoutStepCount ? {} : { stepProgress: { completed: 1, total: options.fourthStep ? 4 : 3, skipped: options.skipped } }),
     });
     const step = (id: string, name: string) => ({
         kind: 'step', id, name, document: { text: name, references: [], attachments: [] },
@@ -251,14 +257,15 @@ function mountWorkflowWork(options: { repeat?: boolean; otherWork?: boolean } = 
             },
             body: [step('revise', 'Revise the draft')],
         } : step('step-2', 'Verify the draft'),
+        ...(options.fourthStep ? [step('step-3', 'Send the draft')] : []),
     ] });
     getRun.mockReturnValue({ ok: true, result: WorkflowRunGetResultV1Schema.parse({
         run, definition, authoredDefinition: definition, callerAccess: { canEdit: true }, checkpoint: null,
         acceptedContext: {
-            startedBy: 'agent', source: { kind: 'inline' }, inputs: {},
+            startedBy, source: { kind: 'inline' }, inputs: {},
             machineId: 'machine-1', executionTarget: { kind: 'session' }, materializedLeaves: [], frozenChildren: {},
             workspaceTarget: { project: { machineId: 'machine-1', directory: '/repo', checkoutRootPath: '/repo' } },
-            origin: { kind: 'direct', originSessionId: 'lead' },
+            origin,
         },
     }) });
     const invocation = (position: number, lifecycle: 'running' | 'completed', parentRevision: number) => {
@@ -284,15 +291,24 @@ function mountWorkflowWork(options: { repeat?: boolean; otherWork?: boolean } = 
         history.mockReturnValue({ ok: true, result: { invocations: invocationDetails.map(({ index }) => index), invocationDetails, parentRevision } });
     };
     setHistory(false);
-    return { setHistory, projection: work('lead', {
-        reportSessions: options.otherWork ? [report('helper', 'Check the release', 'in_progress', 1)] : [],
+    return { setHistory, run, projection: work('lead', {
+        reportSessions: [
+            ...(options.otherWork ? [report('helper', 'Check the release', 'in_progress', 1)] : []),
+            ...(options.stepSession ? [{
+                ...report('worker-0', '1 · Read the brief', 'in_progress', 1),
+                origin: { kind: 'run_step' as const, runId: run.id },
+            }] : []),
+        ],
         managedRuns: [{ run, title: 'Release', word: 'Running' }],
     }) };
 }
 
-it('saves a Run’s finished, running and unstarted steps, and finds the same Tasks after another step starts', async () => {
+it.each(['agent', 'user'] as const)('saves the same four workflow Tasks once when started by %s', async startedBy => {
     const { mount, home } = await setup();
-    const { projection, setHistory } = mountWorkflowWork();
+    const { projection, setHistory, run } = mountWorkflowWork({ startedBy, fourthStep: true, stepSession: true });
+    expect(projection.workflows[0]).toMatchObject({ open: { kind: 'workflow_run', runId: run.id }, workflowStepProgress: { completed: 1, total: 4 } });
+    expect(projection.workflows[0]?.timelineStarterKey).toBe(startedBy === 'agent' ? 'session:lead' : undefined);
+    expect(projection.sessions[0]?.workflowStepRunId).toBe(run.id);
     const rows = new Map<string, { key: string; value: unknown; version: number }>();
     const port: AccountJsonKvCollectionPort = {
         read: async key => rows.get(key) ?? { value: null, version: -1 },
@@ -323,12 +339,13 @@ it('saves a Run’s finished, running and unstarted steps, and finds the same Ta
     await vi.waitFor(() => expect(screen.lineText()).toContain(t('session.planOutput.saveUnsure')));
     const first = replies[0]!;
     expect(first.jobTaskId).toBeTruthy();
-    expect(first.tasks).toHaveLength(3);
+    expect(first.tasks).toHaveLength(4);
     const tasks = first.tasks.map(({ taskId }) => TodoItemV1Schema.parse(rows.get(`todo.${taskId}`)?.value));
     expect(tasks).toMatchObject([
         { title: 'Read the brief', state: 'ready_for_review', settledClaim: { attempt: { sessionId: 'worker-0' } }, report: 'The brief is ready.' },
         { title: 'Draft the change', state: 'started', attemptBinding: { sessionId: 'worker-1' }, blockedBy: [tasks[0]!.id] },
         { title: 'Verify the draft', state: 'unstarted', blockedBy: [tasks[1]!.id] },
+        { title: 'Send the draft', state: 'unstarted', blockedBy: [tasks[2]!.id] },
     ]);
     expect(tasks[2]!.attemptBinding).toBeUndefined();
 
@@ -343,6 +360,33 @@ it('saves a Run’s finished, running and unstarted steps, and finds the same Ta
     expect(replies[1]).toMatchObject({ jobTaskId: first.jobTaskId, tasks: first.tasks });
     expect(getRun).toHaveBeenCalledTimes(1);
     expect(history).toHaveBeenCalledTimes(2);
+});
+
+it.each([
+    { title: 'several eligible steps', options: {}, job: true },
+    { title: 'one eligible step', options: { skipped: 2 }, job: false },
+    { title: 'an unknown step count', options: { withoutStepCount: true }, job: false },
+])('describes the save from Work alone when one Workflow has $title', async ({ options, job }) => {
+    const { mount } = await setup();
+    const { projection } = mountWorkflowWork(options);
+    const screen = await mount(projection);
+    expect(screen.findHostByTestId(SAVE)?.props.accessibilityHint).toBe(t('session.planOutput.workGoesOn', { job }));
+    expect(getRun).not.toHaveBeenCalled();
+    expect(history).not.toHaveBeenCalled();
+});
+
+it('does not save a foreign Workflow or its step Session even when both are shown in Work', async () => {
+    const { mount } = await setup();
+    const { projection, run } = mountWorkflowWork({ originSessionId: 'elsewhere', stepSession: true, otherWork: true });
+    expect(projection.workflows[0]?.open).toEqual({ kind: 'workflow_run', runId: run.id });
+    expect(projection.sessions.find(item => item.key === 'session:worker-0')?.workflowStepRunId).toBe(run.id);
+    const screen = await mount(projection);
+    await screen.save();
+    await vi.waitFor(() => expect(write).toHaveBeenCalledTimes(1));
+    expect(InternalTaskPlanCreateInputSchema.parse(write.mock.calls[0]?.[0]).plan.tasks.map(({ id }) => id))
+        .toEqual(['session:helper']);
+    expect(getRun).not.toHaveBeenCalled();
+    expect(history).not.toHaveBeenCalled();
 });
 
 it('leaves all Work unsaved if the Run history cannot be read and reads again on retry', async () => {
