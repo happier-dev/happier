@@ -1,4 +1,4 @@
-import { resolveWorkspaceWritesV1 } from '@happier-dev/protocol';
+import { resolveWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
 import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import { LOCAL_SERVICE_LAUNCHER_START_ACTION_ID_V1 } from '@happier-dev/protocol/local/services/actionIdsV1';
 import { readRunDatabaseStartOutput } from '@/daemon/local/services/launch/runDatabase';
