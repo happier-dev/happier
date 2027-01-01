@@ -29,6 +29,10 @@ export const exactAnswers: Readonly<Record<string, ExactAnswer>> = {
         file: 'packages/protocol/src/auth/accountDirectory.ts',
         reason: "Returns the Directory issuer signing key and subject binding.",
     },
+    AccountDirectoryRouteErrorResponseV1Schema: {
+        file: 'packages/protocol/src/auth/accountDirectory.ts',
+        reason: "A refusal clears or renews a saved sign-in; a gateway's own answer with the same code must not count as one.",
+    },
     AccountEmailChangeRequestResponseV1Schema: {
         file: 'packages/protocol/src/auth/accountSecurity.ts',
         reason: "Sign-in email verification uses the exact receipt to move to its next step.",

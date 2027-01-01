@@ -426,6 +426,17 @@ describe('account directory client', () => {
         })).rejects.toMatchObject({ status: 409, code: 'descriptor_revision_conflict' });
     });
 
+    it("does not take a gateway's own 401 for the Account Directory's refusal", async () => {
+        const { createAccountDirectoryClient, AccountDirectoryRequestError } = await import('./accountDirectoryClient');
+        endpointFetchMock.mockResolvedValueOnce(json({ error: 'invalid_token', upstream: 'gateway' }, 401))
+            .mockResolvedValueOnce(json({ error: 'invalid_token' }, 401));
+        const client = createAccountDirectoryClient({ endpoint: 'https://directory.test', serverIdentityId: 'directory-new' });
+        const gateway: unknown = await client.getMe().catch((error: unknown) => error);
+        expect(gateway).toBeInstanceOf(AccountDirectoryRequestError);
+        expect(gateway).toMatchObject({ status: 401, code: undefined });
+        await expect(client.getMe()).rejects.toMatchObject({ status: 401, code: 'invalid_token' });
+    });
+
     it('accepts only protocol-owned error codes from Account Directory responses', async () => {
         const { AccountDirectoryRequestError, createAccountDirectoryClient } = await import('./accountDirectoryClient');
         const client = createAccountDirectoryClient({ endpoint: 'https://directory.test', serverIdentityId: 'srv_dir_1' });

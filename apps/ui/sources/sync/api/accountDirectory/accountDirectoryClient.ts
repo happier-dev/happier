@@ -21,7 +21,7 @@ import {
     AccountDirectoryLinkPutRequestV1Schema,
     AccountDirectoryLinkPutResponseV1Schema,
     AccountDirectoryLinkReadResponseV1Schema,
-    AccountDirectoryRouteErrorResponseV1AnswerSchema,
+    AccountDirectoryRouteErrorResponseV1Schema,
     ACCOUNT_DIRECTORY_ERROR_CODES_V1,
     HomeConnectionDescriptorV1Schema,
     HomeLoginAssertionRequestV1Schema,
@@ -122,7 +122,7 @@ function normalizeTarget(target: AccountDirectoryCredentialTarget): Readonly<{
 async function readErrorCode(response: Response): Promise<AccountDirectoryErrorCodeV1 | undefined> {
     try {
         const payload: unknown = await response.json();
-        const parsed = AccountDirectoryRouteErrorResponseV1AnswerSchema.safeParse(payload);
+        const parsed = AccountDirectoryRouteErrorResponseV1Schema.safeParse(payload);
         return parsed.success ? parsed.data.error : undefined;
     } catch {
         return undefined;

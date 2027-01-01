@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import tweetnacl from 'tweetnacl';
 import { createHomeEnrollmentTokenRecipient } from '@happier-dev/protocol/crypto/homeEnrollmentTokenRecipient';
 import { ACCOUNT_DIRECTORY_ERROR_CODES_V1 } from '@happier-dev/protocol/auth/accountDirectory';
-import { ACCOUNT_DIRECTORY_HOMES_HTTP_PATH_V1, ACCOUNT_DIRECTORY_ME_HTTP_PATH_V1, AccountDirectoryHomesResponseV1Schema, AccountDirectoryMeResponseV1Schema, AccountDirectoryRouteErrorResponseV1AnswerSchema, type AccountDirectoryMeResponseV1, HomeLoginAssertionResponseV1Schema, HomeLoginCredentialPayloadV1Schema, HomeLoginRedemptionResultV1Schema, HOME_LOGIN_HTTP_PATH_V1, buildAccountDirectoryHomeLoginAssertionHttpPathV1 } from '@happier-dev/protocol/auth/accountDirectory';
+import { ACCOUNT_DIRECTORY_HOMES_HTTP_PATH_V1, ACCOUNT_DIRECTORY_ME_HTTP_PATH_V1, AccountDirectoryHomesResponseV1Schema, AccountDirectoryMeResponseV1Schema, AccountDirectoryRouteErrorResponseV1Schema, type AccountDirectoryMeResponseV1, HomeLoginAssertionResponseV1Schema, HomeLoginCredentialPayloadV1Schema, HomeLoginRedemptionResultV1Schema, HOME_LOGIN_HTTP_PATH_V1, buildAccountDirectoryHomeLoginAssertionHttpPathV1 } from '@happier-dev/protocol/auth/accountDirectory';
 import { AccountDirectoryCapabilitiesSchema } from '@happier-dev/protocol/features/payload/capabilities/accountDirectoryCapabilities';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { RestrictedMachineRecoveryKeySignInError } from '@/auth/assertRecoveryKeySignInAllowed';
@@ -234,7 +234,7 @@ async function validateStoredAccountServiceCredential(input: Readonly<{
         const subject = AccountDirectoryMeResponseV1Schema.safeParse(body);
         if (subject.success) return { kind: 'valid', subject: subject.data };
       } else if (response.status === 401) {
-        const refusal = AccountDirectoryRouteErrorResponseV1AnswerSchema.safeParse(body);
+        const refusal = AccountDirectoryRouteErrorResponseV1Schema.safeParse(body);
         if (refusal.success && refusal.data.error === ACCOUNT_DIRECTORY_ERROR_CODES_V1.invalidToken) {
           return { kind: 'rejected' };
         }

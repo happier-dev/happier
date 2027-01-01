@@ -679,12 +679,14 @@ export const AccountDirectoryErrorCodeV1Schema = lazyZodSchema(() => z.enum([
 ]));
 export type AccountDirectoryErrorCodeV1 = z.infer<typeof AccountDirectoryErrorCodeV1Schema>;
 
-/** Error bodies intentionally contain no bearer, assertion, key, or account fields. */
+/**
+ * Error bodies intentionally contain no bearer, assertion, key, or account fields.
+ * Read exactly: a refusal here clears or renews a saved sign-in, and a gateway's own answer
+ * with the same code must not count as one.
+ */
 export const AccountDirectoryRouteErrorResponseV1Schema = lazyZodSchema(() => z.strictObject({
   error: AccountDirectoryErrorCodeV1Schema,
 }));
-export const AccountDirectoryRouteErrorResponseV1AnswerSchema: typeof AccountDirectoryRouteErrorResponseV1Schema =
-  createAnswerReadSchema(AccountDirectoryRouteErrorResponseV1Schema);
 export type AccountDirectoryRouteErrorResponseV1 = z.infer<typeof AccountDirectoryRouteErrorResponseV1Schema>;
 
 /**
