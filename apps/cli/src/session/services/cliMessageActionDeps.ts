@@ -43,6 +43,7 @@ import type { admitPluginSessionInputAttachmentsV1, buildPluginSessionInputAttac
 import type { notifyComposerAttachmentsAfterMessageAccepted } from '@/session/composer/notifyComposerAttachmentsAfterMessageAccepted';
 import type { sendSessionMessage, waitForSessionInputResult, SendSessionMessageResult } from '@/session/services/sendSessionMessage';
 import type { mutateSessionMessageReplyObservation } from '@/session/services/sessionMessageReply';
+import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 import { SessionMessageReplyObservationRequestV1Schema, SessionMessageReplyMutationResultV1Reader } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import type { resolveSessionMessageAdmissionTimeoutMs } from '@/session/transport/shared/sessionTimeouts';
 import type { findPersistedSessionUserMessageAdmission } from '@/api/session/client/transcript/sessionUserMessageAdmissionRejoin';
@@ -329,7 +330,9 @@ export function createCliMessageActionDeps(
       if (reply === 'return' && !causalSessionInputAdmission && !humanOrigin) {
         return { status: 'rejected' as const, code: 'session_input_untrusted_assertion' as const };
       }
-      const needsSourceReplyRpc = (reply === 'wait' || reply === 'return') && sessionInputSource !== undefined
+      const leaveReplyToSource = reply === 'wait' && sessionInputSource
+        ? (context as RpcActionExecutorContext | undefined)?.leaveReplyToSource : undefined;
+      const needsSourceReplyRpc = !leaveReplyToSource && (reply === 'wait' || reply === 'return') && sessionInputSource !== undefined
         && params.sessionMessageReplyPublisher?.sessionId !== sessionInputSource.sourceSessionId;
       if (needsSourceReplyRpc && (!params.sessionActionRpcTransport || !context)) {
         return { ok: false, errorCode: 'session_reply_source_unavailable', error: 'session_reply_source_unavailable' };
@@ -753,6 +756,10 @@ export function createCliMessageActionDeps(
           ...(sessionInputSource && !sentAsPerson && params.sessionMessageReplyPublisher ? { sourceSession: params.sessionMessageReplyPublisher } : {}) };
         const observe = async (operation: 'inline' | 'release', observationSignal?: AbortSignal) => {
           observationSignal?.throwIfAborted();
+          if (leaveReplyToSource && !sentAsPerson) {
+            leaveReplyToSource({ requestSessionId: sent.sessionId, requestLocalId: admission.localId, operation });
+            return { ok: true as const };
+          }
           if (sourceReplyTransport?.ok && context && !sentAsPerson) {
             const { signal: _observerSignal, ...sourceContext } = context;
             const input = SessionMessageReplyObservationRequestV1Schema.parse({

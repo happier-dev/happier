@@ -39,6 +39,7 @@ import type { ActionExecuteResult } from '@happier-dev/protocol/actions';
 import { keepsOriginalWorkspaceSyncApprovalOnRequester, resolveOriginalAccountMachineActionProof } from '@/api/externalActionExecutionAuthorization';
 import { projectExternalActionRunNowIdempotencyKeyV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import type { SessionHostStopOptions } from '@/session/transport/rpc/localSessionRpcChannel';
+import type { SessionMessageReplyObservationRequestV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import type { SessionStopIntent } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 import { projectActionExecuteFailure, readUnexpectedActionErrorDiagnosticV1,
   type ActionApprovalRequestCreatedResult } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -312,6 +313,7 @@ export type AgentRuntimeDaemonServiceRoutes = Readonly<{
       trackedSession?: TrackedSession;
       signal?: AbortSignal;
       sessionReplyStopSignal?: AbortSignal;
+      leaveReplyToSource?(observation: SessionMessageReplyObservationRequestV1): void;
       isCurrent(): Promise<boolean>;
     }>,
   ): Promise<AgentRuntimeDaemonServiceResponseV1>;
@@ -4246,6 +4248,9 @@ export function createDaemonControlApp({
         activeReplyActions.set(key, replyStop);
         activeReplyActionKey = key;
       }
+      let replyObservation: SessionMessageReplyObservationRequestV1 | undefined;
+      const leaveReplyToSource = operation.kind === 'action.execute' && operation.observesReply
+        ? (observation: SessionMessageReplyObservationRequestV1) => { replyObservation = observation; } : undefined;
       result = await agentRuntimeDaemonServices.dispatch(
         request.body,
         trackedAuthority
@@ -4258,6 +4263,7 @@ export function createDaemonControlApp({
             ...(childActionInvocation ? { actionInvocation: childActionInvocation } : {}),
             signal: dispatchSignal,
             ...(replyStop ? { sessionReplyStopSignal: replyStop.signal } : {}),
+            ...(leaveReplyToSource ? { leaveReplyToSource } : {}),
             isCurrent,
           }
           : {
@@ -4267,9 +4273,13 @@ export function createDaemonControlApp({
             invocationContext: foregroundSubject!.invocationContext,
             signal: dispatchSignal,
             ...(replyStop ? { sessionReplyStopSignal: replyStop.signal } : {}),
+            ...(leaveReplyToSource ? { leaveReplyToSource } : {}),
             isCurrent,
           },
       );
+      if (replyObservation && result.ok && result.result.kind === 'action.execution') {
+        result = { ok: true, result: { ...result.result, replyObservation } };
+      }
     } catch (error) {
       if (request.body.operation.kind === 'provider_broker.binding.open' && error instanceof MachineCarrierError) {
         reply.code(403);

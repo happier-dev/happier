@@ -100,6 +100,7 @@ import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol
 type SessionActionOperation = Extract<AgentRuntimeDaemonServiceRequestV1['operation'], { kind: 'action.execute' }>;
 type SessionActionAuthority = Readonly<{ sessionId: string; isCurrent(): Promise<boolean>; signal?: AbortSignal;
   sessionReplyStopSignal?: AbortSignal;
+  leaveReplyToSource?: RpcActionExecutorContext['leaveReplyToSource'];
   actionInvocation?: import('@happier-dev/protocol/sessions/creation/externalActionRequesterInvocationBaseV1').ExternalActionRequesterInvocationBaseV1 }>;
 
 type DiscussionAgentPublisher = NonNullable<Parameters<typeof createDiscussionActionDeps>[0]['postAgentMessage']>;
@@ -911,6 +912,7 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
     const executionContext: RpcActionExecutorContext = {
       ...context,
       ...(authority.sessionReplyStopSignal ? { sessionReplyStopSignal: authority.sessionReplyStopSignal } : {}),
+      ...(params.anotherAccountSession && authority.leaveReplyToSource ? { leaveReplyToSource: authority.leaveReplyToSource } : {}),
       ...(admitted.sessionOwnerMetadata && isActionSpecReadActionIdV1(operation.actionId)
         ? { readAdmittedSessionMemoryEnabled: (sessionId: string, requestId?: ActionExecutorContext['actionRequestId']) =>
           sessionId === authority.sessionId && requestId === operation.requestId

@@ -292,7 +292,11 @@ export function createSessionAccountActionExecutor(params: Readonly<{
       const send = !executionRun && actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1
         ? SessionSendMessageInputSchema.safeParse(input) : undefined;
       let stopRequest: Promise<unknown> | undefined;
-      const releaseReplyWait = send?.success && 'reply' in send.data && send.data.reply === 'wait'
+      const waitsForReply = send?.success && 'reply' in send.data && send.data.reply === 'wait';
+      // The daemon can't open another person's Session to settle the reply, so their own process does.
+      const settleReply = waitsForReply && params.client.hasOwnerMetadataAuthority?.() === false
+        ? params.client.mutateSessionMessageReply?.bind(params.client) : undefined;
+      const releaseReplyWait = waitsForReply
         ? params.client.observeSessionReplyWait?.(witness.turnId, () => {
           stopRequest ??= dispatchAgentRuntimeDaemonServiceRequestForCurrentRunner({
             authority,
@@ -323,13 +327,22 @@ export function createSessionAccountActionExecutor(params: Readonly<{
               ...(context?.reviewCommentPrincipal ? { reviewCommentPrincipal: context.reviewCommentPrincipal } : {}),
               ...(executionRun ? { executionRun: { runId: executionRun.runId, occurrenceId: executionRun.occurrenceId } } : {}),
               surface: context?.surface === 'mcp' ? 'mcp' : 'agent',
+              ...(settleReply ? { observesReply: true as const } : {}),
               ...(toolCallId ? { toolCallId } : {}) },
           }),
         });
         if (!response) return sessionActionTargetUnavailable('runner_authority_refused');
         if (response.ok) {
           if (response.result.kind !== 'action.execution' || response.result.requestId !== requestId) return uncertain();
-          const { outcome } = response.result;
+          const { outcome, replyObservation } = response.result;
+          if (settleReply && replyObservation) {
+            const { requestSessionId, requestLocalId, operation } = replyObservation;
+            const settled = await settleReply({ requestSessionId, requestLocalId, operation: { kind: operation } }, signal ? { signal } : {})
+              .catch(() => ({ ok: false as const, error: signal?.aborted ? 'cancelled' : 'session_reply_unavailable' }));
+            // Without the Home's confirmation the answer is not delivered; a failed release keeps the Action's own result.
+            return settled.ok || operation === 'release' ? outcome : { ok: false, errorCode: settled.error, error: settled.error,
+              details: { admission: { status: 'accepted', localId: requestLocalId } } };
+          }
           const stateField = isSessionStateFieldActionId(actionId);
           if (isSessionStateFieldActionId(actionId) && params.writeOwnSessionField && isSessionFieldLeftToOwnProcessV1(outcome)) return await params.writeOwnSessionField(actionId, input, context);
           // Without its person's sign-in the daemon only knows what they switched off or want to be asked about.

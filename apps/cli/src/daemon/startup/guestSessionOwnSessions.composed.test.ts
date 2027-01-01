@@ -134,6 +134,13 @@ import { auth } from '../../../../server/sources/app/auth/auth';
 import { db } from '../../../../server/sources/storage/db';
 import { commitMachineRecipientKeyEnvelopesInTx, listMachineAccessGrantsInTx, readActiveMachineAdmissionInTx, readMachineRecipientCensusInTx } from '../../../../server/sources/app/machines/machineAccess';
 import { inTx } from '../../../../server/sources/storage/inTx';
+import { createPresentUserSessionAccessAuthentication } from '../../../../server/sources/app/session/access/sessionAccessAuthentication.testkit';
+import { materializeNextPendingMessage, resolveAcceptedPendingDelivery, settlePendingInputAdmission } from '../../../../server/sources/app/session/pending/pendingMessageService';
+import { applySessionTurnMutation, createSessionMessage } from '../../../../server/sources/app/session/sessionWriteService';
+import { SessionStoredMessageContentSchema } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
+import { SESSION_MESSAGE_REPLY_MUTATE_EVENT_V1, SessionMessageReplyMutationResultV1Schema, SessionMessageReplyMutationV1Schema, SessionMessageReplyProgressV1Schema,
+  type SessionMessageReplyMutationV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
+import { createSessionAccountActionExecutor } from '@/mcp/runtime/createSessionAccountActionExecutor';
 import { sealMachineRecipientEnvelopeFixture, setEligibleMachineAccessGrantInTx } from '../../../../server/sources/testkit/machineAccessGrant.testkit';
 
 import type { AgentSessionRuntime, AgentSessionRuntimeContext, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -255,7 +262,7 @@ function unmounted<T>(name: string): T {
 /** The Home, its database and its sockets are real; only the physical Agent processes are absent. */
 /** What the owner's computer reports about itself. A new connection reports it again. */
 const computerRuns = { externalActionExecutionAuthorization: { protocolVersions: [1] }, requesterExecutionIsolation: { protocolVersions: [1] },
-  sessionInputAdmission: { protocolVersions: [1, 2, 3] } } satisfies MachineOperationProtocolCapabilitiesV1;
+  sessionInputAdmission: { protocolVersions: [1, 2, 3] }, sessionMessageReply: { protocolVersions: [1] } } satisfies MachineOperationProtocolCapabilitiesV1;
 
 async function openHome(startTransport?: { drop: 'before' | 'after' | null }, configureReviewComments = false, encrypted = false, workflows = false,
   observeWorkflowStorage?: (operation: unknown, status: number, authenticated: boolean, publisher: boolean) => void,
@@ -1215,7 +1222,9 @@ async function runAgent(fixture: Home, { sessionId, execute, socket, turn }: Awa
     enqueueSessionPendingByMachineOnSocket({ socket: computer, machineId: home.machineId, readInstallation: readInstallationIdentityIfExistsSync, request,
       ...(options ? { options } : {}) }) }));
   const daemon = await createSessionDaemonAuthorityFixture({ sessionId, controlRoute: { ownAccountId: accountId },
-    execute: operation => runWithServerHttpBaseUrl(home.baseUrl, () => execute(operation, { sessionId, isCurrent: async () => true })) });
+    execute: (operation, signal, subject) => runWithServerHttpBaseUrl(home.baseUrl, () => execute(operation, { sessionId, isCurrent: async () => true, signal,
+      ...(subject?.sessionReplyStopSignal ? { sessionReplyStopSignal: subject.sessionReplyStopSignal } : {}),
+      ...(subject?.leaveReplyToSource ? { leaveReplyToSource: subject.leaveReplyToSource } : {}) })) });
   fixture.cleanups.push(() => daemon.close());
   const listeners = new Set<(event: AgentSessionRuntimeEvent) => void>();
   let sequence = 0;
@@ -1353,7 +1362,20 @@ async function runAgent(fixture: Home, { sessionId, execute, socket, turn }: Awa
   const reply = (messageId: string, text: string) => emit({
     kind: 'transcript-message-committed', messageId, role: 'assistant', text, turnId: 'by-itself', emittedAtMs: Date.now(),
   });
-  return { ask, askFromHome, begin, act, publishTurn, reply, observe: (observer: (event: AgentSessionRuntimeEvent) => void) => native.subscribeRuntimeEvents(observer) };
+  /** The Agent's tool call, through the Session's own process. `stop` is its person's Stop of the turn. */
+  const callTool = (actionId: ActionId, input: unknown) => {
+    let stop: (() => void) | undefined;
+    const executor = createSessionAccountActionExecutor({ hasAccountAuthority: false,
+      base: { execute: unmounted('the process executor') },
+      client: { sessionId, getServerBinding: () => ({ serverId: fixture.serverId, serverUrl: home.baseUrl }), updateMetadata() {},
+        rpcHandlerManager: { invokeLocal: async () => null, registerHandler() {} },
+        hasOwnerMetadataAuthority: () => accountId === home.accountId,
+        getActiveTurnAdmissionWitness: () => ({ ...native.readActiveTurnAdmissionWitness!()!, callerPermissionMode: 'yolo' }),
+        observeSessionReplyWait: (_turnId, onStop) => { stop = onStop; return () => {}; },
+        mutateSessionMessageReply: request => settleReplyAs(socket, sessionId, request) } });
+    return { result: executor.execute(actionId, input, { surface: 'agent' }), stop: () => stop?.() };
+  };
+  return { ask, askFromHome, begin, act, callTool, publishTurn, reply, observe: (observer: (event: AgentSessionRuntimeEvent) => void) => native.subscribeRuntimeEvents(observer) };
 }
 
 it("returns a plain guest's Task without the App and refuses a superseded return on the lent computer", async () => {
@@ -1492,6 +1514,124 @@ it("lets an encrypted guest use Mark as done after the worker’s return is refu
   }));
   expect(completed).toMatchObject({ id: task.id, state: 'completed', done: true, version: started.version + 1 });
   expect(await readTask()).toMatchObject({ version: completed.version, content: { t: 'encrypted' } });
+}, 180_000);
+
+/** A Session's own process settles a reply over its signed-in connection to Home. */
+const settleReplyAs = async (socket: Awaited<ReturnType<typeof runSession>>, sessionId: string,
+  request: Omit<SessionMessageReplyMutationV1, 'v' | 'sessionId'>) => SessionMessageReplyMutationResultV1Schema.parse(
+  await socket.timeout(10_000).emitWithAck(SESSION_MESSAGE_REPLY_MUTATE_EVENT_V1, SessionMessageReplyMutationV1Schema.parse({ ...request, v: 1, sessionId })));
+
+/** The other Session's Agent takes the message and ends its turn with this answer, sealed under that Session's key. */
+async function answerAs({ home }: Home, accountId: string, target: Readonly<{ sessionId: string; key: Uint8Array }>, localId: string, answer: string) {
+  const { sessionId } = target;
+  const session = await readRow(sessionId);
+  const pending = await vi.waitFor(() => db.sessionPendingMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId, localId } } }), { timeout: 20_000 });
+  const authentication = createPresentUserSessionAccessAuthentication();
+  const context = { sessionId, localId, actorUserId: accountId,
+    publisherAuthority: { sessionId, accountId, machineId: home.machineId, committedFence: session.lastActiveAt } };
+  expect(await materializeNextPendingMessage({ ...context, deliveryState: 'provider', deliveryTiming: 'after_foreground_ready', foregroundState: 'ready' }))
+    .toMatchObject({ ok: true, didMaterialize: true });
+  const content = SessionStoredMessageContentSchema.parse(pending.content);
+  const { mode, sourceSession, actionRequestAttributionV1 } = SessionMessageReplyProgressV1Schema.parse(pending.replyProgress);
+  const admitted = await settlePendingInputAdmission({ ...context, decision: { kind: 'admit', finalContent: content,
+    validation: { reply: { mode, ...(sourceSession ? { sourceSession } : {}), ...(actionRequestAttributionV1 ? { actionRequestAttributionV1 } : {}) } } } });
+  expect(admitted, JSON.stringify(admitted)).toMatchObject({ ok: true, result: { status: 'accepted' } });
+  const { seq } = await db.sessionMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId, localId } } });
+  const turnId = randomUUID();
+  const turn = (mutation: Record<string, unknown>) => applySessionTurnMutation({ actorUserId: accountId, authentication,
+    mutation: SessionTurnMutationV1Schema.parse({ v: 1, sessionId, turnId, mutationId: randomUUID(), observedAt: Date.now(), ...mutation }) });
+  expect(await turn({ action: 'begin', startingInputId: localId, transcriptAnchors: { userMessageSeqs: [seq] } })).toMatchObject({ ok: true });
+  expect(await resolveAcceptedPendingDelivery({ ...context, acceptedDelivery: content, acceptedTurn: { kind: 'newTurn', turnId } }))
+    .toMatchObject({ ok: true, didResolve: true });
+  const answerId = randomUUID();
+  expect(await createSessionMessage({ actorUserId: accountId, sessionId, publisherAuthority: context.publisherAuthority, localId: answerId, messageRole: 'agent',
+    inputAdmission: 'transcriptOnly', content: { t: 'encrypted', c: encryptSessionPayload({ ctx: { encryptionKey: target.key, encryptionVariant: 'dataKey' },
+      payload: { role: 'agent', content: { type: 'text', text: answer } } }) } })).toMatchObject({ ok: true });
+  const final = await db.sessionMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId, localId: answerId } } });
+  expect(await turn({ action: 'complete', transcriptAnchors: { startUserMessageSeq: seq, userMessageSeqs: [seq], startSeqInclusive: seq,
+    endSeqInclusive: final.seq, finalAssistantMessageSeq: final.seq } })).toMatchObject({ ok: true });
+}
+
+/** An encrypted guest with Full access whose Agent runs in one Session here, and their other Session beside it. */
+async function openGuestWaiting(accessClass: 'full' | 'restricted' = 'full') {
+  const fixture = await openHome();
+  const guest = await addGuest(fixture, 'e2ee', 'view', accessClass);
+  const journey = await openSessionActions(fixture, guest);
+  const other = await startSessionHere(fixture, guest, true);
+  const device = await openGuestDevice(fixture, guest, journey.createExecutor);
+  await device.saveActions({ 'session.message.send': {} });
+  await device.sendAnyRequest();
+  await device.close();
+  const agent = await runAgent(fixture, journey, guest.accountId);
+  await agent.ask();
+  await agent.begin('the Agent goes on by itself');
+  const send = (sessionId: string, localId: string, reply: 'wait' | 'return') =>
+    agent.callTool('session.message.send', { sessionId, localId, message: 'What did you find?', reply });
+  const replyOf = async (localId: string) => {
+    const key = { where: { sessionId_localId: { sessionId: other.sessionId, localId } }, select: { replyDisposition: true } };
+    return (await db.sessionMessage.findUnique(key) ?? await db.sessionPendingMessage.findUnique(key))?.replyDisposition;
+  };
+  const untilAsked = async (localId: string, result: Promise<unknown>) => {
+    const answeredEarly = await Promise.race([result, vi.waitFor(async () => { expect(await replyOf(localId)).toBe('observing'); }, { timeout: 20_000 })]);
+    expect(answeredEarly).toBeUndefined();
+  };
+  return { fixture, guest, other, send, replyOf, untilAsked };
+}
+
+it("gives an encrypted guest's Agent the reply of their other Session on this computer, once", async () => {
+  const { fixture, guest, other, send, replyOf, untilAsked } = await openGuestWaiting();
+  const waiting = send(other.sessionId, 'asked-other', 'wait').result;
+  await untilAsked('asked-other', waiting);
+
+  // Another Session of the same guest can't settle a question it didn't ask.
+  const bystander = await startSessionHere(fixture, guest, false, 12_374);
+  const bystanderSocket = await runSession(fixture, { token: guest.credentials.token, sessionId: bystander.sessionId, machineId: fixture.home.machineId });
+  expect(await settleReplyAs(bystanderSocket, bystander.sessionId, { requestSessionId: other.sessionId, requestLocalId: 'asked-other', operation: { kind: 'release' } }))
+    .toMatchObject({ ok: false, error: 'forbidden' });
+  expect(await replyOf('asked-other')).toBe('observing');
+
+  await answerAs(fixture, guest.accountId, other, 'asked-other', 'It was the cable.');
+  const replied = await waiting;
+  expect(replied, JSON.stringify(replied)).toMatchObject({ ok: true,
+    result: { status: 'replied', localId: 'asked-other', outcome: { kind: 'answer', text: 'It was the cable.' } } });
+  expect(await replyOf('asked-other')).toBe('inline');
+
+  const repeated = await send(other.sessionId, 'asked-other', 'wait').result;
+  expect(repeated, JSON.stringify(repeated)).toMatchObject({ ok: true, result: { status: 'replied', outcome: { kind: 'answer', text: 'It was the cable.' } } });
+  expect(await db.sessionMessage.count({ where: { sessionId: other.sessionId, messageRole: 'user' } })).toBe(1);
+  expect(await db.sessionPendingMessage.count({ where: { sessionId: other.sessionId, status: 'queued' } })).toBe(0);
+}, 180_000);
+
+it("ends the message an encrypted guest's Agent waits for when its person stops the asking turn", async () => {
+  const { other, send, untilAsked } = await openGuestWaiting();
+  const waiting = send(other.sessionId, 'stopped', 'wait');
+  await untilAsked('stopped', waiting.result);
+  waiting.stop();
+  const stopped = await waiting.result;
+  expect(stopped, JSON.stringify(stopped)).toMatchObject({ ok: false, errorCode: 'cancelled' });
+  expect(await db.sessionPendingMessage.count({ where: { sessionId: other.sessionId, status: 'queued' } })).toBe(0);
+}, 180_000);
+
+it("sends nothing when an encrypted guest's Agent asks somebody else's Session, or wants the reply to come back later", async () => {
+  const { fixture, other, send } = await openGuestWaiting();
+  const somebodyElses = await startSessionHere(fixture, await addGuest(fixture, 'e2ee', 'view', 'full'), true, 12_373);
+  const ownersId = await createSession(fixture.home, { accountId: fixture.home.accountId, machineId: fixture.home.machineId, active: true });
+  for (const sessionId of [somebodyElses.sessionId, ownersId]) {
+    const refused = await send(sessionId, 'refused', 'wait').result;
+    expect(refused, JSON.stringify(refused)).toMatchObject({ ok: false });
+    expect(await db.sessionPendingMessage.count({ where: { sessionId } })).toBe(0);
+  }
+  // Nobody on this computer can bring an answer back into the guest's Session later.
+  const returned = await send(other.sessionId, 'return-later', 'return').result;
+  expect(returned, JSON.stringify(returned)).toMatchObject({ ok: false, errorCode: 'session_reply_source_unavailable' });
+  expect(await db.sessionPendingMessage.count({ where: { sessionId: other.sessionId } })).toBe(0);
+}, 180_000);
+
+it("keeps the refusal for a guest's Agent whose access is Restricted", async () => {
+  const { other, send } = await openGuestWaiting('restricted');
+  const refused = await send(other.sessionId, 'restricted', 'wait').result;
+  expect(refused, JSON.stringify(refused)).toMatchObject({ ok: false, errorCode: 'action_disabled' });
+  expect(await db.sessionPendingMessage.count({ where: { sessionId: other.sessionId } })).toBe(0);
 }, 180_000);
 
 it.each<Begins>(['the Agent goes on by itself', 'somebody types in its terminal'])("acts as the guest, not as the computer's owner, when in the guest's Session %s", async begins => {

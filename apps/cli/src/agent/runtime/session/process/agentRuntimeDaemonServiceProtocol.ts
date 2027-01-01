@@ -24,6 +24,7 @@ import { ManagedExecutableRefSchema } from '@happier-dev/protocol/plugins/contri
 import { AgentSessionTeamProviderBindingV1Schema } from '@happier-dev/protocol/providers/sessions/agentSessionProviderBindingV1';
 import { ProviderErrorV1Schema } from '@happier-dev/protocol/providers/errors';
 import { SessionEnvOverlayV1Schema } from '@happier-dev/protocol/spawn/envOverlay';
+import { SessionMessageReplyObservationRequestV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import { SessionInputEnqueueResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import {
   SessionFollowSourceProjectionRequestV1Schema,
@@ -374,6 +375,8 @@ const ActionExecuteOperationSchema = z.strictObject({
   input: z.unknown(),
   witness: AgentRuntimeDaemonServiceTurnWitnessV1Schema,
   toolCallId: z.optional(OpaqueIdSchema),
+  /** The asking Session settles the reply it waited for itself; only its own process can. */
+  observesReply: z.optional(z.literal(true)),
 }).check(z.refine((operation) => Object.prototype.hasOwnProperty.call(operation, 'input'), {
   path: ['input'],
   message: 'Action input must be present',
@@ -706,6 +709,8 @@ function createSessionTurnResultSchemas() {
       kind: z.literal('action.execution'),
       requestId: OpaqueIdSchema,
       outcome: ActionExecuteResultSchema,
+      /** Only for a request with `observesReply`: what the asking Session still has to settle at Home. */
+      replyObservation: z.optional(asHostProtocolZod(SessionMessageReplyObservationRequestV1Schema)),
     }),
     z.strictObject({
       kind: z.literal('session.open.attestation'),
