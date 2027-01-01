@@ -163,12 +163,12 @@ function readHostedVoiceUsageCoverage(stored: unknown): {
 export function storeHostedVoiceProviderUsage(
     stored: unknown,
     usage: HostedVoiceProviderUsage,
-    report: { type: "claim" } | { type: "heartbeat"; billableThroughMs: number | null } | { type: "close" },
+    report: { type: "reconnect" } | { type: "heartbeat"; billableThroughMs: number | null } | { type: "close" },
 ) {
     const coverage = readHostedVoiceUsageCoverage(stored);
-    // A replaced socket can no longer report what it used, so the mark stays until the call is settled.
+    // Null on reconnect means the previous socket never reported. A heartbeat leaves its final report outstanding.
     const earlierSocketUnreported = coverage.earlierSocketUnreported
-        || (report.type === "claim" && coverage.billableThroughMs !== undefined);
+        || (report.type === "reconnect" && (stored === null || coverage.billableThroughMs !== undefined));
     return {
         ...usage,
         ...(earlierSocketUnreported ? { earlierSocketUnreported } : {}),

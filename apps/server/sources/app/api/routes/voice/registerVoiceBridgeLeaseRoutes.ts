@@ -87,9 +87,8 @@ export function registerVoiceBridgeLeaseRoutes(
                 data: {
                     providerConversationId: sessionId, claimedAt,
                     attestedDurationSeconds, endedAt: null, lastHeartbeatAt: now,
-                    ...(lease.providerUsage === null ? {} : {
-                        // A new socket has its own billable time.
-                        providerUsage: storeHostedVoiceProviderUsage(lease.providerUsage, accumulatedUsage, { type: "claim" }),
+                    ...(lease.providerConversationId === null ? {} : {
+                        providerUsage: storeHostedVoiceProviderUsage(lease.providerUsage, accumulatedUsage, { type: "reconnect" }),
                     }),
                 },
             });

@@ -484,7 +484,8 @@ it("keeps the cost of a swept call unknown until its socket supplies final usage
     }
 });
 
-it.each([false, true])("charges a reconnected lease once and measures cost only if both sockets reported (%s)", async firstReported => {
+it.each(["no report", "heartbeat only", "final report"] as const)(
+    "charges a reconnected lease once and measures cost only with both final reports (first socket: %s)", async firstReport => {
     const harness = await createDatabaseIntegrationHarness({ tempDirPrefix: "voice-reconnected-cost-", env: {
         HAPPIER_FEATURE_VOICE__ENABLED: "true",
         VOICE_FREE_MINUTES_PER_MONTH: "10",
@@ -501,7 +502,7 @@ it.each([false, true])("charges a reconnected lease once and measures cost only 
     vi.useFakeTimers({ toFake: ["Date"] });
     const startedAtMs = Date.parse("2026-12-12T12:00:00Z");
     // The cases share one database where the contract runs on Postgres.
-    const [first, replacement] = [`first-${firstReported}`, `replacement-${firstReported}`];
+    const [first, replacement] = [`first-${randomUUID()}`, `replacement-${randomUUID()}`];
     vi.setSystemTime(startedAtMs);
     try {
         const { id: accountId } = await db.account.create({ data: { encryptionMode: "plain" } });
@@ -516,36 +517,54 @@ it.each([false, true])("charges a reconnected lease once and measures cost only 
             headers: { authorization: "Bearer fixture-internal-secret" }, payload,
         });
         expect((await post("claim", { sessionId: first })).statusCode).toBe(200);
-        vi.setSystemTime(startedAtMs + 15_000);
-        const providerUsage = { ...emptyHostedVoiceProviderUsage, ttsCharacters: 100 };
-        expect((await post("heartbeat", { sessionId: first, durationSeconds: 15, providerUsage })).statusCode).toBe(200);
-        const firstClose = { sessionId: first, durationSeconds: 15, startedAtMs, endedAtMs: Date.now(), providerUsage };
-        if (firstReported) expect((await post("close", firstClose)).statusCode).toBe(200);
-        else vi.setSystemTime(Date.now() + voiceHeartbeatGraceMs);
+        const firstDuration = firstReport === "no report" ? 0 : voiceHeartbeatIntervalMs / 1000;
+        const firstUsage = { ...emptyHostedVoiceProviderUsage, ttsCharacters: 100 };
+        if (firstReport !== "no report") {
+            vi.setSystemTime(startedAtMs + voiceHeartbeatIntervalMs);
+            expect((await post("heartbeat", {
+                sessionId: first, durationSeconds: firstDuration, providerUsage: firstUsage,
+            })).statusCode).toBe(200);
+        }
+        if (firstReport === "final report") {
+            expect((await post("close", {
+                sessionId: first, durationSeconds: firstDuration, startedAtMs, endedAtMs: Date.now(), providerUsage: firstUsage,
+            })).statusCode).toBe(200);
+        } else {
+            vi.setSystemTime(Date.now() + voiceHeartbeatGraceMs);
+        }
         await sweepHostedVoiceLeases();
         const claim = await post("claim", { sessionId: replacement });
         expect(claim.statusCode, claim.body).toBe(200);
-        expect(claim.json()).toMatchObject({ attestedDurationSeconds: 15, providerUsage });
+        const providerUsage = firstReport === "no report" ? emptyHostedVoiceProviderUsage : firstUsage;
+        expect(claim.json()).toMatchObject({ attestedDurationSeconds: firstDuration, providerUsage });
         const replacementStartedAt = Date.now();
+        const billedSeconds = firstDuration + 5;
         vi.setSystemTime(replacementStartedAt + 3_000);
-        expect((await post("heartbeat", { sessionId: replacement, durationSeconds: 18,
+        expect((await post("heartbeat", { sessionId: replacement, durationSeconds: firstDuration + 3,
             billableForMs: 2000, providerUsage: { ...providerUsage, ttsCharacters: 150 } })).statusCode).toBe(200);
         vi.setSystemTime(replacementStartedAt + 5_000);
         expect((await post("close", {
-            sessionId: replacement, durationSeconds: 20, startedAtMs: replacementStartedAt, endedAtMs: Date.now(),
-            providerUsage: { ...claim.json<{ providerUsage: typeof providerUsage }>().providerUsage, ttsCharacters: 200 },
+            sessionId: replacement, durationSeconds: billedSeconds, startedAtMs: replacementStartedAt, endedAtMs: Date.now(),
+            providerUsage: { ...providerUsage, ttsCharacters: 200 },
         })).statusCode).toBe(200);
-        expect((await post("close", { ...firstClose, durationSeconds: 16,
-            providerUsage: { ...providerUsage, ttsCharacters: 500 } })).statusCode).toBe(404);
-
         const completed = await app.inject({ method: "POST", url: "/v1/voice/session/complete", headers,
             payload: { leaseId, providerConversationId: replacement } });
-        expect(completed.json()).toMatchObject({ ok: true, durationSeconds: 20 });
-        expect(await balance()).toMatchObject({ remainingSeconds: 580 });
+        expect(completed.statusCode, completed.body).toBe(200);
+        expect(completed.json()).toMatchObject({ ok: true, durationSeconds: billedSeconds });
+        const remainingSeconds = 600 - billedSeconds;
+        expect(await balance()).toMatchObject({ remainingSeconds });
+        const call = () => db.voiceConversation.findUniqueOrThrow({ where: { leaseId } });
+        const settled = await call();
+        expect((await post("close", {
+            sessionId: first, durationSeconds: firstDuration + 1, startedAtMs, endedAtMs: replacementStartedAt,
+            providerUsage: { ...firstUsage, ttsCharacters: 500 },
+        })).statusCode).toBe(404);
+        expect(await balance()).toMatchObject({ remainingSeconds });
         expect(await db.voiceConversation.findMany({ where: { accountId },
-            select: { leaseId: true, billedUnits: true } })).toEqual([{ leaseId, billedUnits: 20 }]);
+            select: { leaseId: true, billedUnits: true } })).toEqual([{ leaseId, billedUnits: billedSeconds }]);
+        expect((await call()).providerUsage).toEqual(settled.providerUsage);
 
-        const { createdAt } = await db.voiceConversation.findUniqueOrThrow({ where: { leaseId } });
+        const { createdAt } = settled;
         const dayKey = createdAt.toISOString().slice(0, 10);
         const dayAfter = new Date(Date.parse(dayKey) + 86_400_000).toISOString().slice(0, 10);
         await refreshPriorDayVoiceCosts({ HAPPIER_PLANS__CONFIG: "cloud", HAPPIER_COST_RATES__CONFIG: JSON.stringify({ v: 1, voice: {
@@ -553,7 +572,7 @@ it.each([false, true])("charges a reconnected lease once and measures cost only 
             ttsPerMillionCharacters: 100_000 }, storageUsdPerGiBMonth: 0 }) }, dayKey);
         const { costs } = await readOperatorEconomicsPeriod(dayKey, dayAfter, accountId);
         expect(costs.map(cost => [cost.voiceCents, cost.measuredMask & measuredVoice]))
-            .toEqual([[2000, firstReported ? measuredVoice : 0]]);
+            .toEqual([[2000, firstReport === "final report" ? measuredVoice : 0]]);
     } finally {
         vi.useRealTimers();
         await bridge.close();
