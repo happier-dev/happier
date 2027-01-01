@@ -341,7 +341,7 @@ export function OfficePage({ context, file, loadAdapter, watchFile, makeTrackedC
                 ? <LoadingState title={copy('reading')} testID="document-preview-loading" />
                 : <div className="office-quick"><DocumentPreviewContents preview={content.preview} format={file.format}
                     DocumentPage={HostedOfficeQuickDocument} signal={context.signal} /></div>)}
-            {ready && file.format !== 'xlsx' && framed && (!editing || narrow) && !fieldInPlace ? <OfficeParagraphFrame rects={framed.rects} /> : null}
+            {ready && file.format !== 'xlsx' && framed && (!editing || narrow) && !fieldInPlace ? <OfficeParagraphFrame rects={framed.rects} kind={framed.kind} /> : null}
             {/* While somebody reads what others wrote here, the bar waits. */}
             {remarks ? <div className="office-selection-place" style={remarksSeat} data-floating={remarksSeat ? true : undefined}>
                 <OfficeRemarksMenu pressed={remarks} menu={wordMenu} locale={locale} onClose={office.closeRemarks} />
