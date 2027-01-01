@@ -2035,6 +2035,7 @@ describe("Home billing mutations", () => {
     it.each([
         { operation: "set", write: "PATCH", status: 200 },
         { operation: "cancel", write: "DELETE", status: 200 },
+        { operation: "schedule-cancel", write: "PATCH", status: 200 },
         { operation: "customer-change", write: "PATCH", status: 200 },
         { operation: "customer-unconfirmed", write: "PATCH", status: 503, error: "plan_change_unconfirmed" },
         { operation: "plan_ending", status: 409, error: "plan_ending" },
@@ -2043,7 +2044,7 @@ describe("Home billing mutations", () => {
     ] as const)("marks provider facts on readback failure only after a write ($operation)", async test => {
         const { operation } = test;
         const write = "write" in test ? test.write : undefined;
-        const customerChange = operation !== "set" && operation !== "cancel";
+        const customerChange = operation !== "set" && operation !== "cancel" && operation !== "schedule-cancel";
         const plusProduct = "897b5f06-d925-45a8-8de7-af2815372d11";
         const proProduct = "897b5f06-d925-45a8-8de7-af2815372d12";
         vi.stubEnv("HAPPIER_PLANS__CONFIG", JSON.stringify({ ...HAPPIER_CLOUD_PLANS_CONFIG_V1,
@@ -2087,8 +2088,13 @@ describe("Home billing mutations", () => {
             }
             if (path === `/v1/subscriptions/${subscription.id}` && init?.method === "PATCH") {
                 mutationConfirmed = true;
-                subscription.product_id = proProduct;
-                subscription.product.metadata.happier_kind = "pro";
+                if (operation === "schedule-cancel") {
+                    expect(JSON.parse(String(init.body))).toEqual({ cancel_at_period_end: true });
+                    subscription.cancel_at_period_end = true;
+                } else {
+                    subscription.product_id = proProduct;
+                    subscription.product.metadata.happier_kind = "pro";
+                }
                 if (operation === "customer-unconfirmed") return new Response(null, { status: 503 });
                 return Response.json(subscription);
             }
@@ -2147,7 +2153,8 @@ describe("Home billing mutations", () => {
                     headers: { authorization: `Bearer ${token}` }, payload: { accountId: target.id, planId: "pro", reason: "operator_request",
                         effectiveAt: "now", reviewedSource: { subscriptionId: subscription.id, planId: "plus", interval: "month", endsAt, renews: true } } })
                 : await app.inject({ method: "POST", url: "/v1/home/billing/plan/cancel",
-                    headers: { authorization: `Bearer ${token}` }, payload: { accountId: target.id, subscriptionId: subscription.id, refundLastOrder: false } });
+                    headers: { authorization: `Bearer ${token}` }, payload: { accountId: target.id, subscriptionId: subscription.id,
+                        refundLastOrder: false, ...(operation === "schedule-cancel" && { timing: "period_end" }) } });
             expect(mutation.statusCode, mutation.body).toBe(test.status);
             if ("error" in test) {
                 expect(mutation.json()).toEqual({ error: test.error });
@@ -2160,7 +2167,12 @@ describe("Home billing mutations", () => {
                 write ? [`${write} /v1/subscriptions/${subscription.id}`] : [],
             );
             expect(failedRead, calls.join(", ")).toBe(true);
-            if (customerChange) expect(await readPlan()).toMatchObject({ id: "plus", source: "polar" });
+            if (operation === "schedule-cancel") {
+                expect(await readPlan()).toMatchObject({ id: "plus", source: "polar", renews: false, endsAt });
+            } else if (operation !== "cancel") {
+                const expectedPlan = operation === "customer-change" || operation === "set" ? "pro" : "plus";
+                expect(await readPlan()).toMatchObject({ id: expectedPlan, source: "polar" });
+            }
             const second = await readPerson();
             expect(second.statusCode, second.body).toBe(200);
             expect(second.json()).toMatchObject(write
@@ -2182,7 +2194,8 @@ describe("Home billing mutations", () => {
             const after = await readPerson();
             expect(after.statusCode, after.body).toBe(200);
             expect(after.json()).toMatchObject({ providerFactsVerified: true,
-                providerPlans: operation === "cancel" ? [] : [{ planId: "pro" }], });
+                providerPlans: operation === "cancel" ? []
+                    : operation === "schedule-cancel" ? [{ planId: "plus", renews: false }] : [{ planId: "pro" }], });
             if (customerChange) expect(await readPlan()).toMatchObject({ id: "pro", source: "polar" });
         } finally {
             globalThis.fetch = originalFetch;

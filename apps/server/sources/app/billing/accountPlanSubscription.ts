@@ -1,22 +1,18 @@
 import type { AccountPlanSwitchEstimateV1, BillingPlanChangeInputV1, PlansConfigV1 } from '@happier-dev/protocol';
 
-import { readBackupVaultConfig } from '@/app/plans/backupVaultConfig';
 import { readVoicePacksConfig } from '@/app/voice/voicePacksConfig';
 import { log } from '@/utils/logging/log';
 
 import { LIVE_SUBSCRIPTION_STATUSES, readPolarPlanSubscriptionState } from './billingFacts';
-import { PolarChangeUnconfirmedError, PolarRequestError, type PolarAccountSessionClient, type PolarClient, type PolarSubscription } from './polarClient';
-import { listMappedPolarAccountPlanProducts, readPolarAccountPlanFacts, readRemainingPolarPeriodShare } from './polarProductFacts';
+import { PolarChangeUnconfirmedError, PolarRequestError, type PolarAccountSessionClient, type PolarClient, type PolarSubscription, type PolarTeamClient } from './polarClient';
+import { writeConfirmedPolarAccountPlanChange } from './reconcileBilling';
+import { readPolarAccountPlanFacts, readRemainingPolarPeriodShare, selectPolarAccountPlanSubscription, type PolarPlanRefusal } from './polarProductFacts';
 
 type PlanPrice = PlansConfigV1['plans'][number]['prices'][number];
 
 function effectivePlanSwitchTime(current: Readonly<{ planId: string; interval: string }>, targetPlanId: string, target: PlanPrice) {
     return current.interval === 'year' && target.interval === 'month' && current.planId === targetPlanId ? 'renewal' : 'now';
 }
-
-type PolarPlanRefusal = Readonly<{ status: 'none' }>
-    | Readonly<{ status: 'ambiguous' }>
-    | Readonly<{ status: 'unrecognized' }>;
 
 /** Match a person's live Polar plan obligation, regardless of its billing period. */
 export async function readPolarAccountPlanSubscription(
@@ -25,42 +21,7 @@ export async function readPolarAccountPlanSubscription(
     config: PlansConfigV1,
     env: NodeJS.ProcessEnv,
 ) {
-    return selectPolarAccountPlanSubscription(await polar.listSubscriptionsForRef(accountId), config, env);
-}
-
-export function selectPolarAccountPlanSubscription(
-    subscriptions: readonly PolarSubscription[],
-    config: PlansConfigV1,
-    env: NodeJS.ProcessEnv,
-    status?: 'canceled',
-): PolarPlanRefusal | Readonly<{ status: 'single'; subscription: PolarSubscription }> {
-    const planProducts = new Set(listMappedPolarAccountPlanProducts(config).map(({ productId }) => productId));
-    const voice = readVoicePacksConfig(env);
-    const vault = readBackupVaultConfig(env);
-    const otherProducts = new Set([
-        config.teams?.polarProductId,
-        config.supporter?.polarProductIds?.once,
-        config.supporter?.polarProductIds?.monthly,
-        config.alwaysOn?.managedServers.polarProductId,
-        config.alwaysOn?.serverMonitors.polarProductId,
-        ...(voice.ok ? voice.config?.packs.map(pack => pack.polarProductId) ?? [] : []),
-        ...(vault.ok ? vault.config?.tiers.flatMap(tier => [tier.polarProductId, ...(tier.legacyPolarProductIds ?? [])]) ?? [] : []),
-    ]);
-    const matches: PolarSubscription[] = [];
-    for (const subscription of subscriptions) {
-        if (status ? subscription.status !== status : !LIVE_SUBSCRIPTION_STATUSES.has(subscription.status)) continue;
-        const productId = subscription.product_id;
-        if (!productId) return { status: 'unrecognized' };
-        if (planProducts.has(productId) || (!otherProducts.has(productId)
-            && readPolarAccountPlanFacts(subscription, config.plans)?.interval === 'year')) {
-            matches.push(subscription);
-        } else if (!otherProducts.has(productId)) {
-            return { status: 'unrecognized' };
-        }
-    }
-    const [match, duplicate] = matches;
-    if (duplicate) return { status: 'ambiguous' };
-    return match ? { status: 'single', subscription: match } : { status: 'none' };
+    return selectPolarAccountPlanSubscription(await polar.listSubscriptionsForRef(accountId), config, env, readVoicePacksConfig(env));
 }
 
 /** Estimate the remaining-period upgrade from verified Polar facts and the selected catalog price. */
@@ -131,7 +92,7 @@ export async function writePolarSubscriptionChange<T>(write: () => Promise<T>): 
 
 /** Polar changes no subscription that is set to end, and paying for a change means keeping it. */
 export async function changeKeptPolarSubscription<T>(
-    polar: Pick<PolarAccountSessionClient, 'resumeSubscription' | 'cancelSubscriptionAtPeriodEnd'>,
+    polar: Pick<PolarTeamClient, 'resumeSubscription' | 'cancelSubscriptionAtPeriodEnd'>,
     subscription: Pick<PolarSubscription, 'id' | 'cancel_at_period_end'>,
     change: () => Promise<T>,
     readSubscriptions: () => Promise<readonly Pick<PolarSubscription, 'id' | 'cancel_at_period_end'>[]>,
@@ -175,8 +136,8 @@ export async function switchPolarSubscriptionProduct(
     subscription: Pick<PolarSubscription, 'id' | 'cancel_at_period_end'>,
     productId: string,
     proration: 'invoice' | 'prorate' | 'next_period',
-): Promise<void> {
-    await changeKeptPolarSubscription(polar, subscription,
+) {
+    return await changeKeptPolarSubscription(polar, subscription,
         () => polar.changeSubscriptionProduct(subscription.id, productId, proration),
         () => polar.listSubscriptionsForRef(accountId));
 }
@@ -230,8 +191,10 @@ export async function changePolarAccountPlanSubscription(
             return { status: 'plan_changed' };
         }
     }
+    const confirmChange = (write: () => Promise<PolarSubscription | undefined>) =>
+        writeConfirmedPolarAccountPlanChange(accountId, subscription, env, write);
     if (intervalChange === 'keep') {
-        if (keepsInterval) await writePolarSubscriptionChange(() => polar.clearPendingSubscriptionUpdate(subscription.id));
+        if (keepsInterval) await confirmChange(() => writePolarSubscriptionChange(() => polar.clearPendingSubscriptionUpdate(subscription.id)));
         return { status: keepsInterval ? 'changed' : 'unchanged', subscriptionId: subscription.id };
     }
     if (intervalChange === 'reviewed' && targetPlan?.id !== current.planId) return { status: 'plan_changed' };
@@ -244,8 +207,8 @@ export async function changePolarAccountPlanSubscription(
     if (!reviewedSource && (!renews || (!holdsProduct && !alreadyPending))) return { status: 'plan_changed' };
     if (holdsProduct || alreadyPending) {
         const resumes = !renews;
-        if (resumes) await writePolarSubscriptionChange(() => polar.resumeSubscription(subscription.id));
-        if (keepsInterval) await writePolarSubscriptionChange(() => polar.clearPendingSubscriptionUpdate(subscription.id));
+        if (resumes) await confirmChange(() => writePolarSubscriptionChange(() => polar.resumeSubscription(subscription.id)));
+        if (keepsInterval) await confirmChange(() => writePolarSubscriptionChange(() => polar.clearPendingSubscriptionUpdate(subscription.id)));
         return { status: resumes || keepsInterval ? 'changed' : 'unchanged', subscriptionId: subscription.id };
     }
     if (admitIntake && !await admitIntake(current.planId)) return { status: 'capacity_reached' };
@@ -255,7 +218,7 @@ export async function changePolarAccountPlanSubscription(
         ?.amountMinor ?? subscription.amount;
     const proration = timing === 'renewal' ? 'next_period'
         : targetPrice && currentAmount != null && targetPrice.amountMinor > currentAmount ? 'invoice' : 'prorate';
-    await switchPolarSubscriptionProduct(polar, accountId, subscription, productId, proration);
+    await confirmChange(() => switchPolarSubscriptionProduct(polar, accountId, subscription, productId, proration));
     return { status: 'changed', subscriptionId: subscription.id };
 }
 
@@ -269,7 +232,7 @@ export async function readEndedPolarAccountSubscription(
     const ended = (await polar.listSubscriptionsForRef(accountId)).find(item =>
         item.id === subscriptionId && item.status === 'canceled'
         && item.metadata?.reference_id === accountId && item.metadata.team_id == null);
-    if (ended && selectPolarAccountPlanSubscription([ended], config, env, 'canceled').status === 'single') return ended;
+    if (ended && selectPolarAccountPlanSubscription([ended], config, env, readVoicePacksConfig(env), 'canceled').status === 'single') return ended;
 }
 
 function readPolarRevocation(ended: PolarSubscription | undefined, previousCustomerId?: string | null) {
@@ -283,10 +246,7 @@ function readPolarRevocation(ended: PolarSubscription | undefined, previousCusto
 }
 
 export async function cancelPolarAccountPlanSubscription(
-    polar: Pick<PolarClient, 'listSubscriptionsForRef'> & Readonly<{
-        revokeSubscription(subscriptionId: string): Promise<void>;
-        cancelSubscriptionAtPeriodEnd(subscriptionId: string): Promise<void>;
-    }>,
+    polar: Pick<PolarClient, 'listSubscriptionsForRef'> & Pick<PolarAccountSessionClient, 'revokeSubscription' | 'cancelSubscriptionAtPeriodEnd'>,
     accountId: string,
     config: PlansConfigV1,
     timing: 'now' | 'period_end',
@@ -299,7 +259,7 @@ export async function cancelPolarAccountPlanSubscription(
     const subscriptions = await polar.listSubscriptionsForRef(accountId);
     // A named subscription is that one, also while the person has a second one running.
     const found = selectPolarAccountPlanSubscription(shown?.subscriptionId === undefined ? subscriptions
-        : subscriptions.filter(({ id }) => id === shown.subscriptionId), config, env);
+        : subscriptions.filter(({ id }) => id === shown.subscriptionId), config, env, readVoicePacksConfig(env));
     if (found.status === 'none' && shown?.subscriptionId !== undefined) return { status: 'replaced' };
     if (found.status !== 'single') return found;
     const { id: subscriptionId, customer_id: customerId = null } = found.subscription;
@@ -307,7 +267,8 @@ export async function cancelPolarAccountPlanSubscription(
     if (timing === 'period_end') {
         // Polar refuses to schedule the same cancellation twice, so a repeat reports the one it holds.
         if (!found.subscription.cancel_at_period_end) {
-            await writePolarSubscriptionChange(() => polar.cancelSubscriptionAtPeriodEnd(subscriptionId));
+            await writeConfirmedPolarAccountPlanChange(accountId, found.subscription, env,
+                () => writePolarSubscriptionChange(() => polar.cancelSubscriptionAtPeriodEnd(subscriptionId)));
         }
         return { status: 'scheduled', subscriptionId, customerId };
     }

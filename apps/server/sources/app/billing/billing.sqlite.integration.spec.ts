@@ -2287,18 +2287,29 @@ describe("Polar billing end to end on a real database", () => {
         }
     });
 
-    it("reports an accepted plan cancellation when the plan cannot be re-read, and a second press settles it without asking Polar again", async () => {
+    it.each(["provider unavailable", "newer snapshot"] as const)("keeps the latest confirmed plan after cancellation (%s)", async scenario => {
         const account = await db.account.create({ data: { encryptionMode: "plain" } });
         const fake = createFakePolar();
         const productId = randomUUID();
         const paid = subscription(account.id, PLUS.id, { product_id: productId });
         fake.state.subscriptions.push(paid);
+        const acceptedAtPolar = Promise.withResolvers<void>();
+        const releaseResponse = Promise.withResolvers<void>();
+        const fetchImpl: typeof fetch = async (input, init) => {
+            const response = await fake.fetchImpl(input, init);
+            if (scenario === "newer snapshot" && init?.method === "PATCH") {
+                acceptedAtPolar.resolve();
+                await releaseResponse.promise;
+                fake.state.failing = true;
+            }
+            return response;
+        };
         const app = await buildApp({
             ...CLOUD_ENV,
             HAPPIER_PLANS__CONFIG: JSON.stringify({ v: 1, graceDays: 0, supporter: null, teams: null, plans: [
                 { ...PLUS, prices: [{ ...PLUS.prices[0], polarProductId: productId }] },
             ] }),
-        }, fake.fetchImpl);
+        }, fetchImpl);
         const post = (url: string, payload: object = {}) => app.inject({ method: "POST", url, headers: { "x-test-user-id": account.id }, payload });
         const readPlan = async () => AccountPlanResponseV1Schema.parse((await app.inject({
             method: "GET", url: "/v1/account/plan", headers: { "x-test-user-id": account.id },
@@ -2306,17 +2317,33 @@ describe("Polar billing end to end on a real database", () => {
         try {
             expect((await post("/v1/billing/refresh")).statusCode).toBe(200);
 
+            const termEnd = Date.parse(String(paid.current_period_end));
+            if (scenario === "newer snapshot") {
+                const pending = post(BILLING_PLAN_CANCEL_PATH_V1, { subscriptionId: paid.id });
+                try {
+                    await acceptedAtPolar.promise;
+                    paid.cancel_at_period_end = false;
+                    expect((await post("/v1/billing/refresh")).statusCode).toBe(200);
+                } finally {
+                    releaseResponse.resolve();
+                    expect((await pending).json()).toEqual({ status: "scheduled" });
+                }
+                expect(await readPlan()).toMatchObject({ id: PLUS.id, renews: true, endsAt: termEnd });
+                return;
+            }
+
             fake.state.failAfterCancel = true;
             const accepted = await post(BILLING_PLAN_CANCEL_PATH_V1, { subscriptionId: paid.id });
             expect(accepted.statusCode, accepted.body).toBe(200);
             expect(accepted.json()).toEqual({ status: "scheduled" });
             expect(paid.cancel_at_period_end).toBe(true);
-            expect(await readPlan()).toMatchObject({ id: PLUS.id });
+            expect(await readPlan()).toMatchObject({ id: PLUS.id, renews: false, endsAt: termEnd });
             await expect(inTx(tx => readProviderPlanCandidatesInTx(tx, account.id, new Date())))
                 .resolves.toMatchObject({ hasSnapshot: true, verified: false });
 
             fake.state.failAfterCancel = false;
             fake.state.failing = false;
+            expect(await readPlan()).toMatchObject({ id: PLUS.id, renews: false, endsAt: termEnd });
             const repeated = await post(BILLING_PLAN_CANCEL_PATH_V1, { subscriptionId: paid.id });
             expect(repeated.statusCode, repeated.body).toBe(200);
             expect(repeated.json()).toEqual({ status: "scheduled" });

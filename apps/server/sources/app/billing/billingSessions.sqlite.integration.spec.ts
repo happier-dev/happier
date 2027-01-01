@@ -429,7 +429,10 @@ describe("authenticated billing sessions", () => {
                 } else {
                     currentProductId = update.product_id;
                 }
-                return Response.json({ id: "sub-live-entry", status: "active", product_id: currentProductId, cancel_at_period_end: ending });
+                return Response.json({
+                    id: "sub-live-entry", status: "active", product_id: currentProductId, recurring_interval: "month",
+                    current_period_end: periodEnd.toISOString(), cancel_at_period_end: ending,
+                });
             }
             if (url.pathname === "/v1/orders/") {
                 if (failOrderRead) return new Response("{}", { status: 503 });
@@ -490,7 +493,7 @@ describe("authenticated billing sessions", () => {
                 // Polar made the change; a failed read afterwards must not send the person to buy again.
                 expect(first.statusCode, first.body).toBe(200);
                 expect(first.json()).toEqual({ status: "changed" });
-                expect(await db.account.findUniqueOrThrow({ where: { id: member.id } })).toMatchObject({ plan: "entry" });
+                expect(await db.account.findUniqueOrThrow({ where: { id: member.id } })).toMatchObject({ plan: "plus" });
                 failOrderRead = false;
             }
             if (interruptRead) {
