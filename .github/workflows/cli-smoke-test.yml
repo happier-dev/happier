@@ -128,6 +128,14 @@ jobs:
     - name: Stage the native archives of every system, as the npm release does
       run: node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs apps/cli/scripts/stageManagedRuntimeArchives.mjs
 
+    # A full disk loses the machine without a message, like used-up memory. Here it holds the build, the package, its
+    # installation and the swap file.
+    - name: Free Linux runner disk space
+      run: |
+        df -h /
+        sudo rm -rf /usr/local/lib/android /opt/ghc /usr/share/dotnet /opt/hostedtoolcache/CodeQL
+        df -h /
+
     # GitHub shut this 16 GB machine down while the CLI compiled (run 52959771219), also with the limit above.
     # The same step keeps the compiler job in tests.yml alive.
     - name: Add swap headroom for the native compiler peak
@@ -136,7 +144,13 @@ jobs:
     - name: CLI smoke (pipeline)
       env:
         TMPDIR: ${{ runner.temp }}
-      run: node scripts/pipeline/run.mjs smoke-cli
+      run: |
+        set -euo pipefail
+        source scripts/ci/watch-runner-memory.sh
+        (while :; do df -h --output=avail,target / | sed -n '2s/^/[disk] /p'; sleep 60 > /dev/null 2>&1; done) &
+        disk_watch_pid=$!
+        trap 'kill "$runner_memory_watch_pid" "$disk_watch_pid" 2>/dev/null || true' EXIT
+        node scripts/pipeline/run.mjs smoke-cli
 
     - name: Daemon integration against the installed CLI
       env:
