@@ -1092,6 +1092,7 @@ describe('useWorkflowActionCatalog', () => {
             const screen = await renderScreen(
                 <WorkflowRunSteps
                     runId="readonly-builtin-action-run"
+                    presentEngine={() => { throw new Error('An Action step has no Agent to name.'); }}
                     machineId="picker-machine"
                     serverId={serverId}
                     definition={definition}
