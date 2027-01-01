@@ -1,6 +1,6 @@
 // Canonical Metro resolver owner for excluding the 63 unused `zod/v4/locales/*`
-// modules from web/Tauri bundles while retaining `zod/v4/locales/en.js` and
-// `z.locales.en`.
+// modules from web, iOS, and Android bundles while retaining `zod/v4/locales/en.js`
+// and `z.locales.en`.
 //
 // Zod v4 core/mini/classic entrypoints re-export `export * as locales from
 // "../locales/index.js"`, which statically imports all 64 locale files into
@@ -24,7 +24,9 @@ const ZOD_BARE_LOCALES_BARREL = new Set([
 ]);
 
 function resolveWebZodLocalesShim(moduleName, originModulePath, platform) {
-  if (platform !== "web" || typeof moduleName !== "string") return null;
+  if ((platform !== "web" && platform !== "ios" && platform !== "android") || typeof moduleName !== "string") {
+    return null;
+  }
   if (ZOD_BARE_LOCALES_BARREL.has(moduleName)) {
     return { type: "sourceFile", filePath: ZOD_V4_LOCALES_WEB_SHIM_PATH };
   }

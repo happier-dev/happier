@@ -54,17 +54,43 @@ describe('W80 Web Cold Bundle P2 cuts (P03-1, P03-2, P03-7)', () => {
             resolveRequest: () => sentinel,
         };
 
-        // Production web excludes /dev/* via canonical ctx file
+        // Production web excludes /dev/* via canonical ctx file; production native excludes /dev/* and /desktop/*
         expect(prodConfig.resolver.resolveRequest(ctx, 'expo-router/_ctx', 'web')).toEqual({
             type: 'sourceFile',
             filePath: expectedCtxPath,
         });
+        const expectedAndroidCtxPath = join(UI_DIR, 'scripts/expo-router/_ctx.android-production.js');
+        const expectedIosCtxPath = join(UI_DIR, 'scripts/expo-router/_ctx.ios-production.js');
+        expect(existsSync(expectedAndroidCtxPath)).toBe(true);
+        expect(existsSync(expectedIosCtxPath)).toBe(true);
+        expect(prodConfig.resolver.resolveRequest(ctx, 'expo-router/_ctx', 'android')).toEqual({
+            type: 'sourceFile',
+            filePath: expectedAndroidCtxPath,
+        });
+        expect(prodConfig.resolver.resolveRequest(ctx, 'expo-router/_ctx', 'ios')).toEqual({
+            type: 'sourceFile',
+            filePath: expectedIosCtxPath,
+        });
 
-        // Debug production, dev mode, and native platforms keep default resolution
+        // `expo export:embed --dev false` passes `context.dev === false` even when NODE_ENV is unset
+        expect(devConfig.resolver.resolveRequest({ ...ctx, dev: false }, 'expo-router/_ctx', 'android')).toEqual({
+            type: 'sourceFile',
+            filePath: expectedAndroidCtxPath,
+        });
+        expect(devConfig.resolver.resolveRequest({ ...ctx, dev: false }, 'expo-router/_ctx', 'ios')).toEqual({
+            type: 'sourceFile',
+            filePath: expectedIosCtxPath,
+        });
+
+        // Debug production and dev mode keep default resolution on all platforms
         expect(debugProdConfig.resolver.resolveRequest(ctx, 'expo-router/_ctx', 'web')).toEqual(sentinel);
+        expect(debugProdConfig.resolver.resolveRequest({ ...ctx, dev: false }, 'expo-router/_ctx', 'android')).toEqual(sentinel);
+        expect(debugProdConfig.resolver.resolveRequest({ ...ctx, dev: false }, 'expo-router/_ctx', 'ios')).toEqual(sentinel);
         expect(devConfig.resolver.resolveRequest(ctx, 'expo-router/_ctx', 'web')).toEqual(sentinel);
-        expect(prodConfig.resolver.resolveRequest(ctx, 'expo-router/_ctx', 'ios')).toEqual(sentinel);
-        expect(prodConfig.resolver.resolveRequest(ctx, 'expo-router/_ctx', 'android')).toEqual(sentinel);
+        expect(devConfig.resolver.resolveRequest(ctx, 'expo-router/_ctx', 'android')).toEqual(sentinel);
+        expect(devConfig.resolver.resolveRequest(ctx, 'expo-router/_ctx', 'ios')).toEqual(sentinel);
+        expect(prodConfig.resolver.resolveRequest({ ...ctx, dev: true }, 'expo-router/_ctx', 'android')).toEqual(sentinel);
+        expect(prodConfig.resolver.resolveRequest({ ...ctx, dev: true }, 'expo-router/_ctx', 'ios')).toEqual(sentinel);
 
         // Cache version distinguishes excluded vs included /dev/* builds
         expect(prodConfig.cacheVersion).not.toBe(debugProdConfig.cacheVersion);
@@ -184,9 +210,67 @@ describe('W80 Web Cold Bundle P2 cuts (P03-1, P03-2, P03-7)', () => {
         ]) {
             expect(pattern.test(retained), `expected ${retained} to be retained`).toBe(true);
         }
+
+        // Verify native production ctx files pass @expo/cli pruneCustomTransformOptions and exclude both /dev/* and /desktop/*
+        for (const [nativePlatform, nativeCtxPath] of [
+            ['android', expectedAndroidCtxPath],
+            ['ios', expectedIosCtxPath],
+        ] as const) {
+            const nativeSource = readFileSync(nativeCtxPath, 'utf8');
+            const nativeRegexMatch = nativeSource.match(/(\/\^\(\?:\\\.\\\/\).+\/)/);
+            expect(nativeRegexMatch).not.toBeNull();
+            const nativePattern = new RegExp(nativeRegexMatch![1]!.slice(1, -1));
+            for (const excluded of [
+                './(app)/dev/index.tsx',
+                './(app)/dev/_layout.tsx',
+                './dev/always-on.tsx',
+                './(app)/desktop/capture.tsx',
+                './(app)/desktop/capture-selection.tsx',
+                './(app)/desktop/voice-guidance.tsx',
+                './desktop/window.tsx',
+                './desktop/app-window.tsx',
+            ]) {
+                expect(nativePattern.test(excluded), `${nativePlatform}: expected ${excluded} to be excluded`).toBe(false);
+            }
+            for (const retained of [
+                './_layout.tsx',
+                './(app)/_layout.tsx',
+                './(app)/index.tsx',
+                './(app)/settings/index.tsx',
+                './(app)/session/[id].tsx',
+                './+native-intent.tsx',
+            ]) {
+                expect(nativePattern.test(retained), `${nativePlatform}: expected ${retained} to be retained`).toBe(true);
+            }
+            const nativeDirectOptions = getMetroDirectBundleOptionsForExpoConfig(UI_DIR, exp, {
+                mainModuleName: 'index',
+                platform: nativePlatform,
+                mode: 'production',
+                isExporting: true,
+            });
+            const nativePruned = pruneCustomTransformOptions(UI_DIR, nativeCtxPath, {
+                dev: false,
+                minify: false,
+                platform: nativePlatform,
+                type: 'module',
+                experimentalImportSupport: true,
+                customTransformOptions: Object.assign(Object.create(null), nativeDirectOptions.customTransformOptions),
+            });
+            const nativeTransformed = await transformWorker.transform(
+                prodConfig.transformer,
+                UI_DIR,
+                relative(UI_DIR, nativeCtxPath),
+                Buffer.from(nativeSource, 'utf8'),
+                nativePruned,
+            );
+            const nativeContextDep = (nativeTransformed.dependencies ?? []).find(
+                (dep: { data?: { contextParams?: unknown } }) => dep?.data?.contextParams != null,
+            );
+            expect(resolve(dirname(nativeCtxPath), String(nativeContextDep?.name ?? ''))).toBe(configuredRoot);
+        }
     });
 
-    it('P03-2: resolves zod/v4 locales barrel to English-only shim on web while preserving zod/v4/locales/en.js', async () => {
+    it('P03-2: resolves zod/v4 locales barrel to English-only shim on web, ios, and android while preserving zod/v4/locales/en.js', async () => {
         const expectedShimPath = join(UI_DIR, 'sources/platform/shims/zodV4LocalesWebShim.ts');
         expect(existsSync(expectedShimPath)).toBe(true);
 
@@ -223,12 +307,21 @@ describe('W80 Web Cold Bundle P2 cuts (P03-1, P03-2, P03-7)', () => {
             ),
         ).toEqual(sentinel);
 
-        // CI can resolve explicit native file extensions before delegating to Metro.
-        const nativeLocale = { type: 'sourceFile', filePath: join(zodRoot, 'v4/locales/index.js') };
-        expect(existsSync(nativeLocale.filePath)).toBe(true);
-        expect(
-            config.resolver.resolveRequest({ originModulePath: zodCoreOrigin, resolveRequest: () => nativeLocale }, '../locales/index.js', 'ios'),
-        ).toEqual(nativeLocale);
+        // Native platforms (ios/android) also resolve the locales barrel to the English-only shim while preserving direct en.js
+        for (const nativePlatform of ['ios', 'android'] as const) {
+            expect(
+                config.resolver.resolveRequest({ originModulePath: zodCoreOrigin, resolveRequest: () => sentinel }, '../locales/index.js', nativePlatform),
+                `../locales/index.js on ${nativePlatform}`,
+            ).toEqual({ type: 'sourceFile', filePath: expectedShimPath });
+            expect(
+                config.resolver.resolveRequest(
+                    { originModulePath: join(UI_DIR, 'sources/boot/configureZodLocale.ts'), resolveRequest: () => sentinel },
+                    'zod/v4/locales/en.js',
+                    nativePlatform,
+                ),
+                `direct en.js on ${nativePlatform}`,
+            ).toEqual(sentinel);
+        }
 
         // Shim exports only `en` and returns a valid Zod locale config
         const shim = await import(expectedShimPath);
