@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { SESSION_MESSAGE_SEND_ACTION_ID_V1, SUBAGENTS_DELEGATE_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { refuseExecutionRunSendV1 } from '@happier-dev/protocol/actions/actionRefusalDiagnostic';
+import { EXECUTION_RUN_SEND_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SUBAGENTS_DELEGATE_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { t } from '@/text';
 import type { ToolCall } from '@happier-dev/session-core/messages';
 
@@ -77,6 +78,20 @@ describe('resolveToolActionFailure', () => {
         expect(failure?.outcome).toBe('refused');
         expect(failure?.summary).toBeTruthy();
         expect(failure?.summary).not.toBe(t('organizationPolicy.permissionModeChangeRefused'));
+    });
+
+    it('says that the Agent was told another way when its send to an open helper is refused', () => {
+        const refused = resolveToolActionFailure(actionCall(EXECUTION_RUN_SEND_ACTION_ID_V1, refuseExecutionRunSendV1('waiting')));
+        expect(refused).toMatchObject({ outcome: 'failed', code: 'session_input_target_update_required',
+            summary: t('toolView.actionOutcome.cause.agentToldWhatInstead') });
+        expect(refused?.summary).toMatch(/nothing was sent/i);
+        expect(refused?.summary).not.toMatch(/updated/i);
+    });
+
+    it.each([EXECUTION_RUN_SEND_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1])('still asks for an update when one is needed (%s)', actionId => {
+        const code = 'session_input_target_update_required';
+        expect(resolveToolActionFailure(actionCall(actionId, { ok: false, errorCode: code, error: code }))?.summary)
+            .toBe(t('session.pendingMessages.admissionRejected.targetUpdateRequired'));
     });
 
     it('explains the Machine admission owner Manage refusal', () => {

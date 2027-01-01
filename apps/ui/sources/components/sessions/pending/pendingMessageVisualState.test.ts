@@ -511,6 +511,21 @@ describe('getPendingMessageVisualState', () => {
         expect(state.deliveryMutationPolicy).toBeUndefined();
     });
 
+    // Seen live 2027-01-01: the row blamed the provider, which never saw this message, and advised rewriting it.
+    it('says that a helper keeps its permission mode, not that the provider refused the text', () => {
+        const state = getPendingMessageVisualState(pendingMessage({
+            recipient: { kind: 'execution_run', runId: 'run-1' },
+            pendingDeliveryStatus: 'blocked',
+            pendingDeliveryBlockedReason: 'provider_rejected_before_acceptance',
+            pendingDeliveryRuntimeIssue: {
+                v: 1, scope: 'primary_session', status: 'failed', occurredAt: 1,
+                source: 'agent_session_error', code: 'execution_run_permission_intent_unsupported',
+            },
+        }), { session: { active: true, activeAt: 2 } });
+        expect(state.deliveryBlockedPresentation?.message).toMatch(/permission mode.+start a new agent/i);
+        expect(state.deliveryMutationPolicy).toBeUndefined();
+    });
+
     it('shows the sign-in refusal on the message whose native launch needed it', () => {
         const state = getPendingMessageVisualState(pendingMessage({
             pendingDeliveryStatus: 'blocked',

@@ -12170,6 +12170,7 @@ const enSession = {
       captureStyleUnavailable: 'Not sent yet: Happier can’t tell if the terminal’s input is empty. Check the terminal before trying again.',
       runTerminalHostUnavailable: 'Not sent. The terminal host is unavailable. Try again when it’s back.',
       runConnectedAccountChanged: 'Not sent. The connected account’s credentials changed. Try sending again.',
+      runKeepsPermissionMode: 'Not sent: this agent keeps the permission mode it was started with, but this message needs a different one. Start a new agent to go on.',
       providerUnavailableBeforeAcceptance:
         'Not sent: the provider is unavailable. Try again when it’s back.',
       ambiguousTerminalDelivery: 'This may already have reached the agent. Check the terminal before sending it again.',
@@ -13940,6 +13941,7 @@ const enToolView = {
       outsideAgentSessions: 'Not one of this Agent’s sessions',
       unverifiedAgentAccess: 'Couldn’t confirm this Agent’s access',
       beyondAgentMode: 'This Agent may not do this right now',
+      agentToldWhatInstead: 'Nothing was sent. The agent was told what to do instead.',
       authorizationRefused: 'Authorization was refused',
       machineManageRequired: 'This Action needs Manage on this Machine.',
       fileOutsideSessionFolder: 'Not saved. The agent can only save files and web pages from this Session’s folder. Ask it to put the file there and try again.',

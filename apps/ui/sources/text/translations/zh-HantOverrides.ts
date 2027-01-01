@@ -9710,6 +9710,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
                     captureStyleUnavailable: '尚未傳送：Happier 無法確認終端機輸入欄是否為空。請檢查終端機後再試。',
                     runTerminalHostUnavailable: '未傳送。終端機主機目前無法使用。請等終端機主機恢復後再試。',
                     runConnectedAccountChanged: '未傳送。已連結帳戶的憑證已變更。請重新傳送。',
+                    runKeepsPermissionMode: '未傳送：此智能體會維持啟動時的權限模式，但這則訊息需要另一種權限模式。若要繼續，請啟動新的智能體。',
                     providerUnavailableBeforeAcceptance: '未傳送：供應商目前無法使用。請等供應商恢復後再試。',
                     ambiguousTerminalDelivery: '代理程式可能已收到這則訊息。請檢查終端機後再傳送。',
                     terminalHostUnreachable: '未傳送：無法連線到終端機。請確認終端機正在執行後再試。',
@@ -10896,7 +10897,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
     },
 
     toolView: {
-        actionOutcome: { cause: { beyondAgentMode: '此智能體目前不能執行此操作', machineManageRequired: '此操作需要這台機器的管理權限。',
+        actionOutcome: { cause: { beyondAgentMode: '此智能體目前不能執行此操作', agentToldWhatInstead: '未傳送任何內容。已告知智能體可以改用什麼方法。', machineManageRequired: '此操作需要這台機器的管理權限。',
             fileOutsideSessionFolder: '未儲存。代理只能儲存此工作階段資料夾中的檔案和網頁。請讓它把檔案放到那裡，然後重試。' } },
         open: '開啟詳細資料',
         backgroundCommandRestarted: 'OpenCode 重新啟動時，此指令已結束。',

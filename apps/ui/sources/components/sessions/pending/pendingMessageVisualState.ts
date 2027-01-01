@@ -7,7 +7,7 @@ import type { UserTextMessage } from '@happier-dev/session-core/messages';
 import { isManagedPendingInputAwaitingWake } from '@/sync/domains/pending/managedWakeProjection';
 import { canStartSession } from '@/sync/domains/session/control/sessionStartAccess';
 import { t, type TranslationKeyNoParams } from '@/text';
-import { getModelImageInputFailureLabelKey, getSessionInputFailureLabelKey, terminalInputFailureLabelKeys } from './sessionInputFailureLabel';
+import { getModelImageInputFailureLabelKey, getSessionInputFailureLabelKey, getTerminalInputFailureLabelKey, terminalInputFailureLabelKeys } from './sessionInputFailureLabel';
 import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
 import { isExternalSessionTakeoverRequiredV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
 import { isPendingDeliveryProviderEffectPossibleV1, projectPendingDeliveryFailureRuntimeIssueV1, type PendingDeliveryStatusV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
@@ -474,7 +474,9 @@ export function getPendingDeliveryBlockedReasonPresentation(
         ? t('session.pendingMessages.deliveryBlockedReasons.runTerminalHostUnavailable')
         : runDeliveryRefusalCode === 'execution_run_connected_service_generation_refresh_required'
             ? t('session.pendingMessages.deliveryBlockedReasons.runConnectedAccountChanged') : null;
-    const providerMessage = runDeliveryRefusal ?? modelRefusal ?? (runnerAuthorityUnavailable ? providerRefusal?.cause
+    const inputRefusalKey = reason === 'provider_rejected_before_acceptance'
+        ? getTerminalInputFailureLabelKey(message.pendingDeliveryRuntimeIssue?.code) : null;
+    const providerMessage = (inputRefusalKey ? t(inputRefusalKey) : runDeliveryRefusal) ?? modelRefusal ?? (runnerAuthorityUnavailable ? providerRefusal?.cause
         : reason === 'provider_rejected_before_acceptance' ? providerRefusal?.transcriptSummary ?? providerRefusal?.cause : null);
     // A claim the Machine check refused after the withdrawal: say the Session's own withdrawal words, as its banner
     // and a held queued row do, instead of the generic block.

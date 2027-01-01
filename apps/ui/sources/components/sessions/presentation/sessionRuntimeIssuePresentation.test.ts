@@ -95,7 +95,8 @@ it.each([
 it.each([
     ['invalid_prompt_text', 'invalidPromptText'],
     ['host_retired_before_dispatch', 'hostRetiredBeforeDispatch'],
-] as const)('shows the specific reason and recovery for unwritten terminal input (%s)', async (code, key) => {
+    ['execution_run_permission_intent_unsupported', 'runKeepsPermissionMode'],
+] as const)('shows the specific reason and recovery for input the Agent never got (%s)', async (code, key) => {
     for (const language of SUPPORTED_LANGUAGE_CODES) {
         await useLanguage(language);
         const shown = presentSessionRuntimeIssue(issue({ code, source: 'agent_session_error', inputRejected: true }));

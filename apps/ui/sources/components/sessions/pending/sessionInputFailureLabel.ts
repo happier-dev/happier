@@ -17,6 +17,8 @@ export type ExecutionRunLaunchFailureCode =
 export const terminalInputFailureLabelKeys = {
     host_retired_before_dispatch: 'session.pendingMessages.deliveryBlockedReasons.hostRetiredBeforeDispatch',
     invalid_prompt_text: 'session.pendingMessages.deliveryBlockedReasons.invalidPromptText',
+    // The Agent can't change its permission mode while the conversation is open.
+    execution_run_permission_intent_unsupported: 'session.pendingMessages.deliveryBlockedReasons.runKeepsPermissionMode',
 } satisfies Record<string, TranslationKeyNoParams>;
 
 export type SessionInputFailureCode = SessionInputAdmissionRejectionCodeV1 | ExecutionRunLaunchFailureCode | EncryptionPolicyRejectionCode
@@ -107,9 +109,10 @@ export function getModelImageInputFailureLabelKey(issue: SessionRuntimeIssueV1 |
         : null;
 }
 
-/** Copy shared by the pending row and runtime issue for a proven pre-write terminal refusal. */
+/** Copy shared by the pending row and runtime issue for a message refused before it reached the Agent. */
 export function getTerminalInputFailureLabelKey(code: string | undefined): TranslationKeyNoParams | null {
-    if (code === 'host_retired_before_dispatch' || code === 'invalid_prompt_text') {
+    if (code === 'host_retired_before_dispatch' || code === 'invalid_prompt_text'
+        || code === 'execution_run_permission_intent_unsupported') {
         return terminalInputFailureLabelKeys[code];
     }
     return null;
