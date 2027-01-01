@@ -5610,14 +5610,21 @@ export type BundledPluginTranslationKey =
     | 'plugins.documentPreviews.office.approvalCell'
     | 'plugins.documentPreviews.office.approvalDescription'
     | 'plugins.documentPreviews.office.approvalFile'
+    | 'plugins.documentPreviews.office.approvalKeptFile'
     | 'plugins.documentPreviews.office.approvalNow'
+    | 'plugins.documentPreviews.office.approvalParagraph'
     | 'plugins.documentPreviews.office.approvalPicture'
+    | 'plugins.documentPreviews.office.approvalPictureNow'
+    | 'plugins.documentPreviews.office.approvalPictureSent'
     | 'plugins.documentPreviews.office.approvalPlace'
     | 'plugins.documentPreviews.office.approvalReplaces'
+    | 'plugins.documentPreviews.office.approvalSheet'
+    | 'plugins.documentPreviews.office.approvalSlide'
     | 'plugins.documentPreviews.office.approvalText'
     | 'plugins.documentPreviews.office.approvalValue'
     | 'plugins.documentPreviews.office.confirmEdit'
     | 'plugins.documentPreviews.office.edit'
+    | 'plugins.documentPreviews.office.editHelp'
     | 'plugins.documentPreviews.office.inspect'
     | 'plugins.documentPreviews.officePage.addToMessage'
     | 'plugins.documentPreviews.officePage.allChanges'
@@ -18505,14 +18512,21 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.documentPreviews.office.approvalCell",
   "plugins.documentPreviews.office.approvalDescription",
   "plugins.documentPreviews.office.approvalFile",
+  "plugins.documentPreviews.office.approvalKeptFile",
   "plugins.documentPreviews.office.approvalNow",
+  "plugins.documentPreviews.office.approvalParagraph",
   "plugins.documentPreviews.office.approvalPicture",
+  "plugins.documentPreviews.office.approvalPictureNow",
+  "plugins.documentPreviews.office.approvalPictureSent",
   "plugins.documentPreviews.office.approvalPlace",
   "plugins.documentPreviews.office.approvalReplaces",
+  "plugins.documentPreviews.office.approvalSheet",
+  "plugins.documentPreviews.office.approvalSlide",
   "plugins.documentPreviews.office.approvalText",
   "plugins.documentPreviews.office.approvalValue",
   "plugins.documentPreviews.office.confirmEdit",
   "plugins.documentPreviews.office.edit",
+  "plugins.documentPreviews.office.editHelp",
   "plugins.documentPreviews.office.inspect",
   "plugins.documentPreviews.officePage.addToMessage",
   "plugins.documentPreviews.officePage.allChanges",
