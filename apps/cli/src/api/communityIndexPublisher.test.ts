@@ -126,7 +126,7 @@ it('uses the requester Home carrier for the Directory link and the ordinary tran
   await session.selectService(service);
   await session.replaceCredential({ service, credential: { token: directoryToken } });
 
-  const admission = openHomeCarrierAdmission(homeUrl);
+  const admission = openHomeCarrierAdmission(homeUrl, () => homeUrl);
   const linkPath = buildAccountDirectoryLinkHttpPathV1(service.serverIdentityId);
   let linkReads = 0;
   let serviceRequests = 0;
@@ -136,7 +136,7 @@ it('uses the requester Home carrier for the Directory link and the ordinary tran
     if (request.url === homeUrl + linkPath) {
       linkReads++;
       expect(request.headers.get('authorization')).toBe(`Bearer ${homeToken}`);
-      return admission.admits(header ?? undefined) ? Response.json({ v: 1, issuerSubjectId: 'linked-requester' })
+      return admission.admit(header ?? undefined) ? Response.json({ v: 1, issuerSubjectId: 'linked-requester' })
         : Response.json({ error: 'forbidden' }, { status: 403 });
     }
     serviceRequests++;

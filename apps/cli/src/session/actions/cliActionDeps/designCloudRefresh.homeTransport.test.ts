@@ -26,7 +26,7 @@ it('uses the requester Home carrier for the Design Directory link', async () => 
   const service = await session.selectService({ endpoint, canonicalServerUrl: endpoint, serverIdentityId,
     advertisedMethods: { keyLoginAvailable: true, oauthProviderIds: [], preferredProvisionProviderId: null } });
   await session.replaceCredential({ service, credential: { token: directoryToken, refreshCredential: 'fixture-directory-refresh' } });
-  const admission = openHomeCarrierAdmission(homeUrl);
+  const admission = openHomeCarrierAdmission(homeUrl, () => homeUrl);
   const calls: string[] = [];
   let linkedAccountId = accountId;
   const fetchBoundary = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
@@ -34,7 +34,7 @@ it('uses the requester Home carrier for the Design Directory link', async () => 
     calls.push(request.url);
     if (request.url === homeUrl + buildAccountDirectoryLinkHttpPathV1(serverIdentityId)) {
       expect(request.headers.get('authorization')).toBe(`Bearer ${token}`);
-      return admission.admits(request.headers.get(HOME_CARRIER_ADMISSION_HEADER) ?? undefined)
+      return admission.admit(request.headers.get(HOME_CARRIER_ADMISSION_HEADER) ?? undefined)
         ? Response.json({ v: 1, issuerSubjectId: linkedAccountId })
         : Response.json({ error: 'home_carrier_admission_required' }, { status: 403 });
     }
@@ -80,13 +80,13 @@ it('keeps an explicit Account Service sign-out when a Design refresh renewal ans
   await session.replaceCredential({ service, credential: {
     token: tokenFor(accountId, 1), refreshCredential: 'fixture-directory-refresh',
   } });
-  const admission = openHomeCarrierAdmission(homeUrl);
+  const admission = openHomeCarrierAdmission(homeUrl, () => homeUrl);
   const renewalArrived = createDeferred();
   const finishRenewal = createDeferred<Response>();
   const fetchBoundary = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
     const request = new Request(url, init);
     if (request.url === homeUrl + buildAccountDirectoryLinkHttpPathV1(serverIdentityId)) {
-      return admission.admits(request.headers.get(HOME_CARRIER_ADMISSION_HEADER) ?? undefined)
+      return admission.admit(request.headers.get(HOME_CARRIER_ADMISSION_HEADER) ?? undefined)
         ? Response.json({ v: 1, issuerSubjectId: accountId })
         : Response.json({ error: 'home_carrier_admission_required' }, { status: 403 });
     }

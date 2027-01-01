@@ -554,9 +554,9 @@ it.each(['/v1/features', '/v1/auth/entry'] as const)('shows a missing certificat
 
 it('keeps transport protection on the verified Home even when Fetch omits credentials', async () => {
   let admission: ReturnType<typeof openHomeCarrierAdmission> | undefined;
-  await withCertificateGateway({ admitHomeRequest: header => admission?.admits(header) === true }, async ({ origin, otherOrigin }) => {
+  await withCertificateGateway({ admitHomeRequest: header => admission?.admit(header) !== undefined }, async ({ origin, otherOrigin }) => {
     const atHome = createAccountServiceTransportFetch({ useHomeTransport: true });
-    admission = openHomeCarrierAdmission(otherOrigin);
+    admission = openHomeCarrierAdmission(otherOrigin, () => otherOrigin);
     try {
       expect((await atHome(`${otherOrigin}/carrier`, { credentials: 'omit' })).status).toBe(204);
       expect((await atHome(`${origin}/probe`, { credentials: 'omit' })).status).toBe(204);
