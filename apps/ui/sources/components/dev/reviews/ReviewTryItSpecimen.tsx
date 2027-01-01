@@ -2,9 +2,9 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 
-import { ReviewDetailView, type ReviewDetailTabId } from '@/components/reviews/detail/ReviewDetailView';
+import { ReviewDetailView, type ReviewDetailGlance, type ReviewDetailTabId } from '@/components/reviews/detail/ReviewDetailView';
 import { ReviewTryItReport, type ReviewTryItReportProps } from '@/components/reviews/tryIt/ReviewTryItReport';
-import { ReviewTryItFeatures } from '@/components/reviews/tryIt/ReviewTryItFeatures';
+import { ReviewTryItFeatures, type TryItFeatureFace } from '@/components/reviews/tryIt/ReviewTryItFeatures';
 import { AgentIcon } from '@/agents/registry/AgentIcon';
 import { ReviewTryItAdded } from '@/components/reviews/tryIt/ReviewTryItAdded';
 import { ReviewTryItShortcuts } from '@/components/reviews/tryIt/ReviewTryItShortcuts';
@@ -101,7 +101,7 @@ export function ReviewTryItSpecimen(props: Readonly<{ scene: string }>) {
     : { title: 'Renaming a saved filter shows all 1,284 transactions instead of its 6.', steps: [ref('rename', 'rename-4')] }) }], [counts.failed, decision, props.scene]);
   const facts = reviewHeadFacts({ doubleCheck: findings.length > 0 ? { verified: findings.length, total: findings.length } : null, appCheck: tryItFact(projectTryItExpectations(testers)) });
   const { checksBlocked, features, needsPerson } = React.useMemo(() => projectTryItRound(testers), [testers]);
-  const glance = during ? { sentence: t('reviewWalkthrough.detail.testers.running'), tone: 'quiet' as const, live: true, facts: [] }
+  const glance: ReviewDetailGlance = during ? { sentence: t('reviewWalkthrough.detail.testers.running'), tone: 'quiet' as const, live: true, facts: [] }
     : checksBlocked > 0 && chosen ? { sentence: t('reviewWalkthrough.detail.glanceChecksBlocked', { count: checksBlocked }), tone: 'attention' as const, facts: [] }
     : findings.length === 0 ? { sentence: t('reviewWalkthrough.detail.glanceNoFindings'), tone: 'quiet' as const, facts }
     : decision === 'undecided' ? { sentence: t('reviewWalkthrough.detail.glanceBlockersFound', { count: findings.length }), tone: 'attention' as const, facts }
@@ -132,7 +132,7 @@ function AddingScene(props: Readonly<{ missed: boolean }>) {
 const page = (title: string, rows: readonly string[], over?: string) => ({ uri: `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 200" font-family="sans-serif" font-size="11"><rect width="320" height="200" fill="#fff"/><text x="10" y="26" font-size="15" font-weight="700" fill="#1d1d1f">${title}</text>${
   rows.map((row, index) => `<path d="M10 ${50 + index * 30}h300" stroke="#e8e8ea"/><text x="10" y="${70 + index * 30}" fill="#1d1d1f">${row}</text>`).join('')}${over
   ? `<rect width="320" height="200" opacity=".3"/><rect x="40" y="20" width="240" height="160" rx="10" fill="#fff"/><rect x="115" y="38" width="90" height="52" rx="5" fill="#bfe0cd"/><text x="160" y="118" text-anchor="middle" font-weight="700" fill="#1d1d1f">${over}</text>` : ''}</svg>`)}` });
-export const FEATURE_PAGES: NonNullable<ReviewTryItReportProps['featurePages']> = new Map([
+export const FEATURE_PAGES: NonNullable<ReviewTryItReportProps['featurePages']> = new Map<string, TryItFeatureFace>([
   ['filter', page('Big dining', ['Dec 9   Nori Sushi Bar', 'Dec 8   Lula’s Kitchen', 'Dec 6   Harbor Grill', 'Dec 4   Saigon Corner'])],
   ['find', page('3 results for “sushi”', ['Dec 9   Sushi Bar Nori', 'Oct 21   Sushi Bar Nori', 'Aug 2   Sushi Bar Nori'])],
   ['export', page('Transactions', ['Dec 10', 'Dec 10', 'Dec 9'], 'transactions-december.csv')],
@@ -141,7 +141,7 @@ export const FEATURE_PAGES: NonNullable<ReviewTryItReportProps['featurePages']> 
 const CHOSEN_FEATURES = projectTryItRound(CHOSEN['qa-map-changed']!).features.map(({ reason, scenarioId, title }) => ({ id: scenarioId, title, reason, face: FEATURE_PAGES.get(scenarioId) }));
 const chosenRound = (during: boolean): React.ComponentProps<typeof ReviewDetailView>['rounds'][number] => ({ ordinal: 1, state: during ? 'running' : 'completed', groups: [{
   id: 'reviewers', title: t('reviewWalkthrough.detail.testers.count', { count: 1 }), status: during ? 'running' : 'done',
-  participants: [{ id: 'claude', label: 'Claude', mark: <AgentIcon agentId="claude" size={18} />, ...(during ? {} : { state: t('reviewWalkthrough.detail.findingsCount', { count: 0 }) }) }],
+  participants: [{ id: 'claude', label: 'Claude', mark: <AgentIcon agentId="claude" size={18} />, state: during ? null : t('reviewWalkthrough.detail.findingsCount', { count: 0 }) }],
   ...(during ? { under: <ReviewTryItFeatures features={CHOSEN_FEATURES} size="big" /> } : {}) }] });
 
 const noop = () => undefined;

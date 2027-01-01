@@ -973,7 +973,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
     const unfinished = reviewRoundUnfinishedReviewers(round, reviewers);
     return { reviewers, unfinished };
   }, [questionRuns.runs, liveRunByReviewer, reviewerSteps, roster, round]);
-  const handoverTask = task ?? detail.data?.review.owningTask;
+  const handoverTask = task ?? detail.data?.review.owningTask ?? undefined;
   const findings = useReviewFindingsModel<ReviewFindingsMember>({ members: questionRuns.members, record: findingRound, openedReviewers, task: handoverTask,
     reviewerCount: round?.reviewerIds.length ?? 0, scope, accountLifetime: binding,
     serverId: scope?.serverId ?? null, sessionId: null, canAct: canEdit, pending: comments.pending,
