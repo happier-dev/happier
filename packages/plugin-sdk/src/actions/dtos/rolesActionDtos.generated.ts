@@ -7,7 +7,7 @@ import type { SessionTargetV1 } from './pluginActionDtoSupport.generated.js';
 export type RolesActionInputById = {
     readonly "session.role.set": {
         sessionId: SessionTargetV1<true>;
-        roleId?: string | undefined;
+        roleId?: null | string | undefined;
         answersWorkerQuestions?: boolean | undefined;
     };
     readonly "session.roles.override.set": {
