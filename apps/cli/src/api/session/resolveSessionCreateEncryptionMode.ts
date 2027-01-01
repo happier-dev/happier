@@ -5,7 +5,7 @@ import {
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol';
 import { admitAccountWritePolicy, type AdmittedAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 
-import { admitCliReportedAccountMode } from '@/api/client/accountModeAdmission';
+import { admitCliReportedAccountMode, CliAccountModeDowngradeUnverifiedError } from '@/api/client/accountModeAdmission';
 import type { StoredCredentials } from '@/persistence';
 import { fetchServerFeaturesSnapshot, type CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import {
@@ -75,12 +75,19 @@ export async function resolveSessionCreateEncryptionMode(params: Readonly<{
       : 'required_e2ee';
 
   let accountEncryptionCurrentness = accountResult.value;
-  const desiredSessionEncryptionMode = params.acceptedOfflineAccountMode
+  let desiredSessionEncryptionMode = params.acceptedOfflineAccountMode
     ?? (storagePolicy === 'plaintext_only' ? 'plain' : storagePolicy === 'optional' ? accountEncryptionCurrentness.mode : 'e2ee');
   // A plain Account observation has already passed admission. The Home's separate
   // storage policy can also request plain even when the Account reports E2EE.
   if (desiredSessionEncryptionMode === 'plain' && accountEncryptionCurrentness.mode !== 'plain') {
-    await admitCliReportedAccountMode(desiredSessionEncryptionMode, params.credentials);
+    try {
+      await admitCliReportedAccountMode(desiredSessionEncryptionMode, params.credentials);
+    } catch (error) {
+      if (params.acceptedOfflineAccountMode || !(error instanceof CliAccountModeDowngradeUnverifiedError)) throw error;
+      // The Account stays encrypted, so its Session does too. The Home names its own rule, which may have
+      // changed since this snapshot.
+      desiredSessionEncryptionMode = 'e2ee';
+    }
     params.signal?.throwIfAborted();
   }
   assertSessionEncryptionModeAllowedByEffectiveClientRequirement(desiredSessionEncryptionMode);

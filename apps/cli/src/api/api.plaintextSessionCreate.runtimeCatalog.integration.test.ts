@@ -319,11 +319,23 @@ describe('ApiClient.getOrCreateSession (plaintext sessions)', () => {
       }));
     }
 
-    it.each([
-      { storagePolicy: 'plaintext_only', mode: 'e2ee' },
-      { storagePolicy: 'optional', mode: 'plain' },
-    ] as const)('refuses plain creation with active keys ($storagePolicy/$mode)', async ({ storagePolicy, mode }) => {
-      serveMode(storagePolicy, mode);
+    it('asks a Home that reads as plain-only for an encrypted Session and gives its answer', async () => {
+      serveMode('plaintext_only', 'e2ee');
+      mockPost.mockImplementation(async (_url: string, _body: unknown, options: { validateStatus?: (status: number) => boolean }) => {
+        const response = { status: 400, data: { error: 'invalid-params', code: 'storage_policy_requires_plaintext' } };
+        if (options.validateStatus?.(response.status)) return response;
+        throw Object.assign(new Error('Request failed with status code 400'), { isAxiosError: true, response });
+      });
+      await expect(create(activeCredentials)).rejects.toMatchObject({ code: 'storage_policy_requires_plaintext' });
+
+      // The Home allows encryption again while this computer still holds the earlier answer.
+      serveSession({ mode: 'e2ee', created: true });
+      await expect(create(activeCredentials)).resolves.toBeTruthy();
+      for (const [, body] of mockPost.mock.calls) expect(body).toMatchObject({ encryptionMode: 'e2ee' });
+    });
+
+    it('refuses plain creation with active keys when the Home reports the Account as plain', async () => {
+      serveMode('optional', 'plain');
       serveSession({ mode: 'plain', created: true });
       await expect(create(activeCredentials)).rejects.toMatchObject({ code: 'account_mode_downgrade_unverified' });
       expect(mockPost).not.toHaveBeenCalled();
