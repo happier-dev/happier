@@ -398,8 +398,8 @@ describe('ConnectedServicesRailView (lab csvc C1 rail)', () => {
             activeTeamCredentialMemberKey: 'lent', policy: { strategy: 'least_limited' }, members: [
                 { v: 1, connectedAccountId: 'work', priority: 0, enabled: true },
                 { v: 1, memberKey: 'lent', teamCredential: { resourceId: 'share-1' }, priority: 1, enabled: true },
-            ],
-        } as unknown as QualifiedConnectedAccountGroupV4;
+            ], defaultFor: [],
+        } as unknown as (typeof MODEL)['sheets'][number]['pools'][number];
         const model = { ...MODEL, sheets: MODEL.sheets.map(sheet => sheet.serviceKey === CLAUDE_KEY ? { ...sheet, pools: [lentPool] } : sheet) };
         const named = await render({ model, sharedCredentialLabels: { 'share-1': 'Ada’s Claude' } });
         expect(JSON.stringify(named.tree.toJSON())).toContain(t('connectedServicesCollection.railPoolUsing', { service: 'Claude', account: 'Ada’s Claude' }));
