@@ -6554,7 +6554,8 @@ describe('Custom ACP fresh daemon launch composition', () => {
     const refusedReplacement = input.reopenShares?.startsWith('current-') === true;
     let brokerRefusal: unknown;
     const asWhom = (config: AxiosRequestConfig | undefined) => AxiosHeaders.from(config?.headers as never).get('Authorization');
-    if (input.teamModel) vi.spyOn(axios, 'request').mockImplementation(async request => {
+    const teamRequests = input.teamModel ? vi.spyOn(axios, 'request') : undefined;
+    teamRequests?.mockImplementation(async request => {
       const path = new URL(String(request.url)).pathname;
       teamReads.push(`models ${asWhom(request)}`);
       const body = typeof request.data === 'string' ? JSON.parse(request.data) : request.data;
@@ -6801,6 +6802,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
       }
       storage.runnerWrapperPid = 0;
       storage.runnerCommand = '';
+      teamRequests?.mockRestore();
       homeWrites.mockImplementation(writeHome);
       reads.mockImplementation(readHome);
       storage.runnerSpawn = null;
@@ -7528,7 +7530,12 @@ describe('a clone onto a managed target', () => {
     let requester: RequesterSessionRuntimeContext | null = null;
     try {
       const credentials = { ...storage.credentials, token: `fixture.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature` };
-      if (!guest) storage.persistedToken = credentials.token;
+      if (!guest) {
+        const snapshot = getActiveAccountSettingsSnapshot();
+        if (!snapshot) throw new Error('Missing installed Account settings fixture');
+        storage.persistedToken = credentials.token;
+        setActiveAccountSettingsSnapshot({ ...snapshot, scopeKey: resolveAccountSettingsScopeKey(credentials) });
+      }
       const started = params('alpha', async () => { throw new Error('A refused clone must not reach the runner'); });
       // Any native program answers the version question and fits this target (OpenCode needs this computer itself); it never gets to run there.
       const launch = { ...started, credentials, processEnv: { ...started.processEnv, HAPPIER_CODEX_PATH: process.execPath }, options: { ...started.options,
