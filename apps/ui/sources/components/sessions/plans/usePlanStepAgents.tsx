@@ -113,7 +113,7 @@ function usePlanStepAgents(
         return task && scope && !begunTaskIds?.has(task.id) && !(planned === 'lead' && task.agent === 'lead') ? (
             <StepAgentPicker taskId={task.id} title={task.title} planned={planned} label={label} mark={mark}
                 picked={assignments.get(task.id) ?? task.agent} scope={scope} sessionId={sessionId}
-                canOfferTask={!task.about && taskSave !== null && (canCopyPlanTasks(taskSave.state) || (!taskSave.saved && taskSave.state.kind !== 'changed'))} onChoose={onChoose} />
+                canOfferTask={!task.about && taskSave !== null && (canCopyPlanTasks(taskSave.state) || !taskSave.saved)} onChoose={onChoose} />
         ) : null;
     } : undefined;
     return { decorate, renderPicker };
