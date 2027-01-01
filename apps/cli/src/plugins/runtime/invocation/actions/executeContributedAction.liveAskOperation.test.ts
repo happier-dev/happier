@@ -407,11 +407,12 @@ it.each((['artifact_encryption_material_unavailable', 'ACCOUNT_SETTINGS_ENCRYPTI
     });
   const context = { surface: 'agent', runtimeAccountId: 'member', serverId: 'home', serverIdentityId: 'home', authority: 'account_automation',
     actionCaller: { kind: 'session', sessionId: 'their-session', starterDepth: 0, turnDepth: 0 } } satisfies ActionExecutorContext;
-  const { result } = await executeContributedAction({ runtimeRegistry: runtime, actionId: `${pluginId}/read`, input: {}, context, approvalContext: context,
+  const attempt = await executeContributedAction({ runtimeRegistry: runtime, actionId: `${pluginId}/read`, input: {}, context, approvalContext: context,
     ...(accountKeyMissing ? { accountKeyMissing } : {}),
     requestCurrentIntent: createTargetActionCurrentIntentAdapter({ read: async () => created[0] ?? null,
       create: async request => { created.push(request); return { artifactId: 'design-question', request }; } }) });
-  expect(result, JSON.stringify(result)).toMatchObject(asks === 'asks' ? { ok: true, deferredApprovalArtifactId: 'design-question' } : { ok: false, errorCode: code });
+  expect(attempt, JSON.stringify(attempt)).toMatchObject({ matched: true,
+    result: asks === 'asks' ? { ok: true, deferredApprovalArtifactId: 'design-question' } : { ok: false, errorCode: code } });
   expect(created).toMatchObject(asks === 'asks' ? [{ status: 'open', askedForSavedData: true }] : []);
 });
 
