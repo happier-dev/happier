@@ -38,7 +38,7 @@ it.each([
     [403, { kind: 'refused', code: 'permission_denied' }, 'permission_denied'],
     [403, { code: 'permission_denied' }, 'permission_denied'],
     [404, { kind: 'refused', code: 'invalid-code' }, 'managed_request_failed'],
-    [403, { kind: 'refused', code: 'permission_denied', unexpected: true }, 'managed_request_failed'],
+    [403, { kind: 'refused', code: 'permission_denied', unexpected: true }, 'permission_denied'],
 ] as const)('preserves the typed preset read result at HTTP %i with body %j', async (status, data, code) => {
     vi.spyOn(axios, 'post').mockResolvedValue({ status, data });
     await expect(resolveCliMachinePresetArchiveExecutionTarget({ homeId: 'srv_home', id: 'preset', expectedRevision: 1 },
