@@ -184,7 +184,7 @@ export function createWorkflowRunStorageTestkit(params: Readonly<{
     heldCount: state === 'cancelled' ? 0 : [...rows.values()].filter(row => row.index.lifecycle === 'waiting_for_review').length,
     originDeliveryAckRevision,
     availability: {
-      pause: true, resumeBoundary: false,
+      pause: true, resumeBoundary: state === 'paused',
        restoreWorkspace: false, cancel: true, inspectExecution: true, disabledReasons: [],
     },
     createdAt: now,

@@ -40,6 +40,38 @@ const { formatWorkflowRunOutcomeSentence, projectWorkflowInvocationRecovery } = 
 const { describeWorkflowRunProgress } = await import('../../../../ui/sources/components/workflows/presentation/workflowRunProgress');
 const { resolveWorkflowRunProblemPresentation } = await import('../../../../ui/sources/components/workflows/presentation/workflowProblemPresentation');
 const { t } = await import('../../../../ui/sources/text');
+const resumeReasonRoute = vi.hoisted(() => ({
+  runId: '', serverId: '', viewport: { width: 390, height: 844, scale: 1, fontScale: 1 },
+}));
+vi.mock('expo-router', async () => {
+  const { createExpoRouterMock } = await import('../../../../ui/sources/dev/testkit/mocks/router');
+  return createExpoRouterMock({
+    params: () => ({ runId: resumeReasonRoute.runId, serverId: resumeReasonRoute.serverId }),
+  }).module;
+});
+vi.mock('react-native', async () => {
+  const { createReactNativeWebMock } = await import('../../../../ui/sources/dev/testkit/mocks/reactNative');
+  return createReactNativeWebMock({
+    Dimensions: { get: () => resumeReasonRoute.viewport },
+    useWindowDimensions: () => resumeReasonRoute.viewport,
+  });
+});
+vi.mock('socket.io-client', async (importOriginal) => (await import(
+  '../../../../ui/sources/dev/testkit/harness/serverAccountConnectionHarness'
+)).createSocketIoClientBoundary(importOriginal));
+const { configureConnectedServerSocketBoundary, restoreServerAccountForTest, setSocketInitialCurrentnessBoundary } =
+  await import('../../../../ui/sources/dev/testkit/harness/serverAccountConnectionHarness');
+const { createPlainAccountEncryptionCurrentnessFixture } =
+  await import('../../../../ui/sources/dev/testkit/fixtures/accountEncryptionCurrentness');
+const { createWorkflowActionHttpTransport } =
+  await import('../../../../ui/sources/dev/testkit/fixtures/workflowActionHttpTransport');
+const { AppPaneProvider } = await import('../../../../ui/sources/components/appShell/panes/AppPaneProvider');
+const { ModalProvider } = await import('../../../../ui/sources/modal');
+const { WorkflowRunScreen } = await import('../../../../ui/sources/components/workflows/screens/WorkflowRunScreen');
+const { renderScreen } = await import('../../../../ui/sources/dev/testkit/render/renderScreen');
+const { createElement, Fragment } = await import('react');
+const { getStorage } = await import('../../../../ui/sources/sync/domains/state/storage');
+const { workflowRunStoreKey } = await import('../../../../ui/sources/sync/store/domains/workflowRuns');
 
 import { once } from 'node:events';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -4537,6 +4569,139 @@ describe('production workflow coordinator', () => {
     expect(inputs).toHaveLength(2);
     expect(new Set(inputs).size).toBe(2);
   });
+
+  it.each(['run_access_denied', 'workspace_unavailable'] as const)(
+    'shows the real Resume refusal after opening or reloading a paused Run (%s)', async (reason) => {
+      const credentialId = '8f250f0e-4f31-4f7d-8f68-61638b73b526';
+      const witness = { mode: 'plain' as const, version: 1, contentKeyFingerprint: null };
+      const directory = process.cwd();
+      const sessionPlacement = reason === 'workspace_unavailable' ? {
+        kind: 'in_place' as const, workspace: { v: 2 as const, kind: 'managed' as const, serverId: 'server-1',
+          workspaceId: 'guest-ref', managedId: 'guest-id', controller: { machineId, installationId: 'installation-1' },
+          rootPath: directory },
+      } : undefined;
+      const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: {
+        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' } },
+        conversation: { kind: 'existing_session', sessionId: 'session-1', machineId },
+      }, blocks: ['first', 'second', 'third'].map(id => ({ ...onlyStep, id })) };
+      const admitted = await materializeWorkflowAcceptedSnapshotV1({ definition, context: {
+        source: { kind: 'inline' }, inputs: {}, machineId, executionTarget: { kind: 'session' },
+        workspaceTarget: { project: { machineId, directory, checkoutRootPath: directory },
+          ...(sessionPlacement ? { sessionPlacement } : {}) },
+        origin: { kind: 'direct' }, authorization: { principal: { kind: 'api', accountId, principalId: accountId, credentialId } },
+      }, admission: { kind: 'user' }, effects: { resolveTargetAvailability: async () => true } });
+      if (!admitted.ok) throw new Error(admitted.error.code);
+      const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+        mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId }, acceptedSnapshot: admitted.snapshot,
+      }));
+      const storage = createWorkflowRunStorageTestkit({ runId, accountId, machineId, origin: { kind: 'direct' }, acceptedEnvelope });
+      const { localWorkspaceSource } = await import('@/workspaces/source/localWorkspaceSource');
+      let sourceAvailable = true;
+      const inputs: string[] = [];
+      const coordinate = createProductionWorkflowRunCoordinator({
+        token: 'token', accountId, machineId, storage,
+        resolveControllerContext: async () => ({ surface: 'cli', authority: 'present_user', callerPermissionMode: 'yolo' }),
+        resolveAccountEncryption: async () => ({ kind: 'available', witness }),
+        isAcceptedAuthorizationCurrent: createWorkflowAcceptedAuthorizationCurrentness({ accountId,
+          listAccountApiTokens: async () => ({ tokens: sourceAvailable || reason !== 'run_access_denied' ? [{
+            tokenId: credentialId, label: 'automation', displayPrefix: 'hap_v1_8f250f0e',
+            createdAt: now, lastUsedAt: null, expiresAt: null, hasEncryptionAccess: false, hasUnattendedTeamAccess: false,
+            grant: API_TOKEN_FULL_GRANT_V1, parentTokenId: null, activeChildCount: 0, embedConfig: null,
+          }] : [] }),
+          resolveCurrentPluginOccurrenceId: async () => null,
+          isMediatedSourceCurrent: async () => false,
+        }),
+        restoreManagedWorkspaceSource: async () => sourceAvailable ? { ...localWorkspaceSource, kind: 'target', id: 'guest' } : null,
+        execution: productionExecution({ enqueue: async request => {
+          inputs.push(request.workflow.invocationRecordId);
+          storage.requestControl('pause_requested');
+          return { status: 'accepted', localId: deriveWorkflowSessionInputLocalIdV2(request.workflow) };
+        }, observe: async ({ sessionId, localId }) => ({ ok: true, sessionId, localId,
+          result: { kind: 'final_text', text: 'done' } }) }),
+        workspaceScm: { inspectLocation: async () => null, verifyRecordedWorkspace: async () => 'available' },
+      });
+      const claim = () => ({ runId, attempt: 0, expectedRevision: storage.run().revision, acceptedEnvelope, accountCurrentness: witness });
+      const resume = async () => {
+        await storage.execute({ operation: 'resume', runId, expectedRevision: storage.run().revision });
+        return coordinate({ ...claim(), workflowResumeRequestedRevision: storage.run().revision });
+      };
+      await expect(coordinate(claim())).resolves.toMatchObject({ state: 'paused' });
+      expect(inputs).toHaveLength(1);
+
+      // Serve the coordinator's exact stored envelopes at the Home HTTP boundary.
+      // The routed App opens and publishes them through its ordinary history read.
+      const homeTransport = createWorkflowActionHttpTransport({
+        fixtureResponse: async (actionId) => { throw new Error(`Unexpected Home Action ${actionId}`); },
+        accountId: () => accountId,
+      });
+      setSocketInitialCurrentnessBoundary(() => createPlainAccountEncryptionCurrentnessFixture());
+      const { installLocalStorageMock } = await import(
+        '../../../../ui/sources/auth/storage/tokenStorage.web.testHelpers');
+      const browserStorage = installLocalStorageMock();
+      try {
+        const connection = await restoreServerAccountForTest({
+          serverUrl: 'https://resume-reason.test', accountId, configureSocket: configureConnectedServerSocketBoundary,
+          request: async (url, init) => new URL(String(url)).pathname === '/v3/automations/runs/workflow-storage'
+            ? Response.json(await storage.execute(JSON.parse(String(init?.body))))
+            : homeTransport.fetch(url, init),
+        });
+        try {
+          resumeReasonRoute.runId = runId;
+          resumeReasonRoute.serverId = connection.serverId;
+          const assertPage = async (width: number, cause: string | null) => {
+            const root = storage.rows().find(row => row.index.parentRecordId === null);
+            expect(root).toBeDefined();
+            const runKey = workflowRunStoreKey(runId);
+            // A reload starts with an empty history cache for this Run.
+            const appStorage = getStorage();
+            const invocationsByRun = { ...appStorage.getState().workflowRunInvocationsByRunId };
+            delete invocationsByRun[runKey];
+            appStorage.setState({ workflowRunInvocationsByRunId: invocationsByRun });
+            Object.assign(resumeReasonRoute.viewport, { width, height: width === 390 ? 844 : 1000 });
+            const storedReadsBeforeOpen = storage.calls.length;
+            const screen = await renderScreen(createElement(Fragment), {
+              wrapper: ({ children }) => createElement(AppPaneProvider, null, createElement(ModalProvider, null, children)),
+            });
+            try {
+              await screen.update(createElement(WorkflowRunScreen));
+              await vi.waitFor(() => {
+                expect(screen.findByTestId('workflow-run-outcome')).not.toBeNull();
+                const history = appStorage.getState().workflowRunInvocationsByRunId[runKey];
+                const opened = history?.factsById[root!.index.id]?.opened;
+                expect(opened?.index.contentRevision).toBe(root!.index.contentRevision);
+                expect(opened?.progress.reason?.code ?? null).toBe(cause === null ? null : reason);
+                expect(screen.findByTestId('workflow-run-resume')).not.toBeNull();
+                expect(screen.findByTestId('workflow-run-cancel')).not.toBeNull();
+                expect(storage.calls.slice(storedReadsBeforeOpen)).toContainEqual(expect.objectContaining({
+                  operation: 'invocations.list', runId, progressEnvelopes: true,
+                }));
+              });
+              const causeNode = screen.findByTestId('workflow-run-failure-reason');
+              if (cause === null) expect(causeNode).toBeNull();
+              else expect.soft(causeNode?.props.children).toBe(cause);
+            } finally {
+              await screen.unmount();
+            }
+          };
+          await assertPage(390, null);
+          sourceAvailable = false;
+          await expect(resume()).resolves.toMatchObject({ state: 'paused', reason });
+          expect(inputs).toHaveLength(1);
+          const cause = reason === 'run_access_denied' ? t('workflows.problem.credentialNotCurrent') : t('workflows.problem.workspaceUnavailable');
+          await assertPage(390, cause);
+          await assertPage(1440, cause);
+          sourceAvailable = true;
+          await expect(resume()).resolves.toMatchObject({ state: 'paused' });
+          expect(new Set(inputs).size).toBe(2);
+          await assertPage(1440, null);
+        } finally {
+          await connection.dispose();
+        }
+      } finally {
+        browserStorage.restore();
+      }
+    },
+  );
 
   it('finishes the Home Session reply before pausing the next step', async () => {
     const sessionId = 'session-1';

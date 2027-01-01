@@ -54,7 +54,7 @@ import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
 import { walkWorkflowBlocks, workflowDefinitionInvocationBlocksV1 } from '@happier-dev/protocol/workflows';
 import { MACHINE_SETUP_APPLY_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { formatWorkflowInvocationElapsedLabel } from '@/components/workflows/presentation/workflowUsagePresentation';
-import { resolveWorkflowRunProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
+import { describeKnownWorkflowRunFailure, resolveWorkflowRunProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { useRoleEnginePresentation } from '@/components/roles/catalog/useRoleEnginePresentation';
 import { resolveBackendTargetKeyV2 } from '@/agents/backendCatalog/backendTargetKeyV2';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
@@ -1469,9 +1469,17 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
         : sessionStarting === null ? outcomeLine : formatWorkflowRunOutcomeLine({
             word: sessionStarting, sentence: runningStepLabel ?? sessionStarting,
         });
+    const pausedRoot = props.run.state === 'paused' && structureProgressById
+        ? props.invocations.find(invocation => invocation.parentRecordId === null)
+        : undefined;
+    const pausedRootReason = pausedRoot ? structureProgressById?.get(pausedRoot.id)?.reason : undefined;
+    const resumeRefusal = pausedRootReason
+        ? describeKnownWorkflowRunFailure(pausedRootReason.code, pausedRootReason.message, props.machineName)?.message
+        : undefined;
     const failureReason = props.errorIsFailureReason ? null
         : machineEndedReason !== null ? (testHeadline === null ? null : machineEndedReason)
         : unansweredReason !== null ? unansweredReason
+        : resumeRefusal !== undefined ? resumeRefusal
         // Each test's row says its own cause.
         : suiteCounts.failed + suiteCounts.not_set_up > 0 ? runProblem?.message ?? null
         : testStop !== null ? failureOpen && !phone ? null : testStop.cause
