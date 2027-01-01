@@ -29,27 +29,25 @@ type StandInEdit = Readonly<{ enqueue(value: string): boolean; save(): Promise<n
 
 export async function startOfficeStandInVendor(testDir: string, editions: ReadonlyMap<string, Uint8Array>) {
     const upstreamPath = join(testDir, 'office-relay-upstream');
-    const tailscaleBin = join(testDir, 'office-relay-fixture.cjs');
+    const tailscaleBin = join(testDir, 'office-relay-fixture.sh');
     // Simulate the external Tailscale CLI in the child process. The daemon still
     // starts and owns its native proxy and watches this foreground process.
+    // A shell answers within the daemon's command deadline on a busy computer; starting Node there may not.
     await writeFile(tailscaleBin, [
-        '#!' + process.execPath,
-        "const { writeFileSync } = require('node:fs');",
-        'const args = process.argv.slice(2);',
-        "if (args[0] === 'status') {",
-        '    console.log(JSON.stringify({ BackendState: "Running", Self: { DNSName: ' + JSON.stringify(relayHostname + '.') + ' } }));',
-        "} else if (args[0] === 'serve' && args[1] === 'status') {",
-        "    console.log('{}');",
-        "} else if (args[0] === 'serve') {",
-        '    const target = args.at(-1);',
-        "    const port = args.find(arg => arg.startsWith('--https='))?.split('=')[1];",
-        '    writeFileSync(' + JSON.stringify(upstreamPath) + ', target, { mode: 0o600 });',
-        '    console.log(' + JSON.stringify('https://' + relayHostname) + " + (port ? ':' + port : ''));",
-        "    console.log('|-- proxy ' + target);",
-        '    setInterval(() => {}, 2_147_483_647);',
-        '} else {',
-        '    process.exitCode = 1;',
-        '}',
+        '#!/bin/sh',
+        'umask 077',
+        'case "$1 $2" in',
+        "'serve status') echo '{}' ;;",
+        "'serve '*)",
+        '    port=',
+        '    for target; do case "$target" in --https=*) port=":${target#--https=}" ;; esac; done',
+        '    printf %s "$target" > "' + upstreamPath + '"',
+        '    echo "https://' + relayHostname + '$port"',
+        '    echo "|-- proxy $target"',
+        '    exec sleep 2147483 ;;',
+        "'status '*) echo '" + JSON.stringify({ BackendState: 'Running', Self: { DNSName: relayHostname + '.' } }) + "' ;;",
+        '*) exit 1 ;;',
+        'esac',
     ].join('\n') + '\n', { mode: 0o700 });
 
     const keys = generateKeyPairSync('rsa', { modulusLength: 2048 });
