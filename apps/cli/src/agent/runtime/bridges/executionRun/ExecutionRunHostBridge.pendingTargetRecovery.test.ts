@@ -1384,7 +1384,9 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
           }), { timeout: 5000 });
           const run = runs.get(runId)!;
           if (!unknown) runs.set(runId, { ...run, launch: { ...run.launch, cwd: directory,
-            connectedServicesRegistration: { runKey: runId, materializationKey: 'before-rotation' },
+            connectedServicesRegistration: { v: 1, runKey: runId, agentId: 'claude', materializationKey: 'before-rotation',
+              connectedServicesBindings: ConnectedServiceBindingsV2Schema.parse({ v: 2, bindingsByServiceId: {} }),
+              connectedServiceSelectionsEnv: {}, sessionDirectory: null, materializedRoot: null },
           } });
           expect(await session.client.enqueueSessionUserMessageWithDisposition({ localId, text: localId,
             recipient: { kind: 'execution_run', runId }, requestedAction: { v: 1, kind: 'enqueue' },
@@ -1481,6 +1483,7 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
             replacementClaimRequested = true;
             return claimRequest.promise;
           }
+          return undefined;
         },
       });
       const homeGet = vi.mocked(axios.get).getMockImplementation()!;
@@ -1495,7 +1498,7 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
           const port = bind(binding);
           return {
             ...port,
-            materializeNextPendingMessageSafely: options => port.materializeNextPendingMessageSafely({
+            materializeNextPendingMessageSafely: options => port.materializeNextPendingMessageSafely!({
               ...options,
               onDiagnosticPhase: phase => {
                 options?.onDiagnosticPhase?.(phase);
@@ -1532,7 +1535,9 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
         }), { timeout: 5000 });
         const run = runs.get(runId)!;
         runs.set(runId, { ...run, launch: { ...run.launch, cwd: directory,
-          connectedServicesRegistration: { runKey: runId, materializationKey: 'before-rotation' },
+          connectedServicesRegistration: { v: 1, runKey: runId, agentId, materializationKey: 'before-rotation',
+            connectedServicesBindings: ConnectedServiceBindingsV2Schema.parse({ v: 2, bindingsByServiceId: {} }),
+            connectedServiceSelectionsEnv: {}, sessionDirectory: null, materializedRoot: null },
         } });
         const pendingPath = `/v2/sessions/${sessionId}/execution-runs/${runId}/pending`;
         http.mockImplementation(async (url, ...args) => {
