@@ -118,18 +118,18 @@ describe('workflow Add Action picker', () => {
     it('adds and moves steps into the intended lists on the stacked Canvas', async () => {
         const wait = (id: string) => ({ kind: 'wait' as const, id, document: { text: id, references: [], attachments: [] } });
         const draftStore = createWorkflowEditorReadable<WorkflowEditorDraft>({
-            ...createWorkflowEditorDraft({ draftId: 'handlers', blocks: [] }),
+            ...createWorkflowEditorDraft({ draftId: 'handlers', blocks: [wait('before'), wait('after')] }),
             onRunFailure: [wait('notify')],
             alwaysAtEnd: [wait('cleanup')],
         });
         const scope = { serverId: 'home-a', accountId: 'account-a' } as const;
-        function Editor() {
+        function Editor({ touchViewport = false }: { touchViewport?: boolean }) {
             const draft = React.useSyncExternalStore(draftStore.subscribe, draftStore.get, draftStore.get);
             const definition = buildWorkflowDefinitionCandidate(draft);
             return <WorkflowEditorCanvas draftStore={draftStore} definition={definition}
                 projection={projectWorkflowFlow(definition, {}, {}, { editableLists: true })}
                 selectedBlockId={null} onSelectBlock={() => {}} onEditStep={() => {}} onChange={draftStore.set}
-                dragScope={scope} triggers={null} result={null} runId={null} testIDPrefix="canvas" />;
+                dragScope={scope} touchViewport={touchViewport} triggers={null} result={null} runId={null} testIDPrefix="canvas" />;
         }
         const dropSlot = 'canvas-slot-#alwaysAtEnd-1';
         const screen = await renderScreen(<Editor />, {
@@ -154,11 +154,15 @@ describe('workflow Add Action picker', () => {
         expect(map.props.dataSet.layout).toBe('map');
         expect(screen.findHostByTestId('canvas-after-run')).not.toBeNull();
 
-        await screen.pressByTestIdAsync('canvas-slot-root-0');
-        await screen.pressByTestIdAsync('selection-list:add-root:option:canvas-slot-root-0-wait');
-        expect(draftStore.get().blocks).toHaveLength(1);
-        const first = draftStore.get().blocks[0]!;
+        const addWaitAt = async (slot: string) => {
+            await screen.pressByTestIdAsync(slot);
+            await screen.pressByTestIdAsync(`selection-list:add-root:option:${slot}-wait`);
+        };
+        const rootIds = () => draftStore.get().blocks.map(block => block.id);
+        await addWaitAt('canvas-slot-root-1');
+        const first = draftStore.get().blocks[1]!;
         expect(first.kind).toBe('wait');
+        expect(rootIds()).toEqual(['before', first.id, 'after']);
         expect(draftStore.get().onRunFailure?.map(block => block.id)).toEqual(['notify']);
 
         await act(async () => {
@@ -171,14 +175,20 @@ describe('workflow Add Action picker', () => {
         expect(draftStore.get().alwaysAtEnd?.map(block => block.id)).toEqual(['cleanup', 'notify']);
         expect(draftStore.get().onRunFailure ?? []).toEqual([]);
 
-        await act(async () => { expect(runtime.begin('notify', 'keyboard')).not.toBeNull(); });
-        try {
-            await screen.pressByTestIdAsync('canvas-slot-root-1');
-            expect(draftStore.get().blocks.map(block => block.id)).toEqual([first.id, 'notify']);
-            expect(draftStore.get().alwaysAtEnd?.map(block => block.id)).toEqual(['cleanup']);
-        } finally {
-            await act(async () => runtime.cancel());
-        }
+        await screen.update(<Editor touchViewport />);
+        await addWaitAt('canvas-slot-root-2');
+        const second = draftStore.get().blocks[2]!;
+        expect(second.kind).toBe('wait');
+        expect(rootIds()).toEqual(['before', first.id, second.id, 'after']);
+
+        await screen.pressByTestIdAsync('canvas-node-notify-actions');
+        const moveAction = 'canvas-node-notify-actions-move';
+        await vi.waitFor(() => expect(screen.findHostByTestId(moveAction)).not.toBeNull());
+        await screen.pressByTestIdAsync(moveAction);
+        await vi.waitFor(() => expect(screen.findHostByTestId('canvas-move-cancel')).not.toBeNull());
+        await screen.pressByTestIdAsync('canvas-slot-root-2');
+        expect(rootIds()).toEqual(['before', first.id, 'notify', second.id, 'after']);
+        expect(draftStore.get().alwaysAtEnd?.map(block => block.id)).toEqual(['cleanup']);
     });
 
     it.each([
