@@ -27,6 +27,58 @@ afterEach(() => {
   document.body.replaceChildren();
 });
 
+describe('agent pointer after worker restart', () => {
+  it.each(['group exit', 'preference off'])('clears the surviving agent pointer on %s', async release => {
+    const mock = createMockChrome();
+    const { createExtensionController } = await import('../../../../../browser-extension/background.js');
+    vi.stubGlobal('matchMedia', () => ({ matches: true }));
+    if (!CSSStyleSheet.prototype.replaceSync) vi.stubGlobal('CSSStyleSheet', class { replaceSync() {} });
+    const selector = '[data-happier-agent-pointer]';
+    const send = mock.chrome.debugger.sendCommand.getMockImplementation()!;
+    mock.chrome.debugger.sendCommand.mockImplementation(async (target, method, params) => {
+      if (method === 'Runtime.evaluate') {
+        return { result: { value: window.eval(String(params?.expression)) } };
+      }
+      if (method === 'DOM.getDocument') return { root: { nodeId: 1 } };
+      if (method === 'DOM.querySelector') return { nodeId: document.querySelector(String(params?.selector)) ? 2 : 0 };
+      if (method === 'DOM.removeNode' && params?.nodeId === 2) document.querySelector(selector)?.remove();
+      return send(target, method, params);
+    });
+    const controller = createExtensionController(mock.chrome);
+    await controller.init();
+    await controller.handleNativeMessage({
+      kind: 'open_tab', requestId: 'pointer-open', url: 'https://example.com', sessionId: 'pointer-session',
+    });
+    const [tabId, record] = [...controller.getAttachedTabs()][0]!;
+    await controller.handleNativeMessage({
+      kind: 'cdp_command', requestId: 'pointer-move', targetId: record.targetId,
+      method: 'Input.dispatchMouseEvent', params: { type: 'mouseMoved', x: 10, y: 20 },
+    });
+    expect(document.querySelector(selector)).not.toBeNull();
+
+    mock.stopWorker();
+    const restarted = createExtensionController(mock.chrome);
+    await restarted.init();
+    expect(restarted.getAttachedTabs().has(tabId)).toBe(true);
+    try {
+      if (release === 'group exit') {
+        mock.tabs.get(tabId)!.groupId = -1;
+        mock.emitTabUpdated(tabId, { groupId: -1 });
+        await vi.waitFor(() => expect(mock.chrome.debugger.detach).toHaveBeenCalledWith({ tabId }));
+      } else {
+        const result = await mock.sendPopupMessage({ kind: 'popup_set_agent_pointer', visible: false });
+        expect(result).toEqual({ ok: true });
+        expect(restarted.getAttachedTabs().has(tabId)).toBe(true);
+        expect(mock.chrome.debugger.detach).not.toHaveBeenCalled();
+      }
+      expect(document.querySelector(selector)).toBeNull();
+      expect(mock.chrome.debugger.attach).toHaveBeenCalledTimes(1);
+    } finally {
+      document.querySelector(selector)?.remove();
+    }
+  });
+});
+
 describe('BR1 offline popup setup recovery', () => {
   it.each([
     { extensionId: 'browser-bridge@happier.dev', rejection: false, expected: ['firefox'] },

@@ -1925,10 +1925,14 @@ export function createExtensionController(chromeApi) {
             } catch {
               console.warn('Happier could not publish the browser tab command withdrawal to the native host.');
             }
-            void readTabEnd(tabId, 'group_exit').then(reason => {
-              if (attachedTabs.get(tabId) === existing && existing.suspended === 'departure') {
-                return detachTabRecord(tabId, { reason });
-              }
+            void chromeApi.tabs.get(tabId).catch(() => null).then(async current => {
+              if (attachedTabs.get(tabId) !== existing || existing.suspended !== 'departure') return;
+              await detachTabRecord(tabId, { reason: current ? 'group_exit' : 'tab_closed' });
+              // A return can arrive while the old attachment still owns the tab.
+              const returned = current?.groupId >= 0
+                ? listOpenGroups().find(({ group }) => group.groupId === current.groupId)
+                : undefined;
+              if (returned && !attachedTabs.has(tabId) && !tabsBeingAttached.has(tabId)) joinDraggedTab(tabId, returned, current);
             });
           }
           return;

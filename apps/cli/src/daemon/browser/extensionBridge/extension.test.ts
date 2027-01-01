@@ -2487,6 +2487,43 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
     expect(elemCapture.text).toContain('[REDACTED]');
   });
 
+  it.each([false, true])('readmits a returned tab when the departure lookup is pending: %s', async pendingDeparture => {
+    const mock = createMockChrome();
+    const { createExtensionController } = await import('../../../../../browser-extension/background.js');
+    const controller = createExtensionController(mock.chrome);
+    await controller.init();
+    for (const requestId of ['returning', 'anchor']) {
+      await controller.handleNativeMessage({
+        kind: 'open_tab', requestId, url: 'https://example.com', sessionId: 'return-test',
+      });
+    }
+    mock.emitNativeMessage({ kind: 'bridge_ready' });
+    const tabId = [...controller.getAttachedTabs().keys()][0]!;
+    const tab = mock.tabs.get(tabId)!;
+    const groupId = tab.groupId;
+    const original = controller.getAttachedTabs().get(tabId)!;
+    mock.postedNativeMessages.length = 0;
+    const departure = Promise.withResolvers<typeof tab>();
+    if (pendingDeparture) mock.chrome.tabs.get.mockReturnValueOnce(departure.promise);
+    tab.groupId = -1;
+    mock.emitTabUpdated(tabId, { groupId: -1 });
+    if (!pendingDeparture) await vi.waitFor(() => expect(controller.getAttachedTabs().has(tabId)).toBe(false));
+    tab.groupId = groupId;
+    mock.emitTabUpdated(tabId, { groupId });
+    departure.resolve(tab);
+
+    await vi.waitFor(() => expect(controller.getAttachedTabs().get(tabId)).toMatchObject({ mine: false, groupId }));
+    expect(controller.getAttachedTabs().get(tabId)).not.toBe(original);
+    expect(mock.postedNativeMessages.filter(msg => (msg as { kind?: string }).kind === 'tab_lifecycle')).toEqual([
+      expect.objectContaining({ event: 'detached', targetId: original.targetId, reason: 'group_exit' }),
+      expect.objectContaining({ event: 'attached', targetId: original.targetId, mine: false }),
+    ]);
+    mock.stopWorker();
+    const restarted = createExtensionController(mock.chrome);
+    await restarted.init();
+    expect(restarted.getAttachedTabs().get(tabId)).toMatchObject({ mine: false, groupId });
+  });
+
   it('aborts drag-in attach cleanly if tab is dragged back out while drag_in_authorize is pending (AUDIT-W6A)', async () => {
     const { createExtensionController } = await import('../../../../../browser-extension/background.js');
     const mock = createMockChrome();

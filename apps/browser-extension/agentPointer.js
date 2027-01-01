@@ -188,10 +188,21 @@ export function createAgentPointerRenderer(chromeApi) {
       const record = contexts.get(tabId);
       if (record && context?.name === 'happier-agent-pointer') record.world = context;
     },
-    clear(tabId) {
+    async clear(tabId) {
       const context = contexts.get(tabId)?.ready;
-      return context ? evaluatePointerInAttachedTab(tabId, `(${removeHappierAgentPointerInPage.toString()})()`, context)
-        : Promise.resolve({ ok: true });
+      if (context) return evaluatePointerInAttachedTab(tabId, `(${removeHappierAgentPointerInPage.toString()})()`, context);
+      // A restarted worker can still clear the renderer's host over the attached debugger.
+      const target = { tabId };
+      try {
+        const { root } = await chromeApi.debugger.sendCommand(target, 'DOM.getDocument', { depth: 0 });
+        const { nodeId } = await chromeApi.debugger.sendCommand(target, 'DOM.querySelector', {
+          nodeId: root.nodeId, selector: '[data-happier-agent-pointer]',
+        });
+        if (nodeId) await chromeApi.debugger.sendCommand(target, 'DOM.removeNode', { nodeId });
+        return { ok: true };
+      } catch (error) {
+        return { ok: false, errorCode: 'overlay_skipped', error: error instanceof Error ? error.message : String(error) };
+      }
     },
     show(tabId, x, y, click) {
       return evaluatePointerInAttachedTab(tabId,
