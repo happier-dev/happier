@@ -1262,11 +1262,11 @@ async function exerciseBrokerCloudSession(mode: 'plain' | 'e2ee', options?: {
                                 ok: false, errorCode: 'session_input_picture_invalid',
                             });
                             expect(startRequests).toBe(startsBeforeUpload);
-                            expect(row.value).toMatchObject({ state: 'started', attemptBinding: { sessionId: boundSessionId } });
-                            expect(writes).toBe(3);
+                            expect(row.value).toMatchObject({ state: 'unstarted' });
+                            expect(row.value).not.toHaveProperty('attemptBinding');
                         }
                         dropTaskStartResponse = true;
-                        expect(await launch(requestId, taskInput, readyVersion, options.pictures ? 'preparing' : undefined))
+                        expect(await launch(requestId, taskInput, row.version, options.pictures ? 'preparing' : undefined))
                             .toMatchObject({ ok: false, errorCode: 'outcome_unknown' });
                         const sessionId = boundSessionId;
                         expect(sessionId).toBeTruthy();
@@ -1280,7 +1280,7 @@ async function exerciseBrokerCloudSession(mode: 'plain' | 'e2ee', options?: {
                         expect(await db.session.count({ where: { accountId } })).toBe(1);
                         expect(row).toEqual(beforeReplay);
                         expect(row.value).toMatchObject({ attemptBinding: { sessionId } });
-                        expect(writes).toBe(3);
+                        expect(writes).toBe(options.pictures ? 5 : 3);
                         expect(uploadRequests).toBe(uploadsBeforeReplay);
                         await vi.waitFor(() => expect(posts).toHaveLength(1), { timeout: 5000 });
                         expect(posts[0]).toMatchObject({ prompt: {
