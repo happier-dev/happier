@@ -346,7 +346,7 @@ export async function createS0DeploymentDaemonIngress(input: Readonly<{
             machineId: home.machineId, signal: daemonLifetime.signal,
             resolveRequesterIdentity: input.resolveDeploymentRequesterIdentity,
             resolveRequesterRuntime: ingress => resolveAdmittedRequesterAccountReadRuntime({
-                ingress, serverId: home.serverId, machineId: home.machineId, installationId: home.installationId,
+                ingress, serverId: configuration.activeServerId, machineId: home.machineId, installationId: home.installationId,
                 isInstalledCurrent: () => !daemonLifetime.signal.aborted,
             }),
             resolveInstalledRuntime: async (signal, accountId) => signal.aborted || accountId !== home.accountId ? null : {
