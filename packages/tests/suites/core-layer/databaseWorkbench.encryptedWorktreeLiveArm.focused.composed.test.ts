@@ -21,7 +21,7 @@ import { cp, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createRequire } from 'node:module';
 import { promisify } from 'node:util';
-import { expect, it, onTestFinished } from 'vitest';
+import { afterAll, beforeAll, expect, it } from 'vitest';
 import { installPersonFirstUseAnswerBoundary, installPersonTransientConfirmationBoundary } from '@happier-tests/ui-action-client';
 import {
   DATABASE_ACCESS_SET_ACTION_ID_V1, DATABASE_CAPTURE_CLEAR_ACTION_ID_V1, DATABASE_CAPTURE_CONFIGURE_ACTION_ID_V1,
@@ -50,17 +50,27 @@ import { waitFor } from '../../src/testkit/timing';
 
 const run = createRunDirs({ runLabel: 'core' });
 const execute = promisify(execFile);
-it('delivers the next finding to the first Workflow saved by the encrypted starter of an already running Service', async () => {
-  onTestFinished(await installAppCaptureRuntimeFixture());
+type Fixture = Awaited<ReturnType<typeof startDatabaseWorkbenchInsightsFixture>>;
+type Account = Fixture['owner'];
+type Runner = Awaited<ReturnType<Fixture['enrollDaemon']>>;
+
+const image = process.platform === 'linux' ? `happier-f7-app:${randomUUID()}` : undefined;
+const findingAdmissions: (number | null)[] = [];
+const restoreApp: (() => void)[] = [];
+let testDir: string;
+let fixture: Fixture;
+let pairedAccounts: { guest: Account; guestRunner: Runner; other: Account; otherRunner: Runner };
+
+beforeAll(async () => {
+  restoreApp.push(await installAppCaptureRuntimeFixture());
   installBundledPluginUiDeclarationsForTest([await readClaudeSignInDeclaration()]);
-  onTestFinished(installPersonFirstUseAnswerBoundary());
-  onTestFinished(installPersonTransientConfirmationBoundary());
-  const testDir = run.testDir('dbw-encrypted-live-arm');
+  restoreApp.push(installPersonFirstUseAnswerBoundary());
+  restoreApp.push(installPersonTransientConfirmationBoundary());
+  testDir = run.testDir('dbw-encrypted-live-arm');
   const vendor = await createIsolatedFakeClaudeControlShim({ testDir, invocationId: randomUUID(),
     scenario: 'session-mcp-tool', captureEnvironmentKeys: [], logFullStdin: false });
   const admitPath = AutomationEventActionHttpPathsV1['automation.event.admit'];
-  const findingAdmissions: (number | null)[] = [];
-  const fixture = await startDatabaseWorkbenchInsightsFixture({
+  fixture = await startDatabaseWorkbenchInsightsFixture({
     testDir,
     daemonAuthentication: 'existing-terminal',
     serverEnv: {
@@ -82,30 +92,47 @@ it('delivers the next finding to the first Workflow saved by the encrypted start
       }
     },
   });
+  // Use the F7 fixture reserve for this disposable Machine, keeping Capture quota enforcement active.
+  const policy = await fixture.owner.execute('machines.resources.policy.get', fixture.machine.target);
+  if (!policy.ok) throw new Error(`Worktree Event Machine resource policy read refused (${policy.errorCode})`);
+  const resources = MachineResourcesPolicyGetResultV1Schema.parse(policy.result);
+  if (resources.status !== 'ready') throw new Error(`Worktree Event Machine resource policy unavailable (${resources.status})`);
+  const reserve = await fixture.owner.executeReviewed('machines.resources.policy.set', {
+    ...fixture.machine.target, expectedRevision: resources.revision,
+    patch: { alerts: { disk: { threshold: { freeFraction: 0.01 } } } },
+  }, { presentUserConfirmation: { actionId: 'machines.resources.policy.set' } });
+  if (!reserve.ok) throw new Error(`Worktree Event Machine disk reserve refused (${reserve.errorCode})`);
+  expect(MachineResourcesPolicyMutationResultV1Schema.parse(reserve.result)).toMatchObject({ status: 'applied' });
+  await installDatabaseCapturePluginFixture({ testDir, daemonPort: fixture.machine.daemon.state.httpPort,
+    controlToken: fixture.machine.daemon.state.controlToken });
+
+  if (image) {
+    const guest = await fixture.createAccount('guest-capture');
+    const guestRunner = await fixture.enrollDaemon(guest, { env: { HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1' } });
+    const other = await fixture.createAccount('other-capture');
+    const otherRunner = await fixture.enrollDaemon(other, { env: { HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1' } });
+    pairedAccounts = { guest, guestRunner, other, otherRunner };
+  }
+}, 0);
+
+afterAll(async () => {
+  try {
+    await fixture?.stop();
+  } finally {
+    for (const restore of restoreApp.reverse()) restore();
+  }
+}, 0);
+
+it('delivers the next finding to the first Workflow saved by the encrypted starter of an already running Service', async () => {
   // Extract the pinned fixture dependencies on Linux. The reviewed launcher owns the service process and its loopback listeners.
-  const image = process.platform === 'linux' ? `happier-f7-app:${randomUUID()}` : undefined;
   const dockerOptions = { env: sanitizeDockerEnv(process.env) };
   let imageBuilt = false;
   try {
     const serviceName = 'capture';
     const target = fixture.targets.selected;
     const pluginId = DATABASE_CAPTURE_RESOURCE_REF_V1.pluginId;
-    // Use the F7 fixture reserve for this disposable Machine, keeping Capture quota enforcement active.
-    const policy = await fixture.owner.execute('machines.resources.policy.get', fixture.machine.target);
-    if (!policy.ok) throw new Error(`Worktree Event Machine resource policy read refused (${policy.errorCode})`);
-    const resources = MachineResourcesPolicyGetResultV1Schema.parse(policy.result);
-    if (resources.status !== 'ready') throw new Error(`Worktree Event Machine resource policy unavailable (${resources.status})`);
-    const reserve = await fixture.owner.executeReviewed('machines.resources.policy.set', {
-      ...fixture.machine.target, expectedRevision: resources.revision,
-      patch: { alerts: { disk: { threshold: { freeFraction: 0.01 } } } },
-    }, { presentUserConfirmation: { actionId: 'machines.resources.policy.set' } });
-    if (!reserve.ok) throw new Error(`Worktree Event Machine disk reserve refused (${reserve.errorCode})`);
-    expect(MachineResourcesPolicyMutationResultV1Schema.parse(reserve.result)).toMatchObject({ status: 'applied' });
-    await installDatabaseCapturePluginFixture({ testDir, daemonPort: fixture.machine.daemon.state.httpPort,
-      controlToken: fixture.machine.daemon.state.controlToken });
     const project = { serverId: fixture.serverId, machineId: fixture.machine.target.machineId, projectId: target.projectKey };
     const source = { kind: 'worktree' as const, ...project, workspaceId: target.workspace.workspaceId };
-    type Account = typeof fixture.owner;
     type CaptureAction = typeof DATABASE_CAPTURE_CLEAR_ACTION_ID_V1 | typeof DATABASE_CAPTURE_CONFIGURE_ACTION_ID_V1
       | typeof DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1 | typeof DATABASE_CAPTURE_TRACES_LIST_ACTION_ID_V1
       | typeof DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1;
@@ -294,8 +321,7 @@ it('delivers the next finding to the first Workflow saved by the encrypted start
     if (image) {
       await startService(fixture.owner, service);
       await awaitEndpoint(fixture.owner, root);
-      const guest = await fixture.createAccount('guest-capture');
-      const guestRunner = await fixture.enrollDaemon(guest, { env: { HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1' } });
+      const { guest, guestRunner, other, otherRunner } = pairedAccounts;
       const guestId = readAccountIdFromToken(guest.credentials.token);
       const ownerId = readAccountIdFromToken(fixture.owner.credentials.token);
       if (!guestId || !ownerId) throw new Error('Worktree Account identity unavailable');
@@ -322,10 +348,8 @@ it('delivers the next finding to the first Workflow saved by the encrypted start
           } } });
       }
       await sharePublisher(guest, guestId, 'plan85_guest');
-      const other = await fixture.createAccount('other-capture');
       const otherId = readAccountIdFromToken(other.credentials.token);
       if (!otherId) throw new Error('Second encrypted Account identity unavailable');
-      const otherRunner = await fixture.enrollDaemon(other, { env: { HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1' } });
       await sharePublisher(other, otherId, 'plan85_other');
       const guestRoot = join(root, 'guest-worktree');
       await declareWorkload(guestRoot);
@@ -521,7 +545,6 @@ it('delivers the next finding to the first Workflow saved by the encrypted start
       throw new Error('Plan 85 replay requires the Linux SDK workload');
     }
   } finally {
-    try { await fixture.stop(); }
-    finally { if (image && imageBuilt) await execute('docker', ['image', 'rm', image], dockerOptions); }
+    if (image && imageBuilt) await execute('docker', ['image', 'rm', image], dockerOptions);
   }
 }, 1_500_000);
