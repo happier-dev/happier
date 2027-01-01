@@ -34,6 +34,7 @@ import {
     useSessionCockpitComposerChromeHeight,
     useSessionCockpitComposerChromeTop,
     useSessionCockpitComposerRects,
+    useReportSessionCockpitTranscriptBottomClearance,
 } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
 import { resolveVoicePresenceContentBottom } from '@/components/voice/presence/voicePresenceGeometry';
 import { useKeyboardHeight } from '@/hooks/ui/useKeyboardHeight';
@@ -136,6 +137,16 @@ function NoticeApproval({ registration }: Readonly<{ registration: ActionApprova
         onOpenApproval={review.reopen} testID="presentation-notice-approval" />;
 }
 
+/** Nothing to take back, open or repair: it can be read after the dialog in front as well. */
+function onlyInforms(notice: PresentationNotice): boolean {
+    return Boolean(notice.sticky && notice.severity === 'info' && !notice.undo && !notice.action && !notice.approval);
+}
+
+function useNoticePresence(visible: boolean) {
+    const reducedMotion = useReducedMotionPreference();
+    return useOverlayPresence(visible, reducedMotion ? NOTICE_MOTION.reducedMotionFadeMs : NOTICE_MOTION.exitMs);
+}
+
 type SheetBounds = Readonly<{ top: number; left: number; width: number }>;
 
 export const PresentationNoticeHost = React.memo(function PresentationNoticeHost() {
@@ -148,8 +159,7 @@ export const PresentationNoticeHost = React.memo(function PresentationNoticeHost
     const lastShown = React.useRef(notices);
     if (visible) lastShown.current = notices;
 
-    const reducedMotion = useReducedMotionPreference();
-    const { present } = useOverlayPresence(visible, reducedMotion ? NOTICE_MOTION.reducedMotionFadeMs : NOTICE_MOTION.exitMs);
+    const { present } = useNoticePresence(visible);
     return present ? <PositionedNoticeStack notices={lastShown.current} visible={visible} /> : null;
 });
 
@@ -223,6 +233,9 @@ function PositionedNoticeStack(props: StackProps) {
     // On a phone a card's menu can reach the top of the window: the notice then stands under the menu, over the card
     // nobody can use while the menu is open. A menu as tall as the window leaves no room at all, and is covered.
     const dockBottom = [clear([...pageRects, ...menusHere]), clear(menusHere), clear(actionsHere)].find(fits) ?? clear(pageRects);
+    // A notice that only informs waits while a dialog leaves it no room, and comes back to be read.
+    const dialogsHere = menusHere.filter((rect) => rect.dialogActions !== undefined);
+    const visible = props.visible && !(dialogsHere.length > 0 && !fits(clear(dialogsHere)) && props.notices.every(onlyInforms));
     const vertical: ViewStyle = { bottom: dockBottom };
     const position: ViewStyle = sheetBounds && desktopPane
         ? {
@@ -237,15 +250,23 @@ function PositionedNoticeStack(props: StackProps) {
         };
 
     // The dock's reach from the window's bottom edge, with the gap a page keeps above it: pages reserve it (pageScroller).
-    const dockExtent = props.visible && stackHeight > 0 ? dockBottom + stackHeight + theme.space.s12 : 0;
-    return <DockedNoticeStack {...props} position={position} web={web} dockExtent={dockExtent} onStackLayout={onStackLayout} />;
+    const dockExtent = visible && stackHeight > 0 ? dockBottom + stackHeight + theme.space.s12 : 0;
+    // Over a Session's composer it covers the end of the conversation instead: the transcript keeps that room.
+    const transcriptRoom = composerChromeHeight > 0 && !dialogInFront ? Math.max(0, dockExtent - chromeBottom) : 0;
+    return <DockedNoticeStack {...props} visible={visible} position={position} web={web} dockExtent={dockExtent}
+        transcriptRoom={transcriptRoom} onStackLayout={onStackLayout} />;
 }
 
-function DockedNoticeStack(props: StackProps & Readonly<{ position: ViewStyle; web: boolean; dockExtent: number;
+function DockedNoticeStack(props: StackProps & Readonly<{ position: ViewStyle; web: boolean; dockExtent: number; transcriptRoom: number;
     onStackLayout: (event: LayoutChangeEvent) => void }>) {
-    const { dockExtent } = props;
+    const { dockExtent, transcriptRoom } = props;
+    const reportTranscriptRoom = useReportSessionCockpitTranscriptBottomClearance(true);
+    React.useLayoutEffect(() => { reportTranscriptRoom(transcriptRoom); }, [reportTranscriptRoom, transcriptRoom]);
     React.useLayoutEffect(() => { publishPresentationNoticeDockExtent(dockExtent); }, [dockExtent]);
     React.useLayoutEffect(() => () => publishPresentationNoticeDockExtent(0), []);
+    // Once it has left, a waiting notice is not in the page at all; its measured height stays above.
+    const { present } = useNoticePresence(props.visible);
+    if (!present) return null;
     const content = <NoticeStack notices={props.notices} visible={props.visible} position={props.position} web={props.web}
         onLayout={props.onStackLayout} />;
     // Keep the shell's overlay reachable above dialogs and outside its hidden retained navigator.

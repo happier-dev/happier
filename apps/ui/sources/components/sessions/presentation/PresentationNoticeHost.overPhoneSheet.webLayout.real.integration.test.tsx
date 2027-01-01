@@ -46,7 +46,7 @@ const { SHARE_SHEET_HOST } = await import('@/components/sharing/shareSheetHost')
 const { presentShareSheet } = await import('@/components/sharing/presentShareSheet');
 const { createDocumentShareAdapter } = await import('@/components/sharing/documents/documentShareAdapter');
 const { PresentationNoticeHost } = await import('./PresentationNoticeHost');
-const { SessionCockpitChromeRegistryProvider, useReportSessionCockpitComposerChromeHeight } =
+const { SessionCockpitChromeRegistryProvider, useReportSessionCockpitComposerChromeHeight, useSessionCockpitTranscriptBottomClearance } =
     await import('@/components/workspaceCockpit/session/SessionCockpitChromeRegistry');
 const { publishPresentationNotice, retirePresentationNotice } = await import('./presentationNotices');
 
@@ -61,9 +61,9 @@ function Body() {
 
 const options = { viewport: { width: 390, height: 844 }, settle: (replay: () => Promise<void>) => act(replay) };
 
-async function showNotice() {
+async function showNotice(offers: Partial<Parameters<typeof publishPresentationNotice>[0]> = {}) {
     await act(async () => {
-        publishPresentationNotice({ key: 'rail', message: 'Machines is on your rail now', severity: 'info', sticky: true });
+        publishPresentationNotice({ key: 'rail', message: 'Machines is on your rail now', severity: 'info', sticky: true, ...offers });
     });
 }
 
@@ -145,7 +145,7 @@ it.each([{ body: 700, footer: 'where the notice docks' }, { body: 160, footer: '
     const root = createRoot(host);
     try {
         await act(async () => root.render(<ModalProvider><PresentationNoticeHost /></ModalProvider>));
-        await showNotice();
+        await showNotice({ undo: { label: 'Undo', run: () => {} } });
         const docked = (await measureWebLayout(document.body, wide)).rect('current-session-presentation-notice');
         await act(async () => {
             Modal.show({ component: () => <View style={{ height: body }} />, chrome: {
@@ -204,6 +204,94 @@ it.each([{ width: 390, height: 844 }, { width: 1440, height: 900 }])('keeps a qu
             const after = (await measureWebLayout(document.body, at)).rect('current-session-presentation-notice');
             expect(after.bottom, 'back above the composer, still there to read').toBe(before.bottom);
         });
+    } finally {
+        await act(async () => root.unmount());
+        host.remove();
+    }
+});
+
+const RUNS_ON = { key: 'sign-in', severity: 'info', sticky: true, emphasis: 'Runs on Alice’s studio',
+    message: 'Runs on Alice’s studio\nAlice and anyone who can sign in to studio can see this session’s files and output there. Starting a Session doesn’t give them your other Sessions, Settings or secrets, your Happier sign-in or your Account key.' } as const;
+
+/**
+ * A dialog can fill a low window. A notice that only informs then waits behind it and comes back to be read; an Undo or
+ * an error stays in reach, clear of the dialog's actions.
+ */
+it.each([
+    { kind: 'only informs', offers: {}, waits: true },
+    { kind: 'offers Undo', offers: { undo: { label: 'Undo', run: () => {} } }, waits: false },
+    { kind: 'tells of an error', offers: { severity: 'error' as const }, waits: false },
+])('beside a dialog that fills a low window, a notice that $kind waits: $waits', async ({ offers, waits }) => {
+    const viewport = { width: 1440, height: 757 };
+    Object.assign(windowSize, viewport);
+    const at = { ...options, viewport };
+    const host = document.createElement('div');
+    document.body.append(host);
+    const root = createRoot(host);
+    const shown = () => document.querySelector('[data-testid="current-session-presentation-notice"]');
+    try {
+        await act(async () => root.render(<ModalProvider><PresentationNoticeHost /></ModalProvider>));
+        await act(async () => { publishPresentationNotice({ ...RUNS_ON, ...offers }); });
+        const before = (await measureWebLayout(document.body, at)).rect('current-session-presentation-notice');
+        let id = '';
+        await act(async () => {
+            id = Modal.show({ component: () => <View style={{ height: 560 }} />, chrome: {
+                kind: 'card', title: 'Open a project',
+                footer: <View testID="open" accessibilityRole="button" tabIndex={0} style={{ width: 420, height: 36 }} />,
+            } });
+        });
+        const layout = await measureWebLayout(document.body, at);
+        if (waits) {
+            expect(shown(), 'it is not in front of the dialog').toBeNull();
+            expect(layout.rect('open').receivesPointer).toBe(true);
+            // Hidden is not enough: under reduced motion nothing would hide it. And without it there, it must not come back in turns.
+            await vi.waitFor(() => expect(document.querySelector('[data-testid="presentation-notice-stack"]')).toBeNull());
+            await measureWebLayout(document.body, at);
+            expect(document.querySelector('[data-testid="presentation-notice-stack"]')).toBeNull();
+        } else {
+            const notice = layout.rect('current-session-presentation-notice');
+            const footer = layout.rect('modal-card-footer');
+            expect(notice.height, 'it stays on screen').toBeGreaterThan(0);
+            expect(notice.bottom <= footer.top || notice.top >= footer.bottom, 'clear of the actions').toBe(true);
+        }
+        await act(async () => { Modal.hide(id); });
+        await vi.waitFor(async () => {
+            expect(shown(), 'it is there to read after the dialog').not.toBeNull();
+            expect((await measureWebLayout(document.body, at)).rect('current-session-presentation-notice').bottom).toBe(before.bottom);
+        });
+        await act(async () => { document.querySelector<HTMLElement>('[data-testid="current-session-presentation-notice-dismiss"]')!.click(); });
+        expect(shown(), 'only the person closes it').toBeNull();
+    } finally {
+        await act(async () => root.unmount());
+        host.remove();
+    }
+});
+
+/** The notice stands above the composer, over the end of the conversation: the transcript keeps that much room there. */
+it.each([{ width: 390, height: 844 }, { width: 1440, height: 757 }])('lets the last words of a Session scroll clear of a notice at $width', async (viewport) => {
+    Object.assign(windowSize, viewport);
+    const at = { ...options, viewport };
+    const host = document.createElement('div');
+    document.body.append(host);
+    const root = createRoot(host);
+    const COMPOSER_TOP = 145;
+    let room = -1;
+    function Session() {
+        const report = useReportSessionCockpitComposerChromeHeight(true);
+        React.useLayoutEffect(() => { report(110, COMPOSER_TOP); }, [report]);
+        room = useSessionCockpitTranscriptBottomClearance();
+        return null;
+    }
+    try {
+        await act(async () => root.render(<SessionCockpitChromeRegistryProvider><ModalProvider><Session /><PresentationNoticeHost /></ModalProvider></SessionCockpitChromeRegistryProvider>));
+        expect(room).toBe(0);
+        await act(async () => { publishPresentationNotice(RUNS_ON); });
+        const notice = (await measureWebLayout(document.body, at)).rect('current-session-presentation-notice');
+        expect(notice.height, 'the notice is on screen').toBeGreaterThan(0);
+        expect(viewport.height - COMPOSER_TOP - room, 'scrolled to the end, the last row ends above the notice').toBeLessThanOrEqual(notice.top);
+        expect(viewport.height - COMPOSER_TOP - room, 'with no more room than that takes').toBeGreaterThanOrEqual(notice.top - 24);
+        await act(async () => { retirePresentationNotice('sign-in'); });
+        expect(room, 'and hands the room back').toBe(0);
     } finally {
         await act(async () => root.unmount());
         host.remove();
