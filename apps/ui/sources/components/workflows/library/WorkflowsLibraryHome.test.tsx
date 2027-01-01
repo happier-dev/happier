@@ -611,13 +611,13 @@ describe('workflow library page anatomy', () => {
         } finally { await screen.unmount(); }
     });
 
-    it.each(['page', 'column'] as const)('keeps Run date groups current across the Amsterdam DST weekend (%s)', async surface => {
+    it.each(['page', 'column'] as const)('keeps Run date groups current across local midnight on the March DST weekend (%s)', async surface => {
         const { createWorkflowRunSummaryFixture } = await import('@/dev/testkit/fixtures/workflowRunFixtures');
         const { WorkflowRunsHome } = await import('./WorkflowRunsHome');
         const { WorkflowRunsColumnRows } = await import('../column/WorkflowRunsColumnRows');
         const { useWorkflowRunCollection } = await import('./useWorkflowRunCollection');
-        const runs = ['2026-03-29T10:00:00+02:00', '2026-03-30T10:00:00+02:00'].map((createdAt, index) =>
-            createWorkflowRunSummaryFixture({ id: `calendar-run-${index}`, createdAt: new Date(createdAt).toISOString(),
+        const runs = [29, 30].map(day =>
+            createWorkflowRunSummaryFixture({ id: `calendar-run-${day}`, createdAt: new Date(2026, 2, day, 10).toISOString(),
                 ownerAccountId: 'account-a', origin: { kind: 'direct' } }));
         execute.mockImplementation(async (actionId: string) => {
             if (actionId === 'workflow.run.list') return { ok: true, result: { runs, metadataByRunId: {} } };
@@ -630,7 +630,7 @@ describe('workflow library page anatomy', () => {
             return <WorkflowRunsColumnRows model={model} selectedRunId={null} testIDPrefix="calendar-runs" />;
         }
         vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
-        vi.setSystemTime(new Date('2026-03-30T23:59:30+02:00'));
+        vi.setSystemTime(new Date(2026, 2, 30, 23, 59, 30));
         const screen = await renderScreen(surface === 'page' ? <WorkflowRunsHome /> : <Column />, { wrapper: Wrapper });
         try {
             const prefix = surface === 'page' ? 'workflow-runs' : 'calendar-runs';
