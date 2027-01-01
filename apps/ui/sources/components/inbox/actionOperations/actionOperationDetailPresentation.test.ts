@@ -75,7 +75,7 @@ describe('action operation detail presentation', () => {
     it.each(['approval_absent', 'root_fingerprint.component_unavailable'])(
         'says what happened to the files of a copy refused for %s', nativeErrorReason => {
             const refusal = { kind: 'refused' as const, code: 'approval_stale', effectAttempted: false,
-                failureCause: { phase: 'workspace_sync.target_bootstrap.approval', errorClass: 'Error',
+                failureCause: { phase: 'workspace_sync.target_bootstrap.approval', errorClass: 'Error' as const,
                     errorCode: 'approval_stale', httpStatus: null, nativeErrorReason } };
             const { ok: _ok, ...error } = projectOpenProjectRefusalV1(refusal);
             const occupied = nativeErrorReason === 'approval_absent';
@@ -87,7 +87,7 @@ describe('action operation detail presentation', () => {
                 if (occupied) expect(shown?.reason).toBe(sentence);
                 else expect(shown?.reason).not.toBe(sentence);
             }
-            expect(presentRecordedApprovalFailure({ ok: false, ...error }).reason)
+            expect(presentRecordedApprovalFailure(error).reason)
                 .toBe(occupied ? sentence : t('approvals.staleFailure'));
             expect(resolveActionExecutionFailureMessage({ ok: false, ...error }, ''))
                 .toBe(occupied ? sentence : t('approvals.staleFailure'));
