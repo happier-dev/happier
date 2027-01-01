@@ -52,6 +52,9 @@ function ownerView(metadata: Metadata, active = true) {
         active,
         activeAt: resumed,
         presence: 'online' as const,
+        archivedAt: null,
+        latestTurnStatus: null,
+        lastRuntimeIssue: null,
     };
 }
 
