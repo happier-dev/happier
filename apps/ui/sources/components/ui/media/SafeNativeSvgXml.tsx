@@ -93,12 +93,13 @@ export function SafeNativeSvgXml(props: Readonly<{
     height?: SvgProps['height'];
     style?: SvgProps['style'];
     fallback?: React.ReactElement | null;
+    wrap?: (preview: React.ReactElement) => React.ReactElement;
 }>): React.ReactElement | null {
     const ast = React.useMemo(() => parseSafeNativeSvgXml(props.xml), [props.xml]);
 
     if (!ast) return props.fallback ?? null;
 
-    return (
+    const preview = (
         <SvgAst
             ast={ast}
             override={{
@@ -108,4 +109,5 @@ export function SafeNativeSvgXml(props: Readonly<{
             }}
         />
     );
+    return props.wrap ? props.wrap(preview) : preview;
 }
