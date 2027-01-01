@@ -5656,6 +5656,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.documentPreviews.officePage.fonts'
     | 'plugins.documentPreviews.officePage.fromBefore'
     | 'plugins.documentPreviews.officePage.fromDevice'
+    | 'plugins.documentPreviews.officePage.fromDeviceWindow'
     | 'plugins.documentPreviews.officePage.fromFiles'
     | 'plugins.documentPreviews.officePage.isChanged'
     | 'plugins.documentPreviews.officePage.isOriginal'
@@ -18648,6 +18649,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.documentPreviews.officePage.fonts",
   "plugins.documentPreviews.officePage.fromBefore",
   "plugins.documentPreviews.officePage.fromDevice",
+  "plugins.documentPreviews.officePage.fromDeviceWindow",
   "plugins.documentPreviews.officePage.fromFiles",
   "plugins.documentPreviews.officePage.isChanged",
   "plugins.documentPreviews.officePage.isOriginal",

@@ -5658,6 +5658,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.documentPreviews.officePage.fonts": "{fonts} ne sont pas sur cet ordinateur ; d’autres polices les remplacent.",
   "plugins.documentPreviews.officePage.fromBefore": "de celle d’avant",
   "plugins.documentPreviews.officePage.fromDevice": "Depuis cet appareil",
+  "plugins.documentPreviews.officePage.fromDeviceWindow": "Une fenêtre dédiée aux images s’ouvre",
   "plugins.documentPreviews.officePage.fromFiles": "Depuis Fichiers",
   "plugins.documentPreviews.officePage.isChanged": "Quelqu’un a modifié ce fichier depuis. La modification ne peut pas être annulée d’ici.",
   "plugins.documentPreviews.officePage.isOriginal": "Le fichier est comme avant. La modification n’y est pas.",
@@ -13017,16 +13018,16 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEY_RANGES_BY_PLUGIN_ID: Readonly<Record
       2236
     ],
     [
-      12855,
-      12861
+      12856,
+      12862
     ],
     [
-      12874,
-      12934
+      12875,
+      12935
     ],
     [
-      12976,
-      12979
+      12977,
+      12980
     ]
   ],
   "happier.agent.codebuddy": [
@@ -13035,16 +13036,16 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEY_RANGES_BY_PLUGIN_ID: Readonly<Record
       0
     ],
     [
-      12848,
-      12848
+      12849,
+      12849
     ],
     [
-      12862,
-      12863
+      12863,
+      12864
     ],
     [
-      12935,
-      12935
+      12936,
+      12936
     ]
   ],
   "happier.agent.codex": [
@@ -13061,8 +13062,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEY_RANGES_BY_PLUGIN_ID: Readonly<Record
       2253
     ],
     [
-      12950,
-      12951
+      12951,
+      12952
     ]
   ],
   "happier.agent.copilot": [
@@ -13095,16 +13096,16 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEY_RANGES_BY_PLUGIN_ID: Readonly<Record
       5571
     ],
     [
-      12849,
-      12849
+      12850,
+      12850
     ],
     [
-      12864,
-      12865
+      12865,
+      12866
     ],
     [
-      12936,
-      12936
+      12937,
+      12937
     ]
   ],
   "happier.agent.droid": [
@@ -13117,16 +13118,16 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEY_RANGES_BY_PLUGIN_ID: Readonly<Record
       508
     ],
     [
-      5788,
-      5788
+      5789,
+      5789
     ],
     [
-      12850,
-      12850
+      12851,
+      12851
     ],
     [
-      12866,
-      12867
+      12867,
+      12868
     ]
   ],
   "happier.agent.fx": [
@@ -13139,12 +13140,12 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEY_RANGES_BY_PLUGIN_ID: Readonly<Record
       540
     ],
     [
-      12851,
-      12851
+      12852,
+      12852
     ],
     [
-      12868,
-      12869
+      12869,
+      12870
     ]
   ],
   "happier.agent.gemini": [
@@ -13153,8 +13154,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEY_RANGES_BY_PLUGIN_ID: Readonly<Record
       10
     ],
     [
-      5804,
-      5813
+      5805,
+      5814
     ]
   ],
   "happier.agent.grok": [
@@ -13163,16 +13164,16 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEY_RANGES_BY_PLUGIN_ID: Readonly<Record
       4
     ],
     [
-      7214,
-      7216
+      7215,
+      7217
     ],
     [
-      12852,
-      12852
+      12853,
+      12853
     ],
     [
-      12870,
-      12871
+      12871,
+      12872
     ]
   ],
   "happier.agent.kimi": [
@@ -13181,16 +13182,16 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEY_RANGES_BY_PLUGIN_ID: Readonly<Record
       5
     ],
     [
-      7331,
-      7333
+      7332,
+      7334
     ],
     [
-      12853,
-      12853
+      12854,
+      12854
     ],
     [
-      12872,
-      12873
+      12873,
+      12874
     ]
   ],
   "happier.agent.muse": [
@@ -13203,12 +13204,12 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEY_RANGES_BY_PLUGIN_ID: Readonly<Record
       591
     ],
     [
-      8125,
-      8129
+      8126,
+      8130
     ],
     [
-      12854,
-      12854
+      12855,
+      12855
     ]
   ],
   "happier.agent.ohmypi": [
@@ -13217,18 +13218,18 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEY_RANGES_BY_PLUGIN_ID: Readonly<Record
       592
     ],
     [
-      12937,
-      12941
+      12938,
+      12942
     ]
   ],
   "happier.agent.pi": [
     [
-      8150,
-      8150
+      8151,
+      8151
     ],
     [
-      12942,
-      12949
+      12943,
+      12950
     ]
   ],
   "happier.analytics-views": [
@@ -13353,8 +13354,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEY_RANGES_BY_PLUGIN_ID: Readonly<Record
       3141
     ],
     [
-      8344,
-      8374
+      8345,
+      8375
     ]
   ],
   "happier.deploy.vercel": [
@@ -13367,8 +13368,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEY_RANGES_BY_PLUGIN_ID: Readonly<Record
       3195
     ],
     [
-      12980,
-      12987
+      12981,
+      12988
     ]
   ],
   "happier.design": [
@@ -13408,7 +13409,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEY_RANGES_BY_PLUGIN_ID: Readonly<Record
     ],
     [
       5584,
-      5787
+      5788
     ]
   ],
   "happier.inspector": [
@@ -13417,8 +13418,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEY_RANGES_BY_PLUGIN_ID: Readonly<Record
       543
     ],
     [
-      7217,
-      7271
+      7218,
+      7272
     ]
   ],
   "happier.jira": [
@@ -13427,20 +13428,20 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEY_RANGES_BY_PLUGIN_ID: Readonly<Record
       544
     ],
     [
-      7272,
-      7330
+      7273,
+      7331
     ],
     [
-      10751,
-      10810
+      10752,
+      10811
     ],
     [
-      11184,
-      11284
+      11185,
+      11285
     ],
     [
-      11318,
-      11403
+      11319,
+      11404
     ]
   ],
   "happier.linear": [
@@ -13449,24 +13450,24 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEY_RANGES_BY_PLUGIN_ID: Readonly<Record
       545
     ],
     [
-      7334,
-      7405
+      7335,
+      7406
     ],
     [
-      10751,
-      10810
+      10752,
+      10811
     ],
     [
-      11061,
-      11061
+      11062,
+      11062
     ],
     [
-      11184,
-      11284
+      11185,
+      11285
     ],
     [
-      11318,
-      11403
+      11319,
+      11404
     ]
   ],
   "happier.machine.agent37": [
@@ -13475,12 +13476,12 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEY_RANGES_BY_PLUGIN_ID: Readonly<Record
       547
     ],
     [
-      7406,
-      7418
+      7407,
+      7419
     ],
     [
-      7679,
-      7690
+      7680,
+      7691
     ]
   ],
   "happier.machine.boat": [
@@ -13493,8 +13494,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEY_RANGES_BY_PLUGIN_ID: Readonly<Record
       549
     ],
     [
-      7691,
-      7724
+      7692,
+      7725
     ]
   ],
   "happier.machine.coder": [
@@ -13503,12 +13504,12 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEY_RANGES_BY_PLUGIN_ID: Readonly<Record
       551
     ],
     [
-      7419,
-      7419
+      7420,
+      7420
     ],
     [
-      7725,
-      7754
+      7726,
+      7755
     ]
   ],
   "happier.machine.crabbox": [
@@ -13521,12 +13522,12 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEY_RANGES_BY_PLUGIN_ID: Readonly<Record
       553
     ],
     [
-      7420,
-      7420
+      7421,
+      7421
     ],
     [
-      7755,
-      7777
+      7756,
+      7778
     ]
   ],
   "happier.machine.cua": [
@@ -13539,12 +13540,12 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEY_RANGES_BY_PLUGIN_ID: Readonly<Record
       555
     ],
     [
-      7421,
-      7446
+      7422,
+      7447
     ],
     [
-      7778,
-      7807
+      7779,
+      7808
     ]
   ],
   "happier.machine.daytona": [
@@ -13553,12 +13554,12 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEY_RANGES_BY_PLUGIN_ID: Readonly<Record
       557
     ],
     [
-      7447,
-      7461
+      7448,
+      7462
     ],
     [
-      7808,
-      7822
+      7809,
+      7823
     ]
   ],
   "happier.machine.digitalocean": [
@@ -13571,12 +13572,12 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEY_RANGES_BY_PLUGIN_ID: Readonly<Record
       559
     ],
     [
-      7462,
-      7473
+      7463,
+      7474
     ],
     [
-      7823,
-      7840
+      7824,
+      7841
     ]
   ],
   "happier.machine.docker-sandboxes": [
@@ -13589,12 +13590,12 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEY_RANGES_BY_PLUGIN_ID: Readonly<Record
       563
     ],
     [
-      7474,
-      7503
+      7475,
+      7504
     ],
     [
-      7841,
-      7886
+      7842,
+      7887
     ]
   ],
   "happier.machine.e2b": [
@@ -13603,12 +13604,12 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEY_RANGES_BY_PLUGIN_ID: Readonly<Record
       565
     ],
     [
-      7504,
-      7518
+      7505,
+      7519
     ],
     [
-      7887,
-      7899
+      7888,
+      7900
     ]
   ],
   "happier.machine.fly": [
@@ -13621,12 +13622,12 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEY_RANGES_BY_PLUGIN_ID: Readonly<Record
       567
     ],
     [
-      7519,
-      7532
+      7520,
+      7533
     ],
     [
-      7900,
-      7921
+      7901,
+      7922
     ]
   ],
   "happier.machine.freestyle": [
@@ -13635,12 +13636,12 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEY_RANGES_BY_PLUGIN_ID: Readonly<Record
       569
     ],
     [
-      7533,
-      7545
+      7534,
+      7546
     ],
     [
-      7922,
-      7935
+      7923,
+      7936
     ]
   ],
   "happier.machine.hetzner": [
@@ -13653,12 +13654,12 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEY_RANGES_BY_PLUGIN_ID: Readonly<Record
       571
     ],
     [
-      7546,
-      7557
+      7547,
+      7558
     ],
     [
-      7936,
-      7952
+      7937,
+      7953
     ]
   ],
   "happier.machine.lima": [
@@ -13671,12 +13672,12 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEY_RANGES_BY_PLUGIN_ID: Readonly<Record
       573
     ],
     [
-      7558,
-      7573
+      7559,
+      7574
     ],
     [
-      7953,
-      7983
+      7954,
+      7984
     ]
   ],
   "happier.machine.lume": [
@@ -13689,12 +13690,12 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEY_RANGES_BY_PLUGIN_ID: Readonly<Record
       575
     ],
     [
-      7574,
-      7585
+      7575,
+      7586
     ],
     [
-      7984,
-      8002
+      7985,
+      8003
     ]
   ],
   "happier.machine.maritime": [
@@ -13703,12 +13704,12 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEY_RANGES_BY_PLUGIN_ID: Readonly<Record
       577
     ],
     [
-      7586,
-      7607
+      7587,
+      7608
     ],
     [
-      8003,
-      8020
+      8004,
+      8021
     ]
   ],
   "happier.machine.modal": [
@@ -13721,12 +13722,12 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEY_RANGES_BY_PLUGIN_ID: Readonly<Record
       579
     ],
     [
-      7608,
-      7619
+      7609,
+      7620
     ],
     [
-      8021,
-      8038
+      8022,
+      8039
     ]
   ],
   "happier.machine.railway": [
@@ -13735,12 +13736,12 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEY_RANGES_BY_PLUGIN_ID: Readonly<Record
       581
     ],
     [
-      7620,
-      7633
+      7621,
+      7634
     ],
     [
-      8039,
-      8054
+      8040,
+      8055
     ]
   ],
   "happier.machine.services": [
@@ -13753,12 +13754,12 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEY_RANGES_BY_PLUGIN_ID: Readonly<Record
       583
     ],
     [
-      7634,
-      7648
+      7635,
+      7649
     ],
     [
-      8055,
-      8088
+      8056,
+      8089
     ]
   ],
   "happier.machine.ssh": [
@@ -13771,8 +13772,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEY_RANGES_BY_PLUGIN_ID: Readonly<Record
       585
     ],
     [
-      8089,
-      8092
+      8090,
+      8093
     ]
   ],
   "happier.machine.superserve": [
@@ -13781,12 +13782,12 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEY_RANGES_BY_PLUGIN_ID: Readonly<Record
       587
     ],
     [
-      7649,
-      7661
+      7650,
+      7662
     ],
     [
-      8093,
-      8105
+      8094,
+      8106
     ]
   ],
   "happier.machine.upstash-box": [
@@ -13795,12 +13796,12 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEY_RANGES_BY_PLUGIN_ID: Readonly<Record
       589
     ],
     [
-      7662,
-      7675
+      7663,
+      7676
     ],
     [
-      8106,
-      8117
+      8107,
+      8118
     ]
   ],
   "happier.machine.vercel": [
@@ -13813,12 +13814,12 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEY_RANGES_BY_PLUGIN_ID: Readonly<Record
       590
     ],
     [
-      7676,
-      7678
+      7677,
+      7679
     ],
     [
-      8118,
-      8124
+      8119,
+      8125
     ]
   ],
   "happier.posthog": [
@@ -13827,24 +13828,24 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEY_RANGES_BY_PLUGIN_ID: Readonly<Record
       596
     ],
     [
-      8151,
-      8343
+      8152,
+      8344
     ],
     [
-      10751,
-      10810
+      10752,
+      10811
     ],
     [
-      11184,
-      11275
+      11185,
+      11276
     ],
     [
-      11280,
-      11284
+      11281,
+      11285
     ],
     [
-      11318,
-      11403
+      11319,
+      11404
     ]
   ],
   "happier.provider.cliproxyapi": [
@@ -13877,32 +13878,32 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEY_RANGES_BY_PLUGIN_ID: Readonly<Record
       883
     ],
     [
-      8375,
-      8379
+      8376,
+      8380
     ],
     [
-      8409,
-      8448
+      8410,
+      8449
     ],
     [
-      10751,
-      10810
+      10752,
+      10811
     ],
     [
-      11023,
-      11061
+      11024,
+      11062
     ],
     [
-      11184,
-      11273
+      11185,
+      11274
     ],
     [
-      11275,
-      11275
+      11276,
+      11276
     ],
     [
-      11318,
-      11403
+      11319,
+      11404
     ]
   ],
   "happier.scm.forge.bitbucket": [
@@ -13915,36 +13916,36 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEY_RANGES_BY_PLUGIN_ID: Readonly<Record
       1040
     ],
     [
-      8380,
-      8382
+      8381,
+      8383
     ],
     [
-      8449,
-      8478
+      8450,
+      8479
     ],
     [
-      10751,
-      10810
+      10752,
+      10811
     ],
     [
-      10864,
-      10864
+      10865,
+      10865
     ],
     [
-      11023,
-      11061
+      11024,
+      11062
     ],
     [
-      11184,
-      11273
+      11185,
+      11274
     ],
     [
-      11275,
-      11275
+      11276,
+      11276
     ],
     [
-      11318,
-      11403
+      11319,
+      11404
     ]
   ],
   "happier.scm.forge.github": [
@@ -13965,52 +13966,52 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEY_RANGES_BY_PLUGIN_ID: Readonly<Record
       607
     ],
     [
-      5814,
-      6945
+      5815,
+      6946
     ],
     [
-      8383,
-      8406
+      8384,
+      8407
     ],
     [
-      8479,
-      8817
+      8480,
+      8818
     ],
     [
-      10751,
-      10810
+      10752,
+      10811
     ],
     [
-      10856,
-      10867
+      10857,
+      10868
     ],
     [
-      11023,
-      11061
+      11024,
+      11062
     ],
     [
-      11071,
-      11078
+      11072,
+      11079
     ],
     [
-      11080,
-      11080
+      11081,
+      11081
     ],
     [
-      11083,
-      11090
+      11084,
+      11091
     ],
     [
-      11170,
-      11172
+      11171,
+      11173
     ],
     [
-      11184,
-      11284
+      11185,
+      11285
     ],
     [
-      11318,
-      11403
+      11319,
+      11404
     ]
   ],
   "happier.scm.forge.gitlab": [
@@ -14019,52 +14020,52 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEY_RANGES_BY_PLUGIN_ID: Readonly<Record
       609
     ],
     [
-      6946,
-      7207
+      6947,
+      7208
     ],
     [
-      8407,
-      8408
+      8408,
+      8409
     ],
     [
-      8818,
-      8860
+      8819,
+      8861
     ],
     [
-      10751,
-      10810
+      10752,
+      10811
     ],
     [
-      11023,
-      11061
+      11024,
+      11062
     ],
     [
-      11071,
-      11072
+      11072,
+      11073
     ],
     [
-      11074,
-      11077
+      11075,
+      11078
     ],
     [
-      11079,
-      11079
+      11080,
+      11080
     ],
     [
-      11081,
-      11090
+      11082,
+      11091
     ],
     [
-      11184,
-      11273
+      11185,
+      11274
     ],
     [
-      11275,
-      11275
+      11276,
+      11276
     ],
     [
-      11318,
-      11403
+      11319,
+      11404
     ]
   ],
   "happier.sentry": [
@@ -14073,30 +14074,30 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEY_RANGES_BY_PLUGIN_ID: Readonly<Record
       610
     ],
     [
-      8861,
-      9069
+      8862,
+      9070
     ],
     [
-      10751,
-      10810
+      10752,
+      10811
     ],
     [
-      11184,
-      11275
+      11185,
+      11276
     ],
     [
-      11280,
-      11284
+      11281,
+      11285
     ],
     [
-      11318,
-      11403
+      11319,
+      11404
     ]
   ],
   "happier.seo": [
     [
-      9070,
-      9934
+      9071,
+      9935
     ]
   ],
   "happier.social": [
@@ -14105,8 +14106,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEY_RANGES_BY_PLUGIN_ID: Readonly<Record
       618
     ],
     [
-      9935,
-      10423
+      9936,
+      10424
     ]
   ],
   "happier.telemetry": [
@@ -14115,12 +14116,12 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEY_RANGES_BY_PLUGIN_ID: Readonly<Record
       626
     ],
     [
-      10424,
-      10673
+      10425,
+      10674
     ],
     [
-      10751,
-      10810
+      10752,
+      10811
     ]
   ],
   "happier.triage": [
@@ -14129,36 +14130,36 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEY_RANGES_BY_PLUGIN_ID: Readonly<Record
       628
     ],
     [
-      10674,
-      10750
+      10675,
+      10751
     ],
     [
-      10811,
-      10855
+      10812,
+      10856
     ],
     [
-      10868,
-      11022
+      10869,
+      11023
     ],
     [
-      11062,
-      11070
+      11063,
+      11071
     ],
     [
-      11091,
-      11169
+      11092,
+      11170
     ],
     [
-      11173,
-      11183
+      11174,
+      11184
     ],
     [
-      11276,
-      11276
+      11277,
+      11277
     ],
     [
-      11285,
-      12840
+      11286,
+      12841
     ]
   ],
   "happier.voice.elevenlabs": [
@@ -14167,12 +14168,12 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEY_RANGES_BY_PLUGIN_ID: Readonly<Record
       539
     ],
     [
-      5789,
-      5803
+      5790,
+      5804
     ],
     [
-      12952,
-      12968
+      12953,
+      12969
     ]
   ],
   "happier.voice.google": [
@@ -14181,12 +14182,12 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEY_RANGES_BY_PLUGIN_ID: Readonly<Record
       542
     ],
     [
-      7208,
-      7213
+      7209,
+      7214
     ],
     [
-      12969,
-      12970
+      12970,
+      12971
     ]
   ],
   "happier.voice.openai": [
@@ -14195,12 +14196,12 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEY_RANGES_BY_PLUGIN_ID: Readonly<Record
       593
     ],
     [
-      8130,
-      8139
+      8131,
+      8140
     ],
     [
-      12971,
-      12972
+      12972,
+      12973
     ]
   ],
   "happier.voice.openai-compat": [
@@ -14209,12 +14210,12 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEY_RANGES_BY_PLUGIN_ID: Readonly<Record
       595
     ],
     [
-      8140,
-      8149
+      8141,
+      8150
     ],
     [
-      12973,
-      12974
+      12974,
+      12975
     ]
   ],
   "happier.voice.xai": [
@@ -14223,12 +14224,12 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEY_RANGES_BY_PLUGIN_ID: Readonly<Record
       629
     ],
     [
-      12841,
-      12847
+      12842,
+      12848
     ],
     [
-      12975,
-      12975
+      12976,
+      12976
     ]
   ]
 });
