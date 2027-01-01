@@ -7711,7 +7711,7 @@ const filesPaneTranslations = { ja: {
             artifactSourceChanged: "このファイルは開いたあとに変更されたため、何も共有されていません。最新版を開いてから共有してください。",
             artifactOpenLatest: "最新版を開く",
             artifactShareTitle: "このファイルを共有",
-            artifactShareDescription: "今の状態のまま共有します。その後の変更はあなただけに残ります。",
+            artifactShareDescription: "今の状態のコピーを共有します。その後このファイルを変更しても、コピーには反映されません。",
             connectedEditorOpenIn: ({ editor }) => editor + "で開く",
             connectedEditorOpenInYours: "自分の文書エディターで開く…",
             connectedEditorQuestion: "自分の文書エディターで開きますか？",

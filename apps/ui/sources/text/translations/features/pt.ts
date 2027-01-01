@@ -7748,7 +7748,7 @@ const filesPaneTranslations = { pt: {
             artifactSourceChanged: "Este arquivo mudou depois que você o abriu, então nada foi compartilhado. Abra a versão mais recente e compartilhe.",
             artifactOpenLatest: "Abrir a versão mais recente",
             artifactShareTitle: "Compartilhar este arquivo",
-            artifactShareDescription: "Como está agora. As alterações seguintes ficam com você.",
+            artifactShareDescription: "Compartilha uma cópia como está agora. As alterações seguintes neste arquivo não chegam a ela.",
             connectedEditorOpenIn: ({ editor }) => "Abrir no " + editor,
             connectedEditorOpenInYours: "Abrir no seu editor de documentos…",
             connectedEditorQuestion: "Abrir no seu editor de documentos?",

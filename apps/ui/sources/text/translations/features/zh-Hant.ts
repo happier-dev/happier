@@ -7672,7 +7672,7 @@ const filesPaneTranslations = { 'zh-Hant': {
             artifactSourceChanged: "你開啟此檔案後它已變更，因此沒有共用任何內容。請開啟最新版本，然後再共用。",
             artifactOpenLatest: "開啟最新版本",
             artifactShareTitle: "分享此檔案",
-            artifactShareDescription: "分享的是現在的版本。之後的變更只留在你這裡。",
+            artifactShareDescription: "分享的是目前版本的副本。之後對此檔案的變更不會同步到副本。",
             connectedEditorOpenIn: ({ editor }) => "在 " + editor + " 中開啟",
             connectedEditorOpenInYours: "在你的文件編輯器中開啟…",
             connectedEditorQuestion: "在你的文件編輯器中開啟嗎？",

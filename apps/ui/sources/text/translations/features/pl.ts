@@ -7778,7 +7778,7 @@ const filesPaneTranslations = { pl: {
             artifactSourceChanged: "Ten plik zmienił się po otwarciu, więc nic nie zostało udostępnione. Otwórz najnowszą wersję, a potem ją udostępnij.",
             artifactOpenLatest: "Otwórz najnowszą wersję",
             artifactShareTitle: "Udostępnij ten plik",
-            artifactShareDescription: "Taki, jaki jest teraz. Późniejsze zmiany zostają u ciebie.",
+            artifactShareDescription: "Udostępnia kopię w obecnym stanie. Późniejsze zmiany tego pliku do niej nie trafiają.",
             connectedEditorOpenIn: ({ editor }) => "Otwórz w " + editor,
             connectedEditorOpenInYours: "Otwórz w swoim edytorze dokumentów…",
             connectedEditorQuestion: "Otworzyć go w Twoim edytorze dokumentów?",

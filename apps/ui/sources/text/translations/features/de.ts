@@ -7763,7 +7763,7 @@ const filesPaneTranslations = { de: {
             artifactSourceChanged: "Diese Datei wurde geändert, nachdem du sie geöffnet hast. Es wurde nichts geteilt. Öffne die neueste Version und teile sie dann.",
             artifactOpenLatest: "Neueste Version öffnen",
             artifactShareTitle: "Diese Datei teilen",
-            artifactShareDescription: "So wie sie jetzt ist. Spätere Änderungen bleiben bei dir.",
+            artifactShareDescription: "Teilt eine Kopie, wie sie jetzt ist. Spätere Änderungen an dieser Datei kommen dort nicht an.",
             connectedEditorOpenIn: ({ editor }) => "In " + editor + " öffnen",
             connectedEditorOpenInYours: "In deinem Dokumenteneditor öffnen…",
             connectedEditorQuestion: "In deinem Dokumenteneditor öffnen?",

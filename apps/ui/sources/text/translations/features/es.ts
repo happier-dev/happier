@@ -7649,7 +7649,7 @@ const filesPaneTranslations = { es: {
             artifactSourceChanged: "Este archivo cambió después de que lo abrieras, así que no se ha compartido nada. Abre la última versión y compártela.",
             artifactOpenLatest: "Abrir la última versión",
             artifactShareTitle: "Compartir este archivo",
-            artifactShareDescription: "Como está ahora. Los cambios posteriores se quedan contigo.",
+            artifactShareDescription: "Comparte una copia tal como está ahora. Los cambios posteriores de este archivo no llegan a ella.",
             connectedEditorOpenIn: ({ editor }) => "Abrir en " + editor,
             connectedEditorOpenInYours: "Abrir en tu editor de documentos…",
             connectedEditorQuestion: "¿Abrirlo en tu editor de documentos?",

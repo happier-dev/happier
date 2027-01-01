@@ -7786,7 +7786,7 @@ const filesPaneTranslations = { ru: {
             artifactSourceChanged: "Файл изменился после того, как вы его открыли, поэтому ничего не отправлено. Откройте последнюю версию и поделитесь ею.",
             artifactOpenLatest: "Открыть последнюю версию",
             artifactShareTitle: "Поделиться этим файлом",
-            artifactShareDescription: "В том виде, как сейчас. Дальнейшие изменения останутся у вас.",
+            artifactShareDescription: "Отправляет копию в нынешнем виде. Дальнейшие изменения этого файла в неё не попадут.",
             connectedEditorOpenIn: ({ editor }) => "Открыть в " + editor,
             connectedEditorOpenInYours: "Открыть в вашем редакторе документов…",
             connectedEditorQuestion: "Открыть его в вашем редакторе документов?",

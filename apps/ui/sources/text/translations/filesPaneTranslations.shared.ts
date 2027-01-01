@@ -474,7 +474,7 @@ export const filesPaneTranslationsEnglish = { en: {
             artifactSourceChanged: "This file changed after you opened it, so nothing was shared. Open the newest version, then share it.",
             artifactOpenLatest: "Open newest version",
             artifactShareTitle: "Share this file",
-            artifactShareDescription: "As it is now. Later changes stay with you.",
+            artifactShareDescription: "Shares a copy as it is now. Later changes to this file don’t reach it.",
             connectedEditorOpenIn: ({ editor }) => "Open in " + editor,
             connectedEditorOpenInYours: "Open in your document editor…",
             connectedEditorQuestion: "Open it in your document editor?",

@@ -7754,7 +7754,7 @@ const filesPaneTranslations = { ca: {
             artifactSourceChanged: "Aquest fitxer ha canviat després que l’obrissis, així que no s’ha compartit res. Obre la darrera versió i comparteix-la.",
             artifactOpenLatest: "Obre la darrera versió",
             artifactShareTitle: "Comparteix aquest fitxer",
-            artifactShareDescription: "Tal com és ara. Els canvis posteriors es queden amb tu.",
+            artifactShareDescription: "Comparteix una còpia tal com és ara. Els canvis posteriors d’aquest fitxer no hi arriben.",
             connectedEditorOpenIn: ({ editor }) => "Obre a " + editor,
             connectedEditorOpenInYours: "Obre al teu editor de documents…",
             connectedEditorQuestion: "Vols obrir-lo al teu editor de documents?",

@@ -7651,7 +7651,7 @@ const filesPaneTranslations = { 'zh-Hans': {
             artifactSourceChanged: "你打开此文件后它已更改，因此没有共享任何内容。请打开最新版本，然后再共享。",
             artifactOpenLatest: "打开最新版本",
             artifactShareTitle: "分享此文件",
-            artifactShareDescription: "分享的是现在的版本。以后的更改只留在你这里。",
+            artifactShareDescription: "分享的是当前版本的副本。以后对此文件的更改不会同步到副本。",
             connectedEditorOpenIn: ({ editor }) => "在 " + editor + " 中打开",
             connectedEditorOpenInYours: "在你的文档编辑器中打开…",
             connectedEditorQuestion: "在你的文档编辑器中打开吗？",
