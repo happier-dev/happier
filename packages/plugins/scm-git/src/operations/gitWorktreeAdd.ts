@@ -3,7 +3,7 @@ import { isAbsolute, resolve } from 'node:path';
 import { isCanonicalAbsolutePathInsideRoot } from '@happier-dev/plugin-sdk/fs';
 import { buildWorktreeRelativePath } from '@happier-dev/plugin-sdk/scm';
 
-import { repositoryJoin } from '../repositoryPath.js';
+import { repositoryBasename, repositoryDirname, repositoryJoin } from '../repositoryPath.js';
 import { runScmCommand, type ScmExecResult } from '../runtime.js';
 import { readRepositoryFileSystem } from '../repositoryFileSystem.js';
 import { buildScmNonInteractiveEnv } from '../providers/shared/nonInteractiveEnv.js';
@@ -65,6 +65,40 @@ export type GitWorktreeAddResult = ScmExecResult & Readonly<{
     worktreeInclude?: WorktreeIncludeCopySummary;
 }>;
 
+/** Worktrees whose `git worktree add` or included files are still running, by physical path. */
+const settingUp = new Map<string, Promise<void>>();
+
+/** The folder may not exist yet, so its parent decides. */
+async function physicalWorktreePath(path: string): Promise<string> {
+    const files = readRepositoryFileSystem();
+    const physical = await files.realpath(path)
+        .catch(async () => repositoryJoin(await files.realpath(repositoryDirname(path)), repositoryBasename(path)))
+        .catch(() => path);
+    return process.platform === 'win32' && !files.commandPaths ? physical.toLowerCase() : physical;
+}
+
+async function whileSettingUpGitWorktree<T>(path: string, setUp: () => Promise<T>): Promise<T> {
+    const key = await physicalWorktreePath(path);
+    let finish!: () => void;
+    const finished = new Promise<void>(resolve => { finish = resolve; });
+    settingUp.set(key, finished);
+    try { return await setUp(); }
+    finally { finish(); if (settingUp.get(key) === finished) settingUp.delete(key); }
+}
+
+/** Git lists a worktree before its files are complete. True after waiting for one; then look again, it may be gone. */
+export async function waitForGitWorktreeSetup(path: string, signal?: AbortSignal): Promise<boolean> {
+    const finished = settingUp.size > 0 ? settingUp.get(await physicalWorktreePath(path)) : undefined;
+    if (!finished) return false;
+    signal?.throwIfAborted();
+    await new Promise<void>((resolve, reject) => {
+        const cancel = () => reject(signal?.reason);
+        signal?.addEventListener('abort', cancel, { once: true });
+        void finished.then(() => { signal?.removeEventListener('abort', cancel); resolve(); });
+    });
+    return true;
+}
+
 /**
  * Runs the add from the repository root, so a relative worktree path resolves
  * against the repository rather than the daemon's own working directory.
@@ -87,8 +121,11 @@ export async function runGitWorktreeAdd(input: Readonly<{
     const worktreePath = paths && isAbsolute(input.worktreePath)
         ? paths.toCommandPath(input.worktreePath)
         : input.worktreePath;
+    const resolvedWorktreePath = isAbsolute(input.worktreePath)
+        ? input.worktreePath
+        : resolve(input.repoRoot, input.worktreePath);
     // Git lists the worktree as soon as the add returns, so a removal must wait for the files that follow.
-    return withGitWorktreeMutation(input.repoRoot, async () => {
+    return withGitWorktreeMutation(input.repoRoot, () => whileSettingUpGitWorktree(resolvedWorktreePath, async () => {
         input.signal?.throwIfAborted();
         const result = await runScmCommand({
             bin: 'git',
@@ -112,9 +149,6 @@ export async function runGitWorktreeAdd(input: Readonly<{
         }
         await hideManagedWorktreesFromChanges(input.repoRoot, input.worktreePath);
         if (input.noCheckout) return result;
-        const resolvedWorktreePath = isAbsolute(input.worktreePath)
-            ? input.worktreePath
-            : resolve(input.repoRoot, input.worktreePath);
         let worktreeInclude: WorktreeIncludeCopySummary | undefined;
         try {
             worktreeInclude = await copyWorktreeIncludeFiles({
@@ -129,7 +163,7 @@ export async function runGitWorktreeAdd(input: Readonly<{
             };
         }
         return worktreeInclude ? { ...result, worktreeInclude } : result;
-    });
+    }));
 }
 
 /**

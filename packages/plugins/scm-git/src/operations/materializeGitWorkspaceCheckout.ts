@@ -36,6 +36,7 @@ import {
     gitWorktreeNameForAttempt,
     isGitWorktreeAlreadyExistsFailure,
     runGitWorktreeAdd as runCanonicalGitWorktreeAdd,
+    waitForGitWorktreeSetup,
 } from './gitWorktreeAdd.js';
 import type { WorktreeIncludeCopySummary } from './worktreeInclude.js';
 
@@ -830,6 +831,7 @@ export async function materializeGitWorkspaceCheckoutAtPath(input: Readonly<{
             return { targetPath: input.targetPath, branchName, reused: true };
         }
         if (input.requireNew) throw namedWorktreeConflict();
+        if (await waitForGitWorktreeSetup(input.targetPath, input.signal)) return await materializeGitWorkspaceCheckoutAtPath(input);
         return {
             targetPath: await reuseExistingGitWorktree({
                 targetIdentity: reusableIdentity,
@@ -853,6 +855,9 @@ export async function materializeGitWorkspaceCheckoutAtPath(input: Readonly<{
     if (input.branchMode === 'existing' && branchRegistration.existingPath) {
         if (!observation.branchRegistration) {
             input.assertFilesystemPathAuthorized?.(branchRegistration.existingPath);
+        }
+        if (await waitForGitWorktreeSetup(branchRegistration.existingPath, input.signal)) {
+            return await materializeGitWorkspaceCheckoutAtPath(input);
         }
         return {
             targetPath: branchRegistration.existingPath,
