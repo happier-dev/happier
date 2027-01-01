@@ -354,7 +354,8 @@ describe('File changes dependency settlement', () => {
         expect(requests[1]).toMatchObject({ comparisonId: comparison.id, projection: { kind: 'index', cursor: 1 } });
         expect(capture.page?.nextCursor).toBeNull();
     });
-    it('requests an index for only the opened file, then reads its pinned diff', async () => {
+    it.each(['ready', 'too_large'] as const)('opens an indexed file with a %s pinned diff', async outcome => {
+        const diagnostic = 'Captured file evidence exceeds the socket response limit.';
         const requests: { method: string; payload: unknown }[] = [];
         fixture = await createSessionFilesViewFixture({ rootPath: '/repo', rpc: request => {
             requests.push(request);
@@ -365,10 +366,11 @@ describe('File changes dependency settlement', () => {
                 metadata: { sourceKey: comparison.id, source: comparison.source },
                 page: { totalFiles: 14_592, nextCursor: null },
             };
-            if (request.method === RPC_METHODS.SCM_DIFF_FILE) return {
-                success: true, diff: comparison.inventory.files[0]!.evidence.unifiedDiff,
-                capturedFile: comparison.inventory.files[0],
-            };
+            if (request.method === RPC_METHODS.SCM_DIFF_FILE) {
+                if (outcome === 'too_large') return { success: false, errorCode: outcome, error: diagnostic };
+                return { success: true, diff: comparison.inventory.files[0]!.evidence.unifiedDiff,
+                    capturedFile: comparison.inventory.files[0] };
+            }
             return undefined;
         } });
         const currentFixture = fixture;
@@ -376,18 +378,23 @@ describe('File changes dependency settlement', () => {
         function Probe() {
             review = useFileChangesReview({ scope: currentFixture.scope, sessionId: 's1', filePath: 'a.ts',
                 liveDiff: null, refreshLiveDiff: () => {}, onChangesScopeChange: () => {}, active: true });
-            return null;
+            return <FileChangesBody review={review} keyboardActive={false}>{() => null}</FileChangesBody>;
         }
-        await fixture.render(<Probe />);
+        const screen = await fixture.render(<Probe />);
         await vi.waitFor(() => expect(requests.some(request => request.method === RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE)).toBe(true));
         expect(requests.find(request => request.method === RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE)?.payload).toMatchObject({
             projection: { kind: 'index', path: '/repo/a.ts' },
         });
-        await vi.waitFor(() => expect(review?.status).toBe('ready'));
+        await vi.waitFor(() => expect(review?.status).toBe(outcome === 'ready' ? 'ready' : 'error'));
         expect(requests.filter(request => request.method === RPC_METHODS.SCM_DIFF_FILE)).toMatchObject([
             { payload: { cwd: '/repo', captured: { comparisonId: comparison.id, source: comparison.source, path: 'a.ts' } } },
         ]);
-        expect(review?.unifiedDiff).toContain('+new');
+        if (outcome === 'ready') {
+            expect(review?.unifiedDiff).toContain('+new');
+        } else {
+            expect(screen.getTextContent()).toContain(t('files.fileTooLargeToPreview'));
+            expect(screen.getTextContent()).not.toContain(diagnostic);
+        }
     });
     it.each(['session', 'workspace'] as const)('hydrates a saved deferred file through the %s host without reading sibling patches', async hostKind => {
         const requests: { method: string; payload: unknown }[] = [];

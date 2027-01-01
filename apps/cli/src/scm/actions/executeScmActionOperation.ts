@@ -525,12 +525,14 @@ async function runLocalScmAction(params: ExecuteScmActionOperationParams & Reado
                     const captured = await readCapturedScmComparisonFile({ cwd: authorized.cwd, ...request.captured });
                     const file = findCapturedComparisonFile(captured, request.captured.path);
                     if (!file || typeof file.evidence.unifiedDiff !== 'string') return unavailable;
+                    const tooLarge = { success: false as const, errorCode: SCM_OPERATION_ERROR_CODES.TOO_LARGE,
+                        error: 'Captured file evidence exceeds the socket response limit.' };
                     if (Buffer.byteLength(file.evidence.unifiedDiff, 'utf8') * 2 > WORKSPACE_FILE_RPC_MAX_RESPONSE_UTF8_BYTES) {
-                        return { ...unavailable, error: 'Captured file evidence exceeds the socket response limit.' };
+                        return tooLarge;
                     }
                     const response = { success: true, diff: file.evidence.unifiedDiff, capturedFile: file };
                     return Buffer.byteLength(JSON.stringify(response), 'utf8') <= WORKSPACE_FILE_RPC_MAX_RESPONSE_UTF8_BYTES
-                        ? response : { ...unavailable, error: 'Captured file evidence exceeds the socket response limit.' };
+                        ? response : tooLarge;
                 } catch { return unavailable; }
             }
             let liveRequest: scm.ScmDiffFileRequest;
