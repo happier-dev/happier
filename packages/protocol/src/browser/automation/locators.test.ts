@@ -1,6 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import { mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
+import { resolveTypeScriptCliInvocation } from '../../../../../scripts/workspaces/resolveTypeScriptCliInvocation.mjs';
 
 import { describe, expect, it } from 'vitest';
 
@@ -194,9 +195,13 @@ describe('browser locator resolution', () => {
           },
           files: [`./${profile}.ts`],
         }));
-        const result = spawnSync(process.execPath, [
-          join(repositoryRoot, 'scripts/workspaces/runTypeScriptCli.mjs'), '-p', config, '--pretty', 'false',
-        ], { cwd: repositoryRoot, encoding: 'utf8' });
+        // This fixture imports only the standalone locator module. Use the canonical
+        // compiler selection without preparing workspace declarations for it.
+        const args = ['-p', config, '--pretty', 'false'];
+        const invocation = resolveTypeScriptCliInvocation({ args, workspaceDir: repositoryRoot });
+        const result = spawnSync(invocation.command, [
+          ...invocation.argsPrefix, ...args, ...(invocation.argsSuffix ?? []), ...(invocation.compilerThreadArgs ?? []),
+        ], { cwd: repositoryRoot, encoding: 'utf8', env: { ...process.env, ...invocation.compilerThreadEnv } });
         expect(result.status, `${profile}: ${result.stdout}\n${result.stderr}`).toBe(0);
       }
     } finally {

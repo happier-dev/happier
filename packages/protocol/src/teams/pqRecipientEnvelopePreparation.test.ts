@@ -22,6 +22,7 @@ const homeId = 'srv_recipient-preparation';
 const dataKey = new Uint8Array(32).fill(11);
 const provenanceDataKey = new Uint8Array(32).fill(22);
 const audienceSize = 20;
+const schedulingAudienceSize = 50;
 
 async function createRecipient(index: number) {
   const accountId = `member-${index}`;
@@ -62,8 +63,10 @@ async function createRecipient(index: number) {
 
 describe('PQ recipient envelope preparation', () => {
   let audience: Awaited<ReturnType<typeof createRecipient>>[];
+  let schedulingAudience: Awaited<ReturnType<typeof createRecipient>>[];
   beforeAll(async () => {
-    audience = await Promise.all(Array.from({ length: audienceSize }, (_, index) => createRecipient(index)));
+    schedulingAudience = await Promise.all(Array.from({ length: schedulingAudienceSize }, (_, index) => createRecipient(index)));
+    audience = schedulingAudience.slice(0, audienceSize);
   });
   afterEach(() => { vi.restoreAllMocks(); });
 
@@ -135,8 +138,7 @@ describe('PQ recipient envelope preparation', () => {
   });
 
   it.each(['discussion', 'artifact', 'saved-secret'] as const)('lets other work run while preparing %s recipients', async purpose => {
-    const members = await Promise.all(Array.from({ length: 50 }, (_, index) => createRecipient(index)));
-    const recipients = members.map(({ row }) => row);
+    const recipients = schedulingAudience.map(({ row }) => row);
     const saveRecipients = recipients.map((row): SavedSecretResourceEnvelopeCensusRecipientV1 => ({
       account: { kind: 'account', accountId: row.recipientAccountId, firstName: 'Member', lastName: null, username: null, avatarUrl: null },
       readiness: { status: 'unavailable', reason: 'encryption_setup_required' },
@@ -167,7 +169,7 @@ describe('PQ recipient envelope preparation', () => {
           : await sealResourceRecipientKeyEnvelopesV1({ ...params, purpose, dataKey, recipients });
       sample();
       if (process.env.HAPPIER_MEASURE_CRYPTO_YIELD === '1') {
-        console.info(`${purpose}: 50 recipients, longest turn ${longestTurn.toFixed(1)} ms, elapsed ${(lastSample - start).toFixed(1)} ms`);
+        console.info(`${purpose}: ${recipients.length} recipients, longest turn ${longestTurn.toFixed(1)} ms, elapsed ${(lastSample - start).toFixed(1)} ms`);
       }
       expect(prepared.map(entry => entry.recipientAccountId)).toEqual(recipients.map(row => row.recipientAccountId));
       expect(verify).toHaveBeenCalledTimes(recipients.length);
