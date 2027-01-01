@@ -1208,22 +1208,25 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
     }
   });
 
-  it('honors the provider interval across failed pull history reports and recovery', async () => {
+  it.each([false, true])('honors the provider interval across failed pull history reports and recovery (hasMore %s)', async (hasMore) => {
     const subscriptionId = 'pull-gap-cadence';
     const checkpointStore = createInMemoryCheckpointStore();
     await checkpointStore.saveCursor(subscriptionId, 'cur-before');
+    let homeAvailable = false;
     const requests: Array<string | null | undefined> = [];
     const pair = await createStubSep3415McpPair({
       listEvents: () => [{ name: 'alert.fired', delivery: ['poll'] }],
       pollEvents({ cursor }) {
         requests.push(cursor);
         return cursor === 'cur-before'
-          ? { events: [], cursor: 'cur-after', truncated: true, hasMore: false, nextPollMs: 60_000 }
+          ? {
+              events: [], cursor: hasMore && !homeAvailable ? cursor : 'cur-after',
+              truncated: true, hasMore: hasMore && !homeAvailable, nextPollMs: 60_000,
+            }
           : { events: [], cursor, hasMore: false, nextPollMs: 60_000 };
       },
     });
     const transport = createMcpClientSep3415Transport(pair.client);
-    let homeAvailable = false;
     const acceptedReports: Sep3415ObserverStatusEvent[] = [];
     let refusedReports = 0;
     const manager = createSep3415EventObserverManager({

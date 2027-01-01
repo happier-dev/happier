@@ -1430,7 +1430,7 @@ export function createSep3415EventObserverManager(
                 );
                 if (gapReport) await gapReport.catch(() => undefined);
               }
-              const retryDelayMs = Math.max(backoffMs, result?.hasMore ? 0 : (readPollIntervalMs(result) ?? 0));
+              const retryDelayMs = Math.max(backoffMs, readPollIntervalMs(result) ?? 0);
               await abortableDelay(retryDelayMs, signal);
               backoffMs = Math.min(maxBackoffMs, backoffMs * 2);
             }
