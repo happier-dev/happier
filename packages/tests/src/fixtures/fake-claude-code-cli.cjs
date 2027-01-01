@@ -1729,9 +1729,13 @@ async function runSdkStreamUntilEof() {
         const match = context && /^Office address: (.+)$/mu.exec(JSON.parse(context[1]));
         if (!match) throw new Error('The Office selection address did not reach the Agent');
         const address = JSON.parse(match[1]);
+        // An edit names its place as the question shows it: paragraphs and slides count from 1.
+        const { paragraph, slide, ...named } = address.place;
         request.input = {
           address,
-          operations: [{ kind: 'replaceText', place: address.place, text: request.input.text }],
+          operations: [{ kind: 'replaceText', text: request.input.text, place: {
+            ...named, ...(slide === undefined ? { paragraphNumber: paragraph + 1 } : { slideNumber: slide + 1 }),
+          } }],
         };
       }
       await executeRecordedSessionAction(request, { native: request.native === true });

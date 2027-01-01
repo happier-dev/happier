@@ -396,11 +396,43 @@ test('edits and keeps a workspace deck through Session Files at phone width', as
         await office.locator('.office-typing-value').fill('Typed in the kept deck');
         await control('office-typing-save').click();
         await expect(shape(titleId)).toHaveAccessibleName('Typed in the kept deck');
+        // Before the save is through, a page opened anew brings the typed words back unsaved.
+        await expect(control('office-typing-save')).toBeHidden();
         await timed('the kept deck again', async () => {
             await navigate(page.url());
             office = await officePage(page);
-            await expect(shape(titleId)).toHaveAccessibleName('Typed in the kept deck', { timeout: openingMs });
+            await expect(office).toHaveAttribute('data-viewer', 'ready', { timeout: openingMs });
+            await expect(shape(titleId)).toHaveAccessibleName('Typed in the kept deck');
         });
+
+        // A change can also wait in the kept deck. Its own page, opened anew, finds it and settles it.
+        const targetInKeptDeck = async () => {
+            const downloading = page.waitForEvent('download');
+            await page.getByTestId('artifact:download').click();
+            return (await pictureAt(await (await downloading).path(), 1, 'Target')).bytes;
+        };
+        const reopenKeptDeck = () => timed('the kept deck with its change', async () => {
+            await navigate(page.url());
+            office = await officePage(page);
+            await expect(office).toHaveAttribute('data-viewer', 'ready', { timeout: openingMs });
+        });
+        for (const { answer, left } of [
+            { answer: 'office-change-undo', left: nextPicture },
+            { answer: 'office-change-keep', left: originalPicture },
+        ]) {
+            await pressShape(targetId);
+            await control('office-another-picture').click();
+            const choosing = page.waitForEvent('filechooser');
+            await control('office-picture-from-device').click();
+            await (await choosing).setFiles({ name: 'old.jpg', mimeType: 'image/jpeg', buffer: originalPicture });
+            await expect(control('office-change-card')).toBeVisible();
+            await reopenKeptDeck();
+            await control(answer).click();
+            await expect(control('office-change-card')).toBeHidden();
+            await reopenKeptDeck();
+            await expect(control('office-change-card')).toBeHidden();
+            expect(await targetInKeptDeck()).toEqual(left);
+        }
 
         await openFile('b.pptx');
         const description = control('office-picture-description');
