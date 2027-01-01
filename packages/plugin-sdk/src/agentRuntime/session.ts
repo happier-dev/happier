@@ -1007,13 +1007,16 @@ export interface AgentSessionRuntime extends Disposable {
    * when absent, rather than launching a bare terminal for a selected Session.
    */
   prepareTerminalPresentation?(
-    request?: Readonly<Pick<AgentTerminalLaunchRequest, 'configuration' | 'modelSelection'>>,
+    request?: Readonly<Partial<Pick<AgentTerminalLaunchRequest, 'configuration' | 'modelSelection'>> & {
+      /** Ends after the host-owned provider attachment has returned, including after a failed launch. */
+      providerAttachLifetime?: AbortSignal;
+    }>,
   ): Promise<
     | Readonly<{
         kind: 'provider_attach';
         metadata: AttachSessionMetadataV1;
-        /** May refuse App takeover before the host retires this prepared terminal. */
-        checkRemoteHandoff?(): Promise<Readonly<{ code: string; message: string }> | null>;
+        /** May refuse takeover or replacement while the presentation owns the native writer. */
+        checkRemoteHandoff?(reason?: 'runtime_replacement'): Promise<Readonly<{ code: string; message: string }> | null>;
       }>
     | Readonly<{ kind: 'terminal_launch'; plan: AgentTerminalLaunchPlan }>
     | Readonly<{ kind: 'managed_terminal'; handle: TerminalHostHandle }>

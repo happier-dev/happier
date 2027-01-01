@@ -160,7 +160,8 @@ function createMcpServers(pi, config, onRegistered) {
           async execute(callId, args, signal, _onUpdate, ctx) {
             if (signal?.aborted) throw new Error("MCP tool call cancelled");
             if (typeof callId !== "string" || !callId) throw new Error("MCP tool call has no native identity");
-            const approved = await ctx?.ui?.confirm(MCP_APPROVAL_CALL_PREFIX + callId, "", { signal });
+            const approvalMessage = serverName + " / " + tool.name + "\\n" + JSON.stringify(args ?? {}, null, 2);
+            const approved = await ctx?.ui?.confirm(MCP_APPROVAL_CALL_PREFIX + callId, approvalMessage, { signal });
             if (!approved) throw new Error("MCP tool call denied");
             const result = await connection.request("tools/call", {
               name: tool.name, arguments: args ?? {}, _meta: { "happier/tool-call-id": callId },

@@ -17,6 +17,20 @@ export function supportsPiExtensionCommandStartHook(version: string): boolean {
     || (parsed.minor === 2 && (parsed.patch > 0 || parsed.prerelease === null)))));
 }
 
+export function supportsPiUserMessageTemplateExpansion(version: string): boolean {
+  const parsed = parsePiVersionOutput(version);
+  // Pi 0.84.2 added expandPromptTemplates to the extension sendUserMessage API.
+  return parsed !== null && (parsed.major > 0 || parsed.minor > 84
+    || (parsed.minor === 84 && (parsed.patch > 2 || (parsed.patch === 2 && parsed.prerelease === null))));
+}
+
+export function readLeadingPiExtensionCommandName(prompt: string): string | null {
+  if (!prompt.startsWith('/')) return null;
+  const spaceIndex = prompt.indexOf(' ');
+  const name = spaceIndex === -1 ? prompt.slice(1) : prompt.slice(1, spaceIndex);
+  return name.length > 0 ? name : null;
+}
+
 export function readPiAgentEndStopReason(record: Readonly<Record<string, unknown>>): unknown {
   if (record.type !== 'agent_end' || !Array.isArray(record.messages)) return undefined;
   const lastMessage: unknown = record.messages.at(-1);

@@ -1,11 +1,10 @@
-import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
-import { promisify, stripVTControlCharacters } from 'node:util';
+import { stripVTControlCharacters } from 'node:util';
 
 import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { connectUiPersonActionClient } from '@happier-tests/ui-action-client';
@@ -19,6 +18,7 @@ import { startTestDaemon } from '../../src/testkit/daemon/daemon';
 import { createTempDirHandle } from '../../src/testkit/fs/tempDir';
 import { repoRootDir } from '../../src/testkit/paths';
 import { resolveCliTestLaunchSpec } from '../../src/testkit/process/cliLaunchSpec';
+import { sanitizeCliTestEnv } from '../../src/testkit/process/cliTestEnv';
 import { startServerLight } from '../../src/testkit/process/serverLight';
 import { decryptDataKeyBase64 } from '../../src/testkit/rpcCrypto';
 import { createRunDirs } from '../../src/testkit/runDir';
@@ -28,7 +28,7 @@ import { waitFor, waitForApi } from '../../src/testkit/timing';
 
 const run = createRunDirs({ runLabel: 'core' });
 
-it.skipIf(process.platform === 'win32')('returns a terminal-started Pi to its original window using happier attach after an App turn', async () => {
+it.skipIf(process.platform === 'win32')('sends App and terminal turns through the same foreground Pi session', async () => {
   const testDir = run.testDir('pi-native-terminal-attach');
   const project = await createTempDirHandle({ prefix: 'happier-e2e-pi-terminal-' });
   onTestFinished(() => project.cleanup());
@@ -99,13 +99,12 @@ it.skipIf(process.platform === 'win32')('returns a terminal-started Pi to its or
   const argv = [process.execPath, piCli, '--extension', modelExtension, '--provider', 'fixture', '--model', 'fixture'];
   await writeFile(piExecutable, `#!/bin/sh\nexec ${argv.map(shellArgument).join(' ')} "$@"\n`, { mode: 0o700 });
   const env: NodeJS.ProcessEnv = {
-    ...process.env,
+    ...sanitizeCliTestEnv(process.env),
     HOME: home, USERPROFILE: home, PI_CODING_AGENT_DIR: piAgentDir, PI_OFFLINE: '1',
     CI: '1', HAPPIER_VARIANT: 'dev', HAPPIER_DISABLE_CAFFEINATE: '1',
     HAPPIER_HOME_DIR: cliHome, HAPPIER_SERVER_URL: server.baseUrl, HAPPIER_WEBAPP_URL: server.baseUrl,
     HAPPIER_PI_PATH: piExecutable,
   };
-  delete env.HAPPIER_STACK_INVOKED_CWD;
   const launch = await resolveCliTestLaunchSpec({ testDir, env }, { preferSourceEntrypoint: true });
   const daemon = await startTestDaemon({
     testDir, happyHomeDir: cliHome, env, cliLaunchSpec: launch, requireMachineControlReady: true,
@@ -126,14 +125,14 @@ it.skipIf(process.platform === 'win32')('returns a terminal-started Pi to its or
     if (!ended) terminal.kill();
     await waitFor(() => ended, { timeoutMs: 20_000, context: 'the original Pi terminal ends' });
   });
-  const onScreen = async (label: string) => await waitFor(() => {
+  const onScreen = async (label: string, timeoutMs = 60_000) => await waitFor(() => {
     if (ended) throw new Error(`The Pi terminal ended: ${screen.slice(-1_500)}`);
     return screen.includes(label);
-  }, { timeoutMs: 60_000, failFast: true, context: `"${label}" on the original screen` }).catch((error: unknown) => {
+  }, { timeoutMs, failFast: true, context: `"${label}" on the original screen` }).catch((error: unknown) => {
     throw new Error(screen.slice(-1_500), { cause: error });
   });
 
-  await onScreen('Pi fixture terminal ready');
+  await onScreen('Pi fixture terminal ready', 120_000);
   terminal.write('First terminal turn\r');
   await onScreen('Pi Answer 1');
 
@@ -163,21 +162,10 @@ it.skipIf(process.platform === 'win32')('returns a terminal-started Pi to its or
     const rows = await fetchAllMessages(server.baseUrl, auth.token, sessionId);
     return rows.some(row => JSON.stringify(decryptDataKeyBase64(row.content.c, selectedSecret)).includes(answer));
   }, { timeoutMs: 60_000, context: `${answer} reaches the same Happier transcript` });
+  await transcriptHas('Pi Answer 1');
   await transcriptHas('Pi Answer 2');
 
-  const screenBeforeAttach = screen.length;
-  const attach = await promisify(execFile)(launch.command, [...launch.args, 'attach', sessionId], {
-    cwd: project.path, env: terminalEnv,
-  }).then(
-    result => ({ code: 0, output: result.stdout + result.stderr }),
-    error => ({ code: error.code, output: String(error.stdout) + String(error.stderr) }),
-  );
-  expect(attach.code, attach.output).toBe(0);
-  // The restored editor must have finished rendering the resumed history before typing.
-  await waitFor(() => {
-    const restoredScreen = screen.slice(screenBeforeAttach);
-    return restoredScreen.includes('Pi fixture terminal ready') && restoredScreen.includes('Pi Answer 2');
-  }, { timeoutMs: 60_000, context: 'the restored Pi terminal renders the App turn' });
+  await onScreen('Pi Answer 2');
   terminal.write('Final terminal turn');
   await onScreen('Final terminal turn');
   terminal.write('\r');

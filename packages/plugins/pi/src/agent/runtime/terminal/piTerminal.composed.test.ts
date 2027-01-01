@@ -1,10 +1,10 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { once } from 'node:events';
-import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
-import type { AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentSessionActiveInputBinding, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 import { stripVTControlCharacters } from 'node:util';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -56,6 +56,9 @@ it.skipIf(process.platform === 'win32').each([
     const control = new AbortController();
     const hostEnvironment = { HOME: home, USERPROFILE: home, PATH: '/usr/bin:/bin', TERM: 'xterm', PI_OFFLINE: '1' };
     const agentDir = folder === 'configured' ? join(home, 'personal-pi-agent') : join(home, '.pi', 'agent');
+    await mkdir(agentDir, { recursive: true });
+    await writeFile(join(agentDir, 'settings.json'),
+      JSON.stringify({ compaction: { enabled: false, keepRecentTokens: 1, reserveTokens: 1_000 } }));
     const preferences = resolvePiSessionRuntimePreferences({
       settings: folder === 'configured' ? { piAgentDir: agentDir } : {},
       environment: hostEnvironment,
@@ -64,13 +67,26 @@ it.skipIf(process.platform === 'win32').each([
     const env: Readonly<Record<string, string>> = { ...hostEnvironment, ...preferences.environmentVariables };
     const prompts: string[] = [];
     const notices: string[] = [];
+    let releaseFourthAnswer!: () => void;
+    const fourthAnswer = new Promise<void>(resolve => { releaseFourthAnswer = resolve; });
+    let releaseSixthAnswer!: () => void;
+    const sixthAnswer = new Promise<void>(resolve => { releaseSixthAnswer = resolve; });
+    let markCompactionStarted!: () => void;
+    const compactionStarted = new Promise<void>(resolve => { markCompactionStarted = resolve; });
+    let releaseCompaction!: () => void;
+    const compactionAnswer = new Promise<void>(resolve => { releaseCompaction = resolve; });
     const model = createServer(async (req, res) => {
       let body = '';
       for await (const chunk of req) body += String(chunk);
       const request = JSON.parse(body);
       const user = request.messages.findLast((message: { role: string }) => message.role === 'user');
       const text = typeof user?.content === 'string' ? user.content : user?.content.find((part: { type: string }) => part.type === 'text')?.text;
-      prompts.push(text);
+      if (text.startsWith('<conversation>\n')) {
+        markCompactionStarted();
+        await compactionAnswer;
+      } else {
+        prompts.push(text);
+      }
       const message = { id: 'fixture', type: 'message', role: 'assistant', model: 'fixture', content: [],
         stop_reason: null, stop_sequence: null, usage: { input_tokens: 1, output_tokens: 0 } };
       const frames = [
@@ -82,6 +98,8 @@ it.skipIf(process.platform === 'win32').each([
         { type: 'message_stop' },
       ];
       res.writeHead(200, { 'content-type': 'text/event-stream' });
+      if (prompts.length === 4) await fourthAnswer;
+      if (prompts.length === 6) await sixthAnswer;
       res.end(frames.map(frame => `event: ${frame.type}\ndata: ${JSON.stringify(frame)}\n\n`).join(''));
     });
     model.listen(0, '127.0.0.1');
@@ -102,6 +120,11 @@ it.skipIf(process.platform === 'win32').each([
     });
     const children: ChildProcessWithoutNullStreams[] = [];
     let runtime: Awaited<ReturnType<typeof createPiRuntimeOperations>> | undefined;
+    let activeInput: AgentSessionActiveInputBinding | undefined;
+    function waitForInputReady() {
+      if (!activeInput?.waitForInputReady) throw new Error('Pi did not bind host input readiness');
+      return activeInput.waitForInputReady();
+    }
     try {
       runtime = await createPiRuntimeOperations({
         services: { exec: { ...exec, systemTools: { resolve: async () => ({
@@ -113,30 +136,52 @@ it.skipIf(process.platform === 'win32').each([
           requestApproval: async () => ({ requestId: 'fixture', kind: 'approval', status: 'approved', persistence: 'once' }),
         } },
         logger: { debug() {}, info() {}, warn() {}, error() {}, diagnostic() {} },
+        activeInput: {
+          bind(binding) {
+            activeInput = binding;
+            return { dispose() { activeInput = undefined; } };
+          },
+          publishStatus() {},
+        },
         cwd: home, env, sessionId: 'happier-pi-terminal-test', eagerStart: true, nativeTerminal: true,
         async publishTerminalWriterNotice(message) { notices.push(message); },
       });
       const snapshots: AgentSessionRuntimeEvent[] = [];
       runtime.watch(event => snapshots.push(event));
       const faultProof = join(home, 'socket-dropped');
+      const commandProof = join(home, 'command-ran');
       const openNative = async () => {
-        const presentation = await runtime!.prepareTerminalPresentation!({ modelSelection: null });
+        const lifetime = new AbortController();
+        const presentation = await runtime!.prepareTerminalPresentation!({ modelSelection: null, providerAttachLifetime: lifetime.signal });
+        const readyForInput = waitForInputReady();
+        let readinessSettled = false;
+        void readyForInput.then(() => { readinessSettled = true; });
+        if (children.length === 0) {
+          expect(await send('starting-app-input', 'While Pi is starting')).toMatchObject({ status: 'rejected', retryable: true });
+          expect(prompts).toEqual([]);
+          expect(readinessSettled).toBe(false);
+        }
         expect(presentation.kind).toBe('provider_attach');
         if (presentation.kind !== 'provider_attach') throw new Error('Expected attached Pi');
         const ready = join(home, `terminal-ready-${children.length}`);
         const fixture = join(home, `terminal-fixture-${children.length}.mjs`);
         await writeFile(fixture, `import { writeFileSync } from 'node:fs';
-          export default pi => pi.on('session_start', () => {
-            pi.registerCommand('drop-fixture-bridge', { handler: async () => {
-              for (const handle of process._getActiveHandles()) {
-                if (handle.remoteAddress === '127.0.0.1' && handle.remotePort) {
-                  handle.destroy();
-                  writeFileSync(${JSON.stringify(faultProof)}, 'dropped');
-                }
-              }
+          export default pi => {
+            pi.registerCommand('review-fixture-command', { handler: async () => {
+              writeFileSync(${JSON.stringify(commandProof)}, 'ran');
             } });
-            writeFileSync(${JSON.stringify(ready)}, 'ready');
-          });`);
+            pi.on('session_start', () => {
+              pi.registerCommand('drop-fixture-bridge', { handler: async () => {
+                for (const handle of process._getActiveHandles()) {
+                  if (handle.remoteAddress === '127.0.0.1' && handle.remotePort && handle.remotePort !== ${address.port}) {
+                    handle.destroy();
+                    writeFileSync(${JSON.stringify(faultProof)}, 'dropped');
+                  }
+                }
+              } });
+              writeFileSync(${JSON.stringify(ready)}, 'ready');
+            });
+          };`);
         const attach = createProviderCliAttachSurface({
           agentId: 'pi',
           ...piTerminalAttach,
@@ -155,16 +200,19 @@ it.skipIf(process.platform === 'win32').each([
         const shell = spawn('python3', ['-c', terminalRelay, invocation.command, ...invocation.args], { cwd: home, env: childEnv });
         children.push(shell);
         const exited = once(shell, 'exit');
+        shell.once('exit', () => lifetime.abort());
         let output = '';
         shell.stdout.on('data', data => { output += String(data); });
         shell.stderr.on('data', data => { output += String(data); });
         await vi.waitFor(() => expect(existsSync(ready), stripVTControlCharacters(output)).toBe(true), { timeout: 8_000 });
+        await readyForInput;
         return { checkRemoteHandoff: presentation.checkRemoteHandoff,
           output: () => stripVTControlCharacters(output).slice(-2000), input: (text: string) => shell.stdin.write(`${text}\r`),
+          escape: () => shell.stdin.write('\x1b'),
           async quit() { shell.stdin.write('\x04'); expect(await exited).toEqual([0, null]); } };
       };
-      const send = () => runtime!.send({
-        inputIds: ['app-input'], input: { text: 'App turn' }, delivery: { kind: 'newTurn', turnId: 'app-turn' },
+      const send = (id = 'app-turn', text = 'App turn') => runtime!.send({
+        inputIds: [id], input: { text }, delivery: { kind: 'newTurn', turnId: id },
       });
       const readMessages = async () => {
         const sessions = join(agentDir, 'sessions');
@@ -216,30 +264,96 @@ it.skipIf(process.platform === 'win32').each([
       }, { timeout: 8_000 });
       const second = await openNative();
       second.input('Resumed terminal turn');
+      await vi.waitFor(() => expect(prompts.at(-1)).toBe('Resumed terminal turn'), { timeout: 8_000 });
+      await vi.waitFor(() => expect(activeInput?.isTurnInFlight()).toBe(true));
+      expect(activeInput?.canSteer()).toBe(false);
+      let busyReady = false;
+      const afterFourthAnswer = waitForInputReady().then(() => { busyReady = true; });
+      expect(await send('live-app-turn', 'App turn with terminal open')).toMatchObject({ status: 'rejected', retryable: true });
+      expect(busyReady).toBe(false);
+      expect(prompts).toHaveLength(4);
+      releaseFourthAnswer();
+      await afterFourthAnswer;
       await vi.waitFor(async () => expect(await readMessages()).toEqual([
         'First terminal turn', 'Answer 1', 'Terminal after bridge loss', 'Answer 2',
         'App turn', 'Answer 3', 'Resumed terminal turn', 'Answer 4',
       ]), { timeout: 8_000 });
+      expect(await runtime.send({
+        inputIds: ['restricted-app-input'],
+        input: { text: 'Restricted sender' },
+        delivery: { kind: 'newTurn', turnId: 'restricted-app-turn' },
+        causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'read-only' },
+      })).toMatchObject({ status: 'unsupported', diagnostic: { code: 'pi_permission_change_requires_restart' } });
+      expect(prompts).toHaveLength(4);
+      if (version === '0.82.1') {
+        second.input('/compact');
+        await compactionStarted;
+        let compactionReadinessSettled = false;
+        let afterCompaction: Promise<void>;
+        try {
+          await expect(send('app-during-compact', 'App turn during compaction'))
+            .resolves.toMatchObject({ status: 'rejected', retryable: true });
+          expect(prompts).toHaveLength(4);
+          // The ACK and compaction event share a single ordered bridge stream.
+          afterCompaction = waitForInputReady().then(() => { compactionReadinessSettled = true; });
+          await new Promise<void>(resolve => setImmediate(resolve));
+          expect(compactionReadinessSettled).toBe(false);
+        } finally {
+          second.escape();
+        }
+        await vi.waitFor(() => expect(second.output()).toContain('Compaction cancelled'), { timeout: 8_000 });
+        await afterCompaction;
+        releaseCompaction();
+      } else {
+        expect(await send('app-extension-command', '/review-fixture-command')).toMatchObject({ status: 'admitted' });
+        await vi.waitFor(() => expect(existsSync(commandProof), second.output()).toBe(true), { timeout: 8_000 });
+        expect(prompts).toHaveLength(4);
+        expect(activeInput?.isTurnInFlight()).toBe(false);
+      }
+      const appText = 'App turn with terminal open\u2028line separator\u2029paragraph separator';
+      expect(await send('live-app-turn', appText)).toMatchObject({ status: 'admitted' });
+      await vi.waitFor(async () => expect((await readMessages()).slice(-2))
+        .toEqual([appText, 'Answer 5']), { timeout: 8_000 });
+      await vi.waitFor(() => {
+        expect(second.output()).toContain('Answer 5');
+        expect(snapshots).toContainEqual(expect.objectContaining({ kind: 'turn-complete', turnId: 'live-app-turn' }));
+      }, { timeout: 8_000 });
+      expect(snapshots.filter(event => event.kind === 'transcript-message-committed' && event.role === 'user'
+        && event.text === appText)).toHaveLength(0);
       await rm(faultProof);
+      second.input('Terminal turn before observation is lost');
+      await vi.waitFor(() => expect(prompts).toHaveLength(6), { timeout: 8_000 });
+      const failureCount = snapshots.filter(event => event.kind === 'turn-failed').length;
       second.input('/drop-fixture-bridge');
       await vi.waitFor(() => expect(existsSync(faultProof)).toBe(true), { timeout: 8_000 });
       await vi.waitFor(async () => expect(await second.checkRemoteHandoff?.()).toEqual(refusal), { timeout: 8_000 });
+      expect(snapshots.filter(event => event.kind === 'turn-failed')).toHaveLength(failureCount + 1);
+      expect(activeInput?.isTurnInFlight()).toBe(false);
       expect(await send()).toMatchObject(rejectedInput);
       expect(notices).toEqual([refusal.message, refusal.message]);
+      releaseSixthAnswer();
+      await vi.waitFor(async () => expect((await readMessages()).slice(-2))
+        .toEqual(['Terminal turn before observation is lost', 'Answer 6']), { timeout: 8_000 });
       await second.quit();
-      expect(prompts).toEqual(['First terminal turn', 'Terminal after bridge loss', 'App turn', 'Resumed terminal turn']);
+      expect(prompts).toEqual(['First terminal turn', 'Terminal after bridge loss', 'App turn', 'Resumed terminal turn',
+        appText, 'Terminal turn before observation is lost']);
 
       // A prepared terminal that never starts has no writer to retire.
-      expect(await runtime.prepareTerminalPresentation!({ modelSelection: null }))
+      const failedLaunch = new AbortController();
+      expect(await runtime.prepareTerminalPresentation!({ modelSelection: null, providerAttachLifetime: failedLaunch.signal }))
         .toMatchObject({ kind: 'provider_attach' });
+      failedLaunch.abort();
       expect(await runtime.send({
         inputIds: ['app-recovery-input'],
         input: { text: 'App turn after failed terminal launch' },
         delivery: { kind: 'newTurn', turnId: 'app-recovery-turn' },
       })).toMatchObject({ status: 'admitted' });
       await vi.waitFor(async () => expect((await readMessages()).slice(-2))
-        .toEqual(['App turn after failed terminal launch', 'Answer 5']), { timeout: 8_000 });
+        .toEqual(['App turn after failed terminal launch', 'Answer 7']), { timeout: 8_000 });
     } finally {
+      releaseFourthAnswer();
+      releaseSixthAnswer();
+      releaseCompaction();
       for (const child of children) child.stdin.end();
       await runtime?.dispose('runtime_recovery');
       control.abort();
@@ -248,5 +362,5 @@ it.skipIf(process.platform === 'win32').each([
       await rm(home, { recursive: true, force: true });
     }
   },
-  45_000,
+  70_000,
 );

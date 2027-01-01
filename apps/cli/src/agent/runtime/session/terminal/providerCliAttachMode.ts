@@ -8,7 +8,7 @@ import type { HostProviderCliAttachSurface, HostProviderCliAttachRequest } from 
 import { logger } from '@/ui/logger';
 import { requireAgentNativeLaunchAuthorityForHost, type HostAgentNativeLaunchAuthority } from '@/plugins/runtime/invocation/services/exec';
 import { raceWithAbort } from '@happier-dev/cli-common/plugins/http';
-import { isPluginError } from '@happier-dev/cli-common/plugins/errors';
+import { isPluginError, PluginError } from '@happier-dev/cli-common/plugins/errors';
 import { SessionProviderCliAttachPrepareRequestV1Schema } from '@happier-dev/protocol/sessions/control/sessionProviderCliAttachPrepareV1';
 import type { SessionProviderCliAttachPrepareRequestV1, SessionProviderCliAttachPrepareResultV1 } from '@happier-dev/protocol';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -112,6 +112,7 @@ export function createNativeAgentProviderAttachModeBinding<TRuntime extends Runt
     }
     const lifecycleAbortController = new AbortController();
     let activeAttach: Promise<unknown> | null = null;
+    let preparedTerminal: ReturnType<typeof prepareTerminalPresentation> | null = null;
     let terminalModeSignal: AbortSignal | undefined;
     const lifecycleSignal = AbortSignal.any([
         lifecycleAbortController.signal,
@@ -405,6 +406,7 @@ export function createNativeAgentProviderAttachModeBinding<TRuntime extends Runt
                 kind: 'provider_attach';
             }>['checkRemoteHandoff'];
             const localAbortController = new AbortController();
+            const attachLifetime = new AbortController();
             let signal = AbortSignal.any([
                 lifecycleSignal,
                 localAbortController.signal,
@@ -464,7 +466,8 @@ export function createNativeAgentProviderAttachModeBinding<TRuntime extends Runt
                     finally { removeAbort(); }
                     return lifecycleSignal.aborted ? { type: 'exit' as const, code: 0 } : { type: 'switch' as const };
                 }
-                const presentation = await prepareTerminalPresentation();
+                preparedTerminal = prepareTerminalPresentation({ providerAttachLifetime: attachLifetime.signal });
+                const presentation = await preparedTerminal;
                 if (presentation.kind !== 'provider_attach') {
                     throw new Error('The active Session does not prepare a provider CLI attachment');
                 }
@@ -528,6 +531,7 @@ export function createNativeAgentProviderAttachModeBinding<TRuntime extends Runt
                     ...(isolatedHostedAttach ? { isolatedHostedAttach: true } : {}),
                 });
             } finally {
+                attachLifetime.abort();
                 activeAttach = null;
                 terminalModeSignal = undefined;
                 // This pass may be retiring while the next restore is already queued.
@@ -561,7 +565,12 @@ export function createNativeAgentProviderAttachModeBinding<TRuntime extends Runt
         ) {
             // A successor replaces the native incarnation, not this Session's
             // presentation/control lifetime. Only final disposal ends its loop.
-            if (!nextSessionOpenIntent) {
+            if (nextSessionOpenIntent) {
+                const presentation = await preparedTerminal?.catch(() => undefined);
+                const refusal = presentation?.kind === 'provider_attach'
+                    ? await presentation.checkRemoteHandoff?.('runtime_replacement') : null;
+                if (refusal) throw new PluginError({ ...refusal, retryable: true, effectAttempted: false });
+            } else {
                 lifecycleAbortController.abort();
                 await retireExternalClient();
                 await clientAdmission;

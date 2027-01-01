@@ -54,7 +54,7 @@ beforeAll(async () => { launcher = await createBundledTerminalLauncher(); });
 afterAll(async () => { await launcher?.dispose(); });
 
 it.skipIf(process.platform === 'win32').for([false, true, 'client', 'command', 'concurrent', 'concurrent-detach', 'unbound', 'project-outage', 'attach-refused', 'exit-without-launch',
-    ...(process.platform === 'linux' ? ['isolated-tmux' as const] : []), 'missing-tmux', 'detach-control', 'detach-write-refused',
+    ...(process.platform === 'linux' ? ['isolated-tmux' as const] : []), 'missing-tmux', 'detach-control', 'detach-write-refused', 'replacement-refused',
     'quit', 'interrupt', 'hangup'] as const)('settles private native presentation through the real Session owner (%s)', async (restoredPreparation, { task }) => {
   await withHerdrApi(async api => {
     const root = await mkdtemp(join(tmpdir(), 'native-attach-mode-'));
@@ -203,7 +203,17 @@ it.skipIf(process.platform === 'win32').for([false, true, 'client', 'command', '
             subscribeRuntimeEvents: () => () => {}, cancelTurn: async () => {},
             readSessionIdentity: () => ({ sessionId: 'native-one' }),
             updateSessionRuntimeConfig: async () => {}, resetOrDisposeRuntime: async () => {},
-            prepareTerminalPresentation: async () => ({ kind: 'provider_attach', metadata: { path: root } }),
+            prepareTerminalPresentation: async request => ({
+                kind: 'provider_attach',
+                metadata: { path: root },
+                ...(restoredPreparation === 'replacement-refused' ? {
+                    async checkRemoteHandoff() {
+                        return request?.providerAttachLifetime?.aborted === false
+                            ? { code: 'provider_temporarily_unavailable', message: 'Fixture writer is still open' }
+                            : null;
+                    },
+                } : {}),
+            }),
         };
         const attach = createProviderCliAttachSurface({
             agentId, resolveTarget: () => restoredPreparation === 'attach-refused'
@@ -274,7 +284,7 @@ it.skipIf(process.platform === 'win32').for([false, true, 'client', 'command', '
                 providerSessionId: 'native-one',
             })).rejects.toMatchObject({ code: 'agent_isolation_unavailable',
                 details: { reason: 'agent_launch_kind_unavailable', launchKind: 'attach' } });
-        } else if (restoredPreparation && !tmuxPresentation) {
+        } else if (restoredPreparation && restoredPreparation !== 'replacement-refused' && !tmuxPresentation) {
             await expect(session.rpcHandlerManager.invokeLocal('session.providerCliAttach.prepare.v1', {
                 providerSessionId: 'native-one',
             })).resolves.toMatchObject({ ok: true, providerSessionId: 'native-one' });
@@ -518,6 +528,13 @@ it.skipIf(process.platform === 'win32').for([false, true, 'client', 'command', '
             await vi.waitFor(() => expect(() => process.kill(child.pid, 0)).toThrow());
             await vi.waitFor(() => expect(serverRow.active).toBe(false));
             await expect(runningSession).resolves.toBe('ended');
+            return;
+        }
+        if (restoredPreparation === 'replacement-refused') {
+            await expect(binding.runtime.resetOrDisposeRuntime('runtime_recovery', { kind: 'create' }))
+                .rejects.toMatchObject({ code: 'provider_temporarily_unavailable' });
+            expect(() => process.kill(child.pid, 0)).not.toThrow();
+            expect(serverRow.active).toBe(true);
             return;
         }
         detachRequested = true;

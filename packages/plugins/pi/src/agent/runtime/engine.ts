@@ -194,6 +194,7 @@ async function openPiConversation(
         nativeTerminal: wantsNativeTerminal && fallbackNotice === null,
         terminalWriterNotice: notices.writerOpen,
         models: services.models,
+        activeInput: services.activeInput,
         providerConnectionId: request.providerBinding?.connectionId,
         ...(request.kind === 'fork' ? { forkSourceProviderSessionId: request.source.providerSessionId } : {}),
         ...(nativeTurnFork ? { nativeTurnFork } : {}),

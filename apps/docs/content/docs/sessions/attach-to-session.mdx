@@ -109,8 +109,8 @@ For example, **Codex App Server** sessions on macOS and Linux can open the Codex
 In 0.3 development builds, `happier attach <session-id>` can also return a
 supported foreground provider session to its original terminal after the App
 takes over. Keep the original window open and run the command from another
-terminal on the same machine. For Pi, enable [Use Pi’s native terminal](/agents/pi#use-pis-native-terminal)
-before starting the session with `happier pi`.
+terminal on the same machine. Pi’s native terminal doesn’t need this step,
+because the App and the terminal [share one Pi process](#pi).
 
 ## Choose how app-started sessions should launch
 
@@ -208,6 +208,18 @@ See also: [Codex](/agents/codex)
 
 See also: [OpenCode](/agents/opencode)
 
+### Pi
+
+In unreleased 0.3 development builds, Pi can share control between its own terminal and the app.
+
+- Turn on [Use Pi’s native terminal](/agents/pi#use-pis-native-terminal), then start the session with `happier pi`. The option is off by default.
+- The app follows the conversation and can send messages while the terminal stays open. One Pi process owns the session.
+- App messages wait while a turn is running in the terminal. **Add to turn** is unavailable while the native terminal is open.
+- MCP permission prompts are answered in the terminal.
+- If Happier loses its connection to the terminal, it won’t start a second Pi while the first is still running. After Pi exits, Happier can reopen the same conversation for you to continue from the app.
+
+See also: [Pi](/agents/pi)
+
 ## What happens to messages while switching
 
 Happier keeps one canonical session state. During switching:
@@ -269,3 +281,4 @@ Short “waiting”, “pending”, or “resume” states during local ↔ remo
 - [Claude](/agents/claude)
 - [Codex](/agents/codex)
 - [OpenCode](/agents/opencode)
+- [Pi](/agents/pi)

@@ -6,7 +6,7 @@ import { PI_PROVIDER_ID } from '../../providerBinding.js';
 import { randomUUID } from 'node:crypto';
 import { basename, isAbsolute, join } from 'node:path';
 import { stat } from 'node:fs/promises';
-import { createPiTerminalBridge, PiTerminalWriterOpenError } from '../terminal/bridge.js';
+import { createPiTerminalBridge, PI_TERMINAL_OBSERVATION_LOST, PiTerminalWriterOpenError } from '../terminal/bridge.js';
 import { piTerminalPresentation } from '../terminal/attachDescriptor.js';
 import { disposeFailedPiOpenResource } from '../failedOpenCleanup.js';
 import { isPluginError, PluginError, redactBugReportSensitiveText } from '@happier-dev/plugin-sdk';
@@ -18,6 +18,7 @@ import { parsePiModelId } from '../../models/catalog.js';
 import type {
   AgentExecutionRunConversationSendOptionsV1,
   AgentModelImageInput,
+  AgentSessionActiveInputService,
   AgentSessionCompactRequest,
   AgentSessionConfigurationSnapshot,
   AgentSessionInputFilesService,
@@ -70,7 +71,8 @@ import {
   type PiRuntimeEvent,
 } from './events.js';
 import {
-  classifyPiAgentEndBoundary, readPiAgentEndStopReason, supportsPiAgentSettled, supportsPiExtensionCommandStartHook,
+  classifyPiAgentEndBoundary, readLeadingPiExtensionCommandName, readPiAgentEndStopReason, supportsPiAgentSettled,
+  supportsPiExtensionCommandStartHook, supportsPiUserMessageTemplateExpansion,
 } from './lifecycle.js';
 import {
   forkPiNativeTurn,
@@ -217,6 +219,7 @@ type PiRuntimeOperationsParams = Readonly<{
     interactions: Pick<PluginServices['interactions'], 'askQuestions' | 'requestApproval'>;
   }>;
   models?: AgentSessionModelsService;
+  activeInput?: AgentSessionActiveInputService;
   inputFiles?: AgentSessionInputFilesService;
   logger: PluginLoggerService;
   cwd: string;
@@ -351,6 +354,7 @@ type RuntimeOperationsWithRecordHandler = PiRuntimeTurnOperations & Readonly<{
   recordToolRefusal(turnId: string | undefined): void;
   adoptTerminalIdentity(identity: PiOpenedSessionIdentity): boolean;
   verifyTerminalHandoffIdle(): void;
+  hasActiveInput(): boolean;
   handleRuntimeRecord(record: Readonly<Record<string, unknown>>): void;
   handleProcessExit(result: Parameters<Parameters<PiJsonStreamRpcClient['onExit']>[0]>[0]): void;
   handleRuntimeFailure(event: PiRuntimeFailureEvent, failure?: Error): void;
@@ -372,7 +376,7 @@ class PiRpcSubmissionOutcomeUnknownError extends Error {
 }
 
 function classifyPiRpcSubmissionFailure(error: Error): Error {
-  return error instanceof PiRpcNegativeAcknowledgementError
+  return error instanceof PiRpcNegativeAcknowledgementError || error instanceof PiTerminalWriterOpenError
     ? error
     : new PiRpcSubmissionOutcomeUnknownError(error);
 }
@@ -434,13 +438,6 @@ function readPiExtensionCommandNames(value: unknown): ReadonlySet<string> {
     if (invocationName.length > 0) names.add(invocationName);
   }
   return names;
-}
-
-function readLeadingPiExtensionCommandName(prompt: string): string | null {
-  if (!prompt.startsWith('/')) return null;
-  const spaceIndex = prompt.indexOf(' ');
-  const name = spaceIndex === -1 ? prompt.slice(1) : prompt.slice(1, spaceIndex);
-  return name.length > 0 ? name : null;
 }
 
 function normalizeEnv(env: Readonly<Record<string, string | undefined>>): Record<string, string> {
@@ -948,6 +945,14 @@ function createRuntimeOperations(params: Readonly<{
 
   function handleRuntimeRecordNow(record: Readonly<Record<string, unknown>>, observedAtMs: number): void {
     const type = readPiRuntimeRecordType(record);
+    if (type === PI_TERMINAL_OBSERVATION_LOST) {
+      if (activeTurn) {
+        const error = new PiTerminalWriterOpenError();
+        const issue = diagnostic('pi_terminal_observation_lost', error.message);
+        failActiveTurn(issue, error, observedAtMs);
+      }
+      return;
+    }
     // The generated extension and this reader belong to one native launch.
     // Restore canonical identity before usage, transcript and approval consumers.
     if (type === PI_MCP_DELIVERY_RECORD_TYPE) {
@@ -1131,25 +1136,34 @@ function createRuntimeOperations(params: Readonly<{
     }
   }
 
-  function handleRuntimeFailure(
-    event: PiRuntimeFailureEvent,
-    failure = new Error(event.diagnostic?.message ?? 'Pi runtime failed'),
+  function failActiveTurn(
+    issue: PluginDiagnosticData,
+    failure: Error,
+    emittedAtMs: number | undefined,
+    includeAgentTurnId = true,
   ): void {
-    if (disposalStarted || runtimeFailurePublished) return;
-    runtimeFailurePublished = true;
     const turn = activeTurn;
     const completion = pendingCompletion;
     if (turn) {
       admissionOutput.emit({
         kind: 'turn-failed',
         turnId: turn.turnId,
-        ...(event.cause !== 'protocolError' && turn.agentTurnId ? { agentTurnId: turn.agentTurnId } : {}),
-        diagnostic: event.diagnostic,
-      }, event.emittedAtMs);
+        ...(includeAgentTurnId && turn.agentTurnId ? { agentTurnId: turn.agentTurnId } : {}),
+        diagnostic: issue,
+      }, emittedAtMs);
     }
     settledTurnFailure = failure;
     clearActiveTurn();
     completion?.reject(failure);
+  }
+
+  function handleRuntimeFailure(
+    event: PiRuntimeFailureEvent,
+    failure = new Error(event.diagnostic?.message ?? 'Pi runtime failed'),
+  ): void {
+    if (disposalStarted || runtimeFailurePublished) return;
+    runtimeFailurePublished = true;
+    failActiveTurn(event.diagnostic, failure, event.emittedAtMs, event.cause !== 'protocolError');
     params.publishRuntimeEvent(event);
   }
 
@@ -1365,7 +1379,7 @@ function createRuntimeOperations(params: Readonly<{
         }
         pendingPromptAdmission = null;
         const submissionError = classifyPiRpcSubmissionFailure(promptError);
-        rejectActiveTurn(submissionError);
+        if (activeTurn?.turnId === admission.turnId) rejectActiveTurn(submissionError);
         throw submissionError;
       }
 
@@ -1516,6 +1530,7 @@ function createRuntimeOperations(params: Readonly<{
       return true;
     },
     verifyTerminalHandoffIdle: verifyIdle,
+    hasActiveInput: () => activeTurn !== null || pendingPromptAdmission !== null,
     async updateSessionRuntimeConfig(update): Promise<readonly string[]> {
       const changed: string[] = [];
       const modelId = readString(update.model.value);
@@ -1675,6 +1690,15 @@ function createPiConversationRuntime(params: Readonly<{
           permissionIntent: { value: options.permissionIntent, updatedAtMs: 0 },
           workspaceWrites: params.workspaceWrites,
         });
+      const admittedCeiling = request.causalPermissionAuthority?.admittedPermissionCeiling;
+      if (params.prepareRemoteInput && admittedCeiling !== undefined
+        && resolvePiEffectiveLaunchPermissionPolicy(admittedCeiling) === 'read-only-tools') {
+        const refusal = readPermissionChangeRefusal(admittedCeiling);
+        if (refusal) {
+          publishAgentSessionInputCustody(request, { kind: 'rejected', diagnostic: refusal, retryable: false }, publishCustody);
+          return { status: 'unsupported', diagnostic: refusal, retryable: false };
+        }
+      }
       const tools = params.tools;
       const selection = buildPiToolsForPermissionMode(requestedMode);
       const setNativeToolSelection = tools?.setNativeToolSelection;
@@ -1744,7 +1768,12 @@ function createPiConversationRuntime(params: Readonly<{
         if (error instanceof PiTerminalWriterOpenError) {
           const reason = diagnostic(error.code, error.message, error);
           publishAgentSessionInputCustody(request, { kind: 'rejected', diagnostic: reason, retryable: true }, publishCustody);
-          await params.publishTerminalWriterNotice?.(error.message);
+          if (!error.starting) await params.publishTerminalWriterNotice?.(error.message);
+          return { status: 'rejected', diagnostic: reason, retryable: true };
+        }
+        if (error instanceof PiRpcNegativeAcknowledgementError && error.busy) {
+          const reason = diagnostic('provider_temporarily_unavailable', error.message);
+          publishAgentSessionInputCustody(request, { kind: 'rejected', diagnostic: reason, retryable: true }, publishCustody);
           return { status: 'rejected', diagnostic: reason, retryable: true };
         }
         if (error instanceof AgentInputImageUnavailableError) {
@@ -2285,8 +2314,9 @@ async function createPiConversationRuntimeOperations(
     ...(sessionOpenLifecycle ? { isOpeningSession: sessionOpenLifecycle.isOpening } : {}),
   });
   const requireRpc = () => {
-    if (!activeRpc) throw new PiTerminalWriterOpenError(params.terminalWriterNotice);
-    return activeRpc;
+    const client = activeRpc ?? terminalBridge?.readRpc();
+    if (!client) throw new PiTerminalWriterOpenError(params.terminalWriterNotice);
+    return client;
   };
   rpc = params.nativeTerminal ? {
     async send(...args) { return await requireRpc().send(...args); },
@@ -2429,7 +2459,7 @@ async function createPiConversationRuntimeOperations(
 
   async function prepareRemoteInput(): Promise<void> {
     if (transition) await transition;
-    if (activeRpc || disposing) return;
+    if (activeRpc || terminalBridge?.readRpc() || disposing) return;
     const reopen = async () => {
       const identity = operations!.readSessionIdentity();
       const sessionFile = await persistedSessionFile(identity);
@@ -2471,10 +2501,16 @@ async function createPiConversationRuntimeOperations(
     }
   }
 
-  async function prepareTerminalPresentation() {
+  async function prepareTerminalPresentation(request?: Parameters<NonNullable<PiSessionRuntime['prepareTerminalPresentation']>>[0]) {
+    const lifetime = request?.providerAttachLifetime;
+    if (!lifetime) throw new PiTerminalWriterOpenError(params.terminalWriterNotice);
+    if (transition) await transition;
+    if (terminalBridge?.readRpc()) throw new PiTerminalWriterOpenError(params.terminalWriterNotice);
     await prepareRemoteInput();
+    lifetime.throwIfAborted();
     const prepare = async () => {
-      const previous = requireRpc();
+      const previous = activeRpc;
+      if (!previous) throw new PiTerminalWriterOpenError(params.terminalWriterNotice);
       const state = (await previous.send({ type: 'get_state' })).data;
       const identity = operations!.readSessionIdentity();
       const sessionFile = await persistedSessionFile(identity);
@@ -2482,6 +2518,8 @@ async function createPiConversationRuntimeOperations(
         && typeof state.model.provider === 'string' && typeof state.model.id === 'string'
         ? { provider: state.model.provider, id: state.model.id } : undefined;
       const bridge = await createPiTerminalBridge({
+        lifetime,
+        expandPromptTemplates: supportsPiUserMessageTemplateExpansion(await nativeVersionProbe ?? ''),
         onRecord,
         onHello: next => operations!.adoptTerminalIdentity(next),
       });
@@ -2508,7 +2546,17 @@ async function createPiConversationRuntimeOperations(
       });
       return {
         ...piTerminalPresentation(params.cwd, args),
-        async checkRemoteHandoff() {
+        async checkRemoteHandoff(reason?: 'runtime_replacement') {
+          if (reason === 'runtime_replacement') {
+            try {
+              bridge.assertWriterRetired(params.terminalWriterNotice);
+              return null;
+            } catch (error) {
+              if (!(error instanceof PiTerminalWriterOpenError)) throw error;
+              if (!error.starting) await publishTerminalWriterNotice(error.message, bridge);
+              return { code: error.code, message: error.message };
+            }
+          }
           if (!bridge.hasLostWriterConnection()) return null;
           const { code, message } = new PiTerminalWriterOpenError(params.terminalWriterNotice);
           await publishTerminalWriterNotice(message, bridge);
@@ -2525,6 +2573,30 @@ async function createPiConversationRuntimeOperations(
     const state = await rpc.send({ type: 'get_state' }).then(response => response.data, () => undefined);
     return isRecord(state) && isRecord(state.model) ? state.model : undefined;
   }
+  const activeInputBinding = params.nativeTerminal ? params.activeInput?.bind({
+    isTurnInFlight: operations.hasActiveInput,
+    async waitForInputReady() {
+      if (transition) await transition;
+      const bridge = terminalBridge;
+      if (!bridge) return;
+      await bridge.startup;
+      if (!bridge.hasLostWriterConnection()) {
+        // The native turn can fail and still release the next input.
+        await operations!.waitForTurnCompletion().catch(() => undefined);
+        await bridge.waitForCompaction();
+      }
+      if (bridge.hasLostWriterConnection()) {
+        await publishTerminalWriterNotice(new PiTerminalWriterOpenError(params.terminalWriterNotice).message, bridge);
+        await bridge.retirement;
+      }
+    },
+    canSteer: () => terminalBridge === null,
+    canInterruptForPendingInput: () => terminalBridge === null,
+    onPromptQueued() {},
+    applyPermissionIntentDuringTurn: () => ({ status: 'unsupported', reason: 'pi_permission_change_requires_restart' }),
+    clearTerminalComposer: () => ({ ok: false, status: 'unsupported' }),
+    interruptPendingInputAndRun: () => ({ ok: false, status: 'unsupported' }),
+  }) : undefined;
   const runtime = createPiConversationRuntime({
     operations,
     ...(params.nativeTerminal ? { prepareRemoteInput, publishTerminalWriterNotice } : {}),
@@ -2550,6 +2622,7 @@ async function createPiConversationRuntimeOperations(
     resumeProviderSessionId: readString(params.resumeProviderSessionId),
     clearSubscribers: () => {
       activeMcpCalls.clear();
+      activeInputBinding?.dispose();
       modelsBinding?.dispose();
       modelsBinding = null;
       modelsSource?.dispose();
@@ -2644,7 +2717,7 @@ export async function createPiRuntimeOperations(params: PiRuntimeOperationsParam
     runtimeCapabilities: {
       sessionCapabilities: AGENT_DEFINITION.core.sessionCapabilities,
       ...(conversation.prepareTerminalPresentation ? {
-        localControl: { supported: true, topology: 'exclusive', attachStrategy: 'provider_attach', remoteWritable: false },
+        localControl: { supported: true, topology: 'shared', attachStrategy: 'provider_attach', remoteWritable: true },
       } : {}),
       backend: { session: { media: { acceptsImageInput: {
         supported: params.inputFiles !== undefined && params.providerModelImageInput !== 'unsupported',

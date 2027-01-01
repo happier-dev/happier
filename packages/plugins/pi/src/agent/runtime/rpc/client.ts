@@ -9,7 +9,8 @@ import { createJsonStreamCommandClient, type PluginProtocolClientHandle } from '
 import type { PiRpcCommandWithoutId, PiRpcResponse } from './types.js';
 
 type PiJsonStreamRpcClientParams = Readonly<{
-  handle: PluginProtocolClientHandle<'jsonStream'>;
+  handle: Pick<PluginProtocolClientHandle<'jsonStream'>, 'client' | 'dispose'>
+    & Partial<Pick<PluginProtocolClientHandle<'jsonStream'>, 'wait'>>;
   isOpeningSession?: () => boolean;
   onEvent?: (record: Readonly<Record<string, unknown>>) => void;
 }>;
@@ -61,7 +62,7 @@ export class PiRpcProcessExitError extends Error {
 export class PiRpcNegativeAcknowledgementError extends Error {
   readonly kind = 'negative_acknowledgement';
 
-  constructor(message: string) {
+  constructor(message: string, readonly busy = false) {
     super(message);
     this.name = 'PiRpcNegativeAcknowledgementError';
   }
@@ -145,6 +146,7 @@ export function createPiJsonStreamRpcClient(params: PiJsonStreamRpcClientParams)
 
   return {
     async send(command, responseTimeout = 30_000) {
+      if (!params.handle.wait && responseTimeout === null) responseTimeout = 30_000;
       const value = await commands.request(command, responseTimeout === null ? undefined : {
         afterMs: typeof responseTimeout === 'number' ? responseTimeout : responseTimeout.afterMs,
         errorMessage: `Pi ${command.type} command timed out`,
@@ -152,7 +154,9 @@ export function createPiJsonStreamRpcClient(params: PiJsonStreamRpcClientParams)
       });
       const response = isRecord(value) ? readResponse(value) : null;
       if (!response) throw new Error('Pi RPC returned an invalid response');
-      if (!response.success) throw new PiRpcNegativeAcknowledgementError(response.error ?? 'Pi RPC command failed');
+      if (!response.success) {
+        throw new PiRpcNegativeAcknowledgementError(response.error ?? 'Pi RPC command failed', !params.handle.wait && isRecord(response.data) && response.data.disposition === 'busy');
+      }
       return response;
     },
     async write(record) {

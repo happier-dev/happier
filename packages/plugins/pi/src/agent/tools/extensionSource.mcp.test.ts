@@ -144,10 +144,11 @@ describe('Pi extension user MCP', () => {
       const tool = tools[0]!;
       await expect(tool.execute('denied', { text: 'denied' }, undefined, undefined,
         { cwd: root, ui: { confirm: async () => false } })).rejects.toThrow(/denied/i);
-      const prompts: string[] = [];
+      const prompts: Array<{ title: string; message: string }> = [];
       const result = await tool.execute('allowed', { text: 'hello' }, undefined, undefined,
-        { cwd: root, ui: { confirm: async title => { prompts.push(title); return true; } } });
-      expect(prompts).toHaveLength(1);
+        { cwd: root, ui: { confirm: async (title, message) => { prompts.push({ title, message }); return true; } } });
+      expect(prompts).toEqual([{ title: 'happier:mcp-approval:allowed', message: expect.stringContaining('fixture / echo') }]);
+      expect(prompts[0]?.message).toContain('"text": "hello"');
       expect(result).toMatchObject({ content: [{ type: 'text', text: 'user:hello' }], details: { structuredContent: { calls: 1 } } });
       const cancelled = new AbortController();
       cancelled.abort();

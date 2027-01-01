@@ -23,7 +23,8 @@ function awaitsProcessResult(error: unknown): boolean {
 
 /** Correlate `{type, id}` commands with native `{type: 'response', id}` records. */
 export function createJsonStreamCommandClient(input: Readonly<{
-  handle: PluginProtocolClientHandle<'jsonStream'>;
+  handle: Pick<PluginProtocolClientHandle<'jsonStream'>, 'client'>
+    & Partial<Pick<PluginProtocolClientHandle<'jsonStream'>, 'wait'>>;
   readExitError(result: PluginProcessResult): Error;
   onExit?(): void;
   onEvent?(record: Readonly<Record<string, unknown>>): void;
@@ -56,12 +57,14 @@ export function createJsonStreamCommandClient(input: Readonly<{
       input.onEvent?.(record);
     }
   });
-  void input.handle.wait().then(result => {
+  void input.handle.wait?.().then(result => {
     close(input.readExitError(result), false);
     input.onExit?.();
   }).catch(error => close(error instanceof Error ? error : new Error(String(error)), true));
-  void input.handle.client.closed?.catch(error => {
-    if (!awaitsProcessResult(error)) {
+  void input.handle.client.closed?.then(() => {
+    if (!input.handle.wait) close(new Error('Plugin JSON stream closed'), true);
+  }, error => {
+    if (!input.handle.wait || !awaitsProcessResult(error)) {
       close(error instanceof Error ? error : new Error(String(error)), true);
     }
   });
@@ -88,7 +91,7 @@ export function createJsonStreamCommandClient(input: Readonly<{
       try {
         await input.handle.client.write({ ...command, id });
       } catch (error) {
-        if (!awaitsProcessResult(error)) {
+        if (!input.handle.wait || !awaitsProcessResult(error)) {
           settle(id, { error });
           return await response;
         }
