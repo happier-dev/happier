@@ -22,7 +22,7 @@ import { readsOnlyNamedContentV1 } from '../../../auth/restrictedMachineCredenti
 import { RpcError } from '../../../rpc/errors.js';
 import { invokeHostReviewedChildV1 } from '../deploymentRoleChild.js';
 import type { HostReviewedParentV1 } from '../../approvedOperationV1.js';
-import { reviewReviewerIdentitiesForStartV1 } from '../../../reviews/reviewStart.js';
+import { isSealedLimitedTokenReviewBindingV1, reviewReviewerIdentitiesForStartV1 } from '../../../reviews/reviewStart.js';
 import { readCapturedReviewSelectedPathsV1 } from '../../../reviews/scope.js';
 import { readReviewReviewerIdentitiesV1 } from './readReviewerIdentities.js';
 import { StrictJsonValueSchema, type JsonObject } from '../../../json/strictJsonValue.js';
@@ -169,7 +169,8 @@ export async function resolveReviewProjectSourceV1(deps: ActionExecutorDeps, ctx
   executeHostChild: RoundActionInvocation['executeHostChild'], sessionStatus?: SessionStatusResult): Promise<Pick<ReviewRoundStartV1, 'projectSourceId' | 'projectOwner'>> {
   // A scoped Review carries its own data key, not custody of the requester's Project rows.
   const binding = ctx.externalActionExecutionAuthorization?.binding;
-  if (binding?.restrictedReviewStartCodec) return {};
+  // A limited token on an encrypted Account has no key for the Project list either.
+  if (binding?.restrictedReviewStartCodec || !sessionId && isSealedLimitedTokenReviewBindingV1(binding)) return {};
   // Home named the Project of this folder with the start. Without one the Review goes on without a Project.
   const readsOnlyNamed = binding !== undefined && readsOnlyNamedContentV1(binding);
   if (readsOnlyNamed && !sessionId) return binding.reviewProjectSourceId ? { projectSourceId: binding.reviewProjectSourceId } : {};

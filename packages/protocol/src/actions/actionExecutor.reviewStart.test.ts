@@ -134,6 +134,25 @@ describe('createActionExecutor (review.start)', () => {
     expect(projectWorkspaceRefs).not.toHaveBeenCalled();
   });
 
+  it('starts a limited token’s Review on an encrypted Account whose saved Projects the token can’t open', async () => {
+    const records = createInMemoryReviewRecordPortV1();
+    const binding = { accountId: 'owner', principalId: 'owner', custodianAccountId: 'owner', credentialId: 'token',
+      grant: { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: ['review.start', 'review.get'] } },
+      serverIdentityId: 'home', machineId: 'machine-1', installationId: 'installation', actionId: 'review.start', requestId: 'token-review',
+      requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: 'machine-1' }, accountEncryptionMode: 'e2ee' } as const;
+    const executor = createActionExecutor({ reviewRecords: () => records, actionAutomations: createEmptyActionAutomationPortV1(),
+      projectWorkspaceRefs: async () => { throw new Error('project_account_row_invalid'); },
+      executionRunCheckProtocolV2: async () => ({ ok: true }),
+      reviewEnginesList: async () => ({ items: [{ value: 'codex', label: 'Codex' }] }),
+      executionRunStart: async () => ({ runId: 'run', callId: 'call', sidechainId: 'call' }),
+    } as ActionExecutorDeps);
+    const result = await executor.execute('review.start', { target: { kind: 'detached' }, cwd: '/repo',
+      scope: 'repository', instructions: 'Review.', reviewers: [{ kind: 'engine', engineId: 'codex' }] }, { surface: 'api', serverId: 'home',
+      executionRunTargetMachineId: 'machine-1', externalActionTarget: binding.target,
+      externalActionExecutionAuthorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'signed', binding }) });
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { results: [{ ok: true }] } });
+  });
+
   it.each(['native', 'workflow'] as const)('retains the Project association read cause before %s Review admission', async mode => {
     const failureCause = { phase: 'session.project_context.read', errorClass: 'HttpStatusError',
       errorCode: 'storage_unavailable', httpStatus: 503 } as const;
