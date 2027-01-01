@@ -485,7 +485,7 @@ import { parseInputTypeOptionsSourceId } from '../inputs/inputTypes.js';
 import { readInputFieldOptionsSourceId } from '../inputs/inputTypeRuntime.js';
 import { MACHINE_PRESET_PREPARE_ACTION_ID_V1 } from '../machines/managed/machinePresetActionIdsV1.js';
 import { readUnattendedPresetPreparationEvidenceV1 } from './managedPresetPreparationApproval.js';
-import { isSharedRequesterActionV1, isSignedCliMachineGrantReviewInvocationV1, readActionApprovalDeciderRequirement, readReviewAnswerRunUpdateV1, readSideChatUiApprovalRoute, readExternalActionRequesterPolicy, readWorkflowTokenApprovalSurface, resolveActionApprovalRouting, type ActionApprovalPolicyScopeV1, type ActionApprovalRoutingDecision } from './actionApprovalPolicy.js';
+import { isOwnUiInvocation, isSharedRequesterActionV1, isSignedCliMachineGrantReviewInvocationV1, readActionApprovalDeciderRequirement, readReviewAnswerRunUpdateV1, readSideChatUiApprovalRoute, readExternalActionRequesterPolicy, readWorkflowTokenApprovalSurface, resolveActionApprovalRouting, type ActionApprovalPolicyScopeV1, type ActionApprovalRoutingDecision } from './actionApprovalPolicy.js';
 import { readActionCallerLedSubtreeSessionIds } from './executor/sessionLedSubtree.js';
 import { resolveApprovalRequestApproveAdmission, readPluginInstallApprovalPendingReview, type PluginInstallApprovalPendingReview } from './actionApprovalPresentation.js';
 import { resolveRequestedSessionModeId } from './sessionModeIds.js';
@@ -5962,7 +5962,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         ? normalizeId(ctx.defaultSessionId) && normalizeId(ctx.defaultSessionId) === resolveSessionIdFromInput(admittedInput, ctx)
           ? 'safe' as const : 'danger' as const
         : ctx.surface === 'mcp' ? 'danger' as const : undefined
-      : !existingAdmission && actionId === 'session.manager.set'
+      : !existingAdmission && actionId === 'session.manager.set' && !isOwnUiInvocation(actionId, ctx)
       ? isAgentCaller(ctx)
         && (normalizeId(ctx.defaultSessionId) === String(readRecord(admittedInput).sessionId)
           || (await readActionCallerLedSubtreeSessionIds(deps, ctx, undefined, [String(readRecord(admittedInput).sessionId)]))?.has(String(readRecord(admittedInput).sessionId)))

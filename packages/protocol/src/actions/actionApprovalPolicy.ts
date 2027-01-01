@@ -177,7 +177,7 @@ export function originalPersonAwaitsLiveResult(spec: ActionSpec, ctx: ActionExec
     || usesMountedHostedUiDirectDefault(spec, ctx, input);
 }
 
-function isOwnUiInvocation(actionId: ActionSettingsActionId, ctx?: ApprovalInvocationContext | null): boolean {
+export function isOwnUiInvocation(actionId: ActionSettingsActionId, ctx?: ApprovalInvocationContext | null): boolean {
   return ctx?.surface === 'ui' && ctx.callerSurface !== 'foreign_session_html' && isOwnPersonInvocation(actionId, ctx);
 }
 

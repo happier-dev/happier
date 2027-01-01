@@ -90,7 +90,7 @@ const { WorkspaceRouteBody } = await import('@/app/(app)/session-folder/[folderI
 it.each([
     'work controls', 'a new send beside a failure', 'another lead', 'Board menu', 'a question', 'starts a new lead and retries a refusal', 'shows the start failure before adoption', 'opens New Session without saved placement',
     'starts on the computer with the Project when nothing else is chosen', 'opens New Session when that computer is gone',
-    'gives the rest to the lead it already has',
+    'gives the rest to the lead it already has', 'puts twenty Sessions under a lead with one press',
 ] as const)(
     'opens independent folder work and exercises %s', async (scenario) => {
     const phoneScenario = scenario !== 'work controls' && scenario !== 'a new send beside a failure';
@@ -98,7 +98,12 @@ it.each([
     const inProject = computerGone || scenario === 'starts on the computer with the Project when nothing else is chosen';
     const hasLead = scenario === 'gives the rest to the lead it already has';
     const rejectsStart = scenario === 'shows the start failure before adoption';
-    const leading = scenario === 'starts a new lead and retries a refusal' || rejectsStart || inProject || hasLead;
+    const leadsTwenty = scenario === 'puts twenty Sessions under a lead with one press';
+    const leading = scenario === 'starts a new lead and retries a refusal' || rejectsStart || inProject || hasLead || leadsTwenty;
+    const actionsSettingsV1 = { v: 1 as const, approvalWaivedSurfaces: {
+        [SESSION_SPAWN_NEW_ACTION_ID_V1]: ['ui' as const],
+        ...(leadsTwenty ? {} : { 'session.manager.set': ['ui' as const] }),
+    } };
     const currentLeads = new Map<string, string>();
     const relationWrites: string[] = [];
     const births: unknown[] = [];
@@ -109,7 +114,7 @@ it.each([
     const serverIdentityId = phoneScenario ? 'srv_work_folder_lead' : 'srv_work_folder';
     const accountId = phoneScenario ? 'folder-lead-account' : 'folder-account';
     const machine = createMachineFixture({ id: 'lead-machine', active: true, activeAt: Date.now() });
-    let refuse = !hasLead;
+    let refuse = !hasLead && !leadsTwenty;
     const projectRefs = () => [{ id: 'shop', serverId, projectKey: 'shop', machineId: computerGone ? 'gone' : machine.id, rootPath: '/work', createdAtMs: 1 }];
     const spawn = leading ? await createExternalActionAccountHttpBoundary({
         serverUrl, serverIdentityId, accountId, machineId: machine.id, machine,
@@ -142,10 +147,7 @@ it.each([
             if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
             if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
             if (path === '/v2/account/settings') return Response.json(leading
-                ? { content: { t: 'plain', v: { actionsSettingsV1: { v: 1, approvalWaivedSurfaces: {
-                    [SESSION_SPAWN_NEW_ACTION_ID_V1]: ['ui'],
-                    'session.manager.set': ['ui'],
-                } } } }, version: 2 } : { content: null, version: 0 });
+                ? { content: { t: 'plain', v: { actionsSettingsV1 } }, version: 2 } : { content: null, version: 0 });
             if (spawn) {
                 if (path === '/v1/features' || path === '/v1/features/authenticated') {
                     return Response.json(createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId } } }));
@@ -206,7 +208,7 @@ it.each([
     const initial = storage.getState();
     const serverId = home.serverId;
     const now = Date.now();
-    sessions = Array.from({ length: phoneScenario ? 3 : 12 }, (_, index) => {
+    sessions = Array.from({ length: leadsTwenty ? 20 : phoneScenario ? 3 : 12 }, (_, index) => {
         const id = `member-${index}`;
         return createSessionFixture({
             id, serverId, createdAt: now - index, runtimePlacement: { kind: 'home' },
@@ -253,10 +255,7 @@ it.each([
                 lastUsedBackendTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } });
             await storage.getState().activateSettingsScope({ serverId, accountId });
             if (inProject) applyProjectAccountRowsFixture(storage, { workspaceRefs: projectRefs() });
-            storage.getState().applySettingsLocal({ actionsSettingsV1: { v: 1, approvalWaivedSurfaces: {
-                [SESSION_SPAWN_NEW_ACTION_ID_V1]: ['ui'],
-                'session.manager.set': ['ui'],
-            } } });
+            storage.getState().applySettingsLocal({ actionsSettingsV1 });
         }
         publishMembers(ids, 1);
     });
@@ -279,7 +278,9 @@ it.each([
         const first = screen;
         await vi.waitFor(() => {
             expect(first.getTextContent()).toContain(title);
-            expect(first.findByTestId(phoneScenario ? 'session-work-wide-list' : 'session-work-board:column:working')).toBeTruthy();
+            const ready = leadsTwenty ? 'folder-work-lead'
+                : phoneScenario ? 'session-work-wide-list' : 'session-work-board:column:working';
+            expect(first.findByTestId(ready)).toBeTruthy();
         });
         if (scenario === 'starts on the computer with the Project when nothing else is chosen') {
             await first.pressByTestIdAsync('folder-work-lead');
@@ -319,6 +320,18 @@ it.each([
             expect(relationWrites).toEqual([]);
             expect(requestPaths.some(path => path.endsWith('/manager/options'))).toBe(false);
             expect(first.findByTestId('folder-work-lead')).toBeTruthy();
+            return;
+        }
+        if (leadsTwenty) {
+            const questions = vi.mocked(Modal.show).mock.calls.length;
+            await first.pressByTestIdAsync('folder-work-lead');
+            await vi.waitFor(() => {
+                expect(births).toHaveLength(1);
+                expect(vi.mocked(Modal.show)).toHaveBeenCalledTimes(questions);
+                expect(relationWrites.toSorted()).toEqual(ids.toSorted());
+                expect([...currentLeads.values()]).toEqual(Array.from({ length: 20 }, () => 'new-lead'));
+                expect(first.getTextContent()).toContain('stepIn.show.ledBy(20, Codex)');
+            });
             return;
         }
         if (leading) {

@@ -58,6 +58,44 @@ describe('session.update.post', () => {
 });
 
 describe('session.manager.set', () => {
+  it.each([
+    { mode: 'default', settings: {}, outcome: { ok: true, result: { ok: true } }, questions: 0 },
+    { mode: 'Ask', settings: { approvalRequiredSurfaces: ['ui'] }, outcome: { ok: false, errorCode: 'approval_canceled' }, questions: 1 },
+    { mode: 'Off', settings: { disabledSurfaces: ['ui'] }, outcome: { ok: false, errorCode: 'action_disabled' }, questions: 0 },
+  ])('honors $mode for a present person pressing the App control', async ({ settings, outcome, questions }) => {
+    const confirm = vi.fn(async () => false);
+    const sessionManagerSet = vi.fn<NonNullable<ActionExecutorDeps['sessionManagerSet']>>(async request => ({
+      ok: true, sessionId: request.sessionId, managerSessionId: request.managerSessionId, attachedAt: 1,
+    }));
+    const executor = createTransportExecutor({ presentUserActionConfirmation: confirm, sessionManagerSet });
+    const result = await executor.execute('session.manager.set', input, {
+      surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+      actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, actions: { 'session.manager.set': settings } }),
+    });
+    expect(confirm).toHaveBeenCalledTimes(questions);
+    expect(result).toMatchObject(outcome);
+    if (questions) expect(confirm).toHaveBeenCalledWith(expect.objectContaining({ actionId: 'session.manager.set', input }));
+    expect(sessionManagerSet).toHaveBeenCalledTimes(outcome.ok ? 1 : 0);
+  });
+
+  it.each([
+    { surface: 'cli', authority: 'account_automation' },
+    { surface: 'mcp', authority: 'account_automation' },
+    { surface: 'voice', authority: 'present_user' },
+    { surface: 'agent', authority: 'account_automation', defaultSessionId: 'unrelated' },
+  ] as const)('still requests approval on $surface outside a led subtree', async caller => {
+    const sessionManagerSet = vi.fn<NonNullable<ActionExecutorDeps['sessionManagerSet']>>();
+    const executor = createTransportExecutor({
+      sessionManagerSet,
+      approvalsCreate: async () => ({ artifactId: 'manager-approval' }),
+    });
+    await expect(executor.execute('session.manager.set', input, {
+      ...caller, serverId: 'home', serverIdentityId: 'srv_home', runtimeAccountId: 'account',
+      actionRequestId: 'manager-request', actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, actions: {} }),
+    })).resolves.toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId: 'manager-approval' } });
+    expect(sessionManagerSet).not.toHaveBeenCalled();
+  });
+
   it('keeps a committed relation successful while source-key preparation waits', async () => {
     const committed = { ok: true, sessionId: 'worker', managerSessionId: 'lead', attachedAt: 1,
       sourceKeyPreparation: { kind: 'waiting', reason: 'source_key_unavailable' } } as const;
