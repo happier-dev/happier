@@ -16,7 +16,7 @@ import {
   DEPLOYMENT_ENVIRONMENT_MOVE_TO_REPOSITORY_ACTION_ID_V1, DEPLOYMENT_PREPARE_ACTION_ID_V1,
   DEPLOYMENT_ENVIRONMENT_MAINTENANCE_SET_ACTION_ID_V1,
   DEPLOYMENT_CANCEL_ACTION_ID_V1, DEPLOYMENT_OBSERVATION_GET_ACTION_ID_V1,
-  DEPLOYMENT_HEALTH_CURRENT_ACTION_ID_V1, DEPLOYMENT_LOGS_READ_ACTION_ID_V1,
+  DEPLOYMENT_HEALTH_CURRENT_ACTION_ID_V1, DEPLOYMENT_LOGS_READ_ACTION_ID_V1, DEPLOYMENT_RECEIPT_OBSERVE_ACTION_ID_V1,
   DEPLOYMENT_PUBLISH_PREPARE_ACTION_ID_V1, DEPLOYMENT_RESTART_ACTION_ID_V1, DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1,
   DEPLOYMENT_TEARDOWN_ACTION_ID_V1, DEPLOYMENT_TEMPLATE_INSTANTIATE_ACTION_ID_V1,
   isDeploymentAccountMachineTransportActionIdV1, isDeploymentActionIdV1,
@@ -943,6 +943,10 @@ export const DEPLOYMENT_HOSTED_BUILD_LOG_READ_HTTP_TRANSPORT_V1 = {
   method: 'POST', path: '/v1/deployments/environments/:environmentId/receipts/:deploymentId/logs', preservePathFieldsInBody: true,
 } as const;
 
+export const DEPLOYMENT_HOSTED_RECEIPT_OBSERVE_HTTP_TRANSPORT_V1 = {
+  method: 'POST', path: '/v1/deployments/environments/:environmentId/receipts/:deploymentId/observe', preservePathFieldsInBody: true,
+} as const;
+
 /** Selects the HTTP transport after placement has selected Home. */
 export function resolveDeploymentHomeHttpTransportV1(
   actionId: string,
@@ -951,6 +955,7 @@ export function resolveDeploymentHomeHttpTransportV1(
   if (serverTransport) return serverTransport;
   if (actionId === DEPLOYMENT_OBSERVATION_GET_ACTION_ID_V1) return DEPLOYMENT_HOSTED_VARIABLES_READ_HTTP_TRANSPORT_V1;
   if (actionId === DEPLOYMENT_LOGS_READ_ACTION_ID_V1) return DEPLOYMENT_HOSTED_BUILD_LOG_READ_HTTP_TRANSPORT_V1;
+  if (actionId === DEPLOYMENT_RECEIPT_OBSERVE_ACTION_ID_V1) return DEPLOYMENT_HOSTED_RECEIPT_OBSERVE_HTTP_TRANSPORT_V1;
   return undefined;
 }
 
@@ -1635,6 +1640,7 @@ export async function resolveDeploymentEnvironmentExecutionPlacementV1(
     const observation = actionId === DEPLOYMENT_OBSERVATION_GET_ACTION_ID_V1 ? readRecord(input) : undefined;
     const logs = actionId === DEPLOYMENT_LOGS_READ_ACTION_ID_V1 ? readRecord(input) : undefined;
     if (actionId === DEPLOYMENT_CANCEL_ACTION_ID_V1 || actionId === DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1
+      || actionId === DEPLOYMENT_RECEIPT_OBSERVE_ACTION_ID_V1
       || actionId === DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1 && isDeploymentVariableOnlyBindingPatchV1(input)
       || logs?.kind === 'build' && !authoredMachineId && logs.installationId === undefined
       || observation?.variables === true && observation.deploymentId === undefined && observation.live === undefined) {

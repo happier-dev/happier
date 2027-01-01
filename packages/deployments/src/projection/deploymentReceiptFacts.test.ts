@@ -456,7 +456,10 @@ describe('receipt facts', () => {
     });
 
     it('reopens hosted rollback by exact provider deployment when the branch has no captured SHA', () => {
-        const runtime = createDeploymentTargetLinkHeaderV1({ activeDeploymentId: 'serving' });
+        const former = createDeploymentTargetLinkHeaderV1({ id: 'former-link' });
+        const runtime = createDeploymentTargetLinkHeaderV1({
+            activeDeploymentId: 'serving', predecessorTargetLinkId: former.id,
+        });
         const release = (id: string, requestedAtMs: number, providerDeploymentId: string,
             overrides: Parameters<typeof createDeploymentReceiptHeaderV1>[0] = {}) => {
             const receipt = createDeploymentReceiptDetailV1();
@@ -485,7 +488,7 @@ describe('receipt facts', () => {
         const read = (viewed: typeof prior, history: readonly (typeof prior)[]) =>
             projectDeploymentReceiptFactsV1(viewed, { receipt: viewed.deployment,
                 items: history.map(row => projectOpenedDeploymentHistoryEntryV1(row, 'Site')),
-                complete: true, runtime, targetLinks: [runtime], retainPreviousDeployments: 0 });
+                complete: true, runtime, controllerMachineId: null, targetLinks: [runtime, former], retainPreviousDeployments: 0 });
         const target = { deploymentId: prior.deployment.id, revision: null, hostedPrior: {
             environmentId: prior.deployment.environmentId, deploymentId: prior.deployment.id,
             expectedRevision: prior.deployment.revision, providerDeploymentId: 'dpl_prior',
@@ -506,6 +509,13 @@ describe('receipt facts', () => {
         expect(read(retry, [laterServing, retry, prior]).servingVersion).toMatchObject({
             deploymentId: laterServing.deployment.id, revision: null, requestedAtMs: laterServing.deployment.requestedAtMs,
         });
+        const earlierLink = release('earlier-link', 2500, 'dpl_earlier', { targetLinkId: former.id });
+        earlierLink.content.sourceIntent = { ...earlierLink.content.sourceIntent!, commitSha: 'a'.repeat(40) };
+        expect(read(serving, [serving, earlierLink, prior]).retainedRollbackTarget).toEqual(target);
+        expect(read(serving, [serving, earlierLink])).toMatchObject({
+            previousVersion: { deploymentId: earlierLink.deployment.id }, retainedRollbackTarget: null,
+        });
+        expect(read(earlierLink, [serving, earlierLink, prior]).retainedRollbackTarget).toBeNull();
         expect(read(serving, [serving, release('duplicate', 2000, 'dpl_serving')]).retainedRollbackTarget).toBeNull();
         expect(read(serving, [serving, release('elsewhere', 2000, 'dpl_elsewhere', {
             targetLinkId: 'other-link',

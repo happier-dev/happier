@@ -6,9 +6,10 @@ import { registerDeploymentAppEnrollmentRoute } from './deploymentAppEnrollmentR
 import { DeploymentEnvironmentCreateAdmissionInputV1Schema } from '@happier-dev/protocol/deployments/deploymentEnvironmentCreateV1';
 import { z } from 'zod/mini';
 import { readHostedDeploymentBuildLogs } from '@/app/deployments/hostedDeploymentBuildLogs';
+import { observeHostedDeploymentReceipt } from '@/app/deployments/hostedDeploymentReceiptRead';
 import { readHostedDeploymentVariables, setHostedDeploymentVariables } from '@/app/deployments/hostedDeploymentVariables';
 import { DeploymentApprovalEnvironmentInputV1Schema, DeploymentApprovalEnvironmentResultV1Schema } from '@happier-dev/protocol/deployments/deploymentApprovalScopeV1';
-import { isDeploymentApprovalMetadataPreparationActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DEPLOYMENT_RECEIPT_OBSERVE_ACTION_ID_V1, isDeploymentApprovalMetadataPreparationActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { ActionOperationAddressV1Schema } from '@happier-dev/protocol/actions/specs/actionOperations';
 import { ActionOperationCancelV1ResponseSchema } from '@happier-dev/protocol/actions/operations/v1';
 import { DEPLOYMENT_PENDING_OPERATION_CANCEL_HTTP_PATH_V1 } from '@happier-dev/protocol/deployments/deploymentPendingAdmissionV1';
@@ -24,7 +25,7 @@ import {
     DeploymentTelemetryAssignmentsInputV1Schema, DeploymentTelemetryAssignmentsV1Schema,
     DEPLOYMENT_RECEIPTS_READ_BATCH_HTTP_PATH_V1, DeploymentReceiptReadBatchInputV1Schema, DeploymentReceiptReadBatchResultV1Schema,
 } from '@happier-dev/protocol';
-import { DEPLOYMENT_HOSTED_BUILD_LOG_READ_HTTP_TRANSPORT_V1, DEPLOYMENT_HOSTED_VARIABLES_READ_HTTP_TRANSPORT_V1, DeploymentDeployStorageInputV1Schema, DeploymentRollbackStorageInputV1Schema, DeploymentHostedTargetLinkInputV1Schema,
+import { DEPLOYMENT_HOSTED_BUILD_LOG_READ_HTTP_TRANSPORT_V1, DEPLOYMENT_HOSTED_RECEIPT_OBSERVE_HTTP_TRANSPORT_V1, DEPLOYMENT_HOSTED_VARIABLES_READ_HTTP_TRANSPORT_V1, DeploymentDeployStorageInputV1Schema, DeploymentRollbackStorageInputV1Schema, DeploymentHostedTargetLinkInputV1Schema,
     DeploymentTargetLinkInputV1Schema, DeploymentTargetLinkStorageInputV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { DeploymentEnvironmentTemplateSetInputV1Schema, DeploymentEnvironmentBackupSetInputV1Schema } from '@happier-dev/deployments/contracts/v1';
 import { DeploymentHostedBrokerVariablesReadInputV1Schema, DeploymentHostedBindingsSetStorageInputV1Schema, DeploymentBindingsSetStorageInputV1Schema, DeploymentEnvironmentUpdateStorageInputV1Schema } from '@happier-dev/protocol/deployments/deploymentStorageInputsV1';
@@ -372,6 +373,17 @@ export function registerDeploymentRoutes(app: Fastify, hostedAnalytics?: Pick<Re
             request.body, request.id, createRequestAbortSignal(reply));
         return reply.code(status(result)).send(result);
     });
+    app.post(DEPLOYMENT_HOSTED_RECEIPT_OBSERVE_HTTP_TRANSPORT_V1.path, {
+        preHandler: app.authenticate, attachValidation: true,
+        schema: { params: receiptParams, body: inputs[DEPLOYMENT_RECEIPT_OBSERVE_ACTION_ID_V1],
+            response: responses(z.union([outputs[DEPLOYMENT_RECEIPT_OBSERVE_ACTION_ID_V1], ActionExecuteFailureSchema])) },
+    }, async (request, reply) => {
+        if (request.validationError || request.params.environmentId !== request.body.environmentId
+            || request.params.deploymentId !== request.body.deploymentId) return reply.code(400).send(invalid);
+        const result = await observeHostedDeploymentReceipt(request.userId, readTeamOperationAuthenticationFromRequest(request),
+            request.body, request.id, createRequestAbortSignal(reply));
+        return reply.code(status(result)).send(result);
+    });
     app.get(DEPLOYMENT_HOSTED_VARIABLES_READ_HTTP_TRANSPORT_V1.path, {
         preHandler: app.authenticate, config: { allowApiToken: true }, attachValidation: true,
         schema: { params: targetParams, querystring: z.strictObject({
@@ -700,8 +712,7 @@ export function registerDeploymentRoutes(app: Fastify, hostedAnalytics?: Pick<Re
     }, async (request, reply) => {
         if (request.validationError) return reply.code(400).send(invalid);
         const result = await readDeploymentReceipt(request.userId, { ...request.query, ...request.params },
-            readTeamOperationAuthenticationFromRequest(request), request.externalActionAcceptedDeploymentRead,
-            { id: request.id, abortSignal: () => createRequestAbortSignal(reply) });
+            readTeamOperationAuthenticationFromRequest(request), request.externalActionAcceptedDeploymentRead);
         return reply.code(status(result)).send(result);
     });
     app.get('/v1/deployments/receipts/:deploymentId', { onSend: httpEntityTagOnSend, preHandler: app.authenticate, config: { allowApiToken: true }, attachValidation: true,
@@ -712,8 +723,7 @@ export function registerDeploymentRoutes(app: Fastify, hostedAnalytics?: Pick<Re
     }, async (request, reply) => {
         if (request.validationError) return reply.code(400).send(invalid);
         const result = await readDeploymentReceipt(request.userId, { ...request.query, ...request.params },
-            readTeamOperationAuthenticationFromRequest(request), request.externalActionAcceptedDeploymentRead,
-            { id: request.id, abortSignal: () => createRequestAbortSignal(reply) });
+            readTeamOperationAuthenticationFromRequest(request), request.externalActionAcceptedDeploymentRead);
         return reply.code(status(result)).send(result);
     });
 }

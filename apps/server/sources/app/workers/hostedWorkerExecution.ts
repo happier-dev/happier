@@ -5,7 +5,6 @@ import { decideHostedDataViewAlertObservation, retainHostedDataViewDeliveryInput
 import { evaluateWorkflowMetricSeries } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
 import { WorkflowMetricSeriesV1Schema, WorkflowMetricSeriesUnavailableV1Schema } from '@happier-dev/protocol/workflows/workflowMetricSeriesV1';
 import type { HostedDeploymentExecution } from '@/app/deployments/deploymentService';
-import { projectHostedDeploymentLifecycleOperands } from '@/app/deployments/hostedDeploymentOperationContract';
 import { bindPlatformDeploymentReceipt } from '@happier-dev/deployments/platform';
 import { platformTargetSupportsRole, readPlatformDeploymentTarget, runPlatformTargetRole, type PlatformDeploymentTargetKey } from './platformTargetRole';
 import {
@@ -23,7 +22,7 @@ import {
 import { isPluginError } from "@happier-dev/cli-common/plugins/errors";
 import { RAILWAY_DEPLOYMENT_TARGET_KEY_V1 } from '@happier-dev/protocol/deployments/deploymentDeployIntentV1';
 import { createFetchPluginHttpRuntime } from "@happier-dev/cli-common/plugins/http";
-import { createHostedDeploymentHttp, prepareHostedDeploymentTargetRead } from "./hostedDeploymentTargetRead";
+import { createHostedDeploymentHttp, prepareHostedDeploymentTargetRead, runHostedDeploymentLifecycle } from "./hostedDeploymentTargetRead";
 import type { TelegramHostedStatusNotice } from "@happier-dev/plugins-channel-telegram/hosted";
 import type { PluginWebhookTelegramStatusNoticeBindingV1 } from "@happier-dev/protocol/plugins/webhooks/endpointV1";
 import { inTx, type Tx } from "@/storage/inTx";
@@ -389,17 +388,11 @@ async function runHostedApiProviderLifecycle(
     signal: AbortSignal,
 ) {
     signal.throwIfAborted();
-    const target = readPlatformDeploymentTarget(job.receipt.target);
     const grant = await inTx(tx => readHostedDeploymentOperationSecretInTx(tx, job));
     if (!grant.ok) return grant;
-    signal.throwIfAborted();
-
-    const http = createHostedDeploymentHttp(target, grant.value.secretValue, globalThis.fetch);
-    const operands = projectHostedDeploymentLifecycleOperands(job.receipt.operation, {
+    return { ok: true as const, value: await runHostedDeploymentLifecycle(job.receipt.target, job.receipt.operation, {
         id: job.deploymentId, revision: job.revision, actionOperationId: job.actionOperationId,
-    }, providerDeploymentId);
-    return { ok: true as const, value: await runPlatformTargetRole(job.receipt.target, role,
-        operands, { http, signal, now: Date.now }) };
+    }, providerDeploymentId, role, grant.value.secretValue, signal) };
 }
 
 /** Observe a provider-acknowledged Brokerless deployment to its terminal state using the admitted requester secret. */

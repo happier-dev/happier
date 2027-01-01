@@ -7,7 +7,7 @@ import { createHostedDeploymentHttp } from '@/app/workers/hostedDeploymentTarget
 import { readPlatformDeploymentTarget, runPlatformTargetRole } from '@/app/workers/platformTargetRole';
 import { inTx } from '@/storage/inTx';
 import { deploymentFailure, type DeploymentAuthentication } from './deploymentAdmission';
-import { admitHostedDeploymentReceiptReadInTx } from './hostedDeploymentReceiptRead';
+import { admitHostedDeploymentBuildLogsInTx } from './hostedDeploymentReceiptRead';
 import { readDeploymentCredentialCustody } from './privateBroker/submitPrivateBrokerOperation';
 
 type Input = Extract<DeploymentLogsReadInputV1, { kind: 'build' }>;
@@ -19,7 +19,7 @@ export async function readHostedDeploymentBuildLogs(accountId: string, authentic
     }
     const { serverId, environmentId, deploymentId, cursor, ref, tail } = input;
     const role = 'logs.build';
-    const admitted = await inTx(tx => admitHostedDeploymentReceiptReadInTx(tx, accountId, authentication, input, role, requestId));
+    const admitted = await inTx(tx => admitHostedDeploymentBuildLogsInTx(tx, accountId, authentication, input, requestId));
     if (!admitted.ok) return admitted;
     const { selected, row, receipt, providerDeploymentId, environmentRevision, secret } = admitted;
     const { target, claim } = selected.target;

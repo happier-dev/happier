@@ -40,6 +40,7 @@ export type DeploymentReceiptRetainedHistoryV1 = Readonly<{
     items: DeploymentReceiptHistoryV1['items'];
     complete: boolean;
     runtime: DeploymentTargetLinkHeaderV1;
+    controllerMachineId?: string | null;
     targetLinks: readonly DeploymentTargetLinkHeaderV1[];
     retainPreviousDeployments: number;
     placement: DeploymentReceiptFactsV1['placement'];
@@ -110,9 +111,12 @@ export function projectDeploymentReceiptRetainedHistoryV1(input: DeploymentRecei
     // Without a displaced incumbent to restore, retry the same release this rollback attempted.
     const retryId = !displaced && input.receipt.state === 'failed' && input.receipt.operation === 'rollback'
         ? input.receipt.rollbackOfDeploymentId : undefined;
-    const candidate = displaced ?? (retryId !== undefined
-        ? retained.find(row => row.id === retryId)
-        : join ? undefined : usesPrevious ? previous : retained.find(row => row.id === input.receipt.id));
+    // Home accepts rollout history from the current runtime Link. Earlier Links still explain what was replaced.
+    const hosted = input.placement === 'platform' && input.controllerMachineId === null;
+    const rollbackRows = hosted ? retained.filter(row => row.targetLinkId === input.runtime.id) : retained;
+    const candidate = (hosted ? undefined : displaced) ?? (retryId !== undefined
+        ? rollbackRows.find(row => row.id === retryId)
+        : join ? undefined : usesPrevious ? rollbackRows.find(isOlder) : rollbackRows.find(row => row.id === input.receipt.id));
     const source = candidate?.source;
     const targetReceipt = candidate && openedHistoryReceipts.get(candidate);
     const providerDeploymentId = targetReceipt?.content.platform?.observation.providerDeploymentId;
@@ -121,11 +125,12 @@ export function projectDeploymentReceiptRetainedHistoryV1(input: DeploymentRecei
         ? providerDeploymentId !== activeProviderDeploymentId
         : areDeploymentSourceLabelsEqualV1(source, active?.source) === false
             || areDeploymentImageSetsDistinctV1(targetReceipt?.content.images, activeReceipt?.content.images);
-    const eligible = candidate && (source || providerDeploymentId)
+    const eligible = candidate && (hosted ? providerDeploymentId : source || providerDeploymentId)
         && (retryId !== undefined || displaced || active && candidate.id !== active.id && distinctVersion) ? candidate : null;
     const available = eligible && hasDeploymentReceiptContentV1(eligible) ? eligible : null;
     const missingContent = retryId !== undefined
-        ? !available && (candidate !== undefined || input.complete && retryId !== input.runtime.activeDeploymentId) ? retryId : undefined
+        ? !available && (candidate !== undefined || input.complete && retryId !== input.runtime.activeDeploymentId
+            && (!hosted || !retained.some(row => row.id === retryId))) ? retryId : undefined
         : eligible && !available ? eligible.id : undefined;
     const completeMachineHistory = input.placement === 'machine' && input.complete;
     const releasePruned = completeMachineHistory && released && !join && active !== undefined

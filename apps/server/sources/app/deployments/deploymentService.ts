@@ -868,7 +868,7 @@ async function transitionAdmittedDeploymentInTx(tx: Tx, actorAccountId: string, 
     let nextContent = transitionContentReference(row, input);
     if (!nextContent) return deploymentFailure('deployment_conflict');
     if (!input.contentUpdate && !hosted && row.state === input.state) return receiptResult(row, loaded.row.revision);
-    const observing = executionBinding?.actionId === DEPLOYMENT_RECEIPT_OBSERVE_ACTION_ID_V1;
+    const observing = recoveringHostedObservation || executionBinding?.actionId === DEPLOYMENT_RECEIPT_OBSERVE_ACTION_ID_V1;
     const stopping = (executionBinding?.actionId === 'deployments.cancel'
         && executionBinding.deploymentStopReceipt?.deploymentId === row.id
         || Boolean(hosted))
@@ -1026,7 +1026,8 @@ async function transitionAdmittedDeploymentInTx(tx: Tx, actorAccountId: string, 
         const content = opened.ok ? opened.content : null;
         if (content?.platform) {
             const result = hostedOutcome && 'result' in hostedOutcome ? hostedOutcome.result : null;
-            const observation = { ...result, v: 1 as const, state: input.state, observedAtMs: result?.observedAtMs ?? now.getTime(),
+            const observation = { ...result, v: 1 as const, state: recoveringHostedObservation && result ? result.state : input.state,
+                observedAtMs: result?.observedAtMs ?? now.getTime(),
                 ...(providerDeploymentId ? { providerDeploymentId } : {}) };
             const failureCause = result?.failureCause;
             const failure = hostedOutcome && 'error' in hostedOutcome ? { phase: 'observe', code: hostedOutcome.error, failureCause: hostedOutcome.failureCause }
@@ -1155,12 +1156,8 @@ async function transitionAdmittedDeploymentInTx(tx: Tx, actorAccountId: string, 
         }
     }
     await publishDeploymentChangesBatchInTx(tx, publications);
-    const result = receiptResult({ id: row.id, environmentId: row.environmentId, revision: deploymentRevision, state: input.state },
+    return receiptResult({ id: row.id, environmentId: row.environmentId, revision: deploymentRevision, state: input.state },
         environmentRevision, removeEnvironment && completeTeardown);
-    return recoveringHostedObservation
-        ? { ...result, deployment: projectDeploymentReceiptHeader({ ...row, ...nextContent,
-            state: input.state, revision: deploymentRevision, settledAt }) }
-        : result;
 }
 
 /** Only the Receipt owner can turn a committed queued operation into executable work. */
@@ -1455,22 +1452,23 @@ async function settleAdmittedHostedDeploymentInTx(tx: Tx, requesterAccountId: st
 export async function settleRecoveredHostedObservationInTx(tx: Tx, accountId: string,
     observed: Pick<DeploymentReceiptHeaderV1, 'id' | 'environmentId' | 'revision'>,
     result: Extract<HostedDeploymentOutcome, { result: unknown }>['result'],
-    state: Exclude<HostedDeploymentSettlementState, 'outcome_unknown'>,
 ) {
     await lockDeploymentEnvironmentInTx(tx, observed.environmentId);
     const row = await readDeploymentTransitionRowInTx(tx, { environmentId: observed.environmentId, deploymentId: observed.id });
     if (row?.state !== 'outcome_unknown' || row.revision !== observed.revision || !row.requestedByAccountId
-        || hostedProviderRetirementCause(row)) return;
+        || hostedProviderRetirementCause(row)) return deploymentFailure('deployment_conflict');
     const receipt = readHostedDeploymentReceipt(row.acceptedHostedOperation);
-    if (!receipt?.outcome || !('error' in receipt.outcome) || !receipt.outcome.providerDeploymentId) return;
+    if (!receipt?.outcome) return deploymentFailure('deployment_conflict');
+    const retainedId = readHostedProviderDeploymentId(receipt);
+    if (retainedId && result.providerDeploymentId !== retainedId) return deploymentFailure('deployment_conflict');
+    const state = deploymentInProgressStates().includes(result.state) ? 'outcome_unknown' : result.state;
     const { operands } = receipt.operation;
-    const committed = await transitionAdmittedDeploymentInTx(tx, accountId, row, {
+    return transitionAdmittedDeploymentInTx(tx, accountId, row, {
         kind: 'settle', state, serverId: operands.serverId, environmentId: row.environmentId,
         deploymentId: row.id, actionOperationId: row.actionOperationId, expectedRevision: row.revision,
         ...(state === 'succeeded' && row.targetLink.revision === operands.expectedTargetLinkRevision
             ? { expectedTargetLinkRevision: operands.expectedTargetLinkRevision } : {}),
     }, { acceptedExecution: null, isController: true, hosted: {
-        ...receipt, outcome: { result: { ...result, providerDeploymentId: receipt.outcome.providerDeploymentId } },
+        ...receipt, outcome: { result },
     }, recoveringHostedObservation: true });
-    if (committed.ok && 'deployment' in committed) return committed.deployment;
 }

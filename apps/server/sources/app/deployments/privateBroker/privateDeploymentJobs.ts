@@ -35,9 +35,9 @@ import { BrokerHostedPushAdmissionV1Schema, type BrokerHostedPushApprovalV1, typ
 
 import { createRequestAbortSignal } from '@/app/api/utils/createRequestAbortSignal';
 import type { OutboundIdentityFetch } from '@/app/net/outboundIdentityFetch';
-import { createHostedDeploymentHttp, prepareHostedDeploymentTargetRead } from '@/app/workers/hostedDeploymentTargetRead';
+import { createHostedDeploymentHttp, prepareHostedDeploymentTargetRead, runHostedDeploymentLifecycle } from '@/app/workers/hostedDeploymentTargetRead';
 import { isPlatformDeploymentTargetKey, platformTargetSupportsRole, readPlatformDeploymentContributionKey, readPlatformDeploymentTarget, runPlatformTargetRole } from '@/app/workers/platformTargetRole';
-import { brokerDeploymentCancelRequestV1, brokerDeploymentEffectAction, brokerDeploymentEffectInputV1, brokerDeploymentEffectResultV1, hostedDeploymentTargetKeyV1, projectHostedDeploymentLifecycleOperands } from '../hostedDeploymentOperationContract';
+import { brokerDeploymentCancelRequestV1, brokerDeploymentEffectAction, brokerDeploymentEffectInputV1, brokerDeploymentEffectResultV1, hostedDeploymentTargetKeyV1 } from '../hostedDeploymentOperationContract';
 import { DeploymentHostedBrokerTargetReadV1Schema } from '@happier-dev/protocol/deployments/deploymentTargetInspectionV1';
 import { lookupHostedNativePreviewCandidates } from '../hostedDeploymentPreviewLookup';
 import { brokerSavedSecretValue, openBrokerEntrySecret, openBrokerStoredEntrySecret, readBrokerEntryWrappingKey, type BrokerEntryKeyring } from './privateBrokerEntrySecret';
@@ -385,11 +385,10 @@ export function createPrivateDeploymentPress(store: Awaited<ReturnType<typeof co
         const { effect, operationId, providerDeploymentId } = accepted;
         const secret = await openBrokerStoredEntrySecret(settings, entry.scope, entry.envelope, brokerSavedSecretValue).catch(() => null);
         if (!secret || signal.aborted) return brokerUnavailable();
-        const http = createHostedDeploymentHttp(readPlatformDeploymentTarget(effect.target), secret, fetchProvider);
-        const operands = projectHostedDeploymentLifecycleOperands(effect,
-            { id: operationId, revision: 1, actionOperationId: operationId }, providerDeploymentId);
         try {
-            return { ok: true as const, result: await runPlatformTargetRole(effect.target, role, operands, { http, signal, now: Date.now }) };
+            const result = await runHostedDeploymentLifecycle(effect.target, effect, { id: operationId, revision: 1, actionOperationId: operationId },
+                providerDeploymentId, role, secret, signal, fetchProvider);
+            return { ok: true as const, result };
         } catch (error) {
             if (!isPluginError(error)) throw error;
             return { ...brokerFailure(error.code),

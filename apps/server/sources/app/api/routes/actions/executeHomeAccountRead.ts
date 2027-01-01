@@ -214,10 +214,9 @@ async function getHomeDeploymentEnvironment(input: unknown, request: FastifyRequ
     return deploymentReadResult(result);
 }
 
-async function getHomeDeploymentReceipt(input: unknown, request: FastifyRequest, context: ActionExecutorContext): Promise<ActionExecuteResult> {
+async function getHomeDeploymentReceipt(input: unknown, request: FastifyRequest): Promise<ActionExecuteResult> {
     const selection = DeploymentActionInputSchemasV1[DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1].parse(input);
-    const result = await readDeploymentReceipt(request.userId, selection, readTeamOperationAuthenticationFromRequest(request),
-        undefined, { id: request.id, abortSignal: () => context.signal ?? new AbortController().signal });
+    const result = await readDeploymentReceipt(request.userId, selection, readTeamOperationAuthenticationFromRequest(request));
     return deploymentReadResult(result);
 }
 

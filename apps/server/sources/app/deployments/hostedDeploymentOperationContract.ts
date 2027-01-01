@@ -1,5 +1,5 @@
 import { z } from 'zod/mini';
-import { BrokerJobV1Schema } from '@happier-dev/protocol/broker/brokerJobV1';
+import { BROKER_JOBS_PATH_V1, BrokerJobV1Schema, type BrokerJobV1 } from '@happier-dev/protocol/broker/brokerJobV1';
 import { DeploymentRevisionV1Schema } from '@happier-dev/protocol/deployments/deploymentIdentifiersV1';
 import { bindPlatformDeploymentReceipt } from '@happier-dev/deployments/platform';
 
@@ -11,6 +11,7 @@ import {
 } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
 
 import { isPlatformDeploymentTargetKey, type PlatformDeploymentTargetKey } from '@/app/workers/platformTargetRole';
+import { submitPrivateBrokerRequest } from './privateBroker/submitPrivateBrokerOperation';
 
 const receiptFields = { deploymentId: true, expectedDeploymentRevision: true } as const;
 const legacyCredentialRef = z.optional(DeploymentTargetDeployInputV1Schema.shape.credentialRef);
@@ -43,10 +44,22 @@ export const brokerDeploymentEffectResultV1 = z.strictObject({ ok: z.literal(tru
 export function projectHostedDeploymentLifecycleOperands(
     effect: z.output<typeof hostedDeploymentOperationV1>,
     receipt: Parameters<typeof bindPlatformDeploymentReceipt>[1],
-    providerDeploymentId: string,
+    providerDeploymentId: string | undefined,
 ) {
     const base = effect.role === 'deploy'
         ? (({ sourceIntent: _sourceIntent, sourceMethod: _sourceMethod, ...rest }) => rest)(effect.operands)
         : (({ priorDeployment: _priorDeployment, ...rest }) => rest)(effect.operands);
-    return { ...bindPlatformDeploymentReceipt(base, receipt), operation: effect.role, providerDeploymentId };
+    return { ...bindPlatformDeploymentReceipt(base, receipt), operation: effect.role,
+        ...(providerDeploymentId !== undefined ? { providerDeploymentId } : {}) };
+}
+
+/** Read the original admitted deployment without opening its credential at the Home. */
+export function observePrivateDeploymentJob(job: BrokerJobV1 | Readonly<{ operationId: string }>, signal: AbortSignal) {
+    if ('press' in job) {
+        return submitPrivateBrokerRequest(BROKER_JOBS_PATH_V1, job, brokerDeploymentEffectResultV1, signal,
+            process.env, new URLSearchParams({ observe: '1' }));
+    }
+    return submitPrivateBrokerRequest(BROKER_JOBS_PATH_V1, {
+        kind: 'deployment.push', operationId: job.operationId, observe: true,
+    }, brokerDeploymentEffectResultV1, signal);
 }

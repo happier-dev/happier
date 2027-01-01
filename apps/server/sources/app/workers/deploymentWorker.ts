@@ -12,7 +12,7 @@ import { VERCEL_DEPLOYMENT_PLUGIN_ID_V1 } from '@happier-dev/protocol/deployment
 import { claimHostedDeploymentInTx, isHostedDeploymentExecutionActiveInTx, recoverStaleHostedDeploymentInTx, settleHostedDeploymentInTx,
     acknowledgeHostedProviderInTx, claimHostedProviderObservationInTx, deferHostedProviderObservationInTx, readHostedProviderPendingPage,
     readNextHostedProviderObservationAt, readHostedRecoveryCandidates, readNextHostedRecoveryStartAfter, type HostedDeploymentExecution } from '@/app/deployments/deploymentService';
-import { brokerDeploymentEffectResultV1 } from '@/app/deployments/hostedDeploymentOperationContract';
+import { brokerDeploymentEffectResultV1, observePrivateDeploymentJob } from '@/app/deployments/hostedDeploymentOperationContract';
 import { deploymentWriteIsolationLevel } from '@/app/deployments/deploymentEnvironmentService';
 import { readDeploymentCredentialCustody, submitPrivateBrokerOperation, submitPrivateBrokerRequest } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
 
@@ -196,19 +196,18 @@ async function runClaimedObservation(
     const observeSignal = AbortSignal.any([signal, AbortSignal.timeout(executionTimeoutMs)]);
     const { brokerJob: generalJob, brokerCancelJob, brokerPush } = claimed.execution.receipt;
     const cancelJob = claimed.cancel ? brokerCancelJob : undefined;
-    if (generalJob || claimed.brokerRequest || brokerPush) {
+    const job = generalJob ?? brokerPush;
+    if (job || claimed.brokerRequest) {
         const path = claimed.cancel
             ? DEPLOYMENT_BROKER_PRIVATE_CANCEL_HTTP_PATH_V1
             : DEPLOYMENT_BROKER_PRIVATE_OBSERVE_HTTP_PATH_V1;
-        const observed = brokerPush
+        const observed = brokerPush && claimed.cancel
             ? await submitPrivateBrokerRequest(BROKER_JOBS_PATH_V1, {
-                kind: 'deployment.push', operationId: brokerPush.operationId,
-                ...(claimed.cancel ? { cancel: true } : { observe: true }),
+                kind: 'deployment.push', operationId: brokerPush.operationId, cancel: true,
             }, brokerDeploymentEffectResultV1, observeSignal)
             : cancelJob
             ? await submitPrivateBrokerRequest(BROKER_JOBS_PATH_V1, { job: cancelJob, original: generalJob }, brokerDeploymentEffectResultV1, observeSignal)
-            : generalJob ? await submitPrivateBrokerRequest(BROKER_JOBS_PATH_V1, generalJob, brokerDeploymentEffectResultV1, observeSignal,
-                process.env, new URLSearchParams({ observe: '1' }))
+            : job ? await observePrivateDeploymentJob(job, observeSignal)
             : await submitPrivateBrokerRequest(path,
                 { effect: claimed.brokerRequest, providerDeploymentId: claimed.providerDeploymentId },
                 PrivateBrokerEffectResultV1Schema, observeSignal);

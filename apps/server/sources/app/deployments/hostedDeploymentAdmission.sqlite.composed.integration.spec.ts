@@ -7,7 +7,7 @@ import type { FastifyReply } from 'fastify';
 import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished, vi, beforeEach } from 'vitest';
 
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/actionInputApprovalDigestV1';
-import { BrokerJobV1Schema, createBrokerPressSigningInputV1, type BrokerPressV1 } from '@happier-dev/protocol/broker/brokerJobV1';
+import { BROKER_JOBS_PATH_V1, BrokerJobV1Schema, createBrokerPressSigningInputV1, type BrokerPressV1 } from '@happier-dev/protocol/broker/brokerJobV1';
 import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { createAccountEncryptionCurrentnessFixtureForCredentials } from '../../../../ui/sources/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { isPlainArtifactDataKeyBytes, openArtifactStoredContentBytes } from '@/app/artifacts/artifactStoredContent';
@@ -134,13 +134,13 @@ import { createDaemonApprovalExecutionAuthorizationPreparer } from '../../../../
 import { createDaemonApprovalExecutionOriginCurrentness } from '../../../../cli/src/daemon/externalActions/daemonExternalActionTargetResolver';
 import { createArtifact } from '@/app/artifacts/artifactWriteService';
 import { readArtifactForCallerInTx } from '@/app/artifacts/artifactAccessService';
-import { claimHostedDeploymentInTx } from '@/app/deployments/deploymentService';
+import { claimHostedDeploymentInTx, recordAdmittedBrokerHostedPush } from '@/app/deployments/deploymentService';
 import { createHostedDeploymentStoredContentInTx } from '@/app/deployments/deploymentStoredContent';
 import { DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { encodeSensitiveContentForAtRestStorage } from '@/app/encryption/sensitiveContentAtRestStorage';
 import { countAccountManagedServersInTx } from '@/app/plans/accountPlanEntitlement';
 import { createProjectSourceInTx, deleteProjectSourceInTx, updateProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
-import { readHostedDeploymentReceipt } from './deploymentHostedOperation';
+import { readHostedDeploymentReceipt, readHostedProviderDeploymentId } from './deploymentHostedOperation';
 import { startDeploymentWorker } from '@/app/workers/deploymentWorker';
 import { startGrowthWorker } from '@/app/workers/growthWorker';
 import { runAutomationScheduleWorkerPass } from '@/app/automations/automationScheduleWorker';
@@ -1081,9 +1081,9 @@ describe('hosted deployment admission', () => {
         let disconnectApp: (() => void) | undefined;
         await withHostedDeploymentFixture(async ({ source, account, stranger, other, person, app, post, linkTarget, provider }) => {
             const credential = { resourceId: randomUUID(), resourceRevision: 1 };
-            const { BROKER_ENTRIES_PATH_V1, BROKER_JOBS_PATH_V1, HOME_BROKER_JOBS_PATH_V1 } = await import('@happier-dev/protocol/broker/brokerJobV1');
+            const { BROKER_ENTRIES_PATH_V1, BROKER_WITHDRAW_ENTRY_PATH_V1, HOME_BROKER_JOBS_PATH_V1 } = await import('@happier-dev/protocol/broker/brokerJobV1');
             const { DEPLOYMENT_CANCEL_ACTION_ID_V1, DEPLOYMENT_ROLLBACK_ACTION_ID_V1 } = await import('@happier-dev/protocol/deployments/deploymentActionIdsV1');
-            const { prepareInstalledBrokerPress } =
+            const { prepareInstalledBrokerPress, prepareInstalledBrokerWithdrawal } =
                 await import('../../../../ui/sources/sync/ops/actions/actionAccountAutomationArming');
             const { consentDeploymentSavedSecretWithBroker, readSavedSecretBrokerEntry } =
                 await import('../../../../ui/sources/sync/ops/settings/deploymentSavedSecretBroker');
@@ -1113,6 +1113,7 @@ describe('hosted deployment admission', () => {
             try {
                 const cancellations: string[] = [];
                 const statusReads: string[] = [];
+                let providerStatus: 'unavailable' | 'BUILDING' | 'READY' = 'READY';
                 const variableWrites: { key: string; value: string; type: string; target: string[] }[] = [];
                 const vendorVariables = new Map<string, (typeof variableWrites)[number] & { id: string; updatedAt: number }>();
                 let disconnectBroker: (() => void) | undefined;
@@ -1177,8 +1178,9 @@ describe('hosted deployment admission', () => {
                             statusReads.push(pathname);
                             expect(init?.method).toBe('GET');
                             expect(new Headers(init?.headers).get('authorization')).toBe(`Bearer ${brokerPlatformKey}`);
+                            if (providerStatus === 'unavailable') return Response.json({ error: { code: 'forbidden' } }, { status: 403 });
                             return Response.json({ id: 'dpl_exact', projectId: 'prj_exact', target: 'production',
-                                readyState: 'READY', aliasAssigned: true });
+                                readyState: providerStatus, aliasAssigned: providerStatus === 'READY' });
                         }
                         const response = await provider(url, { ...init, redirect: 'error' });
                         if (pathname !== '/v13/deployments' || init?.method !== 'POST') return response;
@@ -1999,6 +2001,72 @@ describe('hosted deployment admission', () => {
                         expect(JSON.stringify({ exchange, plainArtifactExchange })).not.toContain(forbidden);
                         expect(persisted).not.toContain(forbidden);
                     }
+
+                    await page.refresh({ supersede: true });
+                    const recovery = await deployPage();
+                    if (!recovery.ok) throw new Error(JSON.stringify(recovery));
+                    const deploymentId = recovery.deploymentId;
+                    const readRecovery = () => db.deployment.findUniqueOrThrow({ where: { id: deploymentId } });
+                    let recoveryWorker = startDeploymentWorker();
+                    try {
+                        await recoveryWorker.settled();
+                        const running = readHostedDeploymentReceipt((await readRecovery()).acceptedHostedOperation);
+                        const next = running?.pendingAtProvider?.nextObservationAtMs;
+                        if (!next) throw new Error('Expected the Broker deployment to reach Vercel');
+                        await recoveryWorker.stop();
+                        providerStatus = 'unavailable';
+                        const clock = vi.spyOn(Date, 'now').mockReturnValue(next);
+                        try {
+                            recoveryWorker = startDeploymentWorker();
+                            await recoveryWorker.settled();
+                        } finally { clock.mockRestore(); }
+                    } finally { await recoveryWorker.stop(); }
+                    expect(await readRecovery()).toMatchObject({ state: 'outcome_unknown' });
+
+                    providerStatus = 'BUILDING';
+                    const checkStatus = () => answerOf(appUi.observeReceipt({ environmentId: env.environmentId, deploymentId }));
+                    const readsBeforeCheck = statusReads.length;
+                    const writesBeforeCheck = provider.mock.calls.length;
+                    expect.soft(await checkStatus(), 'Check status through the App')
+                        .toMatchObject({ ok: true, deploymentId, state: 'outcome_unknown' });
+                    expect.soft(statusReads.slice(readsBeforeCheck)).toEqual(['/v13/deployments/dpl_exact']);
+
+                    const renamedAgain = { ...content, name: 'Deployment key after launch' };
+                    const updatedSecret = await post('/v1/account/saved-secrets/resources/update', {
+                        resourceId: credential.resourceId, expectedRevision: credential.resourceRevision,
+                        ...(mode === 'plain' ? { displayName: renamedAgain.name } : {}),
+                        kind, storedContent: mode === 'plain'
+                            ? sealSavedSecretResourceStoredContentV1({ mode, resourceId: credential.resourceId, content: renamedAgain })
+                            : sealSavedSecretResourceStoredContentV1({ mode, resourceId: credential.resourceId,
+                                content: renamedAgain, resourceDataKey, randomBytes }),
+                    });
+                    expect(updatedSecret.statusCode, updatedSecret.body).toBe(200);
+                    const { revision: resourceRevision } = updatedSecret.json<{ revision: number }>();
+                    expect(resourceRevision).toBeGreaterThan(credential.resourceRevision);
+                    const currentClaim = currentPagePress().hostedReview.claim;
+                    await db.deploymentTargetLink.update({ where: { id: targetLinkId }, data:
+                        await inTx(tx => createHostedDeploymentStoredContentInTx(tx, account.id, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, {
+                            ...currentClaim, credentialPrincipal: { ...claim.credentialPrincipal,
+                                target: { kind: 'hosted', hostedCredential: { ...credential, resourceRevision } } },
+                        }, 'Hosted runtime', env.environmentId)),
+                    });
+                    const readsAfterRename = statusReads.length;
+                    expect.soft(await checkStatus(), 'Check status after renaming the same key')
+                        .toMatchObject({ ok: true, deploymentId, state: 'outcome_unknown' });
+                    expect.soft(statusReads.slice(readsAfterRename)).toEqual(['/v13/deployments/dpl_exact']);
+
+                    const withdrawal = await prepareInstalledBrokerWithdrawal(authority, {
+                        brokerId, proofLifetimeMs, entry, wrappingKey: appBroker.pin.wrappingKey,
+                    });
+                    if (!withdrawal) throw new Error('Expected the owner to sign the withdrawal');
+                    const withdrawn = await broker.app.inject({ method: 'POST', url: BROKER_WITHDRAW_ENTRY_PATH_V1,
+                        headers: { authorization: `Bearer ${submitToken}` }, payload: withdrawal });
+                    expect(withdrawn.statusCode, withdrawn.body).toBe(200);
+                    const readsAtWithdrawal = statusReads.length;
+                    expect.soft(await checkStatus(), 'Check status after withdrawing the original entry')
+                        .toMatchObject({ ok: false, errorCode: 'broker_credential_withdrawn' });
+                    expect(statusReads).toHaveLength(readsAtWithdrawal);
+                    expect(provider.mock.calls).toHaveLength(writesBeforeCheck);
                 } finally { await broker.close(); }
             } finally { await storage.close(); }
         }, mode, recoverySecret, false, brokerPlatformKey, app => {
@@ -2008,6 +2076,67 @@ describe('hosted deployment admission', () => {
                 }
                 done();
             });
+        });
+    });
+
+    it('checks the original Broker push after the worker could not read its status', async () => {
+        const origin = 'https://private-broker.invalid';
+        vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN', origin);
+        vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN', 'fixture-submit-token');
+        await withHostedDeploymentFixture(async ({ account, source, post, linkTarget, targetContent }) => {
+            const credential = { resourceId: 'broker:vercel', resourceRevision: 1 };
+            const claim = { ...targetContent, sourceMethod: 'gitIntegration', credentialPrincipal: {
+                ...targetContent.credentialPrincipal, target: { kind: 'hosted', hostedCredential: credential },
+            } } satisfies DeploymentTargetLinkProviderContentV1;
+            const { env, path, linked } = await linkTarget({ pluginId, sourceMethod: 'gitIntegration', prepared: claim });
+            expect(linked.statusCode, linked.body).toBe(200);
+            const { targetLinkId } = linked.json<{ targetLinkId: string }>();
+            const operationId = randomUUID();
+            const push = { kind: 'deployment.push', operationId };
+            let allowObservation = false;
+            const broker = vi.fn<typeof fetch>(async (url, init) => {
+                expect(String(url)).toBe(origin + BROKER_JOBS_PATH_V1);
+                const body = JSON.parse(String(init?.body));
+                if (body.observe && !allowObservation) return Response.json({
+                    ok: false, error: 'deployment_access_denied', errorCode: 'deployment_access_denied',
+                }, { status: 409 });
+                expect(body).toEqual(body.observe ? { ...push, observe: true } : push);
+                return Response.json({ ok: true, result: {
+                    v: 1, state: body.observe ? 'succeeded' : 'running', providerDeploymentId: 'dpl_push', observedAtMs: Date.now(),
+                } });
+            });
+            vi.stubGlobal('fetch', broker);
+            expect(await recordAdmittedBrokerHostedPush({
+                operationId, accountId: account.id, environmentId: env.environmentId, targetLinkId, claim,
+                source: { id: source.source.id }, branch: 'main', commitSha: sha, credential,
+            }, serverId)).toMatchObject({ ok: true, deploymentId: operationId });
+            const readReceipt = () => db.deployment.findUniqueOrThrow({ where: { id: operationId } });
+            let worker = startDeploymentWorker();
+            try {
+                await worker.settled();
+                const receipt = readHostedDeploymentReceipt((await readReceipt()).acceptedHostedOperation);
+                const next = receipt?.pendingAtProvider?.nextObservationAtMs;
+                expect(next, JSON.stringify(receipt?.outcome)).toBeTypeOf('number');
+                if (next === undefined) throw new Error('Expected the Broker push to be running at the provider');
+                await worker.stop();
+                const clock = vi.spyOn(Date, 'now').mockReturnValue(next);
+                try {
+                    worker = startDeploymentWorker();
+                    await worker.settled();
+                } finally { clock.mockRestore(); }
+            } finally { await worker.stop(); }
+            expect(await readReceipt()).toMatchObject({ state: 'outcome_unknown' });
+            expect(broker.mock.calls.map(([, request]) => JSON.parse(String(request?.body)))).toEqual([push, { ...push, observe: true }]);
+
+            allowObservation = true;
+            broker.mockClear();
+            const reply = await post(`${path}/receipts/${operationId}/observe`, {
+                serverId, environmentId: env.environmentId, deploymentId: operationId,
+            });
+            expect(reply.json(), reply.body).toMatchObject({ ok: true, deploymentId: operationId, state: 'succeeded' });
+            expect(broker.mock.calls.map(([, request]) => JSON.parse(String(request?.body)))).toEqual([{ ...push, observe: true }]);
+            expect(await readReceipt()).toMatchObject({ id: operationId, state: 'succeeded',
+                acceptedHostedOperation: { outcome: { result: { providerDeploymentId: 'dpl_push' } } } });
         });
     });
 
@@ -2415,6 +2544,152 @@ describe('hosted deployment admission', () => {
         }, 'plain', undefined, false, undefined, app => registerPluginWebhookIngressRoute(app));
     });
 
+    it.each(['retained ID', 'lost create answer'] as const)(
+        'checks one reopened Vercel receipt with %s through the Home without sending another deploy', async (scenario) => {
+        vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN', undefined);
+        vi.stubEnv('HAPPIER_DEPLOYMENT_CREDENTIAL_CUSTODY', 'home');
+        await withHostedDeploymentFixture(async ({ account, agent, app, other, source, post, linkTarget, targetContent, credential, provider }) => {
+            const lost = scenario === 'lost create answer';
+            let marker: string | undefined;
+            let providerMatch = false;
+            let status = 'BUILDING';
+            let allowObservation = false;
+            const fetchProvider = vi.fn<typeof fetch>(async (url, init) => {
+                const address = new URL(String(url));
+                if (address.pathname === '/v7/deployments') {
+                    expect(init?.method).toBe('GET');
+                    expect(new Headers(init?.headers).get('authorization')).toBe('Bearer provider-fixture-token');
+                    expect(address.searchParams.get('teamId')).toBe('team_exact');
+                    expect(address.searchParams.get('projectId')).toBe('prj_exact');
+                    expect(address.searchParams.get('meta-happierDeploymentOperationId')).toBe(marker);
+                    return Response.json({ deployments: providerMatch ? [
+                        { uid: 'dpl_exact', projectId: 'prj_exact', meta: { happierDeploymentOperationId: marker } },
+                    ] : [], pagination: { next: null } });
+                }
+                if (address.pathname === '/v13/deployments/dpl_exact') {
+                    expect(init?.method).toBe('GET');
+                    expect(new Headers(init.headers).get('authorization')).toBe('Bearer provider-fixture-token');
+                    return allowObservation
+                        ? Response.json({ id: 'dpl_exact', projectId: 'prj_exact', target: 'production', readyState: status })
+                        : Response.json({ message: 'Access refused' }, { status: 403 });
+                }
+                if (address.pathname === '/v13/deployments' && init?.method === 'POST') {
+                    const accepted = await provider(url, init);
+                    marker = JSON.parse(new TextDecoder().decode(init.body as Uint8Array)).meta.happierDeploymentOperationId;
+                    if (lost) throw new TypeError('The create answer was lost');
+                    return Response.json({ ...await accepted.json(), readyState: 'BUILDING', aliasAssigned: false });
+                }
+                return provider(url, init);
+            });
+            vi.stubGlobal('fetch', fetchProvider);
+            const { env, path, linked } = await linkTarget({ pluginId, sourceMethod: 'gitIntegration', prepared: {
+                ...targetContent, sourceMethod: 'gitIntegration', credentialPrincipal: {
+                    ...targetContent.credentialPrincipal, target: { kind: 'hosted', hostedCredential: credential },
+                },
+            } });
+            expect(linked.statusCode, linked.body).toBe(200);
+            const { targetLinkId } = linked.json<{ targetLinkId: string }>();
+            const submitted = await post(`${path}/deploy`, {
+                serverId, environmentId: env.environmentId, targetLinkId, hostedCredential: credential,
+                commitSha: sha, requestKey: randomUUID(),
+            });
+            expect(submitted.statusCode, submitted.body).toBe(200);
+            const accepted = DeploymentReceiptResultV1Schema.parse(submitted.json());
+            if (!accepted.ok) throw new Error(accepted.error);
+            const { deploymentId } = accepted;
+            const worker = startDeploymentWorker();
+            try {
+                await vi.waitFor(async () => {
+                    await expect(db.deployment.findUniqueOrThrow({ where: { id: deploymentId } })).resolves.toMatchObject({
+                        state: 'outcome_unknown',
+                        ...(lost ? {} : { acceptedHostedOperation: { outcome: { error: 'deployment_access_denied' } } }),
+                    });
+                }, { timeout: 15_000 });
+            } finally { await worker.stop(); }
+
+            const stored = await db.deployment.findUniqueOrThrow({ where: { id: deploymentId } });
+            expect(marker).toBe(stored.actionOperationId);
+            expect(readHostedProviderDeploymentId(readHostedDeploymentReceipt(stored.acceptedHostedOperation)!))
+                .toBe(lost ? undefined : 'dpl_exact');
+
+            const homes = createHomeGovernanceHarness();
+            installHomeGovernanceBoundaries(homes);
+            const serverUrl = 'https://vercel-status-home.invalid';
+            const credentials = { token: await createAccountTokenForTests(account.id,
+                { kind: 'account', authority: 'present_user', signIn: 'new' }) };
+            await homes.addHome({ name: 'Deployment Home', serverUrl, serverIdentityId: serverId,
+                accountId: account.id, credentials, accountEncryptionMode: 'plain' });
+            const connection = await restoreServerAccountForTest({ serverUrl, serverIdentityId: serverId, accountId: account.id, credentials,
+                configureSocket: configureConnectedServerSocketBoundary,
+                request: async (url, init) => {
+                    const address = new URL(String(url));
+                    if (!address.pathname.startsWith('/v1/deployments/') && !address.pathname.startsWith('/v1/artifacts/')) {
+                        return homes.request(url, init);
+                    }
+                    const reply = await app.inject({ method: (init?.method ?? 'GET') as 'GET' | 'POST',
+                        url: address.pathname + address.search, headers: Object.fromEntries(new Headers(init?.headers)),
+                        payload: init?.body == null ? undefined : String(init.body) });
+                    return new Response(reply.body, { status: reply.statusCode });
+                },
+            });
+            onTestFinished(() => connection.dispose());
+            const [{ createDeploymentActions }, { captureLazyActionAccountContext }, { createDeploymentReadTransport }] = await Promise.all([
+                import('../../../../ui/sources/components/projects/deployments/deploymentActions'),
+                import('../../../../ui/sources/sync/ops/actions/actionAccountContext'),
+                import('../../../../ui/sources/components/projects/deployments/deploymentReadTransport'),
+            ]);
+            const appAccount = await captureLazyActionAccountContext(connection.serverId);
+            onTestFinished(() => appAccount.dispose());
+            const reads = createDeploymentReadTransport(appAccount.accountLifetime);
+            const reopen = () => reads.readReceipt(
+                { serverId: connection.serverId, accountId: account.id, projectSourceId: source.source.id },
+                env.environmentId, deploymentId, { signal: new AbortController().signal });
+            const check = () => createDeploymentActions(appAccount.accountLifetime).observeReceipt({ environmentId: env.environmentId, deploymentId });
+            fetchProvider.mockClear();
+            allowObservation = true;
+            await expect.soft(reopen()).resolves.toMatchObject({ ok: true, value: {
+                deployment: { id: deploymentId, state: 'outcome_unknown' },
+            } });
+            expect.soft(fetchProvider).not.toHaveBeenCalled();
+            const observePath = `${path}/receipts/${deploymentId}/observe`;
+            const observeInput = { serverId, environmentId: env.environmentId, deploymentId };
+            const foreign = await post(observePath, observeInput, other);
+            expect.soft(foreign.json()).toMatchObject({ ok: false, error: 'deployment_unavailable' });
+            const denied = await post(observePath, observeInput, agent, 'account_automation');
+            expect.soft(denied.json()).toMatchObject({ ok: false, error: 'deployment_access_denied' });
+            expect.soft(fetchProvider).not.toHaveBeenCalled();
+            if (lost) {
+                await expect(check()).rejects.toMatchObject({ code: 'outcome_unknown' });
+                expect(fetchProvider.mock.calls.map(([url, init]) => [new URL(String(url)).pathname, init?.method]))
+                    .toEqual([['/v7/deployments', 'GET']]);
+                const unchanged = await db.deployment.findUniqueOrThrow({ where: { id: deploymentId } });
+                expect(unchanged.revision).toBe(stored.revision);
+                providerMatch = true;
+                fetchProvider.mockClear();
+            }
+
+            await expect(check()).resolves.toMatchObject({ ok: true, deploymentId, state: 'outcome_unknown' });
+            expect(fetchProvider.mock.calls.map(([url, init]) => [new URL(String(url)).pathname, init?.method]))
+                .toEqual([...(lost ? [['/v7/deployments', 'GET']] : []), ['/v13/deployments/dpl_exact', 'GET']]);
+            await expect(reopen()).resolves.toMatchObject({ ok: true, value: {
+                deployment: { id: deploymentId, state: 'outcome_unknown' },
+                content: { platform: { observation: { state: 'running' } } },
+            } });
+            expect(fetchProvider).toHaveBeenCalledTimes(lost ? 2 : 1);
+
+            fetchProvider.mockClear();
+            status = 'ERROR';
+            await expect(check()).resolves.toMatchObject({ ok: true, deploymentId, state: 'failed' });
+            await expect(reopen()).resolves.toMatchObject({ ok: true, value: {
+                deployment: { id: deploymentId, state: 'failed' },
+                content: { platform: { observation: { providerDeploymentId: 'dpl_exact', state: 'failed' } } },
+            } });
+            expect(fetchProvider.mock.calls.map(([url, init]) => [new URL(String(url)).pathname, init?.method]))
+                .toEqual([['/v13/deployments/dpl_exact', 'GET']]);
+            expect(await db.deployment.count({ where: { environmentId: env.environmentId } })).toBe(1);
+        });
+    });
+
     it.each(['failed', 'observation refused', 'observation refused with a newer deploy', 'cancel refused'] as const)(
         'reopens the Railway receipt after %s to read its build log through the Home', async (scenario) => {
         vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN', undefined);
@@ -2527,10 +2802,11 @@ describe('hosted deployment admission', () => {
                     expect(refused.statusCode, refused.body).toBe(200);
                     expect(refused.json()).toMatchObject({ ok: true, deployment: { state: 'outcome_unknown' } });
                     answerBreaksOff = true;
-                    const interrupted = await getReceipt(exactReceiptPath);
+                    const interrupted = await post(`${path}/receipts/${accepted.deploymentId}/observe`,
+                        { serverId, environmentId: env.environmentId, deploymentId: accepted.deploymentId });
                     answerBreaksOff = false;
-                    expect(interrupted.statusCode, interrupted.body).toBe(200);
-                    expect(interrupted.json()).toEqual(refused.json());
+                    expect(interrupted.json()).toMatchObject({ ok: false });
+                    expect((await getReceipt(exactReceiptPath)).json()).toEqual(refused.json());
                 }
                 observationAllowed = true;
                 let servingDeploymentId = confirmedFailure ? null : accepted.deploymentId;
@@ -2578,10 +2854,17 @@ describe('hosted deployment admission', () => {
                 const countBeforeReopen = observedIds.length;
                 vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN', 'https://private-broker.example.test');
                 const readTransport = createDeploymentReadTransport(appAccount.accountLifetime);
-                await expect(readTransport.readReceipt(
+                const reopen = () => readTransport.readReceipt(
                     { serverId: connection.serverId, accountId: account.id, projectSourceId: source.source.id },
                     env.environmentId, accepted.deploymentId, { signal: new AbortController().signal },
-                )).resolves.toMatchObject({ ok: true, value: {
+                );
+                if (!confirmedFailure) {
+                    await expect(reopen()).resolves.toMatchObject({ ok: true, value: { deployment: { state: 'outcome_unknown' } } });
+                    expect(observedIds).toHaveLength(countBeforeReopen);
+                    await expect(actions.observeReceipt({ environmentId: env.environmentId, deploymentId: accepted.deploymentId }))
+                        .resolves.toMatchObject({ ok: true, deploymentId: accepted.deploymentId, state: 'succeeded' });
+                }
+                await expect(reopen()).resolves.toMatchObject({ ok: true, value: {
                     deployment: { id: accepted.deploymentId, state: confirmedFailure ? 'failed' : 'succeeded' },
                     content: { platform: { observation: { providerDeploymentId: 'provider-op-1',
                         state: confirmedFailure ? 'failed' : 'succeeded' } } },
@@ -3934,8 +4217,7 @@ describe('hosted deployment admission', () => {
                     } });
                     vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN', 'https://private-broker.example.test');
                     provider.mockClear();
-                    const reopened = await readDeploymentReceipt(account.id, { serverId, deploymentId }, {}, undefined,
-                        { id: randomUUID(), abortSignal: () => new AbortController().signal });
+                    const reopened = await readDeploymentReceipt(account.id, { serverId, deploymentId }, {});
                     expect(reopened).toMatchObject({ ok: true, deployment: { state: 'outcome_unknown' } });
                     expect(provider).not.toHaveBeenCalled();
                 }

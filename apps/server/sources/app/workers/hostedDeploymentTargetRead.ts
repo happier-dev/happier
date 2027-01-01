@@ -3,6 +3,7 @@ import { bindHostedDeploymentBearer, createFetchPluginHttpRuntime, type HttpServ
 import type { DeploymentTargetHostedOptionsInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 
 import type { OutboundIdentityFetch } from '@/app/net/outboundIdentityFetch';
+import { projectHostedDeploymentLifecycleOperands } from '@/app/deployments/hostedDeploymentOperationContract';
 
 import { readPlatformDeploymentTarget, runPlatformTargetRole, type PlatformDeploymentTarget, type PlatformDeploymentTargetKey } from './platformTargetRole';
 
@@ -19,6 +20,19 @@ export function prepareHostedDeploymentTargetRead(
     const io = { http, signal, now: Date.now };
     return () => operation.kind === 'options' ? runPlatformTargetRole(key, 'options', operation.input, io)
         : runPlatformTargetRole(key, 'inspect', operation.input, io);
+}
+
+/** The worker, Check status and the private service invoke the same provider role with their admitted credential. */
+export function runHostedDeploymentLifecycle(
+    target: PlatformDeploymentTargetKey,
+    operation: Parameters<typeof projectHostedDeploymentLifecycleOperands>[0],
+    receipt: Parameters<typeof projectHostedDeploymentLifecycleOperands>[1],
+    providerDeploymentId: string | undefined, role: 'observe' | 'cancel', secret: string, signal: AbortSignal,
+    fetchProvider: OutboundIdentityFetch['fetch'] = globalThis.fetch,
+) {
+    const operands = projectHostedDeploymentLifecycleOperands(operation, receipt, providerDeploymentId);
+    const http = createHostedDeploymentHttp(readPlatformDeploymentTarget(target), secret, fetchProvider);
+    return runPlatformTargetRole(target, role, operands, { http, signal, now: Date.now });
 }
 
 function asksPublicAddress(input: Parameters<HttpService['request']>[0], hostSuffix: string | undefined): boolean {
