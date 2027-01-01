@@ -60,7 +60,7 @@ import { closeRemovedEnvironmentNoticesForHost } from './deploymentServiceHealth
 import { mapWithConcurrency } from '@/utils/async/mapWithConcurrency';
 import axios from '@/api/client/credentialAxios';
 import { readHttpStatus } from '@/api/client/httpStatusError';
-import { projectUnsignedHomeAuthorizationHttpFailure } from '@/api/client/homeAuthorizationHttpFailure';
+import { projectUnsignedHomeAuthorizationHttpFailure, SignedHomeAuthorizationHttpError } from '@/api/client/homeAuthorizationHttpFailure';
 import { deploymentPreparationOperationForActionV1 } from '@happier-dev/protocol/deployments/deploymentPreparationAdmissionV1';
 import { createDeploymentPreparationContentArtifactIdV1, createDeploymentRolloutRecoveryPublicationV1 } from '@happier-dev/protocol/deployments/deploymentCandidatePublicationV1';
 import { z } from 'zod/mini';
@@ -780,6 +780,36 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
             ...(effectSignal ? { signal: effectSignal } : {}) });
     };
 
+    const sendPreparationChild: typeof sendChild = async (job, context, effectSignal) => {
+        try {
+            return await sendChild(job, context, effectSignal);
+        } catch (error) {
+            if (job.kind !== 'prepare' && job.kind !== 'review') throw error;
+            const refusedByHome = error instanceof SignedHomeAuthorizationHttpError
+                && error.code === 'action_forbidden' && error.authorizationRefusal === 'deployment_child_admission';
+            const refusedByRpc = error instanceof RpcError && error.rpcErrorCode === RPC_ERROR_CODES.FORBIDDEN
+                && error.failureCause?.phase === 'rpc.admission.execution'
+                && 'nativeErrorReason' in error.failureCause && error.failureCause.nativeErrorReason === 'deployment_child_admission'
+                && Reflect.get(error, 'effectAttempted') === false;
+            if (!refusedByHome && !refusedByRpc) throw error;
+
+            const { environmentId } = job.input;
+            const expectedRevision = 'expectedRevision' in job ? job.expectedRevision : job.input.expectedRevision;
+            try {
+                const { environment } = await readEnvironmentMetadata({ environmentId, context });
+                const [active] = await readReceiptsInProgress(environmentId, context);
+                if (active) return { ok: false, errorCode: 'deployment_in_progress', error: 'deployment_in_progress',
+                    details: { deploymentId: active.id }, effectAttempted: false } satisfies ActionExecuteFailure;
+                if (environment.revision !== expectedRevision) return { ok: false, errorCode: 'deployment_conflict',
+                    error: 'deployment_conflict', effectAttempted: false } satisfies ActionExecuteFailure;
+            } catch {
+                // Both reads use the original requester. Keep the refusal if either read fails.
+                throw error;
+            }
+            throw error;
+        }
+    };
+
     const projectIssuedChildUncertainty = (error: unknown) => {
         if (readRpcErrorCode(error) === RPC_ERROR_CODES.OUTCOME_UNKNOWN) return failure(RPC_ERROR_CODES.OUTCOME_UNKNOWN, error);
         if (readRpcRequestDisposition(error) === 'outcomeUnknown') return failure('outcome_unknown', error);
@@ -1101,7 +1131,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
             if (member.machineId === host.machineId && !('folderSnapshot' in member.request.content
                 && member.request.content.folderSnapshot && member.request.content.folderSnapshot.holder.machineId !== host.machineId))
                 return target.reviewMember(member);
-            const result = await sendChild(DeploymentChildRpcV1Schema.parse({ v: 1, kind: 'review', actionId: member.request.actionId,
+            const result = await sendPreparationChild(DeploymentChildRpcV1Schema.parse({ v: 1, kind: 'review', actionId: member.request.actionId,
                 input: member.request.input, machineId: member.machineId, installationId: member.installationId }), member.request.context);
             if (!result || typeof result !== 'object') return refuse('invalid_action_transport_output');
             if ('errorCode' in result && typeof result.errorCode === 'string')
@@ -1383,7 +1413,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
         return targetHostReaders.readEnvironment({ environmentId: input.environmentId, targetLinkId: input.targetLinkId, context },
             metadata, opener);
     }
-    const ownServerTeardown = createOwnServerTeardownForHost({ ...targetHost, sendChild, findReceipt: findTeardownReceipt,
+    const ownServerTeardown = createOwnServerTeardownForHost({ ...targetHost, sendChild: sendPreparationChild, findReceipt: findTeardownReceipt,
         readEnvironment: request => readTeardownEnvironment(request, request.context),
         captureNativeSetup: host.captureNativeSetup,
         async *readHistoryHeaders(request) {
@@ -2261,7 +2291,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                 const installed = await readRemoteInstallation(builder, request.context);
                 if (isMachineReportedOfflineV1(installed)) return { ok: false, errorCode: 'machine_offline', error: 'machine_offline',
                     effectAttempted: false, details: { machineId: installed.id, reason: 'machine_offline', requiredFact: 'machine_online' } };
-                const response = await sendChild(DeploymentChildRpcV1Schema.parse({ v: 1, kind: 'prepare',
+                const response = await sendPreparationChild(DeploymentChildRpcV1Schema.parse({ v: 1, kind: 'prepare',
                     ...urlFacts,
                     actionId: 'deployments.deploy', input: { serverId: host.serverId, environmentId: request.environmentId,
                         targetLinkId: request.targetLinkId,

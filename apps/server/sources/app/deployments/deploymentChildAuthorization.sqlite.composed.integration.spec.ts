@@ -406,7 +406,15 @@ describe('deployment children retain their controller Action authority', () => {
             currentArtifactAccount?: Awaited<ReturnType<typeof createRotatedE2eeAccount>>;
             workflowOrigin?: boolean; templateRoot?: boolean; contentMode?: 'plain' | 'e2ee'; platformTarget?: 'vercel' | 'workers';
             persistedR76Placement?: boolean; sourceWithoutRepository?: boolean; confirmedCompactDeploy?: boolean;
-            checkFreshDeployCandidate?: boolean }> = {}) {
+            checkFreshDeployCandidate?: boolean;
+            beforeHolderReceipt?: (fixture: Readonly<{
+                account: Readonly<{ id: string; tokenEpoch: number }>;
+                controller: Readonly<{ id: string; installationId: string; keys: ReturnType<typeof installationKeyPairFixture> }>;
+                builder: Readonly<{ id: string }>;
+                environment: Readonly<{ id: string; revision: number }>;
+                link: Readonly<{ id: string }>;
+                admit: () => Promise<string>;
+            }>) => Promise<void> }> = {}) {
         const contentMode = options.contentMode ?? 'plain';
         const currentArtifactAccount = options.currentArtifactAccount
             ?? (contentMode === 'e2ee' ? await createRotatedE2eeAccount() : undefined);
@@ -445,7 +453,8 @@ describe('deployment children retain their controller Action authority', () => {
                 dataEncryptionKey: contentMode === 'plain' ? privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER)
                     : sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: contentKey, recipientPublicKey: accountId === account.id
                         ? accountKeys.publicKey : memberContentKeys.publicKey, randomBytes: nacl.randomBytes }),
-                active: true, installationId: crypto.randomUUID(), installationMlDsa65PublicKey: new Uint8Array(keys.publicKey),
+                active: true, installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(keys.ed25519PublicKey),
+                installationMlDsa65PublicKey: new Uint8Array(keys.publicKey),
                 installationXWingPublicKey: new Uint8Array((await machineSecretGrantTestKeys(keys.secretKey)).xWingPublicKey) } });
             if (contentMode === 'e2ee' && accountId !== account.id && row.dataEncryptionKey) await db.machineKeyEnvelope.create({ data: {
                 machineId: row.id, recipientAccountId: account.id,
@@ -503,7 +512,9 @@ describe('deployment children retain their controller Action authority', () => {
         const environment = await db.deploymentEnvironment.create({ data: { projectSourceId: source.source.id,
             ...(options.persistedR76Placement ? { id: 'cmw424voq00cbmcskx8q38dvv' } : {}),
             createdByAccountId: account.id, protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers',
-            controllerMachineId: controller.id, buildMachineId: builder.id, ...await content('deployment-environment.v1') } });
+            controllerMachineId: controller.id, buildMachineId: builder.id,
+            ...(options.beforeHolderReceipt ? { referencedSavedSecretRevisions: [] } : {}),
+            ...await content('deployment-environment.v1') } });
         const link = await db.deploymentTargetLink.create({ data: { environmentId: environment.id, createdByAccountId: account.id,
             ...(options.persistedR76Placement ? { id: 'cmw424vpr00cdmcsk85jcci67' } : {}),
             role: 'runtime', state: 'deployed', ...(options.platformTarget
@@ -511,7 +522,7 @@ describe('deployment children retain their controller Action authority', () => {
                     contributionLocalId: options.platformTarget === 'vercel' ? 'vercel' : 'workers', targetKind: 'platform' }
                 : { sourceKind: 'host', hostTargetId: 'own-server', targetKind: 'ownServer', machines: { create: [
                     { machineId: member.id, installationId: member.installationId, position: 0, state: 'active' } ] } }),
-            ...await content('deployment-target-link.v1') } });
+            ...await content('deployment-target-link.v1', options.beforeHolderReceipt ? {} : undefined) } });
         await db.deploymentEnvironment.update({ where: { id: environment.id }, data: { runtimeTargetLinkId: link.id } });
         const requestKey = crypto.randomUUID(), actionOperationId = crypto.randomUUID();
         const compactInput = { serverId, environmentId: environment.id, targetLinkId: link.id };
@@ -632,11 +643,18 @@ describe('deployment children retain their controller Action authority', () => {
             }
             expect(await db.deployment.count({ where: { environmentId: environment.id } })).toBe(0);
         }
-        await withAuthenticatedTestApp(registerDeploymentRoutes, async app => {
-            const response = await app.inject({ method: 'POST', url: admissionPath, headers: admissionHeaders, payload: admissionInput });
-            expect(response.statusCode, response.body).toBe(200);
-            admissions.push(DeploymentReceiptResultV1Schema.parse(response.json()));
-        }, { authentication: 'real' });
+        const writeHolderReceipt = async () => {
+            await withAuthenticatedTestApp(registerDeploymentRoutes, async app => {
+                const response = await app.inject({ method: 'POST', url: admissionPath, headers: admissionHeaders, payload: admissionInput });
+                expect(response.statusCode, response.body).toBe(200);
+                admissions.push(DeploymentReceiptResultV1Schema.parse(response.json()));
+            }, { authentication: 'real' });
+            const written = admissions[0];
+            if (!written?.ok || !('deploymentId' in written)) throw new Error('Expected admitted receipt');
+            return written.deploymentId;
+        };
+        await options.beforeHolderReceipt?.({ account, controller, builder, environment, link, admit: writeHolderReceipt });
+        if (admissions.length === 0) await writeHolderReceipt();
         const admittedReceipt = admissions[0];
         if (!admittedReceipt?.ok || !('deploymentId' in admittedReceipt)) throw new Error('Expected admitted receipt');
         const receipt = await db.deployment.findUniqueOrThrow({ where: { id: admittedReceipt.deploymentId } });
@@ -2310,6 +2328,151 @@ describe('deployment children retain their controller Action authority', () => {
             expect(admitted.statusCode, admitted.body).toBe(200);
         }, { authentication: 'real' });
     });
+
+    it.each(['holder', 'revision', 'read_refused'] as const)(
+        'recovers a remote Deploy preparation refusal after %s using the requester read', async scenario => {
+            await fixture('account', 'account', { readableEnvironment: true, beforeHolderReceipt: async f => {
+                const actionId = DEPLOYMENT_DEPLOY_ACTION_ID_V1;
+                const target = { kind: 'machine' as const, machineId: f.controller.id };
+                const input = { serverId, environmentId: f.environment.id, targetLinkId: f.link.id, requestKey: crypto.randomUUID() };
+                const envelope = { v: 1 as const, requestId: crypto.randomUUID(), target, input };
+                const root = await auth.mintExternalActionExecutionAuthorization({ serverIdentityId: serverId,
+                    accountId: f.account.id, authentication: { kind: 'account', tokenEpoch: f.account.tokenEpoch },
+                    actionId, machineId: f.controller.id, installationId: f.controller.installationId,
+                    custodianAccountId: f.account.id, admittedMachineRole: 'manage', target, requestId: envelope.requestId,
+                    requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) }, { input });
+                const credentials = { token: await auth.createToken(f.account.id, undefined,
+                    { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' }), encryption: null };
+                const environmentPath = `/v1/deployments/environments/${f.environment.id}`;
+                const machinePath = `/v1/machines/${f.builder.id}`;
+                const admissionStatuses: number[] = [];
+                const exchanges: Array<{ route: string; status: number }> = [];
+                let holderId: string | undefined;
+                let drifted = false;
+                let rereads = 0;
+                await withAuthenticatedTestApp(app => {
+                    app.addHook('preValidation', async (request, reply) => {
+                        if (request.method !== 'GET') return;
+                        const path = request.url.split('?')[0];
+                        if (scenario !== 'holder' && path === machinePath
+                            && request.headers[EXTERNAL_ACTION_DEPLOYMENT_CHILD_EXECUTION_HEADER] && !drifted) {
+                            drifted = true;
+                            if (scenario === 'revision') {
+                                await db.deploymentEnvironment.update({ where: { id: f.environment.id }, data: { revision: { increment: 1 } } });
+                            } else {
+                                holderId = await f.admit();
+                            }
+                        } else if (drifted && path === environmentPath) {
+                            rereads += 1;
+                            if (scenario === 'read_refused') await reply.code(403).send({ error: 'credential_scope_denied' });
+                        }
+                    });
+                    app.addHook('onResponse', async (request, reply) => {
+                        exchanges.push({ route: `${request.method} ${request.routeOptions.url}`, status: reply.statusCode });
+                        if (request.headers[EXTERNAL_ACTION_DEPLOYMENT_CHILD_EXECUTION_HEADER]) admissionStatuses.push(reply.statusCode);
+                    });
+                    registerDeploymentRoutes(app); artifactsRoutes(app); machinesRoutes(app); projectSourceRoutes(app);
+                    registerAccountEncryptionRoutes(app); registerAccountProfileRoute(app); registerAccountSettingsRoutes(app);
+                    featuresRoutes(app); changesRoutes(app);
+                }, async app => {
+                    const baseUrl = await app.listen({ host: '127.0.0.1', port: 0 });
+                    await withConfiguredDaemonTestHome({ prefix: 'deploy-admission-race-',
+                        env: { HAPPIER_SERVER_URL: baseUrl, HAPPIER_ACTIVE_SERVER_ID: serverId } }, async () => {
+                        const profile = await addServerProfile({ name: 'deploy-home', serverUrl: baseUrl, webappUrl: baseUrl });
+                        await adoptServerProfileHomeConnectionDescriptor({ expectedProfileId: profile.id, observation: 'exact',
+                            descriptor: { v: 1, homeServerIdentityId: serverId, canonicalServerUrl: baseUrl, revision: 1,
+                                endpoints: [{ kind: 'https', url: baseUrl }] } });
+                        const channel = await createRequesterCurrentnessSocketHarness();
+                        const sender = Object.assign(createAuthenticatedFakeSocket({ id: 'deploy-contender', data: {
+                            userId: f.account.id, clientType: 'user-scoped', clientPurpose: 'scoped-rpc', authTokenKind: 'account' } }),
+                            { handshake: { auth: { token: credentials.token } } });
+                        qualifyCurrentAccountStoredContentSocket(sender);
+                        registerSocketRpcHandlers({ userId: f.account.id, socket: sender as unknown as Socket,
+                            io: createSocketRoomDiscoveryHarness(async () => []) });
+                        const rpcRefusals: unknown[] = [];
+                        let rpcFixtureFailure: unknown;
+                        channel.server.on('connection', socket => socket.on(SOCKET_RPC_EVENTS.CALL,
+                            async (packet: unknown, acknowledge: (result: unknown) => void) => {
+                                try {
+                                    if (scenario !== 'holder') throw new Error('Expected the signed Machine read to refuse the child first');
+                                    drifted = true;
+                                    holderId = await f.admit();
+                                    await triggerSocketHandler(sender, SOCKET_RPC_EVENTS.CALL, packet, (result: unknown) => {
+                                        rpcRefusals.push(result);
+                                        acknowledge(result);
+                                    });
+                                } catch (error) {
+                                    rpcFixtureFailure = error;
+                                    acknowledge({ ok: false, errorCode: 'test_fixture_failed', error: 'test_fixture_failed' });
+                                }
+                            }));
+                        const installation = vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockImplementation(() => ({
+                            version: 1, createdAt: 1, installationId: f.controller.installationId,
+                            publicKey: Buffer.from(f.controller.keys.secretKey.slice(32)).toString('base64url'),
+                            privateKey: Buffer.from(f.controller.keys.secretKey).toString('base64url'),
+                        }));
+                        let requester: Awaited<ReturnType<typeof admitRequesterAccountActionContext>> = null;
+                        try {
+                            requester = await admitRequesterAccountActionContext({ authorization: root, credentials,
+                                serverId, serverIdentityId: serverId, serverHttpBaseUrl: baseUrl, isCurrent: async () => true });
+                            if (!requester) throw new Error('Expected the original requester');
+                            const authorization = await projectExternalActionRequesterHttpAuthorization({ authorization: requester.authorization,
+                                serverId, serverIdentityId: serverId, serverHttpBaseUrl: baseUrl, target, installationId: f.controller.installationId,
+                                privateKey: f.controller.keys.secretKey, rootAdmitted: true });
+                            if (!authorization) throw new Error('Expected the controller authorization');
+                            const admission = createFilesystemEffectAdmission({ resolveHomeServerIdentityId: async () => serverId,
+                                resolveHostIdentity: async () => ({ machineId: f.controller.id, installationId: f.controller.installationId,
+                                    custodianAccountId: f.account.id }) });
+                            const deps = createDaemonDeploymentActionDeps({ credentials, serverId, serverHttpBaseUrl: baseUrl,
+                                machineId: f.controller.id, runtime: { async acquire() { throw new Error('The contender applies nothing'); } },
+                                async resolveRequesterIdentity(context) {
+                                    const requester = await admission.resolveActionRequester!(context);
+                                    try { return requester.identity; } finally { await requester.dispose(); }
+                                },
+                            });
+                            const result = await runWithServerHttpBaseUrl(baseUrl, () => deps.prepareDeployCandidate({ ...input,
+                                context: { surface: 'cli', authority: 'present_user', runtimeAccountId: f.account.id,
+                                    actionCaller: { kind: 'host' }, actionRequestId: envelope.requestId, originalActionEnvelope: envelope,
+                                    serverId, serverIdentityId: serverId, externalActionExecutionAuthorization: authorization,
+                                    externalActionTarget: target },
+                            }));
+                            const evidence = JSON.stringify({ result, drifted, admissionStatuses, rpcRefusals, holderId, rereads, exchanges });
+                            if (rpcFixtureFailure) throw rpcFixtureFailure;
+                            if (scenario === 'holder') {
+                                expect(admissionStatuses, evidence).toEqual([200]);
+                                expect(rpcRefusals, evidence).toMatchObject([{ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN,
+                                    effectAttempted: false, failureCause: { phase: 'rpc.admission.execution',
+                                        nativeErrorReason: 'deployment_child_admission' } }]);
+                            } else {
+                                expect(admissionStatuses, evidence).toEqual([401]);
+                                expect(rpcRefusals, evidence).toEqual([]);
+                            }
+                            if (scenario === 'holder') {
+                                expect(holderId).toBeDefined();
+                                expect(result, evidence).toMatchObject({ ok: false, errorCode: 'deployment_in_progress',
+                                    effectAttempted: false, details: { deploymentId: holderId } });
+                            } else if (scenario === 'revision') {
+                                expect(result, evidence).toMatchObject({ ok: false, errorCode: 'deployment_conflict', effectAttempted: false });
+                            } else {
+                                expect(result, evidence).toMatchObject({ ok: false, errorCode: 'action_forbidden',
+                                    failureCause: { phase: 'home.authorization.deployment_child_admission', httpStatus: 401 } });
+                                expect(holderId).toBeDefined();
+                                expect(JSON.stringify(result)).not.toContain(holderId);
+                            }
+                            expect(rereads, evidence).toBe(1);
+                            expect(await db.deployment.count({ where: { environmentId: f.environment.id } })).toBe(scenario === 'revision' ? 0 : 1);
+                        } finally {
+                            if (scenario === 'revision' && drifted) {
+                                await db.deploymentEnvironment.update({ where: { id: f.environment.id }, data: { revision: f.environment.revision } });
+                            }
+                            installation.mockRestore();
+                            await requester?.dispose();
+                            await channel.close();
+                        }
+                    });
+                }, { authentication: 'real' });
+            } });
+        });
 
     it('admits the remote edge member saved-reference read before deploy approval', async () => {
         const f = await fixture('account', 'account', { readableEnvironment: true });
