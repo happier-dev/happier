@@ -58,6 +58,7 @@ const vad = vi.hoisted(() => ({
     options: undefined as VadOptions,
     stream: undefined as MediaStream | undefined,
     pendingSpeech: undefined as Float32Array<ArrayBuffer> | undefined,
+    hear: undefined as ((isSpeech: number, frame: Float32Array<ArrayBuffer>) => Promise<void>) | undefined,
 }));
 
 // This substitutes the browser-loaded model. Its callbacks still go through the
@@ -66,19 +67,37 @@ vi.mock('@/voice/runtime/input/loadWebVad.web', () => ({
     loadWebVad: async () => ({
         assetBaseUrl: '/voice-vad/',
         MicVAD: {
-            new: async (options: VadOptions) => ({
-                options: { positiveSpeechThreshold: 0.5, negativeSpeechThreshold: 0.25, ...options },
-                start: async () => {
-                    vad.stream = await options?.getStream?.();
-                    vad.options = options;
-                },
-                pause: async () => {
-                    const samples = vad.pendingSpeech;
-                    vad.pendingSpeech = undefined;
-                    if (options?.submitUserSpeechOnPause && samples) options.onSpeechEnd?.(samples);
-                },
-                destroy: async () => {},
-            }),
+            new: async (options: VadOptions) => {
+                // The package's own segmentation decides which utterance is long enough.
+                const { FrameProcessor, Message, defaultFrameProcessorOptions } = await import('@ricky0123/vad-web');
+                let isSpeech = 0;
+                const segmentation = new FrameProcessor(async () => ({ isSpeech, notSpeech: 1 - isSpeech }), () => {},
+                    { ...defaultFrameProcessorOptions, positiveSpeechThreshold: 0.5, negativeSpeechThreshold: 0.25, ...options }, 32);
+                return {
+                    options: { positiveSpeechThreshold: 0.5, negativeSpeechThreshold: 0.25, ...options },
+                    setOptions: segmentation.setOptions,
+                    start: async () => {
+                        vad.stream = await options?.getStream?.();
+                        vad.options = options;
+                        segmentation.resume();
+                        vad.hear = async (strength, frame) => {
+                            isSpeech = strength;
+                            await segmentation.process(frame, event => {
+                                if (event.msg === Message.FrameProcessed) void options?.onFrameProcessed?.(event.probs, event.frame);
+                                else if (event.msg === Message.SpeechStart) void options?.onSpeechStart?.();
+                                else if (event.msg === Message.SpeechEnd) void options?.onSpeechEnd?.(event.audio);
+                                else if (event.msg === Message.VADMisfire) void options?.onVADMisfire?.();
+                            });
+                        };
+                    },
+                    pause: async () => {
+                        const samples = vad.pendingSpeech;
+                        vad.pendingSpeech = undefined;
+                        if (options?.submitUserSpeechOnPause && samples) options.onSpeechEnd?.(samples);
+                    },
+                    destroy: async () => {},
+                };
+            },
         },
     }),
 }));
@@ -106,6 +125,7 @@ describe('browser playback interrupted by daemon recognition', () => {
         vad.options = undefined;
         vad.stream = undefined;
         vad.pendingSpeech = undefined;
+        vad.hear = undefined;
     });
 
     async function prepareBrowserLocalVoice(handsFree: boolean, holdFirstReply: boolean, recorded = false, bargeInEnabled = true) {
@@ -331,7 +351,7 @@ describe('browser playback interrupted by daemon recognition', () => {
         }
     });
 
-    it.each(['speech', 'echo', 'cough', 'backchannel', 'end', '8 seconds', 'backchannel then request', 'late backchannel then request', 'two phrases', 'manual', 'muted', 'disabled', 'send'] as const)(
+    it.each(['speech', 'echo', 'cough', 'backchannel', 'end', '8 seconds', 'backchannel then request', 'late backchannel then request', 'two phrases', 'manual', 'muted', 'disabled', 'send', 'short request'] as const)(
         'handles recorded microphone input over a Local reply (%s)', async (scenario) => {
             const bargeInEnabled = scenario !== 'disabled';
             const { context } = await prepareBrowserLocalVoice(scenario !== 'manual', false, true, bargeInEnabled);
@@ -380,7 +400,7 @@ describe('browser playback interrupted by daemon recognition', () => {
                             for (let offset = 44; offset < wav.length; offset += 2) {
                                 samples.add(pcm.getInt16(offset, true));
                             }
-                            const text = scenario === 'echo' ? REPLY : scenario === 'backchannel' ? 'mhm' : scenario === 'cough' ? ''
+                            const text = scenario === 'echo' ? REPLY : scenario === 'backchannel' ? 'mhm' : scenario === 'cough' ? '' : scenario === 'short request' ? 'Open my settings page.'
                                 : scenario === 'backchannel then request' || scenario === 'late backchannel then request'
                                     ? samples.has(24575) && !samples.has(8192) ? 'Please make it warmer today.' : 'mhm'
                                     : scenario === 'two phrases' || scenario === 'manual'
@@ -445,6 +465,26 @@ describe('browser playback interrupted by daemon recognition', () => {
                 const clock = vi.spyOn(Date, 'now').mockReturnValue(now + 1000);
                 context.currentTime = 1;
                 if (scenario !== 'end') vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+                if (scenario === 'short request') {
+                    for (let elapsed = 32; elapsed <= 6_016; elapsed += 32) {
+                        clock.mockReturnValue(now + 1000 + elapsed);
+                        context.currentTime = (1000 + elapsed) / 1000;
+                        await vi.advanceTimersByTimeAsync(32);
+                        const speaks = elapsed <= 800;
+                        await vad.hear!(speaks ? 1 : 0, new Float32Array(512).fill(speaks ? 0.25 : 0));
+                        await new Promise<void>(resolve => setImmediate(resolve));
+                    }
+                    expect(transcriptions[0]).toBe('Open my settings page.');
+                    expect(context.sources.at(-1), 'the recognised words stop the reply').toBe(source);
+                    vi.useRealTimers();
+                    await vi.waitFor(() => expect(localVoicePendingEnqueue).toHaveBeenCalledTimes(2));
+                    expect(localVoicePendingEnqueue).toHaveBeenLastCalledWith(expect.objectContaining({
+                        body: expect.objectContaining({ content: { t: 'plain', v: expect.objectContaining({
+                            content: { type: 'text', text: 'Open my settings page.' },
+                        }) } }),
+                    }));
+                    return;
+                }
                 vad.options?.onSpeechStart?.();
                 expect(source.stop).toHaveBeenCalledOnce();
                 if (scenario === 'end') {

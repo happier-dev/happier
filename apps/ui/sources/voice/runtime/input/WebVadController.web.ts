@@ -255,6 +255,7 @@ export function createWebVadController(deps: WebVadControllerDeps): WebVadContro
                     let holdsEndpoint = false;
                     let segmentSamples = 0;
                     let rejectedThrough = 0;
+                    let wordsConfirmed = false;
                     let onsetFrame: Float32Array | undefined;
                     const pauseMs = VOICE_RUNTIME_CONFIG_DEFAULTS.turnTaking.endpointHysteresis.silenceMs;
 
@@ -283,6 +284,8 @@ export function createWebVadController(deps: WebVadControllerDeps): WebVadContro
                     };
 
                     const clearSpeechSegment = () => {
+                        if (wordsConfirmed) vad.setOptions({ minSpeechMs: minSpeech });
+                        wordsConfirmed = false;
                         segment = undefined;
                         acoustic = undefined;
                         holdsEndpoint = false;
@@ -354,7 +357,13 @@ export function createWebVadController(deps: WebVadControllerDeps): WebVadContro
                                 const captured = segment;
                                 const result = pause(endpoint(sessionId, pending.lastSpeechAt - pending.startedAt), audio);
                                 if (result) void result.then(disposition => {
-                                    if (captured && segment === captured && disposition === 'rejected') rejectedThrough = Math.max(rejectedThrough, through);
+                                    if (!captured || segment !== captured) return;
+                                    if (disposition === 'rejected') rejectedThrough = Math.max(rejectedThrough, through);
+                                    // These words already stopped the reply, so the length that tells speech from noise no longer applies.
+                                    if (disposition === 'confirmed' && !wordsConfirmed) {
+                                        wordsConfirmed = true;
+                                        vad.setOptions({ minSpeechMs: 0 });
+                                    }
                                 });
                             },
                         } : {}),
