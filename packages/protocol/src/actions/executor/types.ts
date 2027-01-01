@@ -806,7 +806,7 @@ export type ActionExecutorContext = Readonly<{
   reviewNewRoundChoicesReceipt?: string;
   /** Host-local continuation of Improve's source Session read. Never included in Session status output. */
   captureReviewSessionStartSettings?: (setting: import('../../sessions/creation/sessionStartProvenanceV1.js').SessionStartSettingsV1[string] | undefined) => void;
-  /** Host-local owner read of the Session repair allowance. Never Action/RPC input or output. */
+  /** Host-local read of the Session repair allowance; the ordinary one when somebody else owns the Session. Never Action/RPC input or output. */
   captureSessionAutomaticFixRounds?: (rounds: number | null) => void;
   /** Host-local: automatic work reads a Run it then acts on only under a key the Account made. Never Action/RPC input. */
   accountMadeRunContentOnly?: true;

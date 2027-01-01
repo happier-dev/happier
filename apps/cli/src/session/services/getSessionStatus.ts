@@ -313,6 +313,9 @@ export async function getSessionStatus(params: Readonly<{
   if (explicitAccess && accessRole === 'owner') {
     params.captureReviewSessionStartSettings?.(readSessionOwnLeveledSettingV1(ownerMetadata, 'automaticFixRounds'));
     if (ownerMetadata !== null) params.captureSessionAutomaticFixRounds?.(readSessionOwnAutomaticFixRoundsV1(ownerMetadata));
+  } else if (explicitAccess && accessRole) {
+    // Somebody else's Session: the ordinary rounds, without the owner's private choice.
+    params.captureSessionAutomaticFixRounds?.(readSessionOwnAutomaticFixRoundsV1(null));
   }
 
   return {

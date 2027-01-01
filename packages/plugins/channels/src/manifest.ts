@@ -153,7 +153,7 @@ import { SESSION_PULL_REQUEST_RELATIONS_ACTION_ID_V1, SESSION_PULL_REQUEST_RELAT
   observeSessionPullRequestRelationsAction, readSessionPullRequestRelationsForInvocation } from './sessionPullRequestRelations.js';
 import { writeSessionPullRequestRelationForInvocation } from './sessionPullRequestRelationWrite.js';
 import { SESSION_PULL_REQUEST_NOTIFICATION_CATEGORY_ID } from './sessionPullRequestNotifications.js';
-import { SESSION_PULL_REQUEST_WATCH_SETTINGS_DECLARATION } from './sessionPullRequestWatchPolicy.js';
+import { SESSION_PULL_REQUEST_WATCH_SETTINGS_CONTRIBUTION_ID, SESSION_PULL_REQUEST_WATCH_SETTINGS_DECLARATION } from './sessionPullRequestWatchPolicy.js';
 import { CHANNEL_FILE_ATTACHMENT } from './channelAttachment.js';
 import { CHANNEL_FILE_ATTACHMENT_RUNTIME } from './channelAttachmentRuntime.js';
 import { INBOUND_CONVERSATION_NOTIFICATION_CATEGORY_ID } from './inboundConversationNotice.js';
@@ -533,7 +533,7 @@ function createChannelsPlugin(): ChannelsPlugin {
       [CHANNEL_STATE_COLLECTION_ID]: CHANNEL_STATE_COLLECTION,
       [CHANNEL_DELIVERIES_COLLECTION_ID]: CHANNEL_DELIVERIES_COLLECTION,
     },
-    settings: { 'pull-request-watch': SESSION_PULL_REQUEST_WATCH_SETTINGS_DECLARATION },
+    settings: { [SESSION_PULL_REQUEST_WATCH_SETTINGS_CONTRIBUTION_ID]: SESSION_PULL_REQUEST_WATCH_SETTINGS_DECLARATION },
     events: {
       [CONVERSATION_PROVIDER_CONNECTIONS_INVALIDATED_EVENT_ID_V1]: {
         declaration: {

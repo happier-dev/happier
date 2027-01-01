@@ -1,4 +1,6 @@
 import * as React from 'react';
+import { buildQualifiedPluginContributionKey, type PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
+import type { SessionStartSettingsV1 } from '@happier-dev/protocol/sessions/creation/sessionStartProvenanceV1';
 import { parsePluginSettingsFieldQualifiedId } from '@happier-dev/protocol/plugins/contributions/ui';
 import {
     isLeveledSettingIdV1, LEVELED_SETTINGS_V1, type LeveledSettingChoicesV1, type LeveledSettingTargetV1,
@@ -20,15 +22,25 @@ export type LeveledSettingsOfPlace = Readonly<{
     leftovers: readonly LeveledSettingLeftover[];
 }>;
 
+type LeveledSettingsPlace =
+    | Readonly<{ target: LeveledSettingTargetV1; agent?: never }>
+    | Readonly<{ target: 'preset'; agent?: PluginContributionIdentityV1 | null }>;
+
+const agentMatches = (setting: DeclaredLeveledSetting, agent: PluginContributionIdentityV1 | null | undefined) =>
+    setting.target.kind === 'agent' && agent != null
+    && buildQualifiedPluginContributionKey(setting.target.agent) === buildQualifiedPluginContributionKey(agent);
+
 /** Every setting one place can hold, and what it holds beyond them. */
 export function listLeveledSettings(input: Readonly<{
-    target: LeveledSettingTargetV1;
     choices: LeveledSettingChoicesV1;
     declared: readonly DeclaredLeveledSetting[];
     plugin: (pluginId: string) => LeveledSettingPlugin;
-}>): LeveledSettingsOfPlace {
-    const { target, choices, declared, plugin } = input;
-    const offered = declared.filter(({ descriptor }) => descriptor.settingsTargets.includes(target));
+}> & LeveledSettingsPlace): LeveledSettingsOfPlace {
+    const { target, choices, declared, plugin, agent } = input;
+    const eligible = (descriptor: DeclaredLeveledSetting['descriptor']) => target === 'preset'
+        ? descriptor.sessionStartTargets?.includes(target) === true : descriptor.settingsTargets.includes(target);
+    const offered = declared.filter(setting => eligible(setting.descriptor)
+        && (target !== 'preset' || agentMatches(setting, agent)));
     const owners = new Map<string, { owner: LeveledSettingOwner; settings: DeclaredLeveledSetting[] }>();
     for (const setting of offered) {
         const group = owners.get(setting.owner.key);
@@ -37,7 +49,7 @@ export function listLeveledSettings(input: Readonly<{
     }
     return {
         work: WORK_SETTING_SECTIONS.map(section => ({
-            ...section, rows: section.rows.filter(({ id }) => LEVELED_SETTINGS_V1[id].settingsTargets.includes(target)),
+            ...section, rows: section.rows.filter(({ id }) => eligible(LEVELED_SETTINGS_V1[id])),
         })),
         owners: [...owners.values()],
         leftovers: Object.keys(choices).flatMap((id): LeveledSettingLeftover[] => {
@@ -46,21 +58,44 @@ export function listLeveledSettings(input: Readonly<{
             if (!parsed) return [{ id, why: 'tooOld', name: null }];
             const { state, name } = plugin(parsed.pluginId);
             if (state === 'pending') return [];
-            const known = state === 'installed' || declared.some(setting => setting.id === id);
-            return [{ id, name, why: state === 'away' ? 'away' : known ? 'withdrawn' : 'tooOld' }];
+            const saved = declared.find(setting => setting.id === id);
+            const otherAgent = target === 'preset' && saved?.target.kind === 'agent' && !agentMatches(saved, agent);
+            return [{ id, name: otherAgent ? saved.owner.name : name,
+                why: state === 'away' || otherAgent ? 'away' : state === 'installed' || saved ? 'withdrawn' : 'tooOld' }];
         }),
     };
 }
 
-/** The one list of settings behind the pages of the Home, a Team, a Group and a Project. */
+/** The list of settings behind the Home, Team, Group, Project and Preset pages. */
 export function useLeveledSettingsPicker(input: Readonly<{
     serverId: string | null;
-    target: LeveledSettingTargetV1;
     /** What the place holds itself, also what a Team fixed there. */
     choices: LeveledSettingChoicesV1;
-}>): LeveledSettingsOfPlace {
-    const { choices, serverId, target } = input;
+}> & LeveledSettingsPlace): LeveledSettingsOfPlace {
+    const { choices, serverId, target, agent } = input;
     const storedPluginIds = [...new Set(Object.keys(choices).flatMap(id => parsePluginSettingsFieldQualifiedId(id)?.pluginId ?? []))];
     const { settings, plugin } = useDeclaredLeveledSettings(serverId, storedPluginIds);
-    return React.useMemo(() => listLeveledSettings({ target, choices, declared: settings, plugin }), [target, choices, settings, plugin]);
+    return React.useMemo(() => {
+        const place = target === 'preset' ? { target, agent } as const : { target };
+        return listLeveledSettings({ ...place, choices, declared: settings, plugin });
+    }, [target, agent, choices, settings, plugin]);
+}
+
+/** Join the admitted snapshot to today's labels. The saved value and its origin are used verbatim. */
+export function listDeclaredStartedWithSettings(
+    started: SessionStartSettingsV1,
+    declared: readonly DeclaredLeveledSetting[],
+) {
+    return Object.entries(started).flatMap(([id, choice]) => {
+        const { agent } = choice;
+        if (!agent) return [];
+        const setting = declared.find(candidate => agentMatches(candidate, agent.identity) && candidate.field.key === agent.fieldId);
+        return [{ id, choice, pluginId: agent.identity.pluginId, setting: setting ?? null }];
+    });
+}
+
+export function useDeclaredStartedWithSettings(serverId: string | null, started: SessionStartSettingsV1) {
+    const pluginIds = [...new Set(Object.values(started).flatMap(({ agent }) => agent?.identity.pluginId ?? []))];
+    const { settings } = useDeclaredLeveledSettings(serverId, pluginIds);
+    return React.useMemo(() => listDeclaredStartedWithSettings(started, settings), [started, settings]);
 }

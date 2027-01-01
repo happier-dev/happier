@@ -1,4 +1,4 @@
-import type { LeveledSettingDescriptorV1 } from '../../../teams/leveledSettingsV1.js';
+import type { LeveledSettingDescriptorV1, LeveledSettingTargetV1 } from '../../../teams/leveledSettingsV1.js';
 import { PluginContributionLocalIdSchema } from '../../contributionIdentity.js';
 import { PluginIdSchema } from '../../pluginId.js';
 import { PluginJsonSchemaV2Schema } from '../jsonSchema.js';
@@ -86,12 +86,14 @@ function descriptorForField(
         title: localizedText(option.title),
         ...(option.description ? { description: localizedText(option.description) } : {}),
     }));
+    if (field.levels) {
+        Object.freeze(field.levels.places);
+        Object.freeze(field.levels);
+    }
     return Object.freeze({
         ...base,
         ...(field.default === undefined ? {} : { default: clonePlainData(field.default) }),
-        ...(field.levels ? {
-            levels: Object.freeze({ scope: field.levels.scope, places: Object.freeze([...field.levels.places]) }),
-        } : {}),
+        ...(field.levels ? { levels: field.levels } : {}),
         ...(options ? { options: Object.freeze(options) } : {}),
     });
 }
@@ -143,9 +145,14 @@ export function projectPluginLeveledSettingDescriptorV1(
     try {
         const validate = compile(schema);
         if (defaultValue !== undefined && !validate(defaultValue)) return undefined;
+        const settingsTargets: LeveledSettingTargetV1[] = [];
+        for (const place of levels.places) {
+            if (place !== 'preset') settingsTargets.push(place);
+        }
         return {
             scope: levels.scope,
-            settingsTargets: levels.places,
+            settingsTargets,
+            ...(levels.scope === 'agent' && levels.places.includes('preset') ? { sessionStartTargets: ['preset'] as const } : {}),
             defaultValue,
             read(value) {
                 const parsed = PluginJsonValueV2Schema.safeParse(value);

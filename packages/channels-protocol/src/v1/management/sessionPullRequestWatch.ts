@@ -103,13 +103,18 @@ export const SessionPullRequestConfiguredFixResultV1Schema: ProtocolComposableSc
 export const SessionPullRequestWatchInputV1Schema = defineProtocolUnion([
     defineProtocolObject({ kind: defineProtocolLiteral('get'), sessionId: SessionTargetV1Schema }, closed),
     defineProtocolObject({ kind: defineProtocolLiteral('list'), cursor: ProtocolCollectionOpaqueCursorV1Schema.optional() }, closed),
-    defineProtocolObject({ kind: defineProtocolLiteral('configure'), ...mutationIdentity, policy: SessionPullRequestWatchPolicyV1Schema,
+    defineProtocolObject({ kind: defineProtocolLiteral('configure'), ...mutationIdentity, policy: defineProtocolObject({
+        mode: SessionPullRequestWatchModeV1Schema,
+        fixAttemptLimit: SessionPullRequestFixAttemptLimitV1Schema.optional(),
+        archiveAfterMerge: defineProtocolUnion([defineProtocolLiteral(true), defineProtocolLiteral(false)]).optional(),
+    }, closed),
         visitorText: SessionPullRequestVisitorTextV1Schema.optional(),
         inheritFixAttemptLimit: defineProtocolLiteral(true).optional() }, closed),
     defineProtocolObject({ kind: defineProtocolLiteral('retryFix'), ...mutationIdentity }, closed),
     SessionPullRequestConfiguredFixInputV1Schema,
 ]);
 export type SessionPullRequestWatchInputV1 = ReturnType<typeof SessionPullRequestWatchInputV1Schema.parse>;
+export type SessionPullRequestWatchInputPolicyV1 = Extract<SessionPullRequestWatchInputV1, { kind: 'configure' }>['policy'];
 type WatchUpdatedResult = {
     kind: 'updated'; bindingId: ProtocolSchemaOutput<typeof ConversationBindingIdV1Schema>;
     revision: ProtocolSchemaOutput<typeof ConversationCollectionRowRevisionV1ProtocolSchema>;

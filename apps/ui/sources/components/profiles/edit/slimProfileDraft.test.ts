@@ -299,6 +299,23 @@ describe('a Preset and the Setup inside it', () => {
             .toMatchObject({ status: 'success', profile: { settings: elsewhere.settings } });
     });
 
+    it('edits one Preset setting on retry and keeps raw choices for plugins and Agents that are away', () => {
+        const digest = 'example.newsletter/settings/account/news/fields/digest';
+        const away = 'example.reviewer/settings/account/work/fields/summaries';
+        const other = 'example.other/settings/account/work/fields/locale';
+        const clear = 'example.newsletter/settings/account/news/fields/quiet';
+        const profile = { ...base, settings: { [digest]: 'weekly', [away]: 'raw', [clear]: true } };
+        const latest = { ...profile, settings: { ...profile.settings, [away]: 'changed elsewhere', [other]: 'new' } };
+        const opened = { name: base.name, description: '', extraEnvironmentVariables: [], ...presetSetupDraft(readPresetSetup(profile)) };
+        const draft = { ...opened, ...presetSetupDraft({ ...readPresetSetup(profile),
+            settings: { [digest]: 'daily', [away]: 'raw' },
+        }) };
+
+        const saved = buildSlimProfileSave(latest, rebaseSlimProfileDraft(opened, draft, latest));
+        if (saved.status !== 'success') throw new Error(saved.message);
+        expect(saved.profile.settings).toEqual({ [digest]: 'daily', [away]: 'changed elsewhere', [other]: 'new' });
+    });
+
     it('removes a choice from the saved Preset once the edited Setup no longer has it', () => {
         const profile = { ...base, preferredAgentTargetKey: 'agent:happier.agent.codex/codex', approvalProfileId: 'careful',
             defaultPermissionModeByTargetKey: { 'agent:happier.agent.codex/codex': 'plan' } } satisfies AiLaunchProfile;

@@ -1,3 +1,4 @@
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { SessionSetupBodyV1Schema, type SessionSetupBodyV1 } from '@happier-dev/protocol/sessions/creation/sessionSetupBodyV1';
 import {
     validateLaunchProfileV2ReservedEnvironment,
@@ -68,12 +69,27 @@ export function rebaseSlimProfileDraft(
     const before: Readonly<Record<string, unknown>> = opened;
     const after: Readonly<Record<string, unknown>> = draft;
     const changed = (field: string) => JSON.stringify(before[field]) !== JSON.stringify(after[field]);
+    const settings = new Map(Object.entries(current.settings ?? {}));
+    const previousChoices = opened.settings ?? {};
+    const editedChoices = draft.settings ?? {};
+    let changedSettings = false;
+    if (Object.hasOwn(draft, 'settings')) {
+        for (const id of new Set([...Object.keys(previousChoices), ...Object.keys(editedChoices)])) {
+            const previous = Object.hasOwn(previousChoices, id) ? previousChoices[id] : undefined;
+            const edited = Object.hasOwn(editedChoices, id) ? editedChoices[id] : undefined;
+            if (sameStrictJsonValue(previous, edited)) continue;
+            changedSettings = true;
+            if (edited === undefined) settings.delete(id);
+            else settings.set(id, edited);
+        }
+    }
     return {
         name: current.name,
         description: current.description ?? '',
         extraEnvironmentVariables: current.extraEnvironmentVariables,
-        ...Object.fromEntries(Object.entries(after).filter(([field]) =>
-            (JOINED_FIELDS.find(fields => fields.includes(field)) ?? [field]).some(changed))),
+        ...Object.fromEntries(Object.entries(after).filter(([field]) => field !== 'settings'
+            && (JOINED_FIELDS.find(fields => fields.includes(field)) ?? [field]).some(changed))),
+        ...(changedSettings ? { settings: settings.size ? Object.fromEntries(settings) : undefined } : {}),
     };
 }
 

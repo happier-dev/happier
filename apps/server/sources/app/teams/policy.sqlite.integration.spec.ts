@@ -396,6 +396,10 @@ describe("Team accepted-authentication policy (SQLite integration)", () => {
         expect(await inTx(tx => setTeamPolicyInTx(tx, { teamId, actorAccountId: editor.id, managedSettings: {
             target: { kind: "team" }, settings: { [id]: "auto" }, expectedRevision: 1, settingId: id,
         } }))).toEqual({ ok: false, error: "setting_declaration_unavailable" });
+        expect(await inTx(tx => readTeamSummaryForActorInTx(tx, { actorAccountId: owner.id, teamId })))
+            .toMatchObject({ ok: true, team: { policy: { managedDefaults: {
+                team: { settings: { [id]: "off" }, fixedSettings: { [id]: "off" } },
+            } } } });
         expect(await inTx(tx => setTeamPolicyInTx(tx, { teamId, actorAccountId: editor.id, managedSettings: {
             target: { kind: "team" }, settings: {}, expectedRevision: 1, settingId: id,
         } }))).toMatchObject({ ok: true });

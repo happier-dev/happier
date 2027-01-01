@@ -136,9 +136,12 @@ async function createLinkedPrFixFixture() {
                 snapshot: async () => ({ scope: { kind: 'account' as const }, revision: '1', values: {} }),
                 describe: () => [], watch: () => ({ dispose() {} }),
                 set: async () => { throw new Error('Read only'); }, reset: async () => { throw new Error('Read only'); } }) },
-            actions: { execute: async (id: string, value: JsonValue) => {
+            actions: { execute: async (id: string, value: JsonValue, options?: PluginUiActionExecutionOptions) => {
                 if (id === 'session.targets.resolve') return { coverage: 'complete', addresses: [{ serverId: 'server-a', sessionId: 'session-a' }], error: null };
-                if (id === 'session.status.get') return { session: { id: 'session-a' }, acceptedWorkspace };
+                if (id === 'session.status.get') {
+                    options?.captureSessionAutomaticFixRounds?.(3);
+                    return { session: { id: 'session-a' }, acceptedWorkspace };
+                }
                 if (id === 'session.transcript.get') return { ok: true, sessionId: 'session-a', projection: 'externalShareableV1', items: [], scannedThroughSeq: 0, hasMore: false };
                 if (id === 'plugins.settings.list') return { ok: true, kind: id, data: { scope: { kind: 'account' }, target: { kind: 'account' }, revision: '1', fields: [] } };
                 if (id === 'scm.pullRequest.get') return { success: true, pullRequest: {

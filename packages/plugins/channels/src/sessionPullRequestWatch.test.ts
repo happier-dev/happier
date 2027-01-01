@@ -1,7 +1,13 @@
+// @vitest-environment jsdom
+import { act, createElement } from 'react';
+import { defineUiSurface } from '@happier-dev/plugin-ui';
+import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
+import { PullRequestWatchMenu } from '../../triage/src/sessions/pullRequestGlance/PullRequestGlance.js';
 import { describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
+import { URL as NodeURL } from 'node:url';
 import { computeCanonicalDomainSeparatedDigest, PluginError, type JsonValue, type PluginServices } from '@happier-dev/plugin-sdk';
-import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import { createPluginTestkit, createPluginUiTestkit, createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
 import { createActionExecutorWithEmptyAutomationPort } from '../../../protocol/src/actions/executor/actionAutomationAdmission.testkit.js';
 import { PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1 } from '@happier-dev/plugin-sdk/collections';
 import { NormalizedPluginAccountCollectionContractV1Schema, preparePluginAccountCollectionContractV1 } from '../../../protocol/src/plugins/data/collectionsV1.js';
@@ -30,21 +36,21 @@ describe('portable Account PR Watch Action', () => {
             errorCode: 'held_by_person', httpStatus: null },
     } as const;
 
-    async function configuredFixFixture(options: { head?: string; expectedHead?: string; closed?: boolean; exhausted?: boolean;
+    async function configuredFixFixture(options: { enabled?: boolean; unconfiguredWatch?: boolean; watchFixAttemptLimit?: number; homeArchive?: boolean; head?: string; expectedHead?: string; closed?: boolean; exhausted?: boolean;
         send?: 'rejected' | 'heldByPerson' | 'unknownThenAccepted' | 'typedError' | 'fanoutFailure' | 'fanoutUnknownThenFailure'; endpointMetadata?: boolean;
         pollFailure?: ConversationConnectionPollFailureV1 | null; fixAttemptLimit?: () => number | null } = {}) {
         const declaration = GITHUB_PLUGIN.manifest.contributes.targetedPluginContributions?.find(entry => typeof entry.target === 'object' && entry.target !== null && 'pluginId' in entry.target && entry.target.pluginId === CHANNELS_PLUGIN.manifest.id);
         if (!declaration) throw new Error('Missing real GitHub Channels contribution');
         const state = new MemoryCollection<Record<string, JsonValue>>();
         const value = sessionPullRequestBindingFixture('pr-1', 'session-a', 12, options.closed ? 'closed' : 'open');
-        const target = { ...value.payload.target, pullRequestWatch: {
-            policy: { mode: 'address', archiveAfterMerge: false },
+        const target = { ...value.payload.target, ...(options.unconfiguredWatch ? {} : { pullRequestWatch: {
+            policy: { mode: 'address', archiveAfterMerge: false, ...(options.watchFixAttemptLimit === undefined ? {} : { fixAttemptLimit: options.watchFixAttemptLimit }) },
             progress: { roundsStarted: options.exhausted ? 3 : 0, continuationRounds: 0 },
-        } } as const;
+        } }) } as const;
         if (value.payload.endpoint.kind !== 'githubPullRequest') throw new Error('Expected the PR endpoint');
         const { pullRequest: _duplicate, ...legacyEndpoint } = value.payload.endpoint;
         await state.put(withChannelStateSessionIdentity({ ...value, payload: { ...value.payload,
-            endpoint: options.endpointMetadata === false ? legacyEndpoint : value.payload.endpoint, enabled: true, target } }, target), { expectedRevision: 'absent' });
+            endpoint: options.endpointMetadata === false ? legacyEndpoint : value.payload.endpoint, enabled: options.enabled ?? true, target } }, target), { expectedRevision: 'absent' });
         await state.put(createCurrentConversationConnectionFixture({ connectionId: 'connection-1', authority: {
             providerPluginId: GITHUB_PLUGIN.manifest.id, providerContributionSelection: { contributionId: declaration.id },
             providerSetupInput: {}, credentialRef: null, transportOrigin: { serverIdentityId: 'srv_example', machineId: 'machine-example' },
@@ -54,7 +60,10 @@ describe('portable Account PR Watch Action', () => {
         let witness: string | undefined;
         let completed = false;
         let sendAttempts = 0;
-        const execute = vi.fn(async (id: string, _input?: JsonValue): Promise<unknown> => {
+        const execute = vi.fn(async (id: string, _input?: JsonValue, _callOptions?: ActionExecutionOptions): Promise<unknown> => {
+            if (id === 'settings.get') return { effective: {
+                status: 'available', value: options.homeArchive ?? true, source: 'home', lock: null, groupConflict: false,
+            } };
             if (id === 'session.targets.resolve') return { coverage: 'complete', addresses: [{ sessionId: 'session-a', serverId: 'srv_example' }], error: null };
             if (id === 'session.status.get') return { session: { id: 'session-a' }, acceptedWorkspace: {
                 checkout: { serverId: 'srv_example', workspaceId: 'workspace-1', machineId: 'machine-example', rootPath: '/repo' },
@@ -101,7 +110,7 @@ describe('portable Account PR Watch Action', () => {
                         : options.fixAttemptLimit ? options.fixAttemptLimit() : 3);
                     return { session: { id: sessionId } };
                 }
-                return await execute(id, input);
+                return await execute(id, input, callOptions);
             } } as unknown as PluginServices['actions'],
             settings: { forScope: () => ({ snapshot: async () => ({ scope: { kind: 'account' as const }, revision: '1', values: {} }),
                 get: async <T extends JsonValue>() => 99 as T, describe: () => [], watch: () => ({ dispose() {} }),
@@ -153,10 +162,84 @@ describe('portable Account PR Watch Action', () => {
             });
         } finally { await f.kit.dispose(); }
     });
+    it.each([false, true])('applies the Watch menu mode through Channels admission (running: %s)', async running => {
+        const f = await configuredFixFixture({ enabled: running, unconfiguredWatch: !running, watchFixAttemptLimit: 2, exhausted: running });
+        const policy = running
+            ? { mode: 'address', archiveAfterMerge: false, fixAttemptLimit: 2 } as const
+            : { mode: 'off', archiveAfterMerge: false } as const;
+        let configured: Promise<unknown> | undefined;
+        const fixture = await createPluginUiTestkit({
+            identity: { instanceId: 'watch-menu', mountNonce: 'watch-menu-nonce' },
+            authorPlugin: { id: 'happier.triage', version: '0.0.0' },
+            surface: defineUiSurface(() => createElement(PullRequestWatchMenu, { policy, agent: null,
+                onChange: next => {
+                    // This is the UI host transport boundary. Pass the menu's policy through to the real Account Action.
+                    configured = f.invoke({ kind: 'configure', sessionId: 'session-a', bindingId: 'pr-1',
+                        expectedRevision: 1, policy: next });
+                },
+            })),
+            surfaceContext: createSurfaceContextFixture({ target: { kind: 'session', sessionId: 'session-a' } }),
+            adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
+        });
+        try {
+            await act(async () => { await fixture.press(await fixture.findByRole('button',
+                { name: running ? 'Watch mode: Address' : 'Watch mode: Off' })); });
+            await fixture.findByRole('menu', { name: running ? 'Watch mode: Address' : 'Watch mode: Off' });
+            const archiveControl = await fixture.queryByText('Archive the session too');
+            const notify = (await fixture.getAllByRole('menuitemradio')).find(item => item.name?.startsWith('Notify · '));
+            if (!notify) throw new Error('Missing Notify mode row');
+            await act(async () => { await fixture.press(notify); });
+            await expect(configured).resolves.toMatchObject({ kind: 'updated', revision: 2 });
+            await expect(f.invoke({ kind: 'get', sessionId: 'session-a' })).resolves.toMatchObject({
+                kind: 'ready', bindings: [{ watch: { policy: { mode: 'notify', archiveAfterMerge: !running,
+                    ...(running ? { fixAttemptLimit: 2 } : {}) },
+                    ...(running ? { progress: { roundsStarted: 3, continuationRounds: 0 } } : {}) } }],
+            });
+            expect(Boolean(archiveControl)).toBe(running);
+            if (!running) expect(f.execute).toHaveBeenCalledWith(
+                'settings.get', expect.anything(), expect.objectContaining({ refuseOnApprovalRequired: true }));
+        } finally {
+            await fixture.dispose();
+            await f.kit.dispose();
+        }
+    });
+    it('retains the requesting Account’s archive choice in an admitted Watch', async () => {
+        const f = await configuredFixFixture({ enabled: false, homeArchive: false });
+        const borrower = { serverId: 'srv_example', accountId: 'borrower' };
+        const owner = { serverId: 'srv_example', accountId: 'machine-owner' };
+        const fallback = f.execute.getMockImplementation()!;
+        const input = { kind: 'configure', sessionId: 'session-a', bindingId: 'pr-1', expectedRevision: 1,
+            policy: { mode: 'notify' } } as const;
+        const execute = vi.fn(async (id: string, value?: JsonValue, options?: ActionExecutionOptions) => {
+            if (id !== 'settings.get') return fallback(id, value, options);
+            return { effective: { status: 'available', value: true, source: 'home', lock: null, groupConflict: false } };
+        });
+        const configure = (expectedRevision: number, policy: Readonly<{ mode: 'notify' | 'off'; archiveAfterMerge?: boolean }>) =>
+            f.kit.invokeAction('session-pull-request-watch-v1', { ...input, expectedRevision, policy }, {
+                surface: 'agent', accountScope: borrower,
+                services: { actions: { execute } as unknown as PluginServices['actions'] },
+            });
+        const read = () => f.invoke({ kind: 'get', sessionId: 'session-a' });
+        try {
+            await expect(configure(1, input.policy)).resolves.toMatchObject({ kind: 'updated', revision: 2 });
+            await expect(configure(2, input.policy)).resolves.toMatchObject({ kind: 'updated', revision: 2 });
+            await expect(read()).resolves.toMatchObject({ kind: 'ready',
+                bindings: [{ watch: { policy: { mode: 'notify', archiveAfterMerge: true } } }] });
+            expect(execute.mock.calls.filter(([id]) => id === 'settings.get')).toHaveLength(1);
+
+            await expect(configure(2, { mode: 'off' })).resolves.toMatchObject({ kind: 'updated', revision: 3 });
+            await expect(f.kit.invokeAction('session-pull-request-watch-v1', { ...input, expectedRevision: 3 }, {
+                surface: 'agent', accountScope: owner,
+            })).resolves.toMatchObject({ kind: 'updated', revision: 4 });
+            await expect(read()).resolves.toMatchObject({ kind: 'ready',
+                bindings: [{ watch: { policy: { mode: 'notify', archiveAfterMerge: false } } }] });
+            expect(f.execute.mock.calls.filter(([id]) => id === 'settings.get')).toHaveLength(1);
+        } finally { await f.kit.dispose(); }
+    });
     it('retains the exact stored channel-state v19 writer digest', () => {
         // Authenticated public Data contracts captured on 2026-10-30; current
         // declarations can advance without rewriting this retained writer.
-        const retained: unknown = JSON.parse(readFileSync(new URL('./testkit/fixtures/channelContractsV19V5.json', import.meta.url), 'utf8'));
+        const retained: unknown = JSON.parse(readFileSync(new NodeURL('./testkit/fixtures/channelContractsV19V5.json', import.meta.url), 'utf8'));
         if (retained === null || typeof retained !== 'object' || !('contracts' in retained) || !Array.isArray(retained.contracts)) {
             throw new Error('Missing retained public Collection contracts');
         }

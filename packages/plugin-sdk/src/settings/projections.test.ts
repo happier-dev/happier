@@ -47,6 +47,7 @@ import type { PluginSettingFieldSchemaV2 } from './index.public.js';
 import { PLUGIN_ACCOUNT_SETTINGS_LIMITS_V1 } from './projections.js';
 
 const SETTINGS_EXPORTS = [
+    'buildPluginSettingsFieldQualifiedId',
     'PLUGIN_ACCOUNT_SETTINGS_LIMITS_V1',
     'PluginSettingFieldIdV2',
     'PluginSettingFieldSchemaV2',
@@ -111,16 +112,22 @@ describe('Settings package-local projection', () => {
             .toBe(canonicalPluginAccountSettingsLimitsV1);
     }, 120_000);
 
-    it('accepts work levels in Agent-target contributions only', () => {
-        type LeveledField = SettingField & { levels: { scope: 'agent'; places: ['team'] } };
-        type LeveledContribution = Omit<ProtocolSettingsContribution, 'scope' | 'target' | 'fields'> & {
+    it('accepts work levels for the matching contribution target', () => {
+        type AccountContribution = Omit<ProtocolSettingsContribution, 'scope' | 'target' | 'fields'> & {
             scope: 'account';
-            fields: [LeveledField];
         };
-        expectTypeOf<LeveledContribution & { target: { kind: 'agent'; agent: 'reviewer' } }>()
-            .toExtend<PluginSettingsContribution>();
-        expectTypeOf<LeveledContribution & { target: { kind: 'plugin' } }>()
-            .not.toExtend<PluginSettingsContribution>();
+        type Field = { id: 'summaries'; title: 'Summaries'; schema: { type: 'string' } };
+        type AgentTarget = { target: { kind: 'agent'; agent: 'reviewer' } };
+        type PluginTarget = { target: { kind: 'plugin' } };
+        type AgentLevels = { fields: [Field & { levels: { scope: 'agent'; places: ['team', 'preset'] } }] };
+        type JobLevels = { fields: [Field & { levels: { scope: 'job'; places: ['home'] } }] };
+        type JobPreset = { fields: [Field & { levels: { scope: 'job'; places: ['preset'] } }] };
+
+        expectTypeOf<AccountContribution & AgentTarget & AgentLevels>().toExtend<PluginSettingsContribution>();
+        expectTypeOf<AccountContribution & PluginTarget & JobLevels>().toExtend<PluginSettingsContribution>();
+        expectTypeOf<AccountContribution & PluginTarget & JobPreset>().not.toExtend<PluginSettingsContribution>();
+        expectTypeOf<AccountContribution & PluginTarget & AgentLevels>().not.toExtend<PluginSettingsContribution>();
+        expectTypeOf<AccountContribution & AgentTarget & JobLevels>().not.toExtend<PluginSettingsContribution>();
     });
 
     it('exposes the setting field schema type through the public author entry', () => {

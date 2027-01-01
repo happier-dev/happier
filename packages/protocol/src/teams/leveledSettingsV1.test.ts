@@ -14,6 +14,7 @@ describe('a work setting on several levels', () => {
   const descriptor = {
     scope: 'agent' as const,
     settingsTargets: ['home', 'team', 'group'] as const,
+    sessionStartTargets: ['preset'] as const,
     defaultValue: 'auto',
     read: (value: unknown) => value === 'enabled' || value === 'disabled' || value === null
       ? { ok: true as const, value }
@@ -43,6 +44,24 @@ describe('a work setting on several levels', () => {
     expect(resolveLeveledSettingV1({ ...input, nearer: [] })).toMatchObject({
       status: 'available', value: null, source: 'member',
     });
+  });
+
+  it('uses the Preset only for an opted-in setting, between the request and Project', () => {
+    const input = {
+      id: contributedId,
+      descriptor: { ...descriptor, settingsTargets: ['project', 'team'] as const, sessionStartTargets: [] },
+      projectDefaults: valueAt('disabled'),
+      nearer: [{ source: 'preset' as const, ...valueAt('enabled') }],
+    };
+    expect(resolveLeveledSettingV1(input)).toMatchObject({ value: 'disabled', source: 'project' });
+    const optedIn = { ...input, descriptor: { ...input.descriptor, sessionStartTargets: ['preset'] as const } };
+    expect(resolveLeveledSettingV1(optedIn)).toMatchObject({ value: 'enabled', source: 'preset' });
+    expect(resolveLeveledSettingV1({ ...optedIn, nearer: [
+      ...optedIn.nearer, { source: 'request', ...valueAt(null) },
+    ] })).toMatchObject({ value: null, source: 'request' });
+    expect(resolveLeveledSettingV1({ ...optedIn, teamDefaults: {
+      team: { fixedSettings: valueAt('disabled').settings }, groups: {},
+    } })).toMatchObject({ value: 'disabled', source: 'team', lock: expect.any(Object) });
   });
 
   it('ignores a forbidden Project value or failure and refuses an invalid eligible choice', () => {

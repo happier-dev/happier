@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { PluginSettingsContributionV2Schema } from '@happier-dev/protocol/plugins/contributions/settings';
+import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import { HELPER_QUIET_REPORT_SETTING_ID, type LeveledSettingChoicesV1, type LeveledSettingTargetV1 } from '@happier-dev/protocol/teams/leveledSettingsV1';
 
 import { declaredLeveledSettings } from '@/components/settings/levels/declaredLeveledSettings';
@@ -8,12 +9,12 @@ import { WORK_SETTINGS } from '@/components/settings/levels/offeredLeveledSettin
 import { projectAccountDeclaredPluginSettingsGroups } from '@/sync/domains/plugins/settings/accountDeclaredPluginSettings';
 
 import type { LeveledSettingPlugin } from './useDeclaredLeveledSettings';
-import { listLeveledSettings } from './useLeveledSettingsPicker';
+import { listDeclaredStartedWithSettings, listLeveledSettings } from './useLeveledSettingsPicker';
 
 const quiet = HELPER_QUIET_REPORT_SETTING_ID;
 const missingId = 'example.missing/settings/account/work/fields/summaries';
 
-function declaredBy(pluginId: string, places: readonly LeveledSettingTargetV1[]) {
+function declaredBy(pluginId: string, places: readonly (LeveledSettingTargetV1 | 'preset')[]) {
     const settings = [PluginSettingsContributionV2Schema.parse({
         id: 'work', title: 'Review settings', scope: 'account', target: { kind: 'agent', agent: 'reviewer' },
         fields: [
@@ -66,6 +67,51 @@ describe('the settings a place lists', () => {
         expect(first.map(({ title }) => title)).toEqual(['Summaries', 'Work alone']);
         expect(listed.leftovers).toEqual([]);
         expect(list('home', {}, [...first, ...second]).owners.map(({ owner }) => owner.name)).toEqual(['example.second']);
+    });
+
+    it('puts the shipped Channels archive preference at Home beside Happier’s settings', async () => {
+        const { CHANNELS_PLUGIN_ID: pluginId } = await import('@happier-dev/channels-protocol/v1');
+        const { SESSION_PULL_REQUEST_WATCH_SETTINGS_CONTRIBUTION_ID: id, SESSION_PULL_REQUEST_WATCH_SETTINGS_DECLARATION: fields } =
+            await import('../../../../../packages/plugins/channels/src/sessionPullRequestWatchPolicy');
+        const settings = [PluginSettingsContributionV2Schema.parse({ id, ...fields })];
+        const groups = projectAccountDeclaredPluginSettingsGroups({ pluginId, declaration: { id: pluginId, contributes: { settings } } });
+        const declared = declaredLeveledSettings(groups, { kind: 'plugin', key: pluginId, name: 'Channels' },
+            (_pluginId, value) => typeof value === 'string' ? value : value.fallback);
+        expect(declared.map(({ field }) => field.key)).toEqual(['pr-watch-archive-after-merge']);
+        expect(list('home', {}, declared).owners[0]?.settings).toEqual(declared);
+        expect(workIds(list('home', {}, declared))).toContain(quiet);
+        expect(list('team', {}, declared).owners).toEqual([]);
+        expect(listLeveledSettings({ target: 'preset', choices: {}, declared, plugin: () => ({ state: 'installed', name: 'Channels' }) })
+            .owners).toEqual([]);
+    });
+
+    it('offers the chosen Agent in a Preset and keeps the choices for other owners visible', () => {
+        const agent = { pluginId: 'example.first', localId: 'reviewer' } satisfies PluginContributionIdentityV1;
+        const [summaries] = declaredBy(agent.pluginId, ['preset']);
+        const [other] = declaredBy('example.other', ['preset']);
+        const unknown = 'example.missing/settings/account/work/fields/summaries';
+        const choices = { [summaries!.id]: 'hide', [other!.id]: 'show', [unknown]: 'untouched' };
+        const declared = [summaries!, other!];
+        const shown = listLeveledSettings({
+            target: 'preset', agent, declared, choices, plugin: id => id === 'example.missing'
+                ? { state: 'away', name: null } : { state: 'installed', name: id },
+        });
+        expect(shown.owners.flatMap(({ settings }) => settings.map(({ id }) => id))).toEqual([summaries!.id]);
+        expect(shown.leftovers).toEqual([
+            { id: other!.id, why: 'away', name: 'example.other' },
+            { id: unknown, why: 'away', name: null },
+        ]);
+
+        const agentChoice = { value: 'hide', source: 'preset', agent: { identity: agent, fieldId: 'summaries', decision: {
+            status: 'available', value: 'hide', source: 'preset', groupConflict: false, lock: null,
+        } } } as const;
+        const missingChoice = {
+            ...agentChoice, agent: { ...agentChoice.agent, identity: { ...agent, pluginId: 'example.missing' } },
+        };
+        const started = { agentSummaries: agentChoice, [unknown]: missingChoice };
+        expect(listDeclaredStartedWithSettings(started, declared).map(({ choice, setting }) => [choice, setting?.owner.name])).toEqual([
+            [agentChoice, agent.pluginId], [missingChoice, undefined],
+        ]);
     });
 
     it('offers a declared setting’s own words and choices, and On or Off for a switch', () => {

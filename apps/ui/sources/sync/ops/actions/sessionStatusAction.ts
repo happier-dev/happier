@@ -86,6 +86,9 @@ export async function readUiSessionStatus(
     if (invocation?.level === 'owner') {
       context?.captureReviewSessionStartSettings?.(readSessionOwnLeveledSettingV1(metadata, 'automaticFixRounds'));
       if (metadata !== null) context?.captureSessionAutomaticFixRounds?.(readSessionOwnAutomaticFixRoundsV1(metadata));
+    } else if (invocation) {
+      // Somebody else's Session: the ordinary rounds, without the owner's private choice.
+      context?.captureSessionAutomaticFixRounds?.(readSessionOwnAutomaticFixRoundsV1(null));
     }
     const observedControls = invocation?.level === 'owner' ? projectSessionObservedControlsV1(metadata) : undefined;
     const presentationMetadata = metadata ?? session.metadata;

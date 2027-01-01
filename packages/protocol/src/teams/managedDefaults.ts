@@ -636,6 +636,7 @@ function decideLeveledSettingV1<Value, Placement extends ManagedSessionRequestPl
   const eligibleLayers = places ? layers.filter(({ source }) => {
     if (source === 'personal-project' || source === 'project') return places.includes('project');
     if (source === 'home' || source === 'team' || source === 'group') return places.includes(source);
+    if (source === 'preset') return descriptor.sessionStartTargets?.includes(source) === true;
     return true;
   }) : layers;
   const decision = createManagedSessionFieldDecision(context, eligibleLayers)<Choice>(

@@ -296,14 +296,18 @@ it('projects only admitted native selections through the exact-Home status Actio
             { id: 'reasoning_effort', name: 'Reasoning', type: 'select', currentValue: 'low' },
           ] }] },
         sessionModesV2: { v: 2, agentId: 'opencode', updatedAt: 12, currentModeId: 'plan', availableModes: [] },
+        work: { sessionStartSettingsV1: { automaticFixRounds: { value: { maxRounds: 0 }, source: 'preset' } } },
       } });
     const response = createPlainSessionByIdResponseFixture(session);
     const record = layout === 0
       ? { ...response.session, metadataLayoutVersion: 0, metadata: JSON.stringify(session.metadata) }
       : response.session;
     homes.answer(serverId, `/v2/sessions/${session.id}`, { body: { session: record } });
+    const fixRounds: Array<number | null> = [];
     const result = await createDefaultActionExecutor().execute('session.status.get', { sessionId: session.id },
-      { surface: 'ui', serverId, expectedAccountId: 'alice' });
+      { surface: 'ui', serverId, expectedAccountId: 'alice', captureSessionAutomaticFixRounds: rounds => { fixRounds.push(rounds); } });
+    // Somebody else's Session: the ordinary rounds, never the owner's private choice.
+    expect(fixRounds).toEqual([role === 'owner' ? 0 : 3]);
     expect(result).toMatchObject({ ok: true, result: { session: { id: session.id } } });
     if (!result.ok) throw new Error('Expected status result');
     const status = SessionStatusActionResultV1Schema.parse(result.result);

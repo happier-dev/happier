@@ -24,6 +24,7 @@ export type LeveledSettingDescriptorV1<Value> = Readonly<{
   defaultValue: Value;
   scope: LeveledSettingScopeV1;
   settingsTargets: readonly LeveledSettingTargetV1[];
+  sessionStartTargets?: readonly SessionStartJobSettingTargetV1[];
   read(value: unknown, fromMember?: boolean): LeveledSettingChoiceReadV1<Value> | undefined;
 }>;
 

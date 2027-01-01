@@ -15,6 +15,7 @@ export type { SettingsScopeRef } from './projections.js';
 export type { SettingsService } from './projections.js';
 export type { SettingsSnapshot } from './projections.js';
 
+export { buildPluginSettingsFieldQualifiedId } from './projections.js';
 export { PluginSettingFieldSchemaV2Schema } from './projections.js';
 /** @realm daemon */
 export { resolveClaudeUnifiedTerminalResponseLocations } from './projections.js';

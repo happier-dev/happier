@@ -25,6 +25,8 @@ export type {
     SettingsService,
 } from '../services/core.js';
 
+export { buildPluginSettingsFieldQualifiedId } from '@happier-dev/protocol/plugins/contributions/ui';
+
 export { PluginSettingFieldSchemaV2Schema } from '@happier-dev/protocol/plugins/contributions/settings';
 
 /** @realm daemon */

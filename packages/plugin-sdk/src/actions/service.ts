@@ -198,7 +198,7 @@ export type ActionExecutionOptions = PluginCancellationOptions & Readonly<{
   sessionAddress?: ActionSessionAddressV1;
   /** From an Account Action, address a declared daemon Action on this exact Machine in the same Home. */
   machineId?: string;
-  /** Owner-only, host-local continuation of an exact Session status read. */
+  /** Host-local continuation of an exact Session status read; the ordinary rounds when somebody else owns the Session. */
   captureSessionAutomaticFixRounds?: (rounds: number | null) => void;
   /** Requested Machine placement; the Action owner admits any required Project context. */
   externalActionTarget?: Extract<

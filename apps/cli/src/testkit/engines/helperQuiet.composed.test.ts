@@ -9,6 +9,7 @@ import { resolveAcpSessionMessageRole } from '@/api/session/messageRole';
 import { createTurnRequester } from '@/agent/runtime/session/turn/turnRequester';
 import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
+import { withKiloEngine } from './acp';
 import { withClaudeEngine } from './claude';
 import { createRunParentSession, openSession, startRun } from './host';
 
@@ -199,6 +200,38 @@ it('reopens a managed Session with its admitted quiet interval', async () => {
       }
     } finally {
       vi.useRealTimers();
+    }
+  });
+}, 30_000);
+
+it('uses Kilo ACP text as progress for a monitored Session', async () => {
+  const interval = 2_000;
+  await withKiloEngine(async engine => {
+    const session = await openSession({ ...engine, managedSession: true }, 'Draft an outline', {
+      ...createTestMetadata({ path: engine.cwd, flavor: 'kilo', kiloSessionId: 'native-1' }),
+      tellLeadWhenQuietAfterMs: interval,
+    });
+    try {
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1), { timeout: 5_000 });
+      const countNotices = () => session.shown().match(/"type":"helper-quiet-v1"/gu)?.length ?? 0;
+      const sendProgress = async (messageId: string, text: string) => {
+        await engine.vendor.replay!([{
+          method: 'session/update',
+          params: {
+            sessionId: '$conversation',
+            update: { sessionUpdate: 'agent_message_chunk', messageId, content: { type: 'text', text } },
+          },
+        }]);
+        await vi.waitFor(() => expect(JSON.stringify(session.readAppTranscriptSources().rows)).toContain(text));
+      };
+      await vi.waitFor(() => expect(countNotices()).toBe(1), { timeout: 5_000 });
+      await sendProgress('outline-message', 'The outline is open');
+      expect(countNotices()).toBe(1);
+      await vi.waitFor(() => expect(countNotices()).toBe(2), { timeout: 5_000 });
+      await engine.vendor.finishTurn();
+      expect(await session.outcome()).toMatchObject({ status: 'completed' });
+    } finally {
+      await session.dispose();
     }
   });
 }, 30_000);

@@ -24,6 +24,7 @@ import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessi
 import { fakeClaudeFixturePath } from '../../src/testkit/fakeClaude';
 import { fetchJson } from '../../src/testkit/http';
 import { joinSessionStart } from '../../src/testkit/joinSessionStart';
+import { startDatabaseWorkbenchPostgres } from '../../src/testkit/process/databaseWorkbenchPostgres';
 import { createRunDirs } from '../../src/testkit/runDir';
 
 const run = createRunDirs({ runLabel: 'leveled-settings' });
@@ -419,4 +420,75 @@ it('edits Group defaults as a Team manager and resets to the Team value', async 
     expect(managedDefaults?.groups[groupId]?.settings).toEqual({});
     expect(managedDefaults?.team.settings).toEqual({ coordinationWorkAtOnce: { limit: 9 } });
   });
+});
+
+it.each(['sqlite', 'postgres'] as const)('admits joined Project, Group, Team and Home choices on %s', async dbProvider => {
+  const database = dbProvider === 'postgres' ? await startDatabaseWorkbenchPostgres({ preloadStatistics: false }) : null;
+  try {
+    const home = await startProjectDaemonFixture({
+      testDir: run.testDir(`joined-${dbProvider}`), dbProvider, personActionSurface: 'coreAction',
+      ...(database ? { serverEnv: { DATABASE_URL: database.homeDatabaseUrl, SERVER_ROLE: 'api' } } : {}),
+    });
+    try {
+      const owner = await home.createAccount(`joined-settings-${dbProvider}`);
+      expect((await home.claimHomeOwner(owner)).result.status).toBe('claimed');
+      const teamId = await createTeam(owner, 'Joined settings Team');
+      const serverId = home.serverId;
+      const group = await owner.executeAsPerson(TEAM_GROUP_CREATE_ACTION_ID_V1, {
+        v: 1, teamId, groupId: randomUUID(), name: 'Earlier reports', requestKey: randomUUID(),
+      });
+      if (!group.ok) throw new Error(group.errorCode);
+      const groupId = TeamGroupV1Schema.parse(group.result).id;
+      expect(await owner.executeReviewed('teams.groups.members.add', {
+        v: 1, teamId, groupId, accountId: accountId(owner), historyAccess: 'all_existing',
+      })).toMatchObject({ ok: true });
+
+      const created = await owner.executeAsPerson('projects.sources.create', {
+        serverId, owner: { kind: 'team', teamId }, name: 'Launch Project', requestKey: randomUUID(),
+      });
+      if (!created.ok) throw new Error(created.errorCode);
+      const project = ProjectSourcesReadOutputV1Schema.parse(created.result);
+      if (!project.ok) throw new Error(project.error);
+      const sourceRef = { serverId, sourceId: project.source.id };
+      const projectRef = { serverId, projectKey: 'joined-settings' };
+      const choices = [
+        { source: 'project', target: { kind: 'project', scope: 'shared', ...sourceRef, ...projectRef }, afterMinutes: 2 },
+        { source: 'group', target: { kind: 'group', serverId, teamId, groupId }, afterMinutes: 4 },
+        { source: 'team', target: { kind: 'team', serverId, teamId }, afterMinutes: 6 },
+        { source: 'home', target: { kind: 'home', serverId }, afterMinutes: 8 },
+      ] as const;
+
+      await allowCliPolicyWriter(owner, 'home.policy.set');
+      await allowCliPolicyWriter(owner, TEAM_POLICY_SET_ACTION_ID_V1);
+      const machine = await home.enrollDaemon(owner, { env: { HAPPIER_CLAUDE_PATH: fakeClaudeFixturePath() } });
+      const lead = await home.assertKnownGoodSessionControl(owner, machine);
+      const cli = await owner.actionsFromEnrolledCli(machine);
+      for (const { target, afterMinutes } of choices) {
+        expect(await cli.execute('settings.set', { anchor, target, value: { afterMinutes } })).toMatchObject({ ok: true });
+      }
+      for (const { source, target, afterMinutes } of choices) {
+        const started = await cli.executeReviewed('session.spawn_new', {
+          executionTarget: machine.target,
+          projectContext: { projectRef, sourceRef },
+          directory: { kind: 'path', path: machine.workspaceDir },
+          agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+          manager: { sessionId: lead.sessionId },
+          terminal: { mode: 'plain' },
+        });
+        const joined = await joinSessionStart({ executeAsPerson: cli.execute }, serverId, started);
+        if (!joined.ok) throw new Error(joined.errorCode);
+        const result = SessionSpawnNewActionResultV1Schema.parse(joined.result);
+        if (result.type !== 'success') throw new Error(`Helper did not start (${result.type})`);
+        expect(await owner.readSessionMetadata(result.sessionId), source).toMatchObject({
+          tellLeadWhenQuietAfterMs: afterMinutes * 60_000,
+          work: { sessionStartSettingsV1: { coordinationHelperQuietReport: { value: { afterMinutes }, source } } },
+        });
+        expect(await cli.execute('settings.reset', { anchor, target })).toMatchObject({ ok: true, result: { unset: true } });
+      }
+    } finally {
+      await home.stop();
+    }
+  } finally {
+    await database?.stop();
+  }
 });

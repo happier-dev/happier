@@ -354,10 +354,16 @@ const PluginSettingFieldBaseV2Schema = lazyZodSchema(() => z.object({
   presentation: z.optional(PluginSettingFieldPresentationV2Schema),
   analytics: z.optional(PluginSettingAnalyticsV2Schema),
 }));
-export const PluginSettingLevelsV1Schema = lazyZodSchema(() => z.readonly(z.strictObject({
-  scope: z.literal('agent'),
-  places: z.readonly(z.array(LeveledSettingTargetV1Schema)),
-})));
+export const PluginSettingLevelsV1Schema = lazyZodSchema(() => z.readonly(z.discriminatedUnion('scope', [
+  z.strictObject({
+    scope: z.literal('agent'),
+    places: z.readonly(z.array(z.union([LeveledSettingTargetV1Schema, z.literal('preset')]))),
+  }),
+  z.strictObject({
+    scope: z.literal('job'),
+    places: z.readonly(z.array(z.literal('home'))),
+  }),
+])));
 
 export const PluginSettingFieldV2Schema = lazyZodSchema(() => z.union([
   (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(PluginSettingFieldBaseV2Schema, {
@@ -560,11 +566,12 @@ export const PluginSettingsContributionV2Schema = lazyZodSchema(() => z.strictOb
   value.fields.forEach((field, fieldIndex) => {
     const binding = field.presentation?.binding;
     if (field.levels) {
-      if (value.scope !== 'account' || value.target?.kind !== 'agent' || serverBoundFieldIds.has(field.id)) {
+      const targetScope = value.target.kind === 'agent' ? 'agent' : 'job';
+      if (value.scope !== 'account' || field.levels.scope !== targetScope || serverBoundFieldIds.has(field.id)) {
         ctx.addIssue({
           code: 'custom',
           path: ['fields', fieldIndex, 'levels'],
-          message: 'Work levels require an Account-scoped Agent setting without a server or connection binding.',
+          message: 'Work levels require an Account setting with matching target and work scope, without a server or connection binding.',
         });
       } else if (binding?.kind === 'direct' && binding.settingId !== undefined && binding.settingId !== field.id) {
         ctx.addIssue({
@@ -669,14 +676,26 @@ export type PluginSettingsContributionV2 = Omit<ParsedPluginSettingsContribution
 }>;
 type SettingsContributionInput = z.input<typeof PluginSettingsContributionV2Schema>;
 
-/** Work levels belong to Account-scoped Agent contributions. */
+type SettingsContributionField = SettingsContributionInput['fields'][number];
+type SettingsContributionTarget = SettingsContributionInput['target'];
+
+/** Work levels belong to Account contributions with the matching target. */
 export type PluginSettingsContribution = Omit<SettingsContributionInput, 'target' | 'scope' | 'fields'> & (
-  | {
-      target: Extract<SettingsContributionInput['target'], { kind: 'agent' }>;
-      scope: Extract<SettingsContributionInput['scope'], 'account'>;
-      fields: SettingsContributionInput['fields'];
-    }
+  | ({ scope: 'account' } & (
+    | {
+        target: Extract<SettingsContributionTarget, { kind: 'agent' }>;
+        fields: Array<SettingsContributionField & {
+          levels?: Extract<SettingsContributionField['levels'], { scope: 'agent' }>;
+        }>;
+      }
+    | {
+        target: Extract<SettingsContributionTarget, { kind: 'plugin' }>;
+        fields: Array<SettingsContributionField & {
+          levels?: Extract<SettingsContributionField['levels'], { scope: 'job' }>;
+        }>;
+      }
+  ))
   | (Pick<SettingsContributionInput, 'target' | 'scope'> & {
-      fields: Array<SettingsContributionInput['fields'][number] & { levels?: never }>;
-    })
+    fields: Array<SettingsContributionField & { levels?: never }>;
+  })
 );

@@ -31,6 +31,9 @@ import { promoteForegroundDaemonServiceAuthority } from './promoteForegroundDaem
 import { readSessionMarker, writeSessionMarker } from '../sessionRegistry';
 import type { TrackedSession } from '../types';
 import { resolveAgentCliLaunchSpec } from '@/packagedRuntime/managedTools/requireAgentCliLaunchSpec';
+import { buildPluginSettingsFieldQualifiedId } from '@happier-dev/protocol/plugins/contributions/ui';
+import { AdmittedAgentAccountSettingsV1Schema, retainAgentAccountStartSettingsV1 } from '@happier-dev/protocol/sessions/creation/sessionStartProvenanceV1';
+import { SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { ProfileRecordV1Schema, sealProfileRecordContentV1 } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { ACCOUNT_SECURITY_PATH_V1, AccountSecurityGetResponseV1Schema } from '@happier-dev/protocol/auth/accountSecurity';
 import { createRequesterSessionControlRuntimeFixture } from '../testkit/requesterSessionControlRuntimeFixture';
@@ -76,7 +79,7 @@ describe('foreground requester Account admission through protected custody', () 
       return { ...plugin, manifest: { ...plugin.manifest, contributes: { ...plugin.manifest.contributes, settings: [{
         id: 'preferences', version: 1, title: 'Preferences', target: { kind: 'agent', agent: agent.id },
         scope: 'account', fields: [{ id: 'summaries', title: 'Summaries', schema: { type: 'string' },
-          default: 'automatic', levels: { scope: 'agent', places: ['team', 'home', 'project'] } },
+          default: 'automatic', levels: { scope: 'agent', places: ['team', 'home', 'project', 'preset'] } },
         { id: 'groupSummaries', title: 'Group summaries', schema: { type: 'string' },
           default: 'automatic', levels: { scope: 'agent', places: ['group'] } }],
       }] } } };
@@ -123,6 +126,16 @@ describe('foreground requester Account admission through protected custody', () 
           defaultPermissionModeByTargetKey: {}, compatibilityByTargetKey: {}, isBuiltIn: false,
           createdAt: 1, updatedAt: 1, version: '1.0.0',
         } } });
+      const pluginId = plugins.find(plugin => plugin.manifest.contributes.agents?.length)!.manifest.id;
+      const summaries = buildPluginSettingsFieldQualifiedId({
+        pluginId, scope: 'account', contributionId: 'preferences', fieldId: 'summaries',
+      });
+      const preset = ProfileRecordV1Schema.parse({ v: 1, id: 'bob-preset', enabled: true, secretBindings: {},
+        definition: { kind: 'inline', profile: {
+          v: SESSION_PRESET_BODY_VERSION, id: 'bob-preset', name: 'Bob Preset', createdAt: 1, updatedAt: 1,
+          settings: { [summaries]: 'preset-summary' },
+        } },
+      });
       const features = FeaturesResponseSchema.parse({ features: { teams: { enabled: true } },
         capabilities: { serverIdentity: { serverIdentityId: 'srv_foreground_home' } } });
       app.addHook('onRequest', async request => { reads.push({ path: request.url, bearer: request.headers.authorization }); });
@@ -149,7 +162,7 @@ describe('foreground requester Account admission through protected custody', () 
         return [
           createPlainProjectAccountRefRow({ id: projectKey, projectKey, serverId: attribution.serverId,
             machineId: attribution.machineId, rootPath, createdAtMs: 1 }),
-          { key, revision: 1, content: { t: 'plain', v: { key, value: { settings: { coordinationWorkAtOnce: { limit } } } } } },
+          { key, revision: 1, content: { t: 'plain', v: { key, value: { settings: { coordinationWorkAtOnce: { limit }, [summaries]: 'project-summary' } } } } },
         ];
       });
       app.post(`${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/:operation`, async (request, reply) => {
@@ -161,8 +174,8 @@ describe('foreground requester Account admission through protected custody', () 
       } }));
       app.get('/v1/account/entity-rows/profiles/reference-guard', async () => ({ status: 'ready', revision: 1 }));
       app.get('/v1/account/entity-rows/profiles/transfer', async () => ({ status: 'absent' }));
-      app.get('/v1/account/entity-rows/profiles', async () => ({ status: 'listed', rows: [{ id: profile.id, revision: 1,
-        content: sealProfileRecordContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'plain' }), mode: 'plain', material: null, record: profile }) }], nextCursor: null,
+      app.get('/v1/account/entity-rows/profiles', async () => ({ status: 'listed', rows: [profile, preset].map(record => ({ id: record.id, revision: 1,
+        content: sealProfileRecordContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'plain' }), mode: 'plain', material: null, record }) })), nextCursor: null,
         complete: true, diagnostics: [], referenceGuardRevision: 1, transferControl: { status: 'absent' } }));
       app.get('/v1/machines/machine-1', async (_request, reply) => granted
         ? { machine: MachinePublishedRowV1Schema.parse({ id: 'machine-1', installationId: 'install-1',
@@ -278,6 +291,20 @@ describe('foreground requester Account admission through protected custody', () 
           });
           expect(fresh).toMatchObject({ ok: true, prepared: { initialWorkCapacityLimit: limit } });
           if (fresh.ok) await fresh.prepared.cleanup();
+        }
+        const presetStart = await fixture.prepare({
+          ...request, profileId: preset.id, directory: projectDirectory, existingSessionId: undefined, sessionBirth: {},
+        }, { ...dependencies, commitSessionBirth: async () => ({ ok: true, sessionId }) });
+        expect(presetStart).toMatchObject({ ok: true });
+        if (!presetStart.ok) throw new Error(presetStart.error.code);
+        try {
+          const admitted = AdmittedAgentAccountSettingsV1Schema.parse(presetStart.prepared.agentAccountSettings);
+          const retained = retainAgentAccountStartSettingsV1(undefined, admitted);
+          expect(Object.values(retained ?? {})).toContainEqual(expect.objectContaining({
+            value: 'preset-summary', source: 'preset', agent: expect.objectContaining({ fieldId: 'summaries' }),
+          }));
+        } finally {
+          await presetStart.prepared.cleanup();
         }
         expect(reads).toContainEqual({ path: '/v1/home/governance/get', bearer: `Bearer ${credentials.token}` });
         const broken = await fixture.prepare({

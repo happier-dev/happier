@@ -5,7 +5,7 @@ import type { RenderSurface } from '@happier-dev/plugin-sdk/ui';
 import type {
   SessionPullRequestBindingResultV1,
   SessionPullRequestVisitorTextV1,
-  SessionPullRequestWatchPolicyV1,
+  SessionPullRequestWatchInputPolicyV1,
 } from '@happier-dev/channels-protocol/v1';
 import {
   Button,
@@ -307,7 +307,7 @@ function BoundBody(
     sessionId: string | null;
     linkEvent: LinkEvent | undefined;
     configuring: boolean;
-    onConfigure(policy: SessionPullRequestWatchPolicyV1, visitorText?: SessionPullRequestVisitorTextV1): void;
+    onConfigure(policy: SessionPullRequestWatchInputPolicyV1, visitorText?: SessionPullRequestVisitorTextV1): void;
     onUnlink(): void;
     onContinueFixing(): unknown;
     onOpenLatest: (() => void) | null;

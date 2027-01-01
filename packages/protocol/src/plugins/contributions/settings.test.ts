@@ -67,7 +67,20 @@ describe('canonical settings contributions', () => {
     expect(readLeveledSettingStartRefusalV1({ settingId: 'arbitrary', source: 'team' })).toBeUndefined();
   });
 
-  it('accepts levels only for Agent-target fields with Agent scope', () => {
+  it('accepts Preset Agent choices and restricts plugin jobs to Home', () => {
+    const declare = (target: object, scope: string, places: readonly string[]) =>
+      PluginSettingsContributionV2Schema.safeParse({
+        ...declaration, target, fields: [{ ...setting, levels: { scope, places } }],
+      }).success;
+    expect.soft(declare(declaration.target, 'agent', ['project', 'preset'])).toBe(true);
+    expect.soft(declare({ kind: 'plugin' }, 'job', ['home'])).toBe(true);
+    for (const place of ['preset', 'project', 'team', 'group']) {
+      expect.soft(declare({ kind: 'plugin' }, 'job', [place])).toBe(false);
+    }
+    expect(declare(declaration.target, 'job', ['preset'])).toBe(false);
+  });
+
+  it('refuses mismatched target and work scope', () => {
     for (const contribution of [
       { ...declaration, target: { kind: 'plugin' }, fields: [{ ...setting, levels }] },
       { ...declaration, fields: [{ ...setting, levels: { ...levels, scope: 'job' } }] },

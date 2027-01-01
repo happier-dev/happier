@@ -10,8 +10,9 @@ import {
 } from '@happier-dev/plugin-ui';
 import type {
   SessionPullRequestWatchModeV1,
-  SessionPullRequestWatchPolicyV1,
 } from '@happier-dev/channels-protocol/v1';
+
+import type { TriagePullRequestWatchOfferV1 } from '../sessionPullRequestControls.js';
 
 import {
   PULL_REQUEST_WATCH_MODES_V1,
@@ -26,10 +27,10 @@ import {
  */
 export function PullRequestWatchOffer(
   props: Readonly<{
-    defaultPolicy: SessionPullRequestWatchPolicyV1;
+    defaultPolicy: TriagePullRequestWatchOfferV1['policy'];
     agent: string | null;
     busy?: boolean;
-    onWatch(policy: SessionPullRequestWatchPolicyV1): unknown;
+    onWatch(policy: TriagePullRequestWatchOfferV1['policy']): unknown;
     onDismiss(): void;
     testID?: string;
   }>,
@@ -41,7 +42,7 @@ export function PullRequestWatchOffer(
   const defaultMode =
     props.defaultPolicy.mode === 'off' ? 'notify' : props.defaultPolicy.mode;
   const watchAs = (mode: SessionPullRequestWatchModeV1) =>
-    props.onWatch({ ...props.defaultPolicy, mode });
+    props.onWatch({ mode });
   return (
     <Stack gap="small" testID={props.testID ?? 'pr-watch-offer'}>
       <Stack gap="xsmall">

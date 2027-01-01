@@ -11,7 +11,7 @@ import { isChannelStateJsonRecord, readConversationBindingUpdateRow, readConvers
     updateConversationBindingPolicyInAccountCollection, type ChannelStateRow } from './accountLocalBindingPolicy.js';
 import { readAccountSessionPullRequestRelation, readSessionPullRequestBindingRows, readSessionPullRequestMembership } from './sessionPullRequestBindings.js';
 import { requireChannelsAccountStorage } from './requiredAccountStorage.js';
-import { SESSION_PULL_REQUEST_OFF_POLICY, continueSessionPullRequestFixProgress, isSessionPullRequestFixMode, isSessionPullRequestFixSequenceExhausted, readSessionPullRequestWatchPolicy } from './sessionPullRequestWatchPolicy.js';
+import { SESSION_PULL_REQUEST_OFF_POLICY, SESSION_PULL_REQUEST_WATCH_ARCHIVE_SETTING, continueSessionPullRequestFixProgress, isSessionPullRequestFixMode, isSessionPullRequestFixSequenceExhausted, readSessionPullRequestWatchPolicy } from './sessionPullRequestWatchPolicy.js';
 import { readSessionPullRequestLatestUpdateForBinding } from './sessionPullRequestLatestUpdate.js';
 import { observeConversationSessionCollections } from './sessionCollectionObservation.js';
 import type { PluginAccountStorageConsumerContext } from '@happier-dev/plugin-sdk/storage';
@@ -48,6 +48,20 @@ export function readSessionPullRequestFixAttemptLimit(binding: ConversationBindi
     context: SessionPullRequestWatchContext): Promise<number | null> {
     const override = readSessionPullRequestWatchPolicy(binding).fixAttemptLimit;
     return override === undefined ? readSessionAutomaticFixRounds(sessionId, context) : Promise.resolve(override);
+}
+
+async function readArchiveAfterMergeAtAdmission(context: SessionPullRequestWatchContext): Promise<boolean> {
+    const result = await context.services.actions.execute('settings.get', {
+        anchor: SESSION_PULL_REQUEST_WATCH_ARCHIVE_SETTING,
+    }, { signal: context.signal, refuseOnApprovalRequired: true });
+    if (isPluginActionApprovalRequestCreated(result)) {
+        throw new PluginError({ code: 'approval_required', details: { artifactId: result.artifactId } });
+    }
+    const effective = 'effective' in result ? result.effective : undefined;
+    if (effective?.status === 'available' && typeof effective.value === 'boolean') return effective.value;
+    const failure = effective?.failure;
+    throw new PluginError({ code: failure?.errorCode ?? 'setting_value_unavailable', message: failure?.error,
+        ...(failure?.requestId ? { details: { requestId: failure.requestId } } : {}) });
 }
 
 // Undefined is confirmed absence for this requester. Null means the read could not decide.
@@ -263,16 +277,21 @@ export async function manageSessionPullRequestWatchForInvocation(input: JsonValu
             signal: context.signal, now: () => context.invokedAtMs });
         return { kind: 'updated', bindingId: binding.id, revision: result.revision };
     }
-    const { fixAttemptLimit: requestedLimit, ...policy } = request.policy;
-    const fixAttemptLimit = request.inheritFixAttemptLimit ? undefined : requestedLimit === undefined
-        ? readSessionPullRequestWatchPolicy(binding).fixAttemptLimit : requestedLimit;
+    const { mode, fixAttemptLimit: requestedLimit } = request.policy;
+    const enabled = mode !== 'off' && !terminal;
+    const previous = readSessionPullRequestWatchPolicy(binding);
+    const admitting = enabled && (!binding.enabled || previous.mode === 'off');
+    const archiveAfterMerge = request.policy.archiveAfterMerge
+        ?? (admitting ? await readArchiveAfterMergeAtAdmission(context) : previous.archiveAfterMerge);
+    const fixAttemptLimit = request.inheritFixAttemptLimit ? undefined
+        : requestedLimit === undefined ? previous.fixAttemptLimit : requestedLimit;
     const result = await updateConversationBindingPolicyInAccountCollection({ collection, bindingId: binding.id,
         expectedRevision: request.expectedRevision, target: { ...binding.target, pullRequestWatch: {
-            ...binding.target.pullRequestWatch, policy: { ...policy, ...(fixAttemptLimit === undefined ? {} : { fixAttemptLimit }) },
-        }, policy: { ...binding.target.policy, permissionCeiling: request.policy.mode === 'analyse' ? 'read-only' : 'safe-yolo', approvals: { kind: 'off' } } },
+            ...binding.target.pullRequestWatch, policy: { mode, archiveAfterMerge, ...(fixAttemptLimit === undefined ? {} : { fixAttemptLimit }) },
+        }, policy: { ...binding.target.policy, permissionCeiling: mode === 'analyse' ? 'read-only' : 'safe-yolo', approvals: { kind: 'off' } } },
         ...(request.visitorText ? { defaultApprovalProfileId: visitorTextApprovalProfileId(request.visitorText) } : {}),
-        enabled: request.policy.mode !== 'off' && !terminal, signal: context.signal, now: () => context.invokedAtMs });
-    if (request.policy.mode !== 'off' && !terminal && !binding.enabled) {
+        enabled, signal: context.signal, now: () => context.invokedAtMs });
+    if (enabled && !binding.enabled) {
         const connection = await collection.get(binding.connectionId, { signal: context.signal });
         if (connection) await takeInMessagesOnMachine(readConversationConnectionUpdateRow({
             row: connection, connectionId: binding.connectionId }).transportOrigin.machineId, context);

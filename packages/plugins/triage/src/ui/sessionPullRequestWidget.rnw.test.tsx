@@ -614,10 +614,7 @@ describe('Companion PR glance controls', () => {
           sessionId: SESSION_ID,
           bindingId: 'binding-1',
           expectedRevision: 7,
-          policy: {
-            mode: 'address',
-            archiveAfterMerge: false,
-          },
+          policy: { mode: 'address' },
         },
       },
     ]);

@@ -19,7 +19,7 @@ import { ACTIONS_SETTINGS_DEFAULTS_MIGRATION_V1 } from '@happier-dev/protocol/ac
 import { FeaturesResponseSchema } from '@happier-dev/protocol';
 import { DEFAULT_AUTONOMOUS_EXCHANGE_AFTER_TURNS, readAutonomousExchangeAdmissionV1 } from '@happier-dev/protocol/sessions/messages/autonomousExchangeV1';
 import { SESSION_FOLLOW_OBSERVE_PENDING_EVENT_V1, SessionFollowObservePendingRequestV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
-import { resolveSessionBirthSettingsV1 } from '@happier-dev/protocol/teams/managedDefaults';
+import { projectSessionMessageCollectBirthV1, resolveSessionBirthSettingsV1 } from '@happier-dev/protocol/teams/managedDefaults';
 import { writeSessionBotSettingsV1 } from '@happier-dev/protocol/sessions/identity/sessionBotV1';
 import { buildCommittedLaunchMetadata } from '@happier-dev/agents/session/state/metadataWriters';
 import type { ApiSessionClientOptions } from './sessionClient';
@@ -692,7 +692,9 @@ describe('ApiSessionClient live account settings convergence', () => {
             projectDefaults: { settings: { coordinationAutonomousCheckIn: { afterTurns: 4 } } },
             memberDefaults: { settings: rawSettings },
         }, {}, { record: {} });
-        const launched = birth && JSON.parse(JSON.stringify(buildCommittedLaunchMetadata({ options: birth })));
+        const launched = birth && JSON.parse(JSON.stringify(buildCommittedLaunchMetadata({
+            options: { ...birth, sessionMessageCollect: projectSessionMessageCollectBirthV1(birth.sessionMessageCollect) },
+        })));
         // What the person set on this Bot after it started.
         const metadata = source !== 'bot settings' ? launched
             : writeSessionBotSettingsV1({ ...launched, work: { ...launched.work, bot: { kind: 'bot' } } }, { settings: { coordinationAutonomousCheckIn: { afterTurns: 6 } } });

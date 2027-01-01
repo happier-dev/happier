@@ -524,6 +524,7 @@ describe('getSessionStatus awareness acquisition', () => {
         sessionModesV2: { v: 2, agentId: 'opencode', updatedAt: 12, currentModeId: 'plan', availableModes: [] },
         modelSelectionIntentV2: { v: 2, updatedAt: 11, ref: { source: 'account_provider_connection', agentTargetKey: 'agent:happier.agent.opencode/opencode',
           providerConnectionId: 'pc-router', modelId: 'test/selected' } },
+        work: { sessionStartSettingsV1: { automaticFixRounds: { value: { maxRounds: 0 }, source: 'preset' } } },
       }),
     });
     vi.mocked(axios.get).mockImplementation(async url => {
@@ -531,7 +532,10 @@ describe('getSessionStatus awareness acquisition', () => {
       if (String(url).endsWith(`/v2/sessions/${sessionId}`)) return { status: 200, data: { session: row } };
       throw new Error(`Unexpected request: ${url}`);
     });
-    const result = await getSessionStatus({ credentials, idOrPrefix: sessionId, live: false });
+    const captureSessionAutomaticFixRounds = vi.fn();
+    const result = await getSessionStatus({ credentials, idOrPrefix: sessionId, live: false, captureSessionAutomaticFixRounds });
+    // Somebody else's Session: the ordinary rounds for their own watch, never the owner's private choice.
+    expect(captureSessionAutomaticFixRounds).toHaveBeenCalledExactlyOnceWith(3);
     expect(result).toMatchObject({ ok: true, session: { title: 'Shared safe title' } });
     expect(result).not.toHaveProperty('observedControls');
     expect(result).not.toHaveProperty('modelSelection');

@@ -49,13 +49,12 @@ function binding(mode = 'off', state = 'open') {
 describe('Session PR control operands', () => {
     it('reads the actual Account Watch policy from one public effective Settings snapshot', async () => {
         const requests: unknown[] = [];
-        const selected = { mode: 'autoFix', archiveAfterMerge: true } as const;
+        const selected = { mode: 'autoFix' } as const;
         const result = await readTriageSessionPullRequestWatchDefaultsV1({ async executeAction(action, input) {
             requests.push({ action, input });
             return getActionSpec('plugins.settings.list').outputSchema.parse({ ok: true, kind: 'plugins.settings.list',
                 data: { scope: { kind: 'account' }, target: { kind: 'account' }, revision: 'settings-7', fields: [
                     { localId: 'pr-watch-default-mode', secret: false, value: selected.mode },
-                    { localId: 'pr-watch-archive-after-merge', secret: false, value: selected.archiveAfterMerge },
                 ] } }) as never;
         } });
         expect(result).toEqual({ kind: 'ready', policy: selected });
@@ -87,7 +86,7 @@ describe('Session PR control operands', () => {
 
     it('offers the Account mode after open/link without configuring or escalating an existing choice', () => {
         expect(projectTriagePullRequestWatchOfferV1(session, binding(), policy)).toEqual({
-            kind: 'offer', session, bindingId: 'binding-1', expectedRevision: 7, policy,
+            kind: 'offer', session, bindingId: 'binding-1', expectedRevision: 7, policy: { mode: policy.mode },
         });
         expect(projectTriagePullRequestWatchOfferV1(session, binding(), { ...policy, mode: 'off' })).toBeNull();
         expect(projectTriagePullRequestWatchOfferV1(session, binding('address'), { ...policy, mode: 'autoFix' })).toBeNull();
@@ -109,7 +108,7 @@ describe('Session PR control operands', () => {
         } }, offer)).resolves.toEqual({ kind: 'updated', bindingId: 'binding-1', revision: 8 });
         expect(effects).toEqual([{ action: { pluginId: 'happier.channels', localId: 'session-pull-request-watch-v1' },
             input: { kind: 'configure', sessionId: session.sessionId, bindingId: 'binding-1', expectedRevision: 7,
-                policy: { ...policy, mode: 'autoFix' } } }]);
+                policy: { mode: 'autoFix' } } }]);
         await expect(acceptTriagePullRequestWatchOfferV1({
             async readSession() { return { ...session, serverId: 'other-home' }; },
             async executeAction() { throw new Error('Foreign Home cannot configure'); } }, offer))

@@ -1,11 +1,17 @@
 import type { ConversationBindingV1, SessionPullRequestFixProgressV1, SessionPullRequestFixSubjectV1,
     SessionPullRequestWatchPolicyV1 } from '@happier-dev/channels-protocol/v1';
-import { SESSION_PULL_REQUEST_WATCH_SETTINGS,
+import { CHANNELS_PLUGIN_ID, SESSION_PULL_REQUEST_WATCH_SETTINGS,
     resolveSessionPullRequestFixAllowanceV1 } from '@happier-dev/channels-protocol/v1';
 import type { SessionPullRequestUpdateV1 } from '@happier-dev/channels-protocol/v1';
-import type { PluginSettingsContribution } from '@happier-dev/plugin-sdk/settings';
+import { buildPluginSettingsFieldQualifiedId, type PluginSettingsContribution } from '@happier-dev/plugin-sdk/settings';
 
 export { SESSION_PULL_REQUEST_WATCH_SETTINGS } from '@happier-dev/channels-protocol/v1';
+
+export const SESSION_PULL_REQUEST_WATCH_SETTINGS_CONTRIBUTION_ID = 'pull-request-watch';
+export const SESSION_PULL_REQUEST_WATCH_ARCHIVE_SETTING = buildPluginSettingsFieldQualifiedId({
+    pluginId: CHANNELS_PLUGIN_ID, scope: 'account', contributionId: SESSION_PULL_REQUEST_WATCH_SETTINGS_CONTRIBUTION_ID,
+    fieldId: SESSION_PULL_REQUEST_WATCH_SETTINGS.archiveAfterMerge,
+});
 
 export const SESSION_PULL_REQUEST_WATCH_SETTINGS_DECLARATION: Omit<PluginSettingsContribution, 'id'> = {
     title: { key: 'plugins.channels.prWatch.settings.title', fallback: 'Pull requests' },
@@ -33,7 +39,7 @@ export const SESSION_PULL_REQUEST_WATCH_SETTINGS_DECLARATION: Omit<PluginSetting
             title: { key: 'plugins.channels.prWatch.settings.archiveAfterMerge', fallback: 'Also archive the session' },
             description: { key: 'plugins.channels.prWatch.settings.archiveAfterMergeDescription',
                 fallback: 'Only when it’s idle and nothing is waiting on you. Archiving can be undone.' },
-            schema: { type: 'boolean' }, default: false },
+            schema: { type: 'boolean' }, default: false, levels: { scope: 'job', places: ['home'] } },
     ],
 };
 

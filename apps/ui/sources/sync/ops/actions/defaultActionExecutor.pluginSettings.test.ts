@@ -5,6 +5,7 @@ import { useTriageSessionPullRequestWatchDefaultsV1 } from '../../../../../../pa
 import { createPackageAssetArchiveV1, PluginAccountAvailabilityIntentReadResponseV1Schema, PluginPortableReleaseManifestV1Schema } from '@happier-dev/protocol/plugins/availability';
 import { PluginSettingsContributionV2Schema } from '@happier-dev/protocol/plugins/contributions/settings';
 import { PluginAccountSettingsMutationRequestV1Schema, PluginAccountSettingsValuesV1Schema } from '@happier-dev/protocol/plugins/settings/accountSettingsV1';
+import { homeGovernanceProjectionFixture } from '@/dev/testkit/fixtures/homeGovernanceFixtures';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
@@ -119,24 +120,49 @@ describe('Plugin Settings through the default Account Action host', () => {
             expect(adapter.api.version().methods).toContain('executeAction');
             let result: Awaited<ReturnType<ReturnType<typeof hook.getCurrent>>> | undefined;
             await act(async () => { result = await hook.getCurrent()(); });
-            expect(result, JSON.stringify(outcomes)).toEqual({ kind: 'ready', policy: { mode: 'address', archiveAfterMerge: true } });
+            expect(result, JSON.stringify(outcomes)).toEqual({ kind: 'ready', policy: { mode: 'address' } });
             expect(reads).toBe(1);
             values = {};
             await act(async () => { result = await hook.getCurrent()(); });
-            expect(result).toEqual({ kind: 'ready', policy: { mode: 'notify', archiveAfterMerge: false } });
+            expect(result).toEqual({ kind: 'ready', policy: { mode: 'notify' } });
             expect(reads).toBe(2);
+
+            const anchor = 'happier.channels/settings/account/pull-request-watch/fields/pr-watch-archive-after-merge';
+            const archiveInput = { anchor, target: { kind: 'home', serverId } };
+            const settingsContext = { serverId, expectedAccountId: 'alice', surface: 'ui' as const };
+            const governance = homeGovernanceProjectionFixture({ viewer: { accountId: 'alice', homeRole: 'owner', status: 'active' } });
+            let policy = governance.policy;
+            homes.answer(serverId, '/v1/home/governance/get', { select: input => ({
+                body: (input as { projection?: string }).projection === 'session_defaults'
+                    ? { homeDefaults: policy.sessionDefaults } : { ...governance, policy },
+            }) });
+            homes.answer(serverId, '/v1/home/policy/set', { select: input => {
+                const change = input as { expectedRevision: number; sessionDefaults: typeof policy.sessionDefaults };
+                expect(change.expectedRevision).toBe(policy.revision);
+                policy = { ...policy, revision: policy.revision + 1, sessionDefaults: change.sessionDefaults };
+                return { body: policy };
+            } });
+            const save = await executor.execute('settings.set', { ...archiveInput, value: true }, settingsContext);
+            expect(save, JSON.stringify(save)).toMatchObject({ ok: true, result: { revision: 2, value: true } });
+            expect(await executor.execute('settings.get', { anchor }, settingsContext))
+                .toMatchObject({ ok: true, result: { unset: true, effective: { source: 'home', value: true } } });
+            expect(await executor.execute('settings.reset', { ...archiveInput, expectedRevision: 2 }, settingsContext))
+                .toMatchObject({ ok: true, result: { revision: 3, unset: true } });
+            expect(await executor.execute('settings.get', { anchor }, settingsContext))
+                .toMatchObject({ ok: true, result: { unset: true, effective: { source: 'default', value: false } } });
+            expect(reads).toBe(6);
             let release!: () => void;
             respondAfter = new Promise<void>(resolve => { release = resolve; });
             const cancellation = new AbortController();
             const cancelled = hook.getCurrent()({ signal: cancellation.signal });
             const cancelledResult = expect(cancelled).rejects.toMatchObject({ name: 'AbortError' });
-            await vi.waitFor(() => expect(reads).toBe(3));
+            await vi.waitFor(() => expect(reads).toBe(7));
             cancellation.abort();
             release();
             await cancelledResult;
             respondAfter = new Promise<void>(resolve => { release = resolve; });
             const pending = hook.getCurrent()();
-            await vi.waitFor(() => expect(reads).toBe(4));
+            await vi.waitFor(() => expect(reads).toBe(8));
             // Retire the actual captured Account, not only an unbound facade's
             // synthetic mount-current flag. Mounts carry their AbortSignal above.
             await disconnectActiveServerConnection();
@@ -150,7 +176,7 @@ describe('Plugin Settings through the default Account Action host', () => {
             await expect(hook.getCurrent()()).resolves.toEqual({
                 kind: 'unavailable', failure: { code: 'stale_surface', requestId: expect.any(String) },
             });
-            expect(reads).toBe(4);
+            expect(reads).toBe(8);
         } finally { current = false; await hook.unmount(); adapter.dispose(); boundary.dispose?.(); }
     });
 
