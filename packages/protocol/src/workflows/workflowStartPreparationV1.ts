@@ -531,11 +531,15 @@ export function prepareWorkflowRunStartV1(params: Readonly<{
   };
 }
 
+export function assertWorkflowInputNamesV1(known: ReadonlySet<string>, names: readonly string[]): void {
+  for (const name of names) if (!known.has(name)) throw workflowInputErrorV1(name, 'invalid_input');
+}
+
 /** Declared input/default admission shared by every start surface. */
 export function resolveWorkflowRunStartInputsV1(definition: WorkflowInputStepsV1, supplied: Readonly<Record<string, JsonValue>> | undefined, admission?: 'trigger'): Record<string, JsonValue> {
   const inputs: Record<string, JsonValue> = {};
   const known = new Set(definition.inputs.map(input => input.name));
-  for (const key of Object.keys(supplied ?? {})) if (!known.has(key)) throw workflowInputErrorV1(key, 'invalid_input');
+  assertWorkflowInputNamesV1(known, Object.keys(supplied ?? {}));
   for (const input of definition.inputs) {
     const value = supplied && Object.prototype.hasOwnProperty.call(supplied, input.name) ? supplied[input.name] : input.default;
     if (value === undefined) {

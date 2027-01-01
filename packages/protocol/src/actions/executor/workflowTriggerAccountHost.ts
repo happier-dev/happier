@@ -22,6 +22,7 @@ import {
   type AvailableAutomationAccountEncryptionV1,
   type AdmittedAutomationAccountEncryptionV1,
 } from '../../automations/automationAccountCurrentnessV1.js';
+import { AutomationStoredContentEnvelopeV1Schema } from '../../automations/automationStoredContentEnvelopeV1.js';
 import { AutomationSourceSelectorIdV1Schema } from '../../automations/automationEventJsonBoundsV1.js';
 import { isFolderFileArrivedEventRefV1 } from '../../plugins/events/machineServiceObservationV1.js';
 import { pluginJsonValuesEqual } from '../../plugins/contributions/jsonSchemaValues.js';
@@ -291,6 +292,17 @@ function openWorkflowEnvelope(raw: unknown, current: AvailableAutomationAccountE
   return opened.definition;
 }
 
+function sealWorkflowEnvelope(
+  payload: AutomationStoredWorkflowDefinitionV2,
+  current: AdmittedAutomationAccountEncryptionV1,
+  randomBytes: WorkflowCodecParams['randomBytes'],
+) {
+  return isAvailableE2eeAutomationAccountEncryptionV1(current)
+    ? { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writePolicy: current.writePolicy, kind: 'automation_template_payload',
+      material: current.material.material, payload, randomBytes }) }
+    : { t: 'plain' as const, v: payload };
+}
+
 /** The Account authoring hosts share this seal and relationship derivation. */
 async function sealWorkflowContextWithMeta(params: WorkflowCodecParams, input: Readonly<{
   templateVersion: number; context: AutomationStoredWorkflowDefinitionV2;
@@ -326,10 +338,7 @@ async function sealWorkflowContextWithMeta(params: WorkflowCodecParams, input: R
   } else if (input.fixedEnvironments !== undefined) {
     await captureFixedEnvironmentOwners(params, payload, input.fixedEnvironments, input.caller, openedPreview);
   }
-  const workflow = encrypted
-    ? { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writePolicy: current.writePolicy, kind: 'automation_template_payload',
-      material: current.material.material, payload, randomBytes: params.randomBytes }) }
-    : { t: 'plain' as const, v: payload };
+  const workflow = sealWorkflowEnvelope(payload, current, params.randomBytes);
   const managed = payload.inlineDefinition && readManagedMachineTriggerAction({ kind: 'inline', definition: payload.inlineDefinition });
   const placement = payload.workspace?.sessionPlacement;
   const recipe = AutomationStoredWorkflowDefinitionRecipeV2Schema.parse({ v: 2, templateVersion: input.templateVersion,
@@ -1597,6 +1606,16 @@ if (trigger.kind === 'sessionLifecycle') {
         return result;
       },
       ...(params.automations.runNow ? { runNow: params.automations.runNow } : {}),
+    },
+    freezeRunNowWorkflowInputs: async ({ row, inputs, validateInputs }) => {
+      if (row.executionRecipe?.v !== 2) unavailable('target_unavailable');
+      const { current, context } = await openWorkflowDefinition(row.executionRecipe);
+      await validateInputs(context);
+      const encryption = await sameEncryption(current)();
+      const envelope = AutomationStoredContentEnvelopeV1Schema.parse(
+        sealWorkflowEnvelope({ ...context, inputs: { ...context.inputs, ...inputs } }, encryption, params.randomBytes),
+      );
+      return { templateVersion: row.templateVersion, envelope };
     },
     newId: params.newId,
     newTriggerId: params.newTriggerId,

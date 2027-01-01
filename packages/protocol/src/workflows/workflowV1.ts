@@ -645,7 +645,7 @@ export const WorkflowActionLeafV1Schema = lazyZodSchema(() => z.strictObject({
 }).check(z.refine((leaf) => leaf.metricReaction === undefined
   || (leaf.actionId === NOTIFICATION_NOTIFY_ME_ACTION_ID && 'homeThreshold' in leaf.metricReaction && leaf.metricReaction.crossingInputs === undefined)
   || leaf.actionId === PROJECT_SCRIPT_RUN_ACTION_ID_V1
-  || (leaf.actionId === WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID && leaf.metricReaction.crossingInputs === undefined),
+  || leaf.actionId === WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID,
   { path: ['metricReaction'], message: 'This Action does not support the check response bindings' }),
 z.superRefine(refineWorkflowActionBindings), z.overwrite((value) => {
   const input = omitWorkflowReadingReportInputV1(value.actionId, value.input);

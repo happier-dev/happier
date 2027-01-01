@@ -363,6 +363,71 @@ describe("automationClaimService (integration)", () => {
         expect(await db.automationRun.count({ where: { automationId: rule.id } })).toBe(0);
     });
 
+    it("refuses supplied Workflow inputs on a kept assignment before admitting a manual Run", async () => {
+        const machineId = randomUUID();
+        const { accountId: custodianAccountId } = await createAccountWithMachine(machineId, "plain");
+        const ordinaryMachineId = randomUUID();
+        const { accountId } = await createAccountWithMachine(ordinaryMachineId, "plain");
+        await publishInstalledTestMachine(ordinaryMachineId);
+        const homeId = await getOrCreateServerIdentityId(process.env);
+        await publishInstalledTestMachine(machineId);
+        const { installationId } = await db.machine.findUniqueOrThrow({ where: { id: machineId } });
+        if (!installationId) throw new Error("Expected an installed computer");
+
+        const keyPair = installationKeyPairFixture();
+        const signIn = await db.accountSignIn.create({ data: { accountId: custodianAccountId, kind: "terminal" } });
+        await db.machine.update({ where: { id: machineId }, data: {
+            signInId: signIn.id, accessClass: "restricted", installationMlDsa65PublicKey: new Uint8Array(keyPair.publicKey),
+        } });
+        expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, {
+            actorAccountId: custodianAccountId, machineId,
+            principal: { kind: "account", accountId }, level: "view", accessClass: "restricted",
+        }))).toMatchObject({ kind: "saved" });
+
+        const automationId = randomUUID();
+        const fixture = createAutomationWorkflowRecipeFixture({ templateVersion: 1, directory: "/reports", prompt: "Prepare a report" });
+        if (fixture.workflow.t !== "plain" || !fixture.workflow.v.inlineDefinition) {
+            throw new Error("Expected an inline plain Workflow recipe fixture");
+        }
+        const content = { ...fixture.workflow.v, inlineDefinition: {
+            ...fixture.workflow.v.inlineDefinition, inputs: [{ name: "observed", valueType: "number" as const, required: false }],
+        } };
+        const grant = await prepareAutomationKeptStartGrantV1({
+            mode: "plain", computer: { homeId, accountId, machineId, installationId },
+            armingGrantId: randomUUID(), keepStartContent: false, settings: AccountSettingsSchema.parse({}),
+            start: { automationId, templateVersion: 1, content, workflowCopy: { children: {} } },
+        });
+        await createAutomation({ accountId, input: {
+            automationId, name: "Restricted start", enabled: true, workflowDefinitionId: "builtin:keep-going",
+            executionRecipe: { ...fixture, workflow: { t: "plain", v: content } }, assignments: [{ machineId }], triggers: [], restrictedArmingGrant: grant,
+        } });
+        const workflowDefinition = { templateVersion: 1,
+            envelope: { t: "plain", v: { ...content, inputs: { observed: 7 } } } };
+        await withAuthenticatedTestApp(registerAutomationV3Routes, async app => {
+            const url = `/v3/automations/${automationId}/run-now`;
+            const press = (payload?: object) => app.inject({ method: "POST", url, ...(payload ? { payload } : {}), headers: {
+                "x-test-user-id": accountId, "idempotency-key": randomUUID(),
+            } });
+            const restricted = await press({ workflowDefinition });
+            expect(restricted.statusCode, restricted.body).toBe(409);
+            expect(restricted.json()).toEqual({ error: "target_unavailable" });
+            expect(await db.automationRun.count({ where: { automationId } })).toBe(0);
+
+            // Keep the stored restricted assignment and give ordinary manual Run now an eligible computer.
+            await db.automationAssignment.create({ data: { automationId, machineId: ordinaryMachineId, enabled: true, priority: 1 } });
+            const mixed = await press({ workflowDefinition });
+            expect(mixed.statusCode, mixed.body).toBe(409);
+            expect(mixed.json()).toEqual({ error: "target_unavailable" });
+            expect(await db.automationRun.count({ where: { automationId } })).toBe(0);
+
+            const ordinary = await press();
+            expect(ordinary.statusCode, ordinary.body).toBe(200);
+            const { run } = AutomationV3RunMutationResponseSchema.parse(ordinary.json());
+            const row = await db.automationRun.findUniqueOrThrow({ where: { id: run.id }, include: { assignments: true } });
+            expect(row.assignments.map(assignment => assignment.machineId)).toEqual([ordinaryMachineId]);
+        });
+    });
+
     it("settles a kept scheduled spending skip and closes the Restricted computer's lease", async () => {
         const machineId = randomUUID();
         const { accountId: custodianAccountId } = await createAccountWithMachine(machineId, "plain");

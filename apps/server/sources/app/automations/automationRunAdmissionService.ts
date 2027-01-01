@@ -10,9 +10,10 @@ import { isDeepStrictEqual } from 'node:util';
 import { randomUUID } from "node:crypto";
 import { projectMachineDriveReachDenial, readEffectiveMachineDriveReachInTx, readRestrictedDriveTargetsInTx, type MachineDriveCaller } from '../machines/machineDriveReach';
 import { AutomationRunAdmissionCauseSchema, type AutomationRunAdmissionCause, type AutomationRunCause } from '@happier-dev/protocol/automations/run-cause';
-import { AccountArmedWorkflowGrantV1Schema, AutomationCloudDeploymentVersionEffectTargetSchema, AutomationCloudGscTargetSchema, DEPLOYMENT_VERSION_EFFECT_CLOUD_JOB_KIND, AutomationRunExecutionInputV1Schema, toAutomationRunExecutionInputV1Origin } from '@happier-dev/protocol/automations/automationApiV3';
+import { AccountArmedWorkflowGrantV1Schema, AutomationCloudDeploymentVersionEffectTargetSchema, AutomationCloudGscTargetSchema, DEPLOYMENT_VERSION_EFFECT_CLOUD_JOB_KIND, AutomationRunExecutionInputV1Schema, toAutomationRunExecutionInputV1Origin, type AutomationRunNowBodyV1 } from '@happier-dev/protocol/automations/automationApiV3';
 import { readCloudSocialRunTarget, readCloudSocialScheduledPostIds } from './automationCloudSocialTarget';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
+import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 import type { WorkflowRunTriageSubjectIndexV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
 import { deriveAutomationManualOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { normalizeAutomationTemplateEnvelopeStoredRead } from '@happier-dev/protocol/automations/automationTemplateEnvelope';
@@ -216,6 +217,7 @@ export type AutomationRunAdmissionRequest = Readonly<{
     predecessorOccurrenceEvidenceEqualityTag?: string;
     /** Current V3 manual retry identity, projected to the canonical occurrence key. */
     manualIdempotencyKey?: string;
+    workflowDefinition?: AutomationRunNowBodyV1['workflowDefinition'];
     /** A reading of this exact saved schedule, never a normal manual Run. */
     checkTriggerId?: string;
     privateProvisionPress?: PrivateProvisionBrokerPressV1;
@@ -598,6 +600,7 @@ export function freezeAutomationRunInput(params: Readonly<{
     assignmentMachineIds: readonly string[];
     triggerEvidenceEnvelope: string | null | undefined;
     parsedTemplate?: ParsedAutomationTemplate;
+    workflowDefinition?: AutomationRunNowBodyV1['workflowDefinition'];
 }>): Readonly<{ kind: "available"; executionInputEnvelope: string; workflowDefinitionEnvelope: string | null; reportOnly?: true }>
     | Readonly<{ kind: "ineligible"; reason: "definitionInvalid" }> {
     const automation = params.definition;
@@ -611,7 +614,8 @@ export function freezeAutomationRunInput(params: Readonly<{
         })();
     if (executionRecipe !== null) {
         if (
-            executionRecipe.templateVersion !== automation.templateVersion
+            params.workflowDefinition !== undefined
+            || executionRecipe.templateVersion !== automation.templateVersion
             || executionRecipe.triggerEvidence !== null
             || automationRunExecutionTargetTypeV1(executionRecipe.target) !== automation.targetType
             || triggerEvidence === undefined
@@ -640,10 +644,31 @@ export function freezeAutomationRunInput(params: Readonly<{
             || triggerEvidence === undefined
             || !triggerEvidenceMatchesCause(cause, triggerEvidence)
         ) return { kind: "ineligible", reason: "definitionInvalid" };
-        const workflowDefinitionEnvelope = createCanonicalJsonSigningInput(workflowRecipe.workflow);
+        const replacement = params.workflowDefinition;
+        if (replacement !== undefined) {
+            if (cause.kind !== "manual" || replacement.templateVersion !== automation.templateVersion
+                || replacement.envelope.t !== workflowRecipe.workflow.t || workflowRecipe.privateProvisionArm) {
+                return { kind: "ineligible", reason: "definitionInvalid" };
+            }
+            if (replacement.envelope.t === "plain") {
+                const supplied = replacement.envelope.v;
+                const saved = workflowRecipe.workflow.t === "plain" ? workflowRecipe.workflow.v : null;
+                if (!isJsonObject(supplied) || !isJsonObject(saved)
+                    || !AutomationStoredWorkflowDefinitionV2ReadSchema.safeParse(supplied).success) {
+                    return { kind: "ineligible", reason: "definitionInvalid" };
+                }
+                const { inputs: _nextInputs, ...nextDefinition } = supplied;
+                const { inputs: _savedInputs, ...savedDefinition } = saved;
+                if (!isDeepStrictEqual(nextDefinition, savedDefinition)) {
+                    return { kind: "ineligible", reason: "definitionInvalid" };
+                }
+            }
+        }
+        const workflowDefinitionEnvelope = createCanonicalJsonSigningInput(replacement?.envelope ?? workflowRecipe.workflow);
         return { kind: "available", executionInputEnvelope: workflowDefinitionEnvelope, workflowDefinitionEnvelope,
             ...(workflowRecipe.reportOnly ? { reportOnly: true } : {}) };
     }
+    if (params.workflowDefinition !== undefined) return { kind: "ineligible", reason: "definitionInvalid" };
     const legacyCause = cause.kind === "manual" || (cause.kind === "trigger" && cause.triggerKind === "schedule");
     let legacyTemplate: unknown;
     try { legacyTemplate = JSON.parse(automation.templateCiphertext); } catch { legacyTemplate = null; }
@@ -872,6 +897,15 @@ function prepareAutomationRunAdmission(params: Readonly<{
     const keptConversationEvidence = keptConversationRecipient
         ? AutomationEncryptedTriggerEvidenceEnvelopeV1Schema.safeParse(parseTriggerEvidenceEnvelope(storedTriggerEvidenceEnvelope)).data
             ?.installationRecipient : undefined;
+    if (params.request.workflowDefinition !== undefined) {
+        if (cloud || checkTriggerId !== undefined) {
+            return { kind: "ineligible", reason: "definitionInvalid" };
+        }
+        // A kept start opens its own definition on the computer.
+        if (automation.assignments.some(assignment => assignment.restricted || assignment.keptStart)) {
+            return { kind: "ineligible", reason: "target_unavailable" };
+        }
+    }
     const assignmentMayBeFrozen = (assignment: AutomationAdmissionDefinition["assignments"][number]): boolean => {
         if (assignment.restricted && (!assignment.keptStart || !(
             (cause.kind === 'trigger' && cause.triggerKind === 'schedule' && !isPullRequestWatchDeadlineId(cause.triggerId))
@@ -988,6 +1022,7 @@ function prepareAutomationRunAdmission(params: Readonly<{
         assignmentMachineIds: admissionAutomation.assignments.map((assignment) => assignment.machineId),
         triggerEvidenceEnvelope: params.request.executionTriggerEvidenceEnvelope ?? storedTriggerEvidenceEnvelope,
         parsedTemplate: params.parsedTemplate,
+        workflowDefinition: params.request.workflowDefinition,
     });
     if (frozen.kind === "ineligible") return frozen;
 
@@ -2065,6 +2100,10 @@ export async function admitAutomationRunsTx(params: Readonly<{
             // A freeze copies the admitted definition. The Account write rule covers newly supplied
             // Account ciphertext. Service findings carry the starter's recipient box in the typed input.
             const writes: AccountScopedWrite[] = [];
+            const replacement = request.workflowDefinition?.envelope;
+            if (replacement?.t === "encrypted") {
+                writes.push({ kind: "automation_template_payload", ciphertext: replacement.c });
+            }
             const occurrenceEvidence = readAccountScopedAdmissionCiphertext(request.triggerEvidenceEnvelope);
             if (occurrenceEvidence !== null) writes.push({ kind: "automation_trigger_evidence", ciphertext: occurrenceEvidence });
             if (terminal?.state !== "skipped") {

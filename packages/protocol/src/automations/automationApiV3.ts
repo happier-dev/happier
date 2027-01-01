@@ -316,7 +316,15 @@ export const AutomationRunNowBodyV1Schema = lazyZodSchema(() => z.strictObject({
   privateProvisionPress: z.optional(PrivateProvisionBrokerPressV1Schema),
   socialBrokerPress: z.optional(SignedBrokerPressV1Schema),
   brokerRental: z.optional(BrokerRentalWorkflowRunV1Schema),
-}).check(z.refine(body => body.checkTriggerId !== undefined
+  workflowDefinition: z.optional(z.strictObject({
+    templateVersion: z.number().check(z.int(), z.nonnegative()),
+    envelope: AutomationStoredContentEnvelopeV1Schema,
+  })),
+}).check(z.refine(body => body.workflowDefinition !== undefined
+    ? body.checkTriggerId === undefined && body.hostedCheckPress === undefined && body.scheduledSocialPostId === undefined
+      && body.scheduledSocialDraftRevision === undefined && body.privateProvisionPress === undefined
+      && body.socialBrokerPress === undefined && body.brokerRental === undefined
+    : body.checkTriggerId !== undefined
     ? body.scheduledSocialPostId === undefined && body.scheduledSocialDraftRevision === undefined
       && body.privateProvisionPress === undefined && body.socialBrokerPress === undefined && body.brokerRental === undefined
     : body.hostedCheckPress !== undefined ? false

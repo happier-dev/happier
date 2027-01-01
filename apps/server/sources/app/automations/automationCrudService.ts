@@ -8108,6 +8108,7 @@ export async function runAutomationNow(params: {
     idempotencyKey?: string;
     /** An authorized immediate look at one saved check trigger. */
     checkTriggerId?: string;
+    workflowDefinition?: import('@happier-dev/protocol/automations/automationApiV3').AutomationRunNowBodyV1['workflowDefinition'];
     privateProvisionPress?: PrivateProvisionBrokerPressV1;
     socialBrokerPress?: import('@happier-dev/protocol/broker/brokerJobV1').SignedBrokerPressV1;
     /** This Account's person pressed Run now, as the route verified. */
@@ -8125,6 +8126,9 @@ export async function runAutomationNow(params: {
     }
     const idempotencyKey = checkNow ? undefined
         : explicitKey ?? (params.invokedByOwner ? params.socialBrokerPress?.request.operationId : undefined);
+    if (params.workflowDefinition && !explicitKey) {
+        throw new AutomationRunTargetUnavailableError('invalid_input');
+    }
     const presetPoolSelections = !checkNow && params.io ? await resolveAutomationPresetPoolSelections({
         accountId: params.accountId, io: params.io,
         requests: [{ automationId: params.automationId,
@@ -8156,6 +8160,7 @@ export async function runAutomationNow(params: {
                 checkTriggerId: params.checkTriggerId,
             } : {}),
             ...(params.invokedByOwner ? { invokedByOwner: true } : {}),
+            workflowDefinition: params.workflowDefinition,
             privateProvisionPress: params.privateProvisionPress,
             socialBrokerPress: params.socialBrokerPress,
             accountFence,

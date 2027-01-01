@@ -1,8 +1,11 @@
 import tweetnacl from "tweetnacl";
 import { randomBytes, randomUUID } from "node:crypto";
 import { createAccountWorkflowTriggerActions } from '@happier-dev/protocol/actions/executor/workflowTriggerAccountHost';
-import { sealAccountScopedBlobCiphertext } from "@happier-dev/protocol/crypto/accountScopedCipher";
+import { openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext } from "@happier-dev/protocol/crypto/accountScopedCipher";
+import { WorkflowTriggerRunNowRequestV1Schema } from "@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1";
 import { formatWorkflowDefinitionRefV1 } from "@happier-dev/protocol/workflows/workflowDefinitionRefV1";
+import { AutomationStoredWorkflowDefinitionV2ReadSchema } from '@happier-dev/protocol/automations/automationWorkflowRecipeSchemaV2';
+import { AutomationV3RunMutationResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { AutomationSessionLifecycleTriggerSchema } from '@happier-dev/protocol/automations/automationTriggerDefinition';
 import { readFileSync } from "node:fs";
@@ -1329,6 +1332,91 @@ describe("automationCrudService (integration)", () => {
             expect(misBound.json()).toEqual({ error: "automation_not_found" });
             expect((await getAutomation({ accountId: account.id, automationId: other.id }))?.templateVersion).toBe(1);
             expect((await getAutomation({ accountId: account.id, automationId: definition.id }))?.templateVersion).toBe(3);
+        });
+    });
+
+    it.each(["plain", "e2ee"] as const)("rejoins the first mapped Workflow inputs on manual admission (%s)", async mode => {
+        const account = await db.account.create({ data: { encryptionMode: mode,
+            ...(mode === "e2ee" ? createSignedAccountContentBinding() : {}) } });
+        const machineId = await seedExecutionMachine(account.id);
+        const recipe = workflowRecipe(1, machineId);
+        const context = AutomationStoredWorkflowDefinitionV2ReadSchema.parse(recipe.workflow.t === "plain" ? recipe.workflow.v : null);
+        if (!context.inlineDefinition) throw new Error("Missing inline fixture");
+        const savedContext = {
+            ...context, inputs: { kept: "default constant" },
+            inlineDefinition: { ...context.inlineDefinition, inputs: [
+                { name: "observed", valueType: "number", required: true },
+                { name: "limit", valueType: "number", required: true },
+                { name: "day", valueType: "json", required: true },
+                { name: "chart", valueType: "json", required: true },
+                { name: "kept", valueType: "string", required: true },
+            ] },
+        };
+        const material = mode === "e2ee" ? createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: mode,
+            material: { type: "legacy", secret: randomBytes(32) } }) : null;
+        const writePolicy = admitAccountWritePolicy({ mode, accountScopedWriteV2At: null });
+        const encryption = material ? { kind: "available", witness: { mode: "e2ee", version: 1,
+            contentKeyFingerprint: "manual-workflow-input-test" }, material, writePolicy } as const
+            : { kind: "available", witness: { mode: "plain", version: 1, contentKeyFingerprint: null } } as const;
+        const automation = await createAutomation({ accountId: account.id, input: {
+            automationId: randomUUID(), name: "Mapped Workflow start", enabled: true,
+            executionRecipe: AutomationStoredWorkflowDefinitionRecipeV2Schema.parse({
+                ...recipe, workflow: material ? { t: "encrypted", c: sealAccountScopedBlobCiphertext({
+                    kind: "automation_template_payload", material: material.material, writePolicy,
+                    payload: savedContext, randomBytes,
+                }) } : { t: "plain", v: savedContext },
+            }),
+            assignments: [{ machineId }], triggers: [],
+        } });
+        await withAuthenticatedTestApp(registerAutomationV3Routes, async app => {
+            const url = `/v3/automations/${automation.id}`;
+            const headers = { "x-test-user-id": account.id };
+            const unused = async (): Promise<never> => { throw new Error("Unexpected Automation operation"); };
+            const owner = createAccountWorkflowTriggerActions({
+                resolveEncryption: async () => encryption, randomBytes, newId: randomUUID, resolveWorkflow: unused,
+                automations: {
+                    list: unused, listDetails: unused, reconcile: unused, delete: unused, create: unused,
+                    get: async () => AutomationDefinitionDetailSchema.parse((await app.inject({ method: "GET", url, headers })).json()),
+                    runNow: async (_id, options) => {
+                        const { idempotencyKey, workflowDefinition } = options ?? {};
+                        if (mode === "e2ee") expect(workflowDefinition).toMatchObject({ envelope: { t: "encrypted" } });
+                        const response = await app.inject({ method: "POST", url: `${url}/run-now`,
+                            headers: { ...headers, "idempotency-key": idempotencyKey },
+                            payload: { workflowDefinition } });
+                        expect(response.statusCode, response.body).toBe(200);
+                        return AutomationV3RunMutationResponseSchema.parse(response.json());
+                    },
+                },
+            });
+            const start = { automationId: automation.id, idempotencyKey: randomUUID() };
+            const workflowInputs = { observed: 4, limit: 4.5, day: { from: 1, to: 2 }, chart: { artifactId: "saved-chart" } };
+            expect(WorkflowTriggerRunNowRequestV1Schema.safeParse({ ...start, workflowInputs }).success).toBe(false);
+            expect(WorkflowTriggerRunNowRequestV1Schema.safeParse(start).success).toBe(true);
+            const caller = { surface: "ui", authority: "present_user" } as const;
+            await expect(owner.runNow(start, { ...caller, workflowRunNowInputs: { removed: 1 } })).rejects.toMatchObject({
+                code: "invalid_input", details: { issues: [{ code: "invalid_input", path: "/inputs/removed" }] },
+            });
+            if (mode === "plain") {
+                const rejected = await app.inject({ method: "POST", url: `${url}/run-now`,
+                    headers: { ...headers, "idempotency-key": randomUUID() },
+                    payload: { workflowDefinition: { templateVersion: 1,
+                        envelope: { t: "plain", v: { ...savedContext, workspace: { directory: "/tmp/other" } } },
+                    } } });
+                expect(rejected.statusCode, rejected.body).toBe(400);
+            }
+            const first = await owner.runNow(start, { ...caller, workflowRunNowInputs: workflowInputs });
+            const replay = await owner.runNow(start, { ...caller, workflowRunNowInputs: { ...workflowInputs, observed: 90 } });
+            expect(replay).toEqual(first);
+            const rows = await db.automationRun.findMany({ where: { automationId: automation.id }, select: {
+                triggerEvidenceEnvelope: true, executionInputEnvelope: true,
+            } });
+            expect(rows).toHaveLength(1);
+            expect(rows[0]!.triggerEvidenceEnvelope).toBeNull();
+            const envelope = JSON.parse(rows[0]!.executionInputEnvelope!);
+            const definition = material ? openAccountScopedBlobCiphertext({
+                kind: "automation_template_payload", ciphertext: envelope.c, material: material.material,
+            })?.value : envelope.v;
+            expect(definition).toEqual({ ...savedContext, inputs: { ...savedContext.inputs, ...workflowInputs } });
         });
     });
 

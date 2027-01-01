@@ -1703,11 +1703,16 @@ it.each([
   { name: 'encrypted saved prompt', mode: 'e2ee', granularity: 'day', delay: 1, unavailable: false, prompt: true },
   { name: 'plain saved script', mode: 'plain', granularity: 'day', delay: 1, unavailable: false, reply: 'script' },
   { name: 'plain saved Automation', mode: 'plain', granularity: 'day', delay: 1, unavailable: false, reply: 'automation' },
+  { name: 'plain mapped saved Automation', mode: 'plain', granularity: 'day', delay: 1, unavailable: false, reply: 'automation', mapped: true },
+  { name: 'encrypted mapped saved Automation', mode: 'e2ee', granularity: 'day', delay: 1, unavailable: false, reply: 'automation', mapped: true },
+  { name: 'plain mapped saved Automation after interruption before dispatch', mode: 'plain', granularity: 'day', delay: 1, unavailable: false, reply: 'automation', mapped: true, interrupt: 'before' },
+  { name: 'encrypted mapped saved Automation after a lost dispatch answer', mode: 'e2ee', granularity: 'day', delay: 1, unavailable: false, reply: 'automation', mapped: true, interrupt: 'after' },
   { name: 'saved Automation after interruption before dispatch', mode: 'plain', granularity: 'day', delay: 1, unavailable: false, reply: 'automation', interrupt: 'before' },
   { name: 'saved Automation after a lost dispatch answer', mode: 'plain', granularity: 'day', delay: 1, unavailable: false, reply: 'automation', interrupt: 'after' },
   { name: 'saved script after a lost dispatch answer', mode: 'plain', granularity: 'day', delay: 1, unavailable: false, reply: 'script', interrupt: 'after' },
 ] as const)('uses the admitted Home check period on $name', async ({ mode, granularity, delay, unavailable, ...variant }) => {
   const own = 'own' in variant;
+  const mapped = 'mapped' in variant;
   const prompt = 'prompt' in variant;
   const promptReadStatus = 'promptReadStatus' in variant ? variant.promptReadStatus : undefined;
   const restricted = promptReadStatus === 403;
@@ -1819,6 +1824,7 @@ it.each([
   const interrupt = 'interrupt' in variant ? variant.interrupt : undefined;
   const interruption = interrupt ? new AbortController() : null;
   const dispatchKeys: unknown[] = [];
+  const dispatchWorkflowInputs: unknown[] = [];
   const lostSnapshotAcknowledgement = new Error('lost_snapshot_acknowledgement');
   const storage: Pick<typeof stored, 'execute' | 'observeChanges'> = { ...stored, async execute(operation, options) {
     const response = await stored.execute(operation, options);
@@ -1928,6 +1934,7 @@ it.each([
       const key = request.input.idempotencyKey;
       if (!dispatchKeys.includes(key)) starts.push(request.input);
       dispatchKeys.push(key);
+      dispatchWorkflowInputs.push(request.context.workflowRunNowInputs);
       if (interrupt === 'after' && !interruption?.signal.aborted) {
         interruption?.abort(new Error('automation_claim_lease_expired'));
       }
@@ -1972,7 +1979,7 @@ it.each([
     token, credentials, sessionId: '', mode: 'plain', ctx: null,
     serverId: 'server-1', serverHttpBaseUrl: 'https://home.example.test',
   })) : replyExecutor;
-  const coordinate = () => createProductionWorkflowRunCoordinator({ token, accountId, machineId, storage,
+  const coordinate = (activeStorage = storage) => createProductionWorkflowRunCoordinator({ token, accountId, machineId, storage: activeStorage,
     workspaceScm: { inspectLocation: async () => null, verifyRecordedWorkspace: async () => 'available' },
     resolveControllerContext, resolveAccountEncryption,
     isAcceptedAuthorizationCurrent: async () => true, resolveMaterializationHost: async input => {
@@ -2024,7 +2031,7 @@ it.each([
       actionId: NOTIFICATION_NOTIFY_ME_ACTION_ID, input: { title: { kind: 'literal', value: 'Orders' },
         message: { kind: 'literal', value: 'Orders' }, channelDestinations: { kind: 'literal', value: [slack] } } }
     : reply === 'automation' ? { kind: 'action', id: 'investigate',
-      metricReaction: { name: reaction.name, homeThreshold: reaction.homeThreshold },
+      metricReaction: mapped ? reaction : { name: reaction.name, homeThreshold: reaction.homeThreshold },
       actionId: WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID, input: { automationId: { kind: 'literal', value: chosenAutomationId } } }
     : step;
   const currentBinding = edited ? { ...homeViewCheck, granularity: 'hour' as const,
@@ -2062,7 +2069,7 @@ it.each([
   clock.mockReturnValue(end + 2 * duration + 60_000);
   const resume = (signal?: AbortSignal) => coordinate()({ runId, attempt: 0, expectedRevision: stored.run().revision,
     accountCurrentness: witness, acceptedEnvelope, signal });
-  if (interruption && reply === 'automation') {
+  if (interruption && reply === 'automation' && !mapped) {
     await expect(resume(interruption.signal)).rejects.toThrow('runtime_interrupted');
     expect(starts).toHaveLength(interrupt === 'before' ? 0 : 1);
     const admitted = stored.rows().filter(({ index }) => index.lifecycle === 'admitting').map(({ index, contentEnvelope }) => {
@@ -2088,6 +2095,10 @@ it.each([
     expect(recovered).toMatchObject({ state: 'outcome_uncertain', reason: 'outcome_uncertain' });
     expect(starts).toHaveLength(1);
     return;
+  }
+  if (interruption && mapped) {
+    await expect(resume(interruption.signal)).rejects.toThrow('runtime_interrupted');
+    expect(starts).toHaveLength(interrupt === 'before' ? 0 : 1);
   }
   let completion = await resume();
   if (reply === 'script') {
@@ -2123,6 +2134,38 @@ it.each([
     expect(starts).toEqual([reply === 'script' ? reading
       : { automationId: chosenAutomationId, idempotencyKey: expect.any(String) }]);
     expect(sent).toEqual([]);
+    if (mapped) {
+      const manualCause = { kind: 'manual' as const, invokedAt: Date.now() };
+      const childRunId = randomUUID();
+      const childStorage = createWorkflowRunStorageTestkit({ accountId, runId: childRunId, machineId,
+        origin: { kind: 'automation', automationId: chosenAutomationId, cause: manualCause },
+        ...(recipientPublicKey ? { keyCensus: { runId: childRunId, ownerAccountId: accountId, access: 'owner' as const,
+          visibleTeamId: null, ownerAccountCurrentness: witness, encryptionMode: witness.mode, dataEncryptionKey: null,
+          callerDataEncryptionKey: null, recipients: [], ownerWriteRecipient: { kind: 'other' as const,
+            publicKey: encodeBase64(recipientPublicKey), bindingFingerprint: computeContentPublicKeyFingerprint(recipientPublicKey) },
+        } } : {}),
+      });
+      const writePolicy = admitAccountWritePolicy({ mode, accountScopedWriteV2At: null });
+      const seal = (payload: unknown) =>
+        JSON.stringify(material
+          ? { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+            kind: 'automation_template_payload', material: material.material, writePolicy, payload, randomBytes: getRandomBytes,
+          }) }
+          : { t: 'plain', v: payload });
+      expect(dispatchWorkflowInputs).toEqual(interrupt === 'after' ? [reading, reading] : [reading]);
+      expect(dispatchKeys).toEqual(dispatchWorkflowInputs.map(() => dispatchKeys[0]));
+      const inputs = z.record(z.string(), z.unknown()).parse(dispatchWorkflowInputs[0]);
+      await expect(coordinate(childStorage)({
+        runId: childRunId, attempt: 0, expectedRevision: 0, accountCurrentness: witness,
+        automationId: chosenAutomationId, automationCause: manualCause, causeWorkDepth: 0,
+        definitionEnvelope: seal({ ...payload, inlineDefinition: chosen, inputs }),
+      })).resolves.toMatchObject({ state: 'succeeded' });
+      expect(sent).toHaveLength(1);
+      const fragments = sent[0]!.split('\n').filter(line => line.startsWith('{"author":'))
+        .map(line => z.object({ text: z.string() }).parse(JSON.parse(line)).text);
+      expect(fragments.slice(0, 3)).toEqual(['4', '4.5', JSON.stringify(range)]);
+      expect(JSON.parse(fragments[3]!)).toEqual(chart);
+    }
     return;
   }
   expect(sent).toHaveLength(1);

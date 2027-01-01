@@ -781,6 +781,8 @@ export type ActionExecutorContext = Readonly<{
     workspace: Readonly<{ directory: string; machineId: string }>;
     retain: RetainWorkflowBrowserRules;
   }>;
+  /** Mapped values from a Workflow check's admitted crossing. Never Action/RPC input. */
+  workflowRunNowInputs?: import('../../workflows/workflowReferenceV1.js').WorkflowResolvedInputsV1;
   /** Exact Document operand from a Review-owned accepted Workflow. Never Action/RPC input. */
   workflowReviewDocument?: import('../../workflows/builtins/reviewAndConverge.js').ReviewWorkflowDocumentV1;
   /** Passive Review reads shared by sibling leaves within one live parallel admission. */

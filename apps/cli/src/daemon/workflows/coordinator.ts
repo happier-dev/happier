@@ -3070,6 +3070,15 @@ function isWorkflowBlockUnstarted(current: WorkflowCoordinatorInvocation | undef
     && !current.execution && !current.container);
 }
 
+// A crossing's ordinary Automation Run Now rejoins the same manual occurrence under its durable key.
+function readReplayedCheckRunNow(leaf: WorkflowActionLeafV1, row: WorkflowCoordinatorInvocation | undefined) {
+  return row?.lifecycle === 'admitting' && row.execution?.kind === 'action'
+    && leaf.actionId === WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID && row.execution.actionId === leaf.actionId
+    && leaf.metricReaction !== undefined && row.execution.output === undefined
+    && row.execution.input.checkTriggerId === undefined && row.execution.input.idempotencyKey === row.execution.actionRequestId
+    ? row.execution : undefined;
+}
+
 function workflowHandlerFailure(error: unknown): WorkflowLeafFailure | undefined {
   if (error instanceof WorkflowLeafFailure && (error.state === 'failed' || error.collectable)) {
     return new WorkflowLeafFailure('failed', error.code, true, error.resultFailureReason, error.reasonMessage, error.failureCause);
@@ -4264,8 +4273,10 @@ async function executeBlockBody(
     let crossing: WorkflowMetricInvestigationEvidenceV1 | undefined;
     const unfinishedWorkflowInputs = block.kind === 'workflow' && current?.lifecycle === 'running'
       && current.container?.kind === 'body' && current.container.frameInputs === undefined;
+    const replayMappedRunNow = block.kind === 'action' && block.metricReaction?.crossingInputs !== undefined
+      && readReplayedCheckRunNow(block, current) !== undefined;
     if ((block.kind === 'step' || block.kind === 'workflow' || block.kind === 'action') && block.metricReaction && !isSelectedTest
-      && (isWorkflowBlockUnstarted(current) || unfinishedWorkflowInputs)) {
+      && (isWorkflowBlockUnstarted(current) || unfinishedWorkflowInputs || replayMappedRunNow)) {
       const metricReaction = block.metricReaction;
       if ('homeThreshold' in metricReaction) {
         const admitted = context.sourceKey === '$root' ? context.deps.homeViewCheck : undefined;
@@ -4286,11 +4297,11 @@ async function executeBlockBody(
         const reaction = root ? root.alertConditionStates?.[metricReaction.notifyBlockId]?.reaction : undefined;
         if (reaction?.runId === context.runId) crossing = reaction.evidence;
       }
-      if (!crossing) {
+      if (!crossing && !replayMappedRunNow) {
         await skipWorkflowBlock(block, scope, context, parentKey, memberOrdinal, 'condition_false');
         return;
       }
-      if (block.kind === 'step' && metricReaction.crossingInputs) {
+      if (crossing && block.kind === 'step' && metricReaction.crossingInputs) {
         supplementalInputValues = [...supplementalInputValues, bindCheckCrossing(crossing, metricReaction.crossingInputs)];
       }
     }
@@ -5542,12 +5553,7 @@ async function executeActionBlock(
   // Settling a Review round twice changes nothing: a finished round is returned as it is.
   const settlesRoundAgain = row.lifecycle === 'admitting' && row.execution?.kind === 'action'
     && row.execution.actionId === REVIEW_SETTLE_ROUND_ACTION_ID_V1 && row.execution.output === undefined;
-  // A crossing's ordinary Automation Run Now rejoins the same manual occurrence under its durable key.
-  const replayRunNow = row.lifecycle === 'admitting' && row.execution?.kind === 'action'
-    && actionId === WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID && row.execution.actionId === actionId
-    && leaf.metricReaction !== undefined && row.execution.output === undefined
-    && row.execution.input.checkTriggerId === undefined && row.execution.input.idempotencyKey === row.execution.actionRequestId
-    ? row.execution : undefined;
+  const replayRunNow = readReplayedCheckRunNow(leaf, row);
   if (row.lifecycle !== 'pending' && row.lifecycle !== 'waiting_for_capacity' && !setupConsentHold && !completionState && !approvalHold && !settlesRoundAgain && !replayRunNow) {
     if (row.lifecycle === 'admitting' && row.execution?.kind === 'action' && row.execution.actionId === actionId
       && !frozen.actionContract.completion && isWorkflowInlineAccountReadWithoutResult(row.execution)) {
@@ -5674,6 +5680,12 @@ async function executeActionBlock(
         // An absent whole value is an omitted field; the frozen Action schema owns requiredness.
         delete input[field];
       }
+    }
+    const mappedRunNow = actionId === WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID ? leaf.metricReaction?.crossingInputs : undefined;
+    let workflowRunNowInputs: WorkflowActionApprovalContext['workflowRunNowInputs'];
+    if (mappedRunNow && Object.keys(mappedRunNow).length > 0) {
+      if (crossing) workflowRunNowInputs = bindCheckCrossing(crossing, mappedRunNow);
+      else if (replayRunNow) return await fail('outcome_uncertain', 'outcome_uncertain');
     }
     const actionRequestId = replayRunNow?.actionRequestId ?? createWorkflowActionRequestIdV1({ runId: context.runId,
       logicalInvocationId: row.logicalInvocationRecordId ?? row.recordId, attempt: row.attempt });
@@ -5937,6 +5949,7 @@ async function executeActionBlock(
       invocationRecordId: row.logicalInvocationRecordId ?? row.recordId,
     });
     const builtActionContext: WorkflowActionApprovalContext = { ...baseActionContext, actionRequestId,
+      ...(workflowRunNowInputs === undefined ? {} : { workflowRunNowInputs }),
       ...(workflowPlanSave ? { workflowPlanSave } : {}),
       ...(actionId === DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1 && leaf.id === WORKFLOW_VISITOR_REGISTER_BLOCK_V1
         ? { readWorkflowVisitorVersionChoices: async save => {

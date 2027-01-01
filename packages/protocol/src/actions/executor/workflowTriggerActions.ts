@@ -14,7 +14,7 @@ import type {
 } from '../../automations/automationApiV3.js';
 import { deriveAutomationDefinitionDisplayV1 } from '../../automations/automationDefinitionDisplayV1.js';
 import type { AutomationDefinitionDisplayRowV1 } from '../../automations/automationDefinitionDisplayReaderV1.js';
-import { AUTOMATION_PRIVATE_DISPLAY_PLACEHOLDER_V1, AUTOMATION_V3_DEFINITION_LIST_MAX_ITEMS, AutomationV3RunMutationResponseSchema, readHomeMonitorHealthCheckV1, readHomeMonitorResultV1, readHomeMonitorStoredAutomationDefinitionV1, type AutomationV3RunMutationResponse } from '../../automations/automationApiV3.js';
+import { AUTOMATION_PRIVATE_DISPLAY_PLACEHOLDER_V1, AUTOMATION_V3_DEFINITION_LIST_MAX_ITEMS, AutomationV3RunMutationResponseSchema, readHomeMonitorHealthCheckV1, readHomeMonitorResultV1, readHomeMonitorStoredAutomationDefinitionV1, type AutomationRunNowBodyV1, type AutomationV3RunMutationResponse } from '../../automations/automationApiV3.js';
 import { AutomationTriggerIdSchema, AutomationTriggerRevisionSchema, type AutomationTriggerId, type AutomationTriggerRevision } from '../../automations/automationTriggerIdentity.js';
 import { validateAutomationActionOccurrenceFilterV1 } from '../../automations/automationActionOccurrenceV1.js';
 import { isDeploymentReceiptChangedEventV1, isDeploymentReceiptEventSourceV1, isEnvironmentDeploymentSucceededTriggerV1, isSuccessfulDeploymentReceiptEventV1, readDeploymentPreviewReceiptTemplateV1,
@@ -86,12 +86,12 @@ import { bindWorkflowLeafInputsV1, materializeWorkflowAcceptedSnapshotV1, materi
 import type { WorkflowSessionContentPlacementV1 } from '../../workflows/workflowSessionContentPlacementV1.js';
 import { validateWorkflowDefinition } from '../../workflows/workflowValidationV1.js';
 import { readPullRequestReviewEventSetupBindingsV1 } from '../../workflows/builtins/pullRequestReview.js';
-import { readWorkflowValuePathV1, type WorkflowTriggerEventIdentityV1 } from '../../workflows/workflowReferenceV1.js';
+import { readWorkflowValuePathV1, type WorkflowResolvedInputsV1, type WorkflowTriggerEventIdentityV1 } from '../../workflows/workflowReferenceV1.js';
 import type { WorkflowDefinitionV1 } from '../../workflows/workflowV1.js';
 import { WorkflowRunSourceV1Schema, type WorkflowDefinitionCreateRequestV1, type WorkflowRunStartRequestV1 } from '../../workflows/actionsV1.js';
 import { placeWorkflowPoolRunV1, resolveWorkflowProjectTargetMachineV1, WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1, type WorkflowProjectTargetV1, type WorkflowRunsOnTargetV1 } from '../../workflows/workflowWorkspaceV1.js';
 import { collectWorkflowLeavesV1, isExactSelectedSessionWorkflowV1, isReportOnlyWorkflowV1, resolveWorkflowDestinationsV1 } from '../../workflows/workflowDestinationsV1.js';
-import { assertWorkflowInputSessionsV1, resolveWorkflowRunStartInputsV1 } from '../../workflows/workflowStartPreparationV1.js';
+import { assertWorkflowInputNamesV1, assertWorkflowInputSessionsV1, resolveWorkflowRunStartInputsV1, workflowInputErrorV1 } from '../../workflows/workflowStartPreparationV1.js';
 import type { ActionExecutorDeps, WorkflowActionExecuteArgs } from './types.js';
 import { admitActionAgentStartV1, isActionCallerOwnSessionV1, resolveActionAgentStartContextV1, withRequesterMachineReach } from './agentStartAdmission.js';
 import type { readActionWorkflowInvocationContextV1 } from './workflowSessionScope.js';
@@ -209,7 +209,8 @@ export type WorkflowTriggerAutomationOperations = Readonly<{
     preserveExistingCustody?: boolean) => Promise<WorkflowTriggerWrittenRow>;
   delete: (automationId: string, current?: AutomationDefinitionListResponse['automations'][number], signal?: AbortSignal) => Promise<AutomationDeleteResponse & Readonly<{ brokerPermissionWithdrawal?: BrokerPermissionWithdrawal }>>;
   runNow?: (automationId: string, options?: Readonly<Pick<WorkflowTriggerRunNowRequestV1, 'idempotencyKey' | 'checkTriggerId' | 'scheduledSocialPostId' | 'scheduledSocialDraftRevision'> & { privateProvisionPress?: PrivateProvisionBrokerPressV1;
-    socialBrokerPress?: import('../../broker/brokerJobV1.js').SignedBrokerPressV1; hostedCheckPress?: BrokerDataViewDeliverySchedulePressJobV1 }>,
+    socialBrokerPress?: import('../../broker/brokerJobV1.js').SignedBrokerPressV1; hostedCheckPress?: BrokerDataViewDeliverySchedulePressJobV1;
+    workflowDefinition?: AutomationRunNowBodyV1['workflowDefinition'] }>,
     caller?: Caller) => Promise<AutomationV3RunMutationResponse>;
 }>;
 /** Associated trigger content borrows the admitted Workflow Artifact's existing mode and key. */
@@ -296,6 +297,11 @@ export type PreparePrivateGscSchedule = (input: Readonly<{
 }>, signal?: AbortSignal) => Promise<Readonly<{ startsAt: number; broker: PrivateGscSchedule }>>;
 
 export type WorkflowTriggerActionsDependencies = Readonly<{
+  freezeRunNowWorkflowInputs?: (input: Readonly<{
+    row: WorkflowTriggerListRow;
+    inputs: WorkflowResolvedInputsV1;
+    validateInputs: (context: WorkflowTriggerContextV1) => Promise<void>;
+  }>) => Promise<NonNullable<AutomationRunNowBodyV1['workflowDefinition']>>;
   prepareHostedCheckPress?: (input: Readonly<{ row: WorkflowTriggerListRow; triggerId: string; idempotencyKey?: string;
     caller: NonNullable<Caller> }>) => Promise<BrokerDataViewDeliverySchedulePressJobV1>;
   preparePrivateGscSchedule?: PreparePrivateGscSchedule;
@@ -2330,6 +2336,11 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       && isSavedHostedCheck(await deps.automations.get(input.automationId, { allowUnavailableDisplay: true }), input.checkTriggerId),
     runNow: async (raw: WorkflowTriggerRunNowRequestV1, caller?: Caller): Promise<AutomationV3RunMutationResponse | ActionExecuteFailure> => {
       const input = WorkflowTriggerRunNowRequestV1Schema.parse(raw);
+      const workflowInputs = caller?.workflowRunNowInputs;
+      if (workflowInputs !== undefined && (input.idempotencyKey === undefined
+        || input.checkTriggerId !== undefined || input.scheduledSocialPostId !== undefined)) {
+        refuse('target_unavailable');
+      }
       const runNow = deps.automations.runNow;
       if (!runNow) refuse('target_unavailable');
       const row = await deps.automations.get(input.automationId, input.checkTriggerId !== undefined
@@ -2365,6 +2376,9 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         });
         privateProvisionArm = value?.context.privateProvisionArm;
         rentalWorkflow = value;
+      }
+      if (workflowInputs !== undefined && (privateProvisionArm || row?.executionRecipe?.v !== 2)) {
+        refuse('target_unavailable');
       }
       let admitted: AutomationV3RunMutationResponse;
       if (input.checkTriggerId !== undefined) {
@@ -2436,13 +2450,32 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         const privateProvisionPress = privateProvisionArm && !privateProvisionArm.withdrawalPending
           ? await signPrivateProvisionBrokerPressV1(privateProvisionArm, Date.now(), randomBytes) : undefined;
         caller?.signal?.throwIfAborted();
-        const { automationId: _automationId, ...operands } = input;
+        const { automationId, ...operands } = input;
+        let workflowDefinition: AutomationRunNowBodyV1['workflowDefinition'];
+        if (workflowInputs !== undefined) {
+          if (!row || !deps.freezeRunNowWorkflowInputs) refuse('target_unavailable');
+          workflowDefinition = await deps.freezeRunNowWorkflowInputs({ row, inputs: workflowInputs,
+            validateInputs: async context => {
+              const saved = readTriggerTargetV1(row, context);
+              if (saved.kind !== 'available') refuse(saved.code);
+              const definition = saved.target.kind === 'inline' ? saved.target.definition
+                : (await resolveSelectedWorkflow(savedProject(row, context), caller)(saved.target.ref)).definition;
+              const known = new Set(definition.inputs.map(input => input.name));
+              assertWorkflowInputNamesV1(known, Object.keys(workflowInputs));
+              // The Run owns these values as occurrence evidence.
+              const reserved = ['automationId', 'diffFingerprint'].find(name => Object.hasOwn(workflowInputs, name));
+              if (reserved !== undefined) throw workflowInputErrorV1(reserved, 'invalid_input');
+            },
+          });
+        }
         const socialBrokerPress = operands.scheduledSocialPostId
           ? await caller?.cloudSocialPost?.pressSchedule?.() : undefined;
         const options = privateProvisionPress ? { ...operands, privateProvisionPress }
           : socialBrokerPress ? { ...operands, socialBrokerPress }
-            : Object.keys(operands).length ? operands : undefined;
-        admitted = await runNow(input.automationId, options, caller);
+            : workflowDefinition ? { ...operands, workflowDefinition }
+              : Object.keys(operands).length ? operands : undefined;
+        caller?.signal?.throwIfAborted();
+        admitted = await runNow(automationId, options, caller);
       }
       try {
         const receipt = AutomationV3RunMutationResponseSchema.parse(admitted);

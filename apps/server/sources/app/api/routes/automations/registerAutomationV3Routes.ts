@@ -1129,6 +1129,7 @@ export function registerAutomationV3Routes(
                 ...(isVerifiedPresentPersonRequest(request) ? { invokedByOwner: true } : {}),
                 scheduledSocialPostId: request.body?.scheduledSocialPostId,
                 scheduledSocialDraftRevision: request.body?.scheduledSocialDraftRevision,
+                workflowDefinition: body?.workflowDefinition,
                 privateProvisionPress: request.body?.privateProvisionPress,
                 socialBrokerPress: request.body?.socialBrokerPress,
                 ...(app.machineDaemonPresence ? { io: app.machineDaemonPresence } : {}),

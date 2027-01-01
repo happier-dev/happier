@@ -19,7 +19,7 @@ import { isWorkflowMetricSevereThresholdStricter, readWorkflowMetricAlertSeries 
 import type { WorkflowMetricSeriesV1 } from '@happier-dev/protocol/workflows/workflowMetricSeriesV1';
 import type { WorkflowActionFieldBindingV1, WorkflowActionLeafV1, WorkflowBlock, WorkflowHomeMetricThresholdV1, WorkflowNestedLeafV1, WorkflowStep } from '@happier-dev/protocol/workflows';
 import type { WorkflowResolvedInputsV1, WorkflowCondition, WorkflowListChangeConditionV1, WorkflowSeriesCondition } from '@happier-dev/protocol/workflows/workflowReferenceV1';
-import type { WorkflowMetricCrossingInputsV1, WorkflowMetricReactionV1 } from '@happier-dev/protocol/workflows/workflowV1';
+import type { WorkflowDefinitionV1, WorkflowMetricCrossingInputsV1, WorkflowMetricReactionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import type { WorkflowReadingBindingV1 } from '@happier-dev/protocol/workflows/workflowReadingV1';
 import { WORKFLOW_READING_RESULT_FIELD_V1 } from '@happier-dev/protocol/workflows/workflowReportDeclarationV1';
 import { WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1, WorkflowProjectTargetV1Schema, type WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
@@ -116,10 +116,17 @@ export function writeCheckWorkflowInputs(choice: CheckWorkflowInputs): Pick<Work
 
 type CheckWorkflowInputs = Readonly<{ workflowRef: string; inputs: WorkflowResolvedInputsV1 }>;
 export type CheckOwnWorkflow = CheckWorkflowInputs & Readonly<{ crossingInputs: WorkflowMetricCrossingInputsV1 }>;
+/** Input declarations for the saved Automation's Workflow, in authored order. */
+export type CheckAutomationInputSource = Readonly<{ automationId: string; inputs: WorkflowDefinitionV1['inputs'] }>;
+export type CheckSavedAutomationResponse = Readonly<{
+    kind: 'automation';
+    automationId: string;
+    crossingInputs?: WorkflowMetricCrossingInputsV1;
+}>;
 export type CheckSavedResponse =
     | Readonly<{ kind: 'prompt'; promptArtifactId: string; step: CheckLookStep; crossingInputs: WorkflowMetricCrossingInputsV1 }>
     | Readonly<{ kind: 'script'; workspace: WorkspaceAddressV1; scriptName: string; crossingInputs: WorkflowMetricCrossingInputsV1 }>
-    | Readonly<{ kind: 'automation'; automationId: string }>;
+    | CheckSavedAutomationResponse;
 
 export function writeCheckSavedResponse(choice: CheckSavedResponse, reaction: WorkflowMetricReactionV1): WorkflowStep | WorkflowActionLeafV1 {
     const guard = { id: CHECK_LOOK_STEP_ID, metricReaction: { ...reaction,
@@ -153,7 +160,8 @@ export function readCheckSavedResponse(block: WorkflowStep | WorkflowActionLeafV
         }
     } else if (block.actionId === WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID) {
         const automation = WorkflowTriggerRunNowRequestV1Schema.safeParse(input);
-        if (automation.success) return { kind: 'automation', automationId: automation.data.automationId };
+        if (automation.success) return { kind: 'automation', automationId: automation.data.automationId,
+            ...(reaction.crossingInputs ? { crossingInputs: reaction.crossingInputs } : {}) };
     }
     return undefined;
 }

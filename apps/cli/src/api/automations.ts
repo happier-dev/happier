@@ -165,6 +165,7 @@ export async function runAutomationNowReceipt(params: Readonly<{
   automationId: string;
   idempotencyKey?: string | null;
   checkTriggerId?: AutomationRunNowBodyV1['checkTriggerId'];
+  workflowDefinition?: AutomationRunNowBodyV1['workflowDefinition'];
   scheduledSocialPostId?: AutomationRunNowSocialTarget['scheduledSocialPostId'];
   scheduledSocialDraftRevision?: AutomationRunNowSocialTarget['scheduledSocialDraftRevision'];
   privateProvisionPress?: AutomationRunNowBodyV1['privateProvisionPress'];
@@ -176,14 +177,15 @@ export async function runAutomationNowReceipt(params: Readonly<{
   signal?: AbortSignal;
 }>): Promise<AutomationV3RunMutationResponse> {
   const path = `/v3/automations/${encodeURIComponent(params.automationId)}/run-now`;
-  const { checkTriggerId, scheduledSocialPostId, scheduledSocialDraftRevision, privateProvisionPress } = params;
+  const { checkTriggerId, scheduledSocialPostId, scheduledSocialDraftRevision, privateProvisionPress, workflowDefinition } = params;
   const body = checkTriggerId === undefined && scheduledSocialPostId === undefined
-    && scheduledSocialDraftRevision === undefined && privateProvisionPress === undefined
+    && scheduledSocialDraftRevision === undefined && privateProvisionPress === undefined && workflowDefinition === undefined
     ? undefined : {
         ...(checkTriggerId === undefined ? {} : { checkTriggerId }),
         ...(scheduledSocialPostId === undefined ? {} : { scheduledSocialPostId }),
         ...(scheduledSocialDraftRevision === undefined ? {} : { scheduledSocialDraftRevision }),
         ...(privateProvisionPress === undefined ? {} : { privateProvisionPress }),
+        ...(workflowDefinition === undefined ? {} : { workflowDefinition }),
     };
   const root = params.authorization?.binding;
   const requester = params.authorization?.requesterHttpProjection;

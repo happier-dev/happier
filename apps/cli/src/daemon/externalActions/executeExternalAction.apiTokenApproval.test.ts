@@ -6,6 +6,7 @@ import { API_TOKEN_FULL_GRANT_V1, AutomationDefinitionDetailSchema, AutomationV3
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER } from '@happier-dev/protocol/actions';
+import { WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID } from '@happier-dev/protocol/actions/workflowTriggerActionIds';
 import { resetServerFeaturesClientForTests } from '@/features/serverFeaturesClient';
 import { createHarness, resetFilesystemApprovalSocketBoundary } from './executeExternalAction.filesystemApprovals.testkit';
 
@@ -98,6 +99,14 @@ describe('installed API-token approval HTTP custody', () => {
       return originalPost(...args);
     });
     try {
+      if (key !== undefined && !revoked) {
+        const supplied = await h.run({ automationId: 'automation-1', idempotencyKey: key, workflowInputs: { observed: 7 } },
+          'cli', false, 'account_automation', WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID, 'supplied-inputs');
+        expect(supplied, JSON.stringify(supplied)).toMatchObject({ ok: false, errorCode: 'invalid_parameters',
+          effectAttempted: false, details: { issues: [{ code: 'unrecognized_keys', path: [] }] } });
+        expect(effects).toBe(0);
+        expect(approvalWrites).toEqual([]);
+      }
       const created = await h.run({ automationId: 'automation-1', ...(key === undefined ? {} : { idempotencyKey: key }) }, 'cli');
       expect(created, JSON.stringify(created)).toMatchObject({ ok: true,
         result: { kind: 'approval_request_created' } });
