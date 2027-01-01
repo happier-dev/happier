@@ -52,7 +52,7 @@ export const TIPS = {
     ['Give it notes, not a smarter friend', 'A helper who knew something about the task helped more than one that was simply the better model.', 'magentic-ui'],
   ],
   yes: [
-    ['Say yes, and add a condition', 'Most people who typed something along with their yes used it to say how. It’s the cheapest moment to steer.', 'approvals-2612'],
+    ['Say yes, and what comes next', 'More than half of those who typed something with their yes said how to go on. But the step runs as it is. If that’s wrong, say no, and say how.', 'approvals-2612'],
     ['Say exactly which ones', '“Clean up my old branches” doesn’t say where to stop. With requests like that, most steps that went too far got through.', 'stress-auto'],
     ['A warning isn’t enough', 'Even after a correct alarm, 9 of 16 kept the bad code. Look at the change itself.', 'sabotage'],
   ],
