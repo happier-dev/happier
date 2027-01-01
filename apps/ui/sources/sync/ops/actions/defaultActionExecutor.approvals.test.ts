@@ -869,7 +869,16 @@ describe('createDefaultActionExecutor approvals', () => {
         const result = await sendAgain(artifactId);
 
         expect(start, JSON.stringify(result)).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-            initialInput: actionArgs.initialInput,
+            initialInput: {
+                ...actionArgs.initialInput,
+                workStartPreferencesV1: {
+                    v: 1,
+                    notices: [
+                        { id: 'coordinationBigWork', source: 'home', status: 'unavailable' },
+                        { id: 'coordinationSaveAsTasks', source: 'home', status: 'unavailable' },
+                    ],
+                },
+            },
             executionTarget: { serverId: 'srv_approval_home', machineId: target.machineId },
             sessionPlacement: { kind: 'machine', target: { serverId: 'srv_approval_home', machineId: target.machineId } },
         }), expect.anything());

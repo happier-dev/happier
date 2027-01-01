@@ -15,7 +15,7 @@ import { admitAgentStartV1, createAccountScopedCryptoMaterialSnapshotV1, convert
 import type { WaitForSessionInputReplyResult } from '@/session/services/sendSessionMessage';
 import type { ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { SessionInputWorkflowV2Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
-import type { WorkflowAcceptedOriginV1, WorkflowRunExecutionSeedV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
+import type { WorkflowAcceptedAuthorizationV1, WorkflowAcceptedOriginV1, WorkflowRunExecutionSeedV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import type { WorkflowApprovedOperationV1 } from '@happier-dev/protocol/actions/approvedOperationV1';
 import type { AdmittedAutomationAccountEncryptionV1 } from '@/plugins/runtime/automations/automationAccountCurrentness';
 import { writeDaemonState, type StoredCredentials } from '@/persistence';
@@ -275,7 +275,7 @@ export async function sealDirectAccepted(input: Readonly<{
   newSessionPlacement?: { kind: 'pool'; homeId: string; poolId: string };
   projectFiles?: import('@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1').SessionProjectFilesV1;
   deliverResult?: boolean;
-  authorization?: Parameters<typeof materializeWorkflowAcceptedSnapshotV1>[0]['context']['authorization'];
+  authorization?: WorkflowAcceptedAuthorizationV1;
   inputs?: Parameters<typeof materializeWorkflowAcceptedSnapshotV1>[0]['context']['inputs'];
   runCrypto?: WorkflowRunDataKeyV1;
   executionSeed?: WorkflowRunExecutionSeedV1;
@@ -347,7 +347,7 @@ export function configureNativeWorkflowAgent(
 /** bce7392465a8's installed Machine recipe keeps native launch/requester owners
  * real; only Home HTTP and the native Agent implementation are boundaries. */
 export async function installedNativeWorkflowFixture(
-  readAdditionalHttpResponse?: Parameters<typeof createInstalledProjectAgentLaunchFixture>[0]['readAdditionalHttpResponse'],
+  readAdditionalHttpResponse?: NonNullable<Parameters<typeof createInstalledProjectAgentLaunchFixture>[0]>['readAdditionalHttpResponse'],
 ) {
   const homeServerIdentityId = 'srv_0123456789abcdefghijklmnopqrstuv';
   const credentials: StoredCredentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'requester',

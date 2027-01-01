@@ -1303,7 +1303,8 @@ describe('useNewSessionConnectedServices', () => {
             providerModels: [{ ...resource.providerModels[0]!, sourceFacts: {
                 endpoint: { id: 'responses', protocol: 'openai-responses', capabilities: { streaming: 'supported', toolRoundTrips: 'supported', statefulResponses: 'supported', reasoningControls: 'supported' } },
                 credential: { kind: 'apiKey', transports: [{ id: 'bearer', protocols: ['openai-responses'], destination: { kind: 'httpHeader', name: 'Authorization', format: 'bearer' }, uses: ['runtime'] }] } } }] });
-        const hook = await renderHook((props: Readonly<{ current: boolean; installed: boolean; selected: boolean; revision: number; paid?: boolean }>) => useNewSessionConnectedServices({
+        type Props = Readonly<{ current: boolean; installed: boolean; selected: boolean; revision: number; paid?: boolean }>;
+        const hook = await renderHook<ReturnType<typeof useNewSessionConnectedServices>, Props>(props => useNewSessionConnectedServices({
             agentCore: null, defaultAuthAgentId: 'codex', defaultAuthConsumer: { pluginId: 'happier.agent.codex', localId: 'codex' },
             connectedAccounts: [{ purpose: 'primary', service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' } }], agentOptionState: null,
             machineAgent: { ...agent, installed: props.installed }, nativeAgentTargetKey: target,

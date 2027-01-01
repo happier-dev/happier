@@ -798,8 +798,10 @@ describe('Broker streaming generation', () => {
             const request = fixture.protocol === 'openai-responses' ? bindManagedBackgroundTaskBrokerRequest({
                 endpointUrl, signal,
                 request: async input => {
+                    const requestSignal = input.signal;
+                    if (!(requestSignal instanceof AbortSignal)) throw new TypeError('Expected the managed request to carry a Node AbortSignal');
                     const response = await local(input.pathAndQuery, { method: input.method, headers: input.headers,
-                        body: Buffer.from(input.body ?? []), signal: input.signal });
+                        body: Buffer.from(input.body ?? []), signal: requestSignal });
                     return { ok: response.ok, status: response.status, statusText: response.statusText,
                         headers: Object.fromEntries(response.headers), body: response.body };
                 },

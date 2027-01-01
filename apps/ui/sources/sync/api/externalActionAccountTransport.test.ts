@@ -3241,13 +3241,14 @@ describe('captured Account Action response decoding', () => {
                     fallback: { agentTarget: { kind: 'agent' as const, identity: mixedAgentPool ? agents.opencode : agents.codex }, modelId: 'second-model' },
                 }], models: [],
             } : undefined;
+            const creationKey = SessionCreationKeyV1Schema.parse(root.requestId);
             const leveledStart = leveledAgentSetting ? await (async () => {
                 const { createUiPrepareSessionSpawnNewInput } = await import('@/sync/ops/actions/prepareSessionSpawnNewInput');
                 const { settingsDefaults } = await import('@/sync/domains/settings/settings');
                 const { SESSION_PRESET_BODY_VERSION, StoredLaunchProfileV2Schema } = await import('@happier-dev/protocol/profiles/v2/schema');
                 const prepare = createUiPrepareSessionSpawnNewInput({
                     readSettings: async () => settingsDefaults,
-                    readMultiProviderPoolSettings: () => ({ multiProviderPoolsV1: providerPool ? [providerPool] : [] }),
+                    readMultiProviderPoolSettings: () => ({ multiProviderPoolsV1: providerPool ? [providerPool] : [], defaultMultiProviderPoolIdV1: null }),
                     createLoader: () => ({ readSource: async () => { throw new Error('This start already loaded its managed defaults'); } }),
                 });
                 const context = {
@@ -3267,7 +3268,7 @@ describe('captured Account Action response decoding', () => {
                     settings: { [qualifiedSetting]: 'disabled', [privateSetting]: unrelatedPrivateChoice },
                 }) : undefined;
                 const prepared = await prepare({
-                    creationKey: root.requestId, executionTarget: { serverId, machineId }, directory: { kind: 'path', path: '/tmp' },
+                    creationKey, executionTarget: { serverId, machineId }, directory: { kind: 'path', path: '/tmp' },
                     ...(providerPool ? { multiProviderPoolId: providerPool.id }
                         : { agentTarget: { kind: 'agent', identity: agents.codex }, multiProviderPoolId: null }),
                 }, context, preset ? { preset } : undefined);
@@ -3296,7 +3297,7 @@ describe('captured Account Action response decoding', () => {
                 ...(crewStart || helperStart || missingDirectory ? { invocation: { caller: { kind: 'host' as const }, surface: 'ui' as const, authority: 'present_user' as const,
                     ...(crewStart ? { admittedSessionRolesV1: crewStart } : {}) } } : {}),
                 input: { ...projectSessionSpawnNewActionAuthoringInputV2({
-                    creationKey: root.requestId, executionTarget: { serverId, machineId }, directory: { kind: 'path', path: '/tmp' }, permissionMode: 'default',
+                    creationKey, executionTarget: { serverId, machineId }, directory: { kind: 'path', path: '/tmp' }, permissionMode: 'default',
                     ...(providerPool ? { multiProviderPoolId: providerPool.id }
                         : guestAgent
                             ? { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.custom-acp', localId: 'custom-acp' }, definitionId: guestAgent.id } }
@@ -7324,7 +7325,6 @@ describe('captured Account Action response decoding', () => {
             quietReport: {
                 status: 'available', value: { afterMinutes: 10 }, source: 'default', lock: null, groupConflict: false,
             },
-            startSettingsApplied: {},
             sessionMessageCollect: {
                 status: 'available', value: { afterMinutes: 2 }, source: 'default', lock: null, groupConflict: false,
             },

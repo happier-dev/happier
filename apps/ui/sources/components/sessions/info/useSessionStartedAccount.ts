@@ -9,6 +9,7 @@ import { useProjectedQualifiedConnectedAccountTargetPresentations } from '@/hook
 import { readConnectedAccountRouteBindings } from '@/providers/session/readSessionConnectedAccountRouteBindings';
 import { connectedAccountRouteLabel, resolveSessionRoutePresentation } from '@/providers/session/resolveSessionRoutePresentation';
 import { readConnectedBindingTargets } from '@/sync/domains/connectedServices/resolveSessionUsageAccount';
+import type { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { t } from '@/text';
 
 /**
@@ -17,7 +18,7 @@ import { t } from '@/text';
  */
 export function useSessionStartedAccount(input: Readonly<{
     birth: SessionCreationImmutableRecipeV1;
-    metadata: unknown;
+    metadata: ReturnType<typeof readSessionOwnerMetadataView>;
     serverId: string;
     ownsSession: boolean;
 }>): SessionStartAccount | null {
