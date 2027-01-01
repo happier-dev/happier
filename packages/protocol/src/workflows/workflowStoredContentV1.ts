@@ -3,7 +3,7 @@ import { lazyZodSchema  } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex } from '@noble/hashes/utils.js';
-import { createDecodedJsonValidationParseContext, projectNativeJsonValueForTransport, sameStrictJsonValue } from '../json/strictJsonValue.js';
+import { createDecodedJsonValidationParseContext, projectNativeJsonValueForTransport, sameStrictJsonValue, isJsonObject, StrictJsonValueSchema, type JsonValue } from '../json/strictJsonValue.js';
 import tweetnacl from 'tweetnacl';
 import { decodeBase64, encodeBase64, readCanonicalPaddedBase64DecodedLength } from '../crypto/base64.js';
 import { parseSerializedJsonValue } from '../crypto/serializedJsonValue.js';
@@ -12,7 +12,7 @@ import { createStoredReadSchema } from '../json/storedReadSchema.js';
 import { WorkflowRunRevisionAttributionV1Schema } from './workflowRunStepSettingsV1.js';
 import { StoredContentEnvelopeV1Schema } from '../automations/automationStoredContentEnvelopeV1.js';
 import { preservedBoundedNfcString } from '../strings/preservedBoundedNfcString.js';
-import { WorkflowAcceptedSnapshotListingV1Schema, WorkflowRunAcceptedContentV1Schema, WorkflowRunDisplaySummaryV1Schema, workflowRunStepNameKeyV1, type WorkflowAcceptedSnapshotListingV1, type WorkflowAcceptedSnapshotV1, type WorkflowRunAcceptedContentV1, type WorkflowRunDisplaySummaryV1 } from './workflowDefinitionV1.js';
+import { WorkflowAcceptedSnapshotListingV1Schema, WorkflowRunAcceptedContentV1Schema, WorkflowRunDisplaySummaryV1Schema, workflowRunStepNameKeyV1, type WorkflowAcceptedSnapshotListingV1, type WorkflowAcceptedSnapshotV1, type WorkflowMaterializedLeafV1, type WorkflowRunAcceptedContentV1, type WorkflowRunDisplaySummaryV1 } from './workflowDefinitionV1.js';
 import { readWorkflowRunDisplayMetadataV1 } from './workflowRunDisplayMetadataV1.js';
 import { WorkflowRunRevisionV1Schema, type WorkflowRunRevisionV1 } from './workflowRunRevisionV1.js';
 import { WorkflowRunRevisionRecordV1Schema, type WorkflowRunRevisionRangeV1 } from './workflowRunStorageV1.js';
@@ -114,17 +114,91 @@ export type WorkflowInvocationProgressStoredBindingV1 = z.infer<typeof WorkflowI
 export type WorkflowCheckpointStoredBindingV1 = z.infer<typeof WorkflowCheckpointStoredBindingV1Schema>;
 export type WorkflowFinalResultStoredBindingV1 = z.infer<typeof WorkflowFinalResultStoredBindingV1Schema>;
 
-function workflowAcceptedSnapshotStoredPayloadSchema<T extends z.core.$ZodType>(content: T) {
-  return z.strictObject({ v: z.literal(2), binding: WorkflowAcceptedSnapshotStoredBindingV1Schema, content });
+// Only the protected representation uses schema indices. Runtime readers still
+// see the exact Action contracts this Run admitted, regardless of host catalog.
+function storeActionSchemas(leaves: readonly WorkflowMaterializedLeafV1[]) {
+  const actionSchemas: JsonValue[] = [];
+  const indicesByValue = new Map<JsonValue, number>();
+  const indicesByEncoding = new Map<string, number>();
+  const intern = (value: JsonValue): number => {
+    const known = indicesByValue.get(value);
+    if (known !== undefined) return known;
+    const schema = StrictJsonValueSchema.parse(value);
+    // Keep property order: it carries presentation in stored Workflow content.
+    const encoded = JSON.stringify(schema);
+    let index = indicesByEncoding.get(encoded);
+    if (index === undefined) {
+      index = actionSchemas.length;
+      actionSchemas.push(schema);
+      indicesByEncoding.set(encoded, index);
+    }
+    indicesByValue.set(value, index);
+    return index;
+  };
+  return {
+    actionSchemas,
+    leaves: leaves.map(leaf => {
+      if (!leaf.actionContract) return leaf;
+      const { inputSchema, outputSchema, completion } = leaf.actionContract;
+      return { ...leaf, actionContract: {
+        ...leaf.actionContract,
+        inputSchema: intern(inputSchema),
+        outputSchema: intern(outputSchema),
+        ...(isJsonObject(completion) && completion.terminalOutputSchema !== undefined
+          ? { completion: { ...completion, terminalOutputSchema: intern(completion.terminalOutputSchema) } }
+          : {}),
+      } };
+    }),
+  };
+}
+
+function readStoredActionSchema(table: readonly JsonValue[], index: JsonValue): JsonValue | undefined {
+  return typeof index === 'number' && Number.isSafeInteger(index) && index >= 0 ? table[index] : undefined;
+}
+
+function hasStoredActionSchemaReferences(leaves: readonly WorkflowMaterializedLeafV1[], table: readonly JsonValue[]): boolean {
+  return leaves.every(({ actionContract }) => {
+    if (!actionContract) return true;
+    const completion = actionContract.completion;
+    return readStoredActionSchema(table, actionContract.inputSchema) !== undefined
+      && readStoredActionSchema(table, actionContract.outputSchema) !== undefined
+      && (!isJsonObject(completion) || completion.terminalOutputSchema === undefined
+        || readStoredActionSchema(table, completion.terminalOutputSchema) !== undefined);
+  });
+}
+
+function restoreStoredActionLeaves(leaves: readonly WorkflowMaterializedLeafV1[], table: readonly JsonValue[]): WorkflowMaterializedLeafV1[] {
+  return leaves.map(leaf => {
+    if (!leaf.actionContract) return leaf;
+    const { inputSchema, outputSchema, completion } = leaf.actionContract;
+    return { ...leaf, actionContract: {
+      ...leaf.actionContract,
+      // The payload validator checked the references before opening.
+      inputSchema: readStoredActionSchema(table, inputSchema)!,
+      outputSchema: readStoredActionSchema(table, outputSchema)!,
+      ...(isJsonObject(completion) && completion.terminalOutputSchema !== undefined
+        ? { completion: { ...completion, terminalOutputSchema: readStoredActionSchema(table, completion.terminalOutputSchema)! } }
+        : {}),
+    } };
+  });
+}
+
+function workflowAcceptedSnapshotStoredPayloadSchema<T extends z.core.$ZodType, S extends z.core.$ZodType>(content: T, actionSchemas: S) {
+  return z.strictObject({ v: z.literal(2), binding: WorkflowAcceptedSnapshotStoredBindingV1Schema, content, actionSchemas });
 }
 
 const WorkflowAcceptedSnapshotStoredPayloadV1Schema = lazyZodSchema(() =>
-  workflowAcceptedSnapshotStoredPayloadSchema(WorkflowRunAcceptedContentV1Schema));
+  workflowAcceptedSnapshotStoredPayloadSchema(WorkflowRunAcceptedContentV1Schema, z.array(StrictJsonValueSchema)));
 const WorkflowAcceptedSnapshotStoredHeaderV1Schema = lazyZodSchema(() =>
-  createStoredReadSchema(workflowAcceptedSnapshotStoredPayloadSchema(z.unknown())));
+  createStoredReadSchema(workflowAcceptedSnapshotStoredPayloadSchema(z.unknown(), z.unknown())));
 
 type LastAcceptedContentV1 = {
-  checked?: Readonly<{ raw: unknown; content: WorkflowRunAcceptedContentV1 }>;
+  checked?: Readonly<{
+    rawContent: unknown;
+    rawActionSchemas: unknown;
+    content: WorkflowRunAcceptedContentV1;
+    actionSchemas: JsonValue[];
+  }>;
 };
 
 function parsePlainAcceptedSnapshotForBatch(
@@ -134,21 +208,19 @@ function parsePlainAcceptedSnapshotForBatch(
 ): ParsedWorkflowStoredPayloadV1 | null {
   const header = WorkflowAcceptedSnapshotStoredHeaderV1Schema.safeParse(value, parseContext);
   if (!header.success) return null;
-  const raw = header.data.content;
+  const { content: rawContent, actionSchemas: rawActionSchemas } = header.data;
   let checked = last.checked;
-  if (!checked || !sameStrictJsonValue(raw, checked.raw)) {
-    const parsed = createStoredReadSchema(WorkflowRunAcceptedContentV1Schema).safeParse(raw, parseContext);
-    if (!parsed.success) return null;
-    last.checked = checked = { raw, content: parsed.data };
+  if (!checked || !sameStrictJsonValue(rawContent, checked.rawContent) || !sameStrictJsonValue(rawActionSchemas, checked.rawActionSchemas, { compareObjectKeyOrder: true })) {
+    const parsed = createStoredReadSchema(WorkflowAcceptedSnapshotStoredPayloadV1Schema).safeParse(value, parseContext);
+    if (!parsed.success || !hasStoredActionSchemaReferences(parsed.data.content.materializedLeaves, parsed.data.actionSchemas)) return null;
+    last.checked = checked = { rawContent, rawActionSchemas, content: parsed.data.content, actionSchemas: parsed.data.actionSchemas };
   }
-  return { purpose: 'accepted_snapshot', payload: { ...header.data, content: checked.content } };
+  return { purpose: 'accepted_snapshot', payload: { ...header.data, content: checked.content, actionSchemas: checked.actionSchemas } };
 }
 
 // Run lists read the same authenticated payload through the listed facts only.
-const WorkflowAcceptedSnapshotListingStoredPayloadV1Schema = lazyZodSchema(() => z.strictObject({
-  v: z.literal(2), binding: WorkflowAcceptedSnapshotStoredBindingV1Schema,
-  content: WorkflowAcceptedSnapshotListingV1Schema,
-}));
+const WorkflowAcceptedSnapshotListingStoredPayloadV1Schema = lazyZodSchema(() =>
+  workflowAcceptedSnapshotStoredPayloadSchema(WorkflowAcceptedSnapshotListingV1Schema, z.array(z.unknown())));
 const WorkflowDisplaySummaryStoredPayloadV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(2), binding: WorkflowDisplaySummaryStoredBindingV1Schema,
   content: WorkflowRunDisplaySummaryV1Schema,
@@ -172,6 +244,7 @@ const WorkflowCheckpointStoredPayloadV1Schema = lazyZodSchema(() => z.strictObje
 const WorkflowRunRevisionStoredPayloadV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(2), binding: WorkflowRunRevisionStoredBindingV1Schema,
   content: WorkflowRunRevisionV1Schema,
+  actionSchemas: z.array(StrictJsonValueSchema),
 }));
 const WorkflowFinalResultStoredPayloadV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(2), binding: WorkflowFinalResultStoredBindingV1Schema,
@@ -258,7 +331,8 @@ function parsePayloadForBinding(
         return parsePlainAcceptedSnapshotForBatch(value, parseContext, lastAcceptedContent);
       }
       const parsed = (storedRead ? createStoredReadSchema(WorkflowAcceptedSnapshotStoredPayloadV1Schema) : WorkflowAcceptedSnapshotStoredPayloadV1Schema).safeParse(value, parseContext);
-      return parsed.success ? { purpose: binding.purpose, payload: parsed.data } : null;
+      return parsed.success && hasStoredActionSchemaReferences(parsed.data.content.materializedLeaves, parsed.data.actionSchemas)
+        ? { purpose: binding.purpose, payload: parsed.data } : null;
     }
     case 'display_summary': {
       const parsed = (storedRead ? createStoredReadSchema(WorkflowDisplaySummaryStoredPayloadV1Schema) : WorkflowDisplaySummaryStoredPayloadV1Schema).safeParse(value, parseContext);
@@ -285,7 +359,8 @@ function parsePayloadForBinding(
     }
     case 'run_revision': {
       const parsed = (storedRead ? createStoredReadSchema(WorkflowRunRevisionStoredPayloadV1Schema) : WorkflowRunRevisionStoredPayloadV1Schema).safeParse(value, parseContext);
-      return parsed.success ? { purpose: binding.purpose, payload: parsed.data } : null;
+      return parsed.success && hasStoredActionSchemaReferences(parsed.data.content.insertedLeaves ?? [], parsed.data.actionSchemas)
+        ? { purpose: binding.purpose, payload: parsed.data } : null;
     }
     case 'result_recipient': {
       const parsed = WorkflowResultRecipientStoredPayloadV1Schema.safeParse(value, parseContext);
@@ -425,8 +500,11 @@ export function sealWorkflowAcceptedSnapshotStoredEnvelopeV1(params: Readonly<{
   binding: WorkflowAcceptedSnapshotStoredBindingV1;
   acceptedSnapshot: WorkflowRunAcceptedContentV1;
 }> & WorkflowStoredEnvelopeSealModeV1): WorkflowStoredContentEnvelopeV1 {
+  const { leaves, actionSchemas } = storeActionSchemas(params.acceptedSnapshot.materializedLeaves);
   return sealWorkflowStoredEnvelopeV1({
-    ...params, payload: { v: 2, binding: params.binding, content: params.acceptedSnapshot },
+    ...params, payload: {
+      v: 2, binding: params.binding, content: { ...params.acceptedSnapshot, materializedLeaves: leaves }, actionSchemas,
+    },
   });
 }
 export function openWorkflowRunAcceptedContentStoredEnvelopeV1(params: Readonly<{
@@ -435,9 +513,9 @@ export function openWorkflowRunAcceptedContentStoredEnvelopeV1(params: Readonly<
 }>): Readonly<{ kind: 'available'; content: WorkflowRunAcceptedContentV1 }> | WorkflowStoredContentOpenFailureV1 {
   const opened = openWorkflowStoredEnvelopeV1(params);
   if (opened.kind !== 'available') return opened;
-  return opened.payload.purpose === 'accepted_snapshot'
-    ? { kind: 'available' as const, content: opened.payload.payload.content }
-    : { kind: 'contentInvalid' as const };
+  if (opened.payload.purpose !== 'accepted_snapshot') return { kind: 'contentInvalid' };
+  const { content, actionSchemas } = opened.payload.payload;
+  return { kind: 'available', content: { ...content, materializedLeaves: restoreStoredActionLeaves(content.materializedLeaves, actionSchemas) } };
 }
 
 /** Machine execution and replay consume only Machine-admitted snapshots. */
@@ -689,8 +767,10 @@ export function sealWorkflowRunRevisionStoredEnvelopeV1(params: Readonly<{
   binding: WorkflowRunRevisionStoredBindingV1;
   revision: WorkflowRunRevisionV1;
 }> & WorkflowStoredEnvelopeSealModeV1): WorkflowStoredContentEnvelopeV1 {
+  const { leaves, actionSchemas } = storeActionSchemas(params.revision.insertedLeaves ?? []);
+  const content = params.revision.insertedLeaves ? { ...params.revision, insertedLeaves: leaves } : params.revision;
   return sealWorkflowStoredEnvelopeV1({
-    ...params, payload: { v: 2, binding: params.binding, content: projectNativeJsonValueForTransport(params.revision) },
+    ...params, payload: { v: 2, binding: params.binding, content: projectNativeJsonValueForTransport(content), actionSchemas },
   });
 }
 export function openWorkflowRunRevisionStoredEnvelopeV1(params: Readonly<{
@@ -699,9 +779,11 @@ export function openWorkflowRunRevisionStoredEnvelopeV1(params: Readonly<{
 }>): Readonly<{ kind: 'available'; content: WorkflowRunRevisionV1 }> | WorkflowStoredContentOpenFailureV1 {
   const opened = openWorkflowStoredEnvelopeV1(params);
   if (opened.kind !== 'available') return opened;
-  return opened.payload.purpose === 'run_revision'
-    ? { kind: 'available' as const, content: opened.payload.payload.content }
-    : { kind: 'contentInvalid' as const };
+  if (opened.payload.purpose !== 'run_revision') return { kind: 'contentInvalid' };
+  const { content, actionSchemas } = opened.payload.payload;
+  return { kind: 'available', content: content.insertedLeaves
+    ? { ...content, insertedLeaves: restoreStoredActionLeaves(content.insertedLeaves, actionSchemas) }
+    : content };
 }
 
 export function openWorkflowRunRevisionRecordV1(params: Readonly<{

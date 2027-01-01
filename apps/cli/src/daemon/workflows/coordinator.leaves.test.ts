@@ -4,7 +4,7 @@ import { mkdtemp, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createActionExecutor, type ActionExecutorDeps } from '@happier-dev/protocol/actions';
-import { WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { ActionIdSchema, ActionSessionAddressV1Schema, AutomationRunCauseSchema, createWorkflowAccountRunActionOwner, DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, ExecutionRunResultContractV1Schema, ResolvedRoleV1Schema, withExecutionRunStartFailureDetails, type WorkflowAccountRunActionDeps } from '@happier-dev/protocol';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
@@ -13,6 +13,8 @@ import { createInMemoryReviewRecordPortV1 } from '../../../../../packages/protoc
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends';
 import { normalizeExecutionBackendOptionValue } from '@happier-dev/protocol/actions/executor/executionRuns';
 import { validateExecutionRunProfileResult } from '@happier-dev/protocol/execution/runs/resultContract';
+import { openWorkflowAcceptedSnapshotStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1,
+  sealWorkflowRunAcceptedEnvelopesV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1,
   type WorkflowActionLeafV1, type WorkflowDefinitionV1, type WorkflowMaterializedLeafV1 } from '@happier-dev/protocol/workflows';
 import { projectStoppedBranchCreation, WORKFLOW_CANCEL_REQUESTED_ABORT_REASON, WorkflowRuntimeInterruption, workflowInvocationKey, type WorkflowCoordinatorInvocation } from './coordinator';
@@ -1689,6 +1691,64 @@ describe('workflow Action leaves', () => {
     expect(born).toMatchObject([{ context: { sessionCreationDefaults: { startProvenance: {
       profileId: 'team-start', profileRevision: { record: 2 },
     } } } }]);
+  });
+
+  it('runs a reopened two-Action program and binds the first Session result after replay', async () => {
+    const agentTarget = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } };
+    const first: WorkflowActionLeafV1 = { kind: 'action', id: 'first', actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, input: {
+      executionTarget: { kind: 'literal', value: { serverId: 'home', machineId: 'machine' } },
+      directory: { kind: 'literal', value: { kind: 'path', path: '/repo' } },
+      agentTarget: { kind: 'literal', value: agentTarget },
+    } };
+    const next: WorkflowActionLeafV1 = { ...first, id: 'next', input: { ...first.input,
+      title: { kind: 'result', producer: { blockId: first.id, scope: { kind: 'current' } }, path: ['sessionId'] },
+    } };
+    const contract = freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(SESSION_SPAWN_NEW_ACTION_ID_V1)));
+    const accepted = await materializeWorkflowAcceptedSnapshotV1({ definition: definition([first, next]),
+      context: { source: { kind: 'inline' }, inputs: {}, machineId: 'machine', executionTarget,
+        workspaceTarget: { project: workspace }, origin: { kind: 'direct' }, authorization },
+      admission: { kind: 'user' }, effects: { resolveTargetAvailability: async () => true, readActionContract: async () => contract },
+    });
+    if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
+    const binding = { v: 1 as const, purpose: 'accepted_snapshot' as const, accountId: 'account', runId: 'retained-spawn' };
+    const { acceptedEnvelope } = sealWorkflowRunAcceptedEnvelopesV1({ ...binding, mode: 'plain', acceptedSnapshot: accepted.snapshot });
+    const opened = openWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain', binding,
+      envelope: parseWorkflowStoredContentEnvelopeV1(acceptedEnvelope) });
+    if (opened.kind !== 'available') throw new Error(opened.kind);
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const titles: unknown[] = [];
+    const key = buildBackendTargetKeyV2(agentTarget);
+    const executor = createTestActionExecutor({
+      prepareSessionSpawnNewInput: async (input, _context, documents) => {
+        const projected = projectSessionSpawnStartV1(input, {
+          documents, managed: {}, routingFor: candidate => candidate === key ? { key, target: agentTarget } : undefined,
+        });
+        if (!projected.ok) throw new Error(projected.refusal.code);
+        const { executionTarget } = projected.input;
+        if (!executionTarget) throw new Error('Expected the projected Session execution target');
+        return { input: { ...projected.input, executionTarget },
+          defaults: { context: {}, authoredChoices: {}, startProvenance: projected.provenance } };
+      },
+      sessionSpawnNew: async ({ title }) => {
+        titles.push(title);
+        return { type: 'success', disposition: 'created', sessionId: `session-${titles.length}`,
+          executionTarget: { serverId: 'home', machineId: 'machine' },
+          organizationPlacement: { folderId: null, tagIds: [] }, initialInput: { status: 'notRequested' } };
+      },
+    });
+    const run = () => createWorkflowCoordinator({ store, executeStep: async () => { throw new Error('Agent dispatch'); },
+      resolveWorkspace: async () => ({ ok: true, workspace }),
+      action: { executor, buildContext: async () => ({ surface: 'cli', authority: 'account_automation',
+          serverId: 'home', runtimeAccountId: 'account', executionRunWorkflowRunId: binding.runId, agentStartWorkDepth: 1,
+          actionCaller: { kind: 'workflowRun', runId: binding.runId, authorization } }),
+        observeRun: async () => { throw new Error('No Run to observe'); } },
+    }).run({ ...opened.content, runId: binding.runId });
+    expect(await run(), JSON.stringify(store.list().map(({ reason, reasonMessage }) => ({ reason, reasonMessage }))))
+      .toMatchObject({ state: 'succeeded' });
+    expect(store.list().find(row => row.blockId === first.id)).toMatchObject({ result: { sessionId: 'session-1' } });
+    expect(store.list().find(row => row.blockId === next.id)).toMatchObject({ result: { sessionId: 'session-2' } });
+    expect(await run()).toMatchObject({ state: 'succeeded' });
+    expect(titles).toEqual([undefined, 'session-1']);
   });
 
   it('substitutes workflow values inside Action text with the encoding its frozen field type declares', async () => {

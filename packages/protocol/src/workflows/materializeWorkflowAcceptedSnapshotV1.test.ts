@@ -1876,3 +1876,82 @@ it('reuses already-frozen normalized actionContract schemas without structuredCl
     cloneSpy.mockRestore();
   }
 });
+
+it.each([2, 9])('stores equal Action schemas once in a %i-step program and opens them for replay', async stepCount => {
+  const {
+    openWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowRunAcceptedEnvelopesV1,
+    parseWorkflowStoredContentEnvelopeV1,
+  } = await import('./workflowStoredContentV1.js');
+  const { SESSION_SPAWN_NEW_ACTION_ID_V1 } = await import('../actions/actionIds.js');
+  const spawn = freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(SESSION_SPAWN_NEW_ACTION_ID_V1)))!;
+  const source = WorkflowDefinitionV1Schema.parse({ version: 1, inputs: [], defaults: {},
+    blocks: [{ kind: 'action', id: 'spawn', actionId: SESSION_SPAWN_NEW_ACTION_ID_V1,
+      input: { directory: { kind: 'literal', value: { kind: 'path', path: '/project' } },
+        executionTarget: { kind: 'literal', value: { serverId: 'server', machineId: 'machine' } },
+        agentTarget: { kind: 'literal', value: agentTarget } } },
+    ...Array.from({ length: stepCount - 1 }, (_, index) => ({
+      kind: 'action', id: `use-${index}`, actionId: SESSION_SPAWN_NEW_ACTION_ID_V1,
+      input: { directory: { kind: 'literal', value: { kind: 'path', path: '/project' } },
+        executionTarget: { kind: 'literal', value: { serverId: 'server', machineId: 'machine' } },
+        agentTarget: { kind: 'literal', value: agentTarget },
+        title: { kind: 'result', producer: { blockId: 'spawn', scope: { kind: 'current' } }, path: ['sessionId'] } },
+    }))],
+  });
+  const result = await materializeWorkflowAcceptedSnapshotV1({ definition: source, context, admission: { kind: 'user' },
+    effects: { resolveTargetAvailability: available, readActionContract: async () => spawn },
+  });
+  if (!result.ok) throw new Error(JSON.stringify(result.error));
+  const binding = { v: 1 as const, purpose: 'accepted_snapshot' as const, accountId: 'owner', runId: 'run' };
+  const acceptedEnvelope = sealWorkflowRunAcceptedEnvelopesV1({ ...binding, mode: 'plain', acceptedSnapshot: result.snapshot }).acceptedEnvelope;
+  const opened = openWorkflowAcceptedSnapshotStoredEnvelopeV1({ binding, mode: 'plain',
+    envelope: parseWorkflowStoredContentEnvelopeV1(acceptedEnvelope) });
+  expect(opened).toEqual({ kind: 'available', content: result.snapshot });
+  // Each Action contributes the same large input schema. The nine-step payload
+  // should still hold one copy, alongside the authored program and bindings.
+  const schemaBytes = Buffer.byteLength(JSON.stringify(spawn.inputSchema));
+  expect(schemaBytes).toBeGreaterThan(0);
+  expect(Buffer.byteLength(acceptedEnvelope)).toBeLessThan(2 * schemaBytes);
+});
+
+it('uses the admitted plugin contract on replay after the plugin publishes a different schema', async () => {
+  const {
+    openWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowRunAcceptedEnvelopesV1,
+    parseWorkflowStoredContentEnvelopeV1,
+  } = await import('./workflowStoredContentV1.js');
+  const actionId = 'example.preview/actions/link';
+  const schema = { type: 'string', const: 'admitted' };
+  const admittedContract = {
+    inputSchema: { type: 'object', properties: { value: schema }, required: ['value'], additionalProperties: false },
+    outputSchema: schema,
+    secretInputPaths: [],
+  };
+  const source = WorkflowDefinitionV1Schema.parse({ version: 1, inputs: [], defaults: {},
+    blocks: ['first', 'second'].map(id => ({
+      kind: 'action', id, actionId, input: { value: { kind: 'literal', value: 'admitted' } },
+    })),
+  });
+  const result = await materializeWorkflowAcceptedSnapshotV1({ definition: source, context, admission: { kind: 'user' },
+    effects: { resolveTargetAvailability: available, readActionContract: async () => admittedContract },
+  });
+  if (!result.ok) throw new Error(JSON.stringify(result.error));
+  const binding = { v: 1 as const, purpose: 'accepted_snapshot' as const, accountId: 'owner', runId: 'run' };
+  const mode = { mode: 'e2ee' as const, runDataKey: new Uint8Array(32).fill(1), randomBytes: (length: number) => new Uint8Array(length).fill(2) };
+  const { acceptedEnvelope } = sealWorkflowRunAcceptedEnvelopesV1({ ...binding, ...mode, acceptedSnapshot: result.snapshot });
+  const opened = openWorkflowAcceptedSnapshotStoredEnvelopeV1({ ...mode, binding,
+    envelope: parseWorkflowStoredContentEnvelopeV1(acceptedEnvelope) });
+  if (opened.kind !== 'available') throw new Error(opened.kind);
+
+  const changed = { type: 'number' };
+  const effects = { resolveTargetAvailability: available, readActionContract: async () => ({
+    inputSchema: { ...admittedContract.inputSchema, properties: { value: changed } }, outputSchema: changed,
+  }) };
+  const replay = await materializeWorkflowAcceptedSnapshotV1({
+    definition: opened.content.definition, context, admission: { kind: 'user' }, replay: { snapshot: opened.content }, effects,
+  });
+  expect(replay).toMatchObject({ ok: true, snapshot: { materializedLeaves: [
+    { actionId, actionInput: { value: 'admitted' }, actionContract: admittedContract },
+    { actionId, actionInput: { value: 'admitted' }, actionContract: admittedContract },
+  ] } });
+  await expect(materializeWorkflowAcceptedSnapshotV1({ definition: source, context, admission: { kind: 'user' }, effects }))
+    .resolves.toMatchObject({ ok: false, error: { code: 'invalid_input', blockId: 'first' } });
+});
