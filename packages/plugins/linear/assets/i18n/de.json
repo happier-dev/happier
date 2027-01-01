@@ -18,7 +18,7 @@
   "plugins.triage.sourceSettings.unreadable.title": "Diese Version kann die Antwort nicht lesen",
   "plugins.triage.sourceSettings.unreadable.description": "Die {source}-Quelle hat ein Ergebnis zurückgegeben, das nicht der veröffentlichten Spezifikation entspricht.",
   "plugins.triage.sourceSettings.unreachable.title": "Daten von {source} konnten nicht gelesen werden",
-  "plugins.triage.sourceSettings.unreachable.noMachine": "Kein Gerät hat auf diesen Lesevorgang geantwortet.",
+  "plugins.triage.sourceSettings.unreachable.noMachine": "Kein Rechner hat auf diesen Lesevorgang geantwortet.",
   "plugins.triage.sourceSettings.refresh": "Aktualisieren",
   "plugins.triage.sourceSettings.tryAgain": "Erneut versuchen",
   "plugins.triage.sourceSettings.incomplete.title": "Diese Liste ist möglicherweise unvollständig",

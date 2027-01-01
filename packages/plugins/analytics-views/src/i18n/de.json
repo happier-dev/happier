@@ -40,7 +40,7 @@
   "plugins.analyticsViews.page.loadMore": "Mehr laden",
   "plugins.analyticsViews.page.loadMoreFailed": "Weitere Ergebnisse konnten nicht geladen werden.",
   "plugins.analyticsViews.page.incomplete": "Einige Ergebnisse sind nicht verfügbar.",
-  "plugins.analyticsViews.page.collectorElsewhere": "Der Collector ist auf einem anderen Computer.",
+  "plugins.analyticsViews.page.collectorElsewhere": "Der Collector ist auf einem anderen Rechner.",
   "plugins.analyticsViews.page.choose": "Wähle eine Datenansicht auf einem Board",
   "plugins.analyticsViews.page.opening": "Datenansicht wird geöffnet",
   "plugins.analyticsViews.page.openFailed": "Diese Datenansicht konnte nicht geöffnet werden",

@@ -35,7 +35,7 @@
   "plugins.machineMaritime.text.agentBoxTemplate": "Vorlage für die Agent-Box",
   "plugins.machineMaritime.text.agentBoxDiskGb": "Festplatte der Agent-Box (GB)",
   "plugins.machineMaritime.text.keepAgentBoxesAwake": "Agent-Boxen wach halten",
-  "plugins.machineMaritime.text.usesTheDocumentedAlwaysonPaidAddOn": "Verwendet die dokumentierte kostenpflichtige Zusatzoption alwaysOn; erfrage Preis und Verfügbarkeit bei Maritime. Maritime gibt außerdem an, dass Rechner ohne Ruhezustand nicht verkauft werden; wird die Einstellung abgelehnt, bricht die Ersteinrichtung ab. Linux-Computer gehen bei Inaktivität weiterhin in den Ruhezustand.",
+  "plugins.machineMaritime.text.usesTheDocumentedAlwaysonPaidAddOn": "Verwendet die dokumentierte kostenpflichtige Zusatzoption alwaysOn; erfrage Preis und Verfügbarkeit bei Maritime. Maritime gibt außerdem an, dass Rechner ohne Ruhezustand nicht verkauft werden; wird die Einstellung abgelehnt, bricht die Ersteinrichtung ab. Linux-Rechner gehen bei Inaktivität weiterhin in den Ruhezustand.",
   "plugins.machineMaritime.text.pausedSandboxDisk": "Festplatte der pausierten Sandbox",
   "plugins.machineMaritime.text.maritimeApiKeySetup": "Maritime-API-Schlüssel einrichten",
   "plugins.machineMaritime.text.useOneApiKeyWithManageScope": "Verwende einen einzigen API-Schlüssel mit dem Scope manage: Zum Löschen von Agent-Boxen ist manage nötig, deploy und computers reichen nicht aus.",

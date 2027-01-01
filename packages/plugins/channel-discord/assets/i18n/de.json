@@ -2,14 +2,14 @@
   "discord.automation.messageSource.setup.title": "Discord-Kanal beobachten",
   "discord.automation.messageSource.setup.description": "Wähle den Discord-Bot und den Kanal aus, dessen Nachrichten diesen Workflow starten sollen.",
   "discord.automation.messageSource.setup.submit": "Kanal beobachten",
-  "discord.automation.messageSource.setup.credential": "Discord-Bot-Account",
+  "discord.automation.messageSource.setup.credential": "Discord-Bot-Konto",
   "discord.automation.messageSource.setup.credential.description": "Wähle das vorhandene verbundene Konto des Discord-Bots aus; Bot-Token werden hier niemals eingegeben.",
   "discord.automation.messageSource.setup.channel": "Kanal-ID",
   "discord.automation.messageSource.setup.channel.description": "Gib die ID des Discord-Kanals ein, den der Bot bereits lesen kann.",
   "channels.discord.setup.title": "Discord verbinden",
   "channels.discord.setup.description": "Wähle den Bot, dem die Leute schreiben.",
   "channels.discord.setup.submit": "Bot verifizieren",
-  "channels.discord.setup.credential": "Discord-Bot-Account",
+  "channels.discord.setup.credential": "Discord-Bot-Konto",
   "plugins.channel.discord.actions.notifications.setup": "Ziel für Discord-Benachrichtigungen auswählen",
   "plugins.channel.discord.actions.discord.prepare-bot": "Discord-Kanäle einrichten",
   "plugins.channel.discord.actions.discord.inspect-connection": "Discord-Verbindung testen",
@@ -33,5 +33,5 @@
   "plugins.channelDiscord.text.pasteTheBotTokenHere": "Füge das Bot-Token hier ein.",
   "plugins.channelDiscord.text.openDiscordApplications": "Discord-Anwendungen öffnen",
   "plugins.channelDiscord.text.discordChannels": "Discord-Kanäle",
-  "plugins.channelDiscord.text.discordGatewayIngressOnThisMachine": "Nimmt auf diesem Computer Discord-Nachrichten an."
+  "plugins.channelDiscord.text.discordGatewayIngressOnThisMachine": "Nimmt auf diesem Rechner Discord-Nachrichten an."
 }

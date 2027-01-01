@@ -39,5 +39,5 @@
   "plugins.channelSlack.text.enableSocketModeAndGenerateAnApp": "Aktiviere Socket Mode und erzeuge für dieselbe App ein App-Level-Token mit connections:write. Füge dann beide Token hier ein.",
   "plugins.channelSlack.text.openSlackApps": "Slack-Apps öffnen",
   "plugins.channelSlack.text.slackChannels": "Slack-Kanäle",
-  "plugins.channelSlack.text.slackSocketModeIngressOnThisMachine": "Nimmt auf diesem Computer Slack-Nachrichten an."
+  "plugins.channelSlack.text.slackSocketModeIngressOnThisMachine": "Nimmt auf diesem Rechner Slack-Nachrichten an."
 }

@@ -34,7 +34,7 @@
   "plugins.machineLima.text.thisCreatesAVmInstallsTheSelected": "Es wird eine VM erstellt, die ausgewählte CLI und Einrichtung werden installiert, und die Festplatte der gestoppten VM wird aufbewahrt. Dafür werden CPU, Netzwerk und lokaler Speicherplatz genutzt.",
   "plugins.machineLima.text.deleteThisLimaPreparedBaseQuestion": "Diese vorbereitete Lima-Basis löschen?",
   "plugins.machineLima.text.thisPermanentlyRemovesTheExactOwnedBase": "Genau diese von Happier erstellte Basisfestplatte wird dauerhaft entfernt. Vorhandene Klone für Sessions bleiben erhalten.",
-  "plugins.machineLima.text.installLimaOnThisComputerQuestion": "Lima auf diesem Computer installieren?",
+  "plugins.machineLima.text.installLimaOnThisComputerQuestion": "Lima auf diesem Rechner installieren?",
   "plugins.machineLima.text.limaStore": "Lima-Speicherort",
   "plugins.machineLima.text.imageLocation": "Speicherort des Images",
   "plugins.machineLima.text.enterADiskImageUrlOrPath": "Gib die URL oder den Pfad eines Festplatten-Images ein, wenn Lima in seiner Standardvorlage keines angibt.",

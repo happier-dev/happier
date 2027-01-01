@@ -11,7 +11,7 @@
   "plugins.machineCoder.text.administratorUsername": "Benutzername des Administrators",
   "plugins.machineCoder.text.administratorEmail": "E-Mail-Adresse des Administrators",
   "plugins.machineCoder.text.administratorPassword": "Administratorpasswort",
-  "plugins.machineCoder.text.installCoderCliOnThisComputerQuestion": "Coder CLI auf diesem Computer installieren?",
+  "plugins.machineCoder.text.installCoderCliOnThisComputerQuestion": "Coder CLI auf diesem Rechner installieren?",
   "plugins.machineCoder.text.templateId": "Vorlagen-ID",
   "plugins.machineCoder.text.templateVersionId": "ID der Vorlagenversion",
   "plugins.machineCoder.text.leaveEmptyToUseTheTemplatesActive": "Lass das Feld leer, um die aktive Version der Vorlage zu verwenden.",
