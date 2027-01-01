@@ -3,6 +3,7 @@ import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/a
 import { isPresentUserHostInvocation } from '@happier-dev/protocol/actions/invocationAuthority';
 import { createMcpServerActionExecuteV1, projectMcpServerActionFailureV1,
     MCP_SERVER_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/mcp/servers/serverActionsV1';
+import { MCP_SERVER_TOOLS_SET_ACTION_ID_V1 } from '@happier-dev/protocol/mcp/servers/serverActionIdsV1';
 import { McpServerCatalogSnapshotV1Schema, type McpServerCatalogSnapshotV1 } from '@happier-dev/protocol/mcp/servers/serverCatalogV1';
 import type { McpPluginItemMetadataV1 } from '@happier-dev/protocol/mcp/servers/settingsV1';
 import type { DaemonMcpServersDetectResponse } from '@happier-dev/protocol/mcp/servers/daemonRpcV1';
@@ -28,12 +29,16 @@ import { machineAgentInventoryStore } from '@/agents/machineAgents/machineAgentI
 import { serverAccountScopedResourceKey } from '@/sync/domains/scope/serverAccountScope';
 import { resolveVisibleMachinesForActiveServerFromState } from '@/sync/store/domains/machines/resolveMachinesForActiveServerFromState';
 import { resolveWebappUrlFromServerUrl } from '@/sync/domains/server/url/resolveWebappUrlFromServerUrl';
+import { AsyncLock } from '@/utils/system/lock';
+
+// An Account's catalog is one row: a second tool set before the first is saved would be refused as a conflict.
+const toolEditLocks = new Map<string, AsyncLock>();
 
 /** Reuse the catalog and RPC owners within the Action host's captured Account lifetime. */
 export function createUiMcpServerActionExecuteV1(account: LazyActionAccountContext,
     connectedServiceAction = createUiConnectedServiceAction(account), dependencies: Pick<ActionExecutorDeps,
         'registryActionExecute' | 'personalSavedSecretActionExecute'> = {}): NonNullable<ActionExecutorDeps['mcpServerAction']> {
-    return async request => {
+    const execute: NonNullable<ActionExecutorDeps['mcpServerAction']> = async request => {
         const { context } = request;
         const useObservedCatalog = isPresentUserHostInvocation(context);
         const retired = new AbortController();
@@ -236,5 +241,12 @@ export function createUiMcpServerActionExecuteV1(account: LazyActionAccountConte
         } catch (cause) { return projectMcpServerActionFailureV1(cause,
             request.actionId === 'mcp.servers.signIn.start' ? 'host_admission' : undefined); }
         finally { releaseCatalog?.(); subscription.dispose(); cancellation.dispose(); }
+    };
+    return async request => {
+        if (request.actionId !== MCP_SERVER_TOOLS_SET_ACTION_ID_V1) return execute(request);
+        const key = serverAccountScopedResourceKey(account.accountLifetime.scope);
+        const lock = toolEditLocks.get(key) ?? new AsyncLock();
+        toolEditLocks.set(key, lock);
+        return lock.inLock(() => execute(request));
     };
 }
