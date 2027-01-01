@@ -23,7 +23,7 @@ import { readHomeClientCertificateFailure, type HomeClientCertificateFailureCode
 import { describeHomeCertificateFailure } from '@/components/homes/add/homeClientCertificatePresentation';
 import { classifyEndpointResponse } from '@/sync/runtime/connectivity/classifyEndpointResponse';
 import { getSavedHomeConnectionAddress, getServerProfileById } from '@/sync/domains/server/serverProfiles';
-import { resolveHomeDisplayName } from '@/components/settings/server/homeDisplayName';
+import { resolveHomeDisplayName, resolveHomeNameOrHost } from '@/components/settings/server/homeDisplayName';
 import { describeAccountServiceFailure } from '@/components/account/auth/accountServiceFailurePresentation';
 import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
@@ -84,7 +84,8 @@ function signInNotFinished(): { title: string; subtitle: string } {
 }
 
 function certificateProblemCopy(problem: CertificateProblem): { title: string; subtitle: string } {
-    const home = 'serverId' in problem && problem.serverId ? resolveHomeDisplayName(getServerProfileById(problem.serverId)) : null;
+    const profile = 'serverId' in problem && problem.serverId ? getServerProfileById(problem.serverId) : null;
+    const home = resolveHomeDisplayName(profile);
     switch (problem.kind) {
         case 'certificate-transport': {
             const copy = describeHomeCertificateFailure(problem.code);
@@ -96,8 +97,8 @@ function certificateProblemCopy(problem: CertificateProblem): { title: string; s
                 subtitle: t(problem.code === 'relays_missing' ? 'connect.browserHomeUnreachable' : 'connectedServices.errors.accountAuthenticationUnavailable'),
             };
         case 'unverified-home':
-            if (problem.code === 'identity_mismatch' && home) {
-                return { title: t('errors.homeAddressMismatchTitle'), subtitle: t('errors.homeIdentityMismatch', { home }) };
+            if (problem.code === 'identity_mismatch') {
+                return { title: t('errors.homeAddressMismatchTitle'), subtitle: t('errors.homeIdentityMismatch', { home: resolveHomeNameOrHost(profile) }) };
             }
             return {
                 title: t('welcome.homeSignInRefusedTitle'),

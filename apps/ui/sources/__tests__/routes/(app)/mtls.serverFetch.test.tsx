@@ -912,6 +912,17 @@ describe('MtlsCallbackScreen', () => {
         expect(claimCalls()).toHaveLength(0);
     });
 
+    it('says that another Home answered when the saved Home has no name', async () => {
+        await TokenStorage.clearPendingExternalAuth({ serverId: home.id, serverUrl: home.serverUrl });
+        home = homes.find(({ serverUrl }) => serverUrl === 'https://other.example.test')!;
+        const pending = await seedPending();
+        boundary.params = { code: '', admissionReference: undefined, error: 'different-home' };
+        await mountRoute();
+        await vi.waitFor(() => expect(screen?.getTextContent()).toContain('errors.homeAddressMismatchTitle'));
+        expect(screen?.getTextContent()).toContain('errors.homeIdentityMismatch(home=other.example.test)');
+        await assertRefused('/setup/wizard', pending);
+    });
+
     it('rejects an unexpected Team admission reference on an ordinary Home callback', async () => {
         const pending = await seedPending();
         boundary.params.admissionReference = 'mtls-admission-1';

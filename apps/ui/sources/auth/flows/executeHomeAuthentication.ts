@@ -43,10 +43,12 @@ import { digest } from '@/platform/digest';
 import { getRandomBytesAsync } from '@/platform/cryptoRandom';
 import { fetchAccountEncryptionMode } from '@/sync/api/account/apiAccountEncryptionMode';
 import {
+    probeServerFeaturesAtUrl,
     resolveCurrentVerifiedServerFeaturesSnapshotForTarget,
     verifyHomeEndpointIdentity,
     type VerifiedHomeServerFeaturesObservation,
 } from '@/sync/api/capabilities/serverFeaturesClient';
+import { buildHomeConnectionDescriptorForProfile, getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { guardAccountEncryptionFirstKeyCredentialMutation } from '@/sync/ops/account/accountEncryptionFirstKeyExternalAuth';
 import { toServerUrlDisplay } from '@/sync/domains/server/url/serverUrlDisplay';
 import { createServerFetchAtEndpoint } from '@/sync/http/client';
@@ -348,7 +350,9 @@ export async function executeHomeAuthentication(
         return acquired.transport;
     };
     try {
-        return await runExecutableHomeAuthentication(options, acquireHomeTransport) ?? { kind: 'handled' };
+        const observed = target && executionKind === 'mtls' && isUndescribedHomeForCertificate(options, target)
+            ? await readHomeForCertificate(options, target, acquireHomeTransport) : undefined;
+        return await runExecutableHomeAuthentication({ ...options, ...observed }, acquireHomeTransport) ?? { kind: 'handled' };
     } finally {
         if (acquired) await closeHomeAuthenticationTransport(acquired.close);
     }
@@ -357,6 +361,43 @@ export async function executeHomeAuthentication(
 type AcquireHomeTransport = (
     home: NonNullable<ReturnType<typeof resolveHomeAuthenticationTarget>>,
 ) => Promise<AccountDirectoryAuthTransport>;
+
+/**
+ * A Home nobody signed in to here has no saved description, so only the Home itself can say where it takes
+ * certificates. A page that already read the Home hands that in; an automatic start never asks about another address.
+ */
+function isUndescribedHomeForCertificate(
+    options: ExecuteHomeAuthenticationOptions,
+    home: NonNullable<ReturnType<typeof resolveHomeAuthenticationTarget>>,
+): boolean {
+    if (options.verifiedServerFeatures || options.automatic || !options.confirmCertificateGateway) return false;
+    const profile = getServerProfileById(home.serverId);
+    return profile !== null && buildHomeConnectionDescriptorForProfile(profile) === null;
+}
+
+/** Without an answer the saved address stays the only one known. */
+async function readHomeForCertificate(
+    options: ExecuteHomeAuthenticationOptions,
+    home: NonNullable<ReturnType<typeof resolveHomeAuthenticationTarget>>,
+    acquireHomeTransport: AcquireHomeTransport,
+): Promise<Pick<ExecuteHomeAuthenticationOptions, 'transport' | 'verifiedServerFeatures'> | undefined> {
+    const transport = await acquireHomeTransport(home).catch(() => null);
+    if (!transport || options.signal?.aborted) return undefined;
+    const address = { endpointUrl: home.endpointUrl, serverId: home.serverId };
+    const snapshot = await probeServerFeaturesAtUrl({
+        ...address, ...homeTransportFields(transport), force: true, signal: options.signal,
+    }).catch(() => null);
+    return snapshot?.status === 'ready' ? {
+        transport,
+        verifiedServerFeatures: {
+            ...address,
+            snapshot,
+            runtimeOrigin: transport.runtimeOrigin ?? undefined,
+            homeCarrierEndpointId: transport.homeCarrier?.endpointId,
+            source: 'endpoint_probe',
+        },
+    } : undefined;
+}
 
 async function runExecutableHomeAuthentication(
     options: ExecuteHomeAuthenticationOptions,

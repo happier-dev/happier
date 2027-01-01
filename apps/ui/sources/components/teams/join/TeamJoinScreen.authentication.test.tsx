@@ -4,7 +4,7 @@ import { installPasswordKdfWorkerBoundary } from '@/dev/testkit/mocks/passwordKd
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { MMKV } from 'react-native-mmkv';
-import { afterAll, afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 
 import { createDeferred, renderScreen, standardCleanup } from '@/dev/testkit';
 import { installTokenStorageTestIsolation, installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
@@ -23,7 +23,7 @@ import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import { formatRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
 import { AuthEntryProjectionV1Schema } from '@happier-dev/protocol/auth/entry';
-import { resolveServerProfileScopeIdForIdentifier, setActiveServerId, setServerProfileIdentityForUrl } from '@/sync/domains/server/serverProfiles';
+import { adoptHomeProfile, resolveServerProfileScopeIdForIdentifier, setActiveServerId, setServerProfileIdentityForUrl } from '@/sync/domains/server/serverProfiles';
 import { publishHomeAccountChangeWake, subscribeHomeCredentialChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { t } from '@/text';
 import { TeamInvitationAcceptResultV1Schema, TeamInvitationPreviewResultV1Schema, createTeamInvitationTargetBindingV1 } from '@happier-dev/protocol/teams';
@@ -579,4 +579,148 @@ it.each([
     }
     await screen.pressByTestIdAsync('team-auth-entry-unavailable-secondary-action');
     expect(navigation.dismissTo).toHaveBeenCalledWith('/');
+});
+
+describe('a Home added by its address that takes certificates at another one', () => {
+    const identity = 'srv_certificate_gateway_team';
+    const address = 'https://gateway-team.test';
+    const gateway = 'https://certificates.gateway-team.test:8443';
+    const token = 'a'.repeat(43);
+    const action = 'team-auth-entry-action:mtls';
+    const retry = 'home-auth-certificate-retry';
+    let serverId: string;
+    let assign: ReturnType<typeof vi.fn<(url: string) => void>>;
+    let confirm: MockInstance<typeof Modal.confirm>;
+
+    const answerFeatures = (answeringIdentity = identity) => {
+        const features = createRootLayoutFeaturesResponse({
+            capabilities: { serverIdentity: { serverIdentityId: answeringIdentity }, server: { canonicalServerUrl: gateway } },
+        });
+        tryWriteServerEnabledBitInPlace(features, 'teams', true);
+        home.answer(serverId, '/v1/features', { body: { ...features, homeConnectionDescriptor: {
+            v: 1, homeServerIdentityId: answeringIdentity, canonicalServerUrl: gateway, revision: 1,
+            endpoints: [{ kind: 'https', url: gateway }],
+        } } });
+    };
+    const answerEntry = (scope: 'invitation' | 'team') => home.answer(serverId, '/v1/auth/entry', { body: AuthEntryProjectionV1Schema.parse({
+        v: 1, state: 'admission_required', scope: { kind: scope },
+        home: { serverId: identity, displayName: 'Acme', storageMode: null },
+        team: { teamId: 'team-1', name: 'Acme Team', logo: null },
+        ...(scope === 'invitation' ? { invitationEmailVerificationRequired: false } : {}),
+        actions: [{ kind: 'authenticate', methodId: 'mtls', action: scope === 'invitation' ? 'provision' : 'login',
+            mode: 'keyless', origin: 'home', presentation: { displayName: 'Certificate' } },
+        ...(scope === 'invitation' ? [{ kind: 'switch_account' }] : [])],
+        autoRedirect: null,
+    }) });
+    const open = async (page: 'invitation' | 'team', credentials: { token: string } | null = null) => {
+        answerEntry(page);
+        navigation.params = page === 'team' ? { teamId: 'team-1', target: identity } : {};
+        return renderScreen(<AuthProvider initialCredentials={credentials}>
+            {page === 'team' ? <TeamSignInRoute /> : <TeamJoinScreen token={token} homeTarget={identity} />}
+        </AuthProvider>);
+    };
+    let atGateway: string[];
+
+    beforeEach(async () => {
+        serverId = await home.addHome({ name: 'Acme', serverUrl: address, serverIdentityId: identity, accountId: null, teamsEnabled: true });
+        // What adding a Home by its address leaves behind: the address the person typed, and no connection description.
+        await adoptHomeProfile({
+            descriptor: { serverUrl: address, canonicalServerUrl: gateway, homeServerIdentityId: identity }, source: 'manual',
+            addressSelection: { serverIdentityId: identity, enteredUrl: address, canonicalServerUrl: gateway, useCanonical: false },
+        });
+        answerFeatures();
+        home.answer(serverId, '/v1/team-invitations/preview', { body: TeamInvitationPreviewResultV1Schema.parse({
+            outcome: 'ok', preview: teamInvitationPreviewFixture({ home: { serverId: identity } }),
+        }) });
+        home.answer(serverId, 'POST /v1/auth/mtls/start', { body: {
+            startUrl: '/v1/auth/mtls/start?request=newcomer', admissionReference: 'r'.repeat(43),
+        } });
+        home.answer(serverId, '/v1/auth/mtls', { status: 401, body: { error: 'mtls-required' } });
+        // The certificate address answers nobody without a certificate, so the page itself can never read it.
+        atGateway = [];
+        setRuntimeFetch(async (input, init) => {
+            const url = new URL(input instanceof Request ? input.url : String(input));
+            if (url.origin !== gateway) return home.request(input, init);
+            atGateway.push(url.pathname);
+            throw new TypeError('Failed to fetch');
+        });
+        assign = vi.fn<(url: string) => void>();
+        vi.stubGlobal('location', { origin: address, href: `${address}/`, assign });
+        vi.stubGlobal('window', { location: globalThis.location });
+        confirm = vi.spyOn(Modal, 'confirm').mockResolvedValue(false);
+    });
+    afterEach(() => {
+        confirm.mockRestore();
+        vi.unstubAllGlobals();
+    });
+
+    it.each(['invitation', 'team'] as const)('asks about the exact certificate address before going there (%s page)', async page => {
+        const screen = await open(page);
+        await waitForHomeGovernance(() => expect(screen.findByTestId(action), screen.getTextContent()).not.toBeNull());
+        expect(confirm).not.toHaveBeenCalled();
+
+        await screen.pressByTestIdAsync(action);
+        await waitForHomeGovernance(() => expect(confirm, screen.getTextContent()).toHaveBeenCalledOnce());
+        expect(confirm.mock.calls[0]?.[1]).toBe(t('homesJourneys.certificate.gatewayQuestionBody', { address: gateway }));
+        // No leaves everything as it was.
+        expect(assign).not.toHaveBeenCalled();
+        expect(atGateway).toEqual([]);
+        expect(home.requestsFor('/v1/auth/mtls')).toEqual([]);
+        expect((await TokenStorage.readPendingExternalAuthContinuationState()).value).toBeNull();
+        await screen.unmount();
+
+        confirm.mockResolvedValue(true);
+        const again = await open(page);
+        await waitForHomeGovernance(() => expect(again.findByTestId(action), again.getTextContent()).not.toBeNull());
+        await again.pressByTestIdAsync(action);
+        await waitForHomeGovernance(() => expect(assign, again.getTextContent()).toHaveBeenCalledOnce());
+        const start = new URL(assign.mock.calls[0]![0]);
+        expect(start.origin + start.pathname).toBe(gateway + '/v1/auth/mtls/start');
+        expect(start.searchParams.get('expectedHomeServerIdentityId')).toBe(identity);
+        // The sign-in itself is prepared where the person added the Home.
+        expect(home.requestsFor('/v1/auth/mtls/start').map(request => request.serverUrl)).toEqual([address]);
+        expect(home.requestsFor('/v1/auth/mtls')).toEqual([]);
+    });
+
+    it('asks about it when a signed-in person uses another Account', async () => {
+        const credentials = { token: createAccountTokenForTests('present-account', { currentAccount: true }) };
+        const record = home.findByServerUrl(address);
+        if (!record) throw new Error('The invitation Home must exist');
+        record.accountId = 'present-account';
+        record.token = credentials.token;
+        expect(await TokenStorage.setCredentialsForServerUrl(gateway, { serverId: identity }, credentials)).toBe(true);
+        const screen = await open('invitation', credentials);
+        await waitForHomeGovernance(() => expect(screen.findByTestId('team-auth-entry-use-another-account'), screen.getTextContent()).not.toBeNull());
+        await screen.pressByTestIdAsync('team-auth-entry-use-another-account');
+        await waitForHomeGovernance(() => expect(screen.findByTestId(action), screen.getTextContent()).not.toBeNull());
+        await screen.pressByTestIdAsync(action);
+        await waitForHomeGovernance(() => expect(confirm, screen.getTextContent()).toHaveBeenCalledOnce());
+        expect(confirm.mock.calls[0]?.[1]).toContain(gateway);
+    });
+
+    it('asks about it on the next try after the Home was away', async () => {
+        const screen = await open('invitation');
+        await waitForHomeGovernance(() => expect(screen.findByTestId(action), screen.getTextContent()).not.toBeNull());
+        home.answer(serverId, '/v1/features', { dispatchThenFail: true });
+        await screen.pressByTestIdAsync(action);
+        await waitForHomeGovernance(() => expect(screen.findByTestId(retry), screen.getTextContent()).not.toBeNull());
+        expect(confirm).not.toHaveBeenCalled();
+
+        answerFeatures();
+        await screen.pressByTestIdAsync(retry);
+        await waitForHomeGovernance(() => expect(confirm, screen.getTextContent()).toHaveBeenCalledOnce());
+        expect(confirm.mock.calls[0]?.[1]).toContain(gateway);
+    });
+
+    it('never takes the certificate address from another Home that answers there', async () => {
+        const screen = await open('invitation');
+        await waitForHomeGovernance(() => expect(screen.findByTestId(action), screen.getTextContent()).not.toBeNull());
+        answerFeatures('srv_someone_elses_home');
+        await screen.pressByTestIdAsync(action);
+        await waitForHomeGovernance(() => expect(screen.findByTestId(retry), screen.getTextContent()).not.toBeNull());
+        expect(confirm).not.toHaveBeenCalled();
+        expect(assign).not.toHaveBeenCalled();
+        expect(atGateway).toEqual([]);
+        expect(home.requestsFor('/v1/auth/mtls')).toEqual([]);
+    });
 });
