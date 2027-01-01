@@ -12,7 +12,141 @@ import type { NormalizedMessage } from '@happier-dev/session-core/raw';
 import { derivePendingRequestFlagsFromSession } from '@/sync/domains/session/pending/listPendingSessionRequests';
 import { t } from '@/text';
 
+import { resolvePendingActivationBanner } from '@/components/sessions/pending/resolvePendingActivationBanner';
+import { pendingActivationLineCopy } from '@/components/sessions/pending/pendingActivationLineCopy';
+import { getPendingMessageVisualState } from '@/components/sessions/pending/pendingMessageVisualState';
+import { INPUT_STOPPED_BEFORE_READ } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
+
 afterEach(() => standardCleanup());
+
+it.each([
+    { lastTurn: 'completed', hostStartKnown: true },
+    { lastTurn: 'failed', hostStartKnown: true },
+    { lastTurn: 'in_progress', hostStartKnown: true },
+    { lastTurn: 'completed', hostStartKnown: false },
+    { lastTurn: null, hostStartKnown: false },
+] as const)('presents a delivery after $lastTurn with known host start $hostStartKnown', async ({ lastTurn, hostStartKnown }) => {
+    const previous = storage.getState();
+    const now = Date.now();
+    const session = createSessionFixture({ id: 'ordinary-send', serverId: 'home', encryptionMode: 'plain',
+        active: true, activeAt: now - 60_000, presence: 'online', updatedAt: now,
+        ...(hostStartKnown ? { metadataLayoutVersion: 1, ownerMetadataView: {
+            path: '/workspace', host: 'qa', lifecycleState: 'running', lifecycleStateSince: now - 60_000,
+        } } : {}),
+        ...(lastTurn ? { latestTurnId: 'earlier', latestTurnStatus: lastTurn, latestTurnStatusObservedAt: now - 30_000 } : {}),
+        pendingCount: 1, pendingVersion: 1 });
+    const row = { id: 'delivery', localId: 'delivery', source: 'server_pending', messageRole: 'user',
+        text: 'Follow up', rawRecord: null, createdAt: now, updatedAt: now + 5,
+        pendingRequestedAction: { v: 1, kind: 'enqueue' }, pendingDeliveryStatus: 'server_delivering' } as const;
+    storage.getState().applySessions([session]);
+    storage.getState().applyPendingMessages(session.id, [row]);
+    const hook = await renderHook(() => {
+        const live = useSessionRuntimeStatusSource(useSessionViewShellSession(session.id, 'home'));
+        if (!live) throw new Error('Missing live Session shell');
+        const status = useSessionStatus(live, { subscribeToSession: false, subscribeToTranscript: false });
+        const banner = resolvePendingActivationBanner({
+            authorization: live.pendingActivationAuthorization, activeAt: live.activeAt, active: live.active,
+            machineReachable: true, canWrite: true, pendingMessages: [row],
+            startingInput: status.awareness.startingInput,
+        });
+        return { status, line: banner ? pendingActivationLineCopy(banner.kind, 'Computer').text : status.statusText };
+    });
+    try {
+        expect(hook.getCurrent().status.state).toBe('thinking');
+        const line = lastTurn ? t('status.working') : t('session.pendingActivation.waiting.title');
+        expect(hook.getCurrent().line).toBe(line);
+        // Presence can advance for an existing host, including when it reconnects to Home.
+        await act(async () => { storage.getState().applySessions([{ ...session, activeAt: now + 6, updatedAt: now + 6 }]); });
+        expect(hook.getCurrent().line).toBe(line);
+    } finally {
+        await hook.unmount();
+        storage.setState(previous, true);
+    }
+});
+
+it('keeps the page Starting from an accepted wake until the primary Agent takes the message', async () => {
+    const previous = storage.getState();
+    const now = Date.now();
+    const stopped = createSessionFixture({ id: 'wake-page', serverId: 'home', encryptionMode: 'plain',
+        active: false, activeAt: now - 60_000, presence: now - 60_000, updatedAt: now,
+        latestTurnId: 'earlier', latestTurnStatus: 'completed', latestTurnStatusObservedAt: now - 61_000,
+        pendingCount: 1, pendingVersion: 1,
+        pendingActivationAuthorization: { requestId: 'wake', requestedAt: now, status: 'waiting' } });
+    const mainInput = { id: 'wake', localId: 'wake', source: 'server_pending', messageRole: 'user',
+        text: 'Start working', rawRecord: null, createdAt: now, updatedAt: now + 5,
+        pendingRequestedAction: { v: 1, kind: 'enqueue' } } as const;
+    const queued = { ...mainInput, pendingDeliveryStatus: 'server_queued' } as const;
+    const delivering = { ...mainInput, pendingDeliveryStatus: 'server_delivering' } as const;
+    const helper = { ...delivering, id: 'helper', localId: 'helper',
+        recipient: { kind: 'execution_run', runId: 'helper' } } as const;
+    const apply = storage.getState().applySessions;
+    const applyPending = storage.getState().applyPendingMessages;
+    apply([stopped]);
+    applyPending(stopped.id, [queued]);
+    const hook = await renderHook(() => {
+        const session = useSessionRuntimeStatusSource(useSessionViewShellSession(stopped.id, 'home'));
+        const status = useSessionStatus(session, { subscribeToSession: false, subscribeToTranscript: false });
+        return { session, status };
+    });
+    try {
+        const line = (rows: Parameters<typeof applyPending>[1]) => {
+            const { session, status } = hook.getCurrent();
+            if (!session) throw new Error('Missing live Session shell');
+            const banner = resolvePendingActivationBanner({
+                authorization: session.pendingActivationAuthorization,
+                activeAt: session.activeAt, active: session.active,
+                machineReachable: true, canWrite: true, pendingMessages: rows,
+                startingInput: status?.awareness.startingInput,
+            });
+            return banner ? pendingActivationLineCopy(banner.kind, 'Computer').text : status?.statusText;
+        };
+        const starting = t('session.pendingActivation.waiting.title');
+        expect.soft(line([queued])).toBe(starting);
+        const attached = { ...stopped, active: true, presence: 'online' as const, activeAt: now + 4, updatedAt: now + 4,
+            metadataLayoutVersion: 1 as const, ownerMetadataView: {
+                path: '/workspace', host: 'qa', lifecycleState: 'running' as const, lifecycleStateSince: now + 3,
+            } };
+        await act(async () => { apply([attached]); });
+        expect.soft(line([queued])).toBe(starting);
+        const claimed = { ...attached, updatedAt: now + 5, pendingVersion: 2, pendingActivationAuthorization: null };
+        await act(async () => { apply([claimed]); applyPending(stopped.id, [delivering]); });
+        expect.soft(line([delivering])).toBe(starting);
+
+        await act(async () => { applyPending(stopped.id, [helper]); });
+        expect.soft(line([helper])).not.toBe(starting);
+        expect.soft(hook.getCurrent().status?.state).not.toBe('thinking');
+        for (const [code, reason] of [
+            ['cloud_credential_missing', t('session.startFailure.cause.credential_unavailable')],
+            [INPUT_STOPPED_BEFORE_READ, t('session.runtimeFailure.inputStopped')],
+        ] as const) {
+            const blocked = { ...mainInput, pendingDeliveryStatus: 'blocked',
+                pendingDeliveryBlockedReason: 'provider_rejected_before_acceptance',
+                pendingDeliveryRuntimeIssue: {
+                    v: 1, scope: 'primary_session', status: 'failed', source: 'agent_session_error', code, occurredAt: now + 6,
+                },
+            } as const;
+            await act(async () => { applyPending(stopped.id, [delivering]); });
+            expect.soft(line([delivering])).toBe(starting);
+            await act(async () => { applyPending(stopped.id, [blocked]); });
+            expect.soft(line([blocked])).not.toBe(starting);
+            expect.soft(getPendingMessageVisualState(blocked).deliveryBlockedPresentation?.message).toBe(reason);
+        }
+        await act(async () => { applyPending(stopped.id, [delivering]); });
+        const open = { ...claimed, updatedAt: now + 25_005, latestTurnId: 'new-turn',
+            latestTurnStatus: 'in_progress' as const, latestTurnStatusObservedAt: now + 25_005 };
+        await act(async () => { apply([open]); });
+        expect.soft(line([delivering])).toBe(t('status.working'));
+        await act(async () => {
+            apply([{ ...open, updatedAt: now + 25_006, latestTurnStatus: 'completed', latestTurnStatusObservedAt: now + 25_006 }]);
+            applyPending(stopped.id, [helper]);
+        });
+        expect(line([helper])).not.toBe(starting);
+        expect(hook.getCurrent().status?.state).not.toBe('thinking');
+    } finally {
+        await hook.unmount();
+        storage.setState(previous, true);
+    }
+});
 
 it.each(['zero', 'absent', 'retained'] as const)('settles the retained composer after Stop cancels a pending Shell permission (%s counts)', async (counts) => {
     const previous = storage.getState();

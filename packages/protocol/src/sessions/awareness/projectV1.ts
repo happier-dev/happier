@@ -54,6 +54,7 @@ export function projectSessionAwarenessV1(
 export function projectSessionAwarenessForPresentationV1(input: ProjectSessionAwarenessV1Input): Readonly<{
   awareness: SessionAwarenessProjectionV1;
   toolServersStarting: readonly string[] | null;
+  startingInput: boolean;
 }> {
   const lifecycleUnavailable = input.currentness.lifecycle === 'unavailable';
   const runtimeUnavailable = input.currentness.runtime === 'unavailable';
@@ -170,7 +171,11 @@ export function projectSessionAwarenessForPresentationV1(input: ProjectSessionAw
     encryption,
     availability,
   };
-  return { awareness, toolServersStarting: workStatus && typeof workStatus === 'object' ? workStatus.serverNames : null };
+  return {
+    awareness,
+    toolServersStarting: workStatus && typeof workStatus === 'object' ? workStatus.serverNames : null,
+    startingInput: showStatus && operational.primary === 'working' && runtimeFacts.startingInput,
+  };
 }
 
 function normalizeAwarenessWorkspaceV1(
@@ -218,7 +223,7 @@ export function projectSessionAwarenessOperationalV1(input: Readonly<{
       && (lifecycle.meaningfulActivityAtMs ?? 0) > input.runtimeIssue.occurredAt,
   });
   const cloudDisconnected = !lifecycleEvidenceUnavailable && input.runtimeIssue?.code === SESSION_CLOUD_DISCONNECTED_TURN_ISSUE_CODE;
-  const failed = runtime.scheduledWakeOutcome === 'failed' || lifecycle.latestTurnStatus === 'failed' && !usageLimited && !cloudDisconnected;
+  const failed = runtime.scheduledWakeOutcome === 'failed' || lifecycle.latestTurnStatus === 'failed' && !runtime.inputInFlight && !usageLimited && !cloudDisconnected;
   const actionRequired = runtime.freshActionRequired || runtime.blockedInput;
   const permissionRequired = runtime.freshPermissionRequired;
   // A completed foreground turn is not finished work while reported background activity continues.

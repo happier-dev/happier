@@ -61,6 +61,9 @@ export type SessionRuntimeAwarenessInputV1 = Readonly<{
   workStatus?: SessionRuntimeWorkStatusV1 | null;
   presence: 'online' | 'offline' | 'unknown';
   active?: boolean | null;
+  lastActiveAtMs?: number | null;
+  /** When the current Session runner started, independent of presence observations. */
+  hostStartedAtMs?: number | null;
   /** Last instant the runtime was observed at all (the death fact behind stale/offline). */
   lastObservedAtMs?: number | null;
   thinking?: boolean | null;
@@ -79,6 +82,8 @@ export type SessionPendingAwarenessInputV1 = Readonly<{
   hasPendingUserActionRequests?: boolean | null;
   pendingRequestObservedAtMs?: number | null;
   queuedInputCount?: number | null;
+  wakeRequestedAtMs?: number | null;
+  deliveringInputAtMs?: number | null;
   blockedInputCount?: number | null;
 }>;
 

@@ -11,7 +11,7 @@ import {
   readSessionAwarenessWorkStatusV1,
   type ProjectSessionAwarenessV1Input,
 } from './index.js';
-import { isSessionAwarenessTurnFinishedV1 } from './projectV1.js';
+import { projectSessionAwarenessForPresentationV1, isSessionAwarenessTurnFinishedV1 } from './projectV1.js';
 
 const NOW = 1_700_000_000_000;
 
@@ -48,6 +48,17 @@ describe('projectSessionAwarenessV1 — operational semantics', () => {
       expect(projectSessionAwarenessV1(next).operational.reasons).toContain('ready');
     }
   });
+  it('keeps a claimed primary input working after the active publisher refreshes its activity', () => {
+    const claimed = input({
+      lifecycle: { latestTurnStatus: 'completed', latestTurnStatusObservedAtMs: NOW - 4_000 },
+      runtime: { active: true, presence: 'online', lastActiveAtMs: NOW - 1_000, hostStartedAtMs: NOW - 5_000 },
+      pending: { queuedInputCount: 1, deliveringInputAtMs: NOW - 2_000 },
+    });
+    const projection = projectSessionAwarenessForPresentationV1(claimed);
+    expect(readSessionAwarenessPresentationV1(projection.awareness)).toBe('thinking');
+    expect(projection.startingInput).toBe(false);
+  });
+
   it('presents a fresh manual-only Session quietly with unresolved or idle presence', () => {
     const fresh = input({ runtime: { presence: 'unknown', active: true, activityState: 'unknown' } });
     const viewer = { attention: { reasons: ['manual'] as const } };

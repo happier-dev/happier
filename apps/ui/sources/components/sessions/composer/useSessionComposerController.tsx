@@ -1856,6 +1856,7 @@ export function useSessionComposerController({
             && sessionMachineRecord?.rentalWakeOwnerAccountId === sessionAccountScope?.accountId,
         managedWakeProjection: managedWakePresentation.projection,
         suppressed: isComposerSending,
+        startingInput: sessionStatus.awareness.startingInput,
         machineAccessRemoved: sessionMachineAccessRemoved,
     });
     const waitsForResume = usePlainSessionWaitsForResume(sessionId,

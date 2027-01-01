@@ -72,6 +72,8 @@ export type SessionRuntimePresentationInput = Readonly<{
     resumingAt?: number | null;
     controlServiceability?: 'servable' | 'recoverable_unservable' | null;
     pendingBlockedCount?: number | null;
+    pendingInputWakeRequestedAt?: number | null;
+    pendingDeliveringInputAt?: number | null;
     latestReadyEventSeq?: number | null;
     active?: boolean | null;
     activeAt?: number | null;
@@ -181,6 +183,7 @@ export function toAwarenessRuntimeInput(input: SessionRuntimePresentationInput) 
             resumingAtMs: input.resumingAt,
             controlServiceability: input.controlServiceability,
             active: input.active,
+            lastActiveAtMs: input.activeAt,
             // Session presence is transition-driven (2026-11-04 heartbeat ruling):
             // the server publishes online and offline (with activeAt) and never
             // active→active beats, so an online Session has no observation clock
@@ -199,6 +202,8 @@ export function toAwarenessRuntimeInput(input: SessionRuntimePresentationInput) 
             pendingRequestObservedAtMs: input.pendingRequestObservedAt,
             queuedInputCount: input.hasPendingUserMessages === true ? 1 : 0,
             blockedInputCount: input.pendingBlockedCount,
+            wakeRequestedAtMs: input.pendingInputWakeRequestedAt,
+            deliveringInputAtMs: input.pendingDeliveringInputAt,
         },
     } as const;
 }

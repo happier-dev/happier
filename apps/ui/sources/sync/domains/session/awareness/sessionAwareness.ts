@@ -133,7 +133,9 @@ export function createUiSessionAwarenessInput(
         nowMs,
         title: options.includeTitle === false ? undefined : readSessionDisplayTitleField({ metadata }).value ?? metadata?.name,
         ...components,
-        runtime: { ...components.runtime, workStatus: readSessionRuntimeWorkStatusV1(agentState) },
+        runtime: { ...components.runtime, workStatus: readSessionRuntimeWorkStatusV1(agentState),
+            hostStartedAtMs: ownerMetadata?.lifecycleState === 'running' && typeof ownerMetadata.lifecycleStateSince === 'number'
+                ? ownerMetadata.lifecycleStateSince : null },
         lifecycle,
         runtimeIssue: session.lastRuntimeIssue,
         content: toAwarenessContentAvailability(contentAvailability, contentSubject.encryptionMode),
@@ -167,6 +169,7 @@ export type UiSessionAwarenessProjection = SessionAwarenessProjectionV1 & UiSess
         waitsForOwner?: true;
         /** Display identity of the service involved in the turn retry. */
         turnRetryServiceLabel?: string;
+        startingInput?: true;
         toolServersStarting?: readonly string[] }>;
 
 /**
@@ -194,7 +197,7 @@ export function projectUiSessionAwareness(
     options?: UiSessionAwarenessOptions,
 ): UiSessionAwarenessProjection {
     const input = createUiSessionAwarenessInput(session, nowMs, options);
-    const { awareness, toolServersStarting } = projectSessionAwarenessForPresentationV1(input);
+    const { awareness, toolServersStarting, startingInput } = projectSessionAwarenessForPresentationV1(input);
     if (awareness.progress?.complete && !session.viewer?.attention.reasons.includes('unread')) {
         delete awareness.progress;
     }
@@ -219,7 +222,7 @@ export function projectUiSessionAwareness(
             if (agentId) turnRetryServiceLabel = resolveAgentCatalogProjection(agentId, { enabledAgentIds: [] }).title;
         }
     }
-    if (!input.contentReadFailure && !asksTopic && !othersMessageWaiting && !waitsForOwner && !turnRetryServiceLabel && !toolServersStarting && !options?.managedWakeProjection && !options?.managedWakeMachine) return awareness;
+    if (!input.contentReadFailure && !asksTopic && !othersMessageWaiting && !waitsForOwner && !turnRetryServiceLabel && !toolServersStarting && !startingInput && !options?.managedWakeProjection && !options?.managedWakeMachine) return awareness;
     return { ...awareness,
         ...(input.contentReadFailure ? { contentReadFailure: input.contentReadFailure } : {}),
         ...(asksTopic ? { asksTopic } : {}),
@@ -227,6 +230,7 @@ export function projectUiSessionAwareness(
         ...(waitsForOwner ? { waitsForOwner } : {}),
         ...(turnRetryServiceLabel ? { turnRetryServiceLabel } : {}),
         ...(toolServersStarting ? { toolServersStarting } : {}),
+        ...(startingInput ? { startingInput: true } : {}),
         ...(options?.managedWakeProjection || options?.managedWakeMachine ? {
             managedWakeProjection: options.managedWakeProjection, managedWakeMachine: options.managedWakeMachine,
         } : {}),

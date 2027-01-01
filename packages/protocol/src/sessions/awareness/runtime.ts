@@ -147,6 +147,8 @@ export type SessionAwarenessRuntimeFactsV1 = Readonly<{
   freshThinking: boolean;
   freshOptimisticPendingInput: boolean;
   resuming: boolean;
+  inputInFlight: boolean;
+  startingInput: boolean;
   working: boolean;
   backgroundActive: boolean;
   scheduledWakeOutcome?: NonNullable<SessionRuntimeAwarenessInputV1['scheduledWake']>['outcome'];
@@ -250,6 +252,17 @@ export function projectSessionAwarenessRuntimeV1(
   // The lifecycle projection is the canonical active-turn fact. It is cleared by
   // complete/fail/cancel (including daemon exit settlement), not elapsed wall time.
   const projectedTurnInProgress = !archived && hasProjectedActiveTurnV1(lifecycle.latestTurnStatus);
+  const lastActiveAt = normalizeAwarenessTimestampV1(runtime.lastActiveAtMs);
+  const hostStartedAt = normalizeAwarenessTimestampV1(runtime.hostStartedAtMs);
+  const wakeRequestedAt = normalizeAwarenessTimestampV1(pending.wakeRequestedAtMs);
+  const deliveringAt = normalizeAwarenessTimestampV1(pending.deliveringInputAtMs);
+  const lastTurnAt = normalizeAwarenessTimestampV1(lifecycle.latestTurnStatusObservedAtMs);
+  // A turn that has already settled can coexist with a retained delivery projection on a client.
+  const inputInFlight = potentiallyLive && !projectedTurnInProgress && !waitingForAction
+    && ((deliveringAt !== null && (lastTurnAt === null || deliveringAt > lastTurnAt))
+      || (lastActiveAt !== null && wakeRequestedAt !== null && wakeRequestedAt <= lastActiveAt
+        && (lastTurnAt === null || wakeRequestedAt > lastTurnAt)));
+  const startingInput = inputInFlight && (lastTurnAt === null || (hostStartedAt !== null && lastTurnAt < hostStartedAt));
   const freshThinking = runtime.thinking === true
     && live
     && isFreshAwarenessTimestampV1(runtime.thinkingAtMs, nowMs, SESSION_AWARENESS_RUNTIME_STALE_SIGNAL_MS)
@@ -265,9 +278,9 @@ export function projectSessionAwarenessRuntimeV1(
   // A resume request is in flight whenever the Session carries the marker. It only counts as
   // work-in-progress while no terminal turn projection contradicts it — resuming a completed
   // Session is ordinary, and it must not repaint that row as an active turn.
-  const resuming = !archived && normalizeAwarenessTimestampV1(runtime.resumingAtMs) !== null;
+  const resuming = !archived && !inputInFlight && normalizeAwarenessTimestampV1(runtime.resumingAtMs) !== null;
 
-  const working = (projectedTurnInProgress && potentiallyLive)
+  const working = inputInFlight || (projectedTurnInProgress && potentiallyLive)
     || freshThinking
     || freshOptimisticPendingInput
     || (resuming && !hasTerminalPrimaryTurnProjection && !waitingForAction);
@@ -338,6 +351,8 @@ export function projectSessionAwarenessRuntimeV1(
     freshThinking,
     freshOptimisticPendingInput,
     resuming,
+    inputInFlight,
+    startingInput,
     working,
     backgroundActive,
     ...(lifecycle.latestTurnStatus === 'completed' && runtime.scheduledWake?.outcome

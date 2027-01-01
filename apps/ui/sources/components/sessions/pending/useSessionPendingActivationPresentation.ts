@@ -32,6 +32,7 @@ export function useSessionPendingActivationPresentation(input: Readonly<{
     managedWakeProjection: ManagedWakeProjection | null;
     /** The composer's own live submission owns the moment; no recovery competes with it. */
     suppressed?: boolean;
+    startingInput?: boolean;
     machineAccessRemoved?: boolean;
 }>) {
     const resumingScope = React.useMemo(
@@ -56,10 +57,10 @@ export function useSessionPendingActivationPresentation(input: Readonly<{
     const holdCause = readSessionStopHoldCauseV1(ownerMetadata);
     const authorization = machineReachable && readReplacedMachinePendingActivation(session)
         ? null : session.pendingActivationAuthorization;
-    const presentation = React.useMemo(() => suppressed || continuesInNewSession ? null : resolvePendingActivationBanner({
-        authorization, activeAt: session.activeAt, active: session.active,
+    const presentation = React.useMemo(() => (suppressed && !input.startingInput && authorization?.status !== 'waiting') || continuesInNewSession ? null : resolvePendingActivationBanner({
+        authorization, activeAt: session.activeAt, active: session.active, startingInput: input.startingInput,
         machineReachable, canWrite, canStart, viewerRentsMachine, resumingAt, pendingMessages, managedWakeProjection, autoResumeAdmission, holdCause,
     }), [autoResumeAdmission, holdCause, canWrite, canStart, viewerRentsMachine, continuesInNewSession, machineReachable, managedWakeProjection, pendingMessages, resumingAt,
-        session.active, session.activeAt, authorization, suppressed]);
+        session.active, session.activeAt, authorization, suppressed, input.startingInput]);
     return { presentation, deliveryFailure, deliveryFailureMessage, managedWakeProjection, autoResumeAdmission, resumingAt };
 }

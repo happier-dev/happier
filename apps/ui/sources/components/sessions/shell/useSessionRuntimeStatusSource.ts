@@ -1,3 +1,4 @@
+import { isPendingMessageProviderDeliveryInFlight } from '@/components/sessions/pending/pendingMessageVisualState';
 import { isPendingTerminalTeamRefusal } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import { useSessionArchivePending } from '@/hooks/session/useSessionArchivePending';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
@@ -18,6 +19,8 @@ import { hasMeaningfulActivityAfterRuntimeIssue } from '@/components/sessions/us
 type SessionRuntimeStatusFields = Pick<
     Session,
     | 'active'
+    | 'activeAt'
+    | 'pendingActivationAuthorization'
     | 'archivedAt'
     | 'viewer'
     | 'presence'
@@ -45,6 +48,8 @@ type SessionRuntimeStatusFields = Pick<
     hasPendingUserActionRequests: boolean;
     pendingRequestObservedAt: number | null;
     pendingCount: number;
+    pendingInputWakeRequestedAt: number | null;
+    pendingDeliveringInputAt: number | null;
 }>;
 
 function selectSessionRuntimeStatusFields(
@@ -53,8 +58,21 @@ function selectSessionRuntimeStatusFields(
 ): SessionRuntimeStatusFields {
     const pendingFlags = derivePendingRequestFlagsFromSession(session);
     const optimisticPendingUserMessageAt = readLatestLocalOutboundPendingUserMessageAt(pendingMessages);
+    let pendingCount = 0;
+    let pendingDeliveringInputAt: number | null = null;
+    for (const message of pendingMessages) {
+        if (!isPendingTerminalTeamRefusal(message.pendingDeliveryStatus, message.pendingDeliveryBlockedReason)) pendingCount++;
+        if (message.messageRole === 'user' && !message.recipient && isPendingMessageProviderDeliveryInFlight(message)) {
+            pendingDeliveringInputAt = Math.max(pendingDeliveringInputAt ?? 0, message.updatedAt);
+        }
+    }
+    const activation = session.pendingActivationAuthorization;
     return {
         active: session.active,
+        activeAt: session.activeAt,
+        pendingActivationAuthorization: activation,
+        pendingInputWakeRequestedAt: activation?.status === 'waiting' ? activation.requestedAt : null,
+        pendingDeliveringInputAt,
         archivedAt: session.archivedAt,
         viewer: session.viewer,
         presence: session.presence,
@@ -77,9 +95,7 @@ function selectSessionRuntimeStatusFields(
         hasPendingUserActionRequests: pendingFlags.hasPendingUserActionRequests,
         // The Home's own time of its counts: with a derived one, counts from before the answer look newer than it.
         pendingRequestObservedAt: session.pendingRequestObservedAt ?? null,
-        pendingCount: pendingMessages.reduce((count, message) => isPendingTerminalTeamRefusal(
-            message.pendingDeliveryStatus, message.pendingDeliveryBlockedReason,
-        ) ? count : count + 1, 0),
+        pendingCount,
     };
 }
 
@@ -90,6 +106,8 @@ function selectSessionRuntimeStatusFields(
  */
 export type SessionRuntimeStatusSource = Omit<Session, 'meaningfulActivityAt'> & Readonly<{
     hasActivityAfterRuntimeIssue: boolean;
+    pendingInputWakeRequestedAt?: number | null;
+    pendingDeliveringInputAt?: number | null;
     openApprovalObservedAt?: number | null;
     waitingForRunSetupAnswer?: true;
 }>;

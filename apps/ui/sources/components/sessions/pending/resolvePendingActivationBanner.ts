@@ -74,12 +74,16 @@ export function resolvePendingActivationBanner(input: Readonly<{
     /** The viewer rented this Session's computer, so its Start is theirs. */
     viewerRentsMachine?: boolean;
     resumingAt?: number | null;
+    startingInput?: boolean;
     pendingMessages: readonly PendingMessage[];
     managedWakeProjection?: ManagedWakeProjection | null;
     autoResumeAdmission?: SessionAutoResumeAdmissionV1;
     holdCause?: SessionInputHeldCauseV1 | null;
 }>): PendingActivationBannerPresentation | null {
     if (!input.canWrite) return null;
+    if (input.startingInput) {
+        return { kind: 'waiting', row: null, primaryAction: null, secondaryAction: null, settingsAction: 'settings' };
+    }
     const canStart = input.canStart !== false;
     const managedWakeProjection = input.managedWakeProjection;
     const rows = input.pendingMessages.filter(isEligiblePendingUserRow).sort(comparePendingRows);
