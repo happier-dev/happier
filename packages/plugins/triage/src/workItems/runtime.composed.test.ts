@@ -112,6 +112,30 @@ describe('internal task Work Items batch', () => {
                 await expect(reorder(secondPhase, firstPhase)).resolves.toEqual({ status: 'applied' });
                 await expect(reorder(secondPiece, firstPiece)).resolves.toEqual({ status: 'applied' });
                 expect(await readWork({ ...context })).toEqual([['Ship', 'Publish'], ['Build', 'Test'], ['Build', 'Compile']]);
+                const worker = { sessionId: 'worker' };
+                const change = (taskId: string, state: string, claim?: object) => executeInternalTaskAction({
+                    actionId: 'tasks.internal.transition', scope, port, requireCurrent() {}, createId: () => 'unused',
+                    claimant: claim === undefined ? undefined : worker,
+                    input: { taskId, expectedVersion: rows.get(`todo.${taskId}`)!.version, state, claim },
+                });
+                await expect(change(firstPiece, 'started', { kind: 'take' })).resolves.toMatchObject({ status: 'applied' });
+                const returned = await change(firstPiece, 'ready_for_review', { kind: 'result' });
+                if (returned.status !== 'applied' || !('todo' in returned)) throw new Error('Expected a returned Task');
+                const completed = await change(secondPiece, 'completed');
+                if (completed.status !== 'applied' || !('todo' in completed)) throw new Error('Expected a completed Task');
+                const readTasks = async () => {
+                    const load = { ...context };
+                    const { itemIds } = await findLinkedTriageWorkItems(request, load);
+                    const resolved = PluginWorkItemsResolveResultV1Schema.parse(
+                        await resolveTriageWorkItems({ ...request, itemIds }, load));
+                    return Object.values(resolved).flatMap(item => item?.task ?? []);
+                };
+                const finished = await readTasks();
+                expect(finished.find(task => task.address.taskId === firstPiece)?.finishedAtMs).toBe(returned.todo.updatedAt);
+                expect(finished.find(task => task.address.taskId === secondPiece)?.finishedAtMs).toBe(completed.todo.completedAt);
+                await expect(change(firstPiece, 'unstarted')).resolves.toMatchObject({ status: 'applied' });
+                await expect(change(firstPiece, 'started', { kind: 'take' })).resolves.toMatchObject({ status: 'applied' });
+                expect((await readTasks()).find(task => task.address.taskId === firstPiece)).not.toHaveProperty('finishedAtMs');
             });
             await invoke();
         } finally { await kit.dispose(); }

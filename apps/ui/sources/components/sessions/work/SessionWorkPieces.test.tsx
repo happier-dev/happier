@@ -9,6 +9,15 @@ import { NO_SESSION_AGENT_ACTIVITY_ATTENTION, type AgentActivityEntry } from '@/
 import { readSessionWorkStatusFacts } from '@/components/work/status/sessionWorkStatusFacts';
 import { createSessionListRenderableSessionFixture, createSessionViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
+import { buildWorkBoardItemKeyV1 } from '@happier-dev/protocol/boards/workBoardV1';
+import { InternalTaskCreateOutputSchema } from '@happier-dev/protocol/actions/internalTaskActions';
+import { PluginWorkItemsResolveResultV1Schema } from '@happier-dev/protocol/plugins/contributions/workItems';
+import { executeInternalTaskAction, type AccountJsonKvCollectionPort } from '@happier-dev/protocol/todos/todoActionOperationsV1';
+import { TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1 } from '@happier-dev/triage-protocol/v1';
+import { createTestkitEmptyInternalTaskSource } from '../../../../../../packages/plugins/triage/src/corpus/testkit/internalTaskSource.test-support';
+import { createConfiguredTaskSourceStorage } from '../../../../../../packages/plugins/triage/src/corpus/testkit/taskWrites.test-support';
+import { INTERNAL_TASK_SOURCE_RECORD_V1 } from '../../../../../../packages/plugins/triage/src/internalTasks/configuration';
+import { findLinkedTriageWorkItems, resolveTriageWorkItems } from '../../../../../../packages/plugins/triage/src/workItems/runtime';
 import type { SessionWorkSources } from './sessionWorkSources';
 import type { WorkPieceSource } from './workPieces';
 
@@ -165,6 +174,103 @@ describe('pieces and agents in the views of a Session’s work', () => {
             await screen.unmount();
         } finally {
             vi.useRealTimers();
+        }
+    });
+
+    it('shows time to go from the Tasks helpers returned through Triage, skipping a retaken Task and a person’s completion', async () => {
+        const { SessionWorkOverview } = await import('./SessionWorkOverview');
+        const { projectWork } = await import('./workProjection');
+        const { projectSessionWorkTaskPieces } = await import('./sessionWorkTaskItems');
+        const { readWorkMinutesRemaining, readWorkPace } = await import('./workPieces');
+        const scope = { serverId: 'home', accountId: 'account' };
+        const rows = new Map<string, { value: unknown; version: number }>();
+        const port: AccountJsonKvCollectionPort = {
+            read: async key => rows.get(key) ?? { value: null, version: -1 },
+            list: async prefix => [...rows].flatMap(([key, row]) => key.startsWith(prefix) ? [{ key, ...row }] : []),
+            mutate: async mutations => ({ success: true, results: mutations.map(({ key, value, version }) => {
+                expect(rows.get(key)?.version ?? -1).toBe(version);
+                rows.set(key, { value, version: version + 1 });
+                return { key, version: version + 1 };
+            }) }),
+        };
+        let nextId = 0;
+        const execute = (actionId: Parameters<typeof executeInternalTaskAction>[0]['actionId'], input: unknown, claimant?: { sessionId: string }) =>
+            executeInternalTaskAction({ actionId, input, claimant, scope, port, requireCurrent() {}, createId: () => `pace-${++nextId}` });
+        const at = (minute: number) => Date.UTC(2026, 0, 1) + minute * 60_000;
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(at(0));
+        try {
+            const saved = InternalTaskCreateOutputSchema.parse(await execute('tasks.internal.create', { plan: {
+                source: { kind: 'session_work', id: 'pace' }, sessionId: 'lead', title: 'Pace',
+                tasks: ['first', 'second', 'retaken', 'by-hand', 'by-lead', 'before-start', 'by-hand-too'].map(id => ({ id, title: id })),
+            } }));
+            if (saved.status !== 'plan_applied') throw new Error('Expected the saved job');
+            const change = async (id: string, minute: number, state: string, claim?: object, sessionId?: string) => {
+                clock.mockReturnValue(at(minute));
+                const taskId = saved.tasks.find(({ planTaskId }) => planTaskId === id)!.taskId;
+                const expectedVersion = rows.get(`todo.${taskId}`)!.version;
+                await expect(execute('tasks.internal.transition', { taskId, expectedVersion, state, claim },
+                    sessionId ? { sessionId } : undefined)).resolves.toMatchObject({ status: 'applied' });
+            };
+            await change('before-start', 0.25, 'started', { kind: 'take' }, 'second-helper');
+            await change('before-start', 0.5, 'completed', { kind: 'result' }, 'second-helper');
+            await change('first', 2, 'started', { kind: 'take' }, 'first-helper');
+            await change('second', 4, 'started', { kind: 'take' }, 'second-helper');
+            await change('first', 21, 'completed', { kind: 'result' }, 'first-helper');
+            await change('retaken', 23, 'started', { kind: 'take' }, 'second-helper');
+            await change('retaken', 30, 'ready_for_review', { kind: 'result' }, 'second-helper');
+            await change('second', 41, 'ready_for_review', { kind: 'result' }, 'second-helper');
+            await change('retaken', 42, 'unstarted');
+            await change('retaken', 43, 'started', { kind: 'take' }, 'active-helper');
+            await change('by-hand', 45, 'completed');
+            await change('second', 47, 'completed');
+            await change('by-hand-too', 48, 'completed');
+            await change('by-lead', 48, 'started', { kind: 'take' }, 'lead');
+            await change('by-lead', 49, 'completed', { kind: 'result' }, 'lead');
+
+            const { contribution } = createTestkitEmptyInternalTaskSource();
+            const context = {
+                signal: new AbortController().signal, invokedAtMs: Date.now(),
+                services: {
+                    storage: createConfiguredTaskSourceStorage(INTERNAL_TASK_SOURCE_RECORD_V1.value.configured),
+                    targetedContributions: { observeForSelf: () => ({
+                        readCurrent: async () => ({ contributions: [contribution] }), dispose() {},
+                    }) },
+                    actions: { execute },
+                },
+            } as unknown as Parameters<typeof resolveTriageWorkItems>[1]; // Host services at the Account transport boundary.
+            const request = { serverId: scope.serverId, sessionIds: ['lead'], includeNativeTaskFacts: true as const };
+            const { itemIds } = await findLinkedTriageWorkItems(request, context);
+            const resolved = PluginWorkItemsResolveResultV1Schema.parse(await resolveTriageWorkItems({ ...request, itemIds }, context));
+            const refs = itemIds.map(id => ({ kind: 'task' as const, pluginId: TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1,
+                qualifiedId: { serverId: scope.serverId, id } }));
+            const items = new Map(refs.map(ref => [buildWorkBoardItemKeyV1(ref), resolved[ref.qualifiedId.id]!]));
+            const pieceSources = projectSessionWorkTaskPieces({ sessionId: 'lead', scope, links: [],
+                items: { refs, linkedRefs: refs, items, complete: true, settled: true } });
+            const report = (sessionId: string, minute: number, active = false) => ({
+                sessionId, managerSessionId: 'lead', title: sessionId, agentId: null, facts: [], createdAt: at(minute),
+                statusFacts: readSessionWorkStatusFacts(createSessionListRenderableSessionFixture({
+                    active: true, activeAt: Date.now(), latestTurnStatus: active ? 'in_progress' : 'completed',
+                    latestTurnStatusObservedAt: Date.now(),
+                }), Date.now()),
+                stalled: false, archived: false,
+            });
+            const projection = projectWork({
+                sessionId: 'lead', reportSessions: [report('first-helper', 1), report('second-helper', 3), report('active-helper', 40, true)],
+                pieceSessions: [report('lead', -30)],
+                workflowHeadlineRuns: [], managedRuns: [], ownTriggerRunIds: new Set<string>(),
+                agentEntries: [], describeAgentStatus: entry => entry.status, describeProgress: () => '', pieceSources,
+            });
+            const screen = await renderScreen(<SessionWorkOverview projection={projection} size="pane" onOpenItem={() => {}} />);
+            try {
+                const overview = screen.findHostByTestId('session-work-overview');
+                expect(overview).toBeTruthy();
+                expect.soft(screen.getTextContent(overview!)).toContain('sessionWork.timeToGo');
+                expect(readWorkMinutesRemaining(readWorkPace(projection, false), Date.now())).toBe(20);
+            } finally {
+                await screen.unmount();
+            }
+        } finally {
+            clock.mockRestore();
         }
     });
 

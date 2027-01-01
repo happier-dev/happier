@@ -892,7 +892,8 @@ export function projectWork(input: WorkProjectionInput, previous?: WorkProjectio
             [...(source.activity ? [source.activity] : []), ...source.facts], null, 0)) ?? EMPTY_ITEMS;
     const pieceSources = input.sessionId === null ? projectFolderPieces(sessions) : input.pieceSources;
     const projectedPieces = projectWorkPieces(pieceSources, pieceSources?.length
-        ? [...sessions, ...workflows, ...backgroundRuns, ...agents, ...projectCommands, ...pieceWorkers] : undefined, previous);
+        ? [...sessions, ...workflows, ...backgroundRuns, ...agents, ...projectCommands, ...pieceWorkers] : undefined,
+        previous, input.sessionId === null ? undefined : readWorkSessionKey(input.sessionId));
     const retainedPieces = input.savedTaskPiecesRead && projectedPieces.pieces.length === 0
         && previous?.pieces.some(piece => piece.ref.kind === 'task') ? previous : null;
     const pieces = retainedPieces ? {

@@ -50,13 +50,17 @@ describe('time to go in Session Work', () => {
             }),
             title: id, word: state,
         });
-        const read = (sample: ReturnType<typeof run>[], paused = false, nowMs = 41 * 60_000) => {
+        const read = (sample: ReturnType<typeof run>[], paused = false, nowMs = 41 * 60_000, helperStart?: number) => {
+            const input = workInput('lead', sample.map(({ run }): WorkPieceSource => ({
+                ref: { kind: 'assignment', runId: run.id, name: run.id },
+                title: run.id, workerRunId: run.id,
+                classification: { state: run.state === 'succeeded' ? 'completed' : 'started' },
+                ...(run.id === 'third' && helperStart !== undefined ? { workerKeys: ['session:earlier'] } : {}),
+            })));
             const projection = projectWork({
-                ...workInput('lead', sample.map(({ run }): WorkPieceSource => ({
-                    ref: { kind: 'assignment', runId: run.id, name: run.id },
-                    title: run.id, workerRunId: run.id,
-                    classification: { state: run.state === 'succeeded' ? 'completed' : 'started' },
-                }))),
+                ...input,
+                reportSessions: input.reportSessions.map(session => session.sessionId === 'earlier'
+                    && helperStart !== undefined ? { ...session, createdAt: helperStart * 60_000 } : session),
                 managedRuns: sample,
             });
             return readWorkMinutesRemaining(readWorkPace(projection, paused), nowMs);
@@ -65,6 +69,7 @@ describe('time to go in Session Work', () => {
         const second = run('second', 'succeeded', 2, 41);
         const active = run('third', 'running', 30);
         expect(read([first, second, active])).toBe(20);
+        expect(read([first, second, active], false, 41 * 60_000, -19)).toBe(30);
         expect(read([first, second, active], false, 81 * 60_000)).toBe(20);
         expect(read([first, second, active], false, 81 * 60_000 + 1)).toBeUndefined();
         expect(read([first, active])).toBeUndefined();

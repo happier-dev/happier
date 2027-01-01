@@ -656,6 +656,7 @@ export type InternalTaskBatchResultV1 = Readonly<{
   observation: Exclude<TriageGetResultV1, { kind: 'present_content_withheld' }>;
   sessionLinks: TriageSourceReadSessionLinksResultV1;
   claim?: Task['attemptBinding'];
+  finishedAtMs?: number;
   hasEarlierWork?: true;
   savedJobLeadSessionId?: string;
   savedLeadSessionId?: string;
@@ -704,8 +705,12 @@ export async function getInternalTasks(inputs: readonly TriageGetInputV1[], cont
       ? byId.get(taskKey(task.readiness.taskId, ownerOf(task, list))) : undefined;
     const { takenBySessionId, hasEarlierWork, savedJobLeadSessionId } = readInternalTaskStatusFacts(task);
     const claim = takenBySessionId === undefined ? undefined : task?.attemptBinding;
+    const finishedAtMs = includeNativeTaskFacts && (task?.state === 'ready_for_review' || task?.state === 'completed')
+      ? task.lastReturned !== undefined ? task.lifecycle?.returned?.occurredAt : task.completedAt
+      : undefined;
     return {
       ...(claim === undefined ? {} : { claim }),
+      ...(finishedAtMs === undefined ? {} : { finishedAtMs }),
       ...(hasEarlierWork === undefined ? {} : { hasEarlierWork }),
       ...(savedJobLeadSessionId === undefined ? {} : { savedJobLeadSessionId }),
       observation: task === undefined

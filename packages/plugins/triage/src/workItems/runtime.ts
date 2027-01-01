@@ -272,6 +272,7 @@ async function readWorkItems(
                     ...(nativeDetail.acceptance?.asked ? { returnToAccept: nativeDetail.acceptance.returnVersion } : {}),
                     ...(nativeDetail.assignedAgent?.sessionId === undefined ? {} : { assigneeSessionId: nativeDetail.assignedAgent.sessionId }),
                 }),
+                ...(nativeRead?.finishedAtMs === undefined ? {} : { finishedAtMs: nativeRead.finishedAtMs }),
                 ...(claim !== undefined ? { claim }
                     : nativeDetail?.earlierResult !== undefined ? { returnedBy: nativeDetail.earlierResult.by } : {}),
                 ...(hasEarlierWork === undefined ? {} : { hasEarlierWork }),

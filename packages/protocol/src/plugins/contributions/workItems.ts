@@ -50,6 +50,8 @@ export const PluginWorkItemV1Schema = lazyZodSchema(() => z.strictObject({
       children: z.readonly(z.array(TaskResourceAddressV1Schema)),
     }))),
     state: z.optional(TodoStateV1Schema),
+    /** The current return time, or the completion time when the Task has no return. */
+    finishedAtMs: TodoItemV1Schema.shape.completedAt,
     readiness: z.optional(asProtocolZod(TodoReadinessV1ProtocolSchema)),
     claim: z.optional(asProtocolZod(TodoClaimAttemptBindingV1ProtocolSchema)),
     /** The worker credited in Session Work when there is no active claim. */

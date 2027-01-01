@@ -31,7 +31,6 @@ type WorkTaskFacts = NonNullable<PluginWorkItemV1['task']>;
 type WorkPieceSteps =
     | (Readonly<{ kind: 'task' }> & NonNullable<WorkTaskFacts['steps']>)
     | Readonly<{ kind: 'workflow'; progress: NonNullable<WorkItem['workflowStepProgress']> }>;
-type WorkPieceRunTiming = Readonly<{ key: string; startedAtMs: number; finishedAtMs?: number }>;
 
 type WorkPiecePicture = Extract<WorkerDeliverableReferenceV1, { kind: 'screenshot' }>;
 
@@ -50,6 +49,7 @@ export type WorkPieceSource = Readonly<{
     workerKeys?: readonly string[];
     workerRunId?: string;
     taskSteps?: WorkTaskFacts['steps'];
+    finishedAtMs?: WorkTaskFacts['finishedAtMs'];
     takenBySessionKey?: string;
     /** Given to this worker, who has not taken it: a name on the piece that says nothing about its state. */
     assignedKey?: string;
@@ -79,7 +79,8 @@ export type WorkPiece = Readonly<{
     phase: WorkPiecePhase | null;
     picture: WorkPiecePicture | null;
     steps?: WorkPieceSteps;
-    runTiming?: WorkPieceRunTiming;
+    firstWorkerStartedAtMs?: number;
+    finish?: Readonly<{ key: string; atMs: number }>;
     /** Why it failed or what it waits for, where everybody on it reports one known cause. */
     cause?: WorkFailureCause;
     heldCount?: number;
@@ -182,6 +183,7 @@ export function projectWorkPieces(
     sources: readonly WorkPieceSource[] | undefined,
     workers: Iterable<WorkItem> | undefined,
     previous?: WorkPieceProjection | null,
+    leadKey?: string,
 ): WorkPieceProjection {
     if (!sources?.length) return EMPTY_WORK_PIECE_PROJECTION;
     const workerByKey = new Map<string, WorkItem>();
@@ -217,9 +219,14 @@ export function projectWorkPieces(
         const active: string[] = [];
         const others: string[] = [];
         let finishedWorkers = 0;
+        let firstWorkerStartedAtMs = Infinity;
         for (const workerKey of assigned) {
             const worker = workerByKey.get(workerKey);
             if (!worker) continue;
+            const startedAtMs = worker.timelineStartedAtMs;
+            if (workerKey !== leadKey && startedAtMs != null && Number.isFinite(startedAtMs)) {
+                firstWorkerStartedAtMs = Math.min(firstWorkerStartedAtMs, startedAtMs);
+            }
             const workerGroup = resolvePieceGroup(readWorkItemGroupInput(worker));
             (workerGroup === 'working' ? active : others).push(workerKey);
             if (workerGroup === 'done' && worker.settled && !isHeldWorker(worker)) finishedWorkers++;
@@ -241,17 +248,21 @@ export function projectWorkPieces(
         const steps: WorkPieceSteps | undefined = source.taskSteps
             ? { kind: 'task', ...source.taskSteps }
             : exactRun?.workflowStepProgress ? { kind: 'workflow', progress: exactRun.workflowStepProgress } : undefined;
-        const startedAtMs = exactRun?.timelineStartedAtMs;
-        const finishedAtMs = exactRun?.timelineEndedAtMs;
-        const runTiming = exactRun && startedAtMs != null && Number.isFinite(startedAtMs) ? {
-            key: exactRun.key, startedAtMs,
-            ...(finishedAtMs != null && Number.isFinite(finishedAtMs) && finishedAtMs > startedAtMs ? { finishedAtMs } : {}),
-        } : undefined;
+        const runStartedAtMs = exactRun?.timelineStartedAtMs;
+        const runEndedAtMs = exactRun?.timelineEndedAtMs;
+        const finishedAtMs = exactRun
+            ? (currentGroup === 'done' || source.finishedAtMs !== undefined)
+                && runStartedAtMs != null && Number.isFinite(runStartedAtMs)
+                && runEndedAtMs != null && Number.isFinite(runEndedAtMs) && runEndedAtMs > runStartedAtMs
+                ? runEndedAtMs : undefined
+            : source.finishedAtMs !== undefined && workerKeys.some(workerKey => workerKey !== leadKey)
+                ? source.finishedAtMs : undefined;
         rows.push({
             kind: 'piece', key, ref: source.ref, title: source.title, group: currentGroup, workerKeys,
             ...(cause ? { cause } : {}),
             ...(steps === undefined ? {} : { steps }),
-            ...(runTiming === undefined ? {} : { runTiming }),
+            ...(firstWorkerStartedAtMs === Infinity ? {} : { firstWorkerStartedAtMs }),
+            ...(finishedAtMs === undefined ? {} : { finish: { key: exactRun?.key ?? key, atMs: finishedAtMs } }),
             ...(source.assignedKey !== undefined && !assigned.has(source.assignedKey) && workerByKey.has(source.assignedKey)
                 ? { assignedKey: source.assignedKey } : {}),
             ...(source.canChoose === undefined ? {} : { canChoose: source.canChoose }),
@@ -319,21 +330,21 @@ type WorkPace = Readonly<{ minutes: number; staleAtMs: number }>;
 export function readWorkPace({ pieces, pieceCounts }: Pick<WorkPieceProjection, 'pieces' | 'pieceCounts'>, paused: boolean): WorkPace | undefined {
     if (paused || !pieceCounts.working) return undefined;
 
-    let firstStart = Infinity;
+    const firstStart = pieces.reduce((earliest, piece) => Math.min(earliest, piece.firstWorkerStartedAtMs ?? Infinity), Infinity);
+    if (firstStart === Infinity) return undefined;
+
     let lastFinish = -Infinity;
     let remaining = 0;
-    const finishedRuns = new Set<string>();
+    const finishedPieces = new Set<string>();
     for (const piece of pieces) {
         if (!isFinishedPiece(piece)) remaining++;
-        const timing = piece.runTiming;
-        if (!timing) continue;
-        firstStart = Math.min(firstStart, timing.startedAtMs);
-        if (piece.group !== 'done' || timing.finishedAtMs === undefined) continue;
-        finishedRuns.add(timing.key);
-        lastFinish = Math.max(lastFinish, timing.finishedAtMs);
+        const finish = piece.finish;
+        if (!finish || finish.atMs < firstStart) continue;
+        finishedPieces.add(finish.key);
+        lastFinish = Math.max(lastFinish, finish.atMs);
     }
-    if (finishedRuns.size < 2) return undefined;
-    const msPerPiece = (lastFinish - firstStart) / finishedRuns.size;
+    if (finishedPieces.size < 2 || lastFinish <= firstStart) return undefined;
+    const msPerPiece = (lastFinish - firstStart) / finishedPieces.size;
     const minutes = remaining * msPerPiece / 60_000;
     const step = minutes < 10 ? 1 : minutes <= 60 ? 5 : 30;
     return {
