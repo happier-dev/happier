@@ -995,6 +995,11 @@ describe("Automation Event stored-definition projection", () => {
             where: { id: "automation-0004" },
             data: { enabled: false },
         });
+        // Switching a trigger off raises its revision; its checkpoint still belongs to it.
+        await db.automationTrigger.update({
+            where: { id: triggerId(6) },
+            data: { enabled: false, revision: { increment: 1 } },
+        });
         await db.automationRun.create({
             data: {
                 id: "run-retains-soft-deleted-automation",

@@ -1,3 +1,4 @@
+import { createInMemoryAccountCollection } from '@happier-dev/plugin-sdk/collections';
 import { createPluginHttpFixture, createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { describe, expect, it, vi } from 'vitest';
 import { AutomationEventAdmitInputV1Schema, AutomationEventSourcesListInputV1Schema } from '@happier-dev/protocol/automations/automationActionSpecsV1';
@@ -1349,6 +1350,50 @@ describe('GitHub Automation Event checkpointed-pull observer', () => {
     await run();
     expect(send).toHaveBeenCalledTimes(2 * initialKeys.length);
     expect(checkpoints.put).toHaveBeenCalledTimes(puts);
+  });
+
+  it('delivers a waiting deployment after the source lost its saved checkpoint row', async () => {
+    const base = definition({ automationId: 'deployments-resumed', sourceSelectorId: sourceSelectorA,
+      eventLocalId: 'automation/deployment-review-v1' });
+    const source: SourceDefinition = { ...base, sourceInstanceId: 'github:repository:77:deployment-review',
+      sourceConfig: { ...base.sourceConfig as Readonly<Record<string, JsonValue>>, deploymentReview: { monitoringMachineId: 'machine-1' } } };
+    // The real Collection rule: a deleted row refuses an 'absent' write.
+    const { collection, control } = createInMemoryAccountCollection({
+      definition: GITHUB_AUTOMATION_EVENT_CHECKPOINT_COLLECTION, pluginId: GITHUB_PLUGIN_ID });
+    const rowId = checkpointRow({ automationId: source.automationId, sourceSelectorId: sourceSelectorA,
+      eventLocalId: 'automation/deployment-review-v1' }).id;
+    const admissions: AutomationEventAdmitInput[] = [];
+    const actions = { execute: vi.fn(async (action: string, input: unknown) => {
+      if (action === 'automation.event.sources.list') return sourceListResult(input, '7', [source]);
+      if (action === 'automation.event.source.status.report') return {};
+      if (action !== 'automation.event.admit') throw new Error(`Unexpected Action ${action}`);
+      admissions.push(AutomationEventAdmitInputV1Schema.parse(input));
+      return { results: [{ kind: 'admitted', runId: 'run-github-observation', checkpointSafe: true }] };
+    }) };
+    const http = createPluginHttpFixture({ request: async request => ({ status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify(
+      request.url.includes('/pending_deployments') ? [{ environment: { id: 42, name: 'production' }, current_user_can_approve: true }]
+        : request.url.includes('?') ? { total_count: 1, workflow_runs: [{ id: 81 }] }
+          : { id: 81, run_attempt: 1, repository: { id: 77, full_name: 'acme/widgets' } },
+    )) }) });
+    const manifest = { contributes: { ui: {
+      views: [{ id: 'deployment-review', container: 'appPage', target: { kind: 'app' }, renderer: 'review', title: 'Deployment review' }],
+      renderers: [{ id: 'review', kind: 'reactNative', artifact: 'github-forge-native' }],
+    } } } as const;
+    const run = async () => {
+      const observer = createGithubAutomationEventCheckpointedPullObserver({ now: () => 2000, manifest });
+      await observer.runCycle(sourceAttemptContext(observer, observerBackgroundContext({ actions,
+        collection: collection as unknown as CheckpointCollection, http,
+        notifications: { send: vi.fn(async () => ({ deliveries: [], replayed: false })) } })));
+    };
+    await run();
+    expect(admissions).toHaveLength(1);
+    control.tombstone(rowId);
+    expect(control.inspect(rowId)).toMatchObject({ deleted: true });
+
+    await run();
+
+    expect(admissions).toHaveLength(2);
+    expect(control.inspect(rowId)).toMatchObject({ deleted: false });
   });
 
   it('shares one advancing-clock receipt across checks consumers of the same provider read', async () => {

@@ -19,6 +19,7 @@ import {
   PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1,
   requirePluginCollectionBatchWrites,
   type PluginCollectionRow,
+  type PluginAccountCollectionForDefinition,
 } from '@happier-dev/plugin-sdk/collections';
 import { readTriageResponseHeaderV1 } from '@happier-dev/triage-protocol/v1';
 
@@ -485,6 +486,28 @@ function isCollectionCurrentnessConflict(error: unknown): boolean {
   return isPluginError(error) && error.code === 'plugin_collection_conflict';
 }
 
+/**
+ * Saves one checkpoint row. A deleted row keeps its revision and refuses an
+ * `absent` write, so a source that comes back is written once against exactly
+ * that deleted revision; a live row still wins as an ordinary conflict.
+ */
+async function putCheckpointRow(
+  collection: PluginAccountCollectionForDefinition<typeof GITHUB_AUTOMATION_EVENT_CHECKPOINT_COLLECTION>,
+  value: GithubAutomationEventCheckpointRowV1,
+  options: Readonly<{ expectedRevision: number | 'absent'; signal: AbortSignal }>,
+) {
+  try {
+    return await collection.put(value, options);
+  } catch (error) {
+    options.signal.throwIfAborted();
+    if (options.expectedRevision !== 'absent' || !isCollectionCurrentnessConflict(error) || typeof collection.batch !== 'function') throw error;
+    const refused = await collection.batch([{ kind: 'put', value, expectedRevision: 'absent' }], { signal: options.signal });
+    const deleted = refused.status === 'conflict' ? refused.conflicts[0] : undefined;
+    if (deleted?.deleted !== true || deleted.revision === null) throw error;
+    return await collection.put(value, { expectedRevision: deleted.revision, signal: options.signal });
+  }
+}
+
 function readCheckpointRetirementCandidate(
   row: StoredCheckpointRowV1,
 ): Readonly<{
@@ -725,7 +748,7 @@ export async function replaceGithubAutomationEventHistoryGapWithBaseline(input: 
   }
   input.context.signal.throwIfAborted();
   try {
-    await collection.put(createCheckpointRow({
+    await putCheckpointRow(collection, createCheckpointRow({
       source,
       cursor: baseline,
       lastContiguousOccurrenceId: null,
@@ -1256,7 +1279,7 @@ async function runObservedSource(input: Readonly<{
           if (!(await input.isDefinitionCurrent())) return sourceCycleResult(input.sourceKey, addDelay(observedAtMs, input.retryDelayMs));
           // Persist only retry evidence, not a new pending-state authority. The
           // settled facts stay in `pending`; every retry still reads GitHub.
-          const prepared = await collection.put(createGithubAutomationEventCheckpointRowV1({ ...checkpointBase,
+          const prepared = await putCheckpointRow(collection, createGithubAutomationEventCheckpointRowV1({ ...checkpointBase,
             cursor: { ...priorCursor, kind: 'deploymentReview', v: 1, pending: previous,
               observation: { id: observationId, factsKey, occurredAtMs } }, lastContiguousOccurrenceId: lastOccurrence,
           }), { expectedRevision: checkpointRevision, signal: input.context.signal });
@@ -1290,7 +1313,7 @@ async function runObservedSource(input: Readonly<{
           if (!retained || current !== previous || priorObservation !== undefined
             || observation.cursor.waitingPages !== priorCursor?.waitingPages
             || retained.payload.lastEvaluatedTriggerRevision !== source.definition.triggerRevision) {
-            await collection.put(createGithubAutomationEventCheckpointRowV1({ ...checkpointBase,
+            await putCheckpointRow(collection, createGithubAutomationEventCheckpointRowV1({ ...checkpointBase,
               cursor: observation.cursor, lastContiguousOccurrenceId: lastOccurrence,
             }), { expectedRevision: checkpointRevision, signal: input.context.signal });
           }
@@ -1322,7 +1345,7 @@ async function runObservedSource(input: Readonly<{
         context: input.context, definitions: [input.source.definition], observations, complete: true, isCurrent: input.isDefinitionCurrent,
         save: async () => {
           if (!changed && previous?.payload.lastEvaluatedTriggerRevision === source.definition.triggerRevision) return;
-          await collection.put(createGithubAutomationEventCheckpointRowV1({
+          await putCheckpointRow(collection, createGithubAutomationEventCheckpointRowV1({
             checkpointRowId: rowId, automationId: source.definition.automationId, triggerId: source.definition.triggerId,
             eventRef: source.definition.eventRef, sourceSelectorId: source.definition.sourceSelectorId,
             sourceInstanceId: source.definition.sourceInstanceId, sourceContractVersion: source.definition.sourceContractVersion,
@@ -1385,7 +1408,7 @@ async function runObservedSource(input: Readonly<{
       });
       const disposition = await processCheckpointedPluginEventAttemptV1({
         context: input.context, definitions: [input.source.definition], observations: [], complete: true, isCurrent: input.isDefinitionCurrent,
-        save: async () => { await collection.put(createCheckpointRow({
+        save: async () => { await putCheckpointRow(collection, createCheckpointRow({
           source: input.source, cursor: baseline, lastContiguousOccurrenceId: null,
           baseline: { kind: 'currentHead', establishedAt: observedAtMs },
         }), { expectedRevision: 'absent', signal: input.context.signal }); },

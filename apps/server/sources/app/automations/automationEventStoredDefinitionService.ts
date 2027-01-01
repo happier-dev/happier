@@ -330,16 +330,16 @@ function shouldRetireCheckpoint(params: Readonly<{
     if (trigger.deletedAt !== null || trigger.automation.deletedAt !== null) {
         return true;
     }
+    const disabled = !trigger.automation.enabled || !trigger.enabled;
+    // Pausing raises the trigger's own revision, so a disabled one is recognized without it.
     const identityMatches = trigger.automationId === candidate.automationId
-        && trigger.revision === candidate.triggerRevision
+        && (disabled || trigger.revision === candidate.triggerRevision)
         && trigger.kind === "pluginEvent"
         && trigger.eventPluginId === params.caller.pluginId
         && trigger.eventLocalId === candidate.eventRef.localId
         && trigger.sourceSelectorId === candidate.sourceSelectorId
         && trigger.sourceContractVersion === candidate.sourceContractVersion;
-    if (!identityMatches) return true;
-    if (!trigger.automation.enabled || !trigger.enabled) return false;
-    return false;
+    return !identityMatches;
 }
 
 async function classifyCheckpointRetirementsTx(params: Readonly<{
