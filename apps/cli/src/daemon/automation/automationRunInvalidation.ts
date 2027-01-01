@@ -35,6 +35,8 @@ function getAutomationRunInvalidation(update: Update): AutomationRunInvalidation
     };
   }
   if (body.t === 'automation-run-state-changed') {
+    // Initial admission predates every claim, even when its lifecycle event arrives late.
+    if (body.previousState === null && body.currentState === 'queued') return null;
     return {
       runId: body.runId,
       state: body.currentState,
