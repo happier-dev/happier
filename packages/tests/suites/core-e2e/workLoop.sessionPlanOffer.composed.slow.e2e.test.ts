@@ -78,6 +78,7 @@ for (const mode of ['plain', 'e2ee'] as const) {
           import('../../../../apps/ui/sources/utils/sessions/deriveTranscriptInteraction'),
           import('../../../../apps/ui/sources/sync/domains/state/storage'),
         ]);
+      const isEnabled = (node: { props: { accessibilityState?: { disabled?: boolean } } }) => node.props.accessibilityState?.disabled !== true;
       const renderOffer = (message: Message, serverId: string) => renderMountedCurrentUiContext(createElement(StructuredMessageBlock, {
         message, sessionId, serverId, onJumpToAnchor: () => undefined,
         interaction: deriveTranscriptInteractionFromSession(storage.getState().sessions[sessionId]),
@@ -124,7 +125,7 @@ for (const mode of ['plain', 'e2ee'] as const) {
       expect(continuing.offer.begunParts).toEqual([{ taskId: 'events', title: 'Handle keyboard events' }]);
       const shown = await renderOffer(continuing.message, ui.serverId);
       cleanups.push(() => shown.unmount());
-      await waitFor(() => shown.findAllHostsByTestId('plan-card-wait').some(node => node.props.accessibilityState?.disabled !== true),
+      await waitFor(() => shown.findAllHostsByTestId('plan-card-wait').some(isEnabled),
         { context: 'continuing card enables Wait for me' });
       await shown.pressByTestIdAsync('plan-card-wait');
       let waiting: ReturnType<typeof offerFrom>;
@@ -135,7 +136,7 @@ for (const mode of ['plain', 'e2ee'] as const) {
       cleanups.pop();
       const card = await renderOffer(waiting.message, ui.serverId);
       cleanups.push(() => card.unmount());
-      await waitFor(() => card.findAllHostsByTestId('plan-card-start').some(node => node.props.accessibilityState?.disabled !== true),
+      await waitFor(() => card.findAllHostsByTestId('plan-card-start').some(isEnabled),
         { context: 'waiting card enables Start' });
       await card.pressByTestIdAsync('plan-card-start');
 
