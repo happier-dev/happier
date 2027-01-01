@@ -177,7 +177,7 @@ export const ReviewTryItOutline = React.memo(function ReviewTryItOutline(props: 
   </View>;
 });
 
-export function tryItExpectationTitle(expectation: Pick<TryItExpectation, 'title' | 'row'>): string {
+export function tryItExpectationTitle(expectation: Readonly<{ title: string; row?: string }>): string {
   return joinHappierFacts(expectation.title, expectation.row);
 }
 
