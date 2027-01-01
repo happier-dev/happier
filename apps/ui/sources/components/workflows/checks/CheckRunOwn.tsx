@@ -20,7 +20,7 @@ import { Text } from '@/components/ui/text/Text';
 import { isWorkflowChoiceInput, isWorkflowHostBoundInput, isWorkflowPersonInput, resolveWorkflowInputTitle } from '@/components/workflows/presentation/workflowBuiltinInputPresentation';
 import { BesideField, BesideSelect, type TriggerWorkflowOption } from '@/components/workflows/triggers/TriggerPopover';
 import { WorkflowCheckoutField } from '@/components/workflows/editor/WorkflowCheckoutValue';
-import { useProjectScriptChoices, WorkflowProjectScriptField, type ProjectScriptChoices } from '@/components/workflows/editor/WorkflowProjectScriptValue';
+import { isProjectScriptGone, useProjectScriptChoices, WorkflowProjectScriptField, type ProjectScriptChoices } from '@/components/workflows/editor/WorkflowProjectScriptValue';
 import { usePromptStackDocuments } from '@/components/settings/prompts/stacks/usePromptStackDocuments';
 import { useTriggerThenOptions, useTriggerWorkflowDefinition } from '@/components/workflows/triggers/useTriggerThenOptions';
 import { describeAccountWorkflowLibraryRecord } from '@/components/workflows/library/workflowLibraryCollection';
@@ -189,7 +189,7 @@ export function useCheckRunOwn(props: Readonly<{
     // Only a list that was read to its end says that something isn't there.
     const gone = own && status === 'failed' ? t('viewChecks.ownGone')
         : saved?.kind === 'prompt' && prompts.status === 'ready' && !prompt ? t('viewChecks.promptGone')
-            : script?.name && !scripts.unavailable && scripts.choices && !scripts.choices.some(({ selection }) => selection.kind === 'named' && selection.name === script.name) ? t('viewChecks.scriptGone') : null;
+            : script?.name && isProjectScriptGone(scripts, { kind: 'named', name: script.name }) ? t('viewChecks.scriptGone') : null;
     const agent = saved?.kind === 'prompt' ? saved.step.execution : undefined;
     const onSaved = (next: CheckSavedResponse) => { if (props.onSaved(next)) setStarted(null); };
     const handedOver = saved && 'crossingInputs' in saved ? saved.crossingInputs : HANDED_OVER;

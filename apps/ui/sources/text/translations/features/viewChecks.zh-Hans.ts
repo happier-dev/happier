@@ -67,7 +67,7 @@ export const viewChecks = createViewCheckTranslations({
     scripts: '脚本',
     needsProject: '选择脚本所在的项目',
     needsScript: '选择脚本',
-    scriptGone: '这个脚本已不在项目中。',
+    scriptGone: '这个脚本不在项目中。',
     promptGone: '这个提示词已不存在，或者你无法打开它。',
     promptsFailed: '无法加载你的提示词',
     scriptGets: ({ names, variable }) => `它可以在 ${variable} 中找到 ${names}。`,

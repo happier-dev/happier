@@ -874,7 +874,7 @@ it.each([
     ['home-own', /comes in the same entry.*Orders now.*The number.*Limit.*Your limit/su], ['home-own-sealed', /What it returns stands with the check/u],
     ['page-crossing-own', /Marketing report is done.*Orders fell on Tuesday.*See what it returned/su],
     ['inbox-own', /Marketing report is done.*Orders fell on Tuesday/su],
-    ['own-script', /orders:report.*It finds value, limit, period, view in/su], ['own-script-gone', /This script isn\u2019t in the Project any more/u],
+    ['own-script', /orders:report.*It finds value, limit, period, view in/su], ['own-script-gone', /This script isn\u2019t in the Project/u],
     ['own-prompt', /Why did it drop\?.*The Agent also gets/su], ['own-prompt-gone', /This prompt isn\u2019t there any more/u],
     ['own-prompt-no-agent', /Choose the Agent that looks into it/u],
     ['home-own-script', /orders:report.*Starts when/su], ['home-own-prompt', /Why did it drop\?.*Starts when/su],
@@ -960,7 +960,7 @@ it('runs a script of a Project at a crossing, shows it again, takes another one,
 
     names = ['orders:report'];
     await open();
-    await app.until(() => app.find('view-check.own.gone')?.textContent?.includes('This script isn\u2019t in the Project any more.'));
+    await app.until(() => app.find('view-check.own.gone')?.textContent?.includes('This script isn\u2019t in the Project.'));
     expect(blocked()).toBe(true);
 });
 

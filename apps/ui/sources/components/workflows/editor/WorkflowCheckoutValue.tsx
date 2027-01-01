@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { View } from 'react-native';
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { WorkspaceAddressV1Schema } from '@happier-dev/protocol/workspaces/workspaceRefV1';
@@ -14,6 +15,7 @@ import { t } from '@/text';
 import { formatPathRelativeToHome } from '@/utils/sessions/formatPathRelativeToHome';
 
 import { useWorkflowAccountLifetime } from '../workflowAccountScope';
+import { workflowEditorStyles } from './workflowEditorStyles';
 import { WorkflowLiteralInput } from './WorkflowStepDataEditor';
 
 /** The checkout a step names, where it is only read. */
@@ -47,8 +49,10 @@ export function WorkflowCheckoutField(props: Readonly<{
 
     const address = WorkspaceAddressV1Schema.safeParse(value).data;
     if (checkouts.length === 0 && !loading && props.machineId === undefined) return (
-        <WorkflowLiteralInput rowId={`${props.testID}-input-0`} value={value}
-            displayLabel={address === undefined ? null : nameCheckout(address)} onChange={props.onChange} />
+        <View style={workflowEditorStyles.metaRow}>
+            <WorkflowLiteralInput rowId={`${props.testID}-input-0`} value={value}
+                displayLabel={address === undefined ? null : nameCheckout(address)} onChange={props.onChange} />
+        </View>
     );
     const savedKey = address !== undefined ? projectDefinitionInspectionKey(address) : value === '' ? null : JSON.stringify(value);
     return (

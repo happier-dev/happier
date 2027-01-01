@@ -34,6 +34,7 @@ afterAll(() => executorBridge.dispose());
 const { storage } = await import('@/sync/domains/state/storage');
 const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
 const { WorkflowActionBlockEditor } = await import('./WorkflowActionBlockEditor');
+const { t } = await import('@/text');
 const { buildWorkflowDefinitionCandidate, buildWorkflowEditorDraftFromDefinition } = await import('@/sync/domains/workflows/workflowAuthoring');
 const { createWorkflowDefinitionFixture } = await import('@/dev/testkit/fixtures/workflowRunFixtures');
 
@@ -105,7 +106,8 @@ async function openStep(input: WorkflowActionLeafV1['input']) {
     const checkoutMenu = () => screen.findAllByType(DropdownMenu).find(node => node.props.testID === CHECKOUT_MENU);
     const titles = () => (menu()?.props.items as readonly { title: string }[] | undefined)?.map(item => item.title);
     const typed = () => screen.findAllByType(TextInput).find(node => node.props.testID === `${FIELD}-input-0-literal`);
-    return { screen, menu, checkoutMenu, titles, typed, onChange,
+    const notFound = () => { const line = screen.findByTestId(`${FIELD}-gone`); return line ? screen.getTextContent(line) : null; };
+    return { screen, menu, checkoutMenu, titles, typed, notFound, onChange,
         savedStep: () => buildWorkflowDefinitionCandidate({ ...draft, blocks: [saved] }).blocks[0] };
 }
 
@@ -176,13 +178,30 @@ it.each(['unreadable project', 'Checkout from an input'] as const)('takes a type
     expect(step.typed()!.props.value).toBe('test');
 });
 
-it('keeps a saved name the project no longer has', async () => {
+// A step written before there was a list holds the bare words instead of a selection.
+it.each([['a name', named('old:seed')], ['bare words', { kind: 'literal', value: 'old:seed' }]] as const)(
+    'keeps what was saved and says the project does not have it, until another is chosen: %s', async (_saved, selection) => {
     answerProjects();
-    const step = await openStep({ workspace: checkout('checkout-a', '/repo'), selection: named('old:seed') });
+    const step = await openStep({ workspace: checkout('checkout-a', '/repo'), selection });
     await vi.waitFor(() => expect(step.titles()).toEqual(['old:seed', 'db:reset']));
     expect(step.menu()!.props.selectedId).toBe('script:old:seed');
+    expect(step.notFound()).toBe(t('viewChecks.scriptGone'));
     expect(step.onChange).not.toHaveBeenCalled();
-    expect(step.savedStep()).toMatchObject({ input: { selection: named('old:seed') } });
+    expect(step.savedStep()).toMatchObject({ input: { selection } });
+    await chooseDropdownMenuItem(step.screen, MENU, 'script:db:reset');
+    expect(step.savedStep()).toMatchObject({ input: { selection: named('db:reset') } });
+    expect(step.notFound()).toBeNull();
+});
+
+it('says a saved name is not in a project without scripts, and nothing where the project cannot be read', async () => {
+    answerProjects({ withoutManifest: true });
+    const empty = await openStep({ workspace: checkout('checkout-a', '/repo'), selection: named('old:seed') });
+    await vi.waitFor(() => expect(empty.notFound()).toBe(t('viewChecks.scriptGone')));
+    expect(empty.typed()!.props.value).toBe('old:seed');
+    homes.answer(homeId, 'POST /v1/actions/projects.inspect', { status: 503, body: { error: 'unavailable' } });
+    const unread = await openStep({ workspace: checkout('checkout-b', '/other'), selection: named('old:seed') });
+    await vi.waitFor(() => expect(unread.typed()?.props.value).toBe('old:seed'));
+    expect(unread.notFound()).toBeNull();
 });
 
 it.each([
@@ -201,6 +220,8 @@ it('lists a script chosen from the project\'s own files by its name', async () =
     const selection = { kind: 'native', source: { kind: 'native', tool: 'package_script', file: 'package.json', target: 'test' } };
     const step = await openStep({ workspace: checkout('checkout-a', '/repo'), selection: { kind: 'literal', value: selection } });
     await vi.waitFor(() => expect(step.titles()).toEqual(['package.json#test', 'db:reset']));
+    // Files are read only in part, so one that isn't listed can still be there.
+    expect(step.notFound()).toBeNull();
     expect(step.onChange).not.toHaveBeenCalled();
 });
 

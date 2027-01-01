@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { View } from 'react-native';
 import { ProjectScriptSelectionV1Schema } from '@happier-dev/protocol/actions/projectScriptRunInputV1';
 import { inputOptionValueKey } from '@happier-dev/protocol/inputs';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
@@ -8,6 +9,7 @@ import { WorkspaceAddressV1Schema } from '@happier-dev/protocol/workspaces/works
 import { describeProjectCommandSource, readProjectScriptName } from '@/components/projects/projectSetup/projectScriptPresentation';
 import type { AuthoringComposerScope } from '@/components/sessions/authoring/ScopedAuthoringComposer';
 import { ValueFieldSelect } from '@/components/ui/forms/ValueFieldSelect';
+import { Text } from '@/components/ui/text/Text';
 import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
 import { t } from '@/text';
 
@@ -15,6 +17,7 @@ import type { SuitePlace } from '../suite/suiteStartingStateSources';
 import { useSuiteRead } from '../suite/useSuiteRead';
 import { useSuiteStartingStateSources } from '../suite/useSuiteStartingStateSources';
 import { useWorkflowAccountLifetime } from '../workflowAccountScope';
+import { workflowEditorStyles } from './workflowEditorStyles';
 import { WorkflowLiteralInput } from './WorkflowStepDataEditor';
 
 const isUnset = (binding: WorkflowActionFieldBindingV1 | undefined) =>
@@ -63,6 +66,19 @@ export function useProjectScriptChoices(place: SuitePlace | null, namedOnly = fa
     return { choices, unavailable: sources === null || scripts.error !== null, workspace: sources?.context.workspace };
 }
 
+/** The choice a saved value stands for, or null while nothing is saved. Words typed before there was a list count as a name. */
+function savedScriptId(value: unknown): string | null {
+    const selection = ProjectScriptSelectionV1Schema.safeParse(value).data;
+    if (selection) return scriptId(selection);
+    return value === '' ? null : `script:${typeof value === 'string' ? value : JSON.stringify(value)}`;
+}
+
+/** Whether the project was read and doesn't have the saved script. Its files are found only in part, so one chosen from a file never counts as gone. */
+export function isProjectScriptGone({ choices, unavailable }: ProjectScriptChoices, value: unknown): boolean {
+    const id = savedScriptId(value);
+    return !unavailable && choices !== null && id !== null && !id.startsWith('native:') && !choices.some(choice => choice.id === id);
+}
+
 type WorkflowProjectScriptValueProps = Readonly<{
     value: unknown;
     checkout: WorkflowActionFieldBindingV1 | undefined;
@@ -73,13 +89,18 @@ type WorkflowProjectScriptValueProps = Readonly<{
     testID: string;
 }>;
 
-/** Chooses one of the project's scripts; where no project can be read, its name is typed. */
+/** Chooses one of the project's scripts; where no project can be read, its name is typed. A saved one the project doesn't have stays and is named so. */
 export function WorkflowProjectScriptValue(props: WorkflowProjectScriptValueProps): React.ReactElement {
     const editorLifetime = useWorkflowAccountLifetime();
     const activeLifetime = useActiveServerAccountScopeLifetime(editorLifetime === undefined);
     const lifetime = editorLifetime === undefined ? activeLifetime : editorLifetime;
     const scripts = useProjectScriptChoices(readStepPlace(props.checkout, props.composerScope, lifetime?.scope.serverId));
-    return <WorkflowProjectScriptField {...props} scripts={scripts} />;
+    return <>
+        <WorkflowProjectScriptField {...props} scripts={scripts} />
+        {isProjectScriptGone(scripts, props.value) ? <View style={workflowEditorStyles.actionFieldNoteLine}>
+            <Text testID={`${props.testID}-gone`} style={workflowEditorStyles.issueText}>{t('viewChecks.scriptGone')}</Text>
+        </View> : null}
+    </>;
 }
 
 /** The same field over scripts its host reads, because the host also says what is missing. */
@@ -97,18 +118,21 @@ export function WorkflowProjectScriptField(props: Omit<WorkflowProjectScriptValu
     const saved = fromFile ? value as JsonValue : savedName ?? value as JsonValue;
 
     if (scripts.unavailable || (!props.listedOnly && scripts.choices?.length === 0)) return (
-        <WorkflowLiteralInput rowId={`${props.testID}-input-0`} value={saved} displayLabel={savedName} onChange={next => onChange({
-            // A name is what people type; a whole selection can still be written as it is stored.
-            selection: next === '' || (typeof next === 'object' && next !== null) ? next : { kind: 'named', name: String(next) },
-        })} />
+        // The input takes the free width of a row; in a column it would grow as tall instead.
+        <View style={workflowEditorStyles.metaRow}>
+            <WorkflowLiteralInput rowId={`${props.testID}-input-0`} value={saved} displayLabel={savedName} onChange={next => onChange({
+                // A name is what people type; a whole selection can still be written as it is stored.
+                selection: next === '' || (typeof next === 'object' && next !== null) ? next : { kind: 'named', name: String(next) },
+            })} />
+        </View>
     );
     const savedText = savedName ?? (typeof saved === 'string' ? saved : JSON.stringify(saved));
-    const selectedId = selection ? scriptId(selection) : savedText === '' ? null : `script:${savedText}`;
+    const selectedId = savedScriptId(value);
     const listed = choices.some(choice => choice.id === selectedId);
     return (
         <ValueFieldSelect testID={`${props.testID}-script`} label={props.label} fill placeholder={t('common.choose')} searchPlaceholder={t('common.search')}
             selectedId={selectedId}
-            invalid={!fromFile && scripts.choices !== null && selectedId !== null && !listed}
+            invalid={isProjectScriptGone(scripts, value)}
             emptyLabel={scripts.choices === null ? null : undefined}
             footerNote={scripts.choices === null ? { icon: 'clock', text: t('common.loading') } : undefined}
             items={selectedId === null || listed ? choices : [{ id: selectedId, title: savedText }, ...choices]}

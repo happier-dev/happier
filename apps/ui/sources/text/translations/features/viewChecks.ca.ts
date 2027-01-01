@@ -67,7 +67,7 @@ export const viewChecks = createViewCheckTranslations({
     scripts: 'Scripts',
     needsProject: 'Tria el projecte de l’script',
     needsScript: 'Tria l’script',
-    scriptGone: 'Aquest script ja no és al projecte.',
+    scriptGone: 'Aquest script no és al projecte.',
     promptGone: 'Aquest prompt ja no hi és, o no el pots obrir.',
     promptsFailed: 'No s’han pogut carregar els teus prompts',
     scriptGets: ({ names, variable }) => `Troba ${names} a ${variable}.`,
