@@ -31,7 +31,7 @@ export function readWorkflowSessionStartupRefusal(error: unknown): Extract<Sessi
     ...('agentId' in details ? { agentId: details.agentId } : {}) });
 }
 
-/** Native classification stays at its producer; recovery metadata stays content-free. */
+/** Decode the creator’s refusal for both live and recovered Workflow steps. */
 function workflowSessionStartupRefusalError(
   refusal: Extract<SessionSpawnNewResultV1, { type: 'error' }>, occurredAt: number,
 ): WorkflowSessionCompositionError {
@@ -62,12 +62,19 @@ function workflowSessionStartupRefusalError(
   const runtimeIssueV1 = projectSessionRuntimeIssueMetadataV1({ v: 1, scope: 'primary_session', status: 'failed',
     code, source: failureCause.failureReason === 'usage_limit' ? 'usage_limit' : 'unknown', occurredAt, failureCause,
     ...('agentId' in refusal && refusal.agentId ? { agentId: refusal.agentId } : {}) });
+  // The Session creator has already projected the explanation for the requester.
+  const diagnostic = launch && ((launch.failureCause?.failureReason === 'unclassified_provider_error'
+      && launch.failureCause.providerErrorMessage) || launch.spawnFailure || launch.childExit)
+    ? launch.message : undefined;
   const message = launch?.code === 'acp_permission_intent_unsupported' ? launch.message
     : launch?.spawnFailure?.errno === WINDOWS_TERMINAL_ACCESS_FAILURE.spawnFailure.errno
-      ? WINDOWS_TERMINAL_ACCESS_FAILURE.errorMessage : code;
+      ? WINDOWS_TERMINAL_ACCESS_FAILURE.errorMessage : diagnostic ?? code;
+  const runtimeIssue = diagnostic && runtimeIssueV1.failureCause
+    ? { ...runtimeIssueV1, failureCause: { ...runtimeIssueV1.failureCause, providerErrorMessage: message } }
+    : runtimeIssueV1;
   const details = provider?.missingPresetSecret
     ? { code: 'provider_secret_missing' as const, missingPresetSecret: provider.missingPresetSecret } : undefined;
-  return new WorkflowSessionCompositionError(code, message, details, undefined, runtimeIssueV1, actionFailureCause);
+  return new WorkflowSessionCompositionError(code, message, details, undefined, runtimeIssue, actionFailureCause);
 }
 
 /** Both live observation and cold recovery consume the original operation's typed result. */

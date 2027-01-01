@@ -682,6 +682,7 @@ export async function observeWorkflowSessionInputResult(params: Readonly<{
     observeReply: params.observeReply !== false,
     observePublisherLoss: params.observeReply !== false,
     includeFirstAssistantText: true,
+    includeStartupFailureMessage: true,
     ...(params.observeThroughHomeReplyWait ? { observeThroughHomeReplyWait: true,
       ...(resolvedSessionTarget?.accountEncryptionCurrentness !== null ? { reconnectAfterHeldReply: true } : {}) } : {}),
     observation,
@@ -702,5 +703,19 @@ export async function observeWorkflowSessionInputResult(params: Readonly<{
     if (timedOut()) return timeout;
     throw error;
   });
-  return timedOut() && (!observed.ok || observed.result.kind === 'pending') ? timeout : observed;
+  if (timedOut() && (!observed.ok || observed.result.kind === 'pending')) return timeout;
+  if (!observed.ok || !observed.startupFailureMessage) return observed;
+  const { result, startupFailureMessage } = observed;
+  const carryStartupReason = (issue: SessionRuntimeIssueV1 | undefined): SessionRuntimeIssueV1 | undefined =>
+    issue?.failureCause?.failureReason === 'unclassified_provider_error'
+      ? { ...issue, failureCause: { ...issue.failureCause, providerErrorMessage: startupFailureMessage } } : issue;
+  if (result.kind === 'failed') {
+    return { ...observed, result: { ...result, runtimeIssueV1: carryStartupReason(result.runtimeIssueV1) } };
+  }
+  if (result.kind === 'fulfilled' && result.outcome.kind === 'failed') {
+    return { ...observed, replyOutcome: observed.replyOutcome ?? result.outcome, result: { ...result, outcome: {
+      ...result.outcome, runtimeIssueV1: carryStartupReason(result.outcome.runtimeIssueV1),
+    } } };
+  }
+  return observed;
 }

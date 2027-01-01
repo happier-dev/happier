@@ -5,6 +5,27 @@ import { resolveSessionSpawnIsolation } from '@/session/creation/resolveSessionS
 import { projectSessionSpawnFailure } from '@/session/creation/projectSessionSpawnFailure';
 import { readWorkflowSessionStartupError } from './workflowSessionStartupFailure';
 
+import { WorkflowSessionCompositionError } from './workflowConversation';
+import { projectWorkflowRuntimeIssueFact } from './production';
+
+it('preserves the startup explanation in the Workflow content and strips it from runtime metadata', () => {
+ const message = 'Agent startup failed: spawn ENOENT';
+ const result = projectSessionSpawnFailure({ errorCode: 'SPAWN_FAILED', errorMessage: message,
+  errorDetail: { kind: 'launch_error', code: 'spawn_failed', message,
+   failureCause: { phase: 'client_start', failureReason: 'unclassified_provider_error', providerErrorCode: 'ENOENT',
+    providerErrorMessage: 'spawn ENOENT' } } });
+ const failure = readWorkflowSessionStartupError({ version: 1, operationId: 'op', revision: 1,
+  actionId: 'session.spawn_new', state: 'failed', scope: { accountId: 'a', machineId: 'm' }, title: 'Spawn',
+  createdAt: 1, settledAt: 2, cancellation: 'supported', result });
+ expect(failure).toBeInstanceOf(WorkflowSessionCompositionError);
+ if (!(failure instanceof WorkflowSessionCompositionError) || !failure.runtimeIssueV1) throw failure;
+
+ const fact = projectWorkflowRuntimeIssueFact(failure.runtimeIssueV1, failure.message === failure.code ? undefined : failure.message);
+ expect(fact.reasonMessage).toBe(message);
+ expect(fact.runtimeIssueV1.failureCause).toMatchObject({ phase: 'client_start', providerErrorCode: 'ENOENT' });
+ expect(fact.runtimeIssueV1.failureCause).not.toHaveProperty('providerErrorMessage');
+});
+
 it('keeps the Windows Terminal launch refusal when the Workflow reads the Session result', () => {
  const message = 'Windows could not start Windows Terminal: the file cannot be accessed by the system.';
  const result = projectSessionSpawnFailure({ errorCode: 'SPAWN_FAILED', errorMessage: message,

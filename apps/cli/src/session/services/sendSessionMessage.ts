@@ -1554,7 +1554,9 @@ function openHomeReplyWaitEventSource(params: Readonly<{
  * input's terminal transcript evidence. It never enqueues or redispatches a
  * prompt, so callers can safely retry after a daemon restart or wait budget.
  */
-export function waitForSessionInputResult(params: WaitForSessionInputResultParams & { observeReply: true }): Promise<WaitForSessionInputReplyResult>;
+export function waitForSessionInputResult(params: WaitForSessionInputResultParams & (
+  { observeReply: true } | { includeStartupFailureMessage: true }
+)): Promise<WaitForSessionInputReplyResult>;
 export function waitForSessionInputResult(params: WaitForSessionInputResultParams): Promise<WaitForSessionInputResult>;
 export async function waitForSessionInputResult(params: WaitForSessionInputResultParams): Promise<WaitForSessionInputReplyResult> {
   const serverId = params.serverId ?? configuration.activeServerId;

@@ -1,7 +1,7 @@
 // @happier-test-required-tools docker
 
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { mkdir, readdir, readFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { WebSocket } from 'ws';
@@ -1879,6 +1879,77 @@ it.each(modes)('replies to chat from a kept guest Workflow on a Restricted compu
     database.close();
     await transport.stop();
   }
+}, 600_000);
+
+it.skipIf(process.platform === 'win32')("reopens startup failures from a Full guest's own ACP Agent Workflow", async () => {
+  const { owner, guest } = people.encrypted;
+  const own = await createOwnAcpAgent(join(testDir, 'pressed-own-agent'));
+  const machine = await fixture.enrollDaemon(owner, { env: FEATURES });
+  expect(await accept(owner, 'machines.access.grant.set', {
+    ...machine.target, level: 'view', accessClass: 'full', principal: { kind: 'account', accountId: accountIdOf(guest) },
+  })).toMatchObject({ kind: 'saved' });
+  expect(await accept(owner, 'machines.access.prepareKeys', machine.target)).toEqual({ kind: 'prepared' });
+
+  const { machineId } = machine.target;
+  const onMachine = { executionRunTargetMachineId: machineId,
+    externalActionTarget: { kind: 'machine', machineId, project: { machineId, directory: machine.workspaceDir } } } as const;
+  const configured = own.backend('guest', { t: 'literal', v: 'fixture-key' });
+  const denied = join(machine.workspaceDir, 'not-executable.sh');
+  const exited = join(machine.workspaceDir, 'exit-before-initialize.sh');
+  await writeFile(denied, '#!/bin/sh\nexit 0\n', { mode: 0o600 });
+  await writeFile(exited, '#!/bin/sh\nexit 23\n', { mode: 0o700 });
+
+  await guest.withPersonActionClient(async execute => {
+    const act = async (actionId: ActionId, input: unknown) => {
+      const result = await execute(actionId, input, onMachine);
+      if (!result.ok) throw new Error(`${actionId} refused: ${JSON.stringify(result)}`);
+      return result.result;
+    };
+    const { definitionId, revision } = WorkflowDefinitionCreateResultV1Schema.parse(await act('workflow.definition.create', {
+      definitionId: randomUUID(), metadata: { title: 'Own ACP startup' }, definition: {
+        version: 1, inputs: [], defaults: { agentTarget: own.target, permissionMode: 'read-only' }, blocks: [{
+          kind: 'step', id: 'answer', document: document('Give one answer.'), input: [],
+          execution: { conversation: { kind: 'fresh' } },
+          result: { kind: 'text' },
+        }],
+      },
+    }));
+    const start = (directory = machine.workspaceDir) => execute('workflow.run.start', {
+      runId: randomUUID(), executionTarget: { kind: 'session' }, source: { kind: 'saved', definitionId, revision },
+    }, { ...onMachine, externalActionTarget: { ...onMachine.externalActionTarget, project: { machineId, directory } } });
+    const runWith = async (launch = configured.backend.launch) => {
+      await act('agents.acp.backends.upsert', { backend: { ...configured.backend, launch } });
+      const result = await start();
+      if (!result.ok) throw new Error(`Workflow start refused: ${JSON.stringify(result)}`);
+      const { run } = WorkflowRunStartResultV1Schema.parse(result.result);
+      const outcome = await act('workflow.run.wait', { runId: run.id, timeoutSeconds: 120, conditions: ['terminal', 'attention'] });
+      const { invocationDetails } = WorkflowInvocationListResultV1Schema.parse(await act(
+        'workflow.run.invocations.list', { runId: run.id, includeContent: true },
+      ));
+      return { outcome, reason: invocationDetails?.find(row => row.progress.invocationPath.blockId === 'answer')?.progress.reason };
+    };
+
+    const control = await runWith();
+    expect(control.outcome, JSON.stringify(control.reason)).toMatchObject({ observation: 'terminal', run: { state: 'succeeded' } });
+    expect(await own.starts()).toEqual(['guest fixture-key']);
+
+    for (const command of [join(machine.workspaceDir, 'missing-agent'), denied]) {
+      const refused = await runWith({ kind: 'command', command, args: [] });
+      expect(refused.outcome).toMatchObject({ observation: 'needs_attention', run: { state: 'failed' } });
+      expect(refused.reason).toMatchObject({ code: 'agent_cli_missing' });
+    }
+    const earlyExit = await runWith({ kind: 'command', command: exited, args: [] });
+    expect(earlyExit.outcome).toMatchObject({ observation: 'needs_attention', run: { state: 'interrupted' } });
+    expect.soft(earlyExit.reason).toMatchObject({
+      code: 'agent_startup_transport_failed', message: expect.stringMatching(/exit code:? 23/iu),
+    });
+
+    await act('agents.acp.backends.upsert', configured);
+    expect(await start(join(machine.workspaceDir, 'missing-folder'))).toMatchObject({
+      ok: false, errorCode: 'target_unavailable', effectAttempted: false, details: { reason: 'workspace_unavailable' },
+    });
+    expect(await own.starts()).toEqual(['guest fixture-key']);
+  });
 }, 600_000);
 
 it("runs an encrypted guest's schedule with their own Agent and its saved key on somebody else's computer, also after both changed", async () => {

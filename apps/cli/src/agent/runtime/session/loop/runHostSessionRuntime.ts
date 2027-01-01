@@ -1983,7 +1983,9 @@ async function runHostedSessionRuntime(
   let constructionFailureCleanupPromise: Promise<void> | null = null;
   let nativeStartupFailure: { report: () => Promise<void>; afterPending?: true } | undefined;
   let startupInputRefusal: FailedStartupInputDiagnostic | null = null;
-  let serveRefusedStartupInputs: ((diagnostic: NonNullable<typeof startupInputRefusal>, retireAfterInput: boolean, retryable: boolean, reportBeforeWaiting?: () => Promise<void>) => Promise<FailedStartupInputs>) | null = null;
+  let serveRefusedStartupInputs: ((diagnostic: NonNullable<typeof startupInputRefusal>, retireAfterInput: boolean,
+    retryable: boolean, reportBeforeWaiting?: () => Promise<void>,
+    beforeRefuseInput?: (inputIds: readonly string[]) => Promise<void>) => Promise<FailedStartupInputs>) | null = null;
   const cleanupFailedConstruction = (
     continuationUnreachable: boolean,
   ): Promise<void> => {
@@ -3306,10 +3308,10 @@ async function runHostedSessionRuntime(
     },
   });
   const startupInputConsumer = inputConsumer;
-  serveRefusedStartupInputs = (diagnostic, retireAfterInput, retryable, reportBeforeWaiting) => serveFailedStartupInputs({
+  serveRefusedStartupInputs = (diagnostic, retireAfterInput, retryable, reportBeforeWaiting, beforeRefuseInput) => serveFailedStartupInputs({
     consumer: startupInputConsumer, signal: startupRegistrationLifetime.signal,
     diagnostic, observe: observeProviderInputOutcome,
-    retireAfterInput, retryable, reportBeforeWaiting,
+    retireAfterInput, retryable, reportBeforeWaiting, beforeRefuseInput,
     readHasHeldMessages: async () => {
       const pending = await session.readPendingQueueStateForLiveWork();
       return pending.known && pending.pendingBlockedCount > 0 && pending.pendingCount > pending.pendingBlockedCount;
@@ -5829,7 +5831,7 @@ async function runHostedSessionRuntime(
         // Typed Home admission refusals happen before a provider turn exists.
         // A synthetic failed turn here would replay on a later admitted start.
         const startupAdmissionRefusal = error instanceof SessionRuntimeActivitySnapshotRejectedError;
-        const deferredFailureProjection: { afterInput?: () => Promise<void> } = {};
+        const deferredFailureProjection: { publish?: (rejectedInputIds?: readonly string[]) => Promise<void> } = {};
         if (startupIssue && !startupInputRefusal && !startupAdmissionRefusal) {
           const preparationPending = startupIssue.code === 'preparation_pending'
             && startupIssue.source === 'dependency_failure';
@@ -5847,8 +5849,11 @@ async function runHostedSessionRuntime(
             // No message began this turn: a waiting one is refused by its own settlement below.
             readTurnFacts: () => stampTurnFacts({ sessionWorkDepth: session.getWorkDepth?.() ?? 0, hostContextOnly: true }),
             onAcceptedTurnFailure: async (event, issue) => {
-              const project = async () => {
-                try { await projectFailure(event, { issue }); }
+              const project = async (rejectedInputIds?: readonly string[]) => {
+                deferredFailureProjection.publish = undefined;
+                try { await projectFailure(event, { issue,
+                  ...(rejectedInputIds?.length ? { rejectedInputIds } : {}),
+                }); }
                 catch {
                   // Unavailable history custody must not mask the original startup
                   // failure or prevent releasing construction resources.
@@ -5862,7 +5867,7 @@ async function runHostedSessionRuntime(
               if (startupPhase === 'agent_runtime_open' && serveRefusedStartupInputs && !retainPendingForReplacement) {
                 // The caller can offer its original only after Session creation.
                 // Publish failed status now; order the transcript after that input.
-                deferredFailureProjection.afterInput = project;
+                deferredFailureProjection.publish = project;
               } else await project();
             },
           }).failTurn({
@@ -5873,7 +5878,7 @@ async function runHostedSessionRuntime(
         }
         // A refusal wakes the daemon's exact-runner Stop owner. The input owner
         // only holds the report back while it can settle already admitted input.
-        const retireAfterInput = deferredFailureProjection.afterInput !== undefined;
+        const retireAfterInput = deferredFailureProjection.publish !== undefined;
         if (retireAfterInput && startupIssue) startupInputRefusal = {
           code: startupIssue.code,
           severity: 'error',
@@ -5902,7 +5907,10 @@ async function runHostedSessionRuntime(
               ? { ...startupInputRefusal, code: teamCredentialRefusalCodeV1(teamReason) }
               : startupInputRefusal;
             const serving = serveRefusedStartupInputs(pendingDiagnostic, retireAfterInput, retryable,
-              retireAfterInput ? reportRefusal : undefined).then(async served => {
+              retireAfterInput ? reportRefusal : undefined,
+              // The original input never took the synthetic failed turn. Its observer reads the
+              // sealed diagnostic by input id, so publish it before settling the exact rejection.
+              deferredFailureProjection.publish).then(async served => {
               waitingInputsHeld = served === 'held';
               if (served === 'refused') {
                 // Outcome normalization starts the canonical Pending settlement.
@@ -5911,7 +5919,7 @@ async function runHostedSessionRuntime(
               }
               // With no admitted original, the refusal still needs its transcript
               // projection before construction cleanup withdraws durable delivery.
-              await deferredFailureProjection.afterInput?.();
+              await deferredFailureProjection.publish?.();
             });
             runtimeStopDelegate = async () => {
               startupRegistrationLifetime.abort();

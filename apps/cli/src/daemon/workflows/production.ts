@@ -38,6 +38,7 @@ import { deserializeUsageCostUsd, remainingUsageCostUsd, subtractUsageMoney, usa
 import { DatabaseOperationResultV1Schema, DatabaseStatementCostV1ProtocolSchema, type DatabaseStatementCostV1 } from '@happier-dev/plugin-sdk/database';
 import type { AccountSettings } from '@happier-dev/protocol/account/settings/accountSettings';
 import { projectRuntimeIssueForServer } from '@/api/session/client/transport/mutations/projectRuntimeIssueForServer';
+import { projectNativeStartupFailureCauseMessage } from '@/agent/runtime/session/errors/nativeStartupFailureDetail';
 import { readTriggerApprovedOperationForRun } from './workflowApprovedOperation';
 import { readServerHttpRequestBodyUtf8ByteLengthV1, SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 } from '@happier-dev/protocol/server/http/requestBodyBoundsV1';
 import type { WorkflowTriggerEventIdentityV1 } from '@happier-dev/protocol/workflows/workflowReferenceV1';
@@ -398,7 +399,10 @@ export function projectWorkflowRuntimeIssueFact(
   const projected = projectRuntimeIssueForServer(runtimeIssueV1);
   return {
     runtimeIssueV1: projected,
-    ...(reasonMessage === undefined ? {} : { reasonMessage: projected.sanitizedPreview ?? 'Agent runtime failed.' }),
+    ...(reasonMessage === undefined ? {} : {
+      reasonMessage: projectNativeStartupFailureCauseMessage(runtimeIssueV1.failureCause)
+        ?? projected.sanitizedPreview ?? 'Agent runtime failed.',
+    }),
   };
 }
 

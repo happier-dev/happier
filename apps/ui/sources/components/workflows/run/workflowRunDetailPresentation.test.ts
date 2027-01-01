@@ -1126,6 +1126,23 @@ describe('managed workflow Run presentation', () => {
                 : code === 'approval_canceled' ? t('voiceSurface.actionCanceled')
                     : code === 'approval_rejected' ? t('approvals.status.rejected') : producer });
     });
+    it.each([
+        { code: 'spawn_failed', message: 'spawn own-agent ENOENT', providerErrorCode: 'ENOENT', source: 'unknown' },
+        { code: 'agent_startup_transport_failed', message: 'Agent startup failed: process exit: Exit code: 23',
+            providerErrorCode: 23, source: 'agent_session_error' },
+    ])('shows the recorded $code reason in the Run failure line', ({ code, message, providerErrorCode, source }) => {
+        const invocation = createWorkflowInvocationIndexFixture({ lifecycle: 'failed' });
+        const progress = WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1', blockKind: 'step',
+            invocationPath: { blockId: 'work', scope: [] }, attempt: '0', logicalInvocationRecordId: invocation.id,
+            reason: { code, message, runtimeIssueV1: {
+                v: 1, scope: 'primary_session', status: 'failed', source, code, occurredAt: 1,
+                failureCause: { phase: 'client_start', failureReason: 'unclassified_provider_error', providerErrorCode },
+            } } });
+        const recovery = projectWorkflowInvocationRecovery({ run: createWorkflowRunSummaryFixture({ state: 'failed' }),
+            invocation, progress, machineHomeDirectory: null });
+        expect(formatWorkflowRunFailureCauseLine({ invocationId: invocation.id, invocationLifecycle: invocation.lifecycle,
+            step: null, recovery })).toContain(code === 'spawn_failed' ? message : 'Exit code: 23');
+    });
     it('presents a retained native startup failure through the Session cause owner', () => {
         const invocation = createWorkflowInvocationIndexFixture({ lifecycle: 'failed' });
         const message = 'Agent runner exited before native Session startup completed';

@@ -383,7 +383,14 @@ export function projectWorkflowInvocationRecovery(input: Readonly<{
     });
     const deploymentRefusal = reason?.code === 'deployment_unavailable'
         ? describeKnownWorkflowRunFailure(reason.code, undefined, params.machineName)?.message ?? null : describeWorkflowEnvironmentOwnerChange(reason?.code ?? null, reason?.message);
-    const reportedMessage = deploymentRefusal === null ? issue.message ?? reason?.message ?? null : null;
+    const startupCause = runtimeIssue?.failureCause;
+    const startupMessage = (startupCause?.phase === 'client_start' || startupCause?.phase === 'thread_open')
+        && reason?.message !== reason?.code && reason?.message !== runtimeIssue?.sanitizedPreview ? reason?.message : undefined;
+    const startupReason = startupMessage && startupCause && runtimeIssue
+        ? issue.unexplained ? startupMessage : presentSessionStartupFailureCause(runtimeIssue.code, runtimeIssue,
+            { ...startupCause, providerErrorMessage: startupMessage })
+        : null;
+    const reportedMessage = deploymentRefusal === null ? startupReason ?? issue.message ?? reason?.message ?? null : null;
     const preparationFailure = params.progress?.reason?.code === WORKFLOW_STEP_PREPARATION_FAILED
         ? describeWorkflowOperationProblem(WORKFLOW_STEP_PREPARATION_FAILED).message : null;
     const recordedCause = reason?.failureCause;
@@ -436,6 +443,7 @@ export function projectWorkflowInvocationRecovery(input: Readonly<{
             ?? describeWorkflowActionInputFailure(params.progress)
             ?? contributedRemedy
             ?? startupRecovery?.cause
+            ?? startupReason
             ?? issue.summary
             ?? presentSessionStartupFailureCause(params.progress.reason.failureCause?.errorCode)
             ?? presentSessionStartupFailureCause(params.progress.reason.code, undefined, undefined,
