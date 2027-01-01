@@ -1,5 +1,77 @@
 # Changelog
 
+## Release 2027-01-01.1 - 2027-01-01
+
+<!-- happier-release-note-projections:v1
+{
+  "expo": { "message": "Claude stays in Auto after you allow all edits, and its questions show their choices in the app again. Navigate opens at the newest turn, Go to project takes you from a session to its project, and messages with files have the right size. Sessions recover better when an account in a pool is full. Update the CLI on your computers for the changes to agents and accounts." }
+}
+-->
+
+Claude keeps the permission mode you chose, more of its questions can be answered in the app, and sessions in account pools pick up their work again more reliably. Cursor can now work in the background, and finding your way through sessions and long transcripts is easier.
+
+### Sessions and messages
+
+- **Go to project:** a session's menu in the list can take you to its project heading, for example from a pinned session.
+- **Navigate starts at the newest turn.** Choose **Load earlier turns** at the bottom of **All** to go further back. In the browser, new turns no longer move the one you are reading.
+- **Send now (interrupt)** tells you when the message was already on its way to the agent, and offers to stop the agent. Before, it showed a general error.
+- **Messages with files** no longer get a bubble that is far too tall and covers other messages.
+- **Earlier messages on phones** load again when the visible part of a conversation is shorter than the screen.
+- **Files without the background service:** uploads, downloads and previews also work in a running session when the background service on that computer is not running.
+- **Links to files an agent made**, such as `sandbox:/mnt/data/report.pdf`, open in the app when the file is on the session's computer.
+- **Working agents come first** in the list of a run with many agents.
+- **Direct sessions:** the list no longer shows the same session twice, and you can load more after changing your search.
+
+### Claude
+
+- **Auto stays Auto** when you answer a request with "allow all edits". When you approve a plan, Claude uses the mode you chose there.
+- **Questions from Claude Code 2.1.358** show their choices in the app again, also in Herdr terminals. When Claude needs you to decide something before it can go on, it is now told to use a question card.
+- **Messages that wait too long:** if Claude has not confirmed a message after two minutes, the session tells you to check the terminal. A reply that only quotes one of Claude's dialogs no longer holds up your next message.
+- **Opus 5.6** is in the model list, with its 1M context window and the right price. The context display uses what Claude itself reports.
+- **Resumed conversations keep their name** when you start a new session from them, unless you choose another title.
+- **Taking over a Claude session** works when its conversation is stored under a different folder than the one it started in.
+- **Memory edits** no longer need your approval every time just because the session uses a connected account.
+- **Subagents** no longer cause false "A transcript entry could not be saved" notices.
+
+### Other agents
+
+- **Cursor** can do reviews, plans and delegated work in the background. Turn on **Subagents** in **Settings → Features**.
+- **Codex** keeps the thinking level from your Codex configuration unless you choose another one.
+- **OpenCode** uses the model and thinking level you chose for background work. On Windows, its server now stops properly, so the model list is no longer lost.
+- **Antigravity** installed with Homebrew is recognized, and its background work is more reliable. Read-only and planning work in the background needs Antigravity CLI 1.5.30 or newer.
+- **Custom agents:** when you switch a running session to one, it now starts. Their questions appear as question cards, and images they send are saved and shown in the session.
+- **Pi:** the output of a long command updates while it runs and stays visible afterwards.
+- **Gemini** no longer leaves a first message waiting when you send it very early.
+- **Faster start in the terminal:** agents such as Pi no longer wait for a background service that is not running.
+
+### Connected accounts
+
+- **Account pools:** an interrupted session stays ready to continue until its work really resumes. After it moves to another account, it no longer waits for the old account's reset.
+- **Renewed sign-ins are kept** when the server does not answer at that moment. The background service saves them again, so you do not have to sign in again. They also reach your other sessions when a pool on the same computer is stuck.
+- **Usage checks** wait before trying again when a provider keeps refusing them, instead of renewing the sign-in over and over.
+
+### App and sharing
+
+- **Linking a device:** the app now asks before it links a new device to your account.
+- **People with Can edit** can answer an agent's questions in a shared session. Approving tools still needs separate permission. This needs the new app, CLI and server.
+- **System Status** tells you whether a computer did not answer in time, is unavailable or sent something unreadable.
+- **Missing icons** are back on AI profiles, GitHub accounts and the status of installed agents.
+
+### Self-hosting
+
+- **PostgreSQL:** message drafts are saved while other sessions of the same account are busy.
+- **MySQL:** searching for people works.
+
+### Updating and known problems
+
+- **Versions:** app 0.2.32, CLI 0.2.30, Stack 0.2.31, server and server runner 0.2.31.
+- **Update the app and the CLI:** the changes under Claude, Other agents and Connected accounts need the new CLI on each computer. Reload the web app or install the updated desktop build. Phones on the 0.2.29, 0.2.30 or 0.2.31 app receive this update over the air.
+- **Self-hosted servers:** this update does not change the database.
+- **Known problem:** a running Codex session can still stop for good when its sign-in fails or its account is full. Two causes in account pools are fixed in this release.
+- **Claude profiles with their own address:** other cloud settings are switched off for these starts. A cloud setting that a future Claude version adds only in a settings file is not covered. This was not checked in the app's own screens or on Windows.
+
+Thank you to [@4gt-104](https://github.com/4gt-104), [@diggerdu](https://github.com/diggerdu), [@wufei-png](https://github.com/wufei-png), [@Chrisa142857](https://github.com/Chrisa142857), [@danljungstrom](https://github.com/danljungstrom), [@daxliniere](https://github.com/daxliniere), [@NotAFlightRisk](https://github.com/NotAFlightRisk), [@nyorf](https://github.com/nyorf), [@fahadysf](https://github.com/fahadysf), [@art-e-fish](https://github.com/art-e-fish), [@clemenssautter-ai](https://github.com/clemenssautter-ai), [@hellosyed](https://github.com/hellosyed), [@Interfish](https://github.com/Interfish), [@AndresCanella](https://github.com/AndresCanella), [@socaseinpoint](https://github.com/socaseinpoint), [@karolzlot](https://github.com/karolzlot), [@viktorhorou](https://github.com/viktorhorou), [@saviour2048](https://github.com/saviour2048), [@ed1pl1](https://github.com/ed1pl1) and [@Brikas](https://github.com/Brikas) for the features and fixes they contributed to this release.
+
 ## Release 2026-12-28.1 - 2026-12-28
 
 <!-- happier-release-note-projections:v1
