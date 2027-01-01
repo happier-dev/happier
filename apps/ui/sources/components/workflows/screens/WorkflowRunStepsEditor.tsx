@@ -2,6 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import type { WorkflowRunEditorV1, WorkflowRunGetResultV1, WorkflowRunUpdateRequestV1 } from '@happier-dev/protocol/workflows/actionsV1';
+import { projectWorkflowRunDefinitionRevisionV1 } from '@happier-dev/protocol/workflows/workflowRunRevisionV1';
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 
 import { useDestinationParams, useDestinationRouter } from '@/components/appShell/workspace/DestinationInstanceHost';
@@ -145,6 +146,14 @@ function EditorState(props: Pick<React.ComponentProps<typeof SurfaceStateCard>, 
 
 type StepsProblem = Readonly<{ kind: 'needsNewStart'; blockIds: readonly string[] }> | Readonly<{ kind: 'failed'; reason: string }>;
 
+function readEditorBase(editor: AvailableEditor) {
+    const settings = editor.steps.flatMap(({ blockId, loopLimits }) => loopLimits === undefined
+        ? [] : [{ kind: 'loop' as const, blockId, ...loopLimits }]);
+    // The draft shows what counts now. Save sends only the person's edits to the authored definition.
+    return { revision: editor.revision, definition: editor.definition,
+        displayDefinition: projectWorkflowRunDefinitionRevisionV1(editor.definition, settings) };
+}
+
 function OpenedStepsEditor(props: Readonly<{
     runId: string;
     lifetime: ServerAccountScopeLifetime;
@@ -160,9 +169,9 @@ function OpenedStepsEditor(props: Readonly<{
     const name = detail.displayMetadata?.title ?? t('workflows.run.untitled');
     const draftOf = (definition: WorkflowDefinitionV1) => buildWorkflowEditorDraftFromDefinition({ draftId: `run-steps:${runId}`, name, definition });
     /** The revision these edits stand on: the newest one, until there is something of the person's own to keep. */
-    const [base, setBase] = React.useState<Pick<AvailableEditor, 'revision' | 'definition'>>(editor);
+    const [base, setBase] = React.useState(() => readEditorBase(editor));
     const baseRef = React.useRef(base);
-    const [draftStore] = React.useState(() => createWorkflowEditorReadable(draftOf(editor.definition)));
+    const [draftStore] = React.useState(() => createWorkflowEditorReadable(draftOf(base.displayDefinition)));
     const [changed, setChanged] = React.useState<readonly string[]>([]);
     const [saving, setSaving] = React.useState(false);
     const [savedAtMs, setSavedAtMs] = React.useState<number | null>(null);
@@ -170,8 +179,9 @@ function OpenedStepsEditor(props: Readonly<{
     const [newer, setNewer] = React.useState<OpenedRun | null>(null);
     const request = React.useRef<Readonly<{ content: string; requestId: string }> | null>(null);
 
-    const edits = () => projectWorkflowRunStepEdits(baseRef.current.definition, buildWorkflowDefinitionCandidate(draftStore.get()));
-    const moveBase = (next: Pick<AvailableEditor, 'revision' | 'definition'>) => { baseRef.current = next; setBase(next); };
+    const edits = () => projectWorkflowRunStepEdits(baseRef.current.displayDefinition,
+        buildWorkflowDefinitionCandidate(draftStore.get()), baseRef.current.definition);
+    const moveBase = (next: ReturnType<typeof readEditorBase>) => { baseRef.current = next; setBase(next); };
     const restore = useEventCallback((draft: WorkflowEditorDraft) => {
         draftStore.set(draft);
         const { blockIds } = edits();
@@ -188,9 +198,10 @@ function OpenedStepsEditor(props: Readonly<{
     // Nothing of their own yet: the page follows the newest revision.
     React.useEffect(() => {
         if (dirty || saving || editor.revision <= baseRef.current.revision) return;
-        moveBase(editor);
+        const current = readEditorBase(editor);
+        moveBase(current);
         setNewer(null);
-        draftStore.set(draftOf(editor.definition));
+        draftStore.set(draftOf(current.displayDefinition));
         resetHistory();
     }, [dirty, editor, resetHistory, saving]);
 
@@ -212,8 +223,9 @@ function OpenedStepsEditor(props: Readonly<{
             switch (result.kind) {
                 case 'accepted': {
                     // The page shows what went out, with whatever was written meanwhile on top.
-                    const shown = projectWorkflowRunStepEdits(written, buildWorkflowDefinitionCandidate(draftStore.get()), definition);
-                    moveBase({ revision: result.revision, definition });
+                    const displayDefinition = projectWorkflowRunStepEdits(baseRef.current.displayDefinition, written).definition;
+                    const shown = projectWorkflowRunStepEdits(written, buildWorkflowDefinitionCandidate(draftStore.get()), displayDefinition);
+                    moveBase({ revision: result.revision, definition, displayDefinition });
                     const shownDraft = draftOf(shown.definition);
                     if (JSON.stringify(buildWorkflowDefinitionCandidate(shownDraft)) !== JSON.stringify(buildWorkflowDefinitionCandidate(draftStore.get()))) draftStore.set(shownDraft);
                     setChanged(shown.blockIds);
@@ -241,20 +253,21 @@ function OpenedStepsEditor(props: Readonly<{
             setSaving(false);
         }
     });
+    const newerBase = React.useMemo(() => newer === null ? null : readEditorBase(newer.editor), [newer]);
     const keepMine = useEventCallback(() => {
-        if (newer === null) return;
+        if (newerBase === null) return;
         const mine = buildWorkflowDefinitionCandidate(draftStore.get());
-        const rebased = projectWorkflowRunStepEdits(baseRef.current.definition, mine, newer.editor.definition).definition;
-        moveBase(newer.editor);
+        const rebased = projectWorkflowRunStepEdits(baseRef.current.displayDefinition, mine, newerBase.displayDefinition).definition;
+        moveBase(newerBase);
         setNewer(null);
         restore(draftOf(rebased));
         resetHistory();
     });
     const lastChange = newer?.detail.definitionRevisionHistory?.at(-1)?.attribution;
-    const conflict = React.useMemo((): WorkflowSaveConflict | null => newer === null || !dirty ? null : {
-        currentDraft: draftOf(newer.editor.definition), currentRevision: null, onKeepMine: keepMine,
+    const conflict = React.useMemo((): WorkflowSaveConflict | null => newerBase === null || !dirty ? null : {
+        currentDraft: draftOf(newerBase.displayDefinition), currentRevision: null, onKeepMine: keepMine,
         ...(lastChange === undefined ? {} : { savedBy: { kind: 'person', accountId: lastChange.editorAccountId }, savedAt: lastChange.editedAtMs }),
-    }, [dirty, keepMine, lastChange, newer]);
+    }, [dirty, keepMine, lastChange, newerBase]);
 
     const navigation = useNavigation();
     const guard = useUnsavedDraftNavigationGuard({ navigation, isDirty: dirty, onLeave: props.onBackToRun, tag: 'WorkflowRunStepsEditor.beforeRemove' });

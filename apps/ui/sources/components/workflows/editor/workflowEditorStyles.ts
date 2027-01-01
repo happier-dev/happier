@@ -335,6 +335,11 @@ export const workflowEditorStyles = StyleSheet.create((theme) => ({
     headingCondition: {
         paddingBottom: theme.space.s4,
     },
+    /** As a step card's foot (`stepCardFoot`), on the name's own edge. */
+    headingFoot: {
+        gap: theme.space.s4,
+        paddingBottom: theme.space.s4,
+    },
     /** A list item's content on the name column (its ordinal hangs in the gutter). */
     blockColumn: {
         flexGrow: 1,

@@ -771,6 +771,7 @@ export function validateWorkflowEditorPage(draft: WorkflowEditorDraft, input: Re
 /** The page commands' readiness, as the facts the header and its controls show. */
 export function readWorkflowCommandFacts(draft: WorkflowEditorDraft, validation: WorkflowDraftValidation, input: Readonly<{
     documentEditable: boolean; targetResolved: boolean; runPending: boolean | undefined;
+    runStep?: WorkflowDocumentPresentation['step'];
 }>) {
     const blockingIssue = firstBlockingWorkflowIssue(validation);
     const blockingIssueBlockId = blockingIssue === null ? null : resolveWorkflowIssueBlockId(draft, blockingIssue);
@@ -781,7 +782,19 @@ export function readWorkflowCommandFacts(draft: WorkflowEditorDraft, validation:
         draft, validation, targetResolved: input.targetResolved,
         ...(input.runPending === undefined ? {} : { pending: input.runPending }),
     });
-    const saveBlockedReason = input.documentEditable ? resolveWorkflowSaveBlockedReason({ draft, validation }) : null;
+    // A Run may contain problems outside the fields it accepts. Only the open loop limits share the authoring Save gate.
+    const runLimitIssue = input.runStep === undefined ? undefined : validation.issues.find(issue => {
+        if (issue.severity !== 'error') return false;
+        const match = /\/repetition\/(maxIterations|maxElapsedMs)(?:\/|$)/.exec(issue.path);
+        if (match === null) return false;
+        const blockId = resolveWorkflowIssueBlockId(draft, issue);
+        const field = match[1] === 'maxIterations' ? 'maxIterations' : 'maxElapsedMs';
+        return blockId !== null && input.runStep?.(blockId)?.openFields?.has(field) === true;
+    });
+    const saveValidation = input.documentEditable ? validation : runLimitIssue === undefined ? null : {
+        ...validation, valid: false, issues: [runLimitIssue],
+    };
+    const saveBlockedReason = saveValidation === null ? null : resolveWorkflowSaveBlockedReason({ draft, validation: saveValidation });
     const exportBlockedReason = resolveWorkflowExportBlockedReason({ validation });
     let errorCount = 0;
     let countedDefaultAgent = false;
@@ -802,7 +815,9 @@ export function readWorkflowCommandFacts(draft: WorkflowEditorDraft, validation:
         // The announcer and Flow say the issue as the step says it (DESIGN-5 P3).
         blockingIssueText: blockingIssue === null ? null : formatWorkflowIssueText(blockingIssue, draft),
         runBlockedReason, saveBlockedReason, exportBlockedReason,
-        runReason: describe(runBlockedReason), saveReason: describe(saveBlockedReason), exportReason: describe(exportBlockedReason),
+        runReason: describe(runBlockedReason),
+        saveReason: describeWorkflowCommandBlockedReason({ reason: saveBlockedReason, blockingIssue: runLimitIssue ?? blockingIssue, draft }),
+        exportReason: describe(exportBlockedReason),
     };
 }
 
@@ -1317,6 +1332,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
     const targetResolved = !projectUnresolved || !documentEditable;
     const commandFacts = useWorkflowEditorSelector(draftStore, (draft) => readWorkflowCommandFacts(draft, readLocalValidation(draft), {
         documentEditable, targetResolved, runPending,
+        ...(!documentEditable && onSave !== undefined ? { runStep: props.documentPresentation?.step } : {}),
     }), sameRetainedValue);
     const { blockingIssue, blockingIssueBlockId, runBlockedReason, errorCount, runReason, saveReason, exportReason } = commandFacts;
     const runDisabled = runBlockedReason !== null;

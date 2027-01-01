@@ -76,6 +76,8 @@ export function WorkflowBlockHeading(props: Readonly<{
     trailing?: React.ReactNode;
     /** The heading line's fixed slot for a reader's facts (a state word, an occurrence selector). */
     accessory?: React.ReactNode;
+    /** A reader's lines beneath the name: what a card says at its foot, where a container has no card. */
+    foot?: React.ReactNode;
     onSelect: () => void;
     testID: string;
     actionsTestID: string;
@@ -224,6 +226,7 @@ export function WorkflowBlockHeading(props: Readonly<{
                 </View>
             </View>
             {condition === null ? null : <View style={workflowEditorStyles.headingCondition}>{condition}</View>}
+            {props.foot == null ? null : <View style={workflowEditorStyles.headingFoot}>{props.foot}</View>}
         </View>
     );
 }

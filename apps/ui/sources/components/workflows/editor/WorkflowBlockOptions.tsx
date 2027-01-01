@@ -76,7 +76,7 @@ import { formatWorkflowContinuitySummary, useWorkflowContinuedSessionLabel, Work
 import { WorkflowGroupOptions } from './WorkflowGroupEditor';
 import type { WorkflowInspectorProps } from './WorkflowInspector';
 import { formatWorkflowGroupSentence, formatWorkflowLoopSentence } from '../presentation/workflowContainerSentences';
-import { WorkflowLoopOptions } from './WorkflowLoopEditor';
+import { WorkflowLoopOptions, WorkflowRunLoopLimits } from './WorkflowLoopEditor';
 import { formatWorkflowTimeLimit } from './WorkflowNumberField';
 import { formatWorkflowResultSummary, formatWorkflowStepReplySummary, WorkflowFieldPair, WorkflowKindCardLabelTrack } from './WorkflowStepDataEditor';
 import {
@@ -598,7 +598,11 @@ function MainPage(props: WorkflowInspectorProps & Readonly<{
     const { block, draft, onChange, testIDPrefix } = props;
     if (props.documentEditable === false && block.kind !== 'step') return <>{block.kind === 'action' ? <WorkflowActionApprovalGroup
         draft={draft} block={block} onChange={onChange} editable={false} pane={props.presentation === 'pane'} authoringFacts={props.authoringFacts} testIDPrefix={testIDPrefix} /> : null}<ItemGroup>
-        {block.kind === 'loop' || block.kind === 'parallel' ? <SectionContentRow>
+        {/* The step's header already says the Repeat as a sentence; here its rule reads under its own name, as where it is edited. */}
+        {block.kind === 'loop' && block.repetition.kind === 'until' ? <SectionContentRow><WorkflowConditionEditor editable={false}
+            label={t('workflows.condition.stopWhen')} condition={block.repetition.stopWhen} draft={draft} consumerBlockId={block.id} continuation
+            onChange={() => {}} testIDPrefix={`${testIDPrefix}-loop-${block.id}-stop-condition`} /></SectionContentRow>
+        : block.kind === 'loop' || block.kind === 'parallel' ? <SectionContentRow>
             <Text style={workflowEditorStyles.metaText}>{block.kind === 'loop' ? formatWorkflowLoopSentence(draft, block) : formatWorkflowGroupSentence(block)}</Text>
         </SectionContentRow> : null}
         {(block.kind === 'wait' || block.kind === 'action' || block.kind === 'workflow' || block.kind === 'code') ? <Item
@@ -611,7 +615,7 @@ function MainPage(props: WorkflowInspectorProps & Readonly<{
         <SectionContentRow><WorkflowConditionEditor editable={false}
             label={block.kind === 'if' ? t('workflows.condition.ifWhen') : t('workflows.condition.onlyWhen')}
             condition={blockCondition(block)} draft={draft} consumerBlockId={block.id} onChange={() => {}} testIDPrefix={`${testIDPrefix}-condition`} /></SectionContentRow>
-    </ItemGroup>{block.kind === 'action' ? <RunStepLimits {...props} block={block} /> : null}</>;
+    </ItemGroup>{block.kind === 'action' || block.kind === 'loop' ? <RunStepLimits {...props} block={block} /> : null}</>;
     const onlyRunWhen = (
         <WhenItRunsGroup draft={draft} block={block} onChange={onChange} pane={props.presentation === 'pane'}
             onOpenCondition={() => props.onOpenPage('condition')} {...(props.onOpenBlock === undefined ? {} : { onOpenBlock: props.onOpenBlock })} testIDPrefix={testIDPrefix} />
@@ -785,16 +789,18 @@ function AdvancedGroup(props: WorkflowInspectorProps & Readonly<{ block: Workflo
     );
 }
 
-/** The two limits a running Run still takes: how often a step tries, and how long it may take. */
-function RunStepLimits(props: WorkflowInspectorProps & Readonly<{ block: WorkflowStep | WorkflowActionLeafV1 }>): React.ReactElement | null {
+/** The two limits a running Run still takes: how often a step or a Repeat tries, and how long it may take. */
+function RunStepLimits(props: WorkflowInspectorProps & Readonly<{ block: WorkflowStep | WorkflowActionLeafV1 | Extract<WorkflowBlock, { kind: 'loop' }> }>): React.ReactElement | null {
     const { block, draft, onChange, openFields, testIDPrefix } = props;
-    if (!openFields?.has('retryLimit') && !openFields?.has('timeLimit')) return null;
+    if (openFields === undefined || !(['retryLimit', 'timeLimit', 'maxIterations', 'maxElapsedMs'] as const).some(field => openFields.has(field))) return null;
     return <ItemGroup header="none"><BareSectionContent>
         <View style={[styles.fieldStack, props.presentation === 'pane' ? styles.fieldStackPane : null]}>
+            {block.kind === 'loop' ? <WorkflowRunLoopLimits draft={draft} block={block} onChange={onChange} openFields={openFields} testIDPrefix={testIDPrefix} /> : <>
             {openFields.has('retryLimit') ? <WorkflowStepFailureOptions draft={draft} block={block} onChange={onChange}
                 retryOnly consentFixed testIDPrefix={testIDPrefix} /> : null}
             {openFields.has('timeLimit') ? <WorkflowStepTimeoutField timeoutMs={block.timeoutMs}
                 onChange={(timeoutMs) => onChange(setWorkflowStepTimeout(draft, block.id, timeoutMs))} testIDPrefix={testIDPrefix} /> : null}
+            </>}
         </View>
     </BareSectionContent></ItemGroup>;
 }

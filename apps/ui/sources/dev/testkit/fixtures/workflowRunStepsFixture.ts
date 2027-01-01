@@ -1,5 +1,5 @@
 import { WorkflowRunGetResultV1Schema, type WorkflowRunEditorV1, type WorkflowRunGetResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
-import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
+import { walkWorkflowBlocks, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 
 import { createWorkflowRunSummaryFixture } from './workflowRunFixtures';
 
@@ -24,6 +24,14 @@ export function createWorkflowRunStepsFixture(input: Readonly<{
         blockId, remainingPieces, fields: ['instructions', 'engine', 'timeLimit', 'retryLimit'],
         ...(input.held?.[blockId] === undefined ? {} : { heldEngines: input.held[blockId] }),
     }));
+    // A Repeat that stops on a rule takes new tries, and a new time limit where it has one.
+    for (const block of walkWorkflowBlocks(definition.blocks)) {
+        if (block.kind !== 'loop' || block.repetition.kind !== 'until') continue;
+        const { maxIterations, maxElapsedMs } = block.repetition;
+        if (typeof maxIterations !== 'number' || (maxElapsedMs !== undefined && typeof maxElapsedMs !== 'number')) continue;
+        steps.push({ blockId: block.id, remainingPieces: null, fields: maxElapsedMs === undefined ? ['maxIterations'] : ['maxIterations', 'maxElapsedMs'],
+            loopLimits: { maxIterations, ...(maxElapsedMs === undefined ? {} : { maxElapsedMs }) } });
+    }
     return WorkflowRunGetResultV1Schema.parse({
         run: createWorkflowRunSummaryFixture({ id: input.runId, revision,
             ...(input.unavailable === 'ineligible_state' ? { state: 'succeeded' as const, finishedAt: '2026-09-08T10:40:00.000Z' } : { state: 'running' as const }),

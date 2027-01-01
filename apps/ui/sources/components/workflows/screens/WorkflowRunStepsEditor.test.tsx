@@ -1,6 +1,15 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createWorkflowAccountRunActionOwner } from '@happier-dev/protocol/actions';
+import { WorkflowRunGetRequestV1Schema, WorkflowRunGetResultV1Schema, WorkflowRunUpdateRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
+import { WorkflowRunRevisionRecordV1Schema, type WorkflowRunRevisionRecordV1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
+import {
+    sealWorkflowAcceptedSnapshotStoredEnvelopeV1,
+    sealWorkflowCheckpointStoredEnvelopeV1,
+    serializeWorkflowStoredContentEnvelopeV1,
+} from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { WorkflowDefinitionV1Schema } from '@happier-dev/protocol/workflows/workflowV1';
 
 import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
@@ -18,6 +27,8 @@ import { settingsDefaults } from '@/sync/domains/settings/settings';
 import { t } from '@/text';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 
+import { formatWorkflowTimeLimit } from '../editor/WorkflowNumberField';
+import { formatWorkflowLoopSentence } from '../presentation/workflowContainerSentences';
 import { WorkflowRunStepsEditor } from './WorkflowRunStepsEditor';
 
 const boundary = vi.hoisted(() => ({
@@ -64,9 +75,9 @@ function serve(state: { run: Opened; answer?: (input: Record<string, unknown>) =
     });
 }
 
-async function open() {
+async function open(runId = RUN) {
     const lifetime = { scope: { serverId: 'home-1', accountId: 'account-1' }, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
-    const screen = await renderScreen(<AppPaneProvider><WorkflowRunStepsEditor runId={RUN} lifetime={lifetime} onBackToRun={vi.fn()} /></AppPaneProvider>);
+    const screen = await renderScreen(<AppPaneProvider><WorkflowRunStepsEditor runId={runId} lifetime={lifetime} onBackToRun={vi.fn()} /></AppPaneProvider>);
     await vi.waitFor(() => expect(screen.getTextContent()).toContain('Write notes'));
     return screen;
 }
@@ -167,6 +178,164 @@ describe('WorkflowRunStepsEditor', () => {
         expect(triesOf(sent()[1]!, 'check')).toBe(3);
         const check = (sent()[1]!.definition as Opened['definition']).blocks.find(block => block.id === 'check');
         expect(check).toMatchObject({ document: { text: 'Check every link and picture' } });
+    });
+
+    it('opens only the repetition limits given by the Run and reads the saved limits again', async () => {
+        const runId = '37407750-df6d-44d1-82fb-87dc81fded72';
+        const accountId = 'account-1';
+        const machineId = 'machine-1';
+        const step = (id: string, name: string) => ({ kind: 'step', id, name, document: { text: name } });
+        const stopWhen = (blockId: string) => ({ kind: 'exists', value: { kind: 'result', producer: { blockId, scope: { kind: 'current' } }, path: [] } });
+        const untimed = { kind: 'loop', id: 'untimed', name: 'Untimed', body: [step('untimed-step', 'Untimed work')], repetition: {
+            kind: 'until', stopWhen: stopWhen('untimed-step'), maxIterations: 8,
+        } };
+        const authored = WorkflowDefinitionV1Schema.parse({
+            version: 1,
+            defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' } } },
+            inputs: [
+                { name: 'tries', valueType: 'number', required: true },
+                { name: 'duration', valueType: 'number', required: true },
+            ],
+            blocks: [
+                step('write', 'Write notes'),
+                { kind: 'loop', id: 'timed', name: 'Timed', body: [step('timed-step', 'Timed work'), untimed], repetition: {
+                    kind: 'until', stopWhen: stopWhen('timed-step'), maxIterations: { kind: 'input', name: 'tries' },
+                    maxElapsedMs: { kind: 'input', name: 'duration' },
+                } },
+                { kind: 'loop', id: 'list', name: 'List', body: [step('list-step', 'List work')], repetition: {
+                    kind: 'items', items: { kind: 'literal', value: ['first'] }, execution: 'sequential', failurePolicy: 'fail_stop',
+                } },
+                { kind: 'loop', id: 'count', name: 'Count', body: [step('count-step', 'Counted work')], repetition: {
+                    kind: 'count', count: { kind: 'literal', value: 3 },
+                } },
+            ],
+        });
+        const accepted = await materializeWorkflowAcceptedSnapshotV1({
+            definition: authored,
+            admission: { kind: 'user' },
+            effects: { resolveTargetAvailability: async () => true },
+            context: {
+                source: { kind: 'inline' }, inputs: { tries: 9, duration: 60_000 }, machineId,
+                executionTarget: { kind: 'detached_run' },
+                workspaceTarget: { project: { machineId, directory: '/repo', checkoutRootPath: '/repo' } },
+                origin: { kind: 'direct' }, authorization: { principal: { kind: 'host' } },
+            },
+        });
+        if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
+
+        const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+            mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId }, acceptedSnapshot: accepted.snapshot,
+        }));
+        const currentness = { mode: 'plain', version: 1, contentKeyFingerprint: null } as const;
+        const records: WorkflowRunRevisionRecordV1[] = [];
+        const owner = createWorkflowAccountRunActionOwner({
+            resolveAccountId: async () => accountId,
+            resolveEncryption: async () => ({ kind: 'available', witness: currentness }),
+            resolveRunReportPolicy: async () => ({ preset: 'important' }),
+            definitions: { get: async () => { throw new Error('The Run owns its definition'); } },
+            normalizeAbsolutePath: path => path.startsWith('/') ? path : null,
+            randomBytes: () => { throw new Error('Plain Run'); },
+            // Only the storage transport is substituted. Persist the Action's opaque revision and reopen it through Get.
+            storage: { execute: async operation => {
+                if (operation.operation === 'get') {
+                    const revision = records.length;
+                    const checkpointEnvelope = revision === 0 ? null : serializeWorkflowStoredContentEnvelopeV1(
+                        sealWorkflowCheckpointStoredEnvelopeV1({ mode: 'plain', binding: { v: 1, purpose: 'checkpoint', accountId, runId },
+                            checkpoint: { kind: 'happier.workflow-checkpoint.v1', rootRecordId: 'd87a7068-ced4-4614-a5ca-ccdec3660882',
+                                nextSequence: '1', frontier: { nextBlockOrdinal: 0, paused: false }, definitionRevision: revision },
+                        }),
+                    );
+                    return {
+                        run: createWorkflowRunSummaryFixture({ id: runId, revision, origin: { kind: 'direct' } }),
+                        managedCreationId: null, acceptedEnvelope, checkpointEnvelope, resultEnvelope: null,
+                        keyCensus: { runId, ownerAccountId: accountId, visibleTeamId: null, encryptionMode: 'plain', access: 'owner',
+                            ownerAccountCurrentness: currentness, dataEncryptionKey: null, callerDataEncryptionKey: null, recipients: [] },
+                    };
+                }
+                if (operation.operation === 'run-revisions.read') {
+                    const { selector } = operation;
+                    return 'recordId' in selector
+                        ? { revisionRecord: records.find(record => record.id === selector.recordId) ?? null }
+                        : { revisionRecords: records.filter(record => record.revision > selector.afterRevision && record.revision <= selector.throughRevision) };
+                }
+                if (operation.operation === 'run-revisions.submit') {
+                    const record = WorkflowRunRevisionRecordV1Schema.parse(operation.revisionRecord);
+                    records.push(record);
+                    return { kind: 'accepted', revision: record.revision };
+                }
+                throw new Error(`Unexpected storage operation ${operation.operation}`);
+            } },
+        });
+        const context = { surface: 'ui', authority: 'present_user', callerPermissionMode: 'default',
+            serverId: 'home-1', runtimeAccountId: accountId, workflowRunUsageMode: 'summary_only',
+        } as const;
+        const read = async (input: Record<string, unknown>) => WorkflowRunGetResultV1Schema.parse(await owner.execute({
+            actionId: 'workflow.run.get', input: WorkflowRunGetRequestV1Schema.parse(input), context,
+        }));
+        boundary.execute.mockImplementation(async (actionId, input) => {
+            if (actionId === 'workflow.run.get') return read(input);
+            if (actionId === 'workflow.run.update') return owner.execute({
+                actionId, input: WorkflowRunUpdateRequestV1Schema.parse(input), context,
+            });
+            throw new Error(`Unexpected ${actionId}`);
+        });
+        const opened = await read({ runId, includeEditableSteps: true });
+        if (opened.editor?.kind !== 'available') throw new Error(JSON.stringify(opened.editor));
+        expect(opened.editor.steps).toEqual(expect.arrayContaining([
+            expect.objectContaining({ blockId: 'timed', fields: ['maxIterations', 'maxElapsedMs'], loopLimits: { maxIterations: 9, maxElapsedMs: 60_000 } }),
+            expect.objectContaining({ blockId: 'untimed', fields: ['maxIterations'], loopLimits: { maxIterations: 8 } }),
+        ]));
+        expect(opened.editor.steps.some(({ blockId }) => blockId === 'list' || blockId === 'count')).toBe(false);
+
+        const screen = await open(runId);
+        const limit = (blockId: string, field: string) => screen.findByTestId(`${P}-inspector-loop-${blockId}-${field}`);
+        const settings = (blockId: string) => screen.pressByTestIdAsync(`${P}-loop-${blockId}-summary`);
+        await settings('timed');
+        expect(limit('timed', 'max-iterations')?.props.value).toBe('9');
+        expect(limit('timed', 'max-elapsed')?.props.value).toBe(formatWorkflowTimeLimit(60_000));
+        // The header says the whole sentence; the settings name the rule, as the ordinary editor does.
+        expect(screen.getTextContent().split(formatWorkflowLoopSentence(authored, authored.blocks[1] as Parameters<typeof formatWorkflowLoopSentence>[1])).length - 1).toBe(1);
+        expect(screen.getTextContent()).toContain(t('workflows.condition.stopWhen'));
+        await act(async () => limit('timed', 'max-elapsed')!.props.onChangeText('0'));
+        expect(limit('timed', 'max-elapsed.error')).not.toBeNull();
+        await save(screen);
+        expect(sent()).toEqual([]);
+        await act(async () => limit('timed', 'max-elapsed')!.props.onChangeText('2m'));
+        await settings('untimed');
+        expect(limit('untimed', 'max-iterations')?.props.value).toBe('8');
+        expect(limit('untimed', 'max-elapsed')).toBeNull();
+        await act(async () => limit('untimed', 'max-iterations')!.props.onChangeText('3'));
+        expect(screen.findByTestId(`${P}-loop-list-summary`)?.props.onPress).toBeUndefined();
+        expect(screen.findHostByTestId(`${P}-loop-count-summary`)).toBeNull();
+
+        const interveningDefinition = { ...opened.editor.definition, blocks: opened.editor.definition.blocks.map(block =>
+            block.kind === 'step' && block.id === 'write'
+                ? { ...block, document: { ...block.document, text: 'Write the updated notes' } } : block) };
+        expect(await owner.execute({
+            actionId: 'workflow.run.update', context,
+            input: { runId, expectedRevision: 0, requestId: '36a6795e-c1ec-4423-9c20-d145bb85ab81', definition: interveningDefinition },
+        })).toMatchObject({ kind: 'accepted', revision: 1 });
+        await save(screen);
+        expect(sent()[0]).toMatchObject({ expectedRevision: 0 });
+        await vi.waitFor(() => expect(screen.findByTestId(`${P}-keep-mine`)).not.toBeNull());
+        await screen.pressByTestIdAsync(`${P}-keep-mine`);
+        await save(screen);
+        const submitted = WorkflowRunUpdateRequestV1Schema.parse(sent()[1]);
+        expect(submitted.expectedRevision).toBe(1);
+        expect(submitted.definition.blocks).toEqual(interveningDefinition.blocks.map(block => {
+            if (block.id !== 'timed' || block.kind !== 'loop' || block.repetition.kind !== 'until') return block;
+            return { ...block, repetition: { ...block.repetition, maxElapsedMs: 120_000 },
+                body: block.body.map(child => child.kind === 'loop' && child.repetition.kind === 'until'
+                    ? { ...child, repetition: { ...child.repetition, maxIterations: 3 } } : child) };
+        }));
+        const saved = await read({ runId, includeEditableSteps: true });
+        expect(saved.editor).toMatchObject({ kind: 'available', revision: 2, steps: expect.arrayContaining([
+            expect.objectContaining({ blockId: 'timed', loopLimits: { maxIterations: 9, maxElapsedMs: 120_000 } }),
+            expect.objectContaining({ blockId: 'untimed', loopLimits: { maxIterations: 3 } }),
+        ]) });
+        await vi.waitFor(() => expect(screen.findByTestId(`${P}-timed-edited`)).not.toBeNull());
+        expect(screen.findByTestId(`${P}-untimed-edited`)).not.toBeNull();
+        expect(screen.findByTestId(`${P}-save`)).toBeNull();
     });
 
     it('lets an Action that has not begun change how long it may take, and only that kind of thing', async () => {

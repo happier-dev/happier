@@ -5,6 +5,7 @@ import { View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 import { HappierPressable, HAPPIER_PRESS_FEEDBACK_V1, type HappierPressableStyleState } from '@happier-dev/plugin-ui/presentation';
 
+import { FieldValueText } from '@/components/ui/forms/FieldValueText';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
 import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
@@ -32,7 +33,9 @@ import { WorkflowConditionEditor } from './WorkflowConditionEditor';
 import { WorkflowContainerBody, WorkflowContainerLane, WorkflowContainerOptionsControl, WorkflowSpineSegment } from './WorkflowContainerBody';
 import { WorkflowFailurePolicyControl, WorkflowMaxConcurrentControl } from './WorkflowGroupEditor';
 import { WORKFLOW_BLOCK_KIND_GLYPH } from '@/components/workflows/presentation/workflowBlockKindGlyph';
-import { WorkflowNumberField } from './WorkflowNumberField';
+import { renderWorkflowCardFieldRow } from './workflowCardFieldRow';
+import type { WorkflowDocumentStepSlots } from './workflowDocumentPresentation';
+import { formatWorkflowTimeLimit, WorkflowNumberField } from './WorkflowNumberField';
 import { WorkflowReferenceSentence, WorkflowValueReferenceEditor } from './WorkflowStepDataEditor';
 import { useWorkflowDocumentGridStyles, workflowEditorStyles } from './workflowEditorStyles';
 import { resolveWorkflowUnnamedHeading, workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
@@ -101,6 +104,12 @@ export function repetitionForMode(
     }
 }
 
+function bindRepetitionChange(draft: WorkflowEditorDraft, blockId: string, onChange: (draft: WorkflowEditorDraft) => void) {
+    return (next: (current: WorkflowRepetition) => WorkflowRepetition) => onChange(updateWorkflowBlock(
+        draft, blockId, current => current.kind === 'loop' ? { ...current, repetition: next(current.repetition) } : current,
+    ));
+}
+
 /**
  * A Repeat's options (Step options for a container, 04 §5.2): the mode, its
  * mode-specific rows, and the round guard. Every edit goes through the draft
@@ -117,11 +126,7 @@ export function WorkflowLoopOptions(props: Readonly<{
     const idPrefix = `${props.testIDPrefix}-loop-${block.id}`;
     const repetition = block.repetition;
     const conversation = repetition.kind === 'items' ? resolveWorkflowBodyConversationSummary(draft, block) : null;
-    const updateRepetition = (next: (current: WorkflowRepetition) => WorkflowRepetition) => onChange(updateWorkflowBlock(
-        draft,
-        block.id,
-        (current) => (current.kind === 'loop' ? { ...current, repetition: next(current.repetition) } : current),
-    ));
+    const updateRepetition = bindRepetitionChange(draft, block.id, onChange);
     const setMaxIterations = (maxIterations: WorkflowMaxIterationsV1) => updateRepetition((current) => (
         current.kind === 'until' || current.kind === 'evaluate' ? { ...current, maxIterations } : current
     ));
@@ -269,6 +274,27 @@ export function WorkflowLoopOptions(props: Readonly<{
                 </SectionContentRow>
             ) : null}
 
+            {/* An authored time limit: without one the loop has none, and its tries end it. */}
+            {repetition.kind === 'until' && repetition.maxElapsedMs !== undefined ? (
+                <SectionContentRow testID={`${idPrefix}-max-elapsed-row`}>
+                    {typeof repetition.maxElapsedMs === 'number' ? (
+                        <WorkflowNumberField
+                            label={t('workflows.editor.timeoutTitle')}
+                            value={repetition.maxElapsedMs}
+                            onChange={(value) => updateRepetition((current) => (
+                                current.kind === 'until' ? { ...current, maxElapsedMs: value ?? Number.NaN } : current))}
+                            format="duration"
+                            required
+                            testID={`${idPrefix}-max-elapsed`}
+                        />
+                    ) : (
+                        <Text style={workflowEditorStyles.metaText}>
+                            {`${t('workflows.editor.timeoutTitle')} · ${readLimit(repetition.maxElapsedMs, formatWorkflowTimeLimit)}`}
+                        </Text>
+                    )}
+                </SectionContentRow>
+            ) : null}
+
             {repetition.kind === 'until' ? (
                 <SectionContentRow testID={`${idPrefix}-stop-condition-row`}>
                     <WorkflowConditionEditor
@@ -302,6 +328,39 @@ export function WorkflowLoopOptions(props: Readonly<{
     );
 }
 
+function readLimit(value: WorkflowMaxIterationsV1, format: (value: number) => string): string {
+    return typeof value === 'number' ? format(value) : t('workflows.page.blocks.fromInput', { name: value.name });
+}
+
+/** A Run's own limits for a Repeat, on the label track a step's limits stand on: a field where it is open, its value where it is not. */
+export function WorkflowRunLoopLimits(props: Readonly<{
+    draft: WorkflowEditorDraft;
+    block: LoopBlock;
+    onChange: (next: WorkflowEditorDraft) => void;
+    testIDPrefix: string;
+    openFields: NonNullable<WorkflowDocumentStepSlots['openFields']>;
+}>): React.ReactElement | null {
+    const { draft, block, onChange, openFields } = props;
+    const { repetition } = block;
+    if (repetition.kind !== 'until') return null;
+    const { maxIterations, maxElapsedMs } = repetition;
+    const idPrefix = `${props.testIDPrefix}-loop-${block.id}`;
+    const change = (next: Readonly<{ maxIterations: number } | { maxElapsedMs: number }>) => bindRepetitionChange(draft, block.id, onChange)(
+        current => current.kind === 'until' ? { ...current, ...next } : current);
+    return <>
+        {renderWorkflowCardFieldRow('maxIterations', t('workflows.loop.maxIterations'),
+            openFields.has('maxIterations') && typeof maxIterations === 'number' ? (
+                <WorkflowNumberField presentation="track" required label={t('workflows.loop.maxIterations')} value={maxIterations}
+                    onChange={value => change({ maxIterations: value ?? Number.NaN })} testID={`${idPrefix}-max-iterations`} />
+            ) : <FieldValueText testID={`${idPrefix}-max-iterations`}>{readLimit(maxIterations, String)}</FieldValueText>)}
+        {maxElapsedMs === undefined ? null : renderWorkflowCardFieldRow('maxElapsedMs', t('workflows.editor.timeoutTitle'),
+            openFields.has('maxElapsedMs') && typeof maxElapsedMs === 'number' ? (
+                <WorkflowNumberField presentation="track" format="duration" required label={t('workflows.editor.timeoutTitle')} value={maxElapsedMs}
+                    onChange={value => change({ maxElapsedMs: value ?? Number.NaN })} testID={`${idPrefix}-max-elapsed`} />
+            ) : <FieldValueText testID={`${idPrefix}-max-elapsed`}>{readLimit(maxElapsedMs, formatWorkflowTimeLimit)}</FieldValueText>)}
+    </>;
+}
+
 /**
  * Repeat in the document (lab `editor-E1`): the heading carries the repeat
  * mark and, for a loop over a count or a list, the loop read as one sentence
@@ -323,6 +382,7 @@ export function WorkflowLoopEditor(props: Readonly<{
     focusRegistration?: (focus: (() => void) | null) => void;
     /** A reader's occurrence selector or state, in the heading line (04 §4.11). */
     headingAccessory?: React.ReactNode;
+    headingFoot?: React.ReactNode;
     onSelect: () => void;
     /** Opens the loop's options; absent in a read-only document. */
     onOpenOptions?: (anchorRef: React.RefObject<View | null>) => void;
@@ -385,6 +445,7 @@ export function WorkflowLoopEditor(props: Readonly<{
                 {...(repetition.kind === 'items' ? { trailing: optionsControl } : {})}
                 actions={props.actions}
                 accessory={repetition.kind === 'items' ? props.headingAccessory : <>{props.headingAccessory}{optionsControl}</>}
+                foot={props.headingFoot}
                 onSelect={props.onSelect}
                 testID={`${idPrefix}-label`}
                 actionsTestID={`${idPrefix}-actions`}

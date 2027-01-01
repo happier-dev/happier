@@ -159,6 +159,7 @@ export function WorkflowGroupEditor(props: Readonly<{
     focusRegistration?: (focus: (() => void) | null) => void;
     /** A reader's occurrence selector or state, in the heading line (04 §4.11). */
     headingAccessory?: React.ReactNode;
+    headingFoot?: React.ReactNode;
     onSelect: () => void;
     /** Opens the group's options; absent in a read-only document. */
     onOpenOptions?: (anchorRef: React.RefObject<View | null>) => void;
@@ -200,6 +201,7 @@ export function WorkflowGroupEditor(props: Readonly<{
                 />}
                 actions={actions}
                 accessory={props.headingAccessory}
+                foot={props.headingFoot}
                 onSelect={props.onSelect}
                 testID={`${idPrefix}-label`}
                 actionsTestID={`${idPrefix}-actions`}
