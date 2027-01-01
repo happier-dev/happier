@@ -34,25 +34,33 @@ describe('counted Usage evidence delivery', () => {
         expect(await db.usageCounted.count({ where: { accountId: account.id } })).toBe(outside.length);
         let detailRowsFromDatabase = 0;
         const chartRowsPerStatement: number[] = [];
+        const chartTimeBoundsPerStatement: number[] = [];
+        const dayMs = 86_400_000;
+        const datedQuery = { ...query, dateRange: { startMs: 0, endMs: 5 * dayMs + 36 * 900_000 } };
         const stop = observeSqliteRequests({ after(request, result) {
             if (!Array.isArray(result)) return;
             if (isDetailSelect(request)) detailRowsFromDatabase += result.length;
             if (request.rawSql?.includes('"usageGroups"')) {
                 const chartRows = result.filter(row => Number(row.shape) === 1).length;
-                if (chartRows) chartRowsPerStatement.push(chartRows);
+                if (chartRows) {
+                    chartRowsPerStatement.push(chartRows);
+                    // SQLite chooses the first index bound for each side. Repeating the original
+                    // date range here makes each chart statement walk the whole period.
+                    chartTimeBoundsPerStatement.push([...request.rawSql.matchAll(/f\."observedAt"\s*(?:>=|<)\s*\?/g)].length);
+                }
             }
         } });
         try {
             await withAuthenticatedTestApp(registerAccountUsageRoutes, async app => {
                 const response = await app.inject({ method: 'POST', url: '/v2/usage/query-batch',
-                    headers: { 'x-test-user-id': account.id, accept: acceptEvidence }, payload });
+                    headers: { 'x-test-user-id': account.id, accept: acceptEvidence },
+                    payload: { queries: [datedQuery], contributionQueries: [datedQuery], sessionQueries: [datedQuery] } });
                 expect(response.statusCode).toBe(200);
                 const frames = response.body.trim().split('\n').map(parseLine);
                 expect(frames.flatMap(frame => frame.results)).toMatchObject([{ value: { totals: {
                     eventCount: outside.length, tokens: { total: outside.length * 3 },
                 } } }]);
                 const summary = frames.flatMap(frame => frame.results)[0];
-                const dayMs = 86_400_000;
                 expect.soft(summary).toMatchObject({ value: { summary: { execution: { groups: [{
                     execution: 'outside', tokens: outside.length * 3,
                     buckets: [95, 96, 96, 96, 96, 34].map((facts, day) => ({ bucketStartMs: day * dayMs,
@@ -61,6 +69,7 @@ describe('counted Usage evidence delivery', () => {
                 expect.soft(frames.flatMap(frame => frame.contributionPages ?? [])).toMatchObject([{ totalCount: 0, rows: [] }]);
                 expect(detailRowsFromDatabase).toBe(0);
                 expect(chartRowsPerStatement).toEqual([1, 1, 1, 1, 1, 1]);
+                expect(chartTimeBoundsPerStatement).toEqual([2, 2, 2, 2, 2, 2]);
             });
         } finally { stop(); }
     });
