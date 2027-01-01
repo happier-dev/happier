@@ -7,6 +7,7 @@
   "plugins.documentPreviews.officePage.otherSlidesAsWere": "ほかのスライドは元のままです。",
   "plugins.documentPreviews.officePage.anotherPicture": "別の画像",
   "plugins.documentPreviews.officePage.fromDevice": "このデバイスから",
+  "plugins.documentPreviews.officePage.fromDeviceWindow": "画像用のウィンドウが開きます",
   "plugins.documentPreviews.officePage.fromFiles": "「ファイル」から",
   "plugins.documentPreviews.officePage.pictureBefore": "前の画像",
   "plugins.documentPreviews.officePage.pictureShows": "画像の説明",

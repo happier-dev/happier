@@ -36,6 +36,9 @@ export type OfficePageProps = Readonly<{
     makeTrackedCopy?: OfficeDocumentOptions['makeTrackedCopy'];
 }>;
 
+/** The bar and, under it, where another picture comes from. */
+const CHOICE_ROOM = 160;
+
 /** On a wide page the bar stands at the selection; on a narrow one it keeps the bottom, under the thumb. */
 function selectionSeat(selection: OfficeSelection, container: HTMLElement) {
     const rect = selection.rects[0];
@@ -196,7 +199,7 @@ export function OfficePage({ context, file, loadAdapter, watchFile, makeTrackedC
     const onePress = narrow && pictureSaid !== null;
     if (!pictureWaits || !narrow) pictureActions.push(
         { id: 'picture', label: `${copy('officePage.anotherPicture')}…`, busy: pictures.busy, testID: 'office-another-picture',
-            renderIcon: (color, size) => narrow ? null : <OfficeGlyph name="picture" color={color} size={size} />, onPress: () => setChoosing(picturePointed) });
+            renderIcon: (color, size) => narrow ? null : <OfficeGlyph name="picture" color={color} size={size} />, onPress: () => setChoosing(now => now === picturePointed ? null : picturePointed) });
     if (!onePress) pictureActions[narrow ? 'unshift' : 'push'](
         { id: 'words', label: copy('officePage.pictureShows'), presentation: 'glyph', testID: 'office-picture-describe',
             renderIcon: (color, size) => <OfficeGlyph name="pencil" color={color} size={size} />, onPress: () => setWording(picturePointed) });
@@ -315,6 +318,12 @@ export function OfficePage({ context, file, loadAdapter, watchFile, makeTrackedC
         // Neither the viewer nor the simple view shows this file, and nothing reads it any more.
         : viewer.status === 'failed' && content.status === 'ready' && !content.preview ? <ErrorState kind="unavailable" accessibilitySemantics="status"
             testID="office-viewer-failed" title={copy('unavailable')} description={copy('retryOrMenu')} onRetry={office.startViewer} /> : null;
+    const { target } = context.surface;
+    const checkout = (target.kind === 'session' ? target.project : target.kind === 'project' ? target : undefined)?.checkout;
+    const choice = choosing && choosing === picturePointed && !computerAway ? <OfficePictureChoice files={file.source?.kind === 'workspaceFile'}
+        folder={checkout?.rootPath.split(/[\\/]/).filter(Boolean).at(-1) ?? null} above={!narrow && seat !== undefined && container !== null && Number(seat.top) + CHOICE_ROOM > container.clientHeight}
+        onClose={closeChoice} onDevice={picture => { closeChoice(); void pictures.fromDevice(choosing.place, picture); }}
+        onFiles={() => { closeChoice(); void pictures.fromFiles(choosing.place); }} /> : null;
     return <div className="office-page" data-testid="office-page" data-format={file.format} data-theme={colorScheme} data-viewer={viewer.status}
         data-previous-picture-may-remain={office.previousPictureMayRemain}
         style={parts?.shape ? { '--office-slide-shape': parts.shape } as CSSProperties : undefined}>
@@ -338,9 +347,7 @@ export function OfficePage({ context, file, loadAdapter, watchFile, makeTrackedC
                 <OfficeRemarksMenu pressed={remarks} menu={wordMenu} locale={locale} onClose={office.closeRemarks} />
             </div> : null}
             <div className="office-selection-place" style={seat} data-floating={seat ? true : undefined} hidden={remarks !== null}>
-                {choosing && choosing === picturePointed && !computerAway ? <OfficePictureChoice files={file.source?.kind === 'workspaceFile'} onClose={closeChoice}
-                    onDevice={picture => { closeChoice(); void pictures.fromDevice(choosing.place, picture); }}
-                    onFiles={() => { closeChoice(); void pictures.fromFiles(choosing.place); }} />
+                {choice && narrow ? choice
                     : wording && wording === picturePointed && !review && !computerAway ? <OfficePictureWords read={() => pictures.description(wording.place)}
                         onSave={text => pictures.describe(wording.place, text)} onClose={() => setWording(null)} /> : <OfficeSelectionBar place={ready && pointed && !editing ? officePlaceWords(copy, narrow ? briefly(pointed.place) : pointed.place, pointed.kind, pointed.paragraph) : null} adding={current?.adding ?? false}
                     actions={picturePointed ? review || computerAway || file.readOnlySnapshot ? [] : pictureActions : typed && typing && pointed && !pointed.readOnlyReason ? [{ id: 'type', label: copy('typing.type'), testID: 'office-type', ...narrow && { presentation: 'glyph' },
@@ -350,7 +357,7 @@ export function OfficePage({ context, file, loadAdapter, watchFile, makeTrackedC
                     onAdd={computerAway || fromLayout || file.readOnlySnapshot || onePress ? undefined : () => { void add(); }} onCopy={!pointed || copyable === null && !copyPicture ? undefined : () => {
                         const copied = (key: 'officePage.copied' | 'officePage.notCopied') => () => setMessage({ of: pointed, adding: false, status: copy(key) });
                         void (copyPicture ? copyPicture(pointed.place) : context.hostApi.writeClipboard(copyable!)).then(copied('officePage.copied'), copied('officePage.notCopied'));
-                    }} onDismiss={dismiss} />}
+                    }} onDismiss={dismiss}>{choice}</OfficeSelectionBar>}
             </div>
             {typed && typing && pointed && fieldInPlace ? <OfficeTypingInPlace key={editingKey}
                 typing={typing} state={typed} rect={pointed.look?.rect ?? around(pointed.rects)} look={pointed.look} onField={office.followField} /> : null}

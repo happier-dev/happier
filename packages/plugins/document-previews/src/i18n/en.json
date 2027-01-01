@@ -142,6 +142,7 @@
   "plugins.documentPreviews.officePage.otherSlidesAsWere": "The other slides are as they were.",
   "plugins.documentPreviews.officePage.anotherPicture": "Another picture",
   "plugins.documentPreviews.officePage.fromDevice": "From this device",
+  "plugins.documentPreviews.officePage.fromDeviceWindow": "Its own window for pictures opens",
   "plugins.documentPreviews.officePage.fromFiles": "From Files",
   "plugins.documentPreviews.officePage.pictureBefore": "The picture before",
   "plugins.documentPreviews.officePage.pictureShows": "What the picture shows",

@@ -318,9 +318,21 @@ test.each(['mounted deck-groups', 'mounted a', 'mounted picture', 'adapter'] as 
                 expect(wide.x).toBeGreaterThanOrEqual(0);
                 expect(wide.x + wide.width).toBeLessThanOrEqual(660);
                 expect((await shown('office-picture-describe')).x + (await shown('office-picture-describe')).width).toBeLessThanOrEqual(660);
+                // What the press opens stands at the bar, whole and inside the page.
+                await mounted.getByTestId('office-another-picture').click();
+                await page.waitForTimeout(500);
+                const choice = await shown('office-picture-choice');
+                const bar = await shown('office-selection-bar');
+                expect(Math.abs(choice.x - bar.x)).toBeLessThanOrEqual(1);
+                expect(choice.y >= bar.y + bar.height || choice.y + choice.height <= bar.y).toBe(true);
+                expect(choice.y).toBeGreaterThanOrEqual(0);
+                expect(choice.y + choice.height).toBeLessThanOrEqual(800);
+                await look('choice');
                 // In a narrow pane the reason a picture is refused stands beside the press that helps, not over it.
                 await page.setViewportSize({ width: 340, height: 800 });
                 await mounted.getByTestId('office-another-picture').click();
+                await page.waitForTimeout(500);
+                await look('choice-phone');
                 await mounted.getByTestId('office-picture-input').setInputFiles({ name: 'new.png', mimeType: 'image/png', buffer: Buffer.from('no picture') });
                 await mounted.getByTestId('office-selection-status').waitFor();
                 await page.waitForTimeout(500);

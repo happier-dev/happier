@@ -503,7 +503,7 @@ it.each([
         return (...args) => ({ ...create(...args), onParts(listener) { listener({ labels: ['One'], current: 0 }); return () => {}; } });
     };
     await act(async () => root.render(officeSurface({ loadAdapter, file: { ...file, source: { ...source, path: 'open-day.pptx' }, format: 'pptx' } })({
-        surface: createSurfaceContextFixture({ target: { kind: 'project', projectKey: 'kiln' } }),
+        surface: createSurfaceContextFixture({ target: { kind: 'project', projectKey: 'kiln', checkout: { serverId: 'home', machineId: 'machine', workspaceId: 'workspace', rootPath: '/home/nora/little-kiln' } } }),
         plugin: { id: 'com.acme.fixture', version: '1' }, signal: new AbortController().signal,
         hostApi: { ...page.options.host, readResource: vi.fn<PluginUiHostApi['readResource']>() } as RenderContext['hostApi'],
     })));
@@ -513,6 +513,15 @@ it.each([
     await page.select({ kind: 'picture', place, rects: [] });
     const chooses = async (bytes: Uint8Array<ArrayBuffer>) => {
         await act(async () => { control('office-another-picture')!.click(); });
+        // Each way says what comes next; on a wide page the bar stays above them, and a second press closes them.
+        expect(control('office-picture-from-device')?.querySelector('small')?.textContent).toBe('Its own window for pictures opens');
+        expect(control('office-picture-from-files')?.querySelector('small')?.textContent).toBe('little-kiln');
+        expect(control('office-another-picture') === null).toBe(narrow);
+        if (!narrow) {
+            await act(async () => { control('office-another-picture')!.click(); });
+            expect(control('office-picture-choice')).toBeNull();
+            await act(async () => { control('office-another-picture')!.click(); });
+        }
         const input = control('office-picture-input') as HTMLInputElement;
         Object.defineProperty(input, 'files', { configurable: true, value: [new File([bytes], 'new.png')] });
         await act(async () => { input.dispatchEvent(new window.Event('change', { bubbles: true })); });

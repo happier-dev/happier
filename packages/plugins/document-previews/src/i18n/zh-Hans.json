@@ -7,6 +7,7 @@
   "plugins.documentPreviews.officePage.otherSlidesAsWere": "其他幻灯片保持原样。",
   "plugins.documentPreviews.officePage.anotherPicture": "换一张图片",
   "plugins.documentPreviews.officePage.fromDevice": "从此设备",
+  "plugins.documentPreviews.officePage.fromDeviceWindow": "将打开单独的图片窗口",
   "plugins.documentPreviews.officePage.fromFiles": "从“文件”",
   "plugins.documentPreviews.officePage.pictureBefore": "之前的图片",
   "plugins.documentPreviews.officePage.pictureShows": "图片内容说明",

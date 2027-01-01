@@ -7,6 +7,7 @@
   "plugins.documentPreviews.officePage.otherSlidesAsWere": "Остальные слайды как были.",
   "plugins.documentPreviews.officePage.anotherPicture": "Другое изображение",
   "plugins.documentPreviews.officePage.fromDevice": "С этого устройства",
+  "plugins.documentPreviews.officePage.fromDeviceWindow": "Откроется отдельное окно для изображений",
   "plugins.documentPreviews.officePage.fromFiles": "Из «Файлов»",
   "plugins.documentPreviews.officePage.pictureBefore": "Прежнее изображение",
   "plugins.documentPreviews.officePage.pictureShows": "Что на изображении",

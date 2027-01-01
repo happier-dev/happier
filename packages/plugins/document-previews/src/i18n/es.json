@@ -7,6 +7,7 @@
   "plugins.documentPreviews.officePage.otherSlidesAsWere": "Las demás diapositivas están como antes.",
   "plugins.documentPreviews.officePage.anotherPicture": "Otra imagen",
   "plugins.documentPreviews.officePage.fromDevice": "Desde este dispositivo",
+  "plugins.documentPreviews.officePage.fromDeviceWindow": "Se abre una ventana propia para imágenes",
   "plugins.documentPreviews.officePage.fromFiles": "Desde Archivos",
   "plugins.documentPreviews.officePage.pictureBefore": "La imagen anterior",
   "plugins.documentPreviews.officePage.pictureShows": "Qué muestra la imagen",

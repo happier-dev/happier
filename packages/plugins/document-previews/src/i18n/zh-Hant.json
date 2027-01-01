@@ -7,6 +7,7 @@
   "plugins.documentPreviews.officePage.otherSlidesAsWere": "其他投影片保持原樣。",
   "plugins.documentPreviews.officePage.anotherPicture": "換一張圖片",
   "plugins.documentPreviews.officePage.fromDevice": "從此裝置",
+  "plugins.documentPreviews.officePage.fromDeviceWindow": "會開啟單獨的圖片視窗",
   "plugins.documentPreviews.officePage.fromFiles": "從「檔案」",
   "plugins.documentPreviews.officePage.pictureBefore": "先前的圖片",
   "plugins.documentPreviews.officePage.pictureShows": "圖片內容說明",

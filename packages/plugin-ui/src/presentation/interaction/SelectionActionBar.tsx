@@ -286,8 +286,8 @@ export const HAPPIER_SELECTION_ACTION_BAR_HEIGHT_PX = Math.max(...Object.values(
 const ACTION_HIT_REACH = { left: ACTION_GAP / 2, right: ACTION_GAP / 2 } as const;
 /** A bar that asks: today's floating material around its question and one card per answer. */
 const CARDS = { maxWidth: 760, radius: 20, inset: 14, gap: 9 } as const;
-/** A bar on two lines on a phone: its verbs with words stand where a decision's buttons stand. */
-const STACKED = { radius: 14, inset: 12, labelInset: 8, gap: 8, actionRadius: 10 } as const;
+/** A bar on two lines on a phone: its verbs with words stand where a decision's buttons stand, and share the line by their words. */
+const STACKED = { radius: 14, inset: 12, labelInset: 8, gap: 8, actionRadius: 10, actionInset: 6 } as const;
 const DIVIDER_OPACITY = 0.16;
 const LABEL_PADDING = 8;
 const ENTER_OFFSET_Y = 8;
@@ -618,7 +618,7 @@ export function HappierSelectionActionBar(props: HappierSelectionActionBarProps)
         // Rounded, never clipping: the hit area reaches past the pill, so its primary fill carries the radius itself.
         style={({ pressed, focused }) => ({
           ...actionBoxStyle(geometry, wordsOf(action, layout.labels)),
-          ...(wide(action) ? { justifyContent: 'center' as const, borderRadius: STACKED.actionRadius } : {}),
+          ...(wide(action) ? { justifyContent: 'center' as const, borderRadius: STACKED.actionRadius, paddingHorizontal: STACKED.actionInset } : {}),
           ...HAPPIER_FOCUS_RING_DELEGATED_STYLE,
           ...happierFocusRingStyle({ visible: focused, color: inkOf(action), placement: 'inset' }),
           opacity: action.disabled ? 0.45 : pressed ? HAPPIER_PRESS_FEEDBACK_V1.opacity : 1,
@@ -630,7 +630,7 @@ export function HappierSelectionActionBar(props: HappierSelectionActionBarProps)
   );
 
   const inlineVerb = (action: HappierSelectionActionBarAction) => (
-    <View key={action.id} onLayout={event => { verbLayouts.current.set(action.id, event.nativeEvent.layout); }} ref={(node) => { verbAnchor(action.id).current = node; }} collapsable={false} style={wide(action) ? { flex: 1, minWidth: 0 } : undefined}>
+    <View key={action.id} onLayout={event => { verbLayouts.current.set(action.id, event.nativeEvent.layout); }} ref={(node) => { verbAnchor(action.id).current = node; }} collapsable={false} style={wide(action) ? { flexGrow: 1, flexShrink: 1, minWidth: 0 } : undefined}>
     {action.choices ? <props.host.OverflowMenu align="start" title={action.label} accessibilityLabel={action.label} items={action.choices.items}
       onSelect={action.choices.onSelect} renderTrigger={(open, isOpen) => verb(action, { open, isOpen: isOpen ?? false })} /> : verb(action)}
     </View>

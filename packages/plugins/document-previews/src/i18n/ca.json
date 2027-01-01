@@ -7,6 +7,7 @@
   "plugins.documentPreviews.officePage.otherSlidesAsWere": "Les altres diapositives són com abans.",
   "plugins.documentPreviews.officePage.anotherPicture": "Una altra imatge",
   "plugins.documentPreviews.officePage.fromDevice": "Des d’aquest dispositiu",
+  "plugins.documentPreviews.officePage.fromDeviceWindow": "S’obre una finestra pròpia per a imatges",
   "plugins.documentPreviews.officePage.fromFiles": "Des de Fitxers",
   "plugins.documentPreviews.officePage.pictureBefore": "La imatge d’abans",
   "plugins.documentPreviews.officePage.pictureShows": "Què mostra la imatge",
