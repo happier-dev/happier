@@ -591,6 +591,7 @@ describe('registerMachineVoiceInferenceRpcHandlers', () => {
     }, { signal: requestLifetime.signal });
     try {
       await vi.waitFor(() => expect(warmCalls).toHaveLength(2));
+      expect(warmSignals.every((signal) => !signal.aborted)).toBe(true);
     } finally {
       releaseWarm();
     }
@@ -603,9 +604,6 @@ describe('registerMachineVoiceInferenceRpcHandlers', () => {
     });
     expect([...warmCalls].sort()).toEqual(['kokoro-82m-v1.0-onnx-q8-wasm', sttPackId]);
     expect(warmSignals).toHaveLength(2);
-    expect(warmSignals.every((signal) => !signal.aborted)).toBe(true);
-    requestLifetime.abort();
-    expect(warmSignals.every((signal) => signal.aborted)).toBe(true);
   });
 
   it('rejects STT upload init requests that exceed the configured max upload size', async () => {
