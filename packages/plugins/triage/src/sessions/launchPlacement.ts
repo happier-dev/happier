@@ -236,6 +236,13 @@ function isWorktreeOfAnother(candidate: TriageLaunchCandidateV1, matched: readon
         && rootPath.startsWith(`${checkout.rootPath.replaceAll('\\', '/').replace(/\/+$/, '')}/${buildWorktreeRelativePath('')}/`));
 }
 
+/** The places a person could mean: what is reachable, with Happier's own worktrees counted as their checkout. */
+export function readReachableTriageLaunchCandidatesV1(
+    matched: readonly TriageLaunchCandidateV1[],
+): readonly TriageLaunchCandidateV1[] {
+    return matched.filter((candidate) => candidate.reachable && !isWorktreeOfAnother(candidate, matched));
+}
+
 function prefill(
     reason: TriageLaunchPlacementPrefillReasonV1,
     candidates: readonly TriageLaunchCandidateV1[],
@@ -274,7 +281,7 @@ export function resolveTriageLaunchPlacementV1(input: Readonly<{
 
     const matched = resolveTriageLaunchCandidatesV1(input);
 
-    const reachable = matched.filter((candidate) => candidate.reachable && !isWorktreeOfAnother(candidate, matched));
+    const reachable = readReachableTriageLaunchCandidatesV1(matched);
     // Two reachable checkouts are two choices no matter how many rows went
     // unread, so this is the one verdict a partial read still supports.
     if (reachable.length > 1) return prefill('ambiguous', matched);

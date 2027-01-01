@@ -2,6 +2,7 @@ import type { WorkflowBlock, WorkflowDefinitionV1 } from '../workflowV1.js';
 import type { WorkflowTriggerEventIdentityV1, WorkflowValueReference } from '../workflowReferenceV1.js';
 import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
 import { rewriteWorkflowBlockReferences } from '../workflowDefinitionEditV1.js';
+import { collectWorkflowLeavesV1 } from '../workflowDestinationsV1.js';
 import { input, literal, result } from './definitionParts.js';
 import { SCM_HOSTING_PULL_REQUEST_ACTIVE_ACTIONS_V1 } from '../../scm/pullRequestLifecycleActionsV1.js';
 import { PULL_REQUEST_REVIEW_TRIAGE_ACTION_IDS as triage } from '../workflowEffectActionIdsV1.js';
@@ -80,6 +81,28 @@ export const REVIEW_PULL_REQUEST_WORKFLOW_V1: WorkflowDefinitionV1 = {
     }, manualReviewSession),
   ],
 };
+
+type ReviewSetupInputBinding = Extract<WorkflowValueReference, { kind: 'input' }>;
+
+/** The authored setup operands shared by the installer and the trigger admission check. */
+export function readPullRequestReviewEventSetupBindingsV1(
+  definition: Parameters<typeof collectWorkflowLeavesV1>[0],
+  events: readonly WorkflowTriggerEventIdentityV1[],
+): readonly Readonly<{
+  request?: ReviewSetupInputBinding;
+  prepareReviewWorkspaceSelection?: ReviewSetupInputBinding;
+}>[] {
+  return collectWorkflowLeavesV1(definition).flatMap(leaf => {
+    if (leaf.kind !== 'action' || leaf.actionId !== triage.prepare) return [];
+    const { reviewTarget, request, prepareReviewWorkspaceSelection } = leaf.input;
+    if (reviewTarget?.kind !== 'trigger_event'
+      || !events.some(event => sameStrictJsonValue(event, reviewTarget.event))) return [];
+    return [{
+      ...(request?.kind === 'input' ? { request } : {}),
+      ...(prepareReviewWorkspaceSelection?.kind === 'input' ? { prepareReviewWorkspaceSelection } : {}),
+    }];
+  });
+}
 
 /** Bind the starter's source operands without replacing the author's composition. */
 export function bindPullRequestReviewSourceEventV1<T extends Readonly<{ blocks: readonly WorkflowBlock[] }>>(

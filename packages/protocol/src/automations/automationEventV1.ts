@@ -259,6 +259,7 @@ export {
   AutomationObservationTransportKindV1Schema,
   AutomationQualifiedPluginContributionRefV1Schema,
   PluginEventAutomationDeclarationV1Schema,
+  readScmPullRequestReviewSetupSourceV1,
 } from './automationEventDeclarationV1.js';
 export type {
   AutomationObservationTransportKindV1,

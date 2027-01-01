@@ -4,7 +4,7 @@ import { evaluateScmRemoteMutationPolicy as canonicalEvaluateScmRemoteMutationPo
 import { normalizeScmBranchSourceRef as canonicalNormalizeScmBranchSourceRef, normalizeScmRemoteName as canonicalNormalizeScmRemoteName, normalizeScmRemoteRequest as canonicalNormalizeScmRemoteRequest, normalizeScmRemoteUrl as canonicalNormalizeScmRemoteUrl } from '@happier-dev/protocol/scm/remoteNormalization';
 import { ScmCommitOidSchema as canonicalScmCommitOidSchema } from '@happier-dev/protocol/scm/commitPublication';
 import { ScmComparisonCaptureOutputSchema as canonicalScmComparisonCaptureOutputSchema, type ScmComparisonCaptureOutput } from '@happier-dev/protocol/scm/diffSummary';
-import { buildScmHostingPullRequestWebUrl as canonicalBuildScmHostingPullRequestWebUrl, readScmHostingRepositoryIdentityFromWebUrl as canonicalReadScmHostingRepositoryIdentityFromWebUrl, normalizeScmHostingRepositoryIdentity as canonicalNormalizeScmHostingRepositoryIdentity, sameScmHostingRepositoryIdentity as canonicalSameScmHostingRepositoryIdentity, gitlabRepositoryEventSourceInstanceId as canonicalGitlabRepositoryEventSourceInstanceId } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
+import { buildScmHostingPullRequestWebUrl as canonicalBuildScmHostingPullRequestWebUrl, readScmHostingRepositoryIdentityFromWebUrl as canonicalReadScmHostingRepositoryIdentityFromWebUrl, normalizeScmHostingRepositoryIdentity as canonicalNormalizeScmHostingRepositoryIdentity, sameScmHostingRepositoryIdentity as canonicalSameScmHostingRepositoryIdentity, gitlabRepositoryEventSourceInstanceId as canonicalGitlabRepositoryEventSourceInstanceId, githubRepositoryCollisionScope as canonicalGithubRepositoryCollisionScope, readGithubRepositoryCollisionScopeId as canonicalReadGithubRepositoryCollisionScopeId } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
 import { resolveScmScopedChangedPaths as canonicalResolveScmScopedChangedPaths } from '@happier-dev/protocol/scm/pathScope';
 import { SCM_OPERATION_ERROR_CODES as canonicalScmOperationErrorCodes } from './operationError.js';
 import type { ScmRepositoryCloneOutput } from '@happier-dev/protocol/scm/repositoryClone';
@@ -118,6 +118,8 @@ import type {
  */
 import type { ProtocolScmHostingProviderKind, ScmHostingRepositoryIdentityV1 } from '../protocol/hostingRepositoryIdentity.js';
 export type { ProtocolScmHostingProviderKind, ScmHostingRepositoryIdentityV1 } from '../protocol/hostingRepositoryIdentity.js';
+export const githubRepositoryCollisionScope: (repositoryId: string) => string = canonicalGithubRepositoryCollisionScope;
+export const readGithubRepositoryCollisionScopeId: (scope: string) => string | null = canonicalReadGithubRepositoryCollisionScopeId;
 /** Canonical event namespace for an already normalized GitLab deployment. */
 export const gitlabRepositoryEventSourceInstanceId: (baseUrl: string, repositoryId: string) => string = canonicalGitlabRepositoryEventSourceInstanceId;
 type _ScmHostingKindProjectionMustMatchCanonical = AssertScmSourceProjection<

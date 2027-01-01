@@ -1,4 +1,5 @@
 import type { PluginCancellationOptions, PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import type { PluginTargetedContributionSourceCustodyV1 } from '@happier-dev/plugin-sdk/contributions';
 import type { PluginContributionIdentity } from '@happier-dev/plugin-sdk/manifest';
 import type { TriageSourceAdministrationActionResultV1 } from '@happier-dev/triage-protocol/v1';
 
@@ -46,7 +47,8 @@ export function isTriageHostActionCaller(context: TriageCallerContext): boolean 
 }
 
 type TriageCallerSourcesResolutionV1 =
-    | Readonly<{ kind: 'sources'; callers: readonly TriageCallerSourceV1[] }>
+    | Readonly<{ kind: 'sources'; callers: readonly TriageCallerSourceV1[];
+        targetSourceCustody?: PluginTargetedContributionSourceCustodyV1 }>
     | Extract<TriageCallerSourceResolutionV1, { kind: 'invalidCaller' }>;
 
 function sameSource(left: PluginContributionIdentity, right: PluginContributionIdentity): boolean {
@@ -90,7 +92,9 @@ export async function resolveTriageCallerSources(
     );
     try {
         const snapshot = await observation.readCurrent(options);
-        return callerSourcesFrom(context, snapshot.contributions, requestedSource);
+        const resolution = callerSourcesFrom(context, snapshot.contributions, requestedSource);
+        return resolution.kind === 'sources' && snapshot.sourceCustody !== undefined
+            ? { ...resolution, targetSourceCustody: snapshot.sourceCustody } : resolution;
     } finally {
         observation.dispose();
     }

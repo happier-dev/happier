@@ -323,6 +323,8 @@ export type {
 } from './operations.js';
 
 export {
+    TriageEventPrepareReviewWorkspaceRequestV1Schema,
+    projectTriageEventPrepareReviewWorkspaceSelectionV1,
     TriagePrepareReviewWorkspaceInputV1Schema,
     projectTriagePrepareReviewWorkspaceInputV1,
     TriagePrepareReviewWorkspaceResultV1Schema,
@@ -335,6 +337,7 @@ export {
     TriageVerifyReviewWorkspaceResultV1Schema,
 } from './workspace.js';
 export type {
+    TriageEventPrepareReviewWorkspaceRequestV1,
     TriagePrepareReviewWorkspaceInputV1,
     TriagePrepareReviewWorkspaceResultV1,
     TriagePreparedReviewWorkspaceV1,

@@ -364,6 +364,35 @@ it('searches the exact self-managed base through Account activation without a Ma
   } finally { await plugin.dispose(); }
 });
 
+it('finds a namespaced GitLab project by its full path when project search has no match', async () => {
+  const seam = harness({
+    '/api/v4/projects?per_page=100&search=platform%2Fservices%2Fapp&search_namespaces=true': { body: [] },
+    '/api/v4/projects/platform%2Fservices%2Fapp': {
+      body: { id: 11, path_with_namespace: 'platform/services/app', name: 'App' },
+    },
+  });
+  const plugin = await createPluginTestkit({
+    manifest: PLUGIN_MANIFEST, module: { activate, activateAccount }, services: {
+      connectedAccounts: seam.connectedAccounts,
+      http: { request: async ({ url }) => {
+        const response = await seam.fetcher(url);
+        return { status: response.status, headers: {}, body: new TextEncoder().encode(await response.text()) };
+      } },
+    },
+  });
+  const draft = { v: 1, binding: { purpose: GITLAB_CONNECTED_ACCOUNT_PURPOSE, account: ACCOUNT },
+    localInstanceKey: 'https://gitlab.com', keyStability: 'locatorDerived',
+    configuration: { v: 1, token: '{"v":1}' }, locator: { v: 1, displayLabel: 'GitLab account' } };
+  try {
+    expect(await plugin.invokeAction('triage/list-gitlab-scope-units', {
+      v: 1, draft, query: 'platform/services/app',
+    }, { surface: 'agent', sessionId: 'directory-session' })).toMatchObject({
+      kind: 'page', status: 'complete',
+      units: [{ id: '11', label: 'platform/services/app', collisionScope: 'gitlab:aHR0cHM6Ly9naXRsYWIuY29t:11' }],
+    });
+  } finally { await plugin.dispose(); }
+});
+
 it('projects configured GitLab projects through its admitted Action without credential or provider reads', async () => {
   const plugin = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate, activateAccount } });
   const selection = { kind: 'selected', unitIds: ['11', '22'] };

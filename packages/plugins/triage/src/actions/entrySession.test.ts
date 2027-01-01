@@ -3601,6 +3601,60 @@ describe('the registered formal Review transition', () => {
         expect(h.prepareInputs).toHaveLength(2);
     });
 
+    it.each(['admitted repository', 'different repository', 'different repository scope', 'missing witness', 'moved head'] as const)(
+        'prepares a PR-free Event setup only for its accepted occurrence (%s)', async mode => {
+            const h = await createTriagePullRequestReviewActionTestkit();
+            h.setPullRequestNumber(18);
+            const { request: saved, prepareReviewWorkspaceSelection: selected } = h.savedInput;
+            const repository = { kind: 'github', deployment: 'https://github.com', repository: 'example/repository' };
+            const request = { kind: 'eventSource', instance: saved.instance, repository,
+                repositoryScope: saved.entryRef.collisionScope, workspace: saved.workspace };
+            const raw = selected.input as { instance: JsonValue };
+            const prepareReviewWorkspaceSelection = { ...selected,
+                input: { ...request, instance: raw.instance } };
+            const reviewTarget = { ...h.savedInput.reviewTarget,
+                entryRef: { ...saved.entryRef, entryId: '18', ...(mode === 'different repository scope'
+                    ? { collisionScope: 'github:99' } : {}) },
+                comparisonSource: { ...h.savedInput.reviewTarget.comparisonSource,
+                    locator: { ...h.savedInput.reviewTarget.comparisonSource.locator, number: 18 } } };
+            const expectedHeadSha = TESTKIT_OBSERVED_REVISION.headSha;
+            if (mode === 'moved head') {
+                h.setRevision({ ...TESTKIT_OBSERVED_REVISION, headSha: 'd'.repeat(40) });
+            }
+            const result = await h.invoke('entries/prepare-pull-request-review-v1', {
+                v: 1, request, prepareReviewWorkspaceSelection,
+                sessionId: h.savedInput.sessionId, reviewTarget, expectedHeadSha,
+            }, {
+                caller: { kind: 'automationRun', runId: 'run-1', automationId: 'automation-1',
+                    cause: { kind: 'trigger', triggerKind: 'pluginEvent' } } as PluginInvocationContext['caller'],
+                readAcceptedWorkflowTriggerEventValue: path => {
+                    if (mode === 'missing witness') return undefined;
+                    if (path[0] === 'reviewTarget') return reviewTarget;
+                    if (path.length === 1 && path[0] === 'pullRequest') return {
+                        baseRepository: mode === 'different repository' ? { ...repository, repository: 'different/repository' } : repository,
+                    };
+                    return undefined;
+                },
+            });
+            if (mode === 'admitted repository') {
+                expect(result).toMatchObject({ status: 'prepared', review: {
+                    entryRef: reviewTarget.entryRef, instance: saved.instance, workspace: saved.workspace,
+                    pullRequest: { number: 18 }, observed: { headSha: expectedHeadSha },
+                } });
+                expect(h.executionOptions.at(-1)).toMatchObject({
+                    expectedSelectedConnectedAccountRef: selected.credentialRef,
+                });
+            } else {
+                expect(result).toMatchObject({ status: 'refused',
+                    reason: mode === 'missing witness' ? 'workflowTriggerWitnessUnavailable'
+                        : mode === 'different repository' || mode === 'different repository scope' ? 'sourceMismatch' : 'revisionMismatch',
+                });
+                expect(h.prepareInputs).toEqual([]);
+                if (mode !== 'moved head') expect(h.events).toEqual([]);
+            }
+        },
+    );
+
     it.each(['manual', 'event', 'direct', 'different endpoint'] as const)(
         'uses the retained file index for a large pull request (%s)', async mode => {
             const first = TESTKIT_PULL_REQUEST_INVENTORY.files[0]!;

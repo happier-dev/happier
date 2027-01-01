@@ -1,6 +1,7 @@
 import { defineTriageStringUnionV1 } from './strings.js';
 import { triageListSourceSchemasV1 } from './listSourceSchemaInstances.js';
 import { TriageSourceFailureV1Schema } from './diagnostics.js';
+import type { PluginTargetedContributionSelectionV1 } from '@happier-dev/plugin-sdk/contributions';
 import { ScmComparisonSourceProtocolSchema } from '@happier-dev/plugin-sdk/scm';
 import {
     defineProtocolLiteral,
@@ -8,6 +9,7 @@ import {
     defineProtocolNumber,
     defineProtocolObject,
     defineProtocolUnion,
+    ScmHostingRepositoryIdentityV1ProtocolSchema,
     type ProtocolComposableSchema,
     type ProtocolSchemaOutput,
 } from '@happier-dev/plugin-sdk/protocol';
@@ -18,6 +20,7 @@ import {
     TRIAGE_REVIEW_WORKSPACE_UNAVAILABLE_REASONS_V1,
 } from './bounds.js';
 import {
+    TriageCollisionScopeV1ProtocolSchema,
     TriageEntryLocatorV1Schema,
     TriageEntryRefV1Schema,
     TriageIdentifierV1ProtocolSchema,
@@ -47,6 +50,31 @@ export const TriageSelectedWorkspaceScopeV1Schema = defineProtocolObject({
 export type TriageSelectedWorkspaceScopeV1 = ReturnType<
     typeof TriageSelectedWorkspaceScopeV1Schema.parse
 >;
+
+/** An Event starter names the source and workspace before any pull request exists. */
+export const TriageEventPrepareReviewWorkspaceRequestV1Schema = defineProtocolObject({
+    kind: defineProtocolLiteral('eventSource'),
+    instance: TriageConfiguredSourceConnectedAccountInstanceV1Schema,
+    repository: ScmHostingRepositoryIdentityV1ProtocolSchema,
+    repositoryScope: TriageCollisionScopeV1ProtocolSchema,
+    workspace: TriageSelectedWorkspaceScopeV1Schema,
+}, { policy: 'closed' });
+export type TriageEventPrepareReviewWorkspaceRequestV1 = ReturnType<
+    typeof TriageEventPrepareReviewWorkspaceRequestV1Schema.parse
+>;
+
+/** Retain the admitted selection without an interactive credential carrier. */
+export function projectTriageEventPrepareReviewWorkspaceSelectionV1(
+    request: TriageEventPrepareReviewWorkspaceRequestV1,
+    selection: PluginTargetedContributionSelectionV1,
+) {
+    const { account, purpose } = request.instance.binding;
+    return {
+        selection,
+        input: { ...request, instance: { ...request.instance, binding: { purpose } } },
+        credentialRef: account,
+    };
+}
 
 /**
  * The source-owned PR revision facts that one authoritative provider read can

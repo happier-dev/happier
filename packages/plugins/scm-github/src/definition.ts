@@ -410,10 +410,19 @@ function createGithubPlugin(): GithubPlugin {
               connectedAccountInputPath: 'credentialRef',
               assignee: { kind: 'filter', field: '/assigneeLogin', viewer: 'lowercaseDisplayName' },
             } } : {}),
-            ...(event.kind === 'pullRequestLifecycle' ? { scmPullRequestLifecycle: { providerKind: 'github',
-              previewStatusActionRef: { pluginId: GITHUB_PLUGIN_ID,
-                localId: GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.pullRequestPreviewStatus },
-            } } : {}),
+            ...(event.kind === 'pullRequestLifecycle' ? {
+              scmPullRequestReviewSetup: {
+                providerKind: 'github',
+                repositoryPath: 'repository.nameWithOwner',
+                repositoryIdPath: 'repository.repositoryId',
+                credentialPath: 'credentialRef',
+                deployment: { kind: 'fixed', url: 'https://github.com' },
+              } as const,
+              scmPullRequestLifecycle: { providerKind: 'github',
+                previewStatusActionRef: { pluginId: GITHUB_PLUGIN_ID,
+                  localId: GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.pullRequestPreviewStatus },
+              } as const,
+            } : {}),
             supportedObservationTransports: isGithubChecksEvent(event.localId) ? ['checkpointedPull'] : ['checkpointedPull', 'durablePush'],
             ...(isGithubChecksEvent(event.localId) ? {} : { webhookContributionRef: {
               pluginId: GITHUB_PLUGIN_ID,

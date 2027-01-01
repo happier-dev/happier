@@ -11,6 +11,7 @@ import {
     MAX_TRIAGE_TEXT_UTF8_BYTES_V1,
     TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_ID_V1,
     TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_VERSION_V1,
+    TriageConfiguredSourceConnectedAccountInstanceV1Schema,
     TriageConfiguredSourceInstanceV1Schema,
     TriageReadConfiguredSourceInstancesInputV1Schema,
     TriageReadConfiguredSourceInstancesResultV1Schema,
@@ -137,12 +138,15 @@ function createContext(input: Readonly<{
     surface?: PluginInvocationContext['surface'];
     admitted?: readonly TriageAdmittedSourceV1[];
     onInvalidated?: boolean;
+    actions?: Partial<PluginInvocationContext['services']['actions']>;
+    callerSourceCustody?: { kind: 'development'; registeredRootId: string };
 }>): PluginInvocationContext {
     return {
         signal: new AbortController().signal,
         surface: input.surface ?? 'plugin',
         ...(input.caller === undefined ? {} : { caller: input.caller }),
         services: {
+            actions: input.actions,
             storage: {
                 account: {
                     collection: (definition: PluginAccountCollectionDefinition) => (
@@ -159,7 +163,7 @@ function createContext(input: Readonly<{
                 ) => ({
                     readCurrent: async () => {
                         if (input.onInvalidated === true) options.onInvalidated();
-                        return { generation: 'generation-1', contributions: input.admitted ?? ADMITTED };
+                        return { generation: 'generation-1', sourceCustody: input.callerSourceCustody, contributions: input.admitted ?? ADMITTED };
                     },
                     dispose: () => {},
                 }),
@@ -171,6 +175,76 @@ function createContext(input: Readonly<{
 const INPUT = TriageReadConfiguredSourceInstancesInputV1Schema.parse({ v: 1 });
 
 describe('the caller-scoped configured-instance read', () => {
+    it('offers only reachable workspaces for the Event repository without source or credential admission', async () => {
+        const { collections } = createTestkitCorpusCollections();
+        const repository = { kind: 'github', deployment: 'https://github.com', repository: 'owner/repo' };
+        const workspace = { serverId: 'server-1', machineId: 'machine-1', rootPath: '/repos/repo' };
+        const result = await createTriageReadConfiguredSourceInstancesActionHandler()(
+            TriageReadConfiguredSourceInstancesInputV1Schema.parse({ v: 1, forReviewWorkspace: { kind: 'workspaceChoices', repository } }),
+            createContext({ collections, surface: 'ui', admitted: [], actions: {
+                execute: async () => ({ truncated: false, items: [
+                    { ...workspace, projectKey: { id: 'workspace_1' }, reachable: true, forge: repository },
+                    { ...workspace, projectKey: { id: 'workspace_2' }, rootPath: '/repos/different', reachable: true,
+                        forge: { ...repository, repository: 'owner/different' } },
+                    { ...workspace, projectKey: { id: 'workspace_3' }, machineId: 'offline', reachable: false, forge: repository },
+                    { ...workspace, projectKey: { id: 'workspace_4' }, rootPath: '/repos/repo/.dev/worktree/fix-1', reachable: true, forge: repository },
+                ] }),
+            } as unknown as PluginInvocationContext['services']['actions'] }),
+        );
+        expect(TriageReadConfiguredSourceInstancesResultV1Schema.parse(result)).toEqual({
+            kind: 'read', status: 'complete', instances: [], reviewWorkspaces: [workspace],
+        });
+    });
+
+    it.each(['admitted repository', 'different repository', 'different account'] as const)(
+        'offers a current Machine preparation selection only for the admitted Event source (%s)', async mode => {
+            const { collections, control } = createTestkitCorpusCollections();
+            const row = instanceRow({ source: FORGE, seed: 1 });
+            control.sourceInstances.seed(toCorpusStoredValue(row));
+            const configured = TriageConfiguredSourceConnectedAccountInstanceV1Schema.parse(row.configured);
+            const repository = { kind: 'github', deployment: 'https://github.com', repository: 'owner/repo' };
+            const source = admittedSource(FORGE);
+            const custody = { kind: 'development' as const, registeredRootId: 'machine-root' };
+            const selection = {
+                target: { pluginId: 'happier.triage', sourceCustody: custody },
+                point: { pointId: 'sources', protocol: source.protocol },
+                contributor: { pluginId: FORGE.pluginId, contributionId: FORGE.localId, sourceCustody: custody },
+            };
+            const admitted = { ...source, operations: { ...source.operations,
+                listScopeUnits: { role: 'listScopeUnits' },
+                prepareReviewWorkspace: { role: 'prepareReviewWorkspace', identity: { ...selection,
+                    target: { ...selection.target, occurrenceId: 'target-1' },
+                    contributor: { ...selection.contributor, occurrenceId: 'source-1' },
+                    role: 'prepareReviewWorkspace',
+                } },
+            } } as unknown as TriageAdmittedSourceV1; // Host snapshot boundary fixture.
+            const executeAdmittedTargetedOperation = vi.fn(async () => ({
+                kind: 'page', status: 'complete',
+                selection: { kind: 'selected', unitIds: ['owner/repo'] },
+                units: [{ id: 'owner/repo', label: 'owner/repo', collisionScope: 'github:42' }],
+            }));
+            const result = await createTriageReadConfiguredSourceInstancesActionHandler()(
+                TriageReadConfiguredSourceInstancesInputV1Schema.parse({
+                    v: 1,
+                    forReviewWorkspace: {
+                        kind: 'source', repository,
+                        repositoryScope: mode === 'different repository' ? 'github:99' : 'github:42',
+                        credentialRef: mode === 'different account'
+                            ? { ...configured.binding.account, accountId: 'foreign-account' } : configured.binding.account,
+                    },
+                }),
+                createContext({ collections, surface: 'ui', admitted: [admitted], callerSourceCustody: custody,
+                    actions: { executeAdmittedTargetedOperation } as unknown as PluginInvocationContext['services']['actions'] }),
+            );
+            expect(TriageReadConfiguredSourceInstancesResultV1Schema.parse(result)).toMatchObject({
+                kind: 'read', status: 'complete',
+                instances: mode === 'admitted repository' ? [{ configured, prepareReviewWorkspaceSelection: selection }] : [],
+            });
+            expect(result).not.toHaveProperty('reviewWorkspaces');
+            if (mode === 'different account') expect(executeAdmittedTargetedOperation).not.toHaveBeenCalled();
+        },
+    );
+
     it.each([
         [FORGE, TRACKER],
         [TRACKER, FORGE],

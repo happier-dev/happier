@@ -38,6 +38,7 @@ import {
     TriageEntryLocatorV1Schema,
     TriageEntryRefV1Schema,
     TriagePullRequestReviewTargetV1Schema,
+    TriageEventPrepareReviewWorkspaceRequestV1Schema,
     TriageConfiguredSourceInstanceV1Schema,
     TriageReviewWorkspaceCurrentnessV1Schema,
     TriageReviewWorkspaceObservedRevisionV1Schema,
@@ -542,7 +543,10 @@ const TriageStartEntrySessionReviewContextV1Schema = defineProtocolObject({
 export const TRIAGE_PREPARE_PULL_REQUEST_REVIEW_ACTION_LOCAL_ID_V1 = 'entries/prepare-pull-request-review-v1';
 const TriagePrepareSelectedPullRequestReviewInputV1Schema = defineProtocolObject({
     v: defineProtocolLiteral(1),
-    request: TriageStartEntrySessionReviewWorkspaceRequestV1Schema,
+    request: defineProtocolUnion([
+        TriageStartEntrySessionReviewWorkspaceRequestV1Schema,
+        TriageEventPrepareReviewWorkspaceRequestV1Schema,
+    ]),
     prepareReviewWorkspaceSelection: TriageStartEntrySessionPrepareReviewWorkspaceSelectionV1Schema,
     expectedHeadSha: triageIdentifier,
     sessionId: SessionIdSchema,

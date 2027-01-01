@@ -19,6 +19,7 @@ import { HAPPIER_CLOUD_TERMS_VERSION } from '../../auth/hostedTermsAcceptance.js
 import { AutomationArmingGrantV1Schema, AutomationDefinitionDetailsRequestSchema, AutomationDefinitionDetailsResponseSchema, HomeMonitorStoredAutomationDefinitionV1Schema } from '../../automations/automationApiV3.js';
 import type { AutomationDefinitionDetail, AutomationDefinitionReconcileRequest, AutomationTriggerDetail, AutomationV3RunMutationResponse } from '../../automations/automationApiV3.js';
 import { WorkflowDefinitionV1Schema } from '../../workflows/workflowV1.js';
+import { bindPullRequestReviewSourceEventV1, createPullRequestReviewWorkflowV1 } from '../../workflows/builtins/pullRequestReview.js';
 import { WorkflowDefinitionCreateRequestV1Schema } from '../../workflows/actionsV1.js';
 import { MACHINE_SETUP_PLAN_ACTION_ID_V1 } from '../../machines/managed/actionIdsV1.js';
 import { MACHINE_VITALS_GET_ACTION_ID_V1 } from '../specs/machineVitalsActionIdsV1.js';
@@ -2829,6 +2830,31 @@ describe('inline Event reference authoring', () => {
     } });
     return { ...f, actions, declarationReads: () => declarationReads };
   }
+
+  it('keeps a pull request review starter without a Triage setup from being enabled', async () => {
+    const f = inlineFixture(true);
+    const target = { kind: 'inline' as const,
+      definition: bindPullRequestReviewSourceEventV1(createPullRequestReviewWorkflowV1(), event) };
+    const executor = f.executor(f.actions);
+    const caller = { surface: 'ui' as const, authority: 'present_user' as const, actionCaller: { kind: 'host' as const } };
+    const request = { project, target, trigger: eventTrigger,
+      inputs: { sessionId: 'review-session', quickReview: {}, standardReview: {} } };
+    const refusal = { ok: false, errorCode: 'invalid_input', details: { code: 'invalid_trigger_target',
+      issues: [expect.objectContaining({ code: 'missing_required_input', path: '/inputs/request' })] } };
+
+    const attempted = await executor.execute('workflow.trigger.add', request, caller);
+    expect(attempted).toMatchObject(refusal);
+    expect(f.rows.size).toBe(0);
+
+    const draft = await f.actions.add({ ...request, trigger: { ...eventTrigger, enabled: false } }, caller);
+    const before = f.rows.get(draft.set.automationId)!;
+    expect(before.triggers[0]?.enabled).toBe(false);
+    const enabled = await executor.execute('workflow.trigger.update', {
+      automationId: before.id, expectedRevision: before.templateVersion, triggerId: draft.triggerId, patch: { enabled: true },
+    }, caller);
+    expect(enabled).toMatchObject(refusal);
+    expect(f.rows.get(before.id)).toEqual(before);
+  });
 
   it.each(['repository', 'labels'])('refuses an inline %s path before add or update persistence', async path => {
     const f = inlineFixture();

@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { CORPUS_SOURCE_INSTANCES_COLLECTION_ID, CORPUS_SOURCE_INSTANCE_LIFECYCLE } from '../corpus/collections/ids.js';
 import { toCorpusStoredValue } from '../corpus/collections/rowCodec.js';
+import { deriveConfiguredSourceInstanceTag } from '../corpus/identity/tags.js';
 import { createTestkitCorpusCollections } from '../corpus/testkit/corpusCollections.test-support.js';
 import { createTriageReobserveEntryActionHandler, reobserveTriageEntry } from './reobserveEntry.js';
 import { TRIAGE_REOBSERVE_ENTRY_ACTION_LOCAL_ID_V1, TriageReobserveEntryInputV1Schema, TriageReobserveEntryResultV1Schema } from './reobserveEntryProtocol.js';
@@ -67,6 +68,40 @@ describe('reobserveTriageEntry', () => {
       expect(onReadFailure.mock.calls[0]?.[0]).not.toHaveProperty('details.requestId');
     },
   );
+
+  it('refuses an admitted Event source if the exact read names a different instance', async () => {
+    const { collections, control } = createTestkitCorpusCollections();
+    const configured = fixture.configuredInstance;
+    const { source } = configured.instance;
+    const instanceTag = await deriveConfiguredSourceInstanceTag(collections.sourceInstances, {
+      source, binding: configured.binding, localInstanceKey: configured.localInstanceKey,
+    });
+    control.sourceInstances.seed(toCorpusStoredValue({
+      instanceTag, sourceQualifiedId: `${source.pluginId}/${source.localId}`,
+      lifecycle: CORPUS_SOURCE_INSTANCE_LIFECYCLE.active, configuredAtMs: 1, configured,
+    }));
+    const executeGet = vi.fn(async () => fixture.getResult);
+    const context = {
+      services: {
+        storage: { account: { collection: () => collections.sourceInstances } },
+        targetedContributions: { observeForSelf: () => ({
+          readCurrent: async () => ({ contributions: [{
+            contributor: { pluginId: source.pluginId, contributionId: source.localId },
+            descriptor: fixture.descriptor, operations: { get: {} },
+          }] }), dispose: () => {},
+        }) },
+        actions: { executeAdmittedTargetedOperation: executeGet },
+      },
+    } as unknown as PluginInvocationContext;
+    await expect(createTriageReobserveEntryActionHandler()(TriageReobserveEntryInputV1Schema.parse({
+      v: 1,
+      entryRef: fixture.detailInput.observation.entryRef,
+      sourceInstanceId: '33333333-3333-4333-8333-333333333333',
+      forSessionPullRequest: true,
+      configuredSource: configured,
+    }), context)).rejects.toMatchObject({ code: 'invalid_input', data: { effectAttempted: false } });
+    expect(executeGet).not.toHaveBeenCalled();
+  });
 
   it.each([undefined, {}, { assigneeIds: [] }, {
     assigneeIds: Array.from({ length: 250 }, (_, i) => ({ id: `person-${i}`, label: `Person ${i}` })),

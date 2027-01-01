@@ -8,6 +8,7 @@ import {
     TriageListScopeUnitsResultV1Schema,
     TriageSourceFailureV1Schema,
     projectTriageDisplayTextV1,
+    type TriageConfiguredSourceInstanceV1,
     type TriageListScopeUnitsInputV1,
     type TriageListScopeUnitsResultV1,
     type TriageScanInputV1,
@@ -70,6 +71,14 @@ import {
 /** The admitted V1 source contribution shape this target observes at its own point. */
 export type TriageAdmittedSourceV1 =
     NonNullable<(typeof TRIAGE_SOURCES_CONTRIBUTION_POINT_REF_V1)['__targetedContribution']>;
+
+export function triageConfiguredScopeDraft(configured: TriageConfiguredSourceInstanceV1): TriageListScopeUnitsInputV1['draft'] {
+    return {
+        v: 1, binding: configured.binding, localInstanceKey: configured.localInstanceKey,
+        configuration: configured.configuration,
+        ...(configured.locator === undefined ? {} : { locator: configured.locator }),
+    };
+}
 
 /** Keep admission diagnostics beside the contributions that share their snapshot. */
 export type TriageSourceSnapshotV1 = Pick<TargetedContributionSnapshot<TriageAdmittedSourceV1>,
@@ -254,11 +263,7 @@ export async function assembleTriageListPass(
             try {
                 // Decode only retained source-owned bytes. No fabricated discovery
                 // locator/stability, provider directory read or aggregate token parser.
-                const result = await deps.executeScopeUnits!(operation, { v: 1, mode: 'configured', draft: {
-                    v: 1, binding: configured.binding, localInstanceKey: configured.localInstanceKey,
-                    configuration: configured.configuration,
-                    ...(configured.locator === undefined ? {} : { locator: configured.locator }),
-                } }, options);
+                const result = await deps.executeScopeUnits!(operation, { v: 1, mode: 'configured', draft: triageConfiguredScopeDraft(configured) }, options);
                 const parsed = TriageListScopeUnitsResultV1Schema.safeParse(result);
                 projection = parsed.success ? parsed.data : { kind: 'failed',
                     failure: { class: 'unsupportedContract', code: 'scope_projection_invalid' } };

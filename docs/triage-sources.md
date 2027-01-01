@@ -1161,6 +1161,11 @@ author association: internal authors take Quick review; external or unknown
 authors wait for ordinary workflow approval before any workspace preparation,
 then take Standard review. Both compositions remain editable inputs. Stopping
 the hold performs no preparation. Each admitted head retains its captured scope.
+For GitHub and GitLab, installing the starter admits the selected Event’s
+repository and Connected Account against a configured Triage source, along
+with an eligible Project folder. Happier fills the folder when exactly one
+matches. When several match, the person picks the folder. The selected
+execution Computer supplies the current source declaration for preparation.
 Each lifecycle occurrence supplies its provider-owned `reviewTarget`: the exact
 entry reference, locator and comparison source. Preparation reobserves that
 target through the saved configured source and retains the saved Connected

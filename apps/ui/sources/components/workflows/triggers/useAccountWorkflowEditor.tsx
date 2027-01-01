@@ -5,6 +5,7 @@ import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue'
 import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import type { WorkflowResolvedInputsV1 } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 
+import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { Modal } from '@/modal';
 import { randomUUID } from '@/platform/randomUUID';
 import { retryableLazy } from '@/components/ui/performance/retryableLazy';
@@ -31,7 +32,7 @@ import { buildTriggerDefinition, readTriggerWhen, readWorkflowTriggerSetForm, ty
 import { useTriggerThenOptions } from './useTriggerThenOptions';
 import { useOpenTriggerAsWorkflow } from './useOpenTriggerAsWorkflow';
 import type { useWorkflowTriggerSets } from './useWorkflowTriggerSets';
-import type { TriggerEditorIntent } from './triggerEditorDestination';
+import { resolveTriggerEditorHref, type TriggerEditorIntent } from './triggerEditorDestination';
 
 export type AccountWorkflowEditorOpenState = Readonly<{
     set: WorkflowTriggerSetV1;
@@ -61,6 +62,7 @@ export function useAccountWorkflowEditor(props: Readonly<{
     /** Callers that do not render workflow target titles while popovers are closed pass `false`. */
     titlesEnabled?: boolean;
 }>) {
+    const router = useRouter();
     const { sets, retry: refresh, attachedPage, acknowledge } = props.read;
     const captureLifetime = () => props.accountLifetime === undefined
         ? captureActiveServerAccountScopeLifetime() : props.accountLifetime;
@@ -252,8 +254,9 @@ export function useAccountWorkflowEditor(props: Readonly<{
     ) => {
         if (pending.has(row.automationId)) return;
         setPending((current) => new Set(current).add(row.automationId));
+        const lifetime = captureLifetime();
+        let eventWorkflowId: string | undefined;
         try {
-            const lifetime = captureLifetime();
             const set = await readSet(row.automationId);
             if (set.legacy?.lockedReason === 'review_required') return;
             if (set.legacy && !await Modal.confirm(t('workflows.triggers.legacy.editNotice'),
@@ -291,6 +294,10 @@ export function useAccountWorkflowEditor(props: Readonly<{
                     : await updateWorkflowTrigger({ automationId: set.automationId, triggerId: trigger.id, expectedRevision: set.revision,
                         patch: { enabled, trigger: replacement } }, { accountLifetime: lifetime });
             } else {
+                if (next && set.target?.kind === 'workflow'
+                    && set.triggers.some(trigger => trigger.id === row.triggerId && trigger.kind === 'pluginEvent')) {
+                    eventWorkflowId = set.target.ref;
+                }
                 write = await writeAccountTriggerEnabled(set, row.triggerId, next, props.accountLifetime);
             }
             reconcileWrite(write.set);
@@ -298,7 +305,19 @@ export function useAccountWorkflowEditor(props: Readonly<{
             const refusal = readWorkflowTriggerWebhookRefusal(write);
             if (refusal) throw refusal;
         } catch (error) {
-            void Modal.alert(t('workflows.triggers.section.saveFailed'), formatWorkflowProblemMessage(error));
+            const title = t('workflows.triggers.section.saveFailed');
+            const message = formatWorkflowProblemMessage(error);
+            const failure = error instanceof WorkflowActionError ? error.failure : null;
+            if (eventWorkflowId && lifetime?.isCurrent() && failure?.errorCode === 'invalid_input'
+                && failure.details?.code === 'invalid_trigger_target'
+                && failure.details.issues?.some(issue => issue.code === 'missing_required_input')) {
+                const openEditor = await Modal.confirm(title, message, { confirmText: t('workflows.run.editWorkflow') });
+                if (openEditor && lifetime.isCurrent()) {
+                    router.push(resolveTriggerEditorHref({ workflowDefinitionId: eventWorkflowId, serverId: lifetime.scope.serverId }));
+                }
+                return;
+            }
+            void Modal.alert(title, message);
         } finally {
             setPending((current) => { const next = new Set(current); next.delete(row.automationId); return next; });
         }

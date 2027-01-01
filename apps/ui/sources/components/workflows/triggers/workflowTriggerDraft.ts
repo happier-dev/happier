@@ -508,7 +508,10 @@ export async function saveWorkflowTriggerDraft(params: Readonly<{
             if (params.isCurrent?.() === false) return { kind: 'stale', set };
             const savedTriggerId = AutomationTriggerIdSchema.parse(triggerId);
             // An occurrence can arrive as soon as the switch commits. Keep its edited inputs in that write.
-            const armingContext = update.enabled === true && remaining.context?.inputs !== undefined ? remaining.context : undefined;
+            const appliesToEnabledTrigger = update.enabled ?? (update.trigger?.kind === 'pluginEvent' && set?.triggers.some(
+                row => row.id === triggerId && row.enabled,
+            ));
+            const armingContext = appliesToEnabledTrigger && remaining.context?.inputs !== undefined ? remaining.context : undefined;
             let receipt: WorkflowTriggerWriteResult | undefined;
             if (set !== null && (update.trigger !== undefined || update.enabled !== undefined || update.spendingLimit !== undefined)) {
                 receipt = await params.writer.update({

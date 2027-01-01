@@ -23,6 +23,8 @@ import {
 } from '../corpus/fold/qualify.js';
 import { bindCorpusCollections } from '../corpus/collections/bindCorpusCollections.js';
 import { admitConfiguredEntrySourceRow, readConfiguredEntrySourceRow } from '../corpus/configuration/readConfiguredSourceRows.js';
+import { readExactConfiguredSourceInstanceRow } from '../corpus/configuration/administerConfiguredSourceInstance.js';
+import { sameConfiguredSourceAuthority } from '../corpus/configuration/configuredSourceAuthority.js';
 import { disconnectedSourceError, sourceResourceReadError, triageExactReadContentWithheldError } from '../sourceResourceFailure.js';
 import { renderSourceQualifiedId } from '../corpus/identity/components.js';
 import type { TriageAdmittedGetExecutorV1 } from '../composer/resolveForDispatch.js';
@@ -189,10 +191,21 @@ export function createTriageReobserveEntryActionHandler(): (
   context: TriageReobserveEntryContext,
 ) => Promise<TriageReobserveEntryActionResultV1> {
   return async (input, context) => {
+    if (input.configuredSource !== undefined
+      && input.configuredSource.instance.sourceInstanceId !== input.sourceInstanceId) {
+      throw new PluginError({ code: 'invalid_input', effectAttempted: false,
+        message: 'The exact read must name the source instance retained by the Event starter.' });
+    }
     const { sourceInstances } = bindCorpusCollections(requireTriageAccountStorage(context));
     const result = await reobserveTriageEntry(input, {
       requestId: context.requestId,
       readConfiguredInstance: async (_sourceInstanceId, options) => {
+        if (input.configuredSource !== undefined) {
+          const configured = input.configuredSource;
+          const row = await readExactConfiguredSourceInstanceRow(sourceInstances, configured, options);
+          if (row === null || !sameConfiguredSourceAuthority({ ...row.value, configured }, row.value)) return null;
+          return admitConfiguredEntrySourceRow(row, input.entryRef.source, true)?.value.configured ?? null;
+        }
         const row = await readConfiguredEntrySourceRow(sourceInstances, input, options);
         return admitConfiguredEntrySourceRow(row, input.entryRef.source, input.forSessionPullRequest)?.value.configured ?? null;
       },

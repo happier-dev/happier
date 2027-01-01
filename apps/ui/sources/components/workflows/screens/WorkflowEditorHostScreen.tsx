@@ -62,7 +62,7 @@ import type { WorkflowCompanionAddTrigger, WorkflowCompanionUndoTrigger } from '
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { WORKFLOW_STARTER_EXAMPLES_V1, type WorkflowStarterExampleSelection, type WorkflowStarterExampleV1 } from '@happier-dev/protocol/workflows/builtins/examples';
 import { getBuiltinWorkflowCatalogV1 } from '@happier-dev/protocol/workflows/builtins/catalog';
-import { bindPullRequestReviewSourceEventV1 } from '@happier-dev/protocol/workflows/builtins/pullRequestReview';
+import { bindWorkflowPullRequestReviewSourceEvent, prepareWorkflowPullRequestReviewEvent } from '../triggers/prepareWorkflowPullRequestReviewEvent';
 import type { ArtifactCallerAccessV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { projectNativeJsonValueForTransport, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { WorkflowProjectTargetV1, WorkflowTriggerProjectV1 } from '@happier-dev/protocol/workflows';
@@ -1943,6 +1943,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                     triggers.updateIncomplete(() => EMPTY_WORKFLOW_TRIGGER_INCOMPLETE);
                     preparedDraft = next;
                     eventProjection = projectWorkflowTriggerEvents(triggers.set, preparedDraft);
+                    draftRevision = history.getRevision();
                 }
                 const triggerDraft = preparedDraft ?? triggers.draft;
                 const validation = validateWorkflowEditorDraft(draft, { triggerEvents: eventProjection.triggerEvents });
@@ -1966,6 +1967,15 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                         setSaveFailure(formatWorkflowIssueText({ code: issue.errorCode, path: `/input/${issue.definition.name}` }));
                         return { status: 'refused', reason: issue.errorCode };
                     }
+                }
+                if (!copying && authoredDefinition) {
+                    const reviewTriggerDraft = await prepareWorkflowPullRequestReviewEvent({
+                        definition: authoredDefinition, set: triggers.set, draft: triggerDraft, project, lifetime, caller, signal,
+                    });
+                    if (!isCurrent() || draftRevision !== history.getRevision()) return { status: 'refused', reason: 'draft_retired' };
+                    if (!reviewTriggerDraft) return { status: 'refused', reason: 'cancelled' };
+                    if (reviewTriggerDraft !== triggerDraft) triggers.setDraft(reviewTriggerDraft);
+                    preparedDraft = reviewTriggerDraft;
                 }
                 if (definitionChanged && validation.normalizedDefinition !== undefined) {
                     persisted = await saveWorkflowEditorDefinition({ draft, description, definition: validation.normalizedDefinition,
@@ -3047,15 +3057,8 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
             return { status: 'refused', reason: error instanceof WorkflowTriggerSnapshotRestoreError
                 ? error.code : 'invalid_trigger_snapshot', draftRevision: revision };
         }
-        let nextDraft = result.draft;
-        if (settings?.triggers !== undefined) {
-            const previousTriggers = new Map(current.triggers.rows.map(row => [row.identity.clientId, row.trigger]));
-            const selectedEvent = settings.triggers.rows.find(row => row.trigger?.kind === 'pluginEvent'
-                && !pluginJsonValuesEqual(row.trigger, previousTriggers.get(row.identity.clientId)));
-            if (selectedEvent?.trigger?.kind === 'pluginEvent') {
-                nextDraft = bindPullRequestReviewSourceEventV1(nextDraft, selectedEvent.trigger.eventRef);
-            }
-        }
+        const nextDraft = settings?.triggers === undefined ? result.draft
+            : bindWorkflowPullRequestReviewSourceEvent(result.draft, current.triggers, settings.triggers);
         const resultSelected = edit.ops?.some(op => op.kind === 'set_final_output') === true;
         if (!changeSnapshot({ draft: nextDraft, ...settings }, label, committed, resultSelected)) {
             return { status: 'unchanged', draftRevision: revision };

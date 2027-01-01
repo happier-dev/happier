@@ -1,7 +1,7 @@
 import { PluginError, selectCurrentTargetedContribution, type JsonValue, type PluginInvocationContext, type TargetedContributionSelectionUnavailableReason } from '@happier-dev/plugin-sdk';
 import type { ActionHandler } from '@happier-dev/plugin-sdk/actions';
 import { projectActionFailureCauseV1 } from '@happier-dev/plugin-sdk/errors';
-import { pluginJsonValuesEqual, projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
+import { pluginJsonValuesEqual, projectNativeJsonValueForTransport, ScmHostingRepositoryIdentityV1ProtocolSchema } from '@happier-dev/plugin-sdk/protocol';
 import { produceScmPullRequestReviewScope, type ScmPullRequestReviewScopeV1 } from '@happier-dev/plugin-sdk/reviews';
 import {
     normalizeScmHostingRepositoryIdentity,
@@ -10,9 +10,10 @@ import {
     ScmComparisonCaptureOutputSchema,
     type ScmComparisonSource,
 } from '@happier-dev/plugin-sdk/scm';
-import { projectTriagePrepareReviewWorkspaceInputV1, projectTriageReviewSkipRulesV1, TriagePullRequestReviewTargetV1Schema, type TriagePrepareReviewWorkspaceInputV1, type TriageVerifyReviewWorkspaceInputV1, type TriageVerifyReviewWorkspaceResultV1 } from '@happier-dev/triage-protocol/v1';
+import { projectTriageEventPrepareReviewWorkspaceSelectionV1, projectTriagePrepareReviewWorkspaceInputV1, projectTriageReviewSkipRulesV1, TriagePullRequestReviewTargetV1Schema, type TriagePrepareReviewWorkspaceInputV1, type TriageVerifyReviewWorkspaceInputV1, type TriageVerifyReviewWorkspaceResultV1 } from '@happier-dev/triage-protocol/v1';
 import { projectTriageNewSessionFailureV1 } from '../ui/header/newSessionSeedCommand.js';
-import { renderSourceQualifiedId } from '../corpus/identity/components.js';
+import { sameQualifiedConnectedAccountRef } from '@happier-dev/plugin-sdk/connected-accounts';
+import { renderSourceQualifiedId, sameTriageSourceIdentity } from '../corpus/identity/components.js';
 import { TRIAGE_SOURCES_CONTRIBUTION_POINT_REF_V1 } from '../targetedContributions.js';
 import { indexTriageAdmittedSourcesV1 } from '../corpus/configuration/accountDataSources.js';
 import { observedReviewWorkspacePreparationFor, prepareEntryReviewWorkspace, preparedReviewWorkspaceFactsFor, type TriageReviewWorkspacePreparationDepsV1 } from '../sessions/entrySessionWorkspace.js';
@@ -44,8 +45,14 @@ function isJsonRecord(value: JsonValue): value is Readonly<Record<string, JsonVa
  */
 export function selectedPrepareInputMatchesRequest(
     selection: NonNullable<TriageStartEntrySessionInputV1['prepareReviewWorkspaceSelection']>,
-    request: TriageReviewWorkspaceRequestV1,
+    request: ApprovedPrepareInput['request'],
 ): boolean {
+    if ('kind' in request) {
+        const projected = projectTriageEventPrepareReviewWorkspaceSelectionV1(request, selection.selection);
+        return selection.credentialRef !== undefined
+            && sameQualifiedConnectedAccountRef(selection.credentialRef, projected.credentialRef)
+            && pluginJsonValuesEqual(selection.input, projected.input);
+    }
     if (!isJsonRecord(selection.input)) return false;
     if (selection.credentialRef === undefined) {
         return !('account' in request.instance.binding)
@@ -77,7 +84,7 @@ export function selectedPrepareInputMatchesRequest(
  * by the current target-owned contribution snapshot.
  */
 export async function readCurrentPrepareReviewWorkspace(
-    request: TriageReviewWorkspaceRequestV1,
+    request: ApprovedPrepareInput['request'],
     selected: TriageStartEntrySessionInputV1['prepareReviewWorkspaceSelection'],
     context: PluginInvocationContext,
 ): Promise<TriageReviewWorkspacePreparationDepsV1 | TargetedContributionSelectionUnavailableReason | undefined> {
@@ -94,12 +101,25 @@ export async function readCurrentPrepareReviewWorkspace(
     });
     if (current.kind !== 'selected') return current.reason;
     const contribution = current.contribution;
-    if (contribution.contributor.pluginId !== request.entryRef.source.pluginId
-        || contribution.contributor.contributionId !== request.entryRef.source.localId) {
+    const source = 'kind' in request ? request.instance.instance.source : request.entryRef.source;
+    if (contribution.contributor.pluginId !== source.pluginId
+        || contribution.contributor.contributionId !== source.localId) {
         return undefined;
     }
     const operation = contribution.operations.prepareReviewWorkspace;
     if (operation === undefined) return undefined;
+
+    if ('kind' in request) {
+        return {
+            operation,
+            execute: (selectedOperation, expectedInput, options) => context.services.actions
+                .executeAdmittedTargetedOperation(selectedOperation, expectedInput, {
+                    expectedSelectedConnectedAccountRef: request.instance.binding.account,
+                    ...(options?.signal === undefined ? {} : { signal: options.signal }),
+                }),
+            ...(context.signal === undefined ? {} : { signal: context.signal }),
+        };
+    }
 
     // `selected.input` crossed the Host API as JSON and was just proven to be
     // this exact source request after its account is restored. The host owns
@@ -399,16 +419,34 @@ export function createTriagePreparePullRequestReviewActionHandler(): ActionHandl
             return { v: 1, status: 'refused', reason: 'sourceMismatch' };
         }
         const target = input.reviewTarget;
+        const eventRequest = 'kind' in input.request ? input.request : undefined;
         let pinned: Omit<TriageVerifyReviewWorkspaceInputV1['observed'], 'observedAtMs'> | undefined;
         let comparisonHeadSha: string | undefined;
         const caller = context.caller;
-        if (caller?.kind === 'automationRun' && caller.cause.kind === 'trigger' && caller.cause.triggerKind === 'pluginEvent') {
+        const pluginEvent = caller?.kind === 'automationRun'
+            && caller.cause.kind === 'trigger' && caller.cause.triggerKind === 'pluginEvent';
+        if (eventRequest !== undefined && !pluginEvent) {
+            return { v: 1, status: 'refused', reason: 'workflowTriggerWitnessUnavailable' };
+        }
+        if (pluginEvent) {
             const occurrenceTarget = context.readAcceptedWorkflowTriggerEventValue?.(['reviewTarget']);
             if (occurrenceTarget === undefined) return { v: 1, status: 'refused', reason: 'workflowTriggerWitnessUnavailable' };
             const admitted = TriagePullRequestReviewTargetV1Schema.safeParse(occurrenceTarget);
             if (!admitted.success || !pluginJsonValuesEqual(projectNativeJsonValueForTransport(admitted.data),
                 projectNativeJsonValueForTransport(target))) {
                 return { v: 1, status: 'refused', reason: 'revisionMismatch' };
+            }
+            if (eventRequest !== undefined) {
+                const pullRequest = context.readAcceptedWorkflowTriggerEventValue?.(['pullRequest']);
+                const repository = ScmHostingRepositoryIdentityV1ProtocolSchema.safeParse(
+                    pullRequest !== undefined && isJsonRecord(pullRequest) ? pullRequest.baseRepository : undefined,
+                );
+                if (!repository.success) return { v: 1, status: 'refused', reason: 'workflowTriggerWitnessUnavailable' };
+                if (!sameScmHostingRepositoryIdentity(repository.data, eventRequest.repository)
+                    || admitted.data.entryRef.collisionScope !== eventRequest.repositoryScope
+                    || !sameTriageSourceIdentity(admitted.data.entryRef.source, eventRequest.instance.instance.source)) {
+                    return { v: 1, status: 'refused', reason: 'sourceMismatch' };
+                }
             }
             const { comparisonSource, occurrenceNativeRevision } = admitted.data;
             if (comparisonSource.kind !== 'pullRequest') return { v: 1, status: 'refused', reason: 'revisionMismatch' };
@@ -426,6 +464,7 @@ export function createTriagePreparePullRequestReviewActionHandler(): ActionHandl
         }, { v: 1, entryRef: target.entryRef,
             sourceInstanceId: input.request.instance.instance.sourceInstanceId,
             lastKnownLocator: target.lastKnownLocator, includeComparisonSource: true,
+            ...(eventRequest === undefined ? {} : { configuredSource: eventRequest.instance }),
             ...(comparisonHeadSha === undefined ? {} : { comparisonHeadSha }) }, { signal: context.signal }));
         if (reread.kind === 'present_content_withheld') return { v: 1, status: 'unavailable', reason: 'sourceUnavailable',
             failure: { codes: [reread.reason] } };
@@ -440,7 +479,9 @@ export function createTriagePreparePullRequestReviewActionHandler(): ActionHandl
         if (preparation.observed.headSha !== input.expectedHeadSha) {
             return { v: 1, status: 'refused', reason: 'revisionMismatch' };
         }
-        const request = { ...input.request, ...preparation };
+        const request: TriageReviewWorkspaceRequestV1 = {
+            ...preparation, workspace: input.request.workspace, workflowSubject: 'pullRequest',
+        };
         const deps = await readCurrentPrepareReviewWorkspace(input.request, input.prepareReviewWorkspaceSelection, context);
         if (typeof deps === 'string') return { v: 1, status: 'unavailable', reason: deps };
         if (deps === undefined) return { v: 1, status: 'unavailable', reason: 'sourceUnavailable' };

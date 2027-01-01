@@ -798,6 +798,18 @@ development readers. Stored Workflow triggers retain their existing formats.
 The inspected 0.2 frontier `fa460d79ed6` has no corresponding trigger result
 module.
 
+## Pull request Review starter setup (unreleased 0.3)
+
+The GitHub and GitLab lifecycle Event declarations project their setup
+repository and Connected Account. The installed starter retains its admitted
+Triage source and workspace in the existing Workflow inputs. The exact
+review target still comes from the admitted occurrence. The earlier exact
+selected-PR input remains readable. Use matching 0.3 Protocol, SDK,
+forge plugin, daemon and app readers for the new closed declaration and
+input shapes. Existing trigger and configured source storage are unchanged.
+The inspected 0.2 frontier `36cf454e0708` has no corresponding Workflow
+starter or Triage source module.
+
 ## In-Session MCP tool discovery (unreleased 0.3)
 
 The CLI serves both protocol eras through the public MCP SDK 2 entries behind

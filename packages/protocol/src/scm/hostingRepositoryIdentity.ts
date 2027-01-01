@@ -5,6 +5,19 @@ import { lazyZodSchema } from '../lazyZodSchema.js';
 import { projectZodProtocolSchema } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { encodeBase64 } from '../crypto/base64.js';
 
+const GITHUB_COLLISION_SCOPE_PREFIX = 'github:';
+
+/** Namespace shared by GitHub repository setup and Triage entries. */
+export function githubRepositoryCollisionScope(repositoryId: string): string {
+  return `${GITHUB_COLLISION_SCOPE_PREFIX}${repositoryId}`;
+}
+
+export function readGithubRepositoryCollisionScopeId(scope: string): string | null {
+  return scope.startsWith(GITHUB_COLLISION_SCOPE_PREFIX)
+    ? scope.slice(GITHUB_COLLISION_SCOPE_PREFIX.length)
+    : null;
+}
+
 /** Repository event namespace; baseUrl is the forge owner's canonical deployment URL. */
 export function gitlabRepositoryEventSourceInstanceId(baseUrl: string, repositoryId: string): string {
   return `gitlab:${encodeBase64(new TextEncoder().encode(baseUrl), 'base64url')}:${repositoryId}`;

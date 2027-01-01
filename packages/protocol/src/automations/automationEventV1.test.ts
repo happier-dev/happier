@@ -58,6 +58,7 @@ import {
   isAutomationEventObservationFreshV1,
   isAutomationEventSourcesListPageProgressingV1,
   normalizeAutomationEventSourcesListSourceInstanceIdsV1,
+  readScmPullRequestReviewSetupSourceV1,
   validateAutomationEventFilterAgainstPayloadSchemaV1,
 } from './automationEventV1.js';
 import { compilePluginJsonSchema } from '../plugins/actions/jsonSchemaValidation.js';
@@ -1685,4 +1686,27 @@ describe('Automation event V1 contracts', () => {
       expect(AutomationEventSourceCatalogScopeKeyV1Schema.safeParse(scopeKey).success).toBe(false);
     }
   });
+});
+
+it.each([
+  ['github', { kind: 'fixed', url: 'https://github.com' }, 'https://github.com'],
+  ['gitlab', { kind: 'sourceConfig', path: 'repository.baseUrl' }, 'https://git.example.test/code'],
+] as const)('reads the selected %s review source through its lifecycle declaration', (providerKind, deployment, expectedDeployment) => {
+  const credentialRef = { service: { pluginId: `happier.scm.${providerKind}`, localId: providerKind }, accountId: 'reviewer' };
+  const sourceConfig = { v: 1, credentialRef, repository: { repositoryId: '71', nameWithOwner: 'Acme/Widgets',
+    ...(providerKind === 'gitlab' ? { baseUrl: 'https://git.example.test/code/' } : {}) } };
+  const source = { sourceContractVersion: 1, setupActionRef: { pluginId: credentialRef.service.pluginId, localId: 'setup' },
+    sourceConfigSchema: { type: 'object' }, supportedObservationTransports: ['checkpointedPull'] };
+  const declaration = PluginEventAutomationDeclarationV1Schema.parse({ v: 1, eligible: true, source: { ...source,
+    scmPullRequestReviewSetup: { providerKind, repositoryPath: 'repository.nameWithOwner',
+      repositoryIdPath: 'repository.repositoryId', credentialPath: 'credentialRef', deployment } } });
+  const repositoryScope = providerKind === 'github' ? 'github:71' : 'gitlab:aHR0cHM6Ly9naXQuZXhhbXBsZS50ZXN0L2NvZGU:71';
+  expect(readScmPullRequestReviewSetupSourceV1(declaration, sourceConfig)).toEqual({
+    credentialRef, repository: { kind: providerKind, deployment: expectedDeployment, repository: 'acme/widgets' },
+    repositoryScope,
+  });
+  expect(readScmPullRequestReviewSetupSourceV1(
+    PluginEventAutomationDeclarationV1Schema.parse({ v: 1, eligible: true, source }), sourceConfig,
+  )).toBeNull();
+  expect(readScmPullRequestReviewSetupSourceV1(declaration, { ...sourceConfig, credentialRef: null })).toBeNull();
 });

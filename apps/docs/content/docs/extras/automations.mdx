@@ -744,6 +744,13 @@ In 0.3 development builds, start **Check-first dependency advisory** or
 **Check-first flaky test evidence** with a list of findings for that run.
 These starters open without a schedule.
 
+In 0.3 development builds, **Review pull requests** uses the repository and
+connection you select for a GitHub pull request or GitLab merge request
+event. Happier uses the matching folder in your Projects. If several folders
+match, choose the one to use. Each run reviews the exact pull request and
+revision reported by its event. If the event was saved off before setup was
+complete, choose **Edit workflow** and finish setup in **When it runs**.
+
 **Triage session questions** checks the question that triggered the Workflow. A
 question already answered settles as skipped. A Workflow you own can answer an
 eligible structured question without an attached approval profile. A saved
