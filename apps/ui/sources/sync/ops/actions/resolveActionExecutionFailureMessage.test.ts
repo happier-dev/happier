@@ -1137,6 +1137,7 @@ describe('Action failure presentation', () => {
 
     it.each([
         ['plugin_action_input_schema_invalid', 'common.requestFailed'],
+        ['plugin_action_handler_missing', 'ui.pluginUi.actionUnavailable'],
         ['plugin_action_unavailable', 'ui.pluginUi.actionUnavailable'],
         ['approval_required', 'notifications.activity.permissionFallbackBody'],
         ['preset_limit_reached', 'machinePresets.limitWaits'],
@@ -1485,4 +1486,19 @@ it.each([
     expect(failure.reason).toMatch(/plugin/i);
     expect(failure.reason).not.toContain('foreign diagnostic prose');
     expect(failure.technicalDetails).toContainEqual(expect.objectContaining({ key: 'code', value: errorCode }));
+});
+
+it('presents a lost Collection transport as an unreachable Home and keeps the reference in Details', () => {
+    const failure = { ok: false as const, errorCode: 'plugin_account_storage_unavailable',
+        message: 'Plugin Account Collection transport is unavailable', requestId: 'account-request',
+        details: { reason: 'transport-unavailable' } };
+    expect(presentActionExecutionFailure(failure)).toMatchObject({
+        reason: t('settingsPlugins.targetSelection.unreachableThisHome'),
+        technicalDetails: expect.arrayContaining([
+            expect.objectContaining({ key: 'code', value: failure.errorCode }),
+            expect.objectContaining({ key: 'requestId', value: failure.requestId }),
+        ]),
+    });
+    const unavailable = { ...failure, details: undefined, message: 'Plugin Account Collection is unavailable for the current Account' };
+    expect(presentActionExecutionFailure(unavailable).reason).toBe(unavailable.message);
 });

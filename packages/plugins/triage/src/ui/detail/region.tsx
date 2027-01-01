@@ -1277,6 +1277,24 @@ export function TriageDetailReadFailure(props: Readonly<{
   const machineUnreachable = isMachineUnreachable(sourceFailure ?? failure ?? rosterFailure ?? {});
   const machineNotice = machineUnreachable ? readTriageMachineUnreachableNoticeV1(text) : null;
   const canRetry = machineUnreachable || (failure?.data.retryable ?? rosterFailure?.retryable) !== false;
+  const age = lastReadAtMs == null ? null : text('plugins.triage.surface.detail.lastRead', 'Last read {age}.', {
+    age: formatTriageTimestampV1(locale, lastReadAtMs, 'relative', Date.now()),
+  });
+  const retry = canRetry ? <Button titleKey="plugins.triage.surface.actions.retry" title="Retry" variant="secondary" onPress={props.retry} /> : undefined;
+  if (code === 'plugin_activation_failed') {
+    const title = text('plugins.triage.surface.detail.accountError.title', 'These details could not be read');
+    return <ActionFailureDetails code={code}
+      requestId={sourceFailure?.requestId ?? (failure === undefined ? rosterFailure?.requestId : readPluginErrorRequestIdV1(failure))}
+      detail={sourceFailure?.detail ?? failure?.data.message}
+      inline={{
+        fallback: title,
+        withReason: reason => [age, reason].filter(Boolean).join(' '),
+        diagnostics: [...(failure?.diagnostics ?? []).map(diagnostic => diagnostic.code), ...(rosterFailure?.diagnostics ?? [])],
+        retry: { onRetry: canRetry ? props.retry : undefined },
+        state: { testID: 'triage-detail-read-failure', layout: props.brief === true ? 'line' : layout,
+          ...(props.brief === true || props.retained === true ? {} : { title }) },
+      }} />;
+  }
   const recovery = canRetry
     ? text('plugins.triage.surface.detail.accountError.description', "This entry's details are unavailable right now. Try again when the connection is available.")
     : text('plugins.triage.surface.detail.accountError.permanent', "The source refused this entry's details. Details below say why.");
@@ -1284,16 +1302,12 @@ export function TriageDetailReadFailure(props: Readonly<{
   const description = code === 'deployment_unavailable' || code === 'deployment_access_denied'
     ? text('plugins.triage.surface.detail.accountError.notShared', 'It may have been deleted, or it isn’t shared with you.')
     : sourceFailure === undefined ? recovery : describeTriageSourceFailureV1(sourceFailure, recovery, text);
-  const age = lastReadAtMs == null ? null : text('plugins.triage.surface.detail.lastRead', 'Last read {age}.', {
-    age: formatTriageTimestampV1(locale, lastReadAtMs, 'relative', Date.now()),
-  });
   if (props.retained === true) {
     const named = machineNotice?.title ?? refusal?.title;
     return <ErrorState testID="triage-detail-read-failure" kind="unavailable" layout={layout} title={named ?? [age, description].filter(Boolean).join(' ')}
       description={named === undefined ? undefined : refusal?.description}
       details={details} onRetry={canRetry ? props.retry : undefined} />;
   }
-  const retry = canRetry ? <Button titleKey="plugins.triage.surface.actions.retry" title="Retry" variant="secondary" onPress={props.retry} /> : undefined;
   return <Stack gap="small">
     {props.brief === true ? retry === undefined ? null : <Row>{retry}</Row> : <ErrorState
       titleKey={machineNotice === null && refusal === null ? 'plugins.triage.surface.detail.accountError.title' : undefined}
@@ -1853,7 +1867,8 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
       && tabSelection.value !== 'activity'
       && tabSelection.value !== 'session',
   });
-  const fixRetry = fixPullRequest.state?.kind === 'unreachable' ? fixPullRequest.state.retry : null;
+  const fixState = fixPullRequest.state;
+  const fixRetry = fixState?.kind === 'reading' ? null : fixState?.retry ?? null;
   const reportFixRetry = props.onFixPullRequestsRetryChange;
   React.useLayoutEffect(() => {
     reportFixRetry?.(fixRetry);

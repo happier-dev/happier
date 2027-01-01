@@ -20,12 +20,16 @@ export function executeTriageMountedUiAction(host: PluginUiHostApi, mountId: str
   }).catch((error: unknown) => presentTriageMountedUiActionFailure(host, error, text));
 }
 
+export function diagnoseTriageMountedUiActionFailure(host: PluginUiHostApi, error: unknown): void {
+  const diagnostics = isPluginError(error) && error.diagnostics?.length
+    ? error.diagnostics : [{ code: 'triage_mounted_ui_failed', severity: 'error' as const }];
+  for (const diagnostic of diagnostics) host.diagnostic(diagnostic);
+}
+
 /** Mounted controls share one diagnostic and visible refusal presenter. */
 export async function presentTriageMountedUiActionFailure(host: PluginUiHostApi, error: unknown,
   text: (key: string, fallback: string) => string, contextMessage?: string): Promise<void> {
-    const diagnostics = isPluginError(error) && error.diagnostics?.length
-      ? error.diagnostics : [{ code: 'triage_mounted_ui_failed', severity: 'error' as const }];
-    for (const diagnostic of diagnostics) host.diagnostic(diagnostic);
+    diagnoseTriageMountedUiActionFailure(host, error);
     const authored = readPluginActionFailureAuthorPayload(isPluginError(error) ? error.data : undefined);
     const requestId = isPluginError(error) ? readPluginErrorRequestIdV1(error) : undefined;
     const presentation = isPluginError(error) ? await presentActionFailure(host, {
@@ -35,8 +39,10 @@ export async function presentTriageMountedUiActionFailure(host: PluginUiHostApi,
       ...(authored.failureCause === undefined ? {} : { failureCause: authored.failureCause }),
       ...(requestId === undefined ? {} : { requestId }),
     }) : null;
+    const retryableAccountStorageFailure = isPluginError(error) && error.retryable && error.code === 'plugin_account_storage_unavailable';
+    const technicalDetails = retryableAccountStorageFailure ? [] : presentation?.technicalDetails ?? [];
     const message = presentation === null ? text('happier.plugin-ui.action.error.unavailable', 'This isn’t available right now. Try again in a moment.')
-      : [presentation.reason, presentation.nextStep, ...presentation.technicalDetails.map(line => `${line.label}: ${line.value}`)]
+      : [presentation.reason, presentation.nextStep, ...technicalDetails.map(line => `${line.label}: ${line.value}`)]
         .filter(value => value != null).join('\n');
     await host.notify([contextMessage, message].filter(value => value !== undefined).join('\n'),
     { severity: 'error' }).catch(() => {

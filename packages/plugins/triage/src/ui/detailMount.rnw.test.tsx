@@ -3373,6 +3373,24 @@ describe('opening a row into the source detail', () => {
         expect(document.body.textContent).toContain('detail-request-51');
     });
 
+    it('presents a failed plugin start on newly opened detail and keeps Retry', async () => {
+        const code = 'plugin_activation_failed';
+        const words = 'This plugin could not start on this machine.';
+        const shell = await mountShell({
+            detailFailure: new PluginError({ code, message: code, retryable: true }),
+            detailHost: { presentActionFailure: ({ failure }) => ({
+                reason: failure.errorCode === code ? words : null, nextStep: null, technicalDetails: [],
+            }) },
+        });
+        await openTheRow(shell);
+        const failure = () => document.querySelector('[data-testid="triage-detail-read-failure"]');
+        await vi.waitFor(() => expect(failure()?.textContent).toContain(words));
+        await expect(shell.getByRole('button', { name: 'Retry' })).resolves.toBeDefined();
+        expect(document.body.textContent).not.toContain('Try again when the connection is available');
+        await act(async () => { await shell.press(await shell.getByRole('button', { name: 'Details' })); });
+        expect(failure()?.textContent?.match(/plugin_activation_failed/g)).toHaveLength(1);
+    });
+
     it('opens Manage sources from a retired entry binding', async () => {
         const shell = await mountShell({ detailFailure: new PluginError({ code: 'triage_source_retired', retryable: false }) });
         await openTheRow(shell);
@@ -3438,6 +3456,42 @@ describe('opening a row into the source detail', () => {
         await act(async () => { await shell.press(await shell.findByRole('button', { name: 'Retry: Fix pull request' })); });
         // The retried read lands as the fix step, named after the pull request.
         await vi.waitFor(() => expect(document.querySelector('[data-testid="triage-story-fix-pr"]')?.textContent).toContain('Unprojected fix'));
+    });
+
+    it('retries the fix step after the source Action handler becomes available', async () => {
+        const code = 'plugin_action_handler_missing';
+        const words = "This isn't available right now. Try again in a moment.";
+        let handlerAvailable = false;
+        let reads = 0;
+        const shell = await mountShell({
+            fixPullRequestState: 'unprojected',
+            activeSurface: true,
+            detailHost: {
+                executeAction: async ({ action }) => {
+                    if (testkitTriageActionId(action) !== 'marks/read-fix-pull-requests-v1') return undefined;
+                    reads += 1;
+                    if (handlerAvailable) return undefined;
+                    return { v: 1, candidates: [], primary: null, incomplete: true,
+                        nativeFailure: { class: 'unknown', code } };
+                },
+                presentActionFailure: ({ failure }) => ({
+                    reason: failure.errorCode === code ? words : null, nextStep: null, technicalDetails: [],
+                }),
+            },
+        });
+        await openTheRow(shell);
+        await expect(shell.getByText(words)).resolves.toBeDefined();
+        expect(reads).toBe(1);
+
+        const fixStep = () => document.querySelector('[data-testid="triage-story-fix-pr"]');
+        expect(fixStep()?.textContent).toContain('Retry');
+        handlerAvailable = true;
+        // The source can register its handler while the App's host readiness stays the same.
+        await act(async () => {});
+        expect(reads).toBe(1);
+        await act(async () => { await shell.press(await shell.findByRole('button', { name: 'Retry: Fix pull request' })); });
+        await vi.waitFor(() => expect(document.querySelector('[data-testid="triage-story-fix-pr"]')?.textContent).toContain('Unprojected fix'));
+        expect(reads).toBe(2);
     });
 
     it('keeps the PR story open without a linked Sessions notice when the list is empty', async () => {

@@ -20,7 +20,7 @@ import {
   type TriageSourceWorkflowSubjectV1,
 } from '@happier-dev/triage-protocol/v1';
 import { useTriageDurableAccount } from '../durable/accountDurableState.js';
-import { presentTriageMountedUiActionFailure } from '../mountedActions.js';
+import { diagnoseTriageMountedUiActionFailure, presentTriageMountedUiActionFailure } from '../mountedActions.js';
 import {
   TRIAGE_UNREAD_ACTIONS_V1,
   createActionTriageActionsTransport,
@@ -149,12 +149,14 @@ export function useTriageActions(): TriageMountedActionsV1 {
   // Reads settle out of order; only the newest one may publish.
   const generation = useRef(0);
 
-  const load = useCallback(async (signal: AbortSignal, fresh?: true): Promise<void> => {
+  const load = useCallback(async (
+    signal: AbortSignal, options?: Readonly<{ fresh?: true; pressed?: true }>,
+  ): Promise<void> => {
     if (readiness.pending || readiness.ready === false) return;
     generation.current += 1;
     const current = generation.current;
     try {
-      const projection = await transport.read({ signal, fresh });
+      const projection = await transport.read({ signal, fresh: options?.fresh });
       if (signal.aborted || current !== generation.current) return;
       setRead(readTriageActionsProjectionV1(projection));
       setRevision(projection.revision);
@@ -168,7 +170,8 @@ export function useTriageActions(): TriageMountedActionsV1 {
       setRevision(null);
       setLoaded(false);
       setUnavailableReason(text('plugins.triage.surface.actions.unavailable', UNAVAILABLE_REASON));
-      await presentTriageMountedUiActionFailure(hostApi, error, text);
+      if (options?.pressed) await presentTriageMountedUiActionFailure(hostApi, error, text);
+      else diagnoseTriageMountedUiActionFailure(hostApi, error);
     }
   }, [hostApi, text, transport, readiness.pending, readiness.ready]);
 
@@ -186,7 +189,7 @@ export function useTriageActions(): TriageMountedActionsV1 {
     const controller = new AbortController();
     // A Home reconnect can invalidate this watch even when the catalog key did not change.
     void dataClient.watchAccountData({ kind: 'kv', key: TRIAGE_ACTIONS_ACCOUNT_KV_KEY_V1 }, () => {
-      if (!controller.signal.aborted) void loadCatalog(controller.signal, true);
+      if (!controller.signal.aborted) void loadCatalog(controller.signal, { fresh: true });
     }, { signal: controller.signal }).catch(() => {
       // The failed read remains visible if the Account binding cannot observe changes.
     });
@@ -197,7 +200,7 @@ export function useTriageActions(): TriageMountedActionsV1 {
     if (readiness.pending || readiness.ready === false) return;
     const controller = new AbortController();
     setUnavailableReason(null);
-    void load(controller.signal, true);
+    void load(controller.signal, { fresh: true, pressed: true });
   }, [load, readiness.pending, readiness.ready]);
 
   const resolveForExecution = useCallback(async (
@@ -294,7 +297,7 @@ export function useTriageActions(): TriageMountedActionsV1 {
       // person retries against the truth. A rejected bound moved nothing, so
       // re-reading it would say the set changed when it did not.
       if (result.status === 'conflict' || result.status === 'unknownAction') {
-        await load(controller.signal);
+        await load(controller.signal, { pressed: true });
       }
       return null;
     } catch (error) {

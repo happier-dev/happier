@@ -14,7 +14,7 @@ import { TRIAGE_DATA_ACTION_EXECUTION_V1 } from '../../accountExecution.js';
 import { TRIAGE_SOURCES_ADMINISTER_ACTION_LOCAL_ID_V1, type TriageConfiguredSourceInstanceV1, type TriageSourceInstanceDraftV1 } from '@happier-dev/triage-protocol/v1';
 import { readInternalTaskSourceNameV1 } from '../../internalTasks/identity.js';
 import { readTargetedContributionAccountDataSourcesV1 } from '../../corpus/configuration/accountDataSources.js';
-import { presentTriageMountedUiActionFailure } from '../mountedActions.js';
+import { diagnoseTriageMountedUiActionFailure, presentTriageMountedUiActionFailure } from '../mountedActions.js';
 
 export type TriageMountedConfiguredSourceV1 = Readonly<{
   sourceInstanceId: string;
@@ -131,7 +131,7 @@ export function useTriageConfiguredSources(
 
   const read = useCallback(async (
     signal: AbortSignal,
-    observedRead?: ReturnType<typeof readStoredActiveConfiguredSourceRows>,
+    options?: Readonly<{ observedRead?: ReturnType<typeof readStoredActiveConfiguredSourceRows>; pressed?: true }>,
   ): Promise<boolean> => {
     if (readiness.pending || readiness.ready === false || signal.aborted) return false;
     generation.current += 1;
@@ -141,7 +141,7 @@ export function useTriageConfiguredSources(
       return false;
     }
     try {
-      const records = await (observedRead ?? readStoredActiveConfiguredSourceRows(
+      const records = await (options?.observedRead ?? readStoredActiveConfiguredSourceRows(
         durable.collections.sourceInstances, { signal },
       ));
       if (signal.aborted || generation.current !== current) return false;
@@ -150,15 +150,16 @@ export function useTriageConfiguredSources(
     } catch (error) {
       if (signal.aborted || generation.current !== current) return false;
       setUnavailableReason(text('plugins.triage.surface.sources.unavailable', UNAVAILABLE_REASON));
-      await presentTriageMountedUiActionFailure(host, error, text);
+      if (options?.pressed) await presentTriageMountedUiActionFailure(host, error, text);
+      else diagnoseTriageMountedUiActionFailure(host, error);
       return false;
     }
   }, [durable.collections, host, readiness.pending, readiness.ready, setUnavailableReason, text]);
 
   const readConfiguredSources = useEffectEvent(read);
-  const reportWatchFailure = useEffectEvent(async (error: unknown) => {
+  const reportWatchFailure = useEffectEvent((error: unknown) => {
     setUnavailableReason(text('plugins.triage.surface.sources.unavailable', UNAVAILABLE_REASON));
-    await presentTriageMountedUiActionFailure(host, error, text);
+    diagnoseTriageMountedUiActionFailure(host, error);
   });
   useEffect(() => {
     if (!active || readiness.pending || readiness.ready === false) return;
@@ -167,7 +168,7 @@ export function useTriageConfiguredSources(
     let deliveredFromSubscription = false;
     const unsubscribe = dataClient && subscribeToReads?.(observedRead => {
       deliveredFromSubscription = true;
-      void readConfiguredSources(controller.signal, observedRead);
+      void readConfiguredSources(controller.signal, { observedRead });
     });
     if (!deliveredFromSubscription) {
       void readConfiguredSources(controller.signal);
@@ -177,9 +178,9 @@ export function useTriageConfiguredSources(
         () => { void readConfiguredSources(controller.signal); }, { signal: controller.signal }).then(opened => {
           if (controller.signal.aborted) { opened.dispose(); return; }
           watch = opened;
-        }).catch(async (error: unknown) => {
+        }).catch((error: unknown) => {
           if (controller.signal.aborted) return;
-          await reportWatchFailure(error);
+          reportWatchFailure(error);
         });
     }
     return () => { controller.abort(); unsubscribe?.(); watch?.dispose(); };
@@ -208,7 +209,7 @@ export function useTriageConfiguredSources(
             'Your configured sources changed somewhere else, so this source was not removed. Showing the current list; try again.',
           ),
         });
-        await read(controller.signal);
+        await read(controller.signal, { pressed: true });
         return false;
       }
       if (result.kind !== 'removed') {
@@ -219,10 +220,10 @@ export function useTriageConfiguredSources(
             'That configured source no longer exists. Showing the current list.',
           ),
         });
-        await read(controller.signal);
+        await read(controller.signal, { pressed: true });
         return false;
       }
-      return await read(controller.signal);
+      return await read(controller.signal, { pressed: true });
     } catch (error) {
       await presentTriageMountedUiActionFailure(host, error, text);
       if (isPluginError(error) && error.code === 'denied') {
@@ -247,7 +248,7 @@ export function useTriageConfiguredSources(
           draft, nowMs: Date.now(), mintSourceInstanceId: mintTriageOpaqueIdV1, signal });
         if (result.kind === 'invalidCaller' || result.kind === 'conflict') return false;
       }
-      return await read(signal);
+      return await read(signal, { pressed: true });
     } catch (error) {
       await presentTriageMountedUiActionFailure(host, error, text);
       return false;
@@ -256,7 +257,7 @@ export function useTriageConfiguredSources(
 
   const retry = useCallback(() => {
     if (readiness.pending || readiness.ready === false) return;
-    void read(new AbortController().signal);
+    void read(new AbortController().signal, { pressed: true });
   }, [read, readiness.pending, readiness.ready]);
 
   return useMemo(() => Object.freeze({

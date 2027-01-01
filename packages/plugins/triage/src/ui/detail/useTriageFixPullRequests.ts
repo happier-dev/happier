@@ -52,6 +52,7 @@ export type TriageFixPullRequestsStateV1 =
     primary: TriageFixPullRequestV1 | null;
     incomplete: boolean;
     nativeFailure?: TriageReadFixPullRequestsResultV1['nativeFailure'];
+    retry?(): void;
     busy: boolean;
     /** The last write conflicted or failed; `null` otherwise. */
     refusal: 'conflict' | 'failed' | null;
@@ -215,6 +216,7 @@ export function useTriageFixPullRequests(
       primary: resolved.primary,
       incomplete: resolved.incomplete,
       nativeFailure: resolved.nativeFailure,
+      ...(resolved.nativeFailure?.code === 'plugin_action_handler_missing' ? { retry } : {}),
       busy,
       refusal,
       link: (pullRequest) => write({

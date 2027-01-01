@@ -127,6 +127,7 @@ function unavailableError(reason: ActivePluginCollectionUnavailableReasonV1, ret
                 ACCOUNT_STORAGE_UNAVAILABLE_CODE,
                 'Plugin Account Collection transport is unavailable',
                 true,
+                { reason },
             );
         default:
             return dataError(

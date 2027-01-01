@@ -126,6 +126,7 @@ export function TriageFixPullRequests(props: Readonly<{
       </Step>
     );
   }
+  const retryLabel = `${text('plugins.triage.surface.actions.retry', 'Retry')}: ${heading}`;
   if (state.kind === 'unreachable') {
     // A quiet line with its Retry, inside the story: the rest of the entry is still readable.
     return (
@@ -135,7 +136,7 @@ export function TriageFixPullRequests(props: Readonly<{
           labelKey="plugins.triage.surface.detail.fixPr.readFailed"
           label="Fix pull request links could not be read."
           action={<Button titleKey="plugins.triage.surface.actions.retry" title="Retry"
-            accessibilityLabel={`${text('plugins.triage.surface.actions.retry', 'Retry')}: ${heading}`}
+            accessibilityLabel={retryLabel}
             variant="plain" size="small" onPress={props.onRetry ?? state.retry} />}
         />
       </Step>
@@ -270,8 +271,13 @@ export function TriageFixPullRequests(props: Readonly<{
         />
       ) : null}
       {state.nativeFailure !== undefined ? (
-        <ActionFailureDetails code={state.nativeFailure.code} requestId={state.nativeFailure.requestId}
-          detail={state.nativeFailure.detail} inline={{ fallback: text('plugins.triage.surface.detail.fixPr.unavailable', 'Some pull requests could not be checked.') }} />
+        <>
+          <ActionFailureDetails code={state.nativeFailure.code} requestId={state.nativeFailure.requestId}
+            detail={state.nativeFailure.detail} inline={{ fallback: text('plugins.triage.surface.detail.fixPr.unavailable', 'Some pull requests could not be checked.') }} />
+          {state.retry === undefined ? null : <Button titleKey="plugins.triage.surface.actions.retry" title="Retry"
+            accessibilityLabel={retryLabel}
+            variant="plain" size="small" onPress={props.onRetry ?? state.retry} />}
+        </>
       ) : state.incomplete ? (
         <Status
           tone="neutral"

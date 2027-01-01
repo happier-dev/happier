@@ -508,6 +508,10 @@ function readFailureMessage(value: unknown, options?: FailureMessageOptions): st
         }
     }
     const pluginError = isPluginError(value);
+    const details = pluginError ? readPluginActionFailureAuthorPayload(value.data).details : record.details;
+    if (code === 'plugin_account_storage_unavailable' && asRecord(details)?.reason === 'transport-unavailable') {
+        return t('settingsPlugins.targetSelection.unreachableThisHome');
+    }
     // Resource snapshots retain adapter diagnostics in `message`; only an
     // authored failure envelope (or PluginError) supplies user-facing repair.
     const authoredMessage = pluginError ? value.data.message
@@ -923,7 +927,7 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     }
     if (code === 'unreachable' || (code == null && record.kind === 'unreachable')) return t('errors.networkError');
     if (code === 'invalid_encrypted_envelope' || code === 'plugin_action_input_schema_invalid') return t('common.requestFailed');
-    if (code === 'plugin_action_unavailable') return t('ui.pluginUi.actionUnavailable');
+    if (code === 'plugin_action_unavailable' || code === 'plugin_action_handler_missing') return t('ui.pluginUi.actionUnavailable');
     // The host's own English about a registration never reaches the person; its code says what happened.
     if (code === 'plugin_activation_failed') return t('pluginSurfaces.originReason.activation_refused');
     if (code === 'native_subagent_unavailable' || code === 'native_subagent_rejected') return t('toolView.outcome.nativeHelperStopUnconfirmed');

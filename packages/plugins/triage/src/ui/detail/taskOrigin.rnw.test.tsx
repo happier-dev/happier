@@ -152,7 +152,7 @@ it('presents the linked origin navigation Code and Request ID without exposing r
 });
 
 
-it('presents a failed origin relationship read once and keeps its existing retry available', async () => {
+it('shows only the inline reason on a background origin failure and notifies when explicit Retry fails', async () => {
   const received: unknown[] = [];
   const notifications: string[] = [];
   let reads = 0;
@@ -162,7 +162,7 @@ it('presents a failed origin relationship read once and keeps its existing retry
     surface: defineUiSurface(() => <TriageTaskOrigin entryRef={testkitEntryRef()} />),
     surfaceContext: createSurfaceContextFixture(), adapter: createPluginUiRnwSemanticSurfaceAdapter(),
     handlers: { readResource: async () => {
-        reads += 1; if (reads === 1) throw new PluginError({ code: 'origin_read_unavailable',
+        reads += 1; if (reads <= 2) throw new PluginError({ code: 'origin_read_unavailable',
         details: { requestId: 'origin-read-17' } }); return originContent(); },
       presentActionFailure: async ({ failure }) => { received.push(failure); return { reason: 'Cannot read', nextStep: 'Try again', technicalDetails: [
         { key: 'code', label: 'Code', value: failure.errorCode },
@@ -172,11 +172,13 @@ it('presents a failed origin relationship read once and keeps its existing retry
   mounted.push(fixture);
   await fixture.findByRole('button', { name: 'Try again' });
   await fixture.getByText('Couldn’t read where this came from.');
-  expect(received).toEqual([expect.objectContaining({ errorCode: 'origin_read_unavailable', requestId: 'origin-read-17' })]);
-  await vi.waitFor(() => expect(notifications.join(' ')).toContain('origin-read-17'));
+  expect(received).toEqual([]);
+  expect(notifications).toEqual([]);
+
   await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Try again' })); });
+  await vi.waitFor(() => expect(notifications).toEqual([expect.stringContaining('origin-read-17')]));
   expect(reads).toBe(2);
-  expect(received).toHaveLength(1);
+  expect(received).toEqual([expect.objectContaining({ errorCode: 'origin_read_unavailable', requestId: 'origin-read-17' })]);
 });
 
 it('reads the origin again by itself once the lost connection is back', async () => {

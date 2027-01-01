@@ -9,7 +9,7 @@ import { TRIAGE_TASK_ORIGIN_RESOURCE_LOCAL_ID_V1, TriageTaskOriginResourceResult
 import type { TriageTaskOriginReviewV1 } from '../../actions/taskReviewProtocol.js';
 import { openTriageLinkedEntry } from '../navigation/openLinkedEntry.js';
 import { isHostCancellation } from '../../hostCancellation.js';
-import { presentTriageMountedUiActionFailure } from '../mountedActions.js';
+import { diagnoseTriageMountedUiActionFailure, presentTriageMountedUiActionFailure } from '../mountedActions.js';
 import { triageEntryRowKey } from '../../projection/listWindow.js';
 import { useTriagePluralCount } from '../pluralCount.js';
 
@@ -58,9 +58,15 @@ export function TriageTaskOrigin(props: Readonly<{ entryRef: TriageEntryRefV1; r
   const [reviewOrigin, setReviewOrigin] = React.useState<Readonly<{ origin: TriageTaskOriginReviewV1; task: TaskResourceAddressV1 | null }> | null>(null);
   const [failed, setFailed] = React.useState(false);
   const [retry, setRetry] = React.useState(0);
+  const pressedRetry = React.useRef(false);
   const key = triageEntryRowKey(props.entryRef);
-  const presentFailure = React.useEffectEvent((error: unknown) => presentTriageMountedUiActionFailure(host, error, text));
+  const reportReadFailure = React.useEffectEvent(async (error: unknown, pressed: boolean) => {
+    if (pressed) await presentTriageMountedUiActionFailure(host, error, text);
+    else diagnoseTriageMountedUiActionFailure(host, error);
+  });
   React.useEffect(() => {
+    const pressed = pressedRetry.current;
+    pressedRetry.current = false;
     const controller = new AbortController();
     setOrigin(null);
     setReviewOrigin(null);
@@ -74,7 +80,7 @@ export function TriageTaskOrigin(props: Readonly<{ entryRef: TriageEntryRefV1; r
       .catch(async (error: unknown) => {
         if (isHostCancellation(error, controller.signal)) return;
         setFailed(true);
-        await presentFailure(error);
+        await reportReadFailure(error, pressed);
       });
     return () => controller.abort();
   }, [host, key, props.refreshGeneration, retry, viewerAccountId]);
@@ -90,7 +96,10 @@ export function TriageTaskOrigin(props: Readonly<{ entryRef: TriageEntryRefV1; r
   // Whether it came from an error or a Review is what couldn't be read, so this names neither.
   if (failed) return <Row align="center" wrap>
     <Text variant="meta" tone="secondary" value={text('plugins.triage.tasks.origin.readFailed', 'Couldn’t read where this came from.')} />
-    <Button variant="plain" size="small" title={text('plugins.triage.tasks.origin.retry', 'Try again')} onPress={() => setRetry(value => value + 1)} />
+    <Button variant="plain" size="small" title={text('plugins.triage.tasks.origin.retry', 'Try again')} onPress={() => {
+      pressedRetry.current = true;
+      setRetry(value => value + 1);
+    }} />
   </Row>;
   if (origin === null && reviewOrigin === null) return null;
   return <Stack gap="small" align="flex-start">

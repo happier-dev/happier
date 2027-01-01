@@ -8,7 +8,14 @@ import type { ProtocolJsonValue } from '@happier-dev/plugin-sdk/protocol';
 export function ActionFailureDetails({ code, message, details, requestId, detail, phase, effectAttempted, showReason = true, title, reasonBannerFallback, inline }: Readonly<{
   code?: string; message?: string; details?: ProtocolJsonValue; requestId?: string; detail?: string; phase?: string; effectAttempted?: boolean; showReason?: boolean; title?: string; reasonBannerFallback?: string;
   /** `withReason` keeps the caller's own sentence and adds the host's reason to it; without it the reason stands alone. */
-  inline?: Readonly<{ fallback: string; withReason?: (reason: string) => string; diagnostics?: readonly string[]; action?: React.ReactNode }>;
+  inline?: Readonly<{
+    fallback: string;
+    withReason?: (reason: string) => string;
+    diagnostics?: readonly string[];
+    action?: React.ReactNode;
+    retry?: Pick<React.ComponentProps<typeof ErrorState>, 'onRetry' | 'retryLabel'>;
+    state?: Pick<React.ComponentProps<typeof ErrorState>, 'title' | 'layout' | 'testID'>;
+  }>;
 }>) {
   const host = usePluginHostApi();
   const text = usePluginTranslation();
@@ -49,8 +56,9 @@ export function ActionFailureDetails({ code, message, details, requestId, detail
     value == null || value.trim() === '' || value === code || value === genericReason ? undefined : value;
   const specificReason = specific(reason);
   if (inline !== undefined) {
-    const title = !showReason || specificReason === undefined ? inline.fallback : inline.withReason?.(specificReason) ?? specificReason;
-    return <ErrorState layout="line" kind="unavailable" title={title}
+    const summary = !showReason || specificReason === undefined ? inline.fallback : inline.withReason?.(specificReason) ?? specificReason;
+    return <ErrorState layout="line" {...inline.state} {...inline.retry} kind="unavailable" title={inline.state?.title ?? summary}
+      description={inline.state?.title === undefined ? undefined : summary}
       details={[...new Set([
         ...(!showReason && specificReason !== undefined ? [specificReason] : []),
         ...lines.map(line => line.value), ...(inline.diagnostics ?? []),
