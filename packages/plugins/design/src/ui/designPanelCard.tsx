@@ -115,7 +115,7 @@ export type DesignPanelMix = DesignPanelPreview & Readonly<{
   onApply?: () => void;
   /** In somebody else's design: ask instead of saving. */
   onPropose?: () => void;
-  onImplement: () => void;
+  onImplement?: () => void;
 }>;
 
 export type DesignPanelSelecting = Readonly<{
@@ -823,7 +823,7 @@ export function DesignPanelCard(props: DesignPanelCardProps) {
       event.currentTarget.querySelectorAll<HTMLElement>('[role=tab]')[next]?.focus();
       pickTab(to.id);
     };
-    const button = (text: string, look: string, icon: DesignIconName | null, onPress: MouseEventHandler<HTMLButtonElement>, disabled = false) => (
+    const button = (text: string, look: string, icon: DesignIconName | null, onPress: MouseEventHandler<HTMLButtonElement> | undefined, disabled = false) => (
       <button type="button" className={`dce-btn ${look}`} disabled={disabled} onClick={onPress}>
         {icon ? <DesignIcon name={icon} /> : null}
         <span className="lb">{text}</span>
@@ -949,7 +949,7 @@ export function DesignPanelCard(props: DesignPanelCardProps) {
           <span className="sp" />
           {mix.onPropose ? button(say('plugins.design.text.propose', 'Propose'), 'ghost', null, mix.onPropose, mix.busy) : null}
           {mix.onApply ? button(say('plugins.design.ui.applyTo', 'Apply to {destination}', { destination: mix.destination }), visitorTest ? 'primary' : 'secondary', null, mix.onApply, mix.busy) : null}
-          {visitorTest && mix.outcome !== 'proposed' ? null : button(mix.outcome === 'proposed' ? say('plugins.design.ui.review', 'Review') : say('plugins.design.built.buildThis', 'Build this'), 'primary', mix.outcome === 'proposed' ? null : 'implement', mix.onImplement, mix.busy)}
+          {visitorTest && mix.outcome !== 'proposed' ? null : button(mix.outcome === 'proposed' ? say('plugins.design.ui.review', 'Review') : say('plugins.design.built.buildThis', 'Build this'), 'primary', mix.outcome === 'proposed' ? null : 'implement', mix.onImplement, mix.busy || !mix.onImplement)}
         </div>
       );
     } else if (selecting) {

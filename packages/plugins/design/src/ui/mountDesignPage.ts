@@ -386,6 +386,24 @@ export async function mountDesignPage(context: RenderContext) {
         return handoff;
     }
 
+    /** Follow each receipt until the host reports what reached the Session. */
+    async function followHandoff(handoff: DesignHandoff, observationSignal: AbortSignal,
+        report: (outcome: DesignHandoff) => void = outcome => showOutcome(outcome.outcome)): Promise<DesignHandoff> {
+        while (handoff.approvalPending) {
+            const receipt = handoff.approvalPending;
+            const result = await waitForHandoffApproval(receipt, observationSignal).catch(() => undefined);
+            observationSignal.throwIfAborted();
+            const child = receipt.actionId === 'session.message.send' && sessionId ? { serverId, sessionId } : undefined;
+            const observation = readDesignHandoffApproval(result, child);
+            handoff = observation.settled
+                ? await presentDesignHandoff(hostApi, observation.handoff, observationSignal)
+                : { delivered: false, outcome: designMarkupApprovalInbox(handoff.outcome) };
+            observationSignal.throwIfAborted();
+            report(handoff);
+        }
+        return handoff;
+    }
+
     async function sendToAgent(opened: Pick<DesignArtifactEditorOpened, 'artifactId' | 'revision' | 'work' | 'breakpointProjection'>, frameId: string,
         original?: ArtifactRevisionV1, retained?: DesignPanelCandidateSelection['retainedDraft'], repoSelection?: DesignRepoBuildSelectionV1) {
         const frame = opened.work.frames[frameId];
@@ -446,7 +464,8 @@ export async function mountDesignPage(context: RenderContext) {
             const original = saved.fromHistory ? undefined : scope.original;
             const chosen = await changedPanelChoice(ref, saved.revision, { original, round: scope.round }, redraw ? 'displayed' : 'stored');
             if (!chosen) {
-                const handoff = await sendToAgent(saved, frameId, original);
+                const initial = await sendToAgent(saved, frameId, original);
+                const handoff = initial && await followHandoff(initial, signal);
                 if (handoff?.delivered && handoff.session && handoff.session.sessionId === sessionId) onSent?.(handoff.session.sessionId);
                 return;
             }
@@ -1147,19 +1166,6 @@ export async function mountDesignPage(context: RenderContext) {
         const panelRunId = details?.panelRunId
             ?? (isRecord(launchInput) && typeof launchInput.panelRunId === 'string' ? launchInput.panelRunId : undefined);
         const session = { serverId, sessionId: id };
-        /** A build that asks first is followed to its answer, so the card says what came of it. */
-        async function followHandoff(handoff: DesignHandoff): Promise<boolean> {
-            const receipt = handoff.approvalPending;
-            if (!receipt) return handoff.delivered;
-            const observation = readDesignHandoffApproval(await waitForHandoffApproval(receipt, panelSignal),
-                receipt.actionId === SESSION_INPUT_HANDOFF_ACTION_ID_V1 ? undefined : session);
-            const outcome = observation.settled
-                ? await presentDesignHandoff(hostApi, observation.handoff, panelSignal)
-                : undefined;
-            panelSignal.throwIfAborted();
-            showOutcome(outcome?.outcome ?? designMarkupApprovalInbox(handoff.outcome));
-            return outcome?.delivered ?? false;
-        }
         const mixDraft = panelRunId ? panelMixDraft(id, panelRunId) : undefined;
         const dispose = mountDesignPanelWidget({
             ...(mixDraft ? { mixDraft } : {}),
@@ -1201,7 +1207,7 @@ export async function mountDesignPage(context: RenderContext) {
             async onImplement(candidate) {
                 const handoff = await sendToAgent({ ...candidate.opened, revision: candidate.ref.revision }, candidate.frameId,
                     candidate.original, candidate.retainedDraft);
-                if (handoff) await followHandoff(handoff);
+                if (handoff) await followHandoff(handoff, panelSignal);
             },
             async onBuildVersions(runId, visitorTest, candidates) {
                 panelSignal.throwIfAborted();
@@ -1216,7 +1222,7 @@ export async function mountDesignPage(context: RenderContext) {
                 const input = prepareDesignVisitorTestHandoff({ ...visitorTest, versions }, session.sessionId, runId);
                 const handoff = await deliverToAgent(input);
                 showOutcome(handoff.outcome);
-                return followHandoff(handoff);
+                return (await followHandoff(handoff, panelSignal)).delivered;
             },
             onRefine: refine,
             onPreviewDraft(opened, frameId) {
@@ -1293,6 +1299,7 @@ export async function mountDesignPage(context: RenderContext) {
                 })));
                 let appliedRevision: ArtifactRevisionV1 | undefined;
                 let proposal: { receipt: unknown } | undefined;
+                let pendingBuild: Promise<DesignHandoff> | undefined;
                 let busy = false;
                 let dismissed = false;
                 function run(operation: () => Promise<void>) {
@@ -1345,7 +1352,8 @@ export async function mountDesignPage(context: RenderContext) {
                 }
                 function publishPreview() {
                     if (dismissed) return;
-                    controls.preview({ ...preview, busy, ...(appliedRevision ? { outcome: 'applied', onApply: undefined, onPropose: undefined }
+                    controls.preview({ ...preview, busy, ...(pendingBuild ? { onImplement: undefined } : {}),
+                        ...(appliedRevision ? { outcome: 'applied', onApply: undefined, onPropose: undefined }
                         : proposal ? { outcome: 'proposed', onApply: undefined, onPropose: undefined, onImplement: reviewMix } : {}) });
                 }
                 function saveMix(request?: Readonly<{ localId: string }>) {
@@ -1379,16 +1387,29 @@ export async function mountDesignPage(context: RenderContext) {
                     ...(destination.opened.canEdit !== false ? { onApply() { saveMix(); } } : {}),
                     ...(destination.opened.shared ? { onPropose() { saveMix({ localId: proposalId }); } } : {}),
                     onImplement() {
+                        if (pendingBuild) return;
                         run(async () => {
+                            const notify = (outcome: DesignHandoff) => controls.notice({
+                                tone: outcome.approvalPending ? 'waiting' : outcome.delivered ? 'done' : 'failed', text: outcome.outcome,
+                            });
+                            let handoff: DesignHandoff | undefined;
                             if (appliedRevision) {
                                 const saved = await controls.readPinned({ ...input.destination, revision: appliedRevision });
-                                await sendToAgent(saved, composed.frame.frameId, original);
-                                return;
+                                handoff = await sendToAgent(saved, composed.frame.frameId, original);
+                            } else {
+                                handoff = await deliverToAgent({
+                                    ...input, sessionId: id, idempotencyKey: globalThis.crypto.randomUUID(),
+                                }, destination.opened.breakpointProjection);
+                                notify(handoff);
                             }
-                            const handoff = await deliverToAgent({
-                                ...input, sessionId: id, idempotencyKey: globalThis.crypto.randomUUID(),
-                            }, destination.opened.breakpointProjection);
-                            controls.notice({ tone: handoff.approvalPending ? 'waiting' : 'done', text: handoff.outcome });
+                            if (!handoff?.approvalPending) return;
+                            pendingBuild = followHandoff(handoff, panelSignal, notify);
+                            void pendingBuild.catch(error => {
+                                if (!panelSignal.aborted) unavailable(error);
+                            }).finally(() => {
+                                pendingBuild = undefined;
+                                if (!panelSignal.aborted) publishPreview();
+                            });
                         });
                     },
                 };

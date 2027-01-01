@@ -3048,6 +3048,25 @@ describe('Design Panel journeys from the mounted card', () => {
         await act(async () => panel.close());
     });
 
+    it('follows the approval of a Build from the refinement editor', async () => {
+        const { home, approvals, handoffs, hostApi } = await createApprovedBuildFixture({ visitor: false });
+        const panel = await mountJourney(runId, hostApi);
+        await panel.click('Refine');
+        const build = () => [...panel.element.querySelectorAll<HTMLButtonElement>('.dce-dfoot button')]
+            .find(button => /^Build this(?: #\d+)?$/.test(button.textContent?.trim() ?? ''))!;
+
+        await act(async () => build().click());
+        expect.soft(build().disabled).toBe(true);
+        await act(async () => build().click());
+        expect.soft(handoffs).toHaveLength(1);
+        expect(home.messageWrites).toHaveLength(0);
+        await act(async () => approvals[0]!.decision.resolve(true));
+        expect(home.messageWrites).toHaveLength(1);
+        expect(panel.element.textContent).toContain('Sent to your Session.');
+        expect(build().disabled).toBe(false);
+        await act(async () => panel.close());
+    });
+
     it('can retry a declined visitor build after deduping a press while approval is pending', async () => {
         const { home, approvals, handoffs, hostApi } = await createApprovedBuildFixture({ visitor: true });
         let panel = await mountJourney(runId, hostApi);
@@ -5978,8 +5997,10 @@ describe('Design Panel journeys from the mounted card', () => {
             requestId: 'refused-implement-send' };
         let refuseSend = false;
         const native = await createDesignMixFixture({ targetSession, sessionSendRefusal: () => refuseSend ? refusal : undefined });
-        const presentActionFailure = vi.fn(async () => ({ reason: 'The receiving Session denied this send.',
-            nextStep: 'Restore Session access, then try again.', technicalDetails: [] }));
+        const presentActionFailure = vi.fn(async ({ errorCode }: { errorCode: string }) => errorCode === 'approval_rejected'
+            ? { reason: 'Approval was declined.', technicalDetails: [] }
+            : { reason: 'The receiving Session denied this send.',
+                nextStep: 'Restore Session access, then try again.', technicalDetails: [] });
         onTestFinished(native.dispose);
         function frameWith(markup: string) {
             const design = work('Default');
@@ -6006,6 +6027,8 @@ describe('Design Panel journeys from the mounted card', () => {
             } } };
         });
         let handoffAttempts = 0;
+        const decision = Promise.withResolvers<void>();
+        const approval = { kind: 'approval_request_created', artifactId: 'send-approval', actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1 };
         const displayed = new Map<string, import('@happier-dev/plugin-sdk').JsonValue>();
         const page = await mountJourney(runId, {
             async deviceState(request) {
@@ -6019,12 +6042,22 @@ describe('Design Panel journeys from the mounted card', () => {
             },
             version: () => ({ apiVersion: '1.9.0', wireVersion: 1, methods: ['presentActionFailure'] }),
             presentActionFailure,
+            async readResource(reference) {
+                if (typeof reference !== 'object' || !('hostRead' in reference) || reference.hostRead !== 'approval.result'
+                    || reference.input.actionId !== approval.actionId || reference.input.artifactId !== approval.artifactId) {
+                    throw new Error('Unexpected Resource in this journey');
+                }
+                await decision.promise;
+                return { bytes: new TextEncoder().encode(JSON.stringify({
+                    settled: true, result: { ok: false, errorCode: 'approval_rejected', error: 'approval_rejected' },
+                })), contentType: 'application/json', digest: 'sha256:fixture' };
+            },
             executeAction: (async (id: string, input: unknown) => {
                 if (id === WORKFLOW_RUN_GET_ACTION_ID_V1) return get({ finished: true, output: { variants } });
                 if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
                 if (id === DESIGN_ACTION_IDS.mixHandoff) {
                     handoffAttempts += 1;
-                    if (handoffAttempts === 1) return { kind: 'approval_request_created', artifactId: 'send-approval', actionId: id };
+                    if (handoffAttempts === 1) return { kind: 'approvalPending', phase: 'send', result: approval };
                     if (handoffAttempts === 2) return { kind: 'cancelled' };
                 }
                 if (id === DESIGN_ACTION_IDS.mixHandoff || id === DESIGN_ACTION_IDS.mixApply) return native.invoke(id, input as Parameters<typeof native.invoke>[1]);
@@ -6063,6 +6096,16 @@ describe('Design Panel journeys from the mounted card', () => {
         expect(statusText).toContain('Waiting for approval before it is sent.');
         expect(page.element.querySelector('.dpc-live .dpc-host')?.shadowRoot?.textContent).toContain('Replacement headline');
         expect(native.sends).toHaveLength(0);
+        const mixButton = (label: string) => [...page.element.querySelectorAll<HTMLButtonElement>('.dpc-acts.mix button')]
+            .find(button => button.textContent?.trim() === label)!;
+        const pendingBuild = mixButton('Build this');
+        expect.soft(pendingBuild.disabled).toBe(true);
+        expect.soft(mixButton('Back to parts').disabled).toBe(false);
+        if (!applyFirst) expect.soft(mixButton('Apply to Pricing').disabled).toBe(false);
+        await act(async () => pendingBuild.click());
+        expect.soft(handoffAttempts).toBe(1);
+        await act(async () => decision.resolve());
+        expect(page.element.textContent).toContain('Approval was declined.');
         await page.click('Build this');
         expect(page.element.textContent).toContain('Not sent.');
         expect(drawing.textContent).toContain('Replacement headline');
