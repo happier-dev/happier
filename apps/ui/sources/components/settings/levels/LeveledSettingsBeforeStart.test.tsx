@@ -56,7 +56,7 @@ it('says every choice of a start in whole sentences, each in the one group it be
     const { screen, chosen } = await renderStart({});
     await screen.pressByTestIdAsync('before-start.all');
     const said = screen.getTextContent();
-    const places = ['How it works', 'Big work · start right away', 'Save as tasks · when it helps', 'Helpers at the same time · no limit', 'Messages from other sessions · wait together for 2 minutes',
+    const places = ['How it works', 'Big work · start right away', 'Save as tasks · when it helps', 'Helpers at the same time · no limit', 'Messages from other sessions · collect for 2 minutes',
         'What you hear', 'If a helper goes quiet · tell the lead after 10 minutes', 'Check-in · pause after 5 turns without you',
         'When something doesn’t work', 'Rounds of repair · up to three, then ask me', 'If an account reaches its limit · ask me'].map(sentence => said.indexOf(sentence));
     expect(places.every(at => at >= 0), said).toBe(true);

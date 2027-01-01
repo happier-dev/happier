@@ -201,6 +201,12 @@ describe('Project session defaults', () => {
             expect(howWorkStarts()).toContain(t(`leveledSettings.${words}`));
         }
         const rowOf = (name: string) => screen.getTextContent(screen.findByTestId(`project-session-defaults.editor-${name}`)!);
+        // The same order as on your own page, with the check-in at the end.
+        const said = screen.getTextContent();
+        const places = ['quiet.title', 'collect.title', 'limit.title', 'atOnce.title', 'rounds.title'] as const;
+        const found = [...places.map(words => said.indexOf(t(`leveledSettings.${words}`))), said.indexOf(t('settingsCoordination.checkInTitle'))];
+        expect(found[0]).toBeGreaterThan(-1);
+        expect(found).toEqual([...found].sort((left, right) => left - right));
         expect(rowOf('checkIn')).toContain('Pause after 5 turns');
         expect(rowOf('fixRounds')).toContain('Up to three rounds');
         expect(rowOf('coordinationCoordinatorKeep')).toContain('Top of your list');

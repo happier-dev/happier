@@ -219,7 +219,8 @@ it('offers how work starts right below, says what isn’t readable, and stores e
         const row = (id: string) => screen.getTextContent(screen.findByTestId(id)!);
         await waitForHomeGovernance(() => expect(row('settings-coordination-big-work')).toContain('Start right away'));
         const page = screen.getTextContent();
-        const places = ['While agents work', 'Collect messages from other sessions', 'How work starts', 'Big work', 'Save as tasks'].map(words => page.indexOf(words));
+        const places = ['While agents work', 'Tell the lead if a helper goes quiet', 'Collect messages from other sessions', 'If an account reaches its limit',
+            'Helpers at the same time', 'Rounds of repair', 'How work starts', 'Big work', 'Save as tasks'].map(words => page.indexOf(words));
         expect(places[0]).toBeGreaterThan(-1);
         expect(places).toEqual([...places].sort((left, right) => left - right));
         expect(row('settings-coordination-save-as-tasks')).toContain('Can’t be read here');

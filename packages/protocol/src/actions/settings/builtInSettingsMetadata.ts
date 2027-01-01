@@ -1253,7 +1253,7 @@ export const BUILT_IN_SETTINGS_METADATA_V1 = lazyActionSpecArray(() => ([
     storage: { scope: 'account', key: capacitySetting.id, access: 'read_write' } },
   { anchor: collectSetting.anchor, pageId: 'coordination', sectionId: 'coordination.whileAgentsWork',
     titleKey: 'leveledSettings.collect.title', title: 'Collect messages from other sessions',
-    descriptionKey: 'leveledSettings.collect.description', description: 'The agent wakes once for all. What people write never waits.',
+    descriptionKey: 'leveledSettings.collect.description', description: 'Ordinary ones go in together. Yours, questions and trouble never wait.',
     sectionTitleKey: 'leveledSettings.whileAgentsWork', sensitive: false, targetKinds: listLeveledSettingActionTargetKindsV1(collectSetting.id),
     storage: { scope: 'account', key: collectSetting.id, access: 'read_write' } },
   { anchor: LEVELED_SETTINGS_V1.automaticFixRounds.settingsAnchor, pageId: 'coordination', sectionId: 'coordination.whileAgentsWork',

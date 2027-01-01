@@ -73,7 +73,7 @@ export const WORKFLOW_SETTINGS: { readonly [Id in WorkflowSettingId]: WorkflowSe
     },
 };
 export const WORKFLOW_SETTING_IDS: readonly WorkflowSettingId[] = [
-    'coordinationHelperQuietReport', 'usageLimitRecoveryPreference', 'coordinationWorkAtOnce', 'sessionMessageCollect', ...WORK_START_SETTING_IDS,
+    'coordinationHelperQuietReport', 'sessionMessageCollect', 'usageLimitRecoveryPreference', 'coordinationWorkAtOnce', ...WORK_START_SETTING_IDS,
 ];
 /** Those that have an effect on work without a Session. */
 export const WORKFLOW_SETTINGS_WITHOUT_SESSION_IDS = WORKFLOW_SETTING_IDS.filter(id => !WORKFLOW_SETTINGS[id].work.sessionOnly);
@@ -176,11 +176,11 @@ export type WorkSettingSection = Readonly<{ id: 'work' | 'workStart' | 'newCoord
 export const WORK_SETTING_SECTIONS: readonly WorkSettingSection[] = [
     { id: 'work', title: 'leveledSettings.whileAgentsWork', rows: [
         { id: 'coordinationHelperQuietReport', testID: 'helperQuiet' },
+        { id: 'sessionMessageCollect', testID: 'collectMessages' },
         { id: 'usageLimitRecoveryPreference', testID: 'accountLimit' },
         { id: 'coordinationWorkAtOnce', testID: 'workAtOnce' },
-        { id: 'sessionMessageCollect', testID: 'collectMessages' },
-        { id: 'coordinationAutonomousCheckIn', testID: 'checkIn' },
         { id: 'automaticFixRounds', testID: 'fixRounds' },
+        { id: 'coordinationAutonomousCheckIn', testID: 'checkIn' },
     ] },
     { id: 'workStart', title: 'leveledSettings.howWorkStarts', rows: [
         { id: 'coordinationBigWork', testID: 'bigWork' },
