@@ -8,6 +8,7 @@ import { reclaimJsonOwnerFileLockSnapshot, withJsonOwnerFileLock } from '@/utils
 import { createWorkspaceRootOwnershipManager } from './workspaceSyncRootOwnership';
 
 const childFixturePath = join(dirname(fileURLToPath(import.meta.url)), 'workspaceSyncRootOwnership.child.ts');
+const sourceRuntimePreloadPath = fileURLToPath(new URL('../../../../../packages/cli-common/registerSourceRuntime.mjs', import.meta.url));
 
 function startOwnershipChild(input: Readonly<{
   lockDirectory: string;
@@ -17,8 +18,9 @@ function startOwnershipChild(input: Readonly<{
   releasePath: string;
 }>): Readonly<{ child: ChildProcess; completion: Promise<void> }> {
   const child = spawn(process.execPath, [
+    '--conditions=happier-source',
     '--import',
-    'tsx',
+    sourceRuntimePreloadPath,
     childFixturePath,
     input.lockDirectory,
     input.ownerId,
