@@ -185,7 +185,7 @@ class FfmpegBrowserRecordingStreamFrameEncoder implements BrowserRecordingStream
   private discardPromise: Promise<void> | null = null;
   private writtenFrames = 0;
   private lastFrame: Buffer | null = null;
-  private pendingFrame: Readonly<{ index: number; payload: Buffer }> | null = null;
+  private readonly waitingFrames: { index: number; payload: Buffer }[] = [];
   readonly ready: Promise<void>;
   private readonly outcome: EncoderProcessOutcome;
   private readonly avccInput: ReturnType<typeof createAvccFfmpegInput> | undefined;
@@ -248,18 +248,21 @@ class FfmpegBrowserRecordingStreamFrameEncoder implements BrowserRecordingStream
     try {
       if (this.avccInput) return this.avccInput.appendFrame(input);
       // JPEG has no timestamps. Sample its fixed-rate slots on the capture clock,
-      // keeping the last picture across gaps. Retain only the held and pending pictures.
-      // A page sends nothing more once it stands still, so its newest picture is never dropped.
-      this.flushPendingFrame();
+      // keeping the last picture across gaps. A page sends nothing more once it stands still,
+      // and the encoder can need seconds for the slots of a pause. Every picture that stood
+      // still waits for its slots; only one that moved on in the next slot is replaced.
+      this.flushWaitingFrames();
       const index = Math.max(0, Math.floor((input.timestampMs - this.startedAtMs) * this.fps / 1_000));
       if (index < this.writtenFrames) {
         // This slot already has an earlier picture. The next slots hold the newer one.
         this.lastFrame = input.payload;
         return false;
       }
-      const replaces = this.pendingFrame !== null;
-      this.pendingFrame = { index, payload: input.payload };
-      this.flushPendingFrame();
+      const newest = this.waitingFrames.at(-1);
+      const replaces = newest !== undefined && index <= newest.index + 1;
+      if (replaces) this.waitingFrames.pop();
+      this.waitingFrames.push({ index, payload: input.payload });
+      this.flushWaitingFrames();
       if (replaces) return false;
     } catch (error) {
       const failure = this.fail(error);
@@ -282,7 +285,7 @@ class FfmpegBrowserRecordingStreamFrameEncoder implements BrowserRecordingStream
         throw this.fail();
       }
       const targetFrames = this.avccInput ? 0 : Math.max(1, Math.ceil(input.durationMs * this.fps / 1_000));
-      while (this.pendingFrame || this.writtenFrames < targetFrames) {
+      while (this.waitingFrames.length || this.writtenFrames < targetFrames) {
         if (this.state.failure || this.child.stdin.destroyed) throw this.fail();
         if (this.child.stdin.writableNeedDrain) {
           const closed = await Promise.race([
@@ -293,8 +296,8 @@ class FfmpegBrowserRecordingStreamFrameEncoder implements BrowserRecordingStream
           // may classify an early close as failure; normal exit must stay successful.
           if (closed) throw this.fail();
         }
-        this.flushPendingFrame();
-        if (!this.pendingFrame && this.writtenFrames < targetFrames) {
+        this.flushWaitingFrames();
+        if (!this.waitingFrames.length && this.writtenFrames < targetFrames) {
           if (!this.lastFrame) throw createGenericFailure();
           if (!this.child.stdin.writableNeedDrain) this.writeFrame(this.lastFrame);
         }
@@ -328,7 +331,7 @@ class FfmpegBrowserRecordingStreamFrameEncoder implements BrowserRecordingStream
       throw failure;
     } finally {
       this.lastFrame = null;
-      this.pendingFrame = null;
+      this.waitingFrames.length = 0;
     }
   }
 
@@ -336,7 +339,7 @@ class FfmpegBrowserRecordingStreamFrameEncoder implements BrowserRecordingStream
     if (this.discardPromise) return this.discardPromise;
     this.state.discarded = true;
     this.lastFrame = null;
-    this.pendingFrame = null;
+    this.waitingFrames.length = 0;
     this.discardPromise = (async () => {
       this.stopChild();
       await this.closePromise;
@@ -365,15 +368,15 @@ class FfmpegBrowserRecordingStreamFrameEncoder implements BrowserRecordingStream
     this.writtenFrames += 1;
   }
 
-  private flushPendingFrame(): void {
-    const frame = this.pendingFrame;
-    if (!frame || this.child.stdin.writableNeedDrain) return;
-    // The slots of a page that stood still all refer to the one held picture, so they cost no
-    // memory. Waiting for a drain between them would let the next paint replace this one.
-    while (this.lastFrame && this.writtenFrames < frame.index) this.writeFrame(this.lastFrame);
-    while (this.writtenFrames <= frame.index) this.writeFrame(frame.payload);
-    this.lastFrame = frame.payload;
-    this.pendingFrame = null;
+  private flushWaitingFrames(): void {
+    while (!this.child.stdin.writableNeedDrain) {
+      const frame = this.waitingFrames.shift();
+      if (!frame) return;
+      // The slots of a pause all refer to the one held picture, so they cost no memory.
+      while (this.lastFrame && this.writtenFrames < frame.index) this.writeFrame(this.lastFrame);
+      while (this.writtenFrames <= frame.index) this.writeFrame(frame.payload);
+      this.lastFrame = frame.payload;
+    }
   }
 
   private async removeOutput(): Promise<void> {

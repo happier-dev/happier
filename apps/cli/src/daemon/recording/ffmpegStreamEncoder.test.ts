@@ -287,14 +287,20 @@ describe('recording encoder output ownership', () => {
     }
   });
 
-  it('films every change of a page that stands still between them', async () => {
+  it.each(['has caught up', 'is still busy with the pause'] as const)('films every change of a page that stands still when the encoder %s', async encoderState => {
     const directory = await mkdtemp(join(tmpdir(), 'happier-encoder-still-page-'));
     const pictures: string[] = [];
+    const busy = encoderState === 'is still busy with the pause';
+    let finishWrite: (() => void) | undefined;
     const child = Object.assign(new EventEmitter(), {
       stdin: new Writable({
         // One picture is larger than the pipe's buffer, as every real JPEG is.
         highWaterMark: 1,
-        write(chunk, _encoding, callback) { pictures.push(chunk.toString()); setImmediate(callback); },
+        write(chunk, _encoding, callback) {
+          pictures.push(chunk.toString());
+          if (busy && pictures.length === 1) finishWrite = callback;
+          else setImmediate(callback);
+        },
         final(callback) { callback(); queueMicrotask(() => child.emit('close', 0, null)); },
       }),
       kill: () => true,
@@ -311,10 +317,11 @@ describe('recording encoder output ownership', () => {
       const encoder = await factory({ recording });
       for (const [sequence, picture] of ['All invoices', 'Paid selected', 'Saved filter: paid'].entries()) {
         encoder.appendFrame({ sequence, timestampMs: 1_000 + sequence * 10_000, payloadKind: 'image_keyframe', payload: Buffer.from(picture) });
-        // The encoder catches up long before the page changes again.
-        if (child.stdin.writableNeedDrain) await once(child.stdin, 'drain');
+        if (!busy && child.stdin.writableNeedDrain) await once(child.stdin, 'drain');
       }
-      await (await encoder.finish({ recording, frameCount: 3, durationMs: 30_000 })).cleanup?.();
+      const result = encoder.finish({ recording, frameCount: 3, durationMs: 30_000 });
+      finishWrite?.();
+      await (await result).cleanup?.();
       expect([0, 119, 120, 239, 240, 359].map(slot => pictures[slot])).toEqual([
         'All invoices', 'All invoices', 'Paid selected', 'Paid selected', 'Saved filter: paid', 'Saved filter: paid',
       ]);
