@@ -143,13 +143,33 @@ export default function MtlsCallbackScreen() {
 
 function AccountServiceCertificateCallback({ params }: Readonly<{ params: ReturnType<typeof useLocalSearchParams> }>) {
     const { credentialKind, accountServiceEndpoint, accountServiceIdentity, state, desktopAttemptId, code, error } = params;
-    const [problem, setProblem] = React.useState<{ title: string; subtitle: string } | null>(null);
+    const [problem, setProblem] = React.useState<{
+        title: string;
+        subtitle: string;
+        retry?: { retryFinalize: () => void; cancel: () => void; loading?: boolean };
+    } | null>(null);
     React.useEffect(() => {
         const controller = new AbortController();
         const signal = controller.signal;
+        let resumeRetry: (() => void) | undefined;
+        const cancel = () => {
+            controller.abort();
+            resumeRetry?.();
+        };
+        const waitForRetry = () => new Promise<void>(resolve => {
+            resumeRetry = resolve;
+            const { title, body: subtitle } = describeAccountServiceFailure({ source: 'oauth_callback', code: 'service_unavailable' });
+            const retryFinalize = () => {
+                if (signal.aborted || resumeRetry !== resolve) return;
+                resumeRetry = undefined;
+                setProblem({ title, subtitle, retry: { retryFinalize, cancel, loading: true } });
+                resolve();
+            };
+            setProblem({ title, subtitle, retry: { retryFinalize, cancel } });
+        });
         void completeAccountDirectoryCertificateReturn({
             credentialKind, accountServiceEndpoint, accountServiceIdentity, state, desktopAttemptId, code, error,
-        }, signal).then(result => {
+        }, signal, waitForRetry).then(result => {
             if (signal.aborted) return;
             if (result.kind === 'authenticated') router.replace(admitInternalRouteHref(result.destination));
             else setProblem(signInNotFinished());
@@ -159,11 +179,21 @@ function AccountServiceCertificateCallback({ params }: Readonly<{ params: Return
                 setProblem({ title, subtitle: body });
             }
         });
-        return () => controller.abort();
+        return cancel;
     }, [credentialKind, accountServiceEndpoint, accountServiceIdentity, state, desktopAttemptId, code, error]);
-    if (problem) return <ConnectFamilyFrame testID="mtls-account-service-problem" end="key" phase="problem" problem
-        {...problem} primary={{ testID: 'mtls-account-service-back', label: t('common.back'), iconName: null,
-            onPress: () => router.replace(admitInternalRouteHref('/')) }} />;
+    if (problem) {
+        const { title, subtitle, retry } = problem;
+        const leave = () => {
+            retry?.cancel();
+            router.replace(admitInternalRouteHref('/'));
+        };
+        const back = { testID: 'mtls-account-service-back', label: t('common.back'), iconName: null, onPress: leave };
+        return <ConnectFamilyFrame testID="mtls-account-service-problem" end="key" phase="problem" problem
+            title={title} subtitle={subtitle}
+            primary={retry ? { testID: 'mtls-account-service-retry', label: t('common.retry'), iconName: null,
+                onPress: retry.retryFinalize, loading: retry.loading } : back}
+            secondary={retry ? back : undefined} onBack={retry ? leave : undefined} />;
+    }
     return <ConnectFamilyFrame testID="mtls-account-service-pending" end="key" phase="checking" title={t('welcome.signingInWithCertificate')} />;
 }
 

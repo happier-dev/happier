@@ -18,7 +18,7 @@ vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNati
 installDisconnectedServerSocketBoundary();
 const boundary = vi.hoisted<{
     replace: Mock;
-    params: { code: string; admissionReference: string | undefined; error?: string };
+    params: { code: string; admissionReference: string | undefined } & Record<string, string | undefined>;
 }>(() => ({
     replace: vi.fn(),
     params: { code: 'mtls-code', admissionReference: undefined },
@@ -1475,5 +1475,141 @@ describe('MtlsCallbackScreen', () => {
         expect(Modal.alert).not.toHaveBeenCalled();
         expect((await TokenStorage.readPendingExternalAuthContinuationState()).value).toEqual(marked.recovery.pending);
         expect(await TokenStorage.getCredentialsForServerUrl(home.serverUrl, { serverId: home.id })).toEqual(stored);
+    });
+});
+
+describe('Account Service certificate browser return', () => {
+    const { service } = createDirectoryHttpFixture();
+    const target = { endpoint: service.endpointUrl, serverIdentityId: service.serverIdentityId };
+    const unavailableTitle = 'settingsAccount.accountServiceOAuth.errors.unavailable.title';
+    const retry = 'mtls-account-service-retry';
+
+    async function beginReturn({
+        answer = () => 'verified',
+        refusal,
+    }: {
+        answer?: () => 'verified' | 'offline' | 'another_service';
+        refusal?: { status: number; error: string };
+    } = {}) {
+        const previousRequest = request.getMockImplementation()!;
+        request.mockImplementation(async (input, init) => {
+            const url = new URL(String(input));
+            if (url.origin !== target.endpoint) return previousRequest(input, init);
+            if (url.pathname === '/v1/features') {
+                const result = answer();
+                if (result === 'offline') return json({}, 503);
+                return json(createRootLayoutFeaturesResponse({ capabilities: {
+                    serverIdentity: { serverIdentityId: result === 'verified' ? target.serverIdentityId : 'srv_other_accounts' },
+                    server: { canonicalServerUrl: target.endpoint },
+                } }));
+            }
+            if (url.pathname === '/v1/auth/mtls/claim') {
+                return refusal ? json({ error: refusal.error }, refusal.status) : json({ success: true, token });
+            }
+            return json({}, 404);
+        });
+
+        const start = await startBrowserSignIn();
+        const callback = new URL(new URL(start.url).searchParams.get('returnTo')!);
+        const code = 'account-service-return-code';
+        boundary.params = { ...Object.fromEntries(callback.searchParams), code, admissionReference: undefined };
+        await mountRoute();
+        return start.pending;
+    }
+
+    async function startBrowserSignIn() {
+        const { beginAccountDirectoryCertificateSignIn } = await import('@/auth/accountDirectory/accountDirectoryCertificateSignIn');
+        const location = Object.getOwnPropertyDescriptor(globalThis, 'location');
+        Object.defineProperty(globalThis, 'location', { configurable: true, value: new URL('https://app.example.test') });
+        try {
+            const start = await beginAccountDirectoryCertificateSignIn({
+                service, intent: { kind: 'enter', target: { kind: 'automatic' } }, returnTo: '/setup/wizard',
+            });
+            if (start.kind !== 'browser') throw new Error('Expected certificate browser sign-in');
+            return start;
+        } finally {
+            if (location) Object.defineProperty(globalThis, 'location', location);
+            else Reflect.deleteProperty(globalThis, 'location');
+        }
+    }
+
+    async function expectOutage() {
+        await vi.waitFor(() => {
+            expect(screen!.getTextContent()).toContain(unavailableTitle);
+            expect(screen!.findHostByTestId(retry)?.props.accessibilityState?.busy).toBe(false);
+        });
+        expect(claimCalls()).toHaveLength(0);
+        expect(boundary.replace).not.toHaveBeenCalled();
+    }
+
+    it.each([0, 1, 2])('finishes the same browser sign-in after %s unavailable answers', async (outages) => {
+        let offline = outages > 0;
+        let probes = 0;
+        const pending = await beginReturn({
+            answer: () => {
+                probes++;
+                return offline ? 'offline' : 'verified';
+            },
+        });
+        for (let remaining = outages; remaining > 0; remaining--) {
+            await expectOutage();
+            expect(await TokenStorage.getPendingAccountDirectoryAuth(target)).toEqual(pending);
+            const previousProbes = probes;
+            offline = remaining > 1;
+            await screen!.pressByTestIdAsync(retry);
+            await vi.waitFor(() => expect(probes).toBeGreaterThan(previousProbes));
+        }
+        await vi.waitFor(() => expect(boundary.replace).toHaveBeenCalledWith(expect.objectContaining({ pathname: '/setup/wizard' })));
+        expect(claimCalls()).toHaveLength(1);
+        expect(JSON.parse(String(claimCalls()[0]?.[1]?.body))).toEqual({
+            purpose: 'account_directory', proof: pending.proof, code: boundary.params.code,
+        });
+        expect(await TokenStorage.accountDirectoryAuthCredentials.get(target)).not.toBeNull();
+        expect(await TokenStorage.getPendingAccountDirectoryAuth(target)).toBeNull();
+    });
+
+    it.each<{
+        reason: string; title: string; claims: number;
+        answer?: 'another_service'; refusal?: { status: number; error: string };
+    }>([
+        { reason: 'another service identity', answer: 'another_service', title: 'settingsAccount.accountServiceOAuth.errors.identityChanged.title', claims: 0 },
+        { reason: 'an unavailable certificate identity from the claim', refusal: { status: 409, error: 'identity-unavailable' }, title: 'errors.permissionDenied', claims: 1 },
+        { reason: 'a used or expired code', refusal: { status: 401, error: 'invalid-code' }, title: 'welcome.certificateLinkSpentTitle', claims: 1 },
+        { reason: 'an unavailable answer after sending the code', refusal: { status: 503, error: 'unavailable' }, title: unavailableTitle, claims: 1 },
+    ])('ends the return for $reason', async ({ title, claims, answer, refusal }) => {
+        await beginReturn({ ...(answer && { answer: () => answer }), ...(refusal && { refusal }) });
+        await vi.waitFor(() => expect(screen!.getTextContent()).toContain(title));
+        expect(screen!.findByTestId(retry)).toBeNull();
+        expect(screen!.findByTestId('mtls-account-service-back')).not.toBeNull();
+        expect(claimCalls()).toHaveLength(claims);
+        expect(await TokenStorage.getPendingAccountDirectoryAuth(target)).toBeNull();
+        expect(await TokenStorage.accountDirectoryAuthCredentials.get(target)).toBeNull();
+    });
+
+    it('refuses to retry a browser sign-in that has been replaced', async () => {
+        let offline = true;
+        await beginReturn({ answer: () => offline ? 'offline' : 'verified' });
+        await expectOutage();
+        const replacement = await startBrowserSignIn();
+        offline = false;
+        await screen!.pressByTestIdAsync(retry);
+        await vi.waitFor(() => expect(screen!.getTextContent()).toContain('welcome.certificateLinkSpentTitle'));
+        expect(claimCalls()).toHaveLength(0);
+        expect(await TokenStorage.getPendingAccountDirectoryAuth(target)).toEqual(replacement.pending);
+    });
+
+    it.each(['Back', 'unmount'] as const)('clears only that browser sign-in on %s after an outage', async (exit) => {
+        const pending = await beginReturn({ answer: () => 'offline' });
+        await expectOutage();
+        expect(await TokenStorage.getPendingAccountDirectoryAuth(target)).toEqual(pending);
+        if (exit === 'Back') {
+            await screen!.pressByTestIdAsync('mtls-account-service-back');
+            expect(boundary.replace).toHaveBeenCalledWith('/');
+        } else {
+            await screen!.unmount();
+            screen = undefined;
+        }
+        await vi.waitFor(async () => expect(await TokenStorage.getPendingAccountDirectoryAuth(target)).toBeNull());
+        expect(claimCalls()).toHaveLength(0);
     });
 });
