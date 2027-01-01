@@ -7,7 +7,7 @@ import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, delimiter, dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { createDeploymentFlowCostObserver, type DeploymentFlowCostObserver } from './workflow.deploymentFlowCosts.testkit';
 import axios from 'axios';
 import tweetnacl from 'tweetnacl';
@@ -2586,7 +2586,7 @@ async function walkReplacementLinkMove(mode: 'plain' | 'e2ee') {
     return { ...walk, links: (await environment.read()).targetLinks, sourceLinkId, destination };
 }
 
-async function walkStatefulDataMove(mode: 'plain' | 'e2ee', placement: 'sameMachine' | 'otherMachine' = 'sameMachine') {
+async function prepareStatefulDataMove(mode: 'plain' | 'e2ee', placement: 'sameMachine' | 'otherMachine' = 'sameMachine') {
     const fixtureRun = await fixture('exact', undefined, true, false, undefined, undefined, mode, undefined, 'dataMove');
     const { server, host: source, nativeApp, credentials } = fixtureRun;
     // The same Machine opens the source's own seal; another Machine first receives a copy seal.
@@ -2699,6 +2699,10 @@ async function walkStatefulDataMove(mode: 'plain' | 'e2ee', placement: 'sameMach
         runId: randomUUID(), source: { kind: 'inline', definition: createDeploymentDataMoveWorkflowV1(reviewed) },
         executionTarget: { kind: 'detached_run' }, inputs: { dataMove: reviewed },
     });
+    return { fixtureRun, request };
+}
+
+async function walkStatefulDataMove({ fixtureRun, request }: Awaited<ReturnType<typeof prepareStatefulDataMove>>) {
     const walk = await walkDeploymentWorkflow(fixtureRun, request);
     const detailObservations = (await fixtureRun.readReceivingDiagnostics()).filter(item => item.boundary === 'source-writer-detail');
     return { ...walk, detailObservations };
@@ -2766,27 +2770,40 @@ describe('built-in deployment Workflow step walks', () => {
         { step: 'appServices', action: 'machines.services.list', state: 'completed' },
         { step: 'appHealth', action: 'deployments.health.read', state: 'completed' },
     ];
-    // The destination never ran the backup: it restores from the Run's carried result, read back from the source repository.
-    it.each(['plain', 'e2ee'] as const)('seals the source backup credential for another Machine, then restores there, cuts over and verifies the app (%s)', async mode => {
-        const { outcome, leaves, asks, settlements, detailObservations } = await walkStatefulDataMove(mode, 'otherMachine');
-        expect(outcome.state, JSON.stringify({ outcome, leaves, asks, settlements, detailObservations })).toBe('succeeded');
-        // The destination's own seal is written before any writer stops; the restore there opens it.
-        expect(leaves).toMatchObject([
-            { step: 'copyRestoreSeal', action: 'deployments.bindings.set', state: 'completed' },
-            ...dataMovePrefix, ...dataMoveRestore,
-        ]);
-        expect(detailObservations[0]).toMatchObject({ kind: 'service', state: 'stopped', phase: 'stopped' });
-        expect(settlements.every(approval => approval.status === 'executed')).toBe(true);
-    });
+    describe.each(['plain', 'e2ee'] as const)('Data Move (%s)', mode => {
+        let move: Awaited<ReturnType<typeof prepareStatefulDataMove>>;
 
-    it.each(['plain', 'e2ee'] as const)('restores the verified Data Move backup on the source Machine, cuts over and verifies the app (%s)', async mode => {
-        const { outcome, leaves, asks, settlements, detailObservations } = await walkStatefulDataMove(mode);
-        expect(outcome.state, JSON.stringify({ leaves, asks, settlements, detailObservations })).toBe('succeeded');
-        expect(leaves).toMatchObject([{ step: 'copyRestoreSeal', state: 'skipped', refusal: 'condition_false' },
-            ...dataMovePrefix, ...dataMoveRestore]);
-        expect(asks).toEqual([]);
-        expect(detailObservations[0]).toMatchObject({ kind: 'service', state: 'stopped', phase: 'stopped' });
-        expect(settlements).toEqual([]);
+        // Two deployed Environments and a configured backup are ready before the walk's own time starts.
+        describe('to another Machine', () => {
+            beforeEach(async () => { move = await prepareStatefulDataMove(mode, 'otherMachine'); });
+
+            // The destination never ran the backup: it restores from the Run's carried result, read back from the source repository.
+            it('seals the source backup credential for another Machine, then restores there, cuts over and verifies the app', async () => {
+                const { outcome, leaves, asks, settlements, detailObservations } = await walkStatefulDataMove(move);
+                expect(outcome.state, JSON.stringify({ outcome, leaves, asks, settlements, detailObservations })).toBe('succeeded');
+                // The destination's own seal is written before any writer stops; the restore there opens it.
+                expect(leaves).toMatchObject([
+                    { step: 'copyRestoreSeal', action: 'deployments.bindings.set', state: 'completed' },
+                    ...dataMovePrefix, ...dataMoveRestore,
+                ]);
+                expect(detailObservations[0]).toMatchObject({ kind: 'service', state: 'stopped', phase: 'stopped' });
+                expect(settlements.every(approval => approval.status === 'executed')).toBe(true);
+            });
+        });
+
+        describe('on the source Machine', () => {
+            beforeEach(async () => { move = await prepareStatefulDataMove(mode); });
+
+            it('restores the verified Data Move backup on the source Machine, cuts over and verifies the app', async () => {
+                const { outcome, leaves, asks, settlements, detailObservations } = await walkStatefulDataMove(move);
+                expect(outcome.state, JSON.stringify({ leaves, asks, settlements, detailObservations })).toBe('succeeded');
+                expect(leaves).toMatchObject([{ step: 'copyRestoreSeal', state: 'skipped', refusal: 'condition_false' },
+                    ...dataMovePrefix, ...dataMoveRestore]);
+                expect(asks).toEqual([]);
+                expect(detailObservations[0]).toMatchObject({ kind: 'service', state: 'stopped', phase: 'stopped' });
+                expect(settlements).toEqual([]);
+            });
+        });
     });
 });
 
