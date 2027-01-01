@@ -1564,6 +1564,7 @@ it('binds a begun Task on Save and supplies all three dependency addresses after
     });
     const reader = await mountOffer(false);
     expect(collectHostText(reader.tree)).toContain('Prepared the workspace');
+    expect(collectHostText(reader.tree).filter(text => text === 'session.planOutput.agentBegun')).toHaveLength(1);
     for (const action of ['start', 'save', 'wait']) {
         expect(reader.findByTestId(`plan-card-${action}`)).toBeNull();
     }
@@ -1740,6 +1741,24 @@ it.each(['stale', 'started-elsewhere'] as const)('sends no message on a refused 
     expect(pending.enqueued.size).toBe(0);
     const ready = readTasks().find(task => task.title === tasks[0]!.title);
     expect(ready?.state ?? 'unstarted').toBe(offerReply === 'stale' ? 'unstarted' : 'started');
+});
+
+it.each([false, true])('sends the Agent the person picked along with their changed words (Session offer: %s)', async offer => {
+    const graph = [{ ...tasks[0]!, agent: 'at_start' }, { ...tasks[1]!, details: 'Use the current check', agent: 'lead' }];
+    const { screen, respondToPermission, pending } = await renderPlan({ graph, offer, receiveReferences: offer });
+    await waitForHomeGovernance(() => expect(screen.findByTestId('plan-step-agent:prepare')).toBeTruthy());
+    await screen.pressByTestIdAsync('plan-step-agent:prepare');
+    await waitForHomeGovernance(() => expect(screen.findByTestId('plan-step-agent-option:lead')).toBeTruthy());
+    await screen.pressByTestIdAsync('plan-step-agent-option:lead');
+    await waitForHomeGovernance(() => expect(collectHostText(screen.tree)).not.toContain('session.planOutput.chosenAtStart'));
+    await screen.pressByTestIdAsync('plan-card-edit');
+    await act(async () => { screen.changeTextByTestId(`plan-card-edit-step-${offer ? 'task:verify:title' : 'task-verify'}-detail`, 'Run the focused check'); });
+    await screen.pressByTestIdAsync('plan-card-edit-done');
+    await waitForHomeGovernance(() => expect(offer ? pending.enqueued.size : respondToPermission.mock.calls.length).toBe(1));
+    const answer = offer ? readPlainInputText([...pending.enqueued.values()][0]?.content) : respondToPermission.mock.calls[0]?.[0].reason ?? '';
+    expect(JSON.parse(answer.slice(answer.indexOf('{'))).tasks).toEqual([
+        { ...graph[0], agent: 'lead' }, { ...graph[1], details: 'Run the focused check' },
+    ]);
 });
 
 it.each([false, true])('repair F shows and changes the authored agent before saving (Session offer: %s)', async offer => {

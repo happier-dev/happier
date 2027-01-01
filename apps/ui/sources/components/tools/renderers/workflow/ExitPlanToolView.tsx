@@ -383,7 +383,7 @@ function useNativePlanCardModel({ tool, sessionId, messageId, interaction, execu
     };
     const edit = (next: PlanCardContent) => {
         const { changes: _hostFact, ...original } = readRecord(tool.input);
-        const originalTasks = new Map((tasks ?? []).map(task => [nativeTaskStepId(task.id), task]));
+        const originalTasks = new Map((draftTasks ?? []).map(task => [nativeTaskStepId(task.id), task]));
         const originalChecks = new Map(checks.map((check, index) => [`check-${index}`, check]));
         const nextTasks = next.steps.map(step => {
             const task = originalTasks.get(step.id);

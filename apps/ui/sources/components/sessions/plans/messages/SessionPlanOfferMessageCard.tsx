@@ -72,7 +72,7 @@ export function SessionPlanOfferMessageCard({ offer, sessionId, serverId, canSen
             return await operation.start(async () => {
                 sentDecision.current = decision;
                 const submitsInput = decision === 'start' || decision === 'change';
-                const revisedPlan = edited ? AuthoredPlanV1Schema.parse(reviseAuthoredPlan(plan, edited)) : undefined;
+                const revisedPlan = edited ? AuthoredPlanV1Schema.parse(reviseAuthoredPlan({ ...plan, tasks: stepAgents.draftTasks }, edited)) : undefined;
                 if (decision === 'change' && !revisedPlan) return 'not_released';
                 const prepared = decision === 'start' && tasks.length ? await taskSave.prepareStart(account, stepAgents.draftTasks) : undefined;
                 if (prepared === null) return 'not_released';
@@ -192,7 +192,7 @@ export function SessionPlanOfferMessageCard({ offer, sessionId, serverId, canSen
             }} /> : null}
         saved={canSendMessages ? savedPlanTasks(taskSave) : undefined}
         supplement={<>
-            {state.kind !== 'started' && ((hasBegun && !continuing) || offer.begunParts?.length) ? <PlanCardRule style={styles.begun}>
+            {state.kind !== 'started' && hasBegun ? <PlanCardRule style={styles.begun}>
                 <Fact icon="play-circle">{t('session.planOutput.agentBegun')}</Fact>
                 {offer.begunParts?.map((part, index) => <Text key={index} selectable style={styles.part}>{part.title}</Text>)}
             </PlanCardRule> : null}

@@ -65,7 +65,7 @@ function accountDrafts(account: ServerAccountScopeLifetime) {
     return store;
 }
 
-/** One press-time Task projection for the label, Save and Start. An edit of the plan's words uses the authored Tasks. */
+/** One press-time Task projection for the label, Save and Start. An edit of the plan's words starts from it too. */
 export function usePlanStepAgentDraft({ tasks, taskSave, serverId, editable, version, stepIdOf }: Readonly<{
     tasks: PlanOutputV1['tasks'];
     taskSave: ReturnType<typeof usePlanTaskSave> | null;
@@ -123,9 +123,10 @@ function StepAgentPicker({ taskId, title, planned, label, mark, agent, entries, 
         const byPlan = planned === undefined ? null : agentKey(planned);
         const choices = [
             { id: 'lead', title: t('session.planOutput.thisChat'), icon: <Icon name="chat-circle" size={16} color={quiet} /> },
-            ...agents,
+            // The list of Agents can be long; this choice stays in sight above it.
             { id: 'at_start', title: t('session.planOutput.chosenAtStart'), subtitle: t('session.planOutput.chosenAtStartDetail'),
                 icon: <Icon name="sparkle" size={16} color={quiet} /> },
+            ...agents,
         ].map(choice => ({
             ...choice, testID: `plan-step-agent-option:${choice.id}`, checked: choice.id === agentKey(agent), category: t('agentInput.chipPicker.agentsTitle'),
             ...(choice.id === byPlan ? { subtitle: t('session.planOutput.asThePlanSays') } : {}),

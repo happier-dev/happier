@@ -178,6 +178,7 @@ function PlanCardBody(props: PlanCardProps & Readonly<{
     // Every step this chat doesn't do itself gets an Agent of its own.
     const helpers = model.lead?.helpers ?? content.steps.filter(step => step.who && step.who.kind !== 'lead').length;
     const canShowFlow = !props.findActive && content.steps.some(step => step.blockedBy?.length);
+    const flowShown = canShowFlow && stepView === 'flow';
     const renderAgentPicker = open ? model.renderStepAgentPicker : undefined;
     const viewSwitch = canShowFlow && !editing ? <SegmentedTabBar
         testIDPrefix={`${testID}-view`}
@@ -192,7 +193,7 @@ function PlanCardBody(props: PlanCardProps & Readonly<{
     /> : null;
     const steps = content.steps.length === 0 ? null : <View style={styles.section}>
         {props.framed && viewSwitch ? <View style={styles.framedSwitch}>{viewSwitch}</View> : null}
-        {canShowFlow && stepView === 'flow' ? <PlanCardFlow steps={content.steps} leadMark={model.lead?.mark}
+        {flowShown ? <PlanCardFlow steps={content.steps} leadMark={model.lead?.mark}
             renderAgentPicker={renderAgentPicker} testID={`${testID}-steps`} />
             : <PlanSteps steps={content.steps} leadMark={model.lead?.mark} numbered
                 renderField={props.renderField} renderAgentPicker={renderAgentPicker} />}
@@ -224,7 +225,7 @@ function PlanCardBody(props: PlanCardProps & Readonly<{
             ) : (
                 <>
                     {content.text ? text(content.text) : null}
-                    {content.text && content.steps.length > 0 ? <PlanCardRule>{steps}</PlanCardRule> : steps}
+                    {content.text && content.steps.length > 0 && !flowShown ? <PlanCardRule>{steps}</PlanCardRule> : steps}
                     {content.groups.map(group => (
                         <View key={group.id} style={styles.section}>
                             {field(group.id, group.title, { accessibilityRole: 'header', style: styles.sectionTitle })}
@@ -524,7 +525,8 @@ function PlanCardEditor(props: Readonly<{ draft: PlanCardContent; goalEditor: Re
 
 function footerNote(model: PlanCardModel): string | null {
     switch (model.state.kind) {
-        case 'continuing': return t('session.planOutput.agentBegun');
+        // The plan's own block lists what has begun.
+        case 'continuing': return null;
         case 'waiting': return model.state.note ?? t('session.planOutput.nothingStarted');
         case 'sending': return t(model.state.starts ? 'session.planOutput.starting' : 'session.planOutput.sending');
         case 'queued': return model.state.note ?? t('session.planOutput.startQueued');
@@ -598,8 +600,9 @@ function PlanFooter(props: Readonly<{
                     {edit}
                     {words}
                     {decline}
-                    {wait}
                     {words ? null : <View style={styles.grow} />}
+                    {/* Once it waits, "Don't do this" stands on the left: never where this was just pressed. */}
+                    {wait}
                     {saved?.open}
                     {saveLeads ? [start, save] : [save, start]}
                     {openCurrent}
