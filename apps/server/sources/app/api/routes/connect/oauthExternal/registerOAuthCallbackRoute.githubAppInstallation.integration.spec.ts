@@ -499,6 +499,18 @@ describe("OAuth callback GitHub App installation verification", () => {
             setup.searchParams.set("setup_action", "install");
             const withoutRegistration = await app.inject("/v1/identity/github-apps/manifest-setup/complete?installation_id=301");
             expect(withoutRegistration.json()).toEqual({ error: "invalid_state" });
+            const browserFailure = await app.inject({
+                url: "/v1/identity/github-apps/manifest-setup/complete?installation_id=301",
+                headers: { accept: "text/html,application/xhtml+xml,*/*;q=0.8" },
+            });
+            expect(browserFailure.statusCode).toBe(302);
+            const browserReturn = new URL(browserFailure.headers.location as string);
+            expect(`${browserReturn.origin}${browserReturn.pathname}`).toBe("https://cloud.happier.dev/oauth/github-app");
+            expect(Object.fromEntries(browserReturn.searchParams)).toEqual({
+                flow: "connect",
+                purpose: "github_app_installation_verification",
+                error: "invalid_state",
+            });
             github.appRequest.mockRejectedValueOnce(new Error("GitHub could not confirm installation"));
             const withoutGitHubEvidence = await app.inject(asPath(setup));
             expect(withoutGitHubEvidence.json()).toEqual({ error: "github_installation_evidence_invalid" });

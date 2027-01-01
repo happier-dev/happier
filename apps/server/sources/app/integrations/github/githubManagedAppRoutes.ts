@@ -1,4 +1,6 @@
+import { buildRedirectUrl, resolveConfiguredWebAppOAuthReturnUrlFromEnv } from "@/app/api/routes/connect/oauthExternal/oauthExternalConfig";
 import { resolveConfiguredPublicServerUrl } from "@/app/serverUrls/effectiveServerUrls";
+import { MANAGED_GITHUB_APP_CALLBACK_PROVIDER_ID } from "./githubManagedUserOAuth";
 import { managedGitHubAppUserAuthorizationCallbackUrl } from "./githubManagedAppManifest";
 import { ManagedGitHubAppCloneSourcesErrorV1Schema } from '@happier-dev/protocol/identity/githubApps';
 import { ManagedGitHubAppCreateInputV1Schema, ManagedGitHubAppCreateOutputV1Schema, ManagedGitHubAppManifestSetupStartInputV1Schema, ManagedGitHubAppManifestSetupStartOutputV1Schema, ManagedGitHubAppUpdateInputV1Schema, ManagedGitHubAppUpdateOutputV1Schema, ManagedGitHubAppInstallationV1Schema, ManagedGitHubAppErrorV1Schema, ManagedGitHubAppRemoveInputV1Schema, ManagedGitHubAppRemoveOutputV1Schema, ManagedGitHubAppsListHttpBodyV1Schema, ManagedGitHubAppsListQueryV1Schema, ManagedGitHubAppsListOutputV1Schema, ManagedGitHubAppVerifyInstallationInputV1Schema, ManagedGitHubAppVerifyInstallationOutputV1Schema, ManagedGitHubAppCloneSourcesInputV1Schema, ManagedGitHubAppCloneSourcesOutputV1Schema, MANAGED_GITHUB_APP_CLONE_SOURCES_LIST_ACTION_ID_V1, type ManagedGitHubAppErrorCodeV1 } from '@happier-dev/protocol/identity/githubApps';
@@ -180,6 +182,16 @@ export function registerManagedGitHubAppRoutes(app: Fastify): void {
                 env: requestHomeEnv,
             });
             if (result.status === "ready") return await reply.redirect(result.authorizeUrl);
+            if (request.headers.accept?.includes("text/html")) {
+                const returnUrl = resolveConfiguredWebAppOAuthReturnUrlFromEnv(requestHomeEnv, MANAGED_GITHUB_APP_CALLBACK_PROVIDER_ID);
+                if (returnUrl) {
+                    return await reply.redirect(buildRedirectUrl(returnUrl, {
+                        flow: "connect",
+                        purpose: "github_app_installation_verification",
+                        error: result.status,
+                    }));
+                }
+            }
             const code = result.status === "forbidden" || result.status === "team_authentication_required"
                 ? 403
                 : result.status === "team_authentication_unavailable" ? 503 : 409;

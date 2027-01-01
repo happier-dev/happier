@@ -597,6 +597,7 @@ administration is not behind the `teams` gate; the Team-scoped surfaces are.
 | `POST /v1/identity/github-apps/{list,create,update,verify-installation,remove}` | GitHub App registration and installation lifecycle | Home or Team authority for the named owner |
 | `POST /v1/identity/github-apps/manifest-setup/start` | one-time manifest setup URL | Home or Team authority for the named owner |
 | `GET /v1/identity/github-apps/manifest-setup/submit` | single-use, unauthenticated handoff page that posts the manifest to GitHub; `410` once consumed | one-time handle |
+| `GET /v1/identity/github-apps/manifest-setup/complete` | GitHub installation return. Starts administrator proof or sends the typed refusal to the configured App for HTML requests. Other callers receive the typed JSON error. | public return, with App and installation checks before proof |
 | `POST /v1/teams/identity/connections/{list,create,settings/update,enable,disable,remove}` | Team connection lifecycle | `teams` + Team `manageAuthentication` |
 | `POST /v1/teams/identity/connections/remove/preflight` | exact blockers and impact before removal | `teams` + Team `manageAuthentication` |
 | `POST /v1/teams/identity/connections/test/{start,consume}` | non-mutating connection test | `teams` + Team `manageAuthentication` |
