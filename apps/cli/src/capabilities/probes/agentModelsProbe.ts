@@ -216,7 +216,7 @@ function buildUnavailable(agentId: CatalogAgentLookupId): ProbedAgentModelsResul
   };
 }
 
-function resolveStaticFallback(agentId: CatalogAgentLookupId): ProbedAgentModelsResult {
+export function resolveStaticFallback(agentId: CatalogAgentLookupId): ProbedAgentModelsResult {
   const cfg = resolveAgentModelConfigForLookupId(agentId);
   return cfg ? buildStatic(agentId, cfg) : buildUnavailable(agentId);
 }

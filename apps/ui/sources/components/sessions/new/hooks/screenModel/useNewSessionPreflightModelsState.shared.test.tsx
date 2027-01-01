@@ -237,6 +237,36 @@ it.each([
     vi.useRealTimers();
 });
 
+it('offers the declared models without a warning and reads the member catalog when the picker reopens', async () => {
+    capabilityRpc.mockReset().mockResolvedValueOnce({ ok: true, result: {
+        source: 'static', availableModels: [{ id: 'default', name: 'Default' }],
+        supportsFreeform: false, cacheable: false,
+    } }).mockResolvedValueOnce({ ok: true, result: {
+        source: 'dynamic', availableModels: [{ id: 'member-model', name: 'Member model' }], supportsFreeform: false,
+    } });
+    const hook = await renderHook(({ enabled }: { enabled: boolean }) => useNewSessionPreflightModelsState({
+        backendTarget: { kind: 'backend', backendId: 'codex' }, selectedMachineId: 'cold-member-machine',
+        capabilityServerId: preflight.serverId, cwd: '/repo', enabled,
+    }), { initialProps: { enabled: true } });
+    try {
+        await waitForHomeGovernance(() => {
+            expect(hook.getCurrent().preflightModels).toMatchObject({ source: 'static', availableModels: [{ id: 'default' }] });
+            expect(hook.getCurrent().modelOptions.some(option => option.value === 'default')).toBe(true);
+            expect(hook.getCurrent().probe).toMatchObject({ phase: 'idle', failed: false });
+        });
+        expect(hook.getCurrent().probe.refreshErrorMessage).toBeUndefined();
+        expect(capabilityRpc).toHaveBeenCalledTimes(1);
+        await hook.rerender({ enabled: false });
+        await flushHookEffects();
+        await hook.rerender({ enabled: true });
+        await waitForHomeGovernance(() => {
+            expect(hook.getCurrent().modelOptions.some(option => option.value === 'member-model')).toBe(true);
+            expect(hook.getCurrent().preflightModels?.source).toBe('dynamic');
+        });
+        expect(capabilityRpc).toHaveBeenCalledTimes(2);
+    } finally { await hook.unmount(); }
+});
+
 it('does not probe a Team selection and resumes native discovery after returning to native', async () => {
     capabilityRpc.mockReset().mockResolvedValue({ ok: true, result: {
         source: 'dynamic', availableModels: [{ id: 'native-model', name: 'Native model' }], supportsFreeform: false,

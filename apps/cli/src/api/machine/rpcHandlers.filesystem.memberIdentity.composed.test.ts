@@ -173,21 +173,24 @@ describe.skipIf(process.platform !== 'linux')('installed Machine filesystem nati
     expect(f.preparation.mutations).toEqual([]);
   }, 120_000);
 
-  it('prepares first-use Codex model-picker invocation for a Use grantee', async () => {
+  it('reads models in the member home after a deliberate Use grantee start', async () => {
     const f = await fixture({ coldPolicy: 'managed' });
     const scope = { activeServerDir: configuration.activeServerDir, homeServerIdentityId: f.homeServerIdentityId,
       machineId: f.machineId, installationId: f.installation.installationId };
     expect(await readAgentIsolationMemberBindingForAccount(scope, 'member-a')).toBeNull();
-    const result = await f.invoke(RPC_METHODS.CAPABILITIES_INVOKE,
-      { id: 'cli.codex', method: 'probeModels', params: {} }, 'member-a', 'use');
-    expect(result).toMatchObject({ ok: true });
+    const modelRequest = { id: 'cli.codex', method: 'probeModels', params: {} };
+    expect(await f.invoke(RPC_METHODS.CAPABILITIES_INVOKE, modelRequest, 'member-a', 'use'))
+      .toMatchObject({ ok: true, result: { source: 'static', cacheable: false, availableModels: [expect.objectContaining({ id: 'default' })] } });
+    expect(f.preparation?.mutations).toEqual([]);
+    expect(f.runAsUsers).toEqual([]);
+    expect(await f.invokeFromHome(RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT,
+      { directory: { kind: 'path', path: '~' }, prepareAgentIsolationMember: true }, 'member-a', 'use'))
+      .toMatchObject({ ok: true, directory: f.identity.home });
     expect(await readAgentIsolationMemberBindingForAccount(scope, 'member-a'))
       .toMatchObject({ username: f.identity.username, uid: 2401 });
-    // Member preparation runs the one real shim probe at its own OS boundary. The launch asks
-    // the member once for its working folder, because this fixture's home exists for them only.
-    expect(f.preparation?.permissionQueries).toHaveLength(1);
-    expect(nativeOs.readinessProbes).toBe(1);
-    assertNativeInvocation(f);
+    const result = await f.invoke(RPC_METHODS.CAPABILITIES_INVOKE, modelRequest, 'member-a', 'use');
+    expect(result).toMatchObject({ ok: true });
+    expect(f.runAsUsers).toEqual([f.identity.username, f.identity.username]);
   }, 120_000);
 
   it.each(['managed', 'legacy'] as const)('keeps first-use Codex detection read-only for a Use grantee (%s)', async policy => {
@@ -257,11 +260,11 @@ describe.skipIf(process.platform !== 'linux')('installed Machine filesystem nati
       .toEqual([{ code: 0, signal: null }]);
   }, 120_000);
 
-  it('refuses the Codex payload when the prepared member fails its native readiness probe', async () => {
+  it('keeps native preparation for a Codex mode probe and reports its readiness refusal', async () => {
     const f = await fixture({ coldPolicy: 'managed' });
     nativeOs.readinessFailure = true;
     expect(await f.invoke(RPC_METHODS.CAPABILITIES_INVOKE,
-      { id: 'cli.codex', method: 'probeModels', params: {} }, 'member-a', 'use'))
+      { id: 'cli.codex', method: 'probeModes', params: {} }, 'member-a', 'use'))
       .toMatchObject({ ok: false, error: { code: 'agent_isolation_unavailable' } });
     expect(f.preparation.mutations).toContain('agent-account');
     expect(f.runAsUsers).toEqual([]);

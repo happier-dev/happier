@@ -2,6 +2,16 @@ import { areSameAgentRoutingIdentity } from '@happier-dev/agents/runtime/identit
 import { ConnectedServiceBindingsV2IngressSchema, type ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { RuntimeDescriptorV1Schema } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor';
 import { isRecord } from '@happier-dev/plugin-sdk';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import type { CapabilitiesInvokeRequest } from '../types';
+
+/** The capability service already admitted and expanded the effective request. */
+export function readAgentModelInventoryRequest(method: string, input: unknown): CapabilitiesInvokeRequest | null {
+  if (method !== RPC_METHODS.CAPABILITIES_INVOKE) return null;
+  const request = input as CapabilitiesInvokeRequest;
+  if (!request.id.startsWith('cli.') || request.method.trim() !== 'probeModels') return null;
+  return resolveModelProbeRuntimeTarget(request.id.slice(4), request.params).kind === 'native' ? request : null;
+}
 
 export type CloudModelProbeRuntimeTarget = Readonly<{
     kind: 'cloud';

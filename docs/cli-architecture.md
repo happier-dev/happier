@@ -3942,10 +3942,12 @@ binding, including the Machine owner, before the folder worker starts.
 Background folder and isolation-status reads omit this intent and consume only
 an existing binding; they never provision a member.
 
-In unreleased 0.3, Agent inventory also remains read-only. A requester without a
-member binding receives `preparation: member_not_prepared`, with the declared
-install options still available; this is not a failed probe. Deliberate Agent
-install admission uses the same native preparation owner as Session launch.
+In unreleased 0.3, Agent inventory and native model discovery remain read-only.
+A requester without a member binding receives declared Agent inventory with
+`preparation: member_not_prepared`. Native model discovery returns declared models
+with `source: static` and `cacheable: false`, so a later read can discover the
+member's own models. Deliberate Agent install admission uses the same native
+preparation owner as Session launch.
 This can restore launch permission after a re-grant even when the member binding
 survived. The installer then uses the prepared identity, and subsequent
 inventory probes that member's installed executables.

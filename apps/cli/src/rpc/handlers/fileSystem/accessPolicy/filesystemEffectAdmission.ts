@@ -5,6 +5,7 @@ import type { AdmittedRequesterSessionBootstrap } from '@/daemon/sessionEncrypti
 import { logger } from '@/ui/logger';
 import type { FilesystemEffectFailureDetailsV1 } from '@happier-dev/protocol/actions/filesystemActionFamily';
 import type { CapabilitiesDetectRequest } from '@/capabilities/types';
+import { readAgentModelInventoryRequest } from '@/capabilities/probes/resolveModelProbeRuntimeTarget';
 import { readHostReviewedChildReceivingAdmissionV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { readDeploymentArchiveRpcEffectV1 } from '@happier-dev/protocol/deployments/deploymentArchiveRpcV1';
@@ -22,9 +23,11 @@ export async function closeFilesystemEffectAfterResult(close: (() => Promise<voi
 
 /** Capability admission has already expanded and validated the effective request. */
 export function isAgentInventoryRead(method: string, input: unknown): boolean {
-  return method === RPC_METHODS.CAPABILITIES_DETECT
-    && (input as CapabilitiesDetectRequest).requests?.some(request =>
+  if (method === RPC_METHODS.CAPABILITIES_DETECT) {
+    return (input as CapabilitiesDetectRequest).requests?.some(request =>
       request.id.startsWith('cli.') || request.id === 'tool.acpAgentInventory') === true;
+  }
+  return readAgentModelInventoryRequest(method, input) !== null;
 }
 
 export type FilesystemEffectFailure = Readonly<{
