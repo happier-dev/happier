@@ -278,8 +278,11 @@ export const createDevinCloudRuntime: AgentRuntimeFactory = () => ({
                         // A new Session has only this prompt, so its end is this turn's end.
                         if (!followsUp && state.kind === 'terminal' && !(state.outcome === 'paused' && state.reason === null)) {
                             activeTurn.end = state;
-                            await leaveUsedUpKey(activeTurn, state, account, signal);
-                            emit(describeTurnEnd(id, state));
+                            // Publish a successful end through the reader so the host saves the reply first.
+                            if (state.outcome !== 'complete') {
+                                await leaveUsedUpKey(activeTurn, state, account, signal);
+                                emit(describeTurnEnd(id, state));
+                            }
                         }
                     } catch (error) {
                         const unsent = turn.readUnsentPrompt(error);

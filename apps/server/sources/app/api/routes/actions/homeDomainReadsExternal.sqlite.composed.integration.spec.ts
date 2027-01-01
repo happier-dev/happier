@@ -537,9 +537,11 @@ describe('External Home-domain reads on an encrypted Account', () => {
             service: 'devin-cloud-account', environment: 'org-fixture/owner/repo', origin: 'https://api.devin.ai',
         })),
         ...([
-            { ends: 'finished', answer: { status: 'running', status_detail: 'finished' }, turn: 'completed' },
-            { ends: 'failed', answer: { status: 'error' }, turn: 'failed' },
-            { ends: 'exited', answer: { status: 'exit' }, turn: 'completed' },
+            { ends: 'finished', answer: { status: 'running', status_detail: 'finished' }, turn: 'completed',
+                reply: 'Answer from the finished Devin Session' },
+            { ends: 'failed', answer: { status: 'error' }, turn: 'failed', errorCode: 'agent_session_error' },
+            { ends: 'exited', answer: { status: 'exit' }, turn: 'completed', reply: 'Answer from the exited Devin Session' },
+            { ends: 'exited without a reply', answer: { status: 'exit' }, turn: 'failed', errorCode: 'empty_provider_response' },
         ] as const).map(start => ({ name: `goes on after Devin answers the start as already ${start.ends}`, start, sendThrows: false,
             refusal: undefined, agent: 'devin', service: 'devin-cloud-account',
             environment: 'org-fixture/owner/repo', origin: 'https://api.devin.ai' } as const)),
@@ -607,7 +609,9 @@ describe('External Home-domain reads on an encrypted Account', () => {
         () => exerciseHomeCloudRuntime({ ...devinControl, answerSaveFails: true }), 300_000);
     it('saves and anchors a paged Droid answer after the first save fails',
         () => exerciseHomeCloudRuntime({ ...droidControl, droidAnswerSaveFails: true }), 300_000);
-    it.each(homeCloudRuntimeCases)('$name', exerciseHomeCloudRuntime, 300_000);
+    for (const scenario of homeCloudRuntimeCases) {
+        it(scenario.name, () => exerciseHomeCloudRuntime(scenario), 300_000);
+    }
 
     async function exerciseHomeCloudRuntime({
         agent, service, environment, origin, refusal, ...delivery
@@ -748,6 +752,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 if (agent === 'devin') {
                     devinPrompts.push({ message: submission.prompt ?? submission.message, createdAt: Math.floor(Date.now() / 1000) });
                     const responseState = devinPostState ?? devinState;
+                    if (i === 0 && startAnswer && 'reply' in startAnswer) devinSays(startAnswer.reply);
                     if (i === 0 && modelGrant === 'send') {
                         devinSays('Answer to the opening message');
                         devinState = { status: 'running', status_detail: 'finished' };
@@ -1884,7 +1889,24 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 return;
             }
             if (startAnswer) {
-                await vi.waitFor(async () => expect(await readTurns()).toEqual([startAnswer.turn]), { timeout: 30_000 });
+                const firstTurn = await vi.waitFor(async () => {
+                    const turn = await db.sessionTurn.findFirstOrThrow({ where: { sessionId } });
+                    expect(turn.status).not.toBe('in_progress');
+                    return turn;
+                }, { timeout: 30_000 });
+                expect(firstTurn.status, firstTurn.lastRuntimeIssueJson ?? undefined).toBe(startAnswer.turn);
+                if ('reply' in startAnswer) {
+                    const { finalAssistantMessageSeq } = JSON.parse(firstTurn.transcriptAnchorsJson ?? '{}');
+                    expect(finalAssistantMessageSeq).toEqual(expect.any(Number));
+                    const reply = await db.sessionMessage.findFirstOrThrow({
+                        where: { sessionId, seq: finalAssistantMessageSeq, messageRole: 'agent' }, select: { content: true },
+                    });
+                    expect(JSON.stringify(reply.content)).toContain(JSON.stringify(startAnswer.reply));
+                    expect(requests.filter(request => request === `GET ${vendorPath}/messages`)).toHaveLength(1);
+                } else {
+                    expect(JSON.parse(firstTurn.lastRuntimeIssueJson ?? '{}')).toMatchObject({ code: startAnswer.errorCode });
+                }
+                if (startAnswer.ends === 'exited without a reply') return;
                 await vi.waitFor(async () => expect(await readWaiting()).toEqual([]), { timeout: 30_000 });
                 await send('second prompt');
                 await vi.waitFor(() => expect(texts()).toEqual(['first prompt', 'second prompt']), { timeout: 30_000 });
