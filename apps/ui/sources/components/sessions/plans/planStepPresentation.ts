@@ -38,17 +38,22 @@ function refusalReason(name: string, reason: string, fallback: string, failure?:
 export const isPlanStepOutstanding = (step: PlanCardStep) => step.assignment?.kind !== 'given' && readPlanStepAssignment(step) !== null;
 
 /** What became of a step that somebody else was given, in one line on its row. */
-export function readPlanStepAssignment({ who, assignment }: PlanCardStep): Readonly<{ words: string; failed: boolean; openTask?: boolean }> | null {
-    if (!assignment || !who || !('name' in who)) return null;
+export function readPlanStepAssignment({ who, assignment, retryAssignment }: PlanCardStep): Readonly<{ words: string; failed: boolean; openTask?: boolean }> | null {
+    if (assignment?.kind === 'blocked' && assignment.reason === 'blocker_not_terminal') {
+        return { failed: false, openTask: true, words: t('session.planOutput.stepWaits') };
+    }
+    if (!who || !('name' in who)) return null;
     const { name } = who;
     const person = who.kind === 'person';
+    if (!assignment) return person && retryAssignment
+        ? { failed: false, words: t('session.planOutput.stepNotAsked', { name }) } : null;
     switch (assignment.kind) {
         case 'given': return person && who.self ? null
             : { failed: false, words: t(person && !assignment.held ? 'session.planOutput.stepAsked' : 'session.planOutput.stepHasIt', { name }) };
         case 'returned': return { failed: false, words: `${t('sessionWork.cameBack.person.cameBack')} ${t('sessionWork.cameBack.person.from', { name })}` };
         // Nothing starts it later, so the row names the one way that does.
         case 'blocked': return { failed: false, openTask: true, words: assignment.reason === 'task_claimed' ? t('session.planOutput.stepTaken')
-            : t(assignment.reason === 'blocker_not_terminal' ? 'session.planOutput.stepWaits' : 'session.planOutput.stepNotReady') };
+            : t('session.planOutput.stepNotReady') };
         case 'refused':
         case 'uncertain': {
             if (person && who.self) return assignment.kind === 'refused'

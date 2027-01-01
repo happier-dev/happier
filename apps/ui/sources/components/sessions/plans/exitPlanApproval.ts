@@ -134,7 +134,7 @@ export function useExitPlanApproval(
     }, [activeRequest]);
     const answer = (send: SendAnswer, approving: boolean, pressedTasks?: readonly PlanOutputTaskV1[], assignments?: PlanStepAssignments) => start(async () => {
         if (activeRequest === null || pending.current !== activeRequest) return 'not_released';
-        const prepared = approving && tasks ? await taskSave.prepareStart(undefined, pressedTasks, assignments, true) : null;
+        const prepared = approving && tasks ? await taskSave.prepareStart(undefined, pressedTasks, assignments, 'native') : null;
         if (approving && tasks && !prepared) return 'not_released';
         let outcome: Awaited<ReturnType<SendAnswer>>;
         try {

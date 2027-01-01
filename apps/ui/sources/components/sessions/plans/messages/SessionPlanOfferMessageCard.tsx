@@ -13,12 +13,14 @@ import { canSavePlanTasks, planTasksHoldStart } from '@/components/sessions/plan
 import { sendConfirmedPlanAdoption, sendConfirmedPlanInput } from '@/components/sessions/plans/sendPlanAdoption';
 import { PlanCardRule } from '@/components/sessions/plans/PlanCardRule';
 import { usePlanCardContext } from '@/components/sessions/plans/usePlanCardContext';
-import { usePlanInputDelivery } from '@/components/sessions/plans/useNativePlanTaskLinks';
 import { usePlanStarter } from '@/components/sessions/plans/usePlanStarter';
 import { usePlanStart, type PlanSubmission } from '@/components/sessions/plans/usePlanStart';
 import { usePlanStepAgentDraft } from '@/components/sessions/plans/usePlanStepAgents';
-import { usePlanTaskSave } from '@/components/sessions/plans/usePlanTaskSave';
+import { usePlanTaskSave, type PrepareOfferStart } from '@/components/sessions/plans/usePlanTaskSave';
+import { useSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
+import { useSessionCommittedInputText, useSessionQueuedInputText } from '@/sync/store/hooks';
 import { useSharedSessionTaskItems } from '@/components/sessions/work/sessionWorkTaskItems';
+import { getSessionInputFailureLabelKey } from '@/components/sessions/pending/sessionInputFailureLabel';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
@@ -41,6 +43,9 @@ export function SessionPlanOfferMessageCard({ offer, sessionId, serverId, canSen
     canSendMessages: boolean;
 }>) {
     const { offerId, plan } = offer;
+    const transcript = useSessionTranscriptSource();
+    const appTranscript = transcript.kind === 'app';
+    const startMessageId = appTranscript ? `plan-offer-start:${offerId}` : undefined;
     const content = React.useMemo(() => projectPlanOutputContent(plan, true), [plan]);
     const text = usePlanOutputCardText();
     const context = usePlanCardContext(sessionId, serverId, canSendMessages);
@@ -59,14 +64,18 @@ export function SessionPlanOfferMessageCard({ offer, sessionId, serverId, canSen
         begunTaskIds,
         sessionId, serverId, source, tasks, milestones: plan.milestones, visible: canSendMessages && presented,
         answered: offer.status !== 'waiting' && !continuing,
+        deliveryKey: `plan-offer:${offerId}`,
     });
-    const { account } = taskSave;
+    const { account, input } = taskSave;
     const outsideEntry = useSharedSessionTaskItems(account?.scope, sessionId)?.outsideEntry;
     const stepAgents = usePlanStepAgentDraft({
         tasks, taskSave, serverId, sessionId, begunTaskIds,
         editable: canSendMessages && (offer.status === 'waiting' || continuing),
     });
-    const input = usePlanInputDelivery(account, sessionId, `plan-offer:${offerId}`);
+    const prepareStart = async (pressedAccount: NonNullable<typeof account>): ReturnType<PrepareOfferStart> => {
+        const prepared = tasks.length ? await taskSave.prepareStart(pressedAccount, stepAgents.draftTasks, stepAgents.assignments, 'offer') : null;
+        return { included: prepared?.included, saved: prepared?.forAgent ?? null };
+    };
     const operation = usePlanStart(offerId);
     const sentDecision = React.useRef<SessionPlanOfferResponseV1['decision']>('start');
     const decide = async (decision: SessionPlanOfferResponseV1['decision'], edited?: PlanCardContent) => {
@@ -77,16 +86,13 @@ export function SessionPlanOfferMessageCard({ offer, sessionId, serverId, canSen
                 const submitsInput = decision === 'start' || decision === 'change';
                 const revisedPlan = edited ? AuthoredPlanV1Schema.parse(reviseAuthoredPlan({ ...plan, tasks: stepAgents.draftTasks }, edited)) : undefined;
                 if (decision === 'change' && !revisedPlan) return 'not_released';
-                const prepared = decision === 'start' && tasks.length ? await taskSave.prepareStart(account, stepAgents.draftTasks, stepAgents.assignments) : undefined;
-                if (prepared === null) return 'not_released';
-                const admittedAccount = prepared?.account ?? account;
                 const responseId = submitsInput ? randomUUID() : undefined;
                 const acceptedStatus = decision === 'start' ? 'started' : 'changed';
                 const accepted = decision === 'start' ? 'native_answer' : 'changed_offer';
                 let settle: ((approved: boolean) => void) | null = null;
                 const answer = async (): Promise<PlanSubmission> => {
                     try {
-                        await sessionRespondPlanOffer(sessionId, { offerId, decision, ...(responseId ? { responseId } : {}) }, admittedAccount);
+                        await sessionRespondPlanOffer(sessionId, { offerId, decision, ...(responseId ? { responseId } : {}) }, account);
                     } catch (error) {
                         const code = readActionErrorCodeV1(error);
                         if (code === 'plan_offer_stale') {
@@ -97,9 +103,6 @@ export function SessionPlanOfferMessageCard({ offer, sessionId, serverId, canSen
                                 && (status === acceptedStatus || (decision === 'change' && status === 'replaced'));
                             settle?.(Boolean(ours));
                             if (ours) return accepted;
-                            if (prepared?.release && (status === 'replaced' || status === 'declined' || status === 'changed')) {
-                                await prepared.release();
-                            }
                             if (status === 'started') return 'native_answer';
                             if (status === 'changed') return 'changed_offer';
                             if (status === 'declined') return 'declined_offer';
@@ -108,7 +111,6 @@ export function SessionPlanOfferMessageCard({ offer, sessionId, serverId, canSen
                         if (code === 'plan_offer_response_forbidden' || code === 'plan_offer_response_invalid'
                             || code === 'plan_offer_response_cancelled') {
                             settle?.(false);
-                            await prepared?.release?.();
                         }
                         throw error;
                     }
@@ -117,15 +119,25 @@ export function SessionPlanOfferMessageCard({ offer, sessionId, serverId, canSen
                     return submitsInput ? accepted : 'declined_offer';
                 };
                 if (responseId) {
-                    const target = { sessionId, serverId: admittedAccount.scope.serverId, accountLifetime: admittedAccount,
+                    const target = { sessionId, serverId: account.scope.serverId, accountLifetime: account,
                         localId: `plan-offer-${decision}:${offerId}` };
+                    let prepared: Awaited<ReturnType<PrepareOfferStart>> | undefined;
+                    const start = {
+                        taskSave: taskSave.offer,
+                        submit: async (prepare: PrepareOfferStart) => {
+                            prepared ??= await prepare();
+                            if (prepared.included?.size === 0) return;
+                            await sendConfirmedPlanAdoption({
+                                ...target, ...prepared,
+                                opening: hasBegun ? 'The person approved the remaining work. Continue from the work already begun.' : 'The person started this plan.',
+                                plan, begunParts: offer.begunParts, displayText: t('session.planOutput.startPlanMessage'),
+                            });
+                        },
+                    };
                     const submit = revisedPlan
                         ? () => sendConfirmedPlanInput(target, changedPlanAnswer('session_plan_offer', revisedPlan), t('session.planOutput.changedInChat'))
-                        : () => sendConfirmedPlanAdoption({
-                            ...target, opening: hasBegun ? 'The person approved the remaining work. Continue from the work already begun.' : 'The person started this plan.',
-                            plan, included: prepared?.included, begunParts: offer.begunParts, saved: prepared?.forAgent ?? null, displayText: t('session.planOutput.startPlanMessage'),
-                        });
-                    settle = input.stage(admittedAccount, submit, { offerAnswer: { responseId, retry: answer } });
+                        : () => start.submit(() => prepareStart(account));
+                    settle = input.stage(account, submit, { offerAnswer: { responseId, retry: answer, ...(decision === 'start' ? { start } : {}) } });
                     if (!settle) return 'not_released';
                 }
                 return await answer();
@@ -135,7 +147,11 @@ export function SessionPlanOfferMessageCard({ offer, sessionId, serverId, canSen
         }
     };
 
-    const starter = usePlanStarter(sessionId, serverId, `plan-offer-start:${offerId}`);
+    const starter = usePlanStarter(sessionId, serverId, startMessageId);
+    const committedStart = useSessionCommittedInputText(sessionId, serverId, offer.status === 'started' ? startMessageId : undefined);
+    const queuedStart = useSessionQueuedInputText(sessionId, account?.scope, offer.status === 'started' ? startMessageId : undefined);
+    const history = transcript.history.useState();
+    const latestLoaded = history.isLoaded && !history.hasNewer && !history.targetWindow;
     const localStatus = operation.state.status;
     const { delivery, sendWaiting } = input;
     const pendingAnswer = delivery?.status === 'waiting' ? delivery.offerAnswer : undefined;
@@ -150,18 +166,31 @@ export function SessionPlanOfferMessageCard({ offer, sessionId, serverId, canSen
     const retryAnswer = pendingAnswer && localStatus !== 'sending' ? () => {
         void operation.start(pendingAnswer.retry).catch(() => {});
     } : undefined;
-    const retry = canSendMessages ? input.retry ?? retryAnswer : undefined;
+    const retry = canSendMessages && account
+        ? delivery?.status === 'failed' && delivery.offerAnswer?.start
+            ? () => input.retryOfferStart(() => prepareStart(account))
+            : input.retry ?? retryAnswer
+        : undefined;
     const changed = offer.status === 'changed' || localStatus === 'changed_offer';
     const failure = operation.state.status === 'not_sent' ? getErrorMessage(operation.state.error) || t('session.planOutput.failedToAdopt')
         : localStatus === 'unconfirmed' ? t('errors.permissionAnswerUnconfirmed') : undefined;
     let state: PlanCardState;
     if (offer.replacedByOfferId || offer.status === 'replaced' || localStatus === 'overtaken') state = { kind: 'overtaken', onOpenCurrent: openCurrent };
     else if (offer.status === 'declined' || localStatus === 'declined_offer') state = { kind: 'closed' };
+    else if (offer.status === 'started' && !appTranscript) state = { kind: 'started' };
     else if (localStatus === 'sending' || delivery?.status === 'sending') state = { kind: 'sending', starts: sentDecision.current === 'start' };
-    else if (delivery?.status === 'failed' || pendingAnswer) {
-        state = { kind: 'notSent', reason: pendingAnswer ? t('errors.permissionAnswerUnconfirmed') : t('session.planOutput.failedToAdopt') };
+    else if (delivery?.status === 'failed') {
+        const label = getSessionInputFailureLabelKey(delivery.error);
+        state = { kind: 'notSent', reason: label ? t(label) : getErrorMessage(delivery.error) || t('session.planOutput.failedToAdopt') };
     }
-    else if (offer.status === 'started' || localStatus === 'started') state = { kind: 'started', words: starter };
+    else if (pendingAnswer) state = { kind: 'notSent', reason: t('errors.permissionAnswerUnconfirmed') };
+    else if (committedStart !== undefined || starter || localStatus === 'started' || delivery?.status === 'complete') state = { kind: 'started', words: starter };
+    else if (offer.status === 'started') {
+        if (queuedStart !== undefined) state = { kind: 'queued' };
+        else if (!latestLoaded || taskSave.lookupPending) state = { kind: 'readOnly', reason: '' };
+        else if (taskSave.hasWorkToStart === false) state = { kind: 'started' };
+        else state = { kind: 'notSent', reason: t('session.askRecord.unsure') };
+    }
     else if (changed) state = { kind: 'changed', note: failure };
     else if (failure) state = { kind: 'notSent', reason: failure };
     else if (continuing) state = { kind: 'continuing' };
@@ -169,7 +198,7 @@ export function SessionPlanOfferMessageCard({ offer, sessionId, serverId, canSen
     else state = { kind: 'waiting', note: hasBegun ? t('session.planOutput.waitingForYou') : undefined };
 
     const canDecide = canSendMessages && account !== null;
-    const offerActions = canDecide && !delivery && !changed;
+    const offerActions = canDecide && !delivery && !changed && offer.status !== 'started';
     const resumeOnly = hasBegun && !startsTasks;
     const model: PlanCardModel = {
         content: { ...content, steps: stepAgents.decorate(content.steps) },
@@ -185,13 +214,13 @@ export function SessionPlanOfferMessageCard({ offer, sessionId, serverId, canSen
         onSave: offerActions && tasks.length > 0 && canSavePlanTasks(taskSave.state) ? () => { void taskSave.save(undefined, stepAgents.draftTasks, stepAgents.assignments); } : undefined,
         onEdit: offerActions ? edited => decide('change', edited) : undefined,
         onRetry: retry,
-        onDecline: canDecide && !delivery && !continuing ? async () => { await decide('decline'); } : undefined,
+        onDecline: canDecide && !delivery && offer.status !== 'started' && !continuing ? async () => { await decide('decline'); } : undefined,
     };
     return <PlanCard
         key={offerId}
         model={model}
         {...text}
-        tasks={canSendMessages && tasks.length > 0 && ((offer.status === 'waiting' || continuing) && !changed || taskSave.state.kind === 'saved')
+        tasks={canSendMessages && tasks.length > 0 && ((offer.status === 'waiting' || continuing) && !changed || taskSave.state.kind === 'saved' || (delivery?.status === 'failed' && sentDecision.current === 'start'))
             ? <OfferedPlanTasks save={taskSave} titles={tasks.map(task => task.title)} fromEarlierPlan={state.kind === 'overtaken'} onSaveAsNew={async () => {
                 await taskSave.saveAsNew(undefined, stepAgents.draftTasks, stepAgents.assignments);
             }} /> : null}

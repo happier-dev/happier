@@ -8,15 +8,23 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 import { t } from '@/text';
 import { sendConfirmedPlanAdoption, type PlanAdoption } from './sendPlanAdoption';
 import type { PlanSubmission } from './usePlanStart';
+import type { PlanTaskSaveOffer, PrepareOfferStart } from './usePlanTaskSave';
 
-type Delivery = Readonly<{
+type Submit = () => Promise<unknown>;
+type OfferAnswer = Readonly<{
+    responseId: string;
+    retry: () => Promise<PlanSubmission>;
+    start?: Readonly<{ taskSave: PlanTaskSaveOffer; submit: (prepare: PrepareOfferStart) => Promise<void> }>;
+}>;
+type PendingDelivery = Readonly<{
     occurrence?: PendingRequestOccurrence;
-    offerAnswer?: Readonly<{ responseId: string; retry: () => Promise<PlanSubmission> }>;
-    submit: () => Promise<unknown>;
+    offerAnswer?: OfferAnswer;
+    submit: Submit;
 }> & (
     | Readonly<{ status: 'waiting' | 'sending' }>
     | Readonly<{ status: 'failed'; error: unknown }>
 );
+type Delivery = PendingDelivery | Readonly<{ status: 'complete'; taskSave: PlanTaskSaveOffer }>;
 type Deliveries = ReadonlyMap<string, Delivery>;
 
 // The permission prompt unmounts on answer. The conversation card can still present its delivery and retry.
@@ -39,12 +47,14 @@ function update(store: StoreApi<Deliveries>, key: string, delivery?: Delivery) {
     store.setState(entries, true);
 }
 
-function send(account: ServerAccountScopeLifetime, store: StoreApi<Deliveries>, key: string, delivery: Delivery) {
+function send(account: ServerAccountScopeLifetime, store: StoreApi<Deliveries>, key: string, delivery: PendingDelivery, submit = delivery.submit) {
     if (store.getState().get(key) !== delivery || !account.isCurrent()) return;
-    const sending: Delivery = { ...delivery, status: 'sending' };
+    const sending: PendingDelivery = { ...delivery, status: 'sending' };
     update(store, key, sending);
-    void sending.submit().then(() => {
-        if (store.getState().get(key) === sending) update(store, key);
+    void submit().then(() => {
+        if (store.getState().get(key) !== sending) return;
+        const taskSave = sending.offerAnswer?.start?.taskSave;
+        update(store, key, taskSave ? { status: 'complete', taskSave } : undefined);
     }, error => {
         if (store.getState().get(key) === sending) update(store, key, { ...sending, status: 'failed', error });
     });
@@ -54,20 +64,30 @@ export function usePlanInputDelivery(account: ServerAccountScopeLifetime | null,
     const key = JSON.stringify([sessionId, localId]);
     const store = account ? accountDeliveries(account) : empty;
     const delivery = useStore(store, entries => entries.get(key));
-    const sendWaiting = React.useCallback((waiting: Delivery, approved: boolean) => {
+    function taskSaveOf(entry: Delivery | undefined) {
+        return entry?.status === 'complete' ? entry.taskSave : entry?.offerAnswer?.start?.taskSave;
+    }
+    const taskSave = taskSaveOf(delivery);
+    useStore(store, entries => taskSaveOf(entries.get(key))?.presented);
+    const refreshTaskSave = React.useCallback((offer: PlanTaskSaveOffer) => {
+        if (taskSaveOf(store.getState().get(key)) !== offer) return false;
+        store.setState(entries => new Map(entries), true);
+        return true;
+    }, [key, store]);
+    const sendWaiting = React.useCallback((waiting: PendingDelivery, approved: boolean) => {
         if (!account || store.getState().get(key) !== waiting) return;
         if (approved) send(account, store, key, waiting);
         else update(store, key);
     }, [account, key, store]);
     const stage = (
         admittedAccount: ServerAccountScopeLifetime,
-        submit: Delivery['submit'],
-        waitingFor: Pick<Delivery, 'occurrence' | 'offerAnswer'>,
+        submit: Submit,
+        waitingFor: Pick<PendingDelivery, 'occurrence' | 'offerAnswer'>,
     ) => {
         if (!admittedAccount.isCurrent()) return null;
         const admittedStore = accountDeliveries(admittedAccount);
         if (admittedStore.getState().has(key)) return null;
-        const next: Delivery = { status: 'waiting', submit, ...waitingFor };
+        const next: PendingDelivery = { status: 'waiting', submit, ...waitingFor };
         update(admittedStore, key, next);
         return (approved: boolean) => {
             if (admittedStore.getState().get(key) !== next) return;
@@ -76,9 +96,14 @@ export function usePlanInputDelivery(account: ServerAccountScopeLifetime | null,
         };
     };
     return {
-        delivery, sendWaiting, stage,
+        delivery, sendWaiting, stage, taskSave, refreshTaskSave,
         retry: account && delivery?.status === 'failed' ? () => send(account, store, key, delivery) : undefined,
-        deliver: (admittedAccount: ServerAccountScopeLifetime, submit: Delivery['submit'], pendingRequest?: PendingRequestOccurrence) => {
+        retryOfferStart: (prepare: PrepareOfferStart) => {
+            if (!account || delivery?.status !== 'failed' || !delivery.offerAnswer?.start) return;
+            const { submit } = delivery.offerAnswer.start;
+            send(account, store, key, delivery, () => submit(prepare));
+        },
+        deliver: (admittedAccount: ServerAccountScopeLifetime, submit: Submit, pendingRequest?: PendingRequestOccurrence) => {
             const settle = stage(admittedAccount, submit, { occurrence: pendingRequest });
             if (!pendingRequest) settle?.(true);
         },
@@ -94,7 +119,8 @@ export function useNativePlanTaskLinks(
     // The native request id is the Start version. The Home deduplicates this localId in the same Session.
     const localId = `plan-native-start:${request.requestId}`;
     const { delivery, sendWaiting, deliver, retry } = usePlanInputDelivery(account, request.sessionId, localId);
-    const completion = answer && (!delivery?.occurrence || matchesPendingRequestOccurrence(delivery.occurrence, answer.occurrence)) ? answer.status : null;
+    const completion = answer && (!delivery || delivery.status === 'complete' || !delivery.occurrence
+        || matchesPendingRequestOccurrence(delivery.occurrence, answer.occurrence)) ? answer.status : null;
     React.useEffect(() => {
         if (delivery?.status === 'waiting' && completion) sendWaiting(delivery, completion === 'approved');
     }, [completion, delivery, sendWaiting]);

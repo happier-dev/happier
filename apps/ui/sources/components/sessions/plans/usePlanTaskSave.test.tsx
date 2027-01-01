@@ -42,6 +42,25 @@ it('saves edited terms and gives the selected step with one graph write and one 
     });
 });
 
+it('recovers saved Tasks without giving a step until an explicit press', async () => {
+    const home = await mountPlanSaveHome({ versioned: true });
+    const card = await home.mount({ ...home.offer, visible: false });
+    home.onNextWrite(() => { throw new TypeError('connection lost after commit'); });
+
+    await act(async () => { expect(await card.getCurrent().save(undefined, undefined, giveReview)).toBeNull(); });
+    expect(card.getCurrent().state.kind).toBe('unsure');
+    await act(async () => { expect(await card.getCurrent().check()).not.toBeNull(); });
+
+    const review = card.getCurrent().saved!.tasks[1]!.taskId;
+    expect(home.writes).toBe(1);
+    expect(home.grants.size).toBe(0);
+    expect(home.asks).toEqual([]);
+
+    await act(async () => { await card.getCurrent().retryStepAssignment('review'); });
+    expect(home.grants.get(review)).toEqual(new Set(['peer']));
+    expect(home.asks).toEqual([review]);
+});
+
 it('keeps a refused gift with its maker and retries just that row', async () => {
     const home = await mountPlanSaveHome({ versioned: true });
     home.refuseGrant(true);
@@ -169,7 +188,7 @@ it.each([false, true])('excludes a saved gift on a fresh card in a Session the p
     await act(async () => { await writer.getCurrent().save(undefined, undefined, giveReview); });
     const reopened = await home.mount({ ...home.offer, visible: false });
     await act(async () => {
-        const start = reopened.getCurrent().prepareStart(undefined, undefined, undefined, native);
+        const start = reopened.getCurrent().prepareStart(undefined, undefined, undefined, native ? 'native' : 'run');
         expect(await start).toMatchObject({ forAgent: null, included: new Set(['build']) });
     });
     const [build, review] = writer.getCurrent().saved!.tasks;
@@ -389,7 +408,7 @@ it.each(['lost', 'unreadable'] as const)('checks a %s commit reply without creat
     expect(home.writes).toBe(1);
 });
 
-it.each(['save', 'check'] as const)('records the Work save once in the lead chat through %s', async operation => {
+it.each(['save', 'check'] as const)('writes the Work save event on an explicit Save only (%s)', async operation => {
     const home = await mountPlanSaveHome();
     const card = await home.mount({ ...home.offer, source: { kind: 'session_work', id: 'run' }, visible: false });
     if (operation === 'check') {
@@ -405,6 +424,11 @@ it.each(['save', 'check'] as const)('records the Work save once in the lead chat
     expect(saved).not.toBeNull();
     const taskIds = home.taskIds().filter(taskId => taskId !== saved?.jobTaskId);
     expect(taskIds).toHaveLength(2);
+    if (operation === 'check') {
+        expect(home.chatWrites).toHaveLength(0);
+        expect(home.writes).toBe(1);
+        return;
+    }
     const digest = createHash('sha256').update(JSON.stringify(['happier.session-work-tasks-saved.v1', 'lead', taskIds])).digest('hex');
     const localId = `${SESSION_WORK_EVENT_LOCAL_ID_PREFIX}saved_as_tasks:${digest}`;
     await vi.waitFor(() => expect([...home.chatRows.keys()]).toEqual([localId]));

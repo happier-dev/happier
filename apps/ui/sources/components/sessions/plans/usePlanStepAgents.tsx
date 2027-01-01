@@ -96,15 +96,16 @@ export function usePlanStepAgents(
             ...step,
             who: picked.kind === 'person' && picked.id === scope?.accountId ? { ...picked, self: true } : picked,
             assignment, ...(taskPage && navigate ? { openTask: () => navigate(taskPage) } : {}),
-            retryAssignment: taskSave && (assignment?.kind === 'refused' || assignment?.kind === 'uncertain')
+            retryAssignment: taskSave?.canRetryStepAssignment(task.id)
                 ? () => taskSave.retryStepAssignment(task.id) : undefined,
         };
         const { agent } = task;
-        if (agent === undefined || agent === 'at_start') return { ...step, who: { kind: 'atStart' } };
-        if (agent === 'lead') return { ...step, who: { kind: 'lead' } };
+        const routed = { ...step, assignment, ...(taskPage && navigate ? { openTask: () => navigate(taskPage) } : {}) };
+        if (agent === undefined || agent === 'at_start') return { ...routed, who: { kind: 'atStart' } };
+        if (agent === 'lead') return { ...routed, who: { kind: 'lead' } };
         const target = targets.get(formatBackendTargetKeyV2(agent));
         const name = target?.title ?? (agent.kind === 'agent' ? agent.definitionId ?? agent.identity.localId : agent.backendId);
-        return { ...step, who: { kind: 'agent', name, mark: target ? resolveSessionAgentPickerOptionIcon(target, identityScope) : null } };
+        return { ...routed, who: { kind: 'agent', name, mark: target ? resolveSessionAgentPickerOptionIcon(target, identityScope) : null } };
     });
     const renderPicker: PlanStepAgentPicker | undefined = onChoose ? (stepId, label, mark) => {
         const task = byStep.get(stepId);
