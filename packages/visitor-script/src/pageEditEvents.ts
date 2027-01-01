@@ -6,6 +6,13 @@ export type PageEventBinding = {
   rule: DeploymentPageEventRuleV1;
 };
 
+function isHiddenByEdit(element: Element, hidden: ReadonlySet<Element>): boolean {
+  for (let ancestor: Element | null = element; ancestor; ancestor = ancestor.parentElement) {
+    if (hidden.has(ancestor) && ancestor.hasAttribute('hidden')) return true;
+  }
+  return false;
+}
+
 type Binding = PageEventBinding & { fired: boolean; pendingSubmit: readonly Element[] | 'waiting-for-marker' | undefined; missing: boolean; elements: Element[] };
 
 export function createPageEditEvents(options: {
@@ -16,6 +23,7 @@ export function createPageEditEvents(options: {
 }) {
   const { document } = options;
   let bindings: Binding[] = [];
+  let hiddenByRevision: ReadonlyMap<string, ReadonlySet<Element>> = new Map();
   let listener: AbortController | undefined;
   let visibility: IntersectionObserver | undefined;
   const observed = new Set<Element>();
@@ -46,8 +54,11 @@ export function createPageEditEvents(options: {
         const result = resolvePageTarget(document, target);
         return typeof result === 'string' ? [] : result;
       }))];
-      if (binding.elements.length === 0 && !binding.missing) options.missing(binding.revisionId, rule.id, rule.name);
-      binding.missing = binding.elements.length === 0;
+      const hidden = hiddenByRevision.get(binding.revisionId);
+      const missing = binding.elements.length === 0 || (hidden !== undefined
+        && binding.elements.every(element => isHiddenByEdit(element, hidden)));
+      if (missing && !binding.missing) options.missing(binding.revisionId, rule.id, rule.name);
+      binding.missing = missing;
       if (rule.kind === 'visible' && !binding.fired) binding.elements.forEach(element => nextObserved.add(element));
       if (rule.kind === 'submitConfirmed' && pendingSubmit) {
         const marker = confirmation(rule);
@@ -86,7 +97,8 @@ export function createPageEditEvents(options: {
   return {
     refresh,
     needsObservation: () => options.trackingAllowed() && bindings.some(({ rule }) => rule.kind !== 'pageOpen'),
-    set(next: readonly PageEventBinding[]) {
+    set(next: readonly PageEventBinding[], hidden: ReadonlyMap<string, ReadonlySet<Element>>) {
+      hiddenByRevision = hidden;
       listener?.abort();
       visibility?.disconnect();
       observed.clear();

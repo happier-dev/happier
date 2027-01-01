@@ -168,7 +168,15 @@ export function createPageEditLoader(options: {
       for (const rule of revision.events) bindings.push({ revisionId: page.selection.id, rule });
     }
     topEffects = [...slots.values()].flatMap(element => [...element.values()]);
-    events.set(bindings);
+    const hiddenByRevision = new Map<string, Set<Element>>();
+    for (const { element, page, slot } of topEffects) {
+      if (slot !== 'hidden' || !element.hasAttribute('hidden')) continue;
+      const id = page.selection.id;
+      let hidden = hiddenByRevision.get(id);
+      if (!hidden) hiddenByRevision.set(id, hidden = new Set());
+      hidden.add(element);
+    }
+    events.set(bindings, hiddenByRevision);
     observeEffects();
   }
 

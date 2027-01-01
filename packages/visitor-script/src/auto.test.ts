@@ -68,23 +68,37 @@ it('hands the current assignment to the app from the installed tag until trackin
   const answer = '/v1/deployments/environments/checkout/versions/answer';
   const address = '/v1/deployments/environments/checkout/versions/files/' + 'a'.repeat(64) + '.json';
   const dom = new JSDOM(
-    `<script src="/v1/analytics/script.js" data-key="pub_test" data-versions-url="${answer}" data-versions-consent="allowed"></script>`,
+    `<script src="/v1/analytics/script.js" data-key="pub_test" data-versions-url="${answer}" data-versions-consent="allowed"></script>
+    <button id="direct">Save</button>
+    <section id="section"><button id="nested" class="choice">Choose</button></section>
+    <button id="other" class="choice">Other choice</button><button id="menu" hidden>Menu action</button>
+    <button id="separate">Separate version action</button>`,
     { url: 'https://site.example.test/checkout', runScripts: 'outside-only' },
   );
   const { window } = dom;
   const version = { testId: 'checkout', round: 1, allocationRevision: 1, visitorId: 'visitor' };
   const events: Record<string, unknown>[] = [];
-  window.fetch = async (url, init) => {
+  window.fetch = async (url: RequestInfo | URL, init?: RequestInit) => {
     const pathname = new URL(String(url), window.location.href).pathname;
     if (pathname === answer) {
       return Response.json({ versions: [{ key: 'delivery', revision: 1, versionId: 'B',
         value: { kind: 'page', address: new URL(address, window.location.href).href },
-        assignment: { ...version, versionId: 'B', untilMs: null } }] });
+        assignment: { ...version, versionId: 'B', untilMs: null } }, {
+        key: 'other', revision: 1, versionId: 'original',
+        value: { kind: 'page', address: new URL(address + '?other', window.location.href).href },
+      }] });
     }
     if (pathname === address) {
-      return Response.json({ v: 1, paths: ['/checkout'], edits: [], events: [
-        { id: 'buy-button', kind: 'press', name: 'purchase', targets: [{ kind: 'id', id: 'buy', matchCount: 1 }] },
-      ] });
+      const target = (id: string) => ({ kind: 'id', id, matchCount: 1 });
+      const press = (id: string) => ({ id, kind: 'press', name: id, targets: [target(id)] });
+      const hide = (id: string) => ({ id, kind: 'hidden', hidden: true, target: target(id) });
+      return Response.json(new URL(String(url), window.location.href).search
+        ? { v: 1, paths: ['/checkout'], edits: [hide('separate')], events: [] }
+        : { v: 1, paths: ['/checkout'], edits: [hide('direct'), hide('section')], events: [
+          { id: 'buy-button', kind: 'press', name: 'purchase', targets: [target('buy')] },
+          press('direct'), press('nested'), press('menu'), press('separate'),
+          { id: 'choice', kind: 'press', name: 'choice', targets: [{ kind: 'selector', selector: '.choice', matchCount: 2 }] },
+        ] });
     }
     events.push(...JSON.parse(String(init?.body)).events);
     return new Response();
@@ -94,12 +108,21 @@ it('hands the current assignment to the app from the installed tag until trackin
   const client = window.happierAnalytics!;
   try {
     expect(typeof client.readVersionContext).toBe('function');
-    const expected = [{ kind: 'test', ...version, version: 'B' }];
+    const expected = [
+      { kind: 'test', ...version, version: 'B' },
+      { kind: 'flag', key: 'other', revision: 1, version: 'original' },
+    ];
     await vi.waitFor(() => expect(client.readVersionContext()).toEqual(expected));
     client.capture('checkout_clicked');
     await client.flush();
     expect(events).toContainEqual(expect.objectContaining({ name: 'checkout_clicked', versionContext: expected }));
-    const missing = events.find(({ name }) => name === '$version_event_missing');
+    const observations = events.filter(({ name }) => name === '$version_event_missing');
+    expect(observations.map(({ properties }) => properties)).toEqual([
+      { ruleId: 'buy-button', path: '/checkout', event: 'purchase' },
+      { ruleId: 'direct', path: '/checkout', event: 'direct' },
+      { ruleId: 'nested', path: '/checkout', event: 'nested' },
+    ]);
+    const [missing] = observations;
     expect(missing).toMatchObject({ versionContext: expected, properties: { ruleId: 'buy-button', path: '/checkout' } });
     expect(missing?.properties).toMatchObject({ event: 'purchase' });
     client.optOut();
