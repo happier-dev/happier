@@ -70,6 +70,7 @@ import type { SessionActivityAttention } from '@/activity/attention/activityAtte
 import { useInboxFriendRequests } from './useInboxFriendRequests';
 import { useManagedComputerNoticeNames } from './useManagedComputerNoticeNames';
 import { InboxWorkProjectionBoundary, useInboxWorkProjection } from './useInboxWorkProjection';
+import { InboxAccountCausesBoundary } from './useInboxAccountCauses';
 import { useInboxSharedCauses } from './useInboxSharedCauses';
 import { withoutCausedStalls, type InboxSharedCause } from '@/activity/presentation/inboxSharedCauses';
 import { useInboxPluginDeclarationCoverage } from './InboxPluginDeclarationDemand';
@@ -803,11 +804,11 @@ export function InboxModelProvider({ children, ...options }: InboxModelProviderP
     return (
         <AccountNoticeInvestigationBoundary>
         <InboxArtifactSourceBoundary><WorkflowAttentionSourceBoundary>
-            <InboxExecutionRunSourceBoundary><InboxWorkProjectionBoundary
+            <InboxExecutionRunSourceBoundary><InboxAccountCausesBoundary><InboxWorkProjectionBoundary
                 waitForInitialResourceCoverage={options.onActionReadSnapshot !== undefined}
                 readPendingRequests={options.hydratePendingRequests !== false}>
                 <InboxModelReady {...options}>{children}</InboxModelReady>
-            </InboxWorkProjectionBoundary></InboxExecutionRunSourceBoundary>
+            </InboxWorkProjectionBoundary></InboxAccountCausesBoundary></InboxExecutionRunSourceBoundary>
         </WorkflowAttentionSourceBoundary></InboxArtifactSourceBoundary>
         </AccountNoticeInvestigationBoundary>
     );

@@ -32,7 +32,7 @@ export type InboxMachineCause = Readonly<{
     idle: readonly SessionAddress[];
     affected: readonly AffectedSession[];
 }>;
-/** One signed-out connected account that ended the latest Turn of several Sessions. */
+/** One signed-out connected account and the Sessions waiting on it. */
 export type InboxAccountCause = Readonly<{
     kind: 'account';
     key: string;
@@ -40,7 +40,7 @@ export type InboxAccountCause = Readonly<{
     /** Qualified service key. */
     serviceId: string;
     profileId: string;
-    sinceMs: number;
+    sinceMs: number | null;
     affected: readonly (AffectedSession & Readonly<{
         /** The Turn the sign-in ended, and the pool this Session draws the account from. */
         turnId: string;

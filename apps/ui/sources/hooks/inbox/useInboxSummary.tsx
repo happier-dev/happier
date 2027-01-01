@@ -29,6 +29,8 @@ import { createActivitySourceAddressTable } from '@/activity/source/activitySour
 import { useSharedActivitySourceProjection, type ActivitySourceProjectionInput } from '@/activity/source/sharedActivitySourceProjection';
 import { sessionAddressKey, areSessionAddressesEqual, type SessionAddress } from '@/sync/domains/session/sessionAddress';
 
+import { InboxAccountCausesBoundary, useInboxAccountCauses } from './useInboxAccountCauses';
+
 export type InboxSummary = Readonly<{
     count: number | null;
     /** The "Needs you" share of `count` (`countInboxNeedsYou`): what the rail counts in amber. */
@@ -61,6 +63,7 @@ function useWorkflowAttentionBeyondSteps(stepRuns: readonly InboxStepRun[] | und
 
 export function useInboxSummary(): InboxSummary {
     const activity = useActivityOverviewSummary();
+    const accountCauses = useInboxAccountCauses();
     const sessionSource = useInboxSessionSource();
     const artifactSource = useInboxArtifactSource();
     // The rail badge is waiting for nothing at launch: its own reads start once the destination is usable.
@@ -93,7 +96,8 @@ export function useInboxSummary(): InboxSummary {
     // The one Inbox count formula, fed from the always-mounted narrow projections; an open Inbox
     // feeds the same formula from its model, so the badge, popover and page agree.
     const count = countInboxItems({
-        sessions: activity.inboxContentCount - stepResultsToldByRuns,
+        sessions: activity.inboxContentCount - stepResultsToldByRuns - accountCauses.coveredUpdates,
+        accounts: accountCauses.rows.length,
         workflowRuns: workflowAttention.runIds.length,
         executionRuns,
         automationRuns: automationAttention.runIds.length,
@@ -106,13 +110,13 @@ export function useInboxSummary(): InboxSummary {
 
     // The same "Needs you" formula the open Inbox uses, fed lengths from the narrow projections.
     const needsYouCount = countInboxNeedsYou({
-        sessionPresentation: { sessionsNeedingAttention: { length: activity.inboxNeedsYouCount }, readySessions: NO_ROWS },
+        sessionPresentation: { sessionsNeedingAttention: { length: activity.inboxNeedsYouCount - accountCauses.coveredNeedsYou }, readySessions: NO_ROWS },
         workflowAttention, automationAttention,
         executionRunNeedsYouCount,
         discussionNeedsYouCount,
         openApprovals: { length: artifactNeedsYouCount }, openUsageNotices: NO_ROWS,
         actionOperationEntries: { length: actionOperations.count },
-        machineDeletionEntries, machineSignInItems, friendRequests: NO_ROWS,
+        machineDeletionEntries, machineSignInItems, friendRequests: NO_ROWS, sharedCauses: accountCauses.rows,
     });
 
     const sessionsAnswered = !sessionSource.loading && !sessionSource.retry;
@@ -176,7 +180,7 @@ function InboxSummaryContextProvider(props: Readonly<{ children: React.ReactNode
 export function InboxSummaryProvider(props: Readonly<{ children: React.ReactNode }>) {
     return (
         <AccountNoticeInvestigationBoundary><InboxArtifactSourceBoundary><WorkflowAttentionSourceBoundary>
-            <InboxExecutionRunSourceBoundary><InboxSummaryContextProvider>{props.children}</InboxSummaryContextProvider></InboxExecutionRunSourceBoundary>
+            <InboxExecutionRunSourceBoundary><InboxAccountCausesBoundary><InboxSummaryContextProvider>{props.children}</InboxSummaryContextProvider></InboxAccountCausesBoundary></InboxExecutionRunSourceBoundary>
         </WorkflowAttentionSourceBoundary></InboxArtifactSourceBoundary></AccountNoticeInvestigationBoundary>
     );
 }

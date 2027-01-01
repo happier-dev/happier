@@ -31,6 +31,7 @@ import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } 
 import { createHomeHubArtifactHttpBoundary } from '@/dev/testkit/harness/homeHubArtifactHttpBoundary';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { loadEffectiveHomeViewState, updateEffectiveHomeViewState } from '@/sync/domains/server/selection/homeViewSelectionState';
+import { ALL_HOMES_SELECTION_TARGET_ID } from '@/sync/domains/server/selection/allHomesSelectionTarget';
 import { clearMachineRequestReachabilityForTest } from '@/sync/domains/machines/reachability/machineReachability';
 import * as targetState from '@/sync/domains/machines/administration/targetState';
 import { publishMachineActivity } from '@/sync/domains/machines/machineActivity';
@@ -399,6 +400,34 @@ describe('HubAttentionSection', () => {
             target: expect.objectContaining({ agent: expect.objectContaining({ agentId: 'claude' }), machineId: 'machine-1', machineName: 'MacBook Pro' }),
         } })]);
         expect(push).not.toHaveBeenCalled();
+    });
+
+    it('counts the other Home’s sign-in in Inbox while showing the active Home’s sign-in directly', async () => {
+        state.loginState = 'logged_in';
+        state.profile = { connectedAccountsV4: [{ ...account('work', 'needs_reauth'), displayName: 'Local work' }] };
+        const studioUrl = 'https://inbox-sign-in-studio.example.test';
+        const studio = await upsertServerProfile({ serverUrl: studioUrl, name: 'Inbox Studio' });
+        studioId = studio.id;
+        await setServerProfileIdentityForUrl(studioUrl, 'srv_inbox_sign_in_studio');
+        const profile = profileParse({ id: 'attention-account',
+            connectedAccountsV4: [{ ...account('work', 'needs_reauth'), displayName: 'Studio work' }] });
+        const studioHttp = createHomeHubArtifactHttpBoundary(profile.id, profile, { machines: [], sessionList: () => [] });
+        let summary: InboxSummary | null = null;
+        function SummaryProbe() { summary = useSharedInboxSummary(); return null; }
+        const { screen } = await renderSection(() => <><HubAttentionSection /><SummaryProbe /></>, {
+            secondaryHome: { url: studioUrl, request: path => studioHttp.request(new URL(path, studioUrl)) },
+        });
+        await act(async () => {
+            await updateEffectiveHomeViewState(current => ({
+                ...current, activeTargetKind: 'group', activeTargetId: ALL_HOMES_SELECTION_TARGET_ID,
+            }), { scope: 'device' });
+        });
+
+        await vi.waitFor(() => expect(summary).toMatchObject({ count: 2, needsYouCount: 2 }));
+        expect(screen.findByTestId('settings-overview-attention.service:happier.example/subscription/work.action')).not.toBeNull();
+        expect(screen.getTextContent()).toContain('Local work');
+        expect(screen.getTextContent()).not.toContain('Studio work');
+        expect(screen.getTextContent()).toContain('homeIndex.inboxWaiting(count=1)');
     });
 
     it('says that a kept sign-in no longer works instead of asking to sign in again', async () => {

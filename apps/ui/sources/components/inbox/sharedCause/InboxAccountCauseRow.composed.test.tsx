@@ -7,7 +7,7 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { SessionRuntimeIssueV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 
 import { buildSessionActivityAttention } from '@/activity/attention/buildSessionActivityAttention';
-import { projectInboxAccountCauses } from '@/activity/presentation/inboxAccountCauses';
+import { inboxAccountCauseKey, projectInboxAccountCauses } from '@/activity/presentation/inboxAccountCauses';
 import type { InboxAccountCause } from '@/activity/presentation/inboxSharedCauses';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { renderScreen } from '@/dev/testkit';
@@ -107,7 +107,7 @@ it('signs one account in once and gives it back to each Session it stopped, keep
     const audience = new Map([[serverId, { serverId, accountId }]]);
     const candidates = () => [...received.values()].map(session => buildSessionActivityAttention({ session, nowMs: now }));
     const row = () => {
-        previous = projectInboxAccountCauses(candidates(), audience, new Set(), previous);
+        previous = projectInboxAccountCauses(candidates(), audience, new Map(), previous);
         const cause = previous[0];
         return cause ? <><InboxAccountCauseRow cause={cause} wide onOpen={() => {}} /><InboxCauseDetail cause={cause} /></> : <></>;
     };
@@ -163,4 +163,37 @@ it('signs one account in once and gives it back to each Session it stopped, keep
         expect(previous).toEqual([]);
         expect(screen.findByTestId(button)).toBeNull();
     } finally { await connection.dispose(); }
+});
+
+it('lets one Session speak for a refusal, groups two, and keeps the key once they leave', () => {
+    const scope = { serverId: 'another-home', accountId: 'owner' };
+    const key = inboxAccountCauseKey(scope, serviceId, 'work');
+    const refused = { kind: 'account' as const, key, serverId: scope.serverId, serviceId, profileId: 'work', sinceMs: 42 };
+    const audience = new Map([[scope.serverId, scope]]);
+    const signedOut = new Map([[key, refused]]);
+    const candidate = (id: string, ownerAccountId = scope.accountId, failureReason = 'authentication_required') => {
+        const session = createSessionFixture({ id, serverId: scope.serverId, ownerAccountId,
+            latestTurnId: id, latestTurnStatus: 'failed',
+            lastRuntimeIssue: SessionRuntimeIssueV1Schema.parse({
+                v: 1, scope: 'primary_session', status: 'failed', code: 'provider_authentication_required',
+                source: 'auth_error', occurredAt: 43, failureCause: { phase: 'authentication', failureReason },
+                usageLimit: { v: 1, resetAtMs: null, retryAfterMs: null, quotaScope: 'account', recoverability: 'manual',
+                    connectedService: { serviceId, profileId: 'work', groupId: null } },
+            }),
+        });
+        return { ...buildSessionActivityAttention({ session, nowMs: 44 }), address: { serverId: scope.serverId, sessionId: id } };
+    };
+    const standalone = projectInboxAccountCauses([], audience, signedOut, []);
+    expect(standalone).toEqual([{ ...refused, affected: [] }]);
+    const one = candidate('one');
+    const two = candidate('two');
+    const guest = candidate('guest', 'other-owner');
+    expect(projectInboxAccountCauses([one, guest], audience, signedOut, standalone)).toEqual([]);
+    const grouped = projectInboxAccountCauses([one, two, guest], audience, signedOut, []);
+    expect(grouped.map(row => [row.key, row.affected.map(({ address }) => address.id)])).toEqual([[key, ['one', 'two']]]);
+    const remained = projectInboxAccountCauses([], audience, signedOut, grouped);
+    expect(remained).toEqual(standalone);
+    expect(projectInboxAccountCauses([], audience, new Map(), remained)).toEqual([]);
+    expect(projectInboxAccountCauses([candidate('renew-one', scope.accountId, 'auth_expired'),
+        candidate('renew-two', scope.accountId, 'auth_expired')], audience, new Map(), [])).toEqual([]);
 });

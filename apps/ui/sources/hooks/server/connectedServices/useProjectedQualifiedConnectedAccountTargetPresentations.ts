@@ -15,6 +15,8 @@ import {
     type QualifiedConnectedAccountPresentationTarget,
 } from './useQualifiedConnectedAccountTargetPresentations';
 
+import type { ProfilePresentationSource } from './useQualifiedConnectedAccountProfileSource';
+
 export type ProjectedQualifiedConnectedAccountTarget = Readonly<{
     /** Caller-owned row identity, not a visible account or purpose label. */
     key: string;
@@ -29,6 +31,7 @@ export type ProjectedQualifiedConnectedAccountTarget = Readonly<{
 export function useProjectedQualifiedConnectedAccountTargetPresentations(
     serverId: string | null | undefined,
     targets: readonly ProjectedQualifiedConnectedAccountTarget[],
+    profileSource?: ProfilePresentationSource | null,
 ): Readonly<{
     presentationsByKey: Readonly<Record<string, QualifiedConnectedAccountTargetPresentation>>;
     serviceTitleByKey: Readonly<Record<string, string>>;
@@ -54,7 +57,7 @@ export function useProjectedQualifiedConnectedAccountTargetPresentations(
             registryMatchesScope ? localize : undefined,
         ),
     })), [localize, registry, registryMatchesScope, targets]);
-    const { presentationsByKey, loading, accounts, groups, labelsByKey, presentIdentity, resolved, error, refresh } = useQualifiedConnectedAccountTargetPresentations({ binding, targets: titled });
+    const { presentationsByKey, loading, accounts, groups, labelsByKey, presentIdentity, resolved, error, refresh } = useQualifiedConnectedAccountTargetPresentations({ binding, targets: titled, profileSource });
     const serviceTitleByKey = React.useMemo(
         () => Object.fromEntries(titled.map(entry => [entry.key, entry.serviceTitle ?? ''])),
         [titled],

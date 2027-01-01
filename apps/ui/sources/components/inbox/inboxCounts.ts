@@ -22,10 +22,11 @@ export type InboxCountParts = Readonly<{
     friendRequests: number;
     discussions?: number;
     machines?: number;
+    accounts?: number;
 }>;
 
 export function countInboxItems(parts: InboxCountParts): number {
-    return parts.sessions + parts.workflowRuns + (parts.executionRuns ?? 0) + parts.automationRuns + parts.approvalsAndNotices + parts.operations + parts.friendRequests + (parts.discussions ?? 0) + (parts.machines ?? 0);
+    return parts.sessions + parts.workflowRuns + (parts.executionRuns ?? 0) + parts.automationRuns + parts.approvalsAndNotices + parts.operations + parts.friendRequests + (parts.discussions ?? 0) + (parts.machines ?? 0) + (parts.accounts ?? 0);
 }
 
 /** Read is not disposition: a live request remains attention until its owning source removes it. */
@@ -83,7 +84,7 @@ export function countInboxNeedsYouByKind(model: InboxCountSource & Readonly<{ it
     let approvals = model.openApprovals.length;
     let decisions = 0;
     // A signed-out account's row stands for the failures it holds; a computer's row stands for stalls, which count nowhere.
-    let blocked = model.sharedCauses?.filter(cause => cause.kind === 'account').length ?? 0;
+    let blocked = countAccountCauses(model);
     let alerts = 0;
     for (const item of model.items) {
         if (item.source.kind === 'approval' || !isInboxNeedsYouItem(item)) continue;
@@ -112,6 +113,10 @@ function countWorkflowFailureNews({ runIds, failureNewsRunIds }: InboxCountSourc
     return runIds.filter(id => news.has(id)).length;
 }
 
+function countAccountCauses(model: InboxCountSource): number {
+    return model.sharedCauses?.filter(cause => cause.kind === 'account').length ?? 0;
+}
+
 /** The "Needs you" view's share of the count. */
 export function countInboxNeedsYou(model: InboxCountSource): number {
     if (model.items) {
@@ -127,6 +132,7 @@ export function countInboxNeedsYou(model: InboxCountSource): number {
         approvalsAndNotices: model.openApprovals.length + model.openUsageNotices.length,
         operations: model.actionOperationEntries.length,
         friendRequests: 0,
+        accounts: countAccountCauses(model),
         machines: (model.machineDeletionEntries?.length ?? 0) + (model.machineSignInItems?.length ?? 0),
     });
 }

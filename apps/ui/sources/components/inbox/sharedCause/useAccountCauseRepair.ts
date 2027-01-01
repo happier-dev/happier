@@ -7,8 +7,11 @@ import type { InboxAccountCause, InboxSharedCause } from '@/activity/presentatio
 import { presentSessionAuthSwitchFailure } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { continueOnSameAccount } from '@/components/sessions/usageLimitRecovery/continueOnSameAccount';
 import { presentConnectSheet } from '@/components/settings/connectedServices/setup/ConnectedServiceSetupModal';
+import { useInboxAccountCauseProfile } from '@/hooks/inbox/useInboxAccountCauses';
 import { useProjectedQualifiedConnectedAccountTargetPresentations } from '@/hooks/server/connectedServices/useProjectedQualifiedConnectedAccountTargetPresentations';
 import { connectedAccountNeedsSignIn } from '@/sync/domains/connectedServices/connectedAccountsNeedingSignIn';
+import { readServerAccountScopeKeyPrefix } from '@/sync/domains/scope/serverAccountScope';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { t } from '@/text';
@@ -37,13 +40,17 @@ function presentRefusal(code: string | undefined): string {
 /** Sign the account in once, then give it back to each Session it stopped, so that each goes on by itself. */
 export function useAccountCauseRepair(cause: InboxAccountCause) {
     const { serverId, serviceId, profileId } = cause;
-    const { binding } = useServerCredentialAccountScopeBinding(serverId);
+    const { binding: currentBinding } = useServerCredentialAccountScopeBinding(serverId);
+    const owner = readServerAccountScopeKeyPrefix(cause.key)?.scope;
+    const binding = currentBinding && owner?.accountId === currentBinding.accountId
+        && areServerProfileIdentifiersEquivalent(owner.serverId, currentBinding.serverId) ? currentBinding : null;
+    const profileSource = useInboxAccountCauseProfile(binding?.scope ?? null);
     const account = React.useMemo(() => {
         const service = parseQualifiedPluginContributionKey(serviceId);
         return service ? { service, accountId: profileId } : null;
     }, [profileId, serviceId]);
     const targets = React.useMemo(() => account ? [{ key: 'account', target: { kind: 'account' as const, account } }] : [], [account]);
-    const { presentationsByKey, serviceTitleByKey, accounts } = useProjectedQualifiedConnectedAccountTargetPresentations(serverId, targets);
+    const { presentationsByKey, serviceTitleByKey, accounts } = useProjectedQualifiedConnectedAccountTargetPresentations(serverId, targets, profileSource);
     const frontDoor = React.useMemo(createFrontDoorActionExecute, []);
     const asked = useRepairs(state => state.asked);
     const busy = useRepairs(state => state.busy.has(cause.key));
@@ -51,8 +58,7 @@ export function useAccountCauseRepair(cause: InboxAccountCause) {
         const answer = asked.get(`${cause.key}:${session.itemKey}`);
         return session.held && answer?.turnId === session.turnId ? answer : undefined;
     };
-    const known = account && accounts.find(({ ref }) => ref.accountId === profileId
-        && ref.service.pluginId === account.service.pluginId && ref.service.localId === account.service.localId);
+    const known = account && accounts.find(({ ref }) => sameQualifiedConnectedAccountRef(ref, account));
     const signedIn = !!known && !connectedAccountNeedsSignIn(known.status);
     const left = cause.affected.filter(session => session.held && answerOf(session)?.refusal !== null);
 
@@ -88,7 +94,7 @@ export function useAccountCauseRepair(cause: InboxAccountCause) {
         }),
         name: serviceTitleByKey.account || serviceId,
         presentation: presentationsByKey.account,
-        /** Absent when nobody is left to continue, or when this account isn't one the person can sign in to. */
-        repair: binding && known && left.length > 0 ? () => { void repair(); } : undefined,
+        /** Available while the account needs sign-in or one of its Sessions needs to continue. */
+        repair: binding && known && (!signedIn || left.length > 0) ? () => { void repair(); } : undefined,
     };
 }

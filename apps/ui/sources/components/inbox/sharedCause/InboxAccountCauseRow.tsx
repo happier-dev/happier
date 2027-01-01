@@ -34,7 +34,7 @@ export function InboxAccountCauseRow(props: Readonly<{
             testID={testID}
             title={accountCauseTitle(state)}
             facts={accountCauseFacts(cause, state)}
-            time={<InboxRelativeTime timestamp={cause.sinceMs} />}
+            time={cause.sinceMs === null ? undefined : <InboxRelativeTime timestamp={cause.sinceMs} />}
             narrow={!props.wide}
             showDivider={props.showDivider}
             selected={props.selected}
@@ -62,6 +62,6 @@ export function accountCauseFacts(cause: InboxAccountCause, { presentation }: Re
     const resumed = cause.affected.filter(session => session.standing === 'resumed').length;
     return [
         presentation?.serviceFallback ? null : formatUsageLimitAccountLabel(presentation),
-        resumed ? t('inbox.work.sharedCause.resumedOf', { resumed, count }) : t('inbox.work.sharedCause.waitToGoOn', { count }),
+        count === 0 ? null : resumed ? t('inbox.work.sharedCause.resumedOf', { resumed, count }) : t('inbox.work.sharedCause.waitToGoOn', { count }),
     ];
 }

@@ -1,13 +1,12 @@
 import * as React from 'react';
 import { APPROVAL_ARTIFACT_KINDS_V1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
 
-import { useResolvedActiveServerSelection } from '@/hooks/server/useEffectiveServerSelection';
 import { isInboxArtifactBodyAdmissionComplete, readInboxArtifactEntry } from '@/sync/domains/artifacts/inboxArtifacts';
 import type { ListedOpenApproval } from '@/sync/domains/artifacts/approvalArtifactAdmission';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
-import { isAllHomesSelectionTargetId } from '@/sync/domains/server/selection/allHomesSelectionTarget';
-import { useUsableHomeServerIds } from '@/sync/domains/scope/usableHomeServerIds';
 import { subscribeHomeAccountChange, subscribeHomeCredentialChange } from '@/sync/runtime/orchestration/homeAccountChange';
+
+import { useInboxOtherHomeIds } from './useInboxOtherHomeIds';
 
 const APPROVAL_KINDS = Object.values(APPROVAL_ARTIFACT_KINDS_V1);
 const NO_APPROVALS: readonly ListedOpenApproval[] = [];
@@ -25,11 +24,8 @@ export function InboxOtherHomeApprovalReaders({ activeServerId, publish }: Reado
     activeServerId: string;
     publish: Publish;
 }>) {
-    const { activeTarget } = useResolvedActiveServerSelection();
-    const usable = useUsableHomeServerIds();
-    if (!usable || activeTarget.kind !== 'group' || !isAllHomesSelectionTargetId(activeTarget.id)) return null;
-    return <>{usable.filter(serverId => !areServerProfileIdentifiersEquivalent(serverId, activeServerId))
-        .map(serverId => <InboxOtherHomeApprovalReader key={serverId} serverId={serverId} publish={publish} />)}</>;
+    const otherHomes = useInboxOtherHomeIds(activeServerId);
+    return <>{otherHomes.map(serverId => <InboxOtherHomeApprovalReader key={serverId} serverId={serverId} publish={publish} />)}</>;
 }
 
 async function readHomeApprovals(serverId: string, signal: AbortSignal): Promise<Pick<InboxOtherHomeApprovalRead, 'approvals' | 'failed'>> {

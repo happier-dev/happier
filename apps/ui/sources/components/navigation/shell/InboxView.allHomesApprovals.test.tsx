@@ -3,6 +3,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { act, renderScreen, standardCleanup } from '@/dev/testkit';
 import { homeAccountCredentialScope } from '@/auth/storage/tokenStorage';
 import { createSealingLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { teamCredentialPoolProfileFixture } from '@/dev/testkit/fixtures/teamFixtures';
 import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
 import { createInboxApprovalArtifactFixture } from '@/dev/testkit/fixtures/inboxFixtures';
 import { createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
@@ -42,6 +43,8 @@ vi.mock('@expo/vector-icons', async () =>
   (await import('@/dev/testkit/mocks/icons')).createExpoVectorIconsMock(),
 );
 vi.mock('@/track/tracking', () => ({ tracking: null }));
+
+vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
 
 const rpc = createProviderSettingsHarness({ machines: [] });
 installProviderSettingsRpcBoundary(rpc);
@@ -192,4 +195,60 @@ it('shows and answers both Accounts’ approvals and refreshes only the changed 
     expect(listReads(peer) - beforeWake.peer).toBe(3);
     await screen.update(<Page open={false} />);
     expect(listReads(peer) - beforeWake.peer).toBe(3);
+});
+
+it('shows a Home’s refused sign-in without a Session and opens reconnect for that Home', async () => {
+    await account.restore({ accountId: 'inbox-profile-first', machines: [] });
+    const accountId = 'inbox-profile-second';
+    const peer = await account.addHome({
+        name: 'Code Home', serverUrl: 'https://inbox-profile-peer.test', accountId,
+        serverIdentityId: 'srv_inbox_profile_peer',
+        credentials: { token: createAccountTokenForTests(accountId) },
+    });
+    const service = { pluginId: 'happier.scm.forge.github', localId: 'github-account' };
+    const profile = teamCredentialPoolProfileFixture({ id: accountId, service, accounts: [
+        { accountId: 'work', name: 'Work GitHub' }, { accountId: 'personal', name: 'Personal GitHub' },
+    ] });
+    account.home.answer(peer, '/v1/account/profile', { body: {
+        ...profile, connectedAccountsV4: profile.connectedAccountsV4.map(entry =>
+            entry.ref.accountId === 'work' ? { ...entry, status: 'needs_reauth', lastRefreshFailureAt: 12345 } : entry),
+    } });
+    await updateEffectiveHomeViewState(state => ({
+        ...state, activeTargetKind: 'group', activeTargetId: ALL_HOMES_SELECTION_TARGET_ID,
+    }), { scope: 'device' });
+    const { InboxView } = await import('./InboxView');
+    const { InboxSummaryProvider, useSharedInboxSummary } = await import('@/hooks/inbox/useInboxSummary');
+    const { publishHomeAccountChangeWake } = await import('@/sync/runtime/orchestration/homeAccountChange');
+    const { Modal } = await import('@/modal');
+    const { Text } = await import('react-native');
+    function SummaryProbe() {
+        return <Text testID="sign-in-count">{useSharedInboxSummary().needsYouCount}</Text>;
+    }
+    const screen = await renderScreen(<InboxSummaryProvider><SummaryProbe /><InboxView /></InboxSummaryProvider>);
+    const row = 'inbox.cause.work';
+    const profileReads = () => account.home.requests.filter(request =>
+        request.serverId === peer && new URL(request.path, request.serverUrl).pathname === '/v1/account/profile').length;
+    await vi.waitFor(() => {
+        expect(screen.findHostByTestId(`${row}.repair`)).not.toBeNull();
+        expect(screen.findByTestId('sign-in-count')?.props.children).toBe(1);
+    });
+    expect(screen.getTextContent(screen.findByTestId(row)!)).toContain('Work GitHub');
+    expect(screen.getTextContent(screen.findByTestId(row)!)).not.toContain('inbox.work.sharedCause.waitToGoOn');
+    expect(screen.findByTestId('inbox.cause.personal')).toBeNull();
+    expect(profileReads()).toBe(1);
+    await screen.pressByTestIdAsync(`${row}.repair`);
+    expect(vi.mocked(Modal.show).mock.lastCall?.[0].props).toMatchObject({
+        request: { intent: 'reconnect', account: { service, accountId: 'work' }, scope: { serverId: resolveServerProfileScopeIdForIdentifier(peer), accountId } },
+    });
+
+    account.home.answer(peer, '/v1/account/profile', { body: profile });
+    await act(async () => {
+        publishHomeAccountChangeWake(peer, { t: 'account-change', changeKinds: ['account'],
+            entityIds: ['connected-services'] }, 'socket');
+    });
+    await vi.waitFor(() => {
+        expect(screen.findByTestId(row)).toBeNull();
+        expect(screen.findByTestId('sign-in-count')?.props.children).toBe(0);
+    });
+    expect(profileReads()).toBe(2);
 });

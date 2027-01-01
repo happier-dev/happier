@@ -1,9 +1,11 @@
 import * as React from 'react';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { SvgXml } from 'react-native-svg';
 import { useUnistyles } from 'react-native-unistyles';
 
+import { inboxAccountCauseKey } from '@/activity/presentation/inboxAccountCauses';
 import { AgentCatalogIdentityIcon } from '@/agents/presentation/AgentCatalogIdentityIcon';
 import { createAgentSettingsRoute, createCustomAcpAgentSettingsRoute } from '@/agents/catalog/agentSettingsRoutes';
 import { resolveConnectedServiceBrandIconXml } from '@/agents/registry/resolveConnectedServiceBrandIconXml';
@@ -29,6 +31,7 @@ import { useConnectedAccountIdentityPrivacy } from '@/hooks/ui/useConnectedAccou
 import { describeConnectedAccountsNeedingSignIn, listConnectedAccountsNeedingSignIn, projectSignInFacts } from '@/sync/domains/connectedServices/connectedAccountsNeedingSignIn';
 import { resolveConnectedAccountUiNegotiation } from '@/sync/domains/connectedServices/resolveConnectedAccountUiNegotiation';
 import { useServerFeaturesRuntimeSnapshot } from '@/sync/domains/features/featureDecisionRuntime';
+import { normalizeCredentialScopeServerId } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { storage, useStorage } from '@/sync/domains/state/storage';
 import { retainDeep } from '@/sync/domains/state/structuralSharing';
 import { t } from '@/text';
@@ -123,17 +126,21 @@ function useAgentsNeedingSignIn(): AttentionItem[] {
  * Connected accounts whose sign-in expired, from the Account profile the app already holds, each named so
  * two of a service can be told apart. Personal labels are only read while there is a row to name.
  */
-function useConnectedAccountsNeedingSignIn(): AttentionItem[] {
+function useConnectedAccountsNeedingSignIn() {
     const { theme } = useUnistyles();
     // The sign-in need, not the Profile: refresh flaps and quota fields move the Profile far more often.
     const selectFacts = React.useMemo(() => {
-        let facts: ReturnType<typeof projectSignInFacts> | undefined;
+        const read = (state: ReturnType<typeof storage.getState>) => ({
+            profile: projectSignInFacts(state.profile),
+            scope: state.profileScope?.accountId === state.profile.id ? state.profileScope : null,
+        });
+        let facts: ReturnType<typeof read> | undefined;
         return (state: ReturnType<typeof storage.getState>) => {
-            facts = retainDeep(facts, projectSignInFacts(state.profile));
+            facts = retainDeep(facts, read(state));
             return facts;
         };
     }, []);
-    const profile = useStorage(selectFacts, { profile: ['connectedServicesV2', 'connectedAccountsV4'] });
+    const { profile, scope } = useStorage(selectFacts, { profileScope: true, profile: ['id', 'connectedServicesV2', 'connectedAccountsV4'] });
     const accountTransport = resolveConnectedAccountUiNegotiation(useServerFeaturesRuntimeSnapshot());
     const registry = useProjectedConnectedServicesRegistry();
     const localizePluginText = useProjectedPluginLocalizedTextResolver();
@@ -144,31 +151,39 @@ function useConnectedAccountsNeedingSignIn(): AttentionItem[] {
     }), [accountTransport, profile, registry.entries]);
     const labelsByKey = useConnectedMetadataCatalog(needs.length > 0 ? undefined : null, selectConnectedMetadataLabels);
     const { present: presentIdentity } = useConnectedAccountIdentityPrivacy();
-    return React.useMemo(() => describeConnectedAccountsNeedingSignIn({
-        accounts: needs,
-        profile,
-        labelsByKey,
-        presentIdentity,
-        serviceTitle: (entry) => resolveConnectedServiceRegistryEntryDisplayName(entry, t, localizePluginText),
-    }).map(({ need: account, service, account: accountName }) => {
-        const signedOut = presentConnectedAccountSignedOut({ ref: account, authenticationModeId: account.authenticationModeId });
-        const brandXml = resolveConnectedServiceBrandIconXml(account.entry.legacyServiceId, theme);
-        return {
-            key: `service:${account.key}`,
-            mark: brandXml
-                ? <SvgXml xml={brandXml} width={MARK_SIZE} height={MARK_SIZE} />
-                : <Icon name="key" size={MARK_SIZE} color={theme.colors.text.secondary} />,
-            title: joinHappierFacts(service, accountName, signedOut.state),
-            actionLabel: signedOut.action,
-            onAction: () => {
-                fireAndForget(presentConnectSheet({
-                    service: account.service,
-                    intent: account.accountId ? 'reconnect' : 'add',
-                    ...(account.accountId ? { account: { service: account.service, accountId: account.accountId } } : {}),
-                }), { tag: 'HubAttentionSection.reconnect' });
-            },
-        };
-    }), [labelsByKey, localizePluginText, needs, presentIdentity, profile, theme]);
+    return React.useMemo(() => {
+        const owner = scope ? { ...scope, serverId: normalizeCredentialScopeServerId(scope.serverId) || scope.serverId } : null;
+        const inboxKeys = new Set<string>();
+        const rows = describeConnectedAccountsNeedingSignIn({
+            accounts: needs,
+            profile,
+            labelsByKey,
+            presentIdentity,
+            serviceTitle: (entry) => resolveConnectedServiceRegistryEntryDisplayName(entry, t, localizePluginText),
+        }).map(({ need: account, service, account: accountName }): AttentionItem => {
+            if (owner && account.accountId !== null) {
+                inboxKeys.add(inboxAccountCauseKey(owner, buildQualifiedPluginContributionKey(account.service), account.accountId));
+            }
+            const signedOut = presentConnectedAccountSignedOut({ ref: account, authenticationModeId: account.authenticationModeId });
+            const brandXml = resolveConnectedServiceBrandIconXml(account.entry.legacyServiceId, theme);
+            return {
+                key: `service:${account.key}`,
+                mark: brandXml
+                    ? <SvgXml xml={brandXml} width={MARK_SIZE} height={MARK_SIZE} />
+                    : <Icon name="key" size={MARK_SIZE} color={theme.colors.text.secondary} />,
+                title: joinHappierFacts(service, accountName, signedOut.state),
+                actionLabel: signedOut.action,
+                onAction: () => {
+                    fireAndForget(presentConnectSheet({
+                        service: account.service,
+                        intent: account.accountId ? 'reconnect' : 'add',
+                        ...(account.accountId ? { account: { service: account.service, accountId: account.accountId } } : {}),
+                    }), { tag: 'HubAttentionSection.reconnect' });
+                },
+            };
+        });
+        return { rows, inboxKeys };
+    }, [labelsByKey, localizePluginText, needs, presentIdentity, profile, scope, theme]);
 }
 
 /**
@@ -246,13 +261,13 @@ function useMachinesNeedingYou(summary: MachinesNeedingAttentionSummary | null, 
 }
 
 /** What setup can repair: what stops work (Homes not answering, sign-ins), then updates and plugin reviews. */
-function useSetupNeedingAttention(): Readonly<{ blocking: AttentionItem[]; waiting: AttentionItem[] }> {
+function useSetupNeedingAttention() {
     const homes = useHomesNotAnswering();
     const updates = useUpdatesNeedingAttention();
     const agents = useAgentsNeedingSignIn();
     const services = useConnectedAccountsNeedingSignIn();
     const plugins = usePluginChangesAwaitingReview();
-    return { blocking: [...homes, ...agents, ...services], waiting: [...updates, ...plugins] };
+    return { blocking: [...homes, ...agents, ...services.rows], waiting: [...updates, ...plugins], shownAccountCauseKeys: services.inboxKeys };
 }
 
 /**
@@ -260,10 +275,10 @@ function useSetupNeedingAttention(): Readonly<{ blocking: AttentionItem[]; waiti
  * the first question, then the rest. The section is absent when nothing does: a healthy setup is quiet.
  */
 export const HubAttentionSection = React.memo(function HubAttentionSection(props: HubSectionProps) {
-    const attention = useHomeAttention();
+    const setup = useSetupNeedingAttention();
+    const attention = useHomeAttention(true, setup.shownAccountCauseKeys);
     const machines = useMachinesNeedingAttention();
     const machine = React.useMemo(() => summarizeMachinesNeedingAttention(machines), [machines]);
-    const setup = useSetupNeedingAttention();
     const router = useRouter();
     const review = React.useCallback(() => router.push('/inbox'), [router]);
     const openMachine = React.useCallback((target: MachinesNeedingAttentionSummary['machine']) => {
@@ -281,7 +296,7 @@ export const HubAttentionSection = React.memo(function HubAttentionSection(props
 export function HubHomeAttentionView(props: Readonly<{
     attention: HomeAttention;
     machine: MachinesNeedingAttentionSummary | null;
-    setup?: ReturnType<typeof useSetupNeedingAttention>;
+    setup?: Pick<ReturnType<typeof useSetupNeedingAttention>, 'blocking' | 'waiting'>;
     review: () => void;
     openMachine: (target: MachinesNeedingAttentionSummary['machine']) => void;
     menu?: React.ReactNode;

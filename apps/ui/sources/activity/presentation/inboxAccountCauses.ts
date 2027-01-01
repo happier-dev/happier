@@ -24,6 +24,10 @@ function readSignInFailure(turn: ReturnType<typeof readTurn>) {
             certain: issue.failureCause?.failureReason === 'authentication_required' } : null;
 }
 
+export function hasInboxAccountSignInFailure(candidate: SessionActivityAttention): boolean {
+    return readSignInFailure(readTurn(candidate)) !== null;
+}
+
 function readTurn({ presentationSource, session }: SessionActivityAttention) {
     return presentationSource ? readSessionListPresentationRuntime(presentationSource) : session;
 }
@@ -42,20 +46,27 @@ export function inboxAccountCauseKey(scope: ServerAccountScope, serviceId: strin
 }
 
 /**
- * The viewer's Sessions by the signed-out account that ended their latest Turn. Two make a row, and it stays until
- * the last of them has gone on; the next Turn of a Session is what takes it out of the ones that wait.
- * A sign-in that ran out counts once its account is among the `signedOut`, whose sign-in only the person can renew.
+ * A signed-out account speaks for itself when no Session speaks for it. Groups follow their Sessions until
+ * they go on, then keep the same key if the account itself still needs sign-in.
  */
 export function projectInboxAccountCauses(
-    candidates: readonly SessionActivityAttention[],
+    candidates: Iterable<SessionActivityAttention>,
     audience: ReadonlyMap<string, ServerAccountScope>,
-    signedOut: ReadonlySet<string>,
+    signedOut: ReadonlyMap<string, Omit<InboxAccountCause, 'affected'>>,
     previous: readonly InboxAccountCause[],
+    readCandidate?: (key: string) => SessionActivityAttention | undefined,
 ): readonly InboxAccountCause[] {
     const owned = new Map<string, SessionActivityAttention>();
     const causes = new Map<string, { cause: Omit<InboxAccountCause, 'affected'>; affected: Map<string, Affected> }>();
     // Who was shown stays in its place while the others go on.
-    for (const { affected, ...cause } of previous) causes.set(cause.key, { cause, affected: new Map(affected.map(entry => [entry.itemKey, { ...entry, held: false }])) });
+    for (const { affected, ...cause } of previous) {
+        if (affected.length > 0) causes.set(cause.key, { cause,
+            affected: new Map(affected.map(entry => [entry.itemKey, { ...entry, held: false }])) });
+    }
+    for (const [key, cause] of signedOut) {
+        const previousGroup = causes.get(key);
+        causes.set(key, { cause, affected: previousGroup?.affected ?? new Map() });
+    }
     for (const candidate of candidates) {
         const { address } = candidate;
         const scope = readOwnedSessionScope(candidate, audience);
@@ -78,15 +89,17 @@ export function projectInboxAccountCauses(
             standing: hasIndependentRequest({ candidate }) ? 'needs_you' : 'waiting', turnId, groupId, held: true,
         });
     }
-    const shown = new Set(previous.map(({ key }) => key));
+    const shown = new Set(previous.filter(({ affected }) => affected.length > 0).map(({ key }) => key));
     const rows = [...causes.values()].flatMap(({ cause, affected }) => {
-        const held = [...affected.values()].filter(entry => entry.held).length;
-        if (held < (shown.has(cause.key) ? 1 : 2)) return [];
-        return [{ ...cause, affected: [...affected.values()].flatMap(entry => {
-            const candidate = owned.get(entry.itemKey);
-            if (!candidate) return [];
+        const sessions = [...affected.values()].flatMap(entry => {
+            const candidate = owned.get(entry.itemKey) ?? readCandidate?.(entry.itemKey);
+            if (!candidate || !readOwnedSessionScope(candidate, audience) || isSessionStoppedOrArchived(candidate.session)) return [];
             return [entry.held ? entry : { ...entry, standing: standingAfter(candidate, entry) }];
-        }) }];
-    });
+        });
+        const held = sessions.filter(entry => entry.held).length;
+        if (held === 0) return signedOut.has(cause.key) ? [{ ...cause, affected: [] }] : [];
+        if (held < 2 && !shown.has(cause.key)) return [];
+        return [{ ...cause, affected: sessions }];
+    }).sort((left, right) => (right.sinceMs ?? -Infinity) - (left.sinceMs ?? -Infinity));
     return retainKeyedRows(previous, rows, row => row.key);
 }

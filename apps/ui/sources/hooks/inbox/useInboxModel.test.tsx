@@ -1092,7 +1092,7 @@ describe('useInboxModel work groups (ORC R-10)', () => {
             expect(model?.sharedCauses).toEqual([]);
 
             // An account whose sign-in ran out may be renewed by its computer: it needs the person once its Home says so.
-            const accountStatus = (status: 'connected' | 'needs_reauth') => act(async () => storage.setState(state => ({ profile: { ...state.profile,
+            const accountStatus = (status: 'connected' | 'needs_reauth') => act(async () => storage.setState(state => ({ profile: { ...state.profile, id: 'account-a',
                 connectedAccountsV4: [{ ref: { service: { pluginId: 'happier.agent.claude', localId: 'claude-subscription' }, accountId: 'work' }, status,
                     authenticationModeId: 'oauth', configurationReady: true, configurationRevision: null, revisionSemantics: 'revisioned',
                     credentialRevision: 'csr_aaaaaaaaaaaaaaaaaaaaaa', scopes: [] }] } })));

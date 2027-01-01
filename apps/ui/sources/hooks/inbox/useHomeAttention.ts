@@ -23,6 +23,7 @@ import { useSetting } from '@/sync/store/settingsReadHooks';
 import { readWayToHelp } from '@/components/sessions/ways/wayToHelp';
 import type { AccountNoticeArtifact } from '@/sync/domains/artifacts/usageNoticeArtifacts';
 import { usePublishedInboxAccountNotices } from './useInboxArtifactSource';
+import { useInboxAccountCauses } from './useInboxAccountCauses';
 import { useInboxSessionNeedsYou, useSharedInboxSummary } from './useInboxSummary';
 import { useHomeAttentionCandidates, type BoundHomeQuestion } from './useHomeAttentionCandidates';
 import { useQuickQuestionAnswer, type QuickQuestionAnswerPhase } from './useQuickQuestionAnswer';
@@ -48,11 +49,15 @@ function occurrence(question: BoundHomeQuestion) {
 
 const ignoreAction = async () => {};
 
-export function useHomeAttention(presented = true): HomeAttention {
+export function useHomeAttention(presented = true, shownAccountCauseKeys?: ReadonlySet<string>): HomeAttention {
     const layoutActive = useLayoutPresentationActive();
     const focused = useIsFocused();
     const visible = layoutActive && focused && presented;
     const { needsYouCount } = useSharedInboxSummary(visible, { exactArtifactCounts: true });
+    const { rows: accountCauses } = useInboxAccountCauses();
+    const shownAccountCount = React.useMemo(() => shownAccountCauseKeys?.size
+        ? accountCauses.filter(({ key }) => shownAccountCauseKeys.has(key)).length : 0,
+    [accountCauses, shownAccountCauseKeys]);
     const order = useSetting('inboxShowFirst');
     // Home holds the exact occurrence it displayed until its presentation ends.
     const [held, setHeld] = React.useState<{ question: BoundHomeQuestion; answerStarted?: true } | null>(null);
@@ -131,7 +136,8 @@ export function useHomeAttention(presented = true): HomeAttention {
     const way = visible && question === null ? suggested : null;
     return {
         question, way,
-        otherCount: needsYouCount === null ? null : Math.max(0, needsYouCount - Number(question !== null && countedQuestion || way !== null)),
+        otherCount: needsYouCount === null ? null
+            : Math.max(0, needsYouCount - shownAccountCount - Number(question !== null && countedQuestion || way !== null)),
         incomplete: needsYouCount === null || incomplete,
     };
 }
