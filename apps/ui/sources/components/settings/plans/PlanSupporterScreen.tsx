@@ -10,7 +10,7 @@ import { BILLING_CHECKOUT_OPEN_ACTION_ID_V1, BILLING_MANAGE_OPEN_ACTION_ID_V1, B
 import { BackupVaultCheckoutIdV1Schema, BillingCheckoutOpenResultV1Schema, BillingPlanChangeResultV1Schema, BillingRestoreResultV1Schema, billingPlanChangeSourceV1, normalizePlanBillingSource, resolveAccountPlanStandingV1, withoutHostedVoiceAllowance, type AccountPlanResponseV1, type BillingPlanChangeInputV1 } from '@happier-dev/protocol/plans/accountPlanV1';
 import { SUPPORTER_RING_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions';
 
-import { buildPlanLadder, buildPlanLadderTeam, formatMinorAmount, formatPlanCancelActionError, formatPlanCheckoutError, formatPlanDate, formatPlanPeriod, formatPlanRestoreActionError, formatRetentionPeriod, formatSupporterNumber, formatSupporterTenure, billedByLabel, HOSTED_CHECKOUT_SELLER, includesHostedCustody, planCheckoutActionFailure, planCheckoutReviewFailure, planShortName, shownHostedAmount, type PlanInterval } from '@/components/plans/planSurfaceCopy';
+import { buildPlanLadder, buildPlanLadderTeam, formatMinorAmount, formatPlanCancelActionError, formatPlanCheckoutError, formatPlanDate, formatPlanKeepActionError, formatPlanPeriod, formatPlanRestoreActionError, formatRetentionPeriod, formatSupporterNumber, formatSupporterTenure, billedByLabel, HOSTED_CHECKOUT_SELLER, includesHostedCustody, planCheckoutActionFailure, planCheckoutReviewFailure, planShortName, shownHostedAmount, type PlanInterval } from '@/components/plans/planSurfaceCopy';
 import { CoveredGauge } from '@/components/plans/CoveredGauge';
 import { hasHostedCheckout } from '@/components/plans/offer/OfferSheet';
 import { canPurchaseSupporterOffer, showSupporterOfferSheet } from '@/components/plans/offer/showSupporterOfferSheet';
@@ -98,7 +98,7 @@ type ProjectedPlan = AccountPlanResponseV1['plan'];
 type RequestedPlanChange = Readonly<{
     scope: NonNullable<ReturnType<typeof captureActiveServerAccountScopeLifetime>>;
 }> & (
-    | Readonly<{ kind: 'cancel'; subscriptionId: string }>
+    | Readonly<{ kind: 'cancel' | 'resume'; subscriptionId: string }>
     | Readonly<{ kind: 'keep'; source: NonNullable<BillingPlanChangeInputV1['reviewedSource']> }>
 );
 type InlinePlanError = string | (RequestedPlanChange & Readonly<{ message: string }>);
@@ -114,10 +114,10 @@ function hasAppliedPlanChange(
             && (effectiveWebPlan.interval ?? 'month') === change.source.interval
             && effectiveWebPlan.nextInterval === undefined;
     }
-    const hasEndedRenewal = (plan: Pick<NonNullable<ProjectedPlan>, 'subscriptionId' | 'renews'>) =>
-        plan.subscriptionId === change.subscriptionId && plan.renews === false;
-    return (effectiveWebPlan !== null && hasEndedRenewal(effectiveWebPlan))
-        || webSubscriptions.some(plan => plan.source === 'polar' && hasEndedRenewal(plan));
+    const hasRequestedRenewal = (plan: Pick<NonNullable<ProjectedPlan>, 'subscriptionId' | 'renews'>) =>
+        plan.subscriptionId === change.subscriptionId && plan.renews === (change.kind === 'resume');
+    return (effectiveWebPlan !== null && hasRequestedRenewal(effectiveWebPlan))
+        || webSubscriptions.some(plan => plan.source === 'polar' && hasRequestedRenewal(plan));
 }
 
 function sameCheckoutPlanPublication(previous: ProjectedPlan, current: NonNullable<ProjectedPlan>): boolean {
@@ -438,16 +438,38 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
         const result = await actions.execute(BILLING_MANAGE_OPEN_ACTION_ID_V1, target ? { target } : {}, { surface: 'ui' });
         if (result.ok) return;
         const noCustomer = result.errorCode === 'billing_portal_customer_not_found';
-        // A web subscription missing a signed-in portal can still be cancelled using the Account's reference.
-        const cancellablePlan = subscription ?? (effectiveWebPlan?.graceEndsAt === null ? effectiveWebPlan : null);
-        const subscriptionId = cancellablePlan?.renews ? cancellablePlan.subscriptionId : undefined;
-        if (!noCustomer || !cancellablePlan || !subscriptionId || !scope?.isCurrent()) {
+        // A web subscription missing a signed-in portal can still be cancelled, or kept once it is set to end, using the Account's reference.
+        const webPlan = subscription ?? (effectiveWebPlan?.graceEndsAt === null ? effectiveWebPlan : null);
+        const subscriptionId = webPlan?.subscriptionId;
+        const offers = data?.offers?.plans;
+        // Keeping asks the Home for the plan it already has. That only turns renewal back on for a monthly plan: a yearly one
+        // can run on a product the Home no longer sells, where the same request bills the new one. It would also drop a waiting
+        // switch of the billing period. "Move to" (no target) never asks to keep the plan.
+        const keepable = target !== undefined && webPlan?.renews === false && webPlan.endsAt !== null
+            && (webPlan.interval ?? 'month') === 'month' && webPlan.nextInterval === undefined
+            && offers?.some(offer => offer.id === webPlan.id && offer.prices.some(price => price.interval === 'month'));
+        if (!noCustomer || !webPlan || !subscriptionId || !(webPlan.renews || keepable) || !scope?.isCurrent()) {
             setInlineError(t(noCustomer ? 'planSurface.manageNoBillingPage' : 'planSurface.manageOpenFailed'));
             return;
         }
-        const confirmed = await Modal.confirm(t('planSurface.cancelPlanTitle', { plan: cancellablePlan.name }), [
+        if (!webPlan.renews) {
+            const keep = await Modal.confirm(t('planSurface.keepPlanTitle', { plan: webPlan.name }), [
+                t('planSurface.keepPlanBody'),
+                formatPlanPeriod({ ...webPlan, via: 'account', graceEndsAt: null, renews: true },
+                    offers?.find(offer => offer.id === (webPlan.nextPlan?.planId ?? webPlan.id))),
+            ].filter(Boolean).join('\n\n'), { confirmText: t('planSurface.keepPlan'), cancelText: t('common.close') });
+            if (!keep || !scope.isCurrent()) return;
+            const kept = await actions.executeConfirmed(BILLING_PLAN_CHANGE_ACTION_ID_V1, {
+                offerId: webPlan.id, renewalShown: true, reviewedSource: billingPlanChangeSourceV1({ ...webPlan, planId: webPlan.id }),
+            }, { surface: 'ui', serverId: scope.scope.serverId, expectedAccountId: scope.scope.accountId });
+            if (!scope.isCurrent()) return;
+            if (!kept.ok) setInlineError({ kind: 'resume', subscriptionId, scope, message: formatPlanKeepActionError(kept.errorCode) });
+            await refreshAccountPlan();
+            return;
+        }
+        const confirmed = await Modal.confirm(t('planSurface.cancelPlanTitle', { plan: webPlan.name }), [
             t('planSurface.cancelPlanBody'),
-            cancellablePlan.endsAt === null ? null : t('planSurface.planEndsLine', { date: formatPlanDate(cancellablePlan.endsAt) }),
+            webPlan.endsAt === null ? null : t('planSurface.planEndsLine', { date: formatPlanDate(webPlan.endsAt) }),
         ].filter(Boolean).join('\n\n'), {
             confirmText: t('planSurface.cancelPlan'), cancelText: t('planSurface.keepPlan'), destructive: true,
         });
@@ -459,7 +481,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
         if (!cancelled.ok) setInlineError({ kind: 'cancel', subscriptionId, scope, message: formatPlanCancelActionError(cancelled.errorCode) });
         // Also after a refusal: the subscription shown may be gone and another one running.
         await refreshAccountPlan();
-    }, [actions, effectiveWebPlan]);
+    }, [actions, data?.offers?.plans, effectiveWebPlan]);
 
     // Restore is the `billing.restore` Action, so the control says the same typed outcome the CLI and agents get.
     const restore = React.useCallback(async () => {

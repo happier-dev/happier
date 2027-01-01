@@ -62,6 +62,16 @@ export function formatPlanCancelActionError(errorCode: string | undefined): stri
     }
 }
 
+/** What the page says when an ending plan could not be kept. The person has no billing page, so no answer may point there. */
+export function formatPlanKeepActionError(errorCode: string | undefined): string {
+    switch (errorCode) {
+        case 'plan_changed':
+        case 'plan_change_unconfirmed':
+        case 'store_subscription_active': return formatPlanCheckoutError(errorCode);
+        default: return t('planSurface.keepPlanFailed');
+    }
+}
+
 /** What the Restore purchases control says for a `billing.restore` refusal: the store's own outcome, else a check failure. */
 export function formatPlanRestoreActionError(errorCode: string | undefined): string {
     return errorCode === 'billing_restore_unavailable' ? t('planSurface.restoreUnavailable') : t('planSurface.checkFailed');
