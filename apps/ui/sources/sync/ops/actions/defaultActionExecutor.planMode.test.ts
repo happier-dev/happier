@@ -607,6 +607,49 @@ describe('default Action executor mode and catalog contracts', () => {
     expect(homes.requestsFor('/v1/actions/session.message.send')).toHaveLength(1);
     expect(homes.requestsFor('/v2/sessions/cold-session/pending')).toHaveLength(0);
   });
+  it('accepts a person’s input after an agent schema read for the same open Run', async () => {
+    const sessionId = 'helper-with-agent-schema';
+    installSession(sessionId, { machineId: 'machine-a', flavor: 'acp', permissionMode: 'default' });
+    const recipient = { kind: 'execution_run', runId: 'run-helper' } as const;
+    const requestedAction = { v: 1, kind: 'steer_if_active' } as const;
+    const specSurfaces: string[] = [];
+    await answerExternalActionAccountForHome(homes, serverId, {
+      machineId: 'machine-a', actionId: 'action.spec.get', tokenEpoch: 0,
+      execute(_input, { invocation }) {
+        specSurfaces.push(invocation.surface);
+        return { actionSpec: actionSpecToActionDefinitionV1(getActionSpec('session.message.send'), {
+          surface: invocation.surface, includeOutputSchema: false,
+        }) };
+      },
+    });
+    const received: unknown[] = [];
+    await answerExternalActionAccountForHome(homes, serverId, {
+      machineId: 'machine-a', actionId: 'session.message.send', tokenEpoch: 0,
+      execute(input) {
+        received.push(input);
+        return { status: 'accepted', localId: 'person-message' };
+      },
+    });
+    const { captureLazyActionAccountContext } = await import('./actionAccountContext');
+    const { readSessionMessageInputSchema } = await import('./sessionMessageInputSchema');
+    const account = await captureLazyActionAccountContext(serverId);
+    try {
+      await readSessionMessageInputSchema({ account, sessionId, hostOccurrence: [null, null, null], machineId: 'machine-a',
+        context: { ...context(), surface: 'agent', authority: 'account_automation', runtimeAccountId: 'alice',
+          externalActionTarget: { kind: 'machine', machineId: 'machine-a' },
+          actionCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 } } });
+    } finally { account.dispose(); }
+    const { resolveParticipantRoutedSend } = await import('@/sync/domains/input/participants/resolveParticipantRoutedSend');
+    const routed = resolveParticipantRoutedSend({ text: 'Check the sample', recipient, requestedAction });
+    const { sync } = await import('@/sync/sync');
+    const result = await sync.submitMessage(sessionId, routed.text, routed.displayText, routed.metaOverrides, {
+      serverId, callerSurface: 'participant_composer', recipient: routed.recipient, requestedAction, localId: 'person-message',
+    });
+    expect(result, JSON.stringify({ result, specSurfaces })).toMatchObject({ type: 'success' });
+    expect(specSurfaces).toEqual(['agent', 'ui']);
+    expect(received).toMatchObject([{ sessionId, recipient, localId: 'person-message', requestedAction }]);
+  });
+
   it('hands a pressed review fix to the Machine with the text a person reads beside the complete findings', async () => {
     installSession('fix-session', { path: '/repo', machineId: 'machine-a', flavor: 'claude' });
     await answerSessionSendInputSchema();
