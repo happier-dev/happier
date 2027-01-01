@@ -198,23 +198,51 @@ describe('Design Fill', () => {
     })]);
   });
 
-  it('Bulk: maps a pending file to the parameter renamed in the Inspector', async () => {
+  it.each(['headline', 'launchTitle'])('Bulk: a rename retires a pending file with the %s header', async pendingHeader => {
     let source = createFillTemplate();
+    source.assets = [];
+    source.parameters = source.parameters?.filter(parameter => parameter.kind !== 'image');
     const headlineLayer = Object.entries(source.frames.og!.layerTree.nodes).find(([, node]) =>
       node.kind === 'element' && node.attributes['data-design-param'] === 'headline')![0];
-    const saved = { ...revision, bodyVersion: revision.bodyVersion + 1 };
-    const kit = await mountKit('studio', work => { source = work; }, {
+    let current = revision;
+    const created: typeof source[] = [];
+    const context = {
+      signal: new AbortController().signal,
+      accountScope: { serverId: 'home', accountId: 'designer' },
+      services: { storage: { account: { kv: { async get() { return null; } } } }, actions: { async execute(id: string, value: unknown) {
+        if (id === 'artifact.get') {
+          return { artifact: { artifactId: 'kit', access: 'owner', revision: current,
+            header: { kind: source.kind, title: 'Launch kit' }, body: JSON.stringify(source) } };
+        }
+        if (id === 'artifact.update') {
+          const update = ArtifactActionInputSchemasV1[id].parse(value);
+          expect(update.expectedRevision).toEqual(current);
+          if (!('body' in update) || typeof update.body !== 'string') throw new Error('Expected a Design snapshot write');
+          source = DesignWorkV1Schema.parse(JSON.parse(update.body));
+          current = { ...current, bodyVersion: current.bodyVersion + 1 };
+          return { artifactId: 'kit', revision: current };
+        }
+        if (id === 'artifact.create') {
+          const copy = ArtifactActionInputSchemasV1[id].parse(value);
+          if (!('body' in copy) || typeof copy.body !== 'string') throw new Error('Expected a Design snapshot create');
+          created.push(DesignWorkV1Schema.parse(JSON.parse(copy.body)));
+          return { artifactId: `saved-${created.length}`, revision };
+        }
+        throw new Error(id);
+      } } },
+    } as unknown as PluginAccountActionContext;
+    const kit = await mountKit('studio', work => Object.assign(work, source), {
       initialSelection: { frameId: 'og', layerId: headlineLayer },
+      templateApply: true,
       async dispatch(id, value) {
-        expect(id).toBe(DESIGN_ACTION_IDS.edit);
-        const request = value as { frameId: string; operations: unknown };
-        const edited = editDesignWorkLayers(source, request.frameId, DesignLayerEditV1Schema.array().parse(request.operations), saved.bodyVersion);
-        source = edited.work;
-        return { revision: saved, rebased: false, frameRevision: source.frames[request.frameId]!.frameRevision, result: { inverse: edited.inverse } };
+        if (id !== DESIGN_ACTION_IDS.edit && id !== DESIGN_ACTION_IDS.templateApply) throw new Error(id);
+        return designActions[id].run(value, context);
       },
     });
     await kit.press('Fill');
     await kit.press('Bulk');
+    const accepted = await chooseBulkFile(kit, 'accepted.csv');
+    await act(async () => accepted.resolve('headline\nKept'));
     const pending = await chooseBulkFile(kit, 'launch.csv');
     await kit.press('Design');
     const layer = (name: string) => [...kit.host.querySelectorAll<HTMLElement>('[role="treeitem"]')]
@@ -224,14 +252,22 @@ describe('Design Fill', () => {
     await kit.type(kit.host.querySelector<HTMLInputElement>('[aria-label="Parameter key"]')!, 'launchTitle');
     await kit.press('Save parameter');
     expect(source.parameters).toContainEqual(expect.objectContaining({ key: 'launchTitle' }));
-    await act(async () => pending.resolve('launchTitle\nSpring launch'));
+    await act(async () => pending.resolve(`${pendingHeader}\nObsolete`));
     await kit.press('Fill');
-
-    expect(kit.drawn().join(' ')).toContain('Spring launch');
     await kit.press('Create 1 slide');
-    expect(kit.applied).toEqual([expect.objectContaining({
-      rows: [{ title: 'Spring launch', values: { launchTitle: 'Spring launch' } }],
-    })]);
+
+    const fresh = await chooseBulkFile(kit, 'fresh.csv');
+    await act(async () => fresh.resolve('launchTitle\nSpring launch'));
+    await kit.press('Create 1 slide');
+    expect(kit.applied).toEqual([
+      expect.objectContaining({ rows: [{ title: 'Kept', values: { launchTitle: 'Kept' } }] }),
+      expect.objectContaining({ rows: [{ title: 'Spring launch', values: { launchTitle: 'Spring launch' } }] }),
+    ]);
+    expect(created).toHaveLength(2);
+    for (const [index, headline] of ['Kept', 'Spring launch'].entries()) {
+      const nodes = Object.values(created[index]!.frames).flatMap(frame => Object.values(frame.layerTree.nodes));
+      expect(nodes).toContainEqual(expect.objectContaining({ kind: 'text', text: headline }));
+    }
   });
 
   it('Bulk: withdraws a pending replacement when starting a new batch', async () => {

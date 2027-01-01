@@ -683,6 +683,7 @@ export function createDesignFillDraft() {
       parameters = next;
       const keys = new Set(next?.map(parameter => parameter.key));
       const renames = edits.filter(edit => edit.op === 'rename_parameter');
+      if (renames.some(edit => edit.from !== edit.to)) cancelBulkFileRead();
       const currentKey = (key: string) => {
         for (const edit of renames) {
           if (key === edit.from) key = edit.to;
