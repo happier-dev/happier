@@ -13,6 +13,7 @@ import {
   type ReviewTryItStepAddressV1,
   type ReviewTryItStepRefV1,
   type ReviewTryItStepResultV1,
+  type ReviewTryItTargetV1,
   type ReviewTryItVerdictV1,
 } from '@happier-dev/protocol/reviews/reviewTryItV1';
 import type { ReviewRoundReviewerOutcomeV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
@@ -118,6 +119,28 @@ export function groupTryItExpectations(expectations: readonly TryItExpectation[]
     key: carriedRound === null ? verdict : `${verdict}:round-${carriedRound}`, verdict, carriedRound,
     expectations: expectations.filter(expectation => expectation.verdict === verdict && rounds.get(expectation.key) === carriedRound),
   }))).filter(group => group.expectations.length > 0 || hasUntried && group.key === 'not_run');
+}
+
+/** What the round was tried on and has results for, the widest first. */
+export function listTryItTargets(testers: readonly TryItTester[], expectations: readonly TryItExpectation[]): readonly ReviewTryItTargetV1[] {
+  const tried = new Set(expectations.map(expectation => expectation.targetId));
+  const targets = new Map(testers.flatMap(tester => tester.report.targets.map(target => [target.targetId, target] as const)));
+  return [...targets.values()].filter(target => tried.has(target.targetId)).sort((a, b) => (b.viewport?.width ?? 0) - (a.viewport?.width ?? 0));
+}
+
+/** One line of the grid: an expectation, and how it ended on each target it was tried on. */
+export type TryItGridRow = Readonly<{ key: string; title: string; row?: string; on: ReadonlyMap<string, TryItExpectation> }>;
+
+/** Every expectation once over its targets, in the outline's order: what needs a person anywhere comes first. */
+export function projectTryItGrid(expectations: readonly TryItExpectation[]): readonly TryItGridRow[] {
+  const rows = new Map<string, Omit<TryItGridRow, 'on'> & { on: Map<string, TryItExpectation> }>();
+  for (const expectation of groupTryItExpectations(expectations).flatMap(group => group.expectations)) {
+    const key = tryItCountKey(expectation);
+    const line = rows.get(key) ?? { key, title: expectation.title, row: expectation.row, on: new Map() };
+    line.on.set(expectation.targetId, expectation);
+    rows.set(key, line);
+  }
+  return [...rows.values()];
 }
 
 /** How the same expectation ended before, and in which round. */

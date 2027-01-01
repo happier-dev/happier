@@ -1,3 +1,4 @@
+import { BROWSER_VIEWPORT_PRESETS } from '@happier-dev/protocol/browser/input/v1';
 import type { ReviewBeforeAfterReadV1 } from '@happier-dev/protocol/reviews/reviewBeforeAfterV1';
 import type { ReviewTryItReportV1, ReviewTryItStepResultV1, ReviewTryItVerdictV1 } from '@happier-dev/protocol/reviews/reviewTryItV1';
 
@@ -29,6 +30,14 @@ const PHONE: Expectation = { id: 'narrow', title: 'Works at 375 px', steps: [
   { title: 'Make the window 375 px wide', at: 166, from: 154, observed: 'The sidebar becomes a menu' },
   { title: 'Open the saved filter', at: 172, observed: '6 transactions, one per row' },
 ] };
+/** Lab `targets/sizes`. */
+const fits = (cutOff: boolean): Expectation => ({ id: 'fits', title: 'Nothing is cut off at this size', steps: [
+  { title: 'Open Transactions', at: 154, from: 152, observed: 'The list fills the page' },
+  cutOff ? { title: 'Add two filters', at: 160, verdict: 'failed', expected: '“Save filter” stands beside the chips', observed: 'The chips push “Save filter” out of the page. Only “Sa” can be seen.' }
+    : { title: 'Add two filters', at: 160, observed: '“Save filter” stands beside the chips' },
+] });
+const earlier = (list: readonly Expectation[], seconds: number): readonly Expectation[] => list.map(expectation => ({ ...expectation,
+  steps: expectation.steps.map(step => ({ ...step, at: step.at - seconds, ...(step.from === undefined ? {} : { from: step.from - seconds }) })) }));
 const SHARE: Expectation = { id: 'share', title: 'Shared filters show for teammates', steps: [
   { title: 'Share “Dinners out” with Mika', at: 166, from: 154, observed: 'Mika is listed' },
   { title: 'Sign in as Mika', at: 172, verdict: 'could_not_do', expected: 'Mika sees “Dinners out” in her sidebar', reason: 'There is no sign-in for Mika, so it stopped here.' },
@@ -82,6 +91,8 @@ export function buildReviewTryItReportFixture(options: Readonly<{
   outcomeReason?: ReviewTryItReportV1['recordings'][number]['outcomeReason'];
   /** Another place the same steps were tried on, where everything worked. */
   phone?: boolean;
+  /** One try at three browser sizes instead: on the tablet something is cut off, and the phone left one expectation out. */
+  sizes?: boolean;
   recordingId?: string;
   /** The steps the Browser checked; every other step is then only the tester's word. Absent as in an older report. */
   checked?: readonly string[];
@@ -111,12 +122,18 @@ export function buildReviewTryItReportFixture(options: Readonly<{
       status: 'succeeded' as const, requesterClass: 'agent' as const, diagnosticsRefs: [] }] : [])),
   });
   const phoneExpectations = [SAVE, RENAME_WORKS];
+  const places = options.sizes ? [
+    { targetId: 'desktop', list: [SAVE, RENAME_WORKS, DELETE, fits(false)] },
+    { targetId: 'tablet', list: earlier([SAVE, RENAME_WORKS, DELETE, fits(true)], 3) },
+    { targetId: 'phone', list: earlier([SAVE, RENAME_WORKS, fits(false)], 1) },
+  ] as const : null;
   return { v: 1, ...(options.named ? { appName: 'ledger-web', signInName: 'ledger-dev', machineName: 'MacBook Pro' } : {}),
-    targets: [{ targetId: 'desktop', kind: 'browser', viewport: { width: 1440, height: 900 } },
+    targets: places ? places.map(({ targetId }) => ({ targetId, kind: 'browser', viewport: { width: BROWSER_VIEWPORT_PRESETS[targetId].width, height: BROWSER_VIEWPORT_PRESETS[targetId].height } }))
+      : [{ targetId: 'desktop', kind: 'browser', viewport: { width: 1440, height: 900 } },
       ...(options.phone ? [{ targetId: 'phone', kind: 'browser' as const, viewport: { width: 390, height: 844 } }] : [])],
-    scenarios: expectations.map(({ id, reason, title }) => ({ scenarioId: id, title, ...(reason ? { reason } : {}) })),
-    steps: [...stepsOn('desktop', expectations), ...(options.phone ? stepsOn('phone', phoneExpectations) : [])],
-    recordings: [recordingOn('desktop', expectations), ...(options.phone ? [recordingOn('phone', phoneExpectations)] : [])],
+    scenarios: (places?.[0].list ?? expectations).map(({ id, reason, title }) => ({ scenarioId: id, title, ...(reason ? { reason } : {}) })),
+    steps: places ? places.flatMap(({ targetId, list }) => stepsOn(targetId, list)) : [...stepsOn('desktop', expectations), ...(options.phone ? stepsOn('phone', phoneExpectations) : [])],
+    recordings: places ? places.map(({ targetId, list }) => recordingOn(targetId, list)) : [recordingOn('desktop', expectations), ...(options.phone ? [recordingOn('phone', phoneExpectations)] : [])],
     notCovered: [...NOT_COVERED[story] ?? ['Filters shared with a teammate: only one account could sign in.', 'Safari and Firefox.']],
   };
 }

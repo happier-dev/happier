@@ -36,6 +36,7 @@ const SCENES: Readonly<Record<string, readonly TryItTester[]>> = {
   'qa-norec': [tester('qa', 'QA', { recording: 'unavailable' })],
   'qa-partial': [tester('qa', 'QA', { recording: 'partial' })],
   'qa-targets': [tester('qa', 'QA', { phone: true })],
+  'qa-sizes': [tester('qa', 'QA', { sizes: true, named: true })],
   'qa-testers': [tester('qa', 'QA', {}, 'claude'), tester('codex', 'Codex', { story: 'passed', recordingId: 'recording-2' }, 'codex')],
   'qa-testers2': [tester('qa', 'QA', {}, 'claude'), tester('codex', 'Codex', { recordingId: 'recording-2' }, 'codex')],
 };
@@ -95,8 +96,9 @@ export function ReviewTryItSpecimen(props: Readonly<{ scene: string }>) {
   const [tab, setTab] = React.useState<ReviewDetailTabId>(during ? 'findings' : 'qa');
   const [decision, setDecision] = React.useState<ReviewTryItReportProps['findings'][number]['decision']>(props.scene === 'qa-failed-accepted' ? 'accept' : 'undecided');
   const counts = React.useMemo(() => countTryIt(projectTryItExpectations(testers)), [testers]);
-  const findings = React.useMemo((): ReviewTryItReportProps['findings'] => counts.failed === 0 ? [] : [{ rowId: 'finding',
-    title: 'Renaming a saved filter shows all 1,284 transactions instead of its 6.', decision, decidable: true, steps: [ref('rename', 'rename-4')] }], [counts.failed, decision]);
+  const findings = React.useMemo((): ReviewTryItReportProps['findings'] => counts.failed === 0 ? [] : [{ rowId: 'finding', decision, decidable: true, ...(props.scene === 'qa-sizes'
+    ? { title: 'On a tablet the Save filter button is cut off.', steps: [{ ...ref('fits', 'fits-2'), targetId: 'tablet' }] }
+    : { title: 'Renaming a saved filter shows all 1,284 transactions instead of its 6.', steps: [ref('rename', 'rename-4')] }) }], [counts.failed, decision, props.scene]);
   const facts = reviewHeadFacts({ doubleCheck: findings.length > 0 ? { verified: findings.length, total: findings.length } : null, appCheck: tryItFact(projectTryItExpectations(testers)) });
   const { checksBlocked, features, needsPerson } = React.useMemo(() => projectTryItRound(testers), [testers]);
   const glance = during ? { sentence: t('reviewWalkthrough.detail.testers.running'), tone: 'quiet' as const, live: true, facts: [] }

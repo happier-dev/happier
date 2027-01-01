@@ -254,6 +254,7 @@ import StopCircleIcon from '@hugeicons/core-free-icons/StopCircleIcon';
 import StopIcon from '@hugeicons/core-free-icons/StopIcon';
 import Sun01Icon from '@hugeicons/core-free-icons/Sun01Icon';
 import TableIcon from '@hugeicons/core-free-icons/TableIcon';
+import Tablet01Icon from '@hugeicons/core-free-icons/Tablet01Icon';
 import Tag02Icon from '@hugeicons/core-free-icons/Tag02Icon';
 import Target01Icon from '@hugeicons/core-free-icons/Target01Icon';
 import TerminalIcon from '@hugeicons/core-free-icons/TerminalIcon';
@@ -387,6 +388,7 @@ export const HUGE_ICON_REGISTRY = {
     get 'database'() { return Database02Icon; },
     get 'desktop'() { return ComputerPhoneSyncIcon; },
     get 'device-mobile'() { return SmartPhone01Icon; },
+    get 'device-tablet'() { return Tablet01Icon; },
     get 'discord-logo'() { return DiscordIcon; },
     get 'dots-six-vertical'() { return GripVerticalIcon; },
     get 'dots-three'() { return MoreHorizontalIcon; },

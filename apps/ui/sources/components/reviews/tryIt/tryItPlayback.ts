@@ -26,8 +26,8 @@ export type TryItPlayback = Readonly<{
   readFrame: () => Promise<Readonly<{ uri: string; width: number; height: number }> | null>;
   /** The stretches of the recording on screen where nothing was tried. */
   setIdle: (idle: readonly TryItIdle[]) => void;
-  /** Stand at a step's moment, or play it. A recording that is still on its way opens standing there. */
-  open: (momentMs: number, options: Readonly<{ play: boolean }>) => void;
+  /** Stand at a step's moment, or play it. A recording that is still on its way opens standing there, unless it was asked to play `when_ready`. */
+  open: (momentMs: number, options: Readonly<{ play: boolean | 'when_ready' }>) => void;
   seek: (timeMs: number) => void;
   toggle: () => void;
   pause: () => void;
@@ -47,6 +47,8 @@ export function createTryItPlayback(): TryItPlayback {
   let stopAtMs: number | null = null;
   /** Where a skip lands; the player still reports the time before it until it got there. */
   let landingMs: number | null = null;
+  /** The moment to play once its recording is there. */
+  let awaitedMs: number | null = null;
   let frame: number | null = null;
 
   const change = (next: Partial<TryItViewing>) => {
@@ -77,7 +79,15 @@ export function createTryItPlayback(): TryItPlayback {
     clock.write(next);
     controls?.seekTo(next / 1000);
   };
-  const pause = () => controls?.playback?.pause();
+  const pause = () => { awaitedMs = null; controls?.playback?.pause(); };
+  const open: TryItPlayback['open'] = (momentMs, { play }) => {
+    following = false;
+    if (!play || !controls?.playback) { stopAtMs = null; pause(); move(momentMs); if (play === 'when_ready') awaitedMs = momentMs; return; }
+    awaitedMs = null;
+    stopAtMs = momentMs + SNIPPET_TAIL_MS;
+    move(momentMs - SNIPPET_LEAD_MS);
+    controls.playback.play();
+  };
   const leave = () => {
     unsubscribe?.();
     unsubscribe = undefined;
@@ -100,18 +110,13 @@ export function createTryItPlayback(): TryItPlayback {
         setPlaying(isPlaying);
         if (isPlaying) follow(); else cancelFrame();
       });
+      if (awaitedMs !== null) open(awaitedMs, { play: true });
     },
     detach: left => { if (left === controls) leave(); },
     readFrame: async () => controls?.readFrame().catch(() => null) ?? null,
     setIdle: next => { idle = next; },
-    open: (momentMs, { play }) => {
-      following = false;
-      if (!play || !controls?.playback) { stopAtMs = null; pause(); move(momentMs); return; }
-      stopAtMs = momentMs + SNIPPET_TAIL_MS;
-      move(momentMs - SNIPPET_LEAD_MS);
-      controls.playback.play();
-    },
-    seek: timeMs => { following = true; stopAtMs = null; move(timeMs); },
+    open,
+    seek: timeMs => { following = true; stopAtMs = null; awaitedMs = null; move(timeMs); },
     toggle: () => {
       if (!controls?.playback) return;
       if (viewing.playing) { pause(); return; }

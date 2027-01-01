@@ -101,6 +101,7 @@ import { CursorIcon } from 'phosphor-react-native/src/icons/Cursor';
 import { DatabaseIcon } from 'phosphor-react-native/src/icons/Database';
 import { DesktopIcon } from 'phosphor-react-native/src/icons/Desktop';
 import { DeviceMobileIcon } from 'phosphor-react-native/src/icons/DeviceMobile';
+import { DeviceTabletIcon } from 'phosphor-react-native/src/icons/DeviceTablet';
 import { DiamondIcon } from 'phosphor-react-native/src/icons/Diamond';
 import { DiscordLogoIcon } from 'phosphor-react-native/src/icons/DiscordLogo';
 import { DotsSixVerticalIcon } from 'phosphor-react-native/src/icons/DotsSixVertical';
@@ -399,6 +400,7 @@ export const ICON_REGISTRY = {
     get 'database'() { return DatabaseIcon; },
     get 'desktop'() { return DesktopIcon; },
     get 'device-mobile'() { return DeviceMobileIcon; },
+    get 'device-tablet'() { return DeviceTabletIcon; },
     get 'diamond'() { return DiamondIcon; },
     get 'discord-logo'() { return DiscordLogoIcon; },
     get 'dots-six-vertical'() { return DotsSixVerticalIcon; },

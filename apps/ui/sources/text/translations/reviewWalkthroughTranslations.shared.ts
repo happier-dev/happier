@@ -269,6 +269,20 @@ export type ReviewWalkthroughTranslations = {
           simulator: string;
           computer: string;
           width: (params: Readonly<{ width: number }>) => string;
+          /** The report of a try at several sizes. */
+          sizes: Readonly<{
+            grid: string;
+            replay: string;
+            view: string;
+            browserAt: (params: Readonly<{ count: number }>) => string;
+            atTime: (params: Readonly<{ time: string }>) => string;
+            play: string;
+            failed: string;
+            blocked: string;
+            notRun: string;
+            passed: string;
+            notTried: string;
+          }>;
           attempt: (params: Readonly<{ number: number }>) => string;
           app: string;
           code: string;
@@ -867,6 +881,19 @@ export const en: ReviewWalkthroughTranslations = {
           simulator: 'Simulator',
           computer: 'Computer',
           width: ({ width }) => `${width} px`,
+          sizes: {
+            grid: 'Grid',
+            replay: 'Replay',
+            view: 'View',
+            browserAt: ({ count }) => `Browser at ${count} sizes`,
+            atTime: ({ time }) => `at ${time}`,
+            play: 'play',
+            failed: 'Failed',
+            blocked: 'Blocked',
+            notRun: 'Not run',
+            passed: 'Passed',
+            notTried: 'Not tried',
+          },
           attempt: ({ number }) => `Try ${number}`,
           app: 'App',
           code: 'Code',

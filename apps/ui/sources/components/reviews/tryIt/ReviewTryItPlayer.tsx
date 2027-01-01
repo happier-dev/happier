@@ -3,13 +3,14 @@ import { Platform, View, type AccessibilityActionEvent, type GestureResponderEve
 import Svg, { Path } from 'react-native-svg';
 import { ScopedTheme, StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierPressable, joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
+import { browserViewportEmulationForSizeV1 } from '@happier-dev/protocol/browser/input/v1';
 import type { ReviewTryItRecordingV1, ReviewTryItTargetV1, ReviewTryItVerdictV1 } from '@happier-dev/protocol/reviews/reviewTryItV1';
 
 import { describeRecordingEnd } from '@/components/browser/recording/describeRecordingEnd';
 import { useRecordingClockSeconds, type RecordingClock } from '@/components/screenCapture/recording/recordingClock';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
-import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
+import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 import { useFilePreviewSource, type FilePreviewSource, type UseFilePreviewSourceInput } from '@/components/ui/media/useFilePreviewSource';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
@@ -24,6 +25,7 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 import { t } from '@/text';
 import { usePresentationWindowDimensions } from '@/utils/platform/responsive';
 
+import { REVIEW_TRY_IT_SIZE_NAMES } from '../start/reviewTryItDraft';
 import type { TryItPlayback } from './tryItPlayback';
 import { readTryItDuration, type TryItIdle, type TryItTimeline } from './tryItReport';
 
@@ -185,13 +187,15 @@ export function TryItWindow(props: Readonly<{
 /** The window the tester saw: a browser with the app's address, or a computer's window. */
 function FrameBar(props: Readonly<{ height: number; compact: boolean; target: ReviewTryItTargetV1 | undefined; address: string | null; upright: boolean; showAddress: boolean }>) {
   const { target } = props;
-  const browser = target?.kind === 'browser';
+  const shownAddress = target?.kind === 'browser' && props.showAddress ? props.address : null;
+  // An upright screen's frame is narrow on a wide stage too.
+  const narrow = props.compact || props.upright;
   return <View style={[styles.bar, { height: props.height }]}>
-    <View style={[styles.dots, props.compact ? styles.barEndFit : null]}>{props.upright ? null : <><View style={styles.dot} /><View style={styles.dot} /><View style={styles.dot} /></>}</View>
-    <View style={[styles.addressRoom, props.compact ? styles.addressRoomCompact : null]}>
-      {browser && props.address && props.showAddress ? <Text variant="micro" numberOfLines={1} style={styles.address}>{props.address}</Text> : null}
+    <View style={[styles.dots, narrow ? styles.barEndFit : null]}>{props.upright ? null : <><View style={styles.dot} /><View style={styles.dot} /><View style={styles.dot} /></>}</View>
+    <View style={[styles.addressRoom, narrow ? styles.addressRoomCompact : null]}>
+      {shownAddress ? <Text variant="micro" numberOfLines={1} style={styles.address}>{shownAddress}</Text> : null}
     </View>
-    <Text variant="micro" numberOfLines={1} style={[styles.size, props.compact ? styles.barEndFit : null]}>{target ? tryItTargetLabel(target) : ''}</Text>
+    <Text variant="micro" numberOfLines={1} style={[styles.size, narrow ? styles.barEndFit : null, narrow && !shownAddress ? styles.sizeAlone : null]}>{target ? tryItTargetLabel(target) : ''}</Text>
   </View>;
 }
 
@@ -200,6 +204,17 @@ export function tryItTargetLabel(target: ReviewTryItTargetV1, form: 'facts' | 'p
   const kind = t(`reviewWalkthrough.detail.tryIt.${target.kind}`);
   const width = target.viewport ? t('reviewWalkthrough.detail.tryIt.width', { width: target.viewport.width }) : null;
   return target.label ?? (form === 'phrase' && width ? `${kind}, ${width}` : joinHappierFacts(kind, width));
+}
+
+/** One target among several (lab `q-tsw`, `q-mx`): the size by the name it was chosen under, its width beside it, and its mark. A size nobody named is its width. */
+export function describeTryItTarget(target: ReviewTryItTargetV1): Readonly<{ name: string; width: string | null; icon: IconName }> {
+  const { kind, label, viewport } = target;
+  const size = kind === 'browser' && viewport ? browserViewportEmulationForSizeV1(viewport) : null;
+  const sizeId = size?.kind === 'preset' ? size.presetId : null;
+  const named = label ?? (sizeId ? t(REVIEW_TRY_IT_SIZE_NAMES[sizeId]) : null);
+  const width = viewport ? t('reviewWalkthrough.detail.tryIt.width', { width: viewport.width }) : null;
+  return { name: named ?? width ?? t(`reviewWalkthrough.detail.tryIt.${kind}`), width: named ? width : null,
+    icon: kind === 'simulator' || sizeId === 'phone' || sizeId === 'smallPhone' ? 'device-mobile' : kind === 'computer' ? 'laptop' : sizeId === 'tablet' ? 'device-tablet' : 'browsers' };
 }
 
 /** Lab `q-land`: where its parts stand on the turned screen. */
@@ -338,6 +353,7 @@ const styles = StyleSheet.create(theme => ({
   addressRoomCompact: { flexGrow: 1, alignItems: 'center' },
   address: { ...Typography.mono(), color: theme.colors.text.secondary, backgroundColor: theme.colors.surface.inset, borderRadius: theme.borderRadius.sm,
     paddingHorizontal: theme.space.s10, paddingVertical: theme.space.s2, overflow: 'hidden' },
+  sizeAlone: { maxWidth: '100%' },
   size: { color: theme.colors.text.secondary, flexGrow: 1, flexBasis: 0, textAlign: 'right' },
   screen: { flex: 1, minHeight: 0, alignItems: 'center', justifyContent: 'center' },
   controls: { height: CONTROLS_HEIGHT, flexDirection: 'row', alignItems: 'center', gap: theme.space.s12, paddingLeft: theme.space.s14, paddingRight: theme.space.s12 },

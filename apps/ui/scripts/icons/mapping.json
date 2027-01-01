@@ -106,6 +106,7 @@
   "dependabot": "robot",
   "database": "database",
   "desktop": "desktop",
+  "device-tablet": "device-tablet",
   "diff": "git-diff",
   "diff-added": "plus-square",
   "diff-ignored": "circle",

@@ -172,6 +172,63 @@ it('plays a pressed step from just before it, and only stands there with reduced
   expect(video.time).toBe(70);
 });
 
+/** Each line of the grid as it's read out: a result's name, or that the size was left out. */
+const readGrid = (screen: Awaited<ReturnType<typeof renderScreen>>) => {
+  const grid = screen.findHostByTestId('review-try-it:grid')!;
+  const hosts = (role: string, within = grid) => within.findAll(node => typeof node.type === 'string' && node.props.role === role);
+  return { sizes: hosts('columnheader').length, lines: hosts('row').slice(1).map(row => hosts('cell', row)
+    .map(cell => cell.findAll(node => typeof node.type === 'string' && typeof node.props.accessibilityLabel === 'string').at(-1)?.props.accessibilityLabel
+      ?? cell.findAll(node => typeof node.type === 'string' && typeof node.props['aria-label'] === 'string').at(-1)?.props['aria-label'])) };
+};
+
+it('shows what each size did with each expectation, and reads no recording for it', async () => {
+  const screen = await renderScreen(<ReviewTryItReport {...props([tester('qa', 'QA', buildReviewTryItReportFixture({ sizes: true }))])} />);
+  await layout(screen);
+  await vi.waitFor(() => expect(video.uris).toHaveLength(1));
+  await screen.pressByTestIdAsync('review-try-it:view:grid');
+  const files = video.files.length;
+  expect(screen.findHostByTestId('review-try-it:stage')).toBeNull();
+  const { lines, sizes } = readGrid(screen);
+  expect(sizes).toBe(3);
+  expect(lines).toContainEqual(['Passed, Nothing is cut off at this size, Desktop, at 2:40', 'Failed, Nothing is cut off at this size, Tablet, at 2:37', 'Passed, Nothing is cut off at this size, Phone, at 2:39']);
+  const deletes = lines.find(line => line.at(-1)?.startsWith('Not tried'))!;
+  expect(deletes).toHaveLength(3);
+  expect(deletes[0]).toMatch(/^Passed, .+, Desktop, at /);
+  expect(lines).toHaveLength(4);
+  expect(video.files).toHaveLength(files);
+});
+
+it('plays a pressed result on its own size', async () => {
+  const screen = await renderScreen(<ReviewTryItReport {...props([tester('qa', 'QA', buildReviewTryItReportFixture({ sizes: true }))])} />);
+  await layout(screen);
+  await screen.pressByTestIdAsync('review-try-it:view:grid');
+  await screen.pressByTestIdAsync('review-try-it:grid:fits:phone');
+  expect(screen.findHostByTestId('review-try-it:grid')).toBeNull();
+  await layout(screen);
+  await vi.waitFor(() => expect(video.playing).toBe(true));
+  expect(video.files.at(-1)).toBe('.happier/uploads/recording-1-phone.mp4');
+  expect(video.time).toBe(157);
+  expect(isSelected(screen, 'fits-2')).toBe(true);
+});
+
+it('keeps to what the chosen size tried', async () => {
+  const screen = await renderScreen(<ReviewTryItReport {...props([tester('qa', 'QA', buildReviewTryItReportFixture({ sizes: true }))])} />);
+  await layout(screen);
+  const deletion = buildReviewTryItReportFixture({ sizes: true }).scenarios.find(item => item.scenarioId === 'delete')!.title;
+  await screen.pressByTestIdAsync('review-try-it:target:desktop');
+  expect(screen.getTextContent()).toContain(deletion);
+  await screen.pressByTestIdAsync('review-try-it:target:phone');
+  expect(screen.getTextContent()).not.toContain(deletion);
+});
+
+it('has neither a grid nor sizes to choose for a try at one size', async () => {
+  const screen = await renderScreen(<ReviewTryItReport {...props([tester('qa', 'QA', buildReviewTryItReportFixture())])} />);
+  await layout(screen);
+  expect(screen.findHostByTestId('review-try-it:view:grid')).toBeNull();
+  expect(screen.findHostByTestId('review-try-it:target:desktop')).toBeNull();
+  expect(screen.findHostByTestId('review-try-it:grid')).toBeNull();
+});
+
 it('keeps two testers’ results and recordings apart, and says that they disagree', async () => {
   const screen = await renderScreen(<ReviewTryItReport {...props([
     tester('qa', 'QA', buildReviewTryItReportFixture({ recordingId: 'first' })),

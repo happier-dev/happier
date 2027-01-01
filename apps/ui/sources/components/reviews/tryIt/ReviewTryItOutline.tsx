@@ -38,7 +38,7 @@ const SAW_KEYS = {
 } as const satisfies Record<ReviewTryItVerdictV1, string>;
 
 /** The recording's own frames at the given moments, read once by a decoder of their own. */
-export function useTryItPictures(uri: string | null, timesKey: string): ReadonlyMap<number, string> {
+export function useTryItPictures(uri: string | null, timesKey: string, width: number = PICTURE_READ_WIDTH): ReadonlyMap<number, string> {
   const [pictures, setPictures] = React.useState<ReadonlyMap<number, string>>(NO_PICTURES);
   React.useEffect(() => {
     setPictures(NO_PICTURES);
@@ -47,13 +47,13 @@ export function useTryItPictures(uri: string | null, timesKey: string): Readonly
     void withVideoFrameSource(uri, async controls => {
       const next = new Map<number, string>();
       for (const timeMs of timesKey.split(',').map(Number)) {
-        const frame = await controls.readFrame({ timeSeconds: timeMs / 1000, width: PICTURE_READ_WIDTH, signal: lifetime.signal });
+        const frame = await controls.readFrame({ timeSeconds: timeMs / 1000, width, signal: lifetime.signal });
         next.set(timeMs, frame.uri);
       }
       if (!lifetime.signal.aborted) setPictures(next);
     }, lifetime.signal).catch(() => undefined);
     return () => lifetime.abort();
-  }, [timesKey, uri]);
+  }, [timesKey, uri, width]);
   return pictures;
 }
 const NO_PICTURES: ReadonlyMap<number, string> = new Map();
