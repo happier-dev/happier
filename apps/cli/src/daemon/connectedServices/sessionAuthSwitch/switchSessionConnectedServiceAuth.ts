@@ -24,6 +24,7 @@ import type { CatalogAgentId, ConnectedServiceResumeContinuityDiagnostics } from
 import { readAgentCatalogSnapshot } from '@/agent/catalog/snapshot';
 import { resolveTrackedSessionCatalogAgentId } from '@/daemon/sessions/resolveTrackedSessionCatalogAgentId';
 import type { TrackedSession } from '@/daemon/types';
+import { usesBrokeredTeamModel } from '@/daemon/processSupervision/sparedHeldAgents';
 import type { PlannedRunnerRestartNotSignaledReason } from '@/daemon/plannedRunnerRestart/types';
 import {
   SessionRunnerRestartAdmissionBusyError,
@@ -644,12 +645,14 @@ type SwitchPostAuthRecoveryResult =
   | Readonly<{ ok: true }>
   | Readonly<{ ok: false; errorCode?: string }>;
 
+type NativeModelPool = Readonly<{ serviceId: string; groupId: string }>;
+
 export type SwitchSessionConnectedServiceAuthInput = Readonly<{
   core: ConnectedServiceSessionAuthSwitchCore;
   terminalPoolAccountChanged?: true;
   ownMachine?: boolean;
   resolveNativeModelPool?(tracked: TrackedSession, bindings: ConnectedServiceBindingsV2):
-    Promise<Readonly<{ serviceId: string; groupId: string }> | null>;
+    Promise<NativeModelPool | null>;
   transitionLockMode?: ConnectedServiceTransitionLockMode;
   confirmSavedChoice?: () => Promise<boolean>;
   onSavedChoiceRefused?: () => void;
@@ -674,6 +677,8 @@ export type SwitchSessionConnectedServiceAuthInput = Readonly<{
     /** Absent when the Session declares no Agent this daemon has installed. */
     agentId: CatalogAgentId | null;
     connectedServices: ConnectedServiceBindingsV2;
+    brokeredModelPool?: NativeModelPool | null;
+    resolveNativeModelPool?: (bindings: ConnectedServiceBindingsV2) => Promise<NativeModelPool | null>;
     connectedServiceMaterializationIdentityV1?: ConnectedServiceMaterializationIdentityV1 | null;
     vendorResumeId?: string | null;
     /** Session working directory — drives the source-aware resume-reachability probe at continuity. */
@@ -1361,7 +1366,7 @@ async function normalizeRequestedBindings(input: Readonly<{
   retainedBindings?: ConnectedServiceBindingsV2;
   ownMachine: boolean;
   resolveNativeModelPool?: (bindings: ConnectedServiceBindingsV2) =>
-    Promise<Readonly<{ serviceId: string; groupId: string }> | null>;
+    Promise<NativeModelPool | null>;
   dryRun?: boolean;
 }>): Promise<
   | Readonly<{
@@ -1931,6 +1936,30 @@ function trackedSwitchContinuityInput(input: Readonly<{
   };
 }
 
+function projectSwitchContinuity(
+  input: SwitchContinuityInput,
+  brokeredModelPool: NativeModelPool | null | undefined,
+  ownMachine: boolean,
+): SwitchContinuityInput {
+  const { previous, next, serviceId } = input;
+  // The accepted Team credential can replace the active model's account
+  // without changing the authored group binding.
+  const brokeredPrevious = previous?.selection === 'group'
+    && (next.source !== 'native' || ownMachine)
+    && brokeredModelPool?.serviceId === serviceId && brokeredModelPool.groupId === previous.groupId;
+  const brokeredNext = isBrokeredPoolBinding(next);
+  if (!brokeredPrevious && !brokeredNext) return input;
+  return {
+    ...input,
+    previous: brokeredPrevious
+      ? { ...previous, source: 'team_resource', selection: 'team_resource', profileId: null, deliveryMode: 'brokered' }
+      : previous,
+    next: brokeredNext
+      ? { ...next, source: 'team_resource', selection: 'team_resource', deliveryMode: 'brokered' }
+      : next,
+  };
+}
+
 function continuityFailure(
   serviceId: ConnectedServiceId,
   continuity: Extract<SessionConnectedServiceSwitchContinuity, { mode: 'unsupported' }>,
@@ -1970,6 +1999,7 @@ export async function applyConnectedServiceAuthGenerationToTrackedSession(
       qualifiedConnectedAccountApi: input.qualifiedConnectedAccountApi,
       agentId: inactiveAgentId,
       previousByServiceId, ownMachine: input.ownMachine ?? true,
+      resolveNativeModelPool: inactive.resolveNativeModelPool,
       request: input.request,
       dryRun: input.dryRun === true,
     });
@@ -2039,7 +2069,7 @@ export async function applyConnectedServiceAuthGenerationToTrackedSession(
           diagnostics: blockingMaterializationDiagnostics, diagnosticSource,
         });
       }
-      const continuity = await input.resolveContinuity({
+      const continuity = await input.resolveContinuity(projectSwitchContinuity({
         tracked: null,
         failedFirstLaunch: inactive.failedFirstLaunch,
         sessionId: input.request.sessionId,
@@ -2065,7 +2095,7 @@ export async function applyConnectedServiceAuthGenerationToTrackedSession(
         ...(typeof inactive.candidatePersistedSessionFile === 'string' && inactive.candidatePersistedSessionFile.trim()
           ? { candidatePersistedSessionFile: inactive.candidatePersistedSessionFile.trim() }
           : {}),
-      });
+      }, inactive.brokeredModelPool, input.ownMachine ?? true));
       continuityByServiceId[serviceId] = continuity.mode;
       warnings.push(...(continuity.warnings ?? []));
       if (continuity.mode === 'unsupported') {
@@ -2181,6 +2211,9 @@ export async function applyConnectedServiceAuthGenerationToTrackedSession(
     previousBindings, normalizedBindings: normalized.normalized,
   });
   const { connectedServiceMaterializationIdentityV1 } = continuityInput;
+  const brokeredModelPool = usesBrokeredTeamModel(tracked)
+    ? await input.resolveNativeModelPool?.(tracked, previousBindings)
+    : null;
   for (const serviceId of serviceIdsToPrepare) {
     const next = nextByServiceId.get(serviceId);
     if (!next) continue;
@@ -2249,15 +2282,14 @@ export async function applyConnectedServiceAuthGenerationToTrackedSession(
           && previousSelection.generation === nextSelection.generation;
       if (sameSelection && previousSelection?.credentialRevision === nextSelection.credentialRevision) continue;
     }
-    if (isBrokeredPoolBinding(next)) allChangedServicesHotApply = false;
     changedServiceIds.push(serviceId);
     if (runtimeAuthSelection !== null && runtimeAuthSelection !== undefined) {
       runtimeAuthSelectionsByServiceId.set(serviceId, runtimeAuthSelection);
     }
-    const continuity = await input.resolveContinuity({
+    const continuity = await input.resolveContinuity(projectSwitchContinuity({
       ...continuityInput, serviceId, previous, next,
       ...(runtimeAuthSelection === null || runtimeAuthSelection === undefined ? {} : { runtimeAuthSelection }),
-    });
+    }, brokeredModelPool, input.ownMachine ?? true));
     continuityByServiceId[serviceId] = continuity.mode;
     warnings.push(...(continuity.warnings ?? []));
     if (continuity.mode === 'unsupported') return continuityFailure(serviceId, continuity, switchReason);
@@ -2647,10 +2679,13 @@ export async function switchSessionConnectedServiceAuth(
           const continuityInput = trackedSwitchContinuityInput({
             tracked, sessionId, agentId, previousBindings, normalizedBindings: admittedSelection.normalized,
           });
+          const brokeredModelPool = usesBrokeredTeamModel(tracked)
+            ? await input.resolveNativeModelPool?.(tracked, previousBindings)
+            : null;
           for (const [serviceId, next] of nextByServiceId) {
             const previous = previousByServiceId.get(serviceId) ?? null;
             if (next.source !== 'native' || !effectiveBindingChanged(previous, next)) continue;
-            const basis = { ...continuityInput, serviceId, previous, next };
+            const basis = projectSwitchContinuity({ ...continuityInput, serviceId, previous, next }, brokeredModelPool, input.ownMachine ?? true);
             const result = await input.resolveContinuity(basis);
             if (result.mode === 'unsupported') {
               return await settleEvidence(continuityFailure(serviceId, result, switchReason));

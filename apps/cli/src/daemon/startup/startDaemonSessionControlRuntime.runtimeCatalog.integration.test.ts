@@ -290,7 +290,7 @@ import { ManagedMachineV1Schema, projectRetainedManagedCredentialSelectionsV1 } 
 import { ManagedMachinePresetStoredContentV1Schema, type ManagedMachinePresetStoredContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentSchemaV1';
 import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
 import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
-import { readStoredCredentials, updateSettings, writeStoredCredentialsForServerId } from '@/persistence';
+import { readStoredCredentials, updateSettings, writeStoredCredentialsForServerId, type StoredCredentials } from '@/persistence';
 import { fixture as managedNativeFixture } from '@/plugins/runtime/invocation/actions/managedCustody.testkit';
 import { normalizePluginManifestV2 } from '@/plugins/manifest/normalize';
 import { createCliActionExecutorHarness } from '@/session/actions/createCliActionExecutorHarness';
@@ -21548,6 +21548,12 @@ describe('startDaemonSessionControlRuntime', () => {
         })),
         { scenario: 'active turn', ...poolMoveAgents[3] },
         { scenario: 'active turn', ...poolMoveAgents[5] },
+        ...(['manual lent pool to own nonmember during an answer', 'manual lent pool to own member during an answer',
+            'manual lent pool to own member while idle', 'manual lent pool to Agent sign-in during an answer',
+            'manual stopped lent pool to Agent sign-in', 'manual missing rollout for Agent sign-in',
+            'manual stopped lent pool to Agent sign-in on another Account’s computer',
+            'manual stopped own account to lent pool'] as const)
+            .map(scenario => ({ scenario, ...poolMoveAgents[5] })),
         ...(['own to shared', 'shared to own', 'shared to own with an attached Run', 'shared to own across daemon replacement',
             'manual choice before the shared pool notice', 'manual choice after the shared pool notice',
             'manual pin joins the active shared pool', 'share withdrawn while the manual switch waits'] as const)
@@ -21558,14 +21564,23 @@ describe('startDaemonSessionControlRuntime', () => {
     ])('handles pending input when the pool account changes ($agent, $localId, $scenario)', async ({ scenario, agent, pluginId, localId, legacyService }) => {
         const sharedSwitchWithRun = scenario === 'shared to own with an attached Run';
         const sharedSwitchAcrossRestart = scenario === 'shared to own across daemon replacement';
-        const startsShared = scenario === 'shared to own' || sharedSwitchWithRun || sharedSwitchAcrossRestart;
+        const manualLeavesShare = scenario.startsWith('manual lent pool to ') || scenario.startsWith('manual stopped lent pool')
+            || scenario.startsWith('manual missing rollout');
+        const switchDuringAnswer = manualLeavesShare && scenario.endsWith('during an answer');
+        const switchesToNative = scenario.includes('Agent sign-in');
+        const stoppedOwnToLent = scenario === 'manual stopped own account to lent pool';
+        const guestSwitch = scenario === 'manual stopped lent pool to Agent sign-in on another Account’s computer';
+        const stoppedSwitch = stoppedOwnToLent || (switchesToNative && !switchDuringAnswer);
+        const missingRollout = scenario === 'manual missing rollout for Agent sign-in';
+        const switchesToNonmember = scenario === 'manual lent pool to own nonmember during an answer';
+        const startsShared = manualLeavesShare || scenario === 'shared to own' || sharedSwitchWithRun || sharedSwitchAcrossRestart;
         const manualBeforePoolNotice = scenario === 'manual choice before the shared pool notice';
         const manualAfterPoolNotice = scenario === 'manual choice after the shared pool notice';
         const withdrawBeforeRestart = scenario === 'share withdrawn while the manual switch waits';
         const manualPinJoinsPool = scenario === 'manual pin joins the active shared pool' || withdrawBeforeRestart;
         const manualChoosesOtherPool = manualBeforePoolNotice || manualAfterPoolNotice;
         const manualPoolBoundary = manualChoosesOtherPool || manualPinJoinsPool;
-        const crossesSharedAccount = startsShared || scenario === 'own to shared' || manualPoolBoundary;
+        const crossesSharedAccount = startsShared || stoppedOwnToLent || scenario === 'own to shared' || manualPoolBoundary;
         const sharedCredential = { teamId: 'lender-team', resourceId: 'shared-openai' };
         const manualCredential = { teamId: 'another-team', resourceId: 'manually-chosen-openai' };
         const createsPool = scenario === 'terminal creates a pool with the same account';
@@ -21636,7 +21651,7 @@ describe('startDaemonSessionControlRuntime', () => {
             : legacyService === 'github' ? 'fine-grained-pat' : 'api-key';
         const { buildCodexCloudAuthFile } = await import('../../../../../packages/plugins/codex/src/agent/auth/services/openai/cloud/authFile');
         const { createSessionProviderInputConsumer } = await import('@/agent/runtime/session/input/sessionProviderInputConsumer');
-        const { registerSessionProviderInputAdmissionRpc } = await import('@/agent/runtime/session/input/sessionProviderInputAdmissionRpc');
+        const { registerSessionProviderInputAdmissionRpc, createSessionRunnerRestartAdmission } = await import('@/agent/runtime/session/input/sessionProviderInputAdmissionRpc');
         const application = await vi.importActual<typeof import('../connectedServices/sessionAuthSwitch/switchSessionConnectedServiceAuth')>(
             '../connectedServices/sessionAuthSwitch/switchSessionConnectedServiceAuth',
         );
@@ -21785,7 +21800,7 @@ describe('startDaemonSessionControlRuntime', () => {
         const nativeChoice = (modelId: string, version: number) => ({
             v: 2 as const, updatedAt: version, ref: { source: 'native' as const, agentTargetKey, modelId },
         });
-        const startsPinned = pinnedReattach || reattachesHotProfile || manualPinJoinsPool;
+        const startsPinned = stoppedOwnToLent || pinnedReattach || reattachesHotProfile || manualPinJoinsPool;
         const bindings = startsPinned ? pinnedBindings(accountA) : poolBindings;
         const claimedBeforeStartup = scenario === 'claimed before daemon startup';
         const duringReattachment = scenario === 'queued during reattachment' || scenario === 'unchanged during reattachment'
@@ -21803,8 +21818,10 @@ describe('startDaemonSessionControlRuntime', () => {
                 backendTarget: { kind: 'backend', backendId: agent, sourceKind: 'built_in' },
                 connectedServices: bindings,
                 ...(deletedSibling ? { modelSelection: nativeChoice(openAiModel, 1) } : {}),
-                ...(startsShared ? {
+                ...(startsShared || stoppedOwnToLent ? {
                     modelSelection: { v: 2, updatedAt: 1, ref: { source: 'native', agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'gpt-5.6-luna' } },
+                } : {}),
+                ...(startsShared ? {
                     teamCredentialBindings: [{ v: 1, slot: { kind: 'provider_model' }, ...sharedCredential, expectedResourceRevision: 1, deliveryMode: 'brokered' }],
                     ...(sharedSwitchAcrossRestart ? {
                         connectedServiceMaterializationIdentityV1: connectedServiceMaterializationIdentity,
@@ -21848,7 +21865,7 @@ describe('startDaemonSessionControlRuntime', () => {
             }]) };
         }
         let pool: { accountId: string | null; generation: number } = { accountId: accountA, generation: accountChangeWake ? 2 : 1 };
-        let activeShared = startsShared || manualPinJoinsPool;
+        let activeShared = startsShared || stoppedOwnToLent || manualPinJoinsPool;
         let poolRuntimeStateRevision = 1;
         let otherPool = changesOtherPool || readsAcrossPages || manualChoosesOtherPool ? { accountId: accountA, generation: 1 } : null;
         let accountChangePublished = false;
@@ -21945,7 +21962,7 @@ describe('startDaemonSessionControlRuntime', () => {
                     ...(usesShare ? { activeTeamCredentialMemberKey: 'borrowed-account' } : {}),
                     runtimeStateRevision: poolRuntimeStateRevision, state: {}, createdAt: 1, updatedAt: 2,
                     members: [
-                        ...(sibling ? [siblingAccount] : [accountA, accountB]).map((connectedAccountId, priority) => ({
+                        ...(sibling ? [siblingAccount] : switchesToNonmember ? [accountA] : [accountA, accountB]).map((connectedAccountId, priority) => ({
                             v: 1, connectedAccountId, priority, enabled: true, state: {}, createdAt: 1, updatedAt: 1,
                         })),
                         ...(crossesSharedAccount ? [{
@@ -22003,6 +22020,7 @@ describe('startDaemonSessionControlRuntime', () => {
         const peerPending = blockedPeer ? [{ message: 'blocked prompt', status: 'blocked' as const }] : [];
         let foregroundBoundary: Promise<boolean> | null = null;
         let replacing: unknown = null;
+        const { RpcHandlerManager } = await import('@/api/rpc/RpcHandlerManager');
         const startRunner = (blocked = false) => {
             const queue = new MessageQueue2<{ mode: string }, string>(() => 'fixture-hash');
             const consumer = createSessionProviderInputConsumer({
@@ -22022,12 +22040,19 @@ describe('startDaemonSessionControlRuntime', () => {
                     },
                 },
             });
+            const runnerRpc = manualLeavesShare
+                ? new RpcHandlerManager({ scopePrefix: sessionId, encryptionMode: 'plain' })
+                : null;
             let handleAdmission: RpcHandler;
             registerSessionProviderInputAdmissionRpc({
                 consumer,
+                ...(runnerRpc ? { runnerRestartAdmission: createSessionRunnerRestartAdmission(() => runnerRpc, {
+                    observeForegroundInputBoundary: consumer.observeForegroundInputBoundary,
+                }) } : {}),
                 rpcHandlerRegistrar: { registerHandler: (_method, handler) => { handleAdmission = handler; } },
             });
-            return { consumer, handleAdmission: (request: unknown) => handleAdmission(request) };
+            return { consumer, handleAdmission: (request: unknown, signal?: AbortSignal) =>
+                handleAdmission(request, signal && { signal }) };
         };
         const predecessor = startRunner();
         const peerRunner = blockedPeer || readsAcrossPages ? startRunner(true) : null;
@@ -22061,6 +22086,7 @@ describe('startDaemonSessionControlRuntime', () => {
                         launchFeatures: { realtimeConversationAdvertised: false },
                         async request(method, params) {
                             if (method === 'account/login/start') {
+                                if (manualLeavesShare) throw new Error('The active brokered provider connection cannot log in again');
                                 const login = params as { chatgptAccountId: string; accessToken: string };
                                 expect(login.accessToken).toBe(codexOAuth(login.chatgptAccountId).accessToken);
                                 vendorAccount = login.chatgptAccountId;
@@ -22111,6 +22137,14 @@ describe('startDaemonSessionControlRuntime', () => {
         const manualHoldReleased = Promise.withResolvers<'runner hold released'>();
         vi.mocked(callSessionRpc).mockImplementation(async ({ method, request, signal }) => {
             if (method.endsWith(SESSION_RPC_METHODS.SESSION_PROVIDER_INPUT_ADMISSION)) {
+                if (manualLeavesShare) {
+                    // This in-process RPC fixture receives on behalf of the separate tracked runner.
+                    if (request && typeof request === 'object' && 'expectedPid' in request) {
+                        expect(request.expectedPid).toBe(tracked.pid);
+                        return await runner.handleAdmission({ ...request, expectedPid: process.pid }, signal);
+                    }
+                    return await runner.handleAdmission(request, signal);
+                }
                 const action = Reflect.get(request as object, 'action');
                 // Native process activity and restart custody terminate at the runner boundary.
                 if (action === 'activity_read') return { session: 'settled', input: 'settled', agents: 'settled', attention: 'settled', nativeRuntimeActivity: 'settled' };
@@ -22172,11 +22206,28 @@ describe('startDaemonSessionControlRuntime', () => {
             }
             return { type: 'no_pending' };
         });
+        const codexHome = join(home, 'codex-native');
+        const codexResumeId = 'c545e07f-cc17-4ca7-bcce-d637ae03adec';
+        const codexSessions = join(codexHome, 'sessions', '2027', '01', '01');
+        const rollout = join(codexSessions, 'rollout-2027-01-01T10-00-00-' + codexResumeId + '.jsonl');
+        if (switchesToNative) tracked.vendorResumeId = codexResumeId;
+        if (switchesToNative && !missingRollout) {
+            await mkdir(codexSessions, { recursive: true });
+            await writeFile(rollout, JSON.stringify({ type: 'session_meta', payload: { id: codexResumeId } }) + '\n');
+        }
+        let stoppedMetadata: Record<string, unknown> = {
+            flavor: 'codex', machineId: 'machine-claude-hand-move', path: home,
+            connectedServices: startsPinned ? pinnedBindings(accountA) : poolBindings,
+            modelSelectionIntentV2: tracked.spawnOptions?.modelSelection,
+            ...(switchesToNative ? { codexSessionId: codexResumeId } : {}),
+        };
         const sessionRecord = (id: string) => ({ ...createSessionRecordFixture({
-            id, encryptionMode: 'plain', metadata: JSON.stringify({}),
-        }), encryptionMode: 'plain' as const });
+            id, encryptionMode: 'plain', metadata: JSON.stringify(manualLeavesShare || stoppedOwnToLent ? stoppedMetadata : {}),
+        }), encryptionMode: 'plain' as const,
+            ...(manualLeavesShare ? { acceptedTeamCredentialBinding: tracked.spawnOptions?.teamCredentialBindings?.[0] } : {}),
+        });
         fetchSessionByIdMock.mockResolvedValue({ id: sessionId, encryptionMode: 'plain' });
-        fetchSessionByIdCompatMock.mockResolvedValue(sessionRecord(sessionId));
+        fetchSessionByIdCompatMock.mockImplementation(async () => sessionRecord(sessionId));
         if (blockedPeer || readsAcrossPages) {
             fetchSessionByIdMock.mockImplementation(async ({ sessionId: id }) => ({ id, encryptionMode: 'plain' }));
             fetchSessionByIdCompatMock.mockImplementation(async ({ sessionId: id }) => sessionRecord(id));
@@ -22346,12 +22397,18 @@ describe('startDaemonSessionControlRuntime', () => {
             launchedSelection.resolve(selection);
             runner = startRunner();
             const next = await runner.consumer.waitForNextInput({ abortSignal: stopInput.signal });
-            const selectedAccount = borrowed?.resourceId ?? selection?.activeProfileId ?? selection?.profileId;
+            if (manualLeavesShare) {
+                expect(borrowed).toBeNull();
+                if (switchesToNative) expect(selection).toBeUndefined();
+            }
+            const selectedAccount = borrowed?.resourceId ?? selection?.activeProfileId ?? selection?.profileId
+                ?? (switchesToNative ? 'agent-sign-in' : undefined);
             if (next) {
                 if (deletedSibling) replacementMessage = next.message;
                 vendor(selectedAccount, next.message);
             }
-            const additionalMessages = queuedAtTurnEnd ? 2 : (crossesSharedAccount || (restartsDuringAnswer && !homeReturns)) ? 1 : 0;
+            const additionalMessages = queuedAtTurnEnd ? 2
+                : ((crossesSharedAccount && !stoppedOwnToLent) || (restartsDuringAnswer && !homeReturns)) ? 1 : 0;
             for (let index = 0; next && index < additionalMessages; index += 1) {
                 const following = await runner.consumer.waitForNextInput({ abortSignal: stopInput.signal });
                 if (following) vendor(selectedAccount, following.message);
@@ -22369,6 +22426,14 @@ describe('startDaemonSessionControlRuntime', () => {
                 peerSelection(selectionFromEnvironment(environment));
                 expect.soft(Object.values(environment ?? {})).toContain(fixtureKey(accountB));
                 return { type: 'success', sessionId: peerSessionId };
+            });
+        } else if (stoppedOwnToLent) {
+            spawn.mockImplementationOnce(async input => {
+                const { resolveSessionRuntimeSnapshot } = await import('../sessions/runtimeSnapshot/resolveSessionRuntimeSnapshot');
+                const restored = resolveSessionRuntimeSnapshot({
+                    incomingOptions: input.options, persistedMetadata: stoppedMetadata,
+                });
+                return launchReplacement({ ...input, options: restored.spawnOptions });
             });
         } else {
             spawn.mockImplementationOnce(launchReplacement);
@@ -22459,7 +22524,19 @@ describe('startDaemonSessionControlRuntime', () => {
                 readTrustedCaller: async () => runnerBirth, registerTranscriptSecrets: () => {},
             });
         }
-        const fixtureCredentials = { token: 'token-daemon', encryption: null };
+        const fixtureCredentials: StoredCredentials = guestSwitch ? {
+            token: `header.${Buffer.from(JSON.stringify({ sub: 'guest' })).toString('base64url')}.signature`,
+            encryption: null,
+            requesterSessionCredentialScope: {
+                serverId: 'home', serverHttpBaseUrl: 'http://home.example.test',
+                requesterSession: {
+                    sessionId,
+                    attribution: { serverId: 'home', accountId: 'guest', machineId: 'machine-claude-hand-move',
+                        installationId: 'installation' },
+                    machineAdmission: { custodianAccountId: 'computer-owner' },
+                },
+            },
+        } : { token: 'token-daemon', encryption: null };
         const fixtureApi = { push: () => ({}), getAccountEncryptionMode: async () => 'plain' as const } as never;
         const unexpectedRefresh = async (): Promise<never> => { throw new Error('Unexpected refresh transport'); };
         const refreshCoordinator = automaticSignInMove ? new ConnectedServiceRefreshCoordinator({
@@ -22483,6 +22560,7 @@ describe('startDaemonSessionControlRuntime', () => {
         }) : null;
         const terminalSwitchAttempts: unknown[] = [];
         const withdrawal = Promise.withResolvers<unknown>();
+        const manualRefusal = Promise.withResolvers<unknown>();
         const hotSwitchEvents: unknown[] = [];
         const startRuntime = (trackedSessionsByKey: Map<SessionTrackingKey, TrackedSession>,
             connectedServiceRuntimeRegistry: ConnectedServiceRuntimeRegistry,
@@ -22496,6 +22574,9 @@ describe('startDaemonSessionControlRuntime', () => {
                 async stageTranscriptEvent({ data }) {
                     if (data?.type === 'connected-service-account-switch-deferral') deferred.resolve('turn boundary');
                     if ((terminal || signedOut || holdUnavailable) && data?.type === 'connected-service-account-switch-attempt') terminalSwitchAttempts.push(data);
+                    if (manualLeavesShare && data?.type === 'connected-service-account-switch-attempt' && !data.ok) {
+                        manualRefusal.resolve(data);
+                    }
                     if (withdrawBeforeRestart && data?.type === 'connected-service-account-switch-attempt' && !data.ok) {
                         withdrawal.resolve(data);
                     }
@@ -22511,7 +22592,8 @@ describe('startDaemonSessionControlRuntime', () => {
             getApiMachineForSessions: () => null, spawnResourceCleanupByKey: new Map(), sessionAttachCleanupByKey: new Map(),
             connectedServicesRestartRequestedSessions: new Set(), beforeShutdown: vi.fn(),
             onHappySessionWebhook: vi.fn(), requestShutdown: vi.fn(),
-            processEnv: pinnedReattach ? { CLAUDE_CONFIG_DIR: claudeConfigDir } : {},
+            processEnv: pinnedReattach ? { CLAUDE_CONFIG_DIR: claudeConfigDir }
+                : switchesToNative ? { CODEX_HOME: codexHome } : {},
         });
         let launchedClaudeCredentialPath: string | undefined;
         if (homeSignInMove) {
@@ -22542,7 +22624,7 @@ describe('startDaemonSessionControlRuntime', () => {
             if (blockedPeer) expect(await launch(peer)).toBe(launchedClaudeCredentialPath);
         }
         let recoveredDuringAnswer: Awaited<ReturnType<typeof startRuntime>> | undefined;
-        const trackedSessions = new Map([[tracked.trackingKey, tracked]]);
+        const trackedSessions = new Map(stoppedSwitch ? [] : [[tracked.trackingKey, tracked]]);
         if (blockedPeer || readsAcrossPages) trackedSessions.set(peer.trackingKey, peer);
         const runtime = await startRuntime(trackedSessions, registry,
             deletedSibling || pinnedReattach || scenario === 'second move after reattachment' || piRecovery || hotApply || automaticSignInMove
@@ -22780,6 +22862,140 @@ describe('startDaemonSessionControlRuntime', () => {
             }
             const lifecycle = vi.mocked(startDaemonControlServer).mock.calls.at(-1)![0].handleConnectedServiceTurnLifecycle!;
             const inFlight = { sessionId, turnId: 'preceding-turn' };
+            if (manualLeavesShare || stoppedOwnToLent) {
+                const { createDaemonControlApp } = await vi.importActual<typeof import('../controlServer')>('../controlServer');
+                const { registerMachineRpcHandlers } = await import('@/api/machine/rpcHandlers');
+                const { createCliControlActionDeps } = await import('@/session/services/cliControlActionDeps');
+                const { createActionExecutor } = await import('@happier-dev/protocol/actions/actionExecutor');
+                const { SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1 } =
+                    await import('@happier-dev/protocol/actions/actionIds');
+                const handlers = vi.mocked(startDaemonControlServer).mock.calls.at(-1)![0];
+                const control = createDaemonControlApp({ ...handlers, controlToken: 'control' });
+                onTestFinished(() => control.close());
+                const address = new URL(await control.listen({ host: '127.0.0.1', port: 0 }));
+                const state = vi.spyOn(daemonPersistence, 'readDaemonState').mockResolvedValue({
+                    pid: process.pid, httpPort: Number(address.port), controlToken: 'control',
+                    startedAt: Date.now(), startedWithCliVersion: 'test',
+                });
+                onTestFinished(() => { state.mockRestore(); });
+                const machineId = 'machine-claude-hand-move';
+                const machine = new RpcHandlerManager({ scopePrefix: machineId, encryptionMode: 'plain',
+                    authorizeRequest: async () => ({ ok: true }) });
+                registerMachineRpcHandlers({ rpcHandlerManager: machine, handlers: {
+                    spawnSession: async () => { throw new Error('The Action must reach the running Session'); },
+                    stopSession: async () => false, requestShutdown() {},
+                } });
+                const deps = createCliControlActionDeps({ token: fixtureCredentials.token }, {
+                    callMachineAction: ({ machineId, method, request }) => machine.handleRequest({
+                        method: `${machineId}:${method}`, params: request,
+                        authorization: { kind: 'session.write', sessionId, authority: 'sessionOwner' },
+                        callerAuthority: 'present_user',
+                    }, undefined, 'authenticated_home_socket'),
+                    readServerFeaturesSnapshot: async () => undefined,
+                    resolveServerRequestHeaders: () => null,
+                    resolveTransportForSession: unexpected,
+                    withProjectHome: operation => operation(),
+                });
+                const cli = createActionExecutor(deps);
+                const notify = accountUsageControlTransport.notifyDaemonConnectedServiceTurnLifecycle;
+                pending.length = 0;
+                if (switchDuringAnswer) {
+                    pending.push('answer in progress');
+                    const first = await predecessor.consumer.waitForNextInput({ abortSignal: stopInput.signal });
+                    expect(first?.message).toBe('answer in progress');
+                    expect(await notify({ ...inFlight, event: 'task_started' }))
+                        .toMatchObject({ status: 'continue', turnCustody: { status: 'recorded' } });
+                    await sendCodexInput!(first!.message);
+                }
+                const account = switchesToNonmember ? accountB : accountA;
+                const lentPoolChoice = { v: 2 as const, bindingsByServiceId: {
+                    [serviceId]: { source: 'connected' as const, selection: 'group' as const, groupId },
+                } };
+                const choice = stoppedOwnToLent ? lentPoolChoice : switchesToNative ? { v: 2, bindingsByServiceId: {
+                    [serviceId]: { source: 'native' },
+                } } : pinnedBindings(account);
+                if (stoppedSwitch) {
+                    answerPlainAccountCurrentness();
+                    resetInMemoryAccountSettingsContextForTests();
+                    onTestFinished(resetInMemoryAccountSettingsContextForTests);
+                    getActiveAccountSettingsSnapshotMock.mockImplementation(() => getActiveAccountSettingsSnapshotActual.current?.() ?? null);
+                    setActiveAccountSettingsSnapshot({
+                        scopeKey: resolveAccountSettingsScopeKey({ token: fixtureCredentials.token }), source: 'network', settingsVersion: 1,
+                        loadedAtMs: 1, settings: AccountSettingsSchema.parse({}), settingsSecretsReadKeys: [], rawSettings: {},
+                    });
+                    updateSessionMetadataWithRetryMock.mockClear();
+                    if (stoppedOwnToLent) {
+                        const originalWrite = updateSessionMetadataWithRetryMock.getMockImplementation()!;
+                        updateSessionMetadataWithRetryMock.mockImplementation(async ({ updater }) => ({
+                            version: 2, metadata: stoppedMetadata = await updater(stoppedMetadata),
+                        }));
+                        onTestFinished(() => { updateSessionMetadataWithRetryMock.mockImplementation(originalWrite); });
+                    }
+                }
+                const switched = cli.execute(SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1, {
+                    sessionId, machineId, routing: { agentId: agent, selectedServiceId: serviceId, bindings: choice },
+                }, { surface: 'cli', authority: 'present_user' });
+                if (stoppedSwitch) {
+                    const result = await switched;
+                    if (missingRollout || guestSwitch) {
+                        expect(result, JSON.stringify(result)).toMatchObject({ ok: false,
+                            errorCode: 'provider_session_state_unavailable_for_resume',
+                            details: { diagnostics: { uxDiagnostic: {
+                                code: guestSwitch ? 'connected_service_materialization_identity_missing'
+                                    : 'provider_session_state_unavailable_for_resume',
+                            } } },
+                        });
+                        expect(updateSessionMetadataWithRetryMock).not.toHaveBeenCalled();
+                    } else {
+                        expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { ok: true, action: 'metadata_updated' } });
+                        const writes = await Promise.all(updateSessionMetadataWithRetryMock.mock.results.map(write => write.value));
+                        expect(writes).toContainEqual(expect.objectContaining({ metadata: expect.objectContaining({
+                            connectedServices: choice,
+                        }) }));
+                        if (stoppedOwnToLent) {
+                            const { requestInactiveSessionResume } = await import('@/session/services/requestInactiveSessionResume');
+                            pending.push('first message after reopen');
+                            await expect(requestInactiveSessionResume({
+                                credentials: fixtureCredentials, sessionId, requestId: 'stopped-pool-reopen',
+                                rawSession: sessionRecord(sessionId), metadata: stoppedMetadata,
+                                executionAuthority: 'present_user', spawnSession: runtime.spawnSession,
+                            })).resolves.toEqual({ ok: true });
+                            expect(vendor.mock.calls).toEqual([[sharedCredential.resourceId, 'first message after reopen']]);
+                        }
+                    }
+                    return;
+                }
+                pending.push('first waiting message', 'second waiting message');
+                if (switchDuringAnswer) {
+                    expect(await switched).toMatchObject({ ok: true, result: { ok: true, action: 'restart_requested' } });
+                    expect(runnerLive).toBe(true);
+                    await finishCodexAnswer!();
+                    expect(await notify({ ...inFlight, event: 'assistant_message_end', terminalStatus: 'completed' }))
+                        .toMatchObject({ status: 'continue' });
+                    predecessor.consumer.releaseInputBatch();
+                }
+                const retired = exit.promise.then(() => 'runner exited');
+                expect(await Promise.race([
+                    retired, switchDuringAnswer ? manualRefusal.promise : switched,
+                ])).toBe('runner exited');
+                await runtime.onChildExited(tracked.pid, { reason: 'process-exited', code: null, signal: 'SIGTERM' });
+                expect(await switched).toMatchObject({ ok: true, result: { ok: true, action: 'restart_requested' } });
+                expect(await replacementInput.promise).toBe(true);
+                expect(spawn).toHaveBeenCalledOnce();
+                if (switchesToNative) {
+                    expect(replacements[0]?.observedRespawnVendorResumeId).toEqual({
+                        agentTargetKey: 'agent:happier.agent.codex/codex', value: codexResumeId,
+                    });
+                }
+                expect(vendor.mock.calls).toEqual([
+                    ...(switchDuringAnswer ? [[sharedCredential.resourceId, 'answer in progress']] : []),
+                    [switchesToNative ? 'agent-sign-in' : account, 'first waiting message'],
+                    [switchesToNative ? 'agent-sign-in' : account, 'second waiting message'],
+                ]);
+                expect(codexLogins).toEqual([]);
+                expect(pending).toEqual([]);
+                return;
+            }
             if (crossesSharedAccount) {
                 resetInMemoryAccountSettingsContextForTests();
                 onTestFinished(resetInMemoryAccountSettingsContextForTests);

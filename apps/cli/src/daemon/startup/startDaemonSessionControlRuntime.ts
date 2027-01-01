@@ -690,7 +690,7 @@ import { keepOpenedModel, startedOnManagedModel, type SharedSessionModelRef } fr
 import { prepareRunnerProviderTransition } from '../spawn/prepareRunnerProviderTransition';
 import { admitDaemonConnectedServices } from '../spawn/prepareDaemonConnectedServices';
 import { prepareDaemonProviderLaunch } from '../spawn/prepareDaemonProviderLaunch';
-import { resolveSessionModelSelectionFromMetadata } from '@happier-dev/agents/session/state/metadataReaders';
+import { readSessionModelSelectionV2FromMetadata, resolveSessionModelSelectionFromMetadata } from '@happier-dev/agents/session/state/metadataReaders';
 import { SessionModelSelectionResolutionError } from '@happier-dev/protocol/providers/model-selection';
 import { isSessionModelRefSourceBound, readSessionModelSelectionProviderConnectionId, type SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 import { normalizeDaemonBackendTargetV2Input } from '../backendTargetRouting';
@@ -2200,17 +2200,14 @@ export async function startDaemonSessionControlRuntime(
       }
     }
   };
-  const readTrackedNativeModelPool = async (tracked: TrackedSession, bindingsRaw: unknown) => {
-    const launch = tracked.spawnOptions;
-    const agentId = resolveTrackedSessionCatalogAgentId(tracked);
-    if (!launch || !agentId || readSessionRunnerDaemonLaunchRefusalV1(tracked.startedBy)) return null;
-    if (launch.modelSelection && isSessionModelRefSourceBound(launch.modelSelection.ref)) return null;
+  const readNativeModelPool = async (agentId: CatalogAgentId, bindingsRaw: unknown, selection?: SessionModelSelection | null) => {
+    if (selection && isSessionModelRefSourceBound(selection.ref)) return null;
     const bindings = ConnectedServicesBindingsIngressSchema.safeParse(bindingsRaw).data;
     if (!bindings) return null;
     const lease = await acquireDaemonPluginRuntimeRegistryLease();
     try {
       const pool = readNativeModelAuthSelection({
-        agentId, bindings, contributions: lease.registry.contributes, modelId: launch.modelSelection?.ref.modelId,
+        agentId, bindings, contributions: lease.registry.contributes, modelId: selection?.ref.modelId,
       });
       return pool?.kind === 'group' ? {
         agentId, serviceId: buildQualifiedPluginContributionKey(pool.service), groupId: pool.groupId,
@@ -2218,6 +2215,13 @@ export async function startDaemonSessionControlRuntime(
     } finally {
       await lease.release();
     }
+  };
+
+  const readTrackedNativeModelPool = async (tracked: TrackedSession, bindingsRaw: unknown) => {
+    const launch = tracked.spawnOptions;
+    const agentId = resolveTrackedSessionCatalogAgentId(tracked);
+    if (!launch || !agentId || readSessionRunnerDaemonLaunchRefusalV1(tracked.startedBy)) return null;
+    return await readNativeModelPool(agentId, bindingsRaw, launch.modelSelection);
   };
 
   // Reattached children with a local credential need a revision fence before registration.
@@ -7376,6 +7380,8 @@ export async function startDaemonSessionControlRuntime(
             validateGroupMutationCurrentness: (currentness) =>
               validateConnectedServiceGroupMutationCurrentness(currentness, builderInput.sessionId),
           });
+          const ownMachine = accountContext?.bootstrap.allowNativeAccountCredentials
+            ?? !isSignedInOnAnotherAccountsMachine(sessionCredentials);
           // Reactive and proactive-quota auth-generation apply routes through
           // the FSM (hot-apply-in-place when eligible, else gated restart-resume with
           // reachability + deferral + mid-turn re-continue exactly once).
@@ -7392,8 +7398,7 @@ export async function startDaemonSessionControlRuntime(
                   currentMachineId: params.machineId,
                 });
               },
-              ownMachine: accountContext?.bootstrap.allowNativeAccountCredentials
-                ?? !isSignedInOnAnotherAccountsMachine(sessionCredentials),
+              ownMachine,
               api: sessionApi,
               qualifiedConnectedAccountApi:
                 accountContext?.qualifiedConnectedAccountApi ??
@@ -7438,6 +7443,7 @@ export async function startDaemonSessionControlRuntime(
                       inactiveCandidatePersistedSessionFile ?? null,
                   });
                 return await resolveSessionConnectedServiceSwitchContinuity({
+                  allowNativeAccountCredentials: ownMachine,
                   sessionId,
                   agentId: continuityAgentId,
                   serviceId,
@@ -19298,6 +19304,8 @@ export async function startDaemonSessionControlRuntime(
               };
             }
 
+            const ownMachine = accountContext?.bootstrap.allowNativeAccountCredentials
+              ?? !isSignedInOnAnotherAccountsMachine(sessionCredentials);
             // Manual auth switch routes through the FSM (reachability
             // gate at respawn, binding persistence, hot-apply-in-place when eligible).
             const result = await switchSessionConnectedServiceAuth({
@@ -19323,15 +19331,28 @@ export async function startDaemonSessionControlRuntime(
               sessionLaunchActivity: spawnRequestCoalescer,
               resolveInactiveSession: async ({ sessionId }) => {
                 await assertSessionAccountCurrent(sessionId, accountContext);
-                return await resolveInactiveConnectedServiceSessionContext({
+                const inactive = await resolveInactiveConnectedServiceSessionContext({
                   token: sessionCredentials.token,
                   credentials: sessionCredentials,
                   sessionId,
                   currentMachineId: params.machineId,
                 });
+                if (!inactive?.agentId) return inactive;
+                const { agentId } = inactive;
+                const selection = readSessionModelSelectionV2FromMetadata(inactive.metadata);
+                const resolveNativeModelPool = (bindings: ConnectedServiceBindingsV2) =>
+                  readNativeModelPool(agentId, bindings, selection);
+                const accepted = inactive.acceptedTeamCredentialBinding;
+                return {
+                  ...inactive,
+                  resolveNativeModelPool,
+                  ...(accepted?.slot.kind === 'provider_model'
+                    && accepted.resourceId !== null && accepted.deliveryMode === 'brokered'
+                    ? { brokeredModelPool: await resolveNativeModelPool(inactive.connectedServices) }
+                    : {}),
+                };
               },
-              ownMachine: accountContext?.bootstrap.allowNativeAccountCredentials
-                ?? !isSignedInOnAnotherAccountsMachine(sessionCredentials),
+              ownMachine,
               api: sessionApi,
               qualifiedConnectedAccountApi:
                 accountContext?.qualifiedConnectedAccountApi ??
@@ -19375,6 +19396,7 @@ export async function startDaemonSessionControlRuntime(
                       inactiveCandidatePersistedSessionFile ?? null,
                   });
                 return await resolveSessionConnectedServiceSwitchContinuity({
+                  allowNativeAccountCredentials: ownMachine,
                   failedFirstLaunch,
                   sessionId,
                   agentId,
@@ -19391,6 +19413,7 @@ export async function startDaemonSessionControlRuntime(
                     : previousBindings,
                   toBindings: normalizedBindings,
                   accountSettings: readSessionSettings(),
+                  processEnv: params.processEnv,
                   targetMaterializedRoot:
                     continuityContext.targetMaterializedRoot,
                   targetMaterializedEnv: continuityContext.targetMaterializedEnv,
