@@ -5454,11 +5454,12 @@ describe('Studio tools on a brand-new Work', () => {
         const invoke = (id: string, value: JsonValue, surface: 'ui' | 'agent' = 'ui') => account.invokeAction(
             id, value, { surface, accountScope: { serverId: 'home', accountId } },
         );
-        const opened = await readRepoDesignEditor(invoke, ref, lifetime.signal);
+        const open = () => readRepoDesignEditor(invoke, ref, lifetime.signal);
+        const opened = await open();
         const read = async () => DesignRepoWorkReadResultSchema.parse(
             await invoke(DESIGN_ACTION_IDS.read, { ref, includeAssets: 'scene' }),
         );
-        return { ref, opened, read, invoke, editFrameFile, frameId, siblingId, copies };
+        return { ref, opened, open, read, invoke, editFrameFile, frameId, siblingId, copies };
     }
 
     const checkoutPictures = [
@@ -5537,6 +5538,66 @@ describe('Studio tools on a brand-new Work', () => {
         expect(save?.label).toBe('Save draft');
         await act(async () => save!.run());
         expect(await stored(siblingId)).toMatchObject({ text: 'Local checkout' });
+    });
+
+    it('retries the read after a committed checkout picture Undo', async () => {
+        const [bytes, replacement] = checkoutPictures;
+        const old = createDesignPackageAssetV1('image/png', bytes!);
+        const next = createDesignPackageAssetV1('image/png', replacement!);
+        const { ref, open, read, invoke, editFrameFile, frameId } = await checkoutStudioFixture(old);
+        const tree = importDesignHtml('<img data-node-id="photo" alt="Photo">');
+        const layer = tree.nodes[tree.roots[0]!]!;
+        if (layer.kind !== 'element') throw new Error('Expected a picture.');
+        layer.assetId = old.assetId;
+        await editFrameFile(frameId, tree);
+        const opened = await open();
+        const nodeId = opened.work.frames[frameId]!.layerTree.roots[0]!;
+        const status = vi.fn<DesignEditorMountInput['onStatus']>();
+        let receive!: Parameters<NonNullable<PluginUiHostApi['watchCurrentUiAction']>>[0];
+        let failRead = false;
+        let edits = 0;
+        let editOutcome: unknown;
+        const studio = await mountBlank({ opened, onStatus: status, executeAction: async (id, value) => {
+            if (id === 'discussion.list') return emptyDiscussions;
+            if (id === DESIGN_ACTION_IDS.edit) {
+                edits++;
+                const result = invoke(id, value);
+                void result.then(value => { editOutcome = value; }, error => { editOutcome = error; });
+                return result;
+            }
+            if (id === DESIGN_ACTION_IDS.read && failRead) {
+                failRead = false;
+                throw new PluginError({ code: 'network_error', message: 'Checkout could not be opened.' });
+            }
+            return invoke(id, value);
+        }, hostApi: { publishCurrentUiContext() {}, openSideChat: async () => {},
+            watchCurrentUiAction: async listener => { receive = listener; return { dispose() {} }; },
+        } });
+        const input = { ref, frameId, repoSaveBasis: opened.repoSaveBasis, expectedFrameRevision: opened.work.frames[frameId]!.frameRevision,
+            mutationId: 'agent-picture', operations: [{ op: 'set_asset', nodeId, assetId: next.assetId }],
+            image: { mime: next.mime, data: btoa(String.fromCharCode(...next.bytes)) } };
+        const result = await invoke(DESIGN_ACTION_IDS.edit, input, 'agent');
+        await act(async () => receive({ action: DESIGN_ACTION_IDS.edit, input, result: result! }));
+        await studio.settle();
+        const stored = async () => (await read()).work.frames[frameId]!.layerTree.nodes[nodeId];
+        const shown = () => (checkoutLayer(studio.host, frameId, `img[data-sc-layer="${nodeId}"]`) as HTMLImageElement).src;
+        const data = (asset: typeof old) => `data:image/png;base64,${btoa(String.fromCharCode(...asset.bytes))}`;
+        await vi.waitFor(() => expect(shown()).toBe(data(next)));
+        failRead = true;
+        await act(async () => studio.button('Undo').click());
+        await vi.waitFor(() => expect(editOutcome, JSON.stringify(status.mock.calls)).toBeDefined());
+        expect(editOutcome).toMatchObject({ frameRevision: expect.any(Number) });
+        expect(await stored()).toMatchObject({ assetId: old.assetId });
+        await vi.waitFor(() => expect(status.mock.lastCall?.[1]?.label).toBe('Retry'));
+        const retry = status.mock.lastCall?.[1];
+        expect(retry?.label).toBe('Retry');
+        await act(async () => retry!.run());
+        expect(edits).toBe(1);
+        expect(shown()).toBe(data(old));
+        await act(async () => studio.button('Redo').click());
+        await vi.waitFor(async () => expect(await stored()).toMatchObject({ assetId: next.assetId }));
+        await vi.waitFor(() => expect(shown()).toBe(data(next)));
+        expect(edits).toBe(2);
     });
 
     it('retries the checkout read after New page and then saves the waiting sibling edit', async () => {

@@ -4592,7 +4592,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   }
 
   async function adoptLayerWrite(frameId: string, result: unknown, allowLocked = false, draft?: LayerWriteDraft,
-    { replaying = draft?.replaying, cutoutNodeId = replaying?.entry.cutoutNodeId, agentTitle, observed, keepReopen }: Readonly<{
+    { replaying = draft?.replaying, cutoutNodeId = replaying?.entry.cutoutNodeId, agentTitle, observed, keepReopen = draft?.keepReopen }: Readonly<{
       replaying?: LayerWriteOptions['replaying']; cutoutNodeId?: string; agentTitle?: string; keepReopen?: KeepSaveReopen;
       observed?: Readonly<{ restore?: RestoreStep; derived?: DesignLayerHistoryEntry }> }> = {}) {
     if (!isRecord(result) || typeof result.frameRevision !== 'number') throw new Error(say('plugins.design.ui.theSavedLayerEditCould', 'The saved layer edit could not be read.'));
@@ -4654,14 +4654,13 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       if (!observed) {
         // Reopen to load IDs materialized by the Action before making its inverse available.
         const accepted = { frameId, frameRevision };
-        const reopenLayer = keepReopen ?? draft?.keepReopen;
-        if (reopenLayer) {
+        if (keepReopen) {
           const revision = readRevision(result);
           const finishReopen = async () => {
             await reopen(accepted, revision);
             return !stopped() && committed?.frames[frameId]?.frameRevision === frameRevision ? finish() : false;
           };
-          reopenLayer(async () => { await finishReopen(); });
+          keepReopen(async () => { await finishReopen(); });
           await adoptMutation(result);
           return finishReopen();
         }
