@@ -128,11 +128,16 @@
       "targets": [
         {
           "expr": "max by (job, instance) (runtime_event_loop_lag_seconds{job=~\"happier-api|happier-worker\",stat=\"max\"})",
-          "legendFormat": "{{job}} {{instance}}",
+          "legendFormat": "{{job}} {{instance}} max",
           "refId": "A"
+        },
+        {
+          "expr": "max by (job, instance) (runtime_event_loop_lag_seconds{job=~\"happier-api|happier-worker\",stat=\"p99\"})",
+          "legendFormat": "{{job}} {{instance}} p99",
+          "refId": "B"
         }
       ],
-      "title": "Max event loop lag by process",
+      "title": "Event loop lag per minute by process",
       "type": "timeseries"
     },
     {

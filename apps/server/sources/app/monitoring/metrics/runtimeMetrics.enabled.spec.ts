@@ -202,13 +202,43 @@ describe("runtime metric sampling demand", () => {
         }
     });
 
+    it("shows a block in its own minute to every reader, and not in the next minute", async () => {
+        vi.stubEnv("METRICS_ENABLED", "true");
+        vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+        try {
+            const { runtimeEventLoopLagSecondsGauge } = await import("./runtimeMetrics");
+            const sample = () => new Promise(resolve => setTimeout(resolve, 80));
+            const read = async () => Object.fromEntries((await runtimeEventLoopLagSecondsGauge.get()).values
+                .map(value => [value.labels.stat, value.value]));
+
+            await sample();
+            expect(await read()).toEqual({});
+            const blockedUntil = performance.now() + 200;
+            while (performance.now() < blockedUntil) { /* hold the thread */ }
+            await sample();
+            vi.advanceTimersByTime(60_000);
+            const blocked = await read();
+            expect(blocked.max).toBeGreaterThanOrEqual(0.19);
+            expect(blocked.p99).toBeGreaterThanOrEqual(0.19);
+            expect(blocked.mean).toBeLessThan(blocked.max!);
+            await sample();
+            expect(await read()).toEqual(blocked);
+
+            vi.advanceTimersByTime(60_000);
+            const quiet = await read();
+            expect(quiet.max).toBeGreaterThan(0);
+            expect(quiet.max).toBeLessThan(0.19);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
     it("samples for an enabled exporter and stops at shutdown", async () => {
         vi.stubEnv("METRICS_ENABLED", "true");
-        const { runtimeEventLoopLagSecondsGauge } = await import("./runtimeMetrics");
+        await import("./runtimeMetrics");
         expect(monitors).toHaveLength(1);
         await new Promise(resolve => setTimeout(resolve, 80));
-        const metric = await runtimeEventLoopLagSecondsGauge.get();
-        expect(metric.values.find(value => value.labels.stat === "max")?.value).toBeGreaterThan(0);
+        expect(monitors[0]!.count).toBeGreaterThan(0);
         const { initiateShutdown } = await import("@/utils/process/shutdown");
         await initiateShutdown("runtime-metrics-exporter-test");
         const samples = monitors[0]!.count;
