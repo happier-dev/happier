@@ -316,9 +316,6 @@ describe("Session starts after the Account's recovery key was rotated", () => {
                 accountSigningSecretKey: signing.secretKey, contentPublicKey: predecessor.publicKey,
             })),
         } });
-        const predecessorMachineId = randomUUID();
-        await db.machine.create({ data: { id: predecessorMachineId, accountId: account.id, active: false,
-            installationKeyIsPredecessor: true, metadata: "opaque-predecessor-metadata" } });
         const homeId = await getOrCreateServerIdentityId();
         const { binding, incumbentSignature, possessionSignature } = await createFirstAccountPqEnrollmentFromRecoverySecretV1({
             homeId, accountId: account.id, recoverySecret, randomBytes,
@@ -342,21 +339,25 @@ describe("Session starts after the Account's recovery key was rotated", () => {
         const token = await createAccountTokenForTests(account.id, { kind: "account", authority: "present_user" });
         const credentials = { token, encryption: { type: "dataKey", publicKey: predecessor.publicKey,
             machineKey: predecessor.secretKey } } as const;
-        const link = () => ensureExternalSessionLink({ credentials, machineId: predecessorMachineId,
-            agentId: "codex", remoteSessionId: "remote-before-enrollment", source: CODEX_SOURCE, directoryHint: harness.baseDir }, {
-            resolveExternalSessionProviderOps: async () => null,
-            resolveCurrentAgent: async () => ({ identity: { pluginId: "happier.agent.codex", localId: "codex" }, sourceKinds: ["codexHome"] }),
-            resolveSourceKeyOwner: async (_agentId, source) => ({ sourceKey: resolveExternalSessionsSourceKey(source),
-                resolveSourceKey: resolveExternalSessionsSourceKey,
-                resolvePersistedSourceKeys: resolveExternalSessionsSourceKeysForPersistedTagLookup }),
-        });
         await withAuthenticatedTestApp(app => {
             featuresRoutes(app);
             registerAccountEncryptionRoutes(app);
+            machinesRoutes(app);
             sessionRoutes(app);
             accessKeysRoutes(app);
             kvRoutes(app);
         }, async app => {
+            const predecessorMachine = await registerLegacyFullMachine(app, {
+                accountId: account.id, legacySecret: predecessor.secretKey,
+            });
+            const link = () => ensureExternalSessionLink({ credentials, machineId: predecessorMachine.payload.id,
+                agentId: "codex", remoteSessionId: "remote-before-enrollment", source: CODEX_SOURCE, directoryHint: harness.baseDir }, {
+                resolveExternalSessionProviderOps: async () => null,
+                resolveCurrentAgent: async () => ({ identity: { pluginId: "happier.agent.codex", localId: "codex" }, sourceKinds: ["codexHome"] }),
+                resolveSourceKeyOwner: async (_agentId, source) => ({ sourceKey: resolveExternalSessionsSourceKey(source),
+                    resolveSourceKey: resolveExternalSessionsSourceKey,
+                    resolvePersistedSourceKeys: resolveExternalSessionsSourceKeysForPersistedTagLookup }),
+            });
             const serverUrl = await app.listen({ host: "127.0.0.1", port: 0 });
             const create = (tag: string, layout: typeof released | typeof layoutOne, dataEncryptionKey: string | null) =>
                 app.inject({ method: "POST", url: "/v1/sessions",

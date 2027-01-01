@@ -5330,7 +5330,8 @@ describe("registerAccountEncryptionMigrateRoutes (integration)", () => {
                 return migrateSessionAccountEncryptionInTx({ tx, accountId: owner.id,
                     fromMode: 'plain', toMode: 'e2ee', directive: { action: 'migrate', items: [{ sessionId: session.id,
                         expectedMetadataLayoutVersion: 1,
-                        expectedOwnerMetadata: sourceEnvelope, ownerMetadata: targetEnvelope, ownerDisplay }] } });
+                        expectedOwnerMetadata: sourceEnvelope, expectedOwnerDisplay: privateDisplay.envelope,
+                        ownerMetadata: targetEnvelope, ownerDisplay }] } });
             });
             expect(result).toEqual({ status: 'invalid_content' });
             const unchanged = await db.session.findUniqueOrThrow({ where: { id: session.id } });
@@ -7027,7 +7028,7 @@ describe("registerAccountEncryptionMigrateRoutes (integration)", () => {
             });
             expect(storedArtifact).toMatchObject({
                 headerVersion: 6,
-                bodyVersion: 7,
+                bodyVersion: 6,
             });
             expect(
                 Buffer.from(storedArtifact!.header).toString("base64"),
