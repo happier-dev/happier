@@ -97,12 +97,12 @@ export function consumeBrokerRentalStart(store: Store, input: Readonly<{
     }).then(consumed => consumed ?? undefined);
 }
 
-type RentalAttempt = Pick<BrokerRentalRow, 'managed_id' | 'lease_id' | 'ends_at' | 'native_result'>
+type RentalAttempt = Pick<BrokerRentalRow, 'managed_id' | 'lease_id' | 'ends_at' | 'native_result' | 'gone'>
     & { hold_id: string | null; entry_index: number; digest: string; result: unknown };
 
 export async function readBrokerRentalAttempts(database: Pool | PoolClient, operationId: string) {
     const { rows } = await database.query<RentalAttempt>(`SELECT r.managed_id, r.lease_id, r.ends_at,
-        r.native_result, r.hold_id, r.entry_index, o.digest, o.result FROM broker_rental r
+        r.native_result, r.gone, r.hold_id, r.entry_index, o.digest, o.result FROM broker_rental r
         JOIN broker_operation o ON o.operation_id = r.start_operation_id
         WHERE r.press_operation_id = $1 OR (r.press_operation_id IS NULL AND r.start_operation_id = $1)
         ORDER BY r.entry_index`, [operationId]);
@@ -124,8 +124,7 @@ export function decideBrokerRentalRouting(attempts: readonly RentalAttempt[], in
         // After settlement the same hold can be extended. Its replay only returns the admitted answer.
         return { kind: 'replay', result: pinned.result } as const;
     }
-    const last = attempts.at(-1)!;
-    if (!pinned && entryIndex === last.entry_index + 1 && last.native_result?.kind === 'rejected' && last.result) {
+    if (attempts.length === 1 && entryIndex > first.entry_index && first.native_result?.kind === 'rejected' && first.gone && first.result) {
         return { kind: 'new' } as const;
     }
     return { kind: 'routing-mismatch', firstResult: first.result } as const;

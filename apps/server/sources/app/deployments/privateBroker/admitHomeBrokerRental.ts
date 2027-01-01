@@ -9,7 +9,7 @@ import { reportHostedPresetProviderAbsence } from '@/app/machines/managed/hosted
 import { ManagedMachineError } from '@/app/machines/managed/managedRows';
 import { reportRefusedComputeSpendingLimit } from '@/app/sandboxes/computeNotices';
 import { BROKER_RENTAL_LEASE_KIND, matchesSignedBrokerRentalTerms, readBrokerRentalLeaseResource, readTeamComputeProviderSlotsInTx, readTerminalRentalRefusal } from '@/app/sandboxes/homeComputeProviderStorage';
-import { loadHomeCompute, requireHomeComputerStartInTx, reserveHomeComputerInTx } from '@/app/sandboxes/homeComputeProviders';
+import { loadHomeCompute, planHomeComputerStartInTx, reserveHomeComputerInTx } from '@/app/sandboxes/homeComputeProviders';
 import { SandboxCreditError, sandboxReserveTx, settleLoadedHostedSandboxLeaseInTx } from '@/app/sandboxes/sandboxLedger';
 import { db } from '@/storage/db';
 import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
@@ -45,74 +45,99 @@ export async function routeHomeBrokerRentalHold(
     const changed = entries.findIndex((pin, index) => !offered[index] && allEntries.some(entry =>
         entry.id === pin.providerId && entry.broker && !entry.broker.withdrawn
         && !matchesSignedBrokerRentalTerms(entry, pin.entryDigest)));
-    let nextIndex: number | undefined;
-    while (!signal.aborted) {
-        const hold = await admitRoute(nextIndex);
+    if (signal.aborted) return { response: { status: 503, body: brokerUnavailable() }, hold: undefined, provider: undefined };
+    const admitted = await inTx(async tx => {
+        const previous = await readHolds(tx);
+        const replay = lastHold(previous);
+        if (replay) return { hold: replay, usedFallback: previous.length > 1 };
+        if (changed >= 0) throw new ManagedMachineError('broker_rental_entry_changed');
+        const start = await plan(tx, entries);
+        if (start.kind !== 'ready') throw start.error;
+        return { hold: await reserve(tx, start), usedFallback: false };
+    }, sandboxReserveTx).catch(reportAdmissionRefusal);
+
+    const first = await submit(admitted.hold, !admitted.usedFallback);
+    if (!first.next || signal.aborted) return first.result;
+    return (await submit(first.next, false)).result;
+
+    function readHolds(tx: Tx) {
+        return tx.hostedSandboxLease.findMany({ where: { accountId, managedMachineId: { in: managedIds } } });
+    }
+
+    type Hold = Awaited<ReturnType<typeof readHolds>>[number];
+    function lastHold(previous: Hold[]) {
+        const id = managedIds.findLast(managedId => previous.some(lease => lease.managedMachineId === managedId));
+        return previous.find(lease => lease.managedMachineId === id);
+    }
+
+    async function submit(hold: Hold, allowFallback: boolean) {
         const index = managedIds.indexOf(hold.managedMachineId);
         const provider = entries[index];
         if (!provider || hold.provider !== provider.providerId) throw new ManagedMachineError('broker_operation_unavailable');
         const retainedRefusal = readTerminalRentalRefusal(hold.resource);
-        if (retainedRefusal) return { response: { status: 409, body: retainedRefusal }, hold, provider };
+        if (retainedRefusal) return { result: { response: { status: 409, body: retainedRefusal }, hold, provider } };
+
         const response = await callbacks.submit({
             entryDigest: provider.entryDigest, managedId: hold.managedMachineId, holdId: hold.fenceToken,
             lease: { id: hold.id, endsAt: hold.expiresAt.getTime() },
         });
+        const result = { response, hold, provider };
         const failure = ActionExecuteFailureSchema.safeParse(response.body).data;
         const details = failure?.details;
-        if (response.status !== 409 || !failure || !details || typeof details !== 'object') return { response, hold, provider };
+        if (response.status !== 409 || !failure || !details || typeof details !== 'object') return { result };
         const canTryNext = 'canTryNextEntry' in details && details.canTryNextEntry === true;
         const updateRequired = failure.errorCode === 'remote_cli_update_required'
             && 'definiteAbsence' in details && details.definiteAbsence === true;
-        if (!canTryNext && !updateRequired) return { response, hold, provider };
-        const tryNext = !updateRequired && offered[index + 1] !== undefined;
-        await inTx(async tx => {
-            const current = await tx.hostedSandboxLease.findUniqueOrThrow({ where: { id: hold.id } });
-            if (readTerminalRentalRefusal(current.resource)) return;
-            await settleLoadedHostedSandboxLeaseInTx(tx, current, { fenceToken: hold.fenceToken,
-                status: 'failed', endedAt: new Date(), confirmedAbsent: true }, { skipReadback: true });
-            if (!tryNext) {
-                await tx.hostedSandboxLease.update({ where: { id: hold.id },
-                    data: { resource: { terminalRefusal: StrictJsonValueSchema.parse(failure) } } });
-            }
-            await callbacks.onDefiniteAbsenceInTx(tx, hold.managedMachineId, { tryNext });
-        }, sandboxReserveTx);
-        if (!tryNext) return { response, hold, provider };
-        nextIndex = index + 1;
-    }
-    return { response: { status: 503, body: brokerUnavailable() } };
+        if (!canTryNext && !updateRequired) return { result };
 
-    function admitRoute(index: number | undefined) {
-        return inTx(async tx => {
-            const previous = await tx.hostedSandboxLease.findMany({ where: { accountId, managedMachineId: { in: managedIds } } });
-            const recorded = index === undefined ? managedIds.findLast(id => previous.some(lease => lease.managedMachineId === id)) : managedIds[index];
-            const replay = previous.find(lease => lease.managedMachineId === recorded);
-            const resumeIndex = replay?.status === 'failed' && !readTerminalRentalRefusal(replay.resource)
-                && offered[managedIds.indexOf(replay.managedMachineId) + 1] ? managedIds.indexOf(replay.managedMachineId) + 1 : undefined;
-            if (replay && resumeIndex === undefined) return replay;
-            const next = index ?? resumeIndex;
-            if (changed >= 0 && (next === undefined || next === changed)) throw new ManagedMachineError('broker_rental_entry_changed');
-            const candidates = (next === undefined ? entries : entries.slice(next, next + 1));
-            const homeProviders = candidates.flatMap(({ providerId }) => home.providers.filter(({ entry }) => entry.id === providerId));
-            const now = new Date();
-            const maxSeconds = retention.kind === 'run' ? Math.min(PRIVATE_PROVISION_BROKER_MAX_LEASE_SECONDS_V1,
-                Math.floor((retention.endsAt - now.getTime()) / 1000)) : PRIVATE_PROVISION_BROKER_MAX_LEASE_SECONDS_V1;
-            if (maxSeconds <= 0) throw new SandboxCreditError('lease_unavailable');
-            const start = await requireHomeComputerStartInTx(tx, { ...home, providers: homeProviders,
-                order: homeProviders.map(({ entry }) => entry.id) }, { ...funding, maxSeconds, encryptedStart: true,
-                accountId, mode: 'privateBroker', now,
-                rentalEntryDigests: new Map(candidates.map(({ providerId, entryDigest }) => [providerId, entryDigest])),
-                presetLaunchDigests: new Map(candidates.flatMap(pin => pin.presetLaunchDigest === undefined ? [] : [[pin.providerId, pin.presetLaunchDigest]])) });
-            const selected = entries.findIndex(pin => pin.providerId === start.provider.id);
-            const managedId = managedIds[selected]!;
-            await callbacks.admitInTx(tx, managedId);
-            const hold = await reserveHomeComputerInTx(tx, managedId, start);
-            return await tx.hostedSandboxLease.update({ where: { id: hold.id },
-                data: { resource: { kind: BROKER_RENTAL_LEASE_KIND, homeId, entryDigest: entries[selected]!.entryDigest,
-                    start: { operationId, entryIndex: selected } } } });
-        }, sandboxReserveTx).catch((error: unknown) => {
-            reportRefusedComputeSpendingLimit(homeId, error);
-            throw error;
-        });
+        const next = await inTx(async tx => {
+            const previous = await readHolds(tx);
+            const latest = lastHold(previous);
+            if (latest && latest.id !== hold.id) return latest;
+            const current = previous.find(lease => lease.id === hold.id);
+            if (!current || readTerminalRentalRefusal(current.resource)) return;
+            if (current.status !== 'failed') {
+                await settleLoadedHostedSandboxLeaseInTx(tx, current, { fenceToken: hold.fenceToken,
+                    status: 'failed', endedAt: new Date(), confirmedAbsent: true }, { skipReadback: true });
+            }
+            const later = entries.slice(index + 1);
+            const successor = allowFallback && !updateRequired && !signal.aborted && later.length
+                ? await plan(tx, later) : undefined;
+            if (successor?.kind === 'ready') {
+                await callbacks.onDefiniteAbsenceInTx(tx, hold.managedMachineId, { tryNext: true });
+                return reserve(tx, successor);
+            }
+            await tx.hostedSandboxLease.update({ where: { id: hold.id },
+                data: { resource: { terminalRefusal: StrictJsonValueSchema.parse(failure) } } });
+            await callbacks.onDefiniteAbsenceInTx(tx, hold.managedMachineId, { tryNext: false });
+        }, sandboxReserveTx).catch(reportAdmissionRefusal);
+        return { result, next };
+    }
+
+    async function plan(tx: Tx, candidates: typeof entries) {
+        const now = new Date();
+        const maxSeconds = retention.kind === 'run' ? Math.min(PRIVATE_PROVISION_BROKER_MAX_LEASE_SECONDS_V1,
+            Math.floor((retention.endsAt - now.getTime()) / 1000)) : PRIVATE_PROVISION_BROKER_MAX_LEASE_SECONDS_V1;
+        if (maxSeconds <= 0) return { kind: 'refused' as const, error: new SandboxCreditError('lease_unavailable') };
+        return planHomeComputerStartInTx(tx, home, { ...funding, maxSeconds, encryptedStart: true,
+            accountId, mode: 'privateBroker', now,
+            rentalEntryDigests: new Map(candidates.map(({ providerId, entryDigest }) => [providerId, entryDigest])),
+            presetLaunchDigests: new Map(candidates.flatMap(pin => pin.presetLaunchDigest === undefined ? [] : [[pin.providerId, pin.presetLaunchDigest]])) });
+    }
+
+    async function reserve(tx: Tx, start: Extract<Awaited<ReturnType<typeof plan>>, { kind: 'ready' }>) {
+        const selected = entries.findIndex(pin => pin.providerId === start.provider.id);
+        const managedId = managedIds[selected]!;
+        await callbacks.admitInTx(tx, managedId);
+        const hold = await reserveHomeComputerInTx(tx, managedId, start);
+        return tx.hostedSandboxLease.update({ where: { id: hold.id },
+            data: { resource: { kind: BROKER_RENTAL_LEASE_KIND, homeId, entryDigest: entries[selected]!.entryDigest,
+                start: { operationId, entryIndex: selected } } } });
+    }
+
+    function reportAdmissionRefusal(error: unknown): never {
+        reportRefusedComputeSpendingLimit(homeId, error);
+        throw error;
     }
 }
 

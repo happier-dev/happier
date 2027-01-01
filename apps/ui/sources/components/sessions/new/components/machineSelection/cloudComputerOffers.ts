@@ -107,8 +107,11 @@ export function buildCloudComputerOffers(params: Readonly<{
     if (sources.length === 0) return [...refusedTeams, ...refusedPresets];
     const countsHours = (source: CloudComputerSource) => source.availableMillicredits !== null && !cloudComputerPaidByTeamProviderOnly(source);
     const firstSize = sources.find(source => sizeOf(source));
-    if (firstSize && offer.encrypted && offer.encryptedStartReady !== true) return [{ ...base, mark: params.partsFor?.(sizeOf(firstSize)!).mark, id: `managed-machine:${homeId}:cloud`, title: t('cloudComputers.title'),
-        disabled: true, unavailableText: t('cloudComputers.encrypted', { home: homeName }) }, ...refusedTeams, ...refusedPresets];
+    if (firstSize && (offer.encryptedStartReady === false || (offer.encrypted && offer.encryptedStartReady !== true))) {
+        return [{ ...base, mark: params.partsFor?.(sizeOf(firstSize)!).mark, id: `managed-machine:${homeId}:cloud`, title: t('cloudComputers.title'),
+            disabled: true, unavailableText: offer.encrypted ? t('cloudComputers.encrypted', { home: homeName })
+                : t('session.startFailure.cause.provider_unavailable') }, ...refusedTeams, ...refusedPresets];
+    }
     const only = sources.length === 1;
     const runningOn = (source: CloudComputerSource) => (params.running ?? []).filter(computer => computer.teamId === source.team?.id);
     // The operator and encrypted-start disclosure belong to the offer group.

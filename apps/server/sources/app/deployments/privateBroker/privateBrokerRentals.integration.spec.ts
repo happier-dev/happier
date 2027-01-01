@@ -144,6 +144,8 @@ it('serializes the SSH repair refusal for an older rental at the Home route', as
 
 it.each([
     { title: 'lets a different encrypted Account rent on operator entries by press and by authorized repeating slot', failedState: null },
+    { title: 'orders one fallback when two later positions arrive together', failedState: null, fallbackCase: 'concurrent' },
+    { title: 'refuses a later position while absence is unconfirmed', failedState: null, fallbackCase: 'unconfirmed' },
     { title: 'lets a plain Account use automatic computer repair', failedState: null, plainRepair: true },
     { title: 'notifies the renter when automatic computer repair is refused by the Broker', failedState: null, refuseAutomatic: true },
     { title: 'lets a failed Boat rental (error) change key and be deleted', failedState: 'error' },
@@ -719,7 +721,7 @@ it.each([
         // This fixture reserves a Home hold before it submits the signed Team press.
         const homeHoldEnv = { ...process.env };
         const start = async (digest: string = entryDigest, renterAccount = renter, storageMs?: number, withdrawalPublicKey?: string,
-            status = 200, nextDigest?: string, explicit?: { digest: string; launch: BrokerRentalPresetLaunchV1 },
+            status = 200, nextDigest?: string | readonly string[], explicit?: { digest: string; launch: BrokerRentalPresetLaunchV1 },
             options: { providerId?: string; teamId?: string; plain?: boolean } = {}) => {
             const { providerId = 'operator-boat', teamId } = options;
             const operationId = randomUUID();
@@ -731,7 +733,7 @@ it.each([
                 resource: { kind: BROKER_RENTAL_LEASE_KIND, homeId, entryDigest: digest },
             } });
             const input = {
-                kind: 'rental-start', entries: [digest, ...(nextDigest ? [nextDigest] : [])].map(entryDigest => ({
+                kind: 'rental-start', entries: [digest, ...(typeof nextDigest === 'string' ? [nextDigest] : nextDigest ?? [])].map(entryDigest => ({
                     entryDigest, providerId, ...(explicit ? { presetLaunchDigest: explicit.digest } : {}),
                 })),
                 renterSigningPublicKey: renterAccount.publicKey,
@@ -752,6 +754,48 @@ it.each([
             expect(response.statusCode, response.body).toBe(status);
             return { response, payload, input: { ...input, lease: routing.lease }, managedId, operationId, answerKey };
         };
+        if ('fallbackCase' in testCase) {
+            const laterEntries = await Promise.all(['second', 'third'].map(position => enroll(1, `key-of-${position}`, operator, {
+                ...header, entryId: randomUUID(), ref: { ...header.ref, accountId: `${position}-boat` },
+            })));
+            provider.state.refusesCreate = { status: 402, code: 'billing_required' };
+            const first = await start(entryDigest, operator, undefined, undefined, 409, laterEntries);
+            provider.state.refusesCreate = undefined;
+            expect(first.response.json()).toMatchObject({ ok: false, details: { canTryNextEntry: true } });
+            expect(await rentalBinding(first.managedId)).toMatchObject({ gone: true });
+
+            const laterRequests = laterEntries.map((digest, index) => ({
+                ...first.payload,
+                rentalRouting: {
+                    ...first.payload.rentalRouting,
+                    entryDigest: digest,
+                    managedId: deriveHomeBrokerRentalManagedIdV1(homeId, operator.accountId, first.operationId, index + 1),
+                    holdId: randomUUID(),
+                    lease: { ...first.payload.rentalRouting.lease, id: randomUUID() },
+                },
+            }));
+            const providerOrders = () => provider.calls.filter(call => call === 'POST /api/v1/sandboxes').length;
+            const before = providerOrders();
+            if (testCase.fallbackCase === 'unconfirmed') {
+                // Keep the settled rejection and model a retained attempt whose absence was never confirmed.
+                await storage.database.query('UPDATE broker_rental SET gone = false WHERE managed_id = $1', [first.managedId]);
+                const response = await sendRoutedJob(laterRequests[0]!);
+                expect.soft(response.statusCode).toBe(409);
+                expect.soft(response.json()).toMatchObject({ ok: false, errorCode: 'broker_rental_routing_mismatch' });
+                expect(providerOrders() - before).toBe(0);
+                return;
+            }
+
+            const responses = await Promise.all(laterRequests.map(sendRoutedJob));
+            expect.soft(responses.map(response => response.statusCode).sort()).toEqual([200, 409]);
+            for (const [index, response] of responses.entries()) {
+                expect.soft(response.json()).toMatchObject(response.statusCode === 200
+                    ? { ok: true, result: { managedId: laterRequests[index]!.rentalRouting.managedId } }
+                    : { ok: false, errorCode: 'broker_rental_routing_mismatch' });
+            }
+            expect(providerOrders() - before).toBe(1);
+            return;
+        }
         if (signerChange) {
             const withNextKey = async (owner: typeof renter): Promise<typeof renter> => {
                 const seed = randomBytes(32);
@@ -1348,9 +1392,36 @@ it.each([
         const wrongManagedId = await useNext(rejected.payload, randomUUID());
         expect(wrongManagedId.status).toBe(403);
         expect(provider.calls).toHaveLength(callsBeforeWrongManagedId);
-        const fallback = await useNext(rejected.payload);
-        expect(await fallback.json()).toMatchObject({ ok: true });
+        const skipped = await enroll(1, 'key-of-skipped', operator, {
+            ...header, entryId: randomUUID(), ref: { ...header.ref, accountId: 'skipped-boat' },
+        });
+        provider.state.refusesCreate = { status: 402, code: 'billing_required' };
+        const ordered = await start(replacement, operator, undefined, undefined, 409, [skipped, nextEntry]);
+        provider.state.refusesCreate = undefined;
+        const laterId = deriveHomeBrokerRentalManagedIdV1(homeId, operator.accountId, ordered.operationId, 2);
+        const fallback = await useNext(ordered.payload, laterId);
+        expect(await fallback.json()).toMatchObject({ ok: true, result: { managedId: laterId } });
         expect(provider.state.created - beforeFallback).toBe(1);
+
+        provider.state.refusesCreate = { status: 402, code: 'billing_required' };
+        const twice = await start(replacement, operator, undefined, undefined, 409, [nextEntry, skipped]);
+        const nextId = deriveHomeBrokerRentalManagedIdV1(homeId, operator.accountId, twice.operationId, 1);
+        const fallbackRequest = { ...twice.payload, rentalRouting: { ...twice.payload.rentalRouting,
+            entryDigest: nextEntry, managedId: nextId, holdId: randomUUID(),
+            lease: { ...twice.payload.rentalRouting.lease, id: randomUUID() },
+        } };
+        const secondRefusal = await (await toBroker(BROKER_JOBS_PATH_V1, fallbackRequest)).json();
+        expect(secondRefusal).toMatchObject({ ok: false, details: { canTryNextEntry: true } });
+        const callsAfterFallback = provider.calls.length;
+        expect(await (await toBroker(BROKER_JOBS_PATH_V1, fallbackRequest)).json()).toEqual(secondRefusal);
+        const thirdId = deriveHomeBrokerRentalManagedIdV1(homeId, operator.accountId, twice.operationId, 2);
+        const third = await toBroker(BROKER_JOBS_PATH_V1, { ...fallbackRequest, rentalRouting: { ...fallbackRequest.rentalRouting,
+            entryDigest: skipped, managedId: thirdId, holdId: randomUUID(),
+            lease: { ...fallbackRequest.rentalRouting.lease, id: randomUUID() },
+        } });
+        expect(await third.json()).toMatchObject({ ok: false, errorCode: 'broker_rental_routing_mismatch' });
+        expect(provider.calls).toHaveLength(callsAfterFallback);
+        provider.state.refusesCreate = undefined;
 
         provider.state.losesCreate = 'after';
         const uncertain = await start(replacement, operator, undefined, undefined, 200, nextEntry);
