@@ -74,6 +74,10 @@ export type SessionAccessActionInputById = {
         maxUses?: number | undefined;
         isConsentRequired?: boolean | undefined;
         networkOff?: boolean | undefined;
+        updateSettings?: undefined | {
+            expiresAt?: null | number | undefined;
+            maxUses?: null | number | undefined;
+        };
         recipientAccountId?: string | undefined;
     } & {
         clientId?: string | undefined;
@@ -212,6 +216,7 @@ export type SessionAccessActionResultById = {
         networkOff?: boolean | undefined;
         keyDerivation?: 'fragment_v1' | 'legacy_token_v1' | undefined;
         viewerOrigin?: string | undefined;
+        addressRevision?: string | undefined;
     };
     readonly "session.public_link.create": {
         id: string;
@@ -223,7 +228,9 @@ export type SessionAccessActionResultById = {
         networkOff?: boolean | undefined;
         keyDerivation?: 'fragment_v1' | 'legacy_token_v1' | undefined;
         viewerOrigin?: string | undefined;
+        addressRevision?: string | undefined;
         url?: string | undefined;
+        updated?: true | undefined;
     };
     readonly "session.public_link.remove": {
         changed: boolean;
