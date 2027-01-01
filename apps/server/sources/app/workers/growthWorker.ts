@@ -292,8 +292,8 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                         onCommitted: async () => {
                             const { projectSearchDecayNotice } = await import('@happier-dev/plugins-seo/hosted');
                             const notice = projectSearchDecayNotice(claim.siteId, result.decay);
-                            if (notice) await deliverGrowthNotice(claim.requesterAccountId, claim.runId, signal, notice);
-                            if (result.decay?.kind === 'unavailable' && !signal.aborted) {
+                            if (notice) await deliverGrowthNotice(claim.requesterAccountId, claim.runId, controller.signal, notice);
+                            if (result.decay?.kind === 'unavailable' && !controller.signal.aborted) {
                                 warn({ module: 'growth-worker', runId: claim.runId, errorCode: result.decay.code },
                                     'Could not compare finalized Search Console clicks');
                             }

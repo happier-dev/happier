@@ -263,6 +263,13 @@ export async function executeClaimedRun(params: {
     params.signal?.addEventListener('abort', abortFromWorker, { once: true });
   }
   const isCurrent = () => !executionController.signal.aborted;
+  const workflowCustodyResult = (result: WorkflowClaimCoordinationResult): ExecuteClaimedRunResult => ({
+    // Renewal can be refused after the same claim's terminal write. The
+    // worker's own cancellation still transfers custody to recovery.
+    custodySettled: !params.signal?.aborted
+      && isCleanlySettledWorkflowCoordinationResult(result)
+      && (isCurrent() || result.settledTerminalCustody === true),
+  });
   const claimedAutomationId = claimed.run.automationId;
   const scopedStart = Boolean(claimed.pressedWorkflowStart || claimed.keptStart);
   const settleScopedStart = async (result: WorkflowClaimCoordinationResult) => {
@@ -356,7 +363,7 @@ export async function executeClaimedRun(params: {
         });
         if (scopedStart) await settleScopedStart(result);
         else await settleUninitializedRun(result);
-        return { custodySettled: isCurrent() && isCleanlySettledWorkflowCoordinationResult(result) };
+        return workflowCustodyResult(result);
       }
       if (!scopedStart && params.finishOwnCreationSetup && mayOweCreationSetup(claimed)) {
         const failure = await params.finishOwnCreationSetup(claimed.run.id, executionController.signal);
@@ -383,7 +390,7 @@ export async function executeClaimedRun(params: {
         });
         if (scopedStart) {
           await settleScopedStart(result);
-          return { custodySettled: isCurrent() && isCleanlySettledWorkflowCoordinationResult(result) };
+          return workflowCustodyResult(result);
         }
         await settleUninitializedRun(result);
         const spendingLimitDisposition = readWorkflowSpendingLimitDisposition(result);
@@ -432,7 +439,7 @@ export async function executeClaimedRun(params: {
             errorMessage: `${result.message ?? refusalMessage}${result.blockId === undefined ? '' : ` (block ${result.blockId})`}`,
           });
         }
-        return { custodySettled: isCurrent() && isCleanlySettledWorkflowCoordinationResult(result) };
+        return workflowCustodyResult(result);
       };
       if (claimed.run.recipeKind === 'action-v1') {
         const encryption = await resolveMatchingAutomationCurrentness({

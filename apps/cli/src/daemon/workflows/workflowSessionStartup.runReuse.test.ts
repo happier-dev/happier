@@ -1124,7 +1124,7 @@ describe('workflowSessionStartup Run-claim harness & /v1/features reuse', () => 
       expectedRevision: 0,
       accountCurrentness: encryptionWitness,
     }));
-    expect(outcome).toEqual({ state: 'succeeded' });
+    expect(outcome).toMatchObject({ state: 'succeeded' });
     expect(createdSessions).toBe(2);
     const audience = sharedWith ? [{ kind: 'team', teamId: sharedWith }] : null;
     expect(sharedWithTeams).toEqual([audience, audience]);

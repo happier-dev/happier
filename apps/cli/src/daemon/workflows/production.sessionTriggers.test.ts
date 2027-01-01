@@ -1802,7 +1802,7 @@ describe('scoped workflow claim admission', () => {
         const outcome = await runWithServerHttpBaseUrl(homeUrl, () => execute({
           runId, attempt: 0, expectedRevision: 0, accountCurrentness: witness, acceptedEnvelope,
         }));
-        expect(outcome).toEqual({ state: 'succeeded' });
+        expect(outcome).toMatchObject({ state: 'succeeded' });
         await expect(lstat(join(controller, '.dev'))).rejects.toMatchObject({ code: 'ENOENT' });
         const created = await readdir(join(guest, '.dev', 'worktree'));
         expect(created).toHaveLength(1);

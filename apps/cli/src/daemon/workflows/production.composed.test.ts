@@ -3722,7 +3722,7 @@ describe('production workflow coordinator', () => {
       const continueRun = event === 'restart' ? createCoordinator() : first;
       await expect(continueRun({ ...claim, expectedRevision: boundary.run().revision,
         ...(event === 'pause' ? { workflowResumeRequestedRevision: boundary.run().revision } : {}) }))
-        .resolves.toEqual({ state: 'succeeded' });
+        .resolves.toMatchObject({ state: 'succeeded' });
       expect(installations).toEqual([runId]);
       expect(workspaces).toEqual([guest]);
       expect(starts).toBe(event === 'agent' ? 1 : 0);
@@ -6251,7 +6251,7 @@ describe('production workflow coordinator', () => {
       workspaceScm: { inspectLocation: async () => null, verifyRecordedWorkspace: async () => 'available' },
     });
     await expect(coordinate({ runId, attempt: 0, expectedRevision: storage.run().revision, acceptedEnvelope, accountCurrentness }))
-      .resolves.toEqual({ state: 'succeeded' });
+      .resolves.toMatchObject({ state: 'succeeded' });
     const steps = storage.rows().flatMap(({ index, contentEnvelope }) => {
       const row = openWorkflowProgressStoredEnvelopeV1({ mode: 'plain', envelope: parseWorkflowStoredContentEnvelopeV1(contentEnvelope),
         binding: { v: 1, purpose: 'invocation_progress', accountId, runId, recordId: index.id,
@@ -6646,7 +6646,7 @@ describe('production workflow coordinator', () => {
       workspaceScm: { inspectLocation: async () => null, verifyRecordedWorkspace: async () => 'available' },
     });
     await expect(coordinate({ runId, attempt: 0, expectedRevision: 0, acceptedEnvelope, accountCurrentness }))
-      .resolves.toEqual({ state: 'succeeded' });
+      .resolves.toMatchObject({ state: 'succeeded' });
     expect(sent.map(request => request.sessionId)).toEqual([sessionId, sessionId]);
     expect(sent.map(request => request.text.includes('only these tools: Read'))).toEqual([kind === 'fresh', kind === 'fresh']);
   });
@@ -6830,7 +6830,7 @@ describe('production workflow coordinator', () => {
       });
       await expect(coordinate({ runId, attempt: 0, expectedRevision: 0, acceptedEnvelope,
         scopeSessionId: callerOriginId, accountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null },
-      })).resolves.toEqual({ state: 'succeeded' });
+      })).resolves.toMatchObject({ state: 'succeeded' });
       expect(sentInputs).toHaveLength(2);
       const capturedContexts = sentInputs.map(readPromptContext);
       expect(capturedContexts).toMatchObject([

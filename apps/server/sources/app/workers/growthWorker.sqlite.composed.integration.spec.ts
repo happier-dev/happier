@@ -73,7 +73,7 @@ import { createAccountTokenForTests, createLightSqliteHarness, type LightSqliteH
 import { isVerifiedCloudGrowthJobKind, selectVerifiedCloudGrowthJob } from '@/app/growth/verifiedCloudGrowthJobs';
 import { runAutomationNow } from '@/app/automations/automationCrudService';
 import { runAutomationScheduleWorkerPass } from '@/app/automations/automationScheduleWorker';
-import { claimNextCloudAutomationRun, settleCloudAutomationRun, startCloudAutomationRun } from '@/app/automations/automationCloudClaimService';
+import { CLOUD_AUTOMATION_LEASE_MS, claimNextCloudAutomationRun, settleCloudAutomationRun, startCloudAutomationRun } from '@/app/automations/automationCloudClaimService';
 import { reconcileStoppedCloudSeoCrawlPages, recordCloudSeoCrawlPageProgress,
     reserveCloudGrowthOccurrenceUsage } from '@/app/automations/automationCloudGrowthUsage';
 import { createProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
@@ -1276,8 +1276,13 @@ describe('Growth worker SQLite execution', () => {
         expect(await usage(owner.id, 'growth_crawl_pages')).toMatchObject({ reserved: 3, settled: 0 });
     });
 
-    it.each(['current', 'cancelled', 'replaced'] as const)('settles only the current Cloud GSC attempt (%s)', async scenario => {
-        if (scenario !== 'current') {
+    it.each(['current', 'cancelled', 'replaced', 'refusal before commit reply', 'refusal after notice commit',
+      'shutdown after commit'] as const)(
+      'settles only the current Cloud GSC attempt (%s)', async scenario => {
+        const staleAttempt = scenario === 'cancelled' || scenario === 'replaced';
+        const refusesRenewal = scenario === 'refusal before commit reply' || scenario === 'refusal after notice commit';
+        const holdCommitReply = refusesRenewal || scenario === 'shutdown after commit';
+        if (staleAttempt) {
             await worker.stop();
             worker = execution.startGrowthWorker({ env: { ...env, HAPPIER_GROWTH_WORKER_CONCURRENCY: '1' } });
         }
@@ -1324,7 +1329,7 @@ describe('Growth worker SQLite execution', () => {
                 dimensions: string[]; startDate: string; endDate: string;
             };
             if (body.dimensions[0] === 'date' && body.startDate === date(-55)) {
-                if (scenario !== 'current') {
+                if (staleAttempt) {
                     reachedProvider.resolve();
                     await releaseProvider.promise;
                 }
@@ -1353,6 +1358,42 @@ describe('Growth worker SQLite execution', () => {
                     scheduledAt: due, nextRunAt: due } },
             } });
         const admitted = await create('Requester GSC', ownedSecret);
+        const committed = deferred<void>();
+        const releaseCommitReply = deferred<void>();
+        const heartbeatReply = deferred<number>();
+        const notices = () => db.artifact.findMany({ where: { accountId: { in: [requester.id, otherAccount.id] } },
+            select: { accountId: true, kind: true } }).then(rows => rows.filter(row =>
+                decodeArtifactKindV1(row.kind).kindHint === ACCOUNT_NOTICE_ARTIFACT_KIND_V1).map(row => row.accountId));
+        if (holdCommitReply) {
+            // Hold the real SQLite reply while the worker renews through the ordinary database client.
+            const transaction = db.$transaction;
+            let growthCommitted = false;
+            db.$transaction = (async (input: Parameters<typeof transaction>[0], options?: Parameters<typeof transaction>[1]) => {
+                const result = await transaction(input, options);
+                const reply = typeof result === 'object' && result !== null && 'result' in result ? result.result : undefined;
+                const holdReply = scenario === 'refusal after notice commit'
+                    ? growthCommitted && typeof reply === 'string' && reply !== 'growth_committed'
+                    : reply === 'growth_committed';
+                if (reply === 'growth_committed') growthCommitted = true;
+                if (holdReply) {
+                    committed.resolve();
+                    await releaseCommitReply.promise;
+                }
+                return result;
+            }) as typeof transaction;
+            onTestFinished(() => { db.$transaction = transaction; });
+        }
+        if (refusesRenewal) {
+            vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+            const updateMany = db.automationRun.updateMany.bind(db.automationRun);
+            vi.spyOn(db.automationRun, 'updateMany').mockImplementation(input => {
+                const operation = updateMany(input);
+                if (Object.keys(input.data).length === 1 && input.data.leaseExpiresAt instanceof Date) {
+                    void operation.then(result => { heartbeatReply.resolve(result.count); }, heartbeatReply.reject);
+                }
+                return operation;
+            });
+        }
         expect(requester.id).not.toBe(otherAccount.id);
         expect(await db.machine.count({ where: { accountId: requester.id } })).toBe(0);
         expect(await runAutomationScheduleWorkerPass({ now: new Date() })).toMatchObject({ failed: false, progressed: true });
@@ -1360,7 +1401,7 @@ describe('Growth worker SQLite execution', () => {
             select: { id: true, cloudGrowthTarget: true, assignments: { select: { machineId: true } } } });
         expect(run.assignments).toEqual([]);
         expect(run.cloudGrowthTarget).toMatchObject({ secret: ownedSecret });
-        if (scenario !== 'current') {
+        if (staleAttempt) {
             try {
                 await reachedProvider.promise;
                 if (scenario === 'cancelled') {
@@ -1395,6 +1436,28 @@ describe('Growth worker SQLite execution', () => {
             }
             return;
         }
+        if (holdCommitReply) {
+            let shutdown: Promise<void> | undefined;
+            try {
+                await committed.promise;
+                expect(await db.automationRun.findUniqueOrThrow({ where: { id: run.id } })).toMatchObject({ state: 'succeeded' });
+                expect(await notices()).toEqual(scenario === 'refusal after notice commit' ? [requester.id] : []);
+                if (refusesRenewal) {
+                    await vi.advanceTimersByTimeAsync(CLOUD_AUTOMATION_LEASE_MS / 2);
+                    expect(await heartbeatReply.promise).toBe(0);
+                    await new Promise<void>(resolve => setImmediate(resolve));
+                } else {
+                    shutdown = worker.stop();
+                }
+            } finally {
+                releaseCommitReply.resolve();
+            }
+            if (shutdown) {
+                await shutdown;
+                expect(await notices()).toEqual([]);
+                return;
+            }
+        }
         await vi.waitFor(async () => expect(await db.automationRun.findUniqueOrThrow({ where: { id: run.id },
             select: { state: true, errorCode: true } })).toEqual({ state: 'succeeded', errorCode: null }), { timeout: 3_000 });
         expect((await store.readSiteRow(siteId, 'site', 'gsc-sync-state:sc-domain:example.com'))?.value)
@@ -1408,11 +1471,9 @@ describe('Growth worker SQLite execution', () => {
             value: { syncedAt: expect.any(Number) },
         }]);
         expect(await db.accountChange.count({ where: { accountId: requester.id, kind: 'pluginDomain' } })).toBe(1);
-        const notices = () => db.artifact.findMany({ where: { accountId: { in: [requester.id, otherAccount.id] } },
-            select: { accountId: true, kind: true } }).then(rows => rows.filter(row =>
-                decodeArtifactKindV1(row.kind).kindHint === ACCOUNT_NOTICE_ARTIFACT_KIND_V1).map(row => row.accountId));
         await vi.waitFor(async () => expect(await notices()).toEqual([requester.id]));
         expect(fetch).toHaveBeenCalledTimes(6);
+        if (holdCommitReply) return;
         const refused = await create('Foreign GSC', foreignSecret);
         expect(await runAutomationScheduleWorkerPass({ now: new Date() })).toMatchObject({ failed: false, progressed: true });
         await vi.waitFor(async () => expect(await db.automationRun.findFirstOrThrow({ where: { automationId: refused.id },

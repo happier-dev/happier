@@ -2923,7 +2923,10 @@ export type WorkflowClaimFollowUps = Readonly<{ followUps?: Promise<void> }>;
 export type WorkflowClaimCoordinationResult = (WorkflowCoordinatorResult | WorkflowTriggerAdmissionRefusal | WorkflowSpendingLimitAdmissionRefusal
   | Readonly<{ state: 'failed'; reason: string; preInitializationFailure: true }>
   | Readonly<{ state: 'failed'; reason: 'recipient_key_unavailable'; preInitializationFailure: true;
-      recipientReason: AccountRecipientKeyUnavailableError['reason'] }>) & WorkflowClaimFollowUps;
+      recipientReason: AccountRecipientKeyUnavailableError['reason'] }>) & WorkflowClaimFollowUps & Readonly<{
+  /** Home acknowledged this claim's terminal transition with Workflow custody settled. */
+  settledTerminalCustody?: true;
+}>;
 
 function refuseWorkflowTriggerAdmission(reason: string, blockId?: string): WorkflowTriggerAdmissionRefusal {
   return { state: 'failed', reason, ...(blockId === undefined ? {} : { blockId }), admission: 'refused' };
@@ -6313,7 +6316,9 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
           }),
         } as const;
         let committed: WorkflowRunSummaryV1;
+        let reconciledLostReply = false;
         try {
+          claim.signal?.removeEventListener('abort', discardAnswerRecording);
           committed = WorkflowRunSummaryV1Reader.parse(await storage.execute(transition));
         } catch (error) {
           const snapshot = parseRunSnapshot(await storage.execute({ operation: 'get', runId: claim.runId }));
@@ -6338,6 +6343,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
               // The transition committed and only its response was lost. Rejoin
               // the exact durable bytes; never replay the mutation.
               committed = snapshot.run;
+              reconciledLostReply = true;
             } else if (snapshot.run.state === 'pause_requested') {
               // One control-aware CAS reconciliation is sufficient: either all
               // authored work completed and succeeds, or the paused boundary is
@@ -6352,7 +6358,9 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
           }
         }
         durableStore.applyParentTransition(committed, rootTerminal);
-        return { committed } as const;
+        const settledTerminalCustody = !reconciledLostReply && isTerminalAutomationRunStateV3(committed.state)
+          && committed.state !== 'cancelled' && committed.workflowCustodyState === 'settled';
+        return { committed, settledTerminalCustody } as const;
       });
       if (settlement.retrySnapshot) return await settleCoordinatorResult(result, settlement.retrySnapshot);
       const { committed } = settlement;
@@ -6360,14 +6368,15 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         const recording = answerRecording;
         answerRecording = undefined;
         try {
-          const publish = () => recording.finish(claim.signal);
+          const publish = () => recording.finish(claim.storageSignal);
           const outcome = runSandbox ? await runWithWorkspaceSourceDemand(runSandbox.source, publish) : await publish();
           const rootRow = await durableStore.readByLogicalInvocation(rootRecordId);
           if (rootRow) await durableStore.commitFact({ key: rootRow.key, lifecycle: rootRow.lifecycle, answerRecording: outcome });
         } catch { logger.warn('[workflows] Browser recording outcome could not be published.'); }
         finally { recording.dispose(); }
       }
-      return await handOverFinishedPublication(committed, result, durableStore);
+      const published = await handOverFinishedPublication(committed, result, durableStore);
+      return settlement.settledTerminalCustody ? { ...published, settledTerminalCustody: true } : published;
     }
   };
   return async (claim: WorkflowClaimForCoordination): Promise<WorkflowClaimCoordinationResult> => {

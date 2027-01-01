@@ -12,6 +12,9 @@ import { createBrowserDaemonControlBroker } from '@/daemon/browser/control/broke
 import { createBrowserDaemonControlRoutes } from '@/daemon/browser/control/routes';
 import { createBrowserDaemonFeatureGate } from '@/daemon/browser/featureGate';
 import { createBrowserRequestRulesOwner } from '@/daemon/browser/sidecar/requestRulesOwner';
+import { workflowBrowserSessionId } from './workflowBrowserPreparation';
+import { writeReviewedHar } from '@/daemon/browser/diagnostics/saveHar';
+import type { BrowserSidecarCdpEventNotification, BrowserSidecarContextCaptureSurface } from '@/daemon/browser/sidecar/controlAdapter';
 import { CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1, emptyConnectedAccountCatalogRecordV1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 import { WORKFLOW_RUN_STORAGE_HTTP_PATH } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { createWorkflowRunStorageClient } from './workflowRunStorageClient';
@@ -81,6 +84,7 @@ import {
   WorkflowStepSchema,
   openWorkflowAcceptedSnapshotStoredEnvelopeV1,
   openWorkflowCheckpointStoredEnvelopeV1,
+  openWorkflowFinalResultStoredEnvelopeV1,
   openWorkflowProgressSnapshotV1,
   materializeWorkflowAcceptedSnapshotV1,
   parseWorkflowStoredContentEnvelopeV1,
@@ -296,6 +300,7 @@ import { executeClaimedRun } from '@/daemon/automation/automationRunExecutor';
 import { startAutomationWorker } from '@/daemon/automation/automationWorker';
 import { startConnectedAutomationWorker } from '@/daemon/automation/automationWorker.testkit';
 import { createAutomationClaimClient } from '@/daemon/automation/automationClaimClient';
+import { createWorkflowRunCommittedNotificationHandler } from '@/notifications/activity/dispatchWorkflowRunUpdateNotification';
 import { reconcileWorkflowRequesterCredentialScope, retainWorkflowRequesterCredentials } from './requesterCustody';
 import { dispatchActionFromRpc } from '@/rpc/handlers/_actionDispatchAdapter';
 import { createWorkflowActionExecutor } from '@/session/actions/workflowActionExecutor';
@@ -495,6 +500,7 @@ function retainedConversationDefaults() {
 
 async function sealDirectAccepted(input: Readonly<{
   runId: string;
+  sourceArtifactId?: string;
   definition: WorkflowDefinitionV1;
   directory: string;
   machineId?: string;
@@ -530,7 +536,7 @@ async function sealDirectAccepted(input: Readonly<{
       },
     },
     context: {
-      source: { kind: 'inline' },
+      source: { kind: 'inline', ...(input.sourceArtifactId ? { sourceArtifactId: input.sourceArtifactId } : {}) },
       inputs: input.inputs ?? {},
       machineId: acceptedMachineId,
       executionTarget: { kind: 'session' },
@@ -4449,6 +4455,171 @@ describe('composed Workflow front door and claimed execution', () => {
     } finally { finish(); vi.useRealTimers(); }
   });
 
+  it.each([
+    { entry: 'executor', order: 'before' },
+    { entry: 'executor', order: 'after' },
+    { entry: 'worker', order: 'before' },
+    { entry: 'worker', order: 'after' },
+  ] as const)('settles the same Workflow claim through the $entry when renewal is refused $order the terminal answer', async ({ entry, order }) => {
+    vi.stubEnv('HAPPIER_AUTOMATION_HEARTBEAT_MS', '10');
+    onTestFinished(() => vi.unstubAllEnvs());
+    const directory = await projectDirectory();
+    const runId = randomUUID();
+    const definition: WorkflowDefinitionV1 = {
+      version: 1, inputs: [], defaults: retainedConversationDefaults(), blocks: [step('work')],
+      finalOutput: { kind: 'result', producer: { blockId: 'work', scope: { kind: 'current' } }, path: [] },
+    };
+    const acceptedEnvelope = await sealDirectAccepted({ runId, definition, directory, deliverResult: true });
+    const kit = createWorkflowRunStorageTestkit({ runId, machineId,
+      origin: { kind: 'direct', originSessionId: sessionId }, acceptedEnvelope });
+    const renewalStarted = Promise.withResolvers<void>();
+    const renewalMayReturn = Promise.withResolvers<void>();
+    const terminalCommitted = Promise.withResolvers<void>();
+    const terminalMayReturn = Promise.withResolvers<void>();
+    const noticeStarted = Promise.withResolvers<void>();
+    const noticeMayReturn = Promise.withResolvers<void>();
+    const coordinated = Promise.withResolvers<void>();
+    const recoveryRequests: unknown[] = [];
+    const storage: Pick<WorkflowRunStorageTestkit, 'execute'> = {
+      execute: async (operation, options) => {
+        if (operation.operation === 'recovery.list') {
+          if (operation.runId) recoveryRequests.push(operation.runId);
+          return { candidates: [] };
+        }
+        const response = await kit.execute(operation, options);
+        if (operation.operation === 'transition' && operation.state === 'succeeded') {
+          terminalCommitted.resolve();
+          if (order === 'before') await terminalMayReturn.promise;
+        }
+        return response;
+      },
+    };
+    const dispatch = vi.fn(async () => {
+      noticeStarted.resolve();
+      await noticeMayReturn.promise;
+    });
+    const sessionInput = sessionInputBoundary({}, { onObserve: async () => await renewalStarted.promise });
+    const coordinate = workflowDaemonProcess({ storage, sessionInput, directory, onCommittedTransition:
+      createWorkflowRunCommittedNotificationHandler({ dispatch }) });
+    const claimed = AutomationV3WorkerClaimResponseSchema.parse({ run: {
+      id: runId, automationId: null, attempt: 1, leaseExpiresAt: Date.now() + 120_000, revision: kit.run().revision,
+      recipeKind: 'workflow-v2', triggerRetired: false, origin: { kind: 'direct' }, triggerId: null,
+      workflowAcceptedSnapshotEnvelope: acceptedEnvelope,
+    }, automation: null, accountCurrentness: currentness });
+    let sentClaim = false;
+    vi.spyOn(axios, 'get').mockImplementation(async (url) => {
+      if (url.endsWith('/v3/automations/worker/assignments')) return { data: { assignments: [],
+        settings: { maxActiveRunsPerMachine: 1 } } };
+      if (url.endsWith('/v3/automations/worker/run-lifecycle')) return { data: { sources: [] } };
+      return await readSessionReadiness(url);
+    });
+    vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+      if (url.endsWith(`/runs/${runId}/heartbeat`)) {
+        renewalStarted.resolve();
+        await renewalMayReturn.promise;
+        expect(kit.run().state).toBe('succeeded');
+        throw Object.assign(new Error('Home refused renewal'), { isAxiosError: true,
+          response: { status: 404, data: { error: 'automation_run_not_found_or_not_claimed' } } });
+      }
+      if (!url.endsWith('/v3/automations/runs/claim')) return await writeSessionReadiness(url, body);
+      if (sentClaim) return { data: { run: null, automation: null, accountCurrentness: null } };
+      sentClaim = true;
+      return { data: claimed };
+    });
+    const recover = createWorkflowRunRecoveryReader({
+      accountId, machineId, storage,
+      resolveAccountEncryption: async () => ({ kind: 'available', witness: currentness }),
+      reconcileInvocation: async () => { throw new Error('A settled Run has no invocation to recover'); },
+    });
+    const worker = entry === 'worker' ? startConnectedAutomationWorker(startAutomationWorker, {
+      token: 'token', credentials: { token: 'token', encryption: null }, machineId,
+      coordinateWorkflowRun: async (claim) => {
+        const result = await coordinate(claim);
+        coordinated.resolve();
+        return result;
+      },
+      recoverWorkflowRuns: async (id, _requester, signal) => { await recover('control', signal, id); },
+    }) : undefined;
+    let execution: ReturnType<typeof executeClaimedRun> | undefined;
+    const flushResponses = () => new Promise<void>(resolve => setImmediate(resolve));
+    try {
+      if (worker) {
+        await worker.refreshAssignments();
+        worker.handleServerUpdate({ id: runId, seq: 1, createdAt: 1, body: {
+          t: 'automation-run-updated', runId, automationId: null, state: 'queued', scheduledAt: 1,
+          startedAt: null, finishedAt: null, updatedAt: 1, machineId: null, targetMachineId: machineId,
+        } });
+      } else {
+        const claimClient = createAutomationClaimClient({ token: 'token', createPublisherHeader: async () => null });
+        const payload = await claimClient.claimRun({ machineId, leaseDurationMs: 120_000 });
+        if (!payload.run) throw new Error('Expected the direct Run claim');
+        execution = executeClaimedRun({ machineId, claimClient, claimed: payload, heartbeatMs: 10,
+          leaseDurationMs: 120_000, coordinateWorkflowRun: coordinate });
+      }
+
+      await terminalCommitted.promise;
+      if (order === 'after') await noticeStarted.promise;
+      renewalMayReturn.resolve();
+      await flushResponses();
+      terminalMayReturn.resolve();
+      await noticeStarted.promise;
+      noticeMayReturn.resolve();
+      if (worker) {
+        await coordinated.promise;
+        await flushResponses();
+      }
+      const result = await execution;
+
+      expect(kit.run()).toMatchObject({ state: 'succeeded', workflowCustodyState: 'settled' });
+      expect(openWorkflowFinalResultStoredEnvelopeV1({ mode: 'plain',
+        binding: { v: 1, purpose: 'final_result', accountId, runId },
+        envelope: parseWorkflowStoredContentEnvelopeV1(kit.resultEnvelope()!),
+      })).toMatchObject({ kind: 'available' });
+      expect(sessionInput.enqueue).toHaveBeenCalledOnce();
+      expect(sessionInput.cancel).not.toHaveBeenCalled();
+      expect(dispatch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        event: { topic: 'workflow_run_update', runId, updateKind: 'completed' },
+      }));
+      if (worker) expect(recoveryRequests).toEqual([]);
+      else expect(result).toEqual({ custodySettled: true });
+    } finally {
+      renewalMayReturn.resolve();
+      terminalMayReturn.resolve();
+      noticeMayReturn.resolve();
+      await worker?.stop();
+    }
+  });
+
+  it('stops Workflow execution when Home refuses renewal before the terminal commit', async () => {
+    const directory = await projectDirectory();
+    const runId = randomUUID();
+    const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: retainedConversationDefaults(),
+      blocks: [step('active'), step('must-not-admit')] };
+    const acceptedEnvelope = await sealDirectAccepted({ runId, definition, directory });
+    const kit = createWorkflowRunStorageTestkit({ runId, machineId, origin: { kind: 'direct' }, acceptedEnvelope });
+    const inputStarted = Promise.withResolvers<void>();
+    const sessionInput = sessionInputBoundary();
+    sessionInput.observe.mockImplementationOnce(async ({ signal }) => {
+      inputStarted.resolve();
+      if (!signal?.aborted) await new Promise<void>(resolve => signal?.addEventListener('abort', () => resolve(), { once: true }));
+      return { ok: false, code: 'cancelled' };
+    });
+    const result = await executeClaimedRun({ machineId, heartbeatMs: 10, leaseDurationMs: 120_000,
+      claimClient: { heartbeatRun: async () => {
+        await inputStarted.promise;
+        expect(kit.run().state).toBe('running');
+        throw { response: { status: 404, data: { error: 'automation_run_not_found_or_not_claimed' } } };
+      }, failRun: async () => { throw new Error('An admitted direct Run cannot be failed through Automation settlement'); } },
+      coordinateWorkflowRun: workflowDaemonProcess({ storage: kit, sessionInput, directory }),
+      claimed: { protocol: 'v3', automation: null, accountCurrentness: currentness,
+        run: { id: runId, automationId: null, attempt: 1, leaseExpiresAt: Date.now() + 120_000, revision: kit.run().revision,
+          origin: { kind: 'direct' }, workflowAcceptedSnapshotEnvelope: acceptedEnvelope, triggerId: null } },
+    });
+    expect(result).toEqual({ custodySettled: false });
+    expect(sessionInput.enqueue.mock.calls.map(([request]) => leafLabel(request.text))).toEqual(['active']);
+    expect(kit.calls).not.toContainEqual(expect.objectContaining({ operation: 'transition', state: 'succeeded' }));
+  });
+
   it('propagates a pushed persisted Stop into the exact Session leaf once', async () => {
     const directory = await projectDirectory();
     const workerLifetime = new AbortController();
@@ -7450,6 +7621,122 @@ it.each(['inline', 'saved', 'suite', 'helper', 'open failure', 'late open'] as c
   expect(new Set(requests).size).toBe(requests.length);
 });
 
+it.each(['refusal before verdict reply', 'refusal after verdict reply', 'Stop', 'shutdown'] as const)(
+  'settles a retained answer recording with the Workflow verdict (%s)', async ordering => {
+    const directory = await projectDirectory();
+    const runId = randomUUID();
+    const childId = randomUUID();
+    const browserSessionId = workflowBrowserSessionId(runId, accountId);
+    const origin = 'http://localhost:43719';
+    const file = 'answers.har';
+    const definition: WorkflowDefinitionV1 = {
+      version: 1, purpose: 'suite', inputs: [], defaults: retainedConversationDefaults(), blocks: [
+        { kind: 'group', id: 'setup', purpose: 'setup', body: [{
+          kind: 'action', id: 'prepare', actionId: BROWSER_REQUEST_RULES_ACTION_IDS_V1.set, input: {
+            rules: { kind: 'literal', value: { v: 1, services: [{
+              id: 'outside', name: 'Outside', mode: 'passThrough', origins: [origin],
+              record: { file, expectedHash: 'absent' },
+            }] } },
+          },
+        }] },
+        { kind: 'workflow', id: 'member', workflowRef: childId, input: {}, onFailure: { then: 'continue' } },
+      ],
+    };
+    const acceptedEnvelope = await sealDirectAccepted({ runId, sourceArtifactId: randomUUID(), definition, directory,
+      readWorkflowDefinition: async ref => ref.kind === 'artifact' && ref.artifactId === childId ? {
+        sourceKey: childId, definitionId: childId, revision: { headerVersion: 1, bodyVersion: 1 },
+        definition: { version: 1, purpose: 'test', inputs: [], defaults: retainedConversationDefaults(), blocks: [step('request')] },
+      } : null,
+    });
+    const home = createWorkflowRunStorageTestkit({ runId, machineId, origin: { kind: 'direct' }, acceptedEnvelope });
+    const execution = new AbortController();
+    const worker = new AbortController();
+    const claimSignal = AbortSignal.any([execution.signal, worker.signal]);
+    const rules = createBrowserRequestRulesOwner({ isOpen: () => false, stop: async () => {} });
+    const control = createBrowserDaemonControlRoutes({
+      broker: createBrowserDaemonControlBroker(), requestRules: rules,
+      saveReviewedHar: (review, context) => {
+        expect(home.run().state).toBe('succeeded');
+        if (ordering === 'refusal after verdict reply') execution.abort();
+        if (ordering === 'shutdown') worker.abort();
+        return writeReviewedHar({ ...review, rootPath: directory, signal: context.signal });
+      },
+    });
+    const runtimeActionExecute = createBrowserDaemonRuntimeActionExecutor({
+      control, featureGate: { isEnabled: () => true, refresh: async () => {} },
+    });
+    const sessionInput = sessionInputBoundary({}, { onObserve: async () => {
+      const recording = rules.forBrowser(browserSessionId)?.recording;
+      if (!recording) throw new Error('Expected the setup action to retain an answer recording');
+      const page = { targetId: 'target', sessionId: 'cdp' };
+      let events: ((event: BrowserSidecarCdpEventNotification) => void) | undefined;
+      let beforeNavigation: Parameters<NonNullable<BrowserSidecarContextCaptureSurface['subscribeBeforeNavigation']>>[0] | undefined;
+      const capture = {
+        resolvePageHandle: () => null,
+        transport: { dispatchPageCommand: async () => ({ body: 'answer', base64Encoded: false }) },
+        subscribeViewLifecycle: () => () => {},
+        subscribeBeforeNavigation: (listener: NonNullable<typeof beforeNavigation>) => {
+          beforeNavigation = listener;
+          return () => { beforeNavigation = undefined; };
+        },
+        subscribeCdpEvents: (listener: NonNullable<typeof events>) => {
+          events = listener;
+          return () => { events = undefined; };
+        },
+      } satisfies BrowserSidecarContextCaptureSurface;
+      const close = await recording.har.attach({ capture, matches: url => new URL(url).origin === origin,
+        resolveInputControl: () => undefined });
+      await beforeNavigation?.({ browserSessionId, viewId: 'view' }, page, {});
+      events?.({ sessionId: page.sessionId, method: 'Network.requestWillBeSent', params: {
+        requestId: 'request', timestamp: 1, wallTime: 1, request: { url: origin + '/outside', method: 'GET' },
+      } });
+      events?.({ sessionId: page.sessionId, method: 'Network.responseReceived', params: {
+        requestId: 'request', response: { status: 200, headers: {} },
+      } });
+      events?.({ sessionId: page.sessionId, method: 'Network.loadingFinished', params: { requestId: 'request', timestamp: 2 } });
+      await close();
+      await recording.browserClosed(recording.har.count());
+    } });
+    const storage: Pick<WorkflowRunStorageTestkit, 'execute'> = {
+      execute: async (...args) => {
+        const [operation] = args;
+        if (operation.operation !== 'transition' || operation.state !== 'succeeded') return home.execute(...args);
+        expect(openRowProgress(home, rowFor(home, '$root')!).answerRecording).toMatchObject({ status: 'recording', count: 1 });
+        if (ordering === 'Stop') {
+          home.requestControl('cancelled');
+          execution.abort(WORKFLOW_CANCEL_REQUESTED_ABORT_REASON);
+        }
+        const verdict = await home.execute(...args);
+        if (ordering === 'refusal before verdict reply') {
+          expect(home.run().state).toBe('succeeded');
+          execution.abort();
+        }
+        return verdict;
+      },
+    };
+    const result = await workflowDaemonProcess({ directory, storage, sessionInput, action: {
+      executor: createActionExecutor({ ...createUnavailableActionTransportDeps(), runtimeActionExecute }),
+      buildContext: async execution => ({ ...buildWorkflowActionContext(execution), bypassApprovals: true }),
+      observeRun: async () => { throw new Error('Preparing a Browser does not launch a Run'); },
+    } })({ runId, attempt: 0, expectedRevision: home.run().revision, acceptedEnvelope, accountCurrentness: currentness,
+      signal: claimSignal, storageSignal: worker.signal });
+
+    const state = ordering === 'Stop' ? 'cancelled' : 'succeeded';
+    expect(result).toMatchObject({ state });
+    expect(home.run().state).toBe(state);
+    if (ordering === 'shutdown') expect(worker.signal.aborted).toBe(true);
+    const bytes = readFile(join(directory, file), 'utf8');
+    if (ordering === 'Stop' || ordering === 'shutdown') {
+      await expect(bytes).rejects.toMatchObject({ code: 'ENOENT' });
+    } else {
+      expect(JSON.parse(await bytes).log.entries).toHaveLength(1);
+      expect(openRowProgress(home, rowFor(home, '$root')!).answerRecording).toMatchObject({
+        status: 'saved', file, serviceId: 'outside', count: 1,
+      });
+    }
+  },
+);
+
 it.each(['mixed', 'setup only', 'loop', 'parallel', 'shared', 'thrown', 'standalone', 'reclaimed', 'cancelled', 'stopped'] as const)(
   'settles prepared Browser misses at the owning test boundary (%s)', async scenario => {
     const directory = await projectDirectory();
@@ -8060,14 +8347,16 @@ it.each([
     const expected = scenario === 'passed' ? { state: 'succeeded' } : scenario === 'cleanup only' || scenario === 'inline cleanup only' ? { state: 'succeeded', completedWithFailures: true }
       : scenario === 'empty selection' || scenario === 'standalone empty' ? { state: 'skipped', reason: 'no_matching_tests' }
       : { state: 'failed', reason: scenario === 'shared setup' ? 'workflow_not_set_up' : 'workflow_tests_failed' };
-    expect(result).toMatchObject(expected);
+    const { settledTerminalCustody, ...durableOutcome } = result;
+    expect(settledTerminalCustody).toBe(true);
+    expect(durableOutcome).toMatchObject(expected);
     const reopened = await storage.execute({ operation: 'get', runId });
     expect(reopened).toMatchObject({ run: { state: expected.state, ...('reason' in expected ? { errorCode: expected.reason } : {}) } });
     if (!('reason' in expected)) expect(storage.run().errorCode).toBeUndefined();
     const replacement = sessionInputBoundary();
     await expect(workflowDaemonProcess({ directory, storage, sessionInput: replacement, encryption: keyFixture.encryption })({
       runId, attempt: 0, expectedRevision: storage.run().revision, accountCurrentness: keyFixture.encryption.witness, acceptedEnvelope,
-    })).resolves.toEqual(result);
+    })).resolves.toEqual(durableOutcome);
     expect(replacement.enqueue).not.toHaveBeenCalled();
     await expect(storage.execute({ operation: 'get', runId })).resolves.toEqual(reopened);
     const owner = createWorkflowRunActionOwner({
@@ -8262,7 +8551,9 @@ it.each([
   if (outcome === 'no_work') {
     await expect(reopen(original)).resolves.toMatchObject({ run: { state: 'skipped', skippedSummary: finishSummary } });
     const replacement = sessionInputBoundary();
-    await expect(run(original, replacement)).resolves.toEqual(originalResult);
+    const { settledTerminalCustody, ...durableOutcome } = originalResult;
+    expect(settledTerminalCustody).toBe(true);
+    await expect(run(original, replacement)).resolves.toEqual(durableOutcome);
     expect(replacement.enqueue).not.toHaveBeenCalled();
   }
   if (stopped) {
@@ -10702,7 +10993,7 @@ describe('composed fresh-process reconstruction over durable rows', () => {
     await kit.execute({ operation: 'transition', runId, parentAttempt: 1,
       expectedRevision: kit.run().revision, state: 'claimed', checkpointEnvelope: kit.checkpointEnvelope()! });
     await expect(workflowDaemonProcess({ storage: kit, sessionInput, directory })({ ...claim,
-      attempt: 1, expectedRevision: kit.run().revision })).resolves.toEqual({ state: 'succeeded' });
+      attempt: 1, expectedRevision: kit.run().revision })).resolves.toEqual({ state: 'succeeded', settledTerminalCustody: true });
     expect(kit.run()).toMatchObject({ state: 'succeeded', workflowCustodyState: 'settled' });
     expect(openRowProgress(kit, kit.rows().find(row => row.index.parentRecordId === null)!.index).stepProgress)
       .toMatchObject({ completed: 1, total: 1 });
@@ -11067,8 +11358,10 @@ describe('composed fresh-process reconstruction over durable rows', () => {
     const result = await workflowDaemonProcess({ storage: kit, sessionInput: replacement, directory })({
       ...claim, expectedRevision: kit.run().revision,
     });
+    const { settledTerminalCustody, ...durableOutcome } = result;
+    expect(settledTerminalCustody).toBe(true);
     const output = [{ work: 'work' }, { work: 'work' }, { work: 'work' }];
-    expect(result).toMatchObject({
+    expect(durableOutcome).toMatchObject({
       state: 'succeeded',
       finalOutput: output,
       finalResult: { result: { kind: 'json', value: output }, producerInvocation: { recordId: loopRow!.id } },
@@ -11083,7 +11376,7 @@ describe('composed fresh-process reconstruction over durable rows', () => {
     const completedRestart = sessionInputBoundary();
     await expect(workflowDaemonProcess({ storage: kit, sessionInput: completedRestart, directory })({
       ...claim, expectedRevision: kit.run().revision,
-    })).resolves.toEqual(result);
+    })).resolves.toEqual(durableOutcome);
     expect(completedRestart.enqueue).not.toHaveBeenCalled();
     await expect(kit.execute({ operation: 'get', runId })).resolves.toEqual(committed);
   });
