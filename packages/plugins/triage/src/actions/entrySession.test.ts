@@ -2174,7 +2174,7 @@ describe('the Session-start Action a mounted header can actually press', () => {
                     profileId: null, workspaceMode: 'reference_only',
                     target: { kind: 'agent', delivery: way === 'direct' ? 'send' : 'compose',
                         promptInvocationId: null, seededFallbackInstruction: 'Fix this.' } },
-                fixButton: true, entryRef, display: START_INPUT_BASE.display, sourceInstance: testkitConfiguredInstance().instance,
+                fixButton: 'button', entryRef, display: START_INPUT_BASE.display, sourceInstance: testkitConfiguredInstance().instance,
                 presentation: buildTriageEntryAttachmentPresentation({ entryRef, title: 'The issue', scopeLabel: 'Issues' }),
                 ...(way === 'direct' ? { settlement: { ...TESTKIT_SPAWN_REQUEST, directory: { kind: 'path', path: '/workspaces/example' } } } : {}),
                 workflowSubject: 'issue', resolvedReferences: { status: 'resolved' }, take,
@@ -2351,7 +2351,7 @@ describe('the Session-start Action a mounted header can actually press', () => {
         const claim = await invoke(bind('recipient'), 'draft-send:postCreate');
         const exactAttachment = { value: { value: { entryRef: {
             source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('issue-task-1', 'requester'),
-        } } } };
+        } }, presentation: { label: 'The issue' } } };
         expect(firstClaim).toMatchObject({ firstMessageAttachment: exactAttachment });
         expect(claim).toMatchObject({ firstMessageAttachment: exactAttachment });
         rows.delete('todo.already-started');
@@ -2854,7 +2854,7 @@ describe('the Session-start Action a mounted header can actually press', () => {
                 action: { actionId: TRIAGE_DEFAULT_FIX_ACTION_ID_V1, label: 'Fix', enabled: true, appliesTo: ['issue'],
                     profileId: null, workspaceMode: 'reference_only',
                     target: { kind: 'agent', delivery: 'send', promptInvocationId: null, seededFallbackInstruction: 'Fix the issue.' } },
-                fixButton: true,
+                fixButton: 'button',
                 entryRef, display: TESTKIT_LINK_DISPLAY, sourceInstance: testkitConfiguredInstance().instance,
                 presentation: buildTriageEntryAttachmentPresentation({ entryRef, title: 'The issue', scopeLabel: 'Tracker' }),
                 settlement: { ...TESTKIT_SPAWN_REQUEST, directory: { kind: 'path', path: '/workspaces/example' } }, workflowSubject: 'issue',
@@ -2908,6 +2908,7 @@ describe('the Session-start Action a mounted header can actually press', () => {
         expect(rows.size).toBe(2);
 
         expect(firstInput?.message).toBe('Fix the issue.');
+        expect(firstInput?.attachments?.map(draft => draft.value.presentation?.label)).toEqual(['The issue', 'The issue']);
         const taskLines = `task ${winnerClaim.task.taskId} in Happier tasks\nstate: In progress\ntitle: The issue`;
         expect(taskReads).toBe(0);
 
@@ -2991,7 +2992,7 @@ describe('the Session-start Action a mounted header can actually press', () => {
                         action: { actionId: TRIAGE_DEFAULT_FIX_ACTION_ID_V1, label: 'Fix', enabled: true, appliesTo: ['pullRequest'],
                             profileId: null, workspaceMode: 'reference_only',
                             target: { kind: 'agent', delivery: 'send', promptInvocationId: null, seededFallbackInstruction: 'Fix this PR.' } },
-                        fixButton: true,
+                        fixButton: 'button',
                         entryRef, display: TESTKIT_LINK_DISPLAY, sourceInstance: testkitConfiguredInstance().instance,
                         presentation: buildTriageEntryAttachmentPresentation({ entryRef, title: 'The PR', scopeLabel: 'Tracker' }),
                         settlement: { ...TESTKIT_SPAWN_REQUEST, directory: { kind: 'path', path: '/workspaces/example' } },

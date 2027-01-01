@@ -1543,6 +1543,8 @@ describe('the entry action controls on the mounted detail header', () => {
     // The Session start alone reads what the Project and the Account saved (sessionStartCheckoutV1.test.ts).
     it.each([
         { name: 'one matching folder', opens: 'start', matches: 1 },
+        { name: 'one matching folder from Start now', menu: true, opens: 'start', matches: 1 },
+        { name: 'two matching folders from Start now', menu: true, opens: 'chooser', matches: 2 },
         { name: 'Preset reuses the folder', preset: 'reuse_workspace', opens: 'start', matches: 1 },
         { name: 'Preset wants a worktree', preset: 'create_worktree', opens: 'start', matches: 1 },
         { name: 'Preset asks', preset: 'ask', opens: 'field', matches: 1, intent: 'ask' },
@@ -1569,10 +1571,13 @@ describe('the entry action controls on the mounted detail header', () => {
         })), truncated: false });
         const shell = await mountShell(harness);
         await openTheRow(shell);
-        await pressAction(shell, 'Fix with Claude Code');
+        if ('menu' in test) {
+            await pressAction(shell, 'Fix options');
+            await pressMenuItem(shell, 'Start now');
+        } else await pressAction(shell, 'Fix with Claude Code');
 
-        expect(harness.startRequests).toHaveLength(opens === 'field' ? 0 : 1);
-        expect(newSessionSeeds).toHaveLength(opens === 'start' ? 0 : 1);
+        expect(harness.startRequests).toHaveLength(opens === 'field' || opens === 'chooser' ? 0 : 1);
+        expect(newSessionSeeds).toHaveLength(opens === 'start' || opens === 'chooser' ? 0 : 1);
         if ('intent' in test) expect(newSessionSeeds[0]).toHaveProperty('checkoutIntent', test.intent);
         if (name === 'one matching folder') {
             await act(async () => {
@@ -1593,7 +1598,7 @@ describe('the entry action controls on the mounted detail header', () => {
             });
         }
         expect(reads).toEqual([]);
-        expect(draftsOpened).toBe(0);
+        expect(draftsOpened).toBe(opens === 'chooser' ? 1 : 0);
     }, 60_000);
 
     it('blocks the pull-request action when the source cannot prepare a review workspace', async () => {

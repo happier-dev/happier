@@ -716,7 +716,7 @@ function TriageEntryScopedActionRegion(props: Readonly<{
     const handoverProfile = isHandover ? executable.taskDefaults?.handoverProfile : undefined;
     const configuredAction = handoverProfile === undefined ? executable.action : { ...executable.action, profileId: handoverProfile };
     const namedAgent = request.action.profileId === configuredAction.profileId ? request.fixButton?.agentTarget : undefined;
-    const launchMode = isHandover ? 'review' : request.fixButton === undefined ? request.launchMode
+    const launchMode = isHandover ? 'review' : request.fixButton === undefined || request.launchMode !== undefined ? request.launchMode
       : namedAgent === undefined ? 'review'
       : readTriageActionButtonLaunchModeV1(executable.action, executable.shippedFix === true);
     const action = launchMode === undefined ? configuredAction : applyTriageActionLaunchModeV1(configuredAction, launchMode);
@@ -792,7 +792,7 @@ function TriageEntryScopedActionRegion(props: Readonly<{
       ...(!takesIssue || createdStart !== undefined || props.archivedTake === undefined ? {} : {
         take: { kind: 'outside' as const, title: props.presentation.label, archivedTake: props.archivedTake },
       }),
-      ...(request.fixButton === undefined ? {} : { fixButton: true as const }),
+      ...(request.fixButton === undefined ? {} : { fixButton: request.launchMode === undefined ? 'button' as const : 'menu' as const }),
       ...(namedAgent === undefined ? {} : { resolvedAgentTarget: namedAgent }),
       ...(replaceAttempt === undefined ? {} : { replaceAttempt }),
       ...(createdStart?.participant.kind === 'agent' ? { resolvedAgentTarget: createdStart.participant.agentTarget } : {}),

@@ -148,7 +148,7 @@ describe('Session start host-control preparation', () => {
             owner.getSnapshot().start({
                 ...request, entryRef: testkitEntryRef({ kindId: 'issue' }), repository, pageOwned: { title: 'Fix #7' },
                 action: applyTriageActionLaunchModeV1({ ...request.action, profileId: 'existing-checkout' }, 'start')!,
-                fixButton: true, resolvedAgentTarget: TESTKIT_SPAWN_REQUEST.agentTarget,
+                fixButton: 'button', resolvedAgentTarget: TESTKIT_SPAWN_REQUEST.agentTarget,
             });
             await vi.waitFor(() => expect(openNewSession).toHaveBeenCalledOnce());
             expect(openNewSession.mock.calls[0]?.[0].pageOwned).toEqual(pageOwned);
@@ -175,7 +175,7 @@ describe('Session start host-control preparation', () => {
                 action: 'edited' in scenario ? {
                     ...action, target: { ...action.target, seededFallbackInstruction: scenario.prompt },
                 } : action,
-                fixButton: true,
+                fixButton: 'button',
                 resolvedAgentTarget: TESTKIT_SPAWN_REQUEST.agentTarget,
                 resolvedReferences: { status: 'resolved' },
                 taskDefaultInstruction,
@@ -223,7 +223,7 @@ describe('Session start host-control preparation', () => {
                 action: 'edited' in scenario ? {
                     ...action, target: { ...action.target, seededFallbackInstruction: scenario.text },
                 } : action,
-                fixButton: true,
+                fixButton: 'button',
                 resolvedAgentTarget: TESTKIT_SPAWN_REQUEST.agentTarget,
                 resolvedReferences: undefined,
                 taskDefaultInstruction,

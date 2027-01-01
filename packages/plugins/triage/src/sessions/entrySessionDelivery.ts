@@ -118,7 +118,8 @@ export function planEntrySessionInput(
     // owns its transport array, so take that ownership at this boundary rather
     // than weakening either public contract.
     const attachments = [...plan.attachments];
-    const draft = buildClaimedTriageTaskAttachment(claimedTask);
+    const taken = delivery.attachments.length === 1 ? delivery.attachments[0] : undefined;
+    const draft = buildClaimedTriageTaskAttachment(claimedTask, taken?.title);
     if (draft !== null && !attachments.some(({ value }) => value.key === draft.value.key)) attachments.push(draft);
     return { kind: 'input', text: plan.text, attachments };
 }

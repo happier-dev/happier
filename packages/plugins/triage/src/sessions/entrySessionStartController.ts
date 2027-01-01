@@ -155,7 +155,8 @@ export type TriageEntrySessionStartRequestV1 = Readonly<{
      */
     destinationChoice?: 'existingSession';
     launchMode?: 'start' | 'review';
-    fixButton?: true;
+    /** The button opens the New Session field when no single place is clear; the menu's Start now asks only for the place. */
+    fixButton?: 'button' | 'menu';
     backgroundSend?: true;
     /** The pressed action, whole. Every member of it decides something below. */
     action: TriageActionV1;
@@ -1192,7 +1193,7 @@ export function createTriageEntrySessionStartController(
                     : readTriageActionExecutionPlacementV1(placement);
                 const fixCheckout = action.actionId === TRIAGE_DEFAULT_FIX_ACTION_ID_V1 && action.workspaceMode === 'repository'
                     && request.settlement === undefined && crew === undefined
-                    ? request.backgroundSend ? 'unattended' : request.fixButton === true ? 'pressed' : undefined
+                    ? request.backgroundSend ? 'unattended' : request.fixButton !== undefined ? 'pressed' : undefined
                     : undefined;
                 const checkout = await readTriageActionCheckoutV1(host, action.workspaceMode, preferences,
                     !fixCheckout && request.settlement === undefined && crew === undefined ? executionPlacement : null, { signal: placementSignal });
@@ -1248,7 +1249,7 @@ export function createTriageEntrySessionStartController(
                     : { kind: 'saved' as const };
                 const chosenAgentNeedsSetup = request.resolvedAgentTarget !== undefined && request.requestedTask === undefined;
                 const authorDraftForStart = action.target.kind === 'reviewStart'
-                    || (request.fixButton !== true && !request.backgroundSend && !composes && (take !== undefined || chosenAgentNeedsSetup));
+                    || (request.fixButton !== 'button' && !request.backgroundSend && !composes && (take !== undefined || chosenAgentNeedsSetup));
                 const compose = async (
                     placementForDraft = executionPlacement, agentForDraft = explicitAgent, takeForDraft = composerTake ?? take,
                     placeOpen = launchDirectory === undefined,
@@ -1466,7 +1467,7 @@ export function createTriageEntrySessionStartController(
                 const creationFailureCode = result.type === 'creationFailed' ? readTriageEntryCreationFailureCodeV1(result) : undefined;
                 const checkoutRefused = creationFailureCode === 'session_checkout_choice_required'
                     || creationFailureCode === 'session_checkout_choice_unavailable';
-                if (request.fixButton === true && composeAtDestination !== undefined
+                if (request.fixButton !== undefined && composeAtDestination !== undefined
                     && result.type === 'creationFailed' && result.committedSessionId === undefined
                     && (creationFailureCode === 'machine_target_not_current' || creationFailureCode === 'machine_manage_required' || checkoutRefused)) {
                     custody.current = null;

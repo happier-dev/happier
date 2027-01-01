@@ -723,7 +723,10 @@ export function TriageEntryActionControls(
     items: [{ id: WORK_ON_OWN_ITEM_ID, icon: 'locked' as const, label: text('plugins.triage.surface.actions.workOnOwn', 'Work on my own…') }],
   }])];
   const launchPrimary = (launchMode: TriageActionLaunchModeV1) => {
-    if (primary !== null) press({ action: primary, entryRef, sourceInstanceId, launchMode });
+    if (primary === null) return;
+    const request = { action: primary, entryRef, sourceInstanceId, launchMode };
+    // Start now uses the one matching folder as the button does.
+    if (launchMode === 'start') pressButton(request); else press(request);
   };
   // A start runs with nobody at the keyboard, so an action that names no task can only open the composer.
   const startUnavailable = primary === null || applyTriageActionLaunchModeV1(primary, 'start') !== null ? undefined

@@ -6,8 +6,10 @@ import { INTERNAL_TASK_SOURCE_LABEL_V1 } from '../internalTasks/identity.js';
 import { internalTaskRef } from '../internalTasks/source.js';
 import { buildTriageEntryAttachmentDraftV1, buildTriageEntryAttachmentPresentation } from './mutationPlan.js';
 
+/** `title` is what the start took: the Task carries the same one. */
 export function buildClaimedTriageTaskAttachment(
     claimedTask: TriageTaskClaimReceiptV1['task'],
+    title?: string,
 ): NonNullable<TriageLinkEntryToSessionActionResultV1['firstMessageAttachment']> | null {
     if (claimedTask === undefined) return null;
     const entryRef = internalTaskRef(claimedTask.taskId, claimedTask.ownerAccountId, '');
@@ -15,7 +17,7 @@ export function buildClaimedTriageTaskAttachment(
         entryRef,
         sourceInstance: { source: entryRef.source, sourceInstanceId: INTERNAL_TASK_ACCOUNT_DATA_INSTANCE_V1.sourceInstanceId },
         presentation: buildTriageEntryAttachmentPresentation({
-            entryRef, title: claimedTask.taskId, scopeLabel: INTERNAL_TASK_SOURCE_LABEL_V1,
+            entryRef, title: title ?? claimedTask.taskId, scopeLabel: INTERNAL_TASK_SOURCE_LABEL_V1,
         }),
     });
     return draft && { ...draft, attachmentLocalId: TRIAGE_ENTRY_ATTACHMENT_IDENTITY_V1.localId };
