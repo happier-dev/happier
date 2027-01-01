@@ -6415,7 +6415,7 @@ describe('Studio editing commands', () => {
         const executeAction = vi.fn(async (id: string, value: JsonValue, options?: Pick<PluginUiActionExecutionOptions, 'signal' | 'externalActionTarget'>) => {
             if (id === 'discussion.list') return emptyDiscussions;
             if (template && id === 'artifact.list') return { items: [
-                { artifactId: 'template', header: { kind: template.kind, title: 'Launch kit' } },
+                { artifactId: 'template', access: 'owner', filing: {}, header: { kind: template.kind, title: 'Launch kit' } },
             ], nextCursor: null };
             if (id === DESIGN_ACTION_IDS.frame) return designActions[id].run(value, artifactBoundary);
             if (id === 'projects.list' && handoffs) return { v: 1, items: [], coverage: 'complete', truncated: false };

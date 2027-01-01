@@ -192,7 +192,7 @@ async function mountStudio(scenario: StudioScenario = {}) {
       artifactId: 'imported',
       header: { kind: SYSTEM.kind, title: 'Imported Soul' },
     },
-    ...(scenario.otherWork ? [{ artifactId: 'launch', header: { kind: work.kind, title: 'Launch kit' } }] : []),
+    ...(scenario.otherWork ? [{ artifactId: 'launch', access: 'owner', filing: {}, header: { kind: work.kind, title: 'Launch kit' } }] : []),
   ];
   const executeAction = vi.fn(
     async (

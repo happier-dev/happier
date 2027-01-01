@@ -2821,7 +2821,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
           { ...scope, includeFiling: true, ...(cursor ? { cursor } : {}) }, { signal }), say('plugins.design.ui.yourDesignsCouldNotBe', 'Your designs could not be listed.'));
         for (const row of page.rows) {
           const inProject = projectKey !== undefined && row.projectKey === projectKey;
-          if (row.id !== artifact?.ref.artifactId && (inProject || row.projectKey === undefined)) rows.set(row.id, { id: row.id, title: row.title, project: inProject });
+          if (row.id !== artifact?.ref.artifactId && (inProject || (row.withoutProject && row.ownership.yours))) rows.set(row.id, { id: row.id, title: row.title, project: inProject });
         }
         cursor = page.cursor;
       } while (cursor);

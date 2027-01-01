@@ -129,6 +129,28 @@ const button = (root: ParentNode, text: string) =>
     (element) => element.textContent?.trim() === text || element.getAttribute('aria-label') === text,
   );
 
+it('only lists confirmed unfiled Designs the person owns under Yours', async () => {
+  const work = createPricingWork();
+  const header = (title: string) => ({ title, kind: DESIGN_WORK_ARTIFACT_KIND_V1 });
+  const { host } = await mount(work, async id => {
+    if (id === 'discussion.list') return emptyDiscussions;
+    if (id !== 'artifact.list') throw new Error(id);
+    return { items: [
+      { artifactId: 'project', access: 'owner', filing: { projectKey: 'launch' }, header: header('Project plan') },
+      { artifactId: 'personal', access: 'owner', filing: {}, header: header('Personal plan') },
+      { artifactId: 'unknown', access: 'owner', header: header('Unknown filing') },
+    ], nextCursor: null };
+  }, {
+    opened: { artifactId: 'work', revision: { headerVersion: 1, bodyVersion: 1 }, title: 'Pricing', work, projectKey: 'launch' },
+    readTemplate: async () => ({ work, revision: { headerVersion: 1, bodyVersion: 1 } }),
+  });
+  const panel = await openInsertPanel(host, 'templates');
+  await vi.waitFor(() => expect(panel.textContent).toContain('Project plan'));
+  await act(async () => button(panel, 'Yours')!.click());
+  expect(panel.textContent).toContain('Personal plan');
+  expect(panel.textContent).not.toContain('Unknown filing');
+});
+
 describe('A template put into the design', () => {
   it('goes back and forth with Undo and Redo like the layers added around it', async () => {
     const start = createPricingWork();
@@ -140,7 +162,7 @@ describe('A template put into the design', () => {
       const current = versions.at(-1)!;
       const next = versions.length + 1;
       if (id === 'discussion.list') return emptyDiscussions;
-      if (id === 'artifact.list') return { items: [{ artifactId: 'launch', access: 'owner',
+      if (id === 'artifact.list') return { items: [{ artifactId: 'launch', access: 'owner', filing: {},
         header: { title: 'Launch kit', kind: DESIGN_WORK_ARTIFACT_KIND_V1 } }], nextCursor: null };
       if (id === DESIGN_ACTION_IDS.restore) return saved(restoreDesignWork(current, versions[request.bodyVersion - 1]!, next));
       if (id === DESIGN_ACTION_IDS.frame) {
