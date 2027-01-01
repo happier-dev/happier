@@ -8267,6 +8267,9 @@ it.each(['chat-only turn', 'another Return'] as const)('S56 waits for a new Retu
     const invoker = createTestkitActionInvoker();
     const { collections } = createTestkitCorpusCollections();
     const start = createTriageStartEntrySessionActionHandler();
+    const refresh = Promise.withResolvers<void>();
+    const refreshing = vi.fn();
+    let correctionPosted = false;
     const context = {
         signal: new AbortController().signal,
         services: {
@@ -8287,7 +8290,14 @@ it.each(['chat-only turn', 'another Return'] as const)('S56 waits for a new Retu
                 return working && session ? { ...session, runtime: 'working', operational: 'working', settled: false, workStatus: { state: 'thinking', bucket: 'working', tone: 'neutral', attentionType: null, word: 'Working' } } : session;
             },
             executeAction: async ({ action, input }) => {
-                if (action === 'discussion.post') return { status: 'posted' };
+                if (action === 'discussion.post') {
+                    correctionPosted = true;
+                    return { status: 'posted' };
+                }
+                if (correctionPosted && testkitTriageActionId(action) === TRIAGE_REOBSERVE_ENTRY_ACTION_LOCAL_ID_V1) {
+                    refreshing();
+                    await refresh.promise;
+                }
                 if (testkitTriageActionId(action) === TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1) {
                     return PluginJsonValueV2Schema.parse(await start(TriageStartEntrySessionInputV1Schema.parse(input), context));
                 }
@@ -8325,6 +8335,9 @@ it.each(['chat-only turn', 'another Return'] as const)('S56 waits for a new Retu
         const firstReturn = version();
         let page = await open('old');
         await ask(page, 'Please fix the date.');
+        await vi.waitFor(() => expect(refreshing).toHaveBeenCalled());
+        await vi.waitFor(() => expect(document.querySelector('textarea[aria-label="What should change?"]')).toBeNull());
+        refresh.resolve();
         await leaveGraphPage(page);
 
         page = await open('old', true, true);
@@ -8363,7 +8376,7 @@ it.each(['chat-only turn', 'another Return'] as const)('S56 waits for a new Retu
         await vi.waitFor(() => expect(graph.readStored('old')).toMatchObject({
             state: 'completed', returnAcceptances: [{ ...YES, returnVersion: secondReturn }],
         }));
-    } finally { await graph.kit.dispose(); }
+    } finally { refresh.resolve(); await graph.kit.dispose(); }
 });
 
 it('takes a yes back from the card that says it, and the Task asks for it again', async () => {

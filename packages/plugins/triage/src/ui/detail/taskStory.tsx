@@ -222,6 +222,7 @@ function TaskStoryBody(props: React.ComponentProps<typeof TriageTaskStory> & Rea
   const returned = props.top.card !== null ? (props.narrow === true ? props.top.card : null) : ask.reopening ? null : <TriageTaskReturned review={props.review ?? null} entryRef={props.entryRef} showResult={shownAbove} complete={task.complete} agentName={props.returnedBy} changeAgentName={props.top.reopenFor} acceptedBy={props.acceptedBy} place={job?.place}
     mergeFailure={props.mergeFailure ?? null} ask={ask} reviewAction={props.reviewAction} narrow={props.narrow === true} />;
   const tested = task.tested ?? null;
+  const activityAnchor = props.entryRef;
   const sections: Array<readonly [string, React.ReactNode]> = [
     ['notes', <>
       <Step
@@ -273,13 +274,16 @@ function TaskStoryBody(props: React.ComponentProps<typeof TriageTaskStory> & Rea
       </Row>
     )] as const]),
     ...(storyResult === null ? [] : [['earlier', storyResult] as const]),
-    ...(props.entryRef === undefined || !isInternalTaskReferenceV1(props.entryRef) ? [] : [['activity', (
+    ...(activityAnchor === undefined || !isInternalTaskReferenceV1(activityAnchor) ? [] : [['activity', (
       <Step title={text('plugins.triage.tasks.activity', 'Activity')}>
-        {props.steps === undefined ? null : <TaskSteps steps={props.steps} />}
         {/* Who may read and post is the Task's; View only is the edit owner's own decision. An external
             item's private comments ride its source composer's Internal switch instead. */}
-        <AnchoredDiscussionThread anchor={props.entryRef} readOnly={task.edit === null}
-          testID={TRIAGE_TASK_ACTIVITY_TEST_ID_V1} />
+        <TaskSteps steps={props.steps}>
+          {itemActivity => (
+            <AnchoredDiscussionThread anchor={activityAnchor} readOnly={task.edit === null}
+              itemActivity={itemActivity} testID={TRIAGE_TASK_ACTIVITY_TEST_ID_V1} />
+          )}
+        </TaskSteps>
       </Step>
     )] as const]),
     ...(agent === null ? [] : [['agent', agent] as const]),

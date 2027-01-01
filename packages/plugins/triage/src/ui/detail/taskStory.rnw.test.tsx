@@ -106,18 +106,19 @@ it('ends a Happier Task story with its comments in the host thread, writable for
   expect(document.body.textContent).toContain('Activity');
 });
 
-it('places Task steps above the comments and keeps them off external issues and pull requests', async () => {
+it('places Task steps in Activity before the comment composer and keeps them off external issues and pull requests', async () => {
   const steps = [{ kind: 'added', at: Date.UTC(2026, 1, 23, 12), who: { kind: 'you' } }, { kind: 'done', at: Date.UTC(2026, 2, 16, 12) }] as const;
   const fixture = await mountStory(HAPPIER_TASK, true, { steps });
   expect(await fixture.getByRole('group', { name: 'Comments on task-7' })).toBeTruthy();
-  const comments = document.querySelector('[aria-label="Comments on task-7"]');
+  expect(await fixture.getByRole('textbox', { name: 'Comment' })).toBeTruthy();
+  const composer = document.querySelector('[aria-label="Comments on task-7"] [aria-label="Comment"]');
   const activity = [...document.querySelectorAll('h2, [role="heading"]')].find(node => node.textContent === 'Activity');
   expect(activity).toBeDefined();
-  expect(comments).not.toBeNull();
-  const textBeforeComments = document.createRange();
-  textBeforeComments.setStartAfter(activity!);
-  textBeforeComments.setEndBefore(comments!);
-  expect(textBeforeComments.toString()).toBe('23 February: You added it16 March: Done');
+  expect(composer).not.toBeNull();
+  const textBeforeComposer = document.createRange();
+  textBeforeComposer.setStartAfter(activity!);
+  textBeforeComposer.setEndBefore(composer!);
+  expect(textBeforeComposer.toString()).toBe('23 February: You added it16 March: Done');
   await mounted.pop()!.dispose();
 
   const pullRequest = { ...LINEAR_TASK, source: { pluginId: 'happier.github', localId: 'pull-requests' },

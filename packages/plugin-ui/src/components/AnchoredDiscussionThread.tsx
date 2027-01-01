@@ -34,6 +34,13 @@ export type AnchoredDiscussionThreadProps = Readonly<{
     /** The public editor when this host cannot provide a Discussion composer. */
     fallback?: ReactNode;
   }>;
+  /** Chronological item rows, with equal times in the item's event order. */
+  itemActivity?: Readonly<{
+    rows: readonly Readonly<{ id: string; at: number; content: ReactNode }>[];
+    before?: ReactNode;
+    /** The item's Activity while its Discussion is unavailable or has yet to be created. */
+    fallback: ReactNode;
+  }>;
   /** A comment was committed to the item's Happier thread. */
   onPosted?: () => void;
   testID?: string;
@@ -59,7 +66,7 @@ export function AnchoredDiscussionThread({
     <>
       {useOptionalPluginUiPresentationHost()?.renderAnchoredDiscussionThread?.(
         input,
-      ) ?? fallback}
+      ) ?? fallback ?? input.itemActivity?.fallback}
     </>
   );
 }

@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { HappierStatusDot, HappierTextLinkButton, HappierText, Row, Stack, Text, usePluginTheme, usePluginTranslation, useSurfaceContext } from '@happier-dev/plugin-ui';
 import { formatTriageDateTime } from '../triageIntlCache.js';
+import type { AnchoredDiscussionThreadProps } from '@happier-dev/plugin-ui';
 import type { TaskStep } from './taskSteps.js';
 
 const STEP_DAY: Intl.DateTimeFormatOptions = { day: 'numeric', month: 'long' };
@@ -10,8 +11,11 @@ const MARK_COLUMN = Object.freeze({ width: 18, alignItems: 'center' as const });
 const LINES_OPEN = 4;
 const LAST_LINES = 3;
 
-/** What happened to the Task, one quiet line each, above what people say about it. */
-export function TaskSteps({ steps }: Readonly<{ steps: readonly TaskStep[] }>): React.ReactElement | null {
+/** The Task's own Activity rows, for the thread to draw among the comments. */
+export function TaskSteps({ steps, children }: Readonly<{
+  steps?: readonly TaskStep[] | undefined;
+  children: (activity?: AnchoredDiscussionThreadProps['itemActivity']) => React.ReactElement;
+}>): React.ReactElement {
   const text = usePluginTranslation();
   const theme = usePluginTheme();
   const { locale } = useSurfaceContext();
@@ -47,31 +51,41 @@ export function TaskSteps({ steps }: Readonly<{ steps: readonly TaskStep[] }>): 
           : text('plugins.triage.tasks.steps.doneBy', '{date}: {name} moved it to Done', { date, name });
     }
   };
-  const lines = steps.flatMap(step => {
+  const lines = steps?.flatMap((step, index) => {
     const words = say(step);
-    return words === null ? [] : [{ words, good: step.kind === 'returned' || step.kind === 'done' }];
-  });
-  if (lines.length === 0) return null;
-  const folded = all || lines.length <= LINES_OPEN ? 0 : lines.length - LAST_LINES;
-  return (
-    <Stack gap="none" testID="triage-task-steps">
-      {folded === 0 ? null : (
+    if (words === null) return [];
+    const good = step.kind === 'returned' || step.kind === 'done';
+    return [{
+      id: `${step.kind}:${step.at}:${index}`,
+      at: step.at,
+      content: (
         <Row align="center" style={LINE}>
-          <HappierTextLinkButton expanded={false} Text={HappierText}
-            label={text('plugins.triage.tasks.steps.earlier', '{count} earlier', { count: folded })}
-            labelStyle={{ color: theme.colors.secondaryText, lineHeight: LINE.minHeight }}
-            hoverColor={theme.colors.text} focusColor={theme.colors.focus}
-            onPress={() => { setAll(true); }} />
-        </Row>
-      )}
-      {lines.slice(folded).map((line, index) => (
-        <Row key={folded + index} align="center" style={LINE}>
           <Stack gap="none" style={MARK_COLUMN}>
-            <HappierStatusDot glyph="check" color={line.good ? theme.colors.success : theme.colors.secondaryText} size={16} />
+            <HappierStatusDot glyph="check" color={good ? theme.colors.success : theme.colors.secondaryText} size={16} />
           </Stack>
-          <Stack grow><Text tone="secondary" value={line.words} /></Stack>
+          <Stack grow><Text tone="secondary" value={words} /></Stack>
         </Row>
-      ))}
-    </Stack>
+      ),
+    }];
+  });
+  if (!lines?.length) return children();
+  const folded = all || lines.length <= LINES_OPEN ? 0 : lines.length - LAST_LINES;
+  const rows = lines.slice(folded);
+  const before = folded === 0 ? null : (
+    <Row align="center" style={LINE}>
+      <HappierTextLinkButton expanded={false} Text={HappierText}
+        label={text('plugins.triage.tasks.steps.earlier', '{count} earlier', { count: folded })}
+        labelStyle={{ color: theme.colors.secondaryText, lineHeight: LINE.minHeight }}
+        hoverColor={theme.colors.text} focusColor={theme.colors.focus}
+        onPress={() => { setAll(true); }} />
+    </Row>
   );
+  return children({
+    rows,
+    before,
+    fallback: <Stack gap="none" testID="triage-task-steps">
+      {before}
+      {rows.map(row => <React.Fragment key={row.id}>{row.content}</React.Fragment>)}
+    </Stack>,
+  });
 }

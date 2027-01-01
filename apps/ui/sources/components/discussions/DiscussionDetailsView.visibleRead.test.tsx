@@ -241,6 +241,29 @@ describe('DiscussionDetailsView visible read', () => {
         clearDiscussionRepositoryRegistryForTests();
     });
 
+    it('shows a change request before the return and Done recorded together in item Activity', async () => {
+        const correction: DiscussionOpenedMessageV1 = {
+            ...message(1, true), createdAt: 20,
+            content: { v: 1, parts: [{ t: 'text', text: 'Please use larger letters.' }], taskChangeRequest: true },
+        };
+        installNetwork(() => [correction]);
+        const activity = {
+            rows: [
+                { id: 'returned', at: 30, content: <>Claude brought it back</> },
+                { id: 'done', at: 30, content: <>You moved it to Done</> },
+            ],
+            fallback: <>Claude brought it back. You moved it to Done.</>,
+        };
+        const screen = await renderScreen(<DiscussionDetailsView target={target} active itemThread itemActivity={activity} />);
+        const order = ['Please use larger letters.', 'Claude brought it back', 'You moved it to Done'];
+        await vi.waitFor(() => {
+            const rendered = JSON.stringify(screen.tree.toJSON());
+            const positions = order.map(words => rendered.indexOf(words));
+            expect(positions.every(position => position >= 0)).toBe(true);
+            expect(positions).toEqual([...positions].sort((a, b) => a - b));
+        });
+    });
+
     it('advances the private cursor from a focused standalone Discussion route without any primary Session surface', async () => {
         const { readState } = installNetwork(() => [message(1, true)]);
 

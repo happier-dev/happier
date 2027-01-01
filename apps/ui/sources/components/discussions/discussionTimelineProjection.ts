@@ -1259,6 +1259,38 @@ export function buildDiscussionTimelineItems<
   return grouped.length === previous.length && grouped.every((item, index) => item === previous[index]) ? previous : grouped;
 }
 
+export type DiscussionTimelineWithItemActivity<TMessage extends DiscussionTimelineMessage, TActivity> =
+  DiscussionTimelineItem<TMessage> | Readonly<{ kind: 'item_activity'; activity: TActivity }>;
+
+/** Interleave the item facts while preserving the thread's message sequence and attached rows. */
+export function placeItemDiscussionActivity<
+  TMessage extends DiscussionTimelineMessage & Pick<DiscussionOpenedMessageV1, 'createdAt'>,
+  TActivity extends Readonly<{ at: number }>,
+>(
+  items: readonly DiscussionTimelineItem<TMessage>[],
+  orderedRows: readonly TActivity[] | undefined,
+): readonly DiscussionTimelineWithItemActivity<TMessage, TActivity>[] {
+  if (!orderedRows?.length) return items;
+  const merged: DiscussionTimelineWithItemActivity<TMessage, TActivity>[] = [];
+  let index = 0;
+  for (const item of items) {
+    const message = item.kind === 'human_message' ? item.message
+      : item.kind === 'workflow_round' ? item.rows[0]?.message : undefined;
+    if (message !== undefined) {
+      // An optimistic message has no committed time and follows committed activity.
+      const before = message.createdAt || Infinity;
+      while (index < orderedRows.length && orderedRows[index]!.at < before) {
+        merged.push({ kind: 'item_activity', activity: orderedRows[index++]! });
+      }
+    }
+    merged.push(item);
+  }
+  for (; index < orderedRows.length; index += 1) {
+    merged.push({ kind: 'item_activity', activity: orderedRows[index]! });
+  }
+  return merged;
+}
+
 /** Each Task stands under the last message that was there when it was made. One older than the loaded messages waits for them. */
 export function placeDiscussionMadeTasks<TMessage extends DiscussionTimelineMessage & Pick<DiscussionOpenedMessageV1, 'createdAt'>>(
   items: readonly DiscussionTimelineItem<TMessage>[],

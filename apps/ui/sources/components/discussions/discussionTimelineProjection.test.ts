@@ -10,7 +10,7 @@ import {
 } from '@/sync/domains/session/agentActivity';
 import type { SessionSubagent } from '@/sync/domains/session/subagents/types';
 
-import { answeredWithoutLaterDiscussionMessages, buildDiscussionTimelineItems, projectDiscussionWorkflowRounds, placeDiscussionCrewInvitations, placeDiscussionMadeTasks, placeDiscussionRequesterApprovals, projectDiscussionMessageReferences, projectDiscussionMessageLabels, readDiscussionForwardedGuest, readDiscussionMessagePreview, resolveDiscussionMessageAuthorLabel, resolveDiscussionMessageSpeakerLabel, resolveDiscussionMessageSpeakerKind, resolveDiscussionOutwardReply, resolveDiscussionReplyAttributionLine, resolveDiscussionReplyOutcome, resolveDiscussionWorkflowAttribution, readDiscussionWorkflowResultDetail, resolveDiscussionReplyPresentation, startsDiscussionMessageGroup } from '@/components/discussions/discussionTimelineProjection';
+import { answeredWithoutLaterDiscussionMessages, buildDiscussionTimelineItems, projectDiscussionWorkflowRounds, placeDiscussionCrewInvitations, placeDiscussionMadeTasks, placeItemDiscussionActivity, placeDiscussionRequesterApprovals, projectDiscussionMessageReferences, projectDiscussionMessageLabels, readDiscussionForwardedGuest, readDiscussionMessagePreview, resolveDiscussionMessageAuthorLabel, resolveDiscussionMessageSpeakerLabel, resolveDiscussionMessageSpeakerKind, resolveDiscussionOutwardReply, resolveDiscussionReplyAttributionLine, resolveDiscussionReplyOutcome, resolveDiscussionWorkflowAttribution, readDiscussionWorkflowResultDetail, resolveDiscussionReplyPresentation, startsDiscussionMessageGroup } from '@/components/discussions/discussionTimelineProjection';
 import { t } from '@/text';
 import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 
@@ -931,6 +931,23 @@ it('places a made Task below the last message it knew, preserving a page with no
     expect(placeDiscussionMadeTasks(items, [older])).toBe(items);
     expect(placeDiscussionMadeTasks(items, [])).toBe(items);
     expect(placeDiscussionMadeTasks(items, [older, task])).toEqual([items[0], items[1], { kind: 'made_task', task }, items[2]]);
+});
+
+it('places a correction before Done and keeps the order of Task events recorded together', () => {
+    const messages = [
+        { ...message('change-request', 1), createdAt: 20 },
+        { ...message('follow-up', 2), createdAt: 20 },
+        { ...message('later-comment', 3), createdAt: 40 },
+    ];
+    const items = messages.map(message => ({ kind: 'human_message' as const, message }));
+    const activity = [
+        { id: 'added', at: 10 },
+        { id: 'returned', at: 30 },
+        { id: 'done', at: 30 },
+    ];
+    expect(placeItemDiscussionActivity(items, activity).map(item =>
+        item.kind === 'item_activity' ? item.activity.id : item.kind === 'human_message' ? item.message.id : item.kind,
+    )).toEqual(['added', 'change-request', 'follow-up', 'returned', 'done', 'later-comment']);
 });
 
 it('puts a joint invitation under the message that was there before it, and one before every message first', () => {

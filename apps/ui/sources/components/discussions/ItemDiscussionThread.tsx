@@ -32,6 +32,7 @@ export type ItemDiscussionThreadProps = Readonly<{
   audience?: 'thread' | 'internal';
   sourceName?: string;
   externalComment?: AnchoredDiscussionThreadProps['externalComment'];
+  itemActivity?: AnchoredDiscussionThreadProps['itemActivity'];
   readOnly?: boolean;
   onPosted?: () => void;
   testID?: string;
@@ -62,16 +63,20 @@ export function ItemDiscussionThread(
   const binding =
     [...useServerCredentialAccountScopeBindings(serverIds).values()][0] ?? null;
   const availability = useSessionCollaborationAvailabilityState(props.serverId);
-  if (availability === 'loading') return null;
-  if (props.externalComment && (!binding || availability !== 'available')) return <>{props.externalComment.fallback}</>;
-  if (!binding) return null;
+  const activityFallback = props.itemActivity?.fallback;
+  if (availability === 'loading') return activityFallback == null ? null : <>{activityFallback}</>;
+  if (props.externalComment && (!binding || availability !== 'available')) return <>{activityFallback}{props.externalComment.fallback}</>;
+  if (!binding) return activityFallback == null ? null : <>{activityFallback}</>;
   if (availability !== 'available') {
     return (
-      <SurfaceStateCard
-        size="line"
-        kind="unavailable"
-        title={t('session.collaboration.discussion.unavailable')}
-      />
+      <>
+        {activityFallback}
+        <SurfaceStateCard
+          size="line"
+          kind="unavailable"
+          title={t('session.collaboration.discussion.unavailable')}
+        />
+      </>
     );
   }
   return (
@@ -157,6 +162,7 @@ function ItemDiscussionThreadContent(
   );
   return (
     <View testID={testID} style={styles.root}>
+      {lookup.kind === 'found' ? null : props.itemActivity?.fallback}
       {lookup.kind === 'resolving' ? null : lookup.kind === 'failed' ? externalComment ? externalComment.fallback : (
         <SurfaceStateCard
           testID={`${testID}.failed`}
@@ -168,6 +174,7 @@ function ItemDiscussionThreadContent(
         <View key={lookup.discussionId} testID={`${testID}.timeline`} style={styles.timeline}>
           <DiscussionDetailsView
             itemThread
+            itemActivity={props.itemActivity}
             target={{
               kind: 'discussion',
               address: { serverId: binding.scope.serverId },

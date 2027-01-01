@@ -192,7 +192,7 @@ import { useDiscussionCrewGroups } from './useDiscussionCrewGroups';
 import { DiscussionWorkGroups } from './DiscussionWorkGroups';
 import { DiscussionMadeTaskLine, DiscussionTaskResult } from './DiscussionTaskResult';
 import { useDiscussionRunChips } from '@/components/discussions/useDiscussionRunChips';
-import { answeredWithoutLaterDiscussionMessages, buildDiscussionTimelineItems, placeDiscussionCrewInvitations, placeDiscussionMadeTasks, projectDiscussionWorkflowRounds, resolveReadableVisibleDiscussionSeqs, resolveDiscussionMessageAuthorLabel, resolveDiscussionMessageSpeakerLabel, readDiscussionExternalSource, readDiscussionForwardedGuest, readDiscussionPublicGuest, readDiscussionQuotedAnswer, resolveDiscussionOutwardReply, resolveDiscussionReplyAttributionLine, resolveDiscussionReplyOutcome, resolveDiscussionReplyPresentation, resolveDiscussionWorkflowAttribution, readDiscussionWorkflowResultDetail, startsDiscussionMessageGroup, type DiscussionTimelineItem, placeDiscussionRequesterApprovals } from '@/components/discussions/discussionTimelineProjection';
+import { answeredWithoutLaterDiscussionMessages, buildDiscussionTimelineItems, placeDiscussionCrewInvitations, placeDiscussionMadeTasks, projectDiscussionWorkflowRounds, resolveReadableVisibleDiscussionSeqs, resolveDiscussionMessageAuthorLabel, resolveDiscussionMessageSpeakerLabel, readDiscussionExternalSource, readDiscussionForwardedGuest, readDiscussionPublicGuest, readDiscussionQuotedAnswer, resolveDiscussionOutwardReply, resolveDiscussionReplyAttributionLine, resolveDiscussionReplyOutcome, resolveDiscussionReplyPresentation, resolveDiscussionWorkflowAttribution, readDiscussionWorkflowResultDetail, startsDiscussionMessageGroup, type DiscussionTimelineItem, type DiscussionTimelineWithItemActivity, placeDiscussionRequesterApprovals, placeItemDiscussionActivity } from '@/components/discussions/discussionTimelineProjection';
 import { DiscussionWorkflowInvocationRetry, DiscussionWorkflowResult } from '@/components/discussions/DiscussionWorkflowResult';
 import { formatWorkflowRunDisplayName, resolveWorkflowRunDisplayName } from '@/components/workflows/presentation/workflowRunDisplayName';
 import { useShareViewerProfile } from '@/components/sharing/useShareViewerProfile';
@@ -335,6 +335,9 @@ const STALE_PRESENCE_FACE_OPACITY = STALE_PRESENCE_OPACITY;
 /** Tasks opens its own draft; a Discussion only hands over what was said. */
 const makeDiscussionTaskAction = { pluginId: TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, localId: 'tasks/open-create-v1' } as const;
 /** Pending rows render locally but have no committed message reference or selection authority. */
+type ItemActivity = import('@happier-dev/plugin-ui/components').AnchoredDiscussionThreadProps['itemActivity'];
+type DisplayTimelineItem = DiscussionTimelineWithItemActivity<DiscussionDisplayMessage, NonNullable<ItemActivity>['rows'][number]>;
+
 type DiscussionDisplayMessage = Omit<DiscussionOpenedMessageV1, 'messageRef'> & Readonly<{ messageRef?: DiscussionOpenedMessageV1['messageRef'] }>;
 
 function isSameDocPassage(left: DocPassageRefV1, right: DocPassageRefV1): boolean {
@@ -439,6 +442,7 @@ export function DiscussionDetailsView(props: Readonly<{
     composerPresentation?: DiscussionComposerPresentation;
     /** This thread belongs to the scrolling item page. */
     itemThread?: boolean;
+    itemActivity?: ItemActivity;
     /** Already-fetched summary (e.g. from `list({ anchorTask })`) so opening skips a redundant `client.get`. */
     initialSummary?: DiscussionOpenedSummaryV1;
 }>): React.ReactElement | null {
@@ -460,20 +464,20 @@ export function DiscussionDetailsView(props: Readonly<{
     const enabled = useFeatureEnabled('sessions.conversations', { scopeKind: 'spawn', serverId: props.target.address.serverId });
     const phoneChrome = useDiscussionPhoneChrome(props.standaloneSurface === true);
     if (availability === 'loading') {
-        return <DiscussionPhoneChrome enabled={phoneChrome} onBack={props.onClose}><SurfaceStateCard
+        return <>{props.itemActivity?.fallback}<DiscussionPhoneChrome enabled={phoneChrome} onBack={props.onClose}><SurfaceStateCard
             testID="session-discussion-details-loading"
             kind="loading"
             title={t('common.loading')}
-        /></DiscussionPhoneChrome>;
+        /></DiscussionPhoneChrome></>;
     }
     if (!enabled || availability !== 'available' || !binding) {
-        if (props.composerPresentation?.externalComment) return <>{props.composerPresentation.externalComment.fallback}</>;
-        return <DiscussionPhoneChrome enabled={phoneChrome} onBack={props.onClose}><SurfaceStateCard
+        if (props.composerPresentation?.externalComment) return <>{props.itemActivity?.fallback}{props.composerPresentation.externalComment.fallback}</>;
+        return <>{props.itemActivity?.fallback}<DiscussionPhoneChrome enabled={phoneChrome} onBack={props.onClose}><SurfaceStateCard
             testID="session-discussion-details-empty-state"
             kind="unavailable"
             title={t('sessionConversation.discussion.unavailableTitle')}
             reason={t('session.collaboration.discussion.unavailable')}
-        /></DiscussionPhoneChrome>;
+        /></DiscussionPhoneChrome></>;
     }
     const origin = creationOrigin.current;
     const identity = JSON.stringify([binding.scope.serverId, binding.scope.accountId,
@@ -734,7 +738,7 @@ function transcriptEdgeSlotProps(frame: TranscriptListShellFrame, itemThread: bo
     return { header: slots.listHeaderNode, footer: slots.listFooterNode };
 }
 
-type DiscussionProps = Readonly<{ itemThread?: boolean; target: Extract<DiscussionDetailsTarget, { kind: 'discussion' }>; scope: ServerAccountScope; accountLifetime: ServerAccountScopeLifetime; active: boolean; standaloneSurface: boolean; hostSessionAddress?: SessionAddress; onClose?: () => void; onOpened?: (discussion: DiscussionOpenedSummaryV1) => void; onMessagePosted?: () => void; composerPresentation?: DiscussionComposerPresentation; initialSummary?: DiscussionOpenedSummaryV1 }>;
+type DiscussionProps = Readonly<{ itemThread?: boolean; itemActivity?: ItemActivity; target: Extract<DiscussionDetailsTarget, { kind: 'discussion' }>; scope: ServerAccountScope; accountLifetime: ServerAccountScopeLifetime; active: boolean; standaloneSurface: boolean; hostSessionAddress?: SessionAddress; onClose?: () => void; onOpened?: (discussion: DiscussionOpenedSummaryV1) => void; onMessagePosted?: () => void; composerPresentation?: DiscussionComposerPresentation; initialSummary?: DiscussionOpenedSummaryV1 }>;
 type DiscussionSurfaceProps = Omit<DiscussionProps, 'target'> & Readonly<{ target: DiscussionDetailsTarget; draftPresentation?: DiscussionSurfacePresentation }>;
 type DiscussionSource = Readonly<{
     scope: ServerAccountScope;
@@ -1639,7 +1643,7 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
     const dataKey = React.useMemo(() => `discussion:${JSON.stringify([props.scope.serverId, props.scope.accountId, discussionId])}`, [props.scope.accountId, props.scope.serverId, discussionId]);
     // As a Session's transcript does: when the composer's inset under the thread changes (it measures after the
     // thread first settles on a phone), the list re-holds its end, so the last message clears the composer.
-    const transcriptListRef = React.useRef<TranscriptListShellRef<DiscussionTimelineItem<DiscussionDisplayMessage>> | null>(null);
+    const transcriptListRef = React.useRef<TranscriptListShellRef<DisplayTimelineItem> | null>(null);
     // Take over the renderer's end hold after the newest history has replaced the linked window.
     React.useLayoutEffect(() => {
         if (returnedToNewest) void transcriptListRef.current?.scrollToEnd?.({ animated: false });
@@ -1686,6 +1690,8 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
     }, [crewGroups, recipientIcon, roster?.participants]);
     const items = React.useMemo(() => placeDiscussionCrewInvitations(placeDiscussionMadeTasks<DiscussionDisplayMessage>(threadItems, linkedTasks.filter(task => task.mine)), invitationsWait ? [] : crewInvitations),
         [crewInvitations, invitationsWait, linkedTasks, threadItems]);
+    const activityRows = props.itemActivity?.rows;
+    const displayedItems = React.useMemo(() => placeItemDiscussionActivity(items, activityRows), [items, activityRows]);
     const linkedItemIndex = React.useMemo(() => messageId ? items.findIndex(item =>
         item.kind === 'human_message' ? item.message.id === messageId
             : item.kind === 'workflow_round' && item.rows.some(row => row.message.id === messageId)) : -1,
@@ -1931,7 +1937,7 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
         reportVisibleMessageIds(id, visible ? [id] : null);
     }, [reportVisibleMessageIds]);
     const visibleMessageIds = React.useMemo(() => new Set([...visibleStandaloneMessageIds, ...Object.values(visibleRoundMessageIds).flat()]), [visibleRoundMessageIds, visibleStandaloneMessageIds]);
-    const onVisible = React.useCallback((info: Readonly<{ viewableItems: readonly ViewToken<DiscussionTimelineItem<DiscussionDisplayMessage>>[] }>) => {
+    const onVisible = React.useCallback((info: Readonly<{ viewableItems: readonly ViewToken<DisplayTimelineItem>[] }>) => {
         const nextIds = info.viewableItems.flatMap((token) => (
             token.isViewable !== false && token.item?.kind === 'human_message' ? [token.item.message.id] : []
         ));
@@ -2103,9 +2109,11 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
     } }), [managedRuns.retry, refreshRoster, retryDiscussion, rosterStatus]);
     const phoneChrome = useDiscussionPhoneChrome(props.standaloneSurface);
     const externalComment = props.composerPresentation?.externalComment;
-    const stateChrome = (node: React.ReactElement) => externalComment
-        ? <>{externalComment.fallback}</>
-        : <DiscussionPhoneChrome enabled={phoneChrome} onBack={closeSurface}>{node}</DiscussionPhoneChrome>;
+    const stateChrome = (node: React.ReactElement) => <>
+        {props.itemActivity?.fallback}
+        {externalComment ? externalComment.fallback
+            : <DiscussionPhoneChrome enabled={phoneChrome} onBack={closeSurface}>{node}</DiscussionPhoneChrome>}
+    </>;
     // Beside the column the page has its own rail (Participants, Agents, Details), as a Session does, and a
     // cockpit phone shows the same tabs as surfaces of its bar; the header then keeps only Invite. A phone
     // without that bar keeps them in its navigation band.
@@ -2164,9 +2172,9 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
         [prepareSelection],
     );
     const rowContextRevision = rowContextVersion.current.revision;
-    const renderTimelineItemRef = React.useRef<(info: { item: DiscussionTimelineItem<DiscussionDisplayMessage> }) => React.ReactElement | null>(() => null);
+    const renderTimelineItemRef = React.useRef<(info: { item: DisplayTimelineItem }) => React.ReactElement | null>(() => null);
     const stableRenderTimelineItem = React.useCallback(
-        (info: { item: DiscussionTimelineItem<DiscussionDisplayMessage> }) => renderTimelineItemRef.current(info),
+        (info: { item: DisplayTimelineItem }) => renderTimelineItemRef.current(info),
         // eslint-disable-next-line react-hooks/exhaustive-deps
         [rowContextRevision],
     );
@@ -2423,6 +2431,7 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
             outset={items.length > 0 ? THREAD_ROW_SELECTION_EDGE_PX + SPEAKER_FACE_PX + theme.space.s10 : 0} />
     </View> : null;
     renderTimelineItemRef.current = ({ item }) => {
+        if (item.kind === 'item_activity') return <>{item.activity.content}</>;
         if (item.kind === 'workflow_run' || item.kind === 'workflow_run_end') {
             const runProps = { run: item.run, metadata: managedRuns.metadataByRunId?.[item.run.id],
                 supportsAnotherRound: managedRuns.supportsAnotherRoundByRunId?.[item.run.id],
@@ -2504,16 +2513,17 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
             {draft.conflict ? <SessionDraftConflictResolution scope={props.scope} address={draftAddress} conflict={draft.conflict} /> : null}</>}
         content={<DiscussionReactorResolverContext.Provider value={resolveReactor}>
             <View testID="session-discussion-messages" style={embeddedItemThread ? undefined : styles.messages}>
+                {threadReadFailed ? props.itemActivity?.fallback : props.itemActivity?.before}
                 {threadReadFailed ? <View style={[styles.stateLine, threadColumn, styles.readFailure]}>
                     <SurfaceStateCard testID="session-discussion-thread-state" {...(plainAccountNotice
                         ? { kind: 'denied' as const, title: plainAccountNotice.title, reason: plainAccountNotice.body }
                         : threadReadFailureCard(thread, retryAction))} />
-                </View> : <TranscriptListShell<DiscussionTimelineItem<DiscussionDisplayMessage>>
+                </View> : <TranscriptListShell<DisplayTimelineItem>
                     ref={transcriptListRef}
                     key={dataKey}
                     dataKey={dataKey}
                     viewportRetention={repository}
-                    data={items}
+                    data={displayedItems}
                     extraData={rowContextVersion.current.revision}
                     frame={frame}
                     webDomObservation={observation}
@@ -3081,8 +3091,9 @@ const DiscussionMessageRow = React.memo((props: Readonly<{
  * retries the same identity; a definitive refusal is dismissed and the draft
  * stays for a fresh attempt.
  */
-function extractDiscussionTimelineItemKey(item: DiscussionTimelineItem<DiscussionDisplayMessage>): string {
+function extractDiscussionTimelineItemKey(item: DisplayTimelineItem): string {
     switch (item.kind) {
+        case 'item_activity': return `item-activity:${item.activity.id}`;
         case 'human_message': return `message:${item.message.localId ?? item.message.id}`;
         case 'workflow_run': return `workflow:${item.run.id}`;
         case 'workflow_run_end': return `workflow-end:${item.run.id}`;

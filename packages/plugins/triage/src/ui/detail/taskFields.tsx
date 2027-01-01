@@ -1845,7 +1845,7 @@ export function TriageEditTaskScope(props: Readonly<{
 
       async function settle(result: TriageTaskChangeRequestResultV1): Promise<TriageTaskChangeRequestResultV1> {
         // The answer, a newer result and a Task given back are all a new version of it.
-        if (sentEdition.kind === 'finished') void props.onApplied().catch(() => undefined);
+        if (sentEdition.kind === 'finished' || result.kind === 'sent') void props.onApplied().catch(() => undefined);
         else if (result.kind !== 'composerOpened') await props.onApplied().catch(() => undefined);
         if (sentEdition.kind === 'finished') {
           setReopenRetry(result.kind !== 'refused' || result.retryVersion === undefined ? null

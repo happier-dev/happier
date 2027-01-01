@@ -170,6 +170,7 @@ function SemanticAnchoredDiscussionThread(input: Omit<AnchoredDiscussionThreadPr
   const sendLabel = external?.sendLabel ?? 'Send';
   return (
     <View role="group" aria-label={name}>
+      {input.itemActivity?.fallback}
       {input.readOnly ? null : <>
         <TextInput aria-label="Comment" placeholder={external?.placeholder} value={draft} onChangeText={setDraft} />
         {input.externalComment === undefined ? null : (

@@ -1152,7 +1152,7 @@ export function createPluginUiPrivatePresentationHost(
             renderAnchoredDiscussionThread(input: Parameters<NonNullable<PluginUiPresentationHost['renderAnchoredDiscussionThread']>>[0]) {
                 const lifetime = automations.isCurrent() ? automations.accountLifetime : null;
                 if (!lifetime) return null;
-                return <React.Suspense fallback={null}>
+                return <React.Suspense fallback={input.itemActivity?.fallback ?? null}>
                     <LazyItemDiscussionThread serverId={lifetime.scope.serverId} {...input} />
                 </React.Suspense>;
             },
