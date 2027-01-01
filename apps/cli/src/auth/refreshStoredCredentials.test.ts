@@ -106,7 +106,8 @@ describe('stored CLI refresh credential', () => {
     let lastMachine: unknown;
     const homeServer = createServer((request, response) => {
       if (request.url !== '/v1/auth/refresh-credential') {
-        return response.writeHead(404).end();
+        response.writeHead(404).end();
+        return;
       }
       renewals++;
       response.writeHead(200, { 'content-type': 'application/json' })
