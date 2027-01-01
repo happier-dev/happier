@@ -1,15 +1,21 @@
+import fastify from 'fastify';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createRegistryHostV1, BUILT_IN_REGISTRY_SOURCES_V1 } from '@happier-dev/protocol/registries';
 import { ACP_REGISTRY_V1_FIXTURE } from '../../../../packages/protocol/src/registries/formats/fixtures/acpRegistryV1Fixture';
+import { PluginAvailabilityActionHttpPathsV1 } from '@happier-dev/protocol/plugins/availability';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { startDaemonControlFixture, withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
+import { writeCredentialsTokenOnly, writeDaemonState } from '@/persistence';
+import { absentAccountPluginAvailabilityHttpResponse } from '@/testkit/http/accountPluginAvailability';
+import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
+import { captureStdoutJsonOutput } from '@/testkit/logger/captureOutput';
 import type { ActionCliExecutionDeps } from './actions/executeCommand';
 
-const invokeMock = vi.hoisted(() => vi.fn());
-vi.mock('@/rpc/handlers/capabilities', () => ({
-  createCliCapabilitiesService: async () => ({ invoke: invokeMock }),
-}));
+const { callExactMachineRpc } = vi.hoisted(() => ({ callExactMachineRpc: vi.fn() }));
+vi.mock('@/session/transport/rpc/machineRpc', () => ({ callExactMachineRpc }));
 
 afterEach(() => {
-  invokeMock.mockReset();
+  callExactMachineRpc.mockReset();
   vi.restoreAllMocks();
 });
 
@@ -18,38 +24,67 @@ describe('W80 CLI dispatch parallel cost contracts', () => {
     const methods = ['probeModels', 'probeModes', 'probeConfigOptions'];
     let inFlight = 0;
     let maxInFlight = 0;
-    const resolvers: Array<() => void> = [];
-
-    invokeMock.mockImplementation(async (req: { method: string }) => {
+    callExactMachineRpc.mockImplementation(async ({ request }: { request: { method: string } }) => {
       inFlight += 1;
       maxInFlight = Math.max(maxInFlight, inFlight);
-      await new Promise<void>((resolve) => {
-        resolvers.push(resolve);
-        if (resolvers.length === methods.length) {
-          for (const done of resolvers) done();
-        } else {
-          setTimeout(resolve, 60);
-        }
-      });
+      await Promise.resolve();
       inFlight -= 1;
-      return { ok: true, result: { source: req.method } };
+      return { ok: true, result: { source: request.method } };
     });
 
-    let stdoutText = '';
-    vi.spyOn(process.stdout, 'write').mockImplementation(((chunk: string | Uint8Array, encOrCb?: unknown, maybeCb?: unknown) => {
-      stdoutText += typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8');
-      const cb = typeof encOrCb === 'function' ? encOrCb : typeof maybeCb === 'function' ? maybeCb : undefined;
-      if (cb) (cb as () => void)();
-      return true;
-    }) as any);
-    const { handleAgentsCommand } = await import('./commands/agents');
-    await handleAgentsCommand(['probe', 'claude', '--json']);
+    const origin = 'http://probe-home.test';
+    const home = fastify();
+    home.post(PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list'], async request =>
+      absentAccountPluginAvailabilityHttpResponse(origin + request.url, request.body)?.data);
+    await home.ready();
+    const restoreTransport = installAxiosFastifyAdapter({ app: home, origin });
+    try {
+      await withConfiguredDaemonTestHome({
+        prefix: 'agents-probe-overlap-',
+        env: {
+          HAPPIER_SERVER_URL: origin,
+          HAPPIER_ACTIVE_SERVER_ID: 'probe-home',
+          HAPPIER_SESSION_REQUESTER_CREDENTIAL_FILE: undefined,
+        },
+      }, async () => {
+        const daemon = await startDaemonControlFixture();
+        const output = captureStdoutJsonOutput<{
+          ok: boolean;
+          kind: string;
+          error?: { code: string };
+          data?: { probes: Record<string, unknown> };
+        }>();
+        const previousExitCode = process.exitCode;
+        try {
+          const machineId = 'fixture-machine';
+          await writeCredentialsTokenOnly({ token: 'fixture-sign-in' });
+          writeDaemonState({
+            pid: process.pid, httpPort: daemon.httpPort, controlToken: daemon.controlToken, machineId,
+            startedAt: Date.now(), startedWithCliVersion: '0.0.0-test',
+          });
 
-    expect(invokeMock).toHaveBeenCalledTimes(methods.length);
-    expect(maxInFlight).toBeGreaterThanOrEqual(methods.length);
-    const envelope = JSON.parse(stdoutText.trim().split('\n').at(-1) ?? '{}');
-    expect(envelope.ok).toBe(true);
-    expect(Object.keys(envelope.data.probes)).toEqual(['models', 'modes', 'configOptions']);
+          const { handleAgentsCommand } = await import('./commands/agents');
+          await handleAgentsCommand(['probe', 'claude', '--json']);
+
+          const envelope = output.json();
+          expect(envelope.ok, `Probe outcome: ${envelope.error?.code ?? 'no_code'}`).toBe(true);
+          expect(envelope.kind).toBe('agents_probe');
+          expect(callExactMachineRpc.mock.calls.map(([call]) => call)).toEqual(methods.map(method => expect.objectContaining({
+            machineId, method: RPC_METHODS.CAPABILITIES_INVOKE, requireCurrentMachine: true,
+            request: expect.objectContaining({ id: 'cli.claude', method }),
+          })));
+          expect(maxInFlight).toBe(methods.length);
+          expect(Object.keys(envelope.data?.probes ?? {})).toEqual(['models', 'modes', 'configOptions']);
+        } finally {
+          process.exitCode = previousExitCode;
+          output.restore();
+          await daemon.close();
+        }
+      });
+    } finally {
+      restoreTransport();
+      await home.close();
+    }
   });
 
   it('T2: agentsArgv update fans out machines.agents.list probes concurrently across candidate machines', async () => {
