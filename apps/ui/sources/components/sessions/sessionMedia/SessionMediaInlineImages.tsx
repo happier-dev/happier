@@ -148,7 +148,9 @@ function SessionMediaInlineImagePreviewTile(props: Readonly<{
         mimeType: props.mimeType,
         sizeBytes: props.media.sizeBytes,
     });
-    const previewUnavailable = preview.status === 'error';
+    const [failedPreviewUri, setFailedPreviewUri] = React.useState<string | null>(null);
+    const previewUnavailable = preview.status === 'error'
+        || (preview.status === 'loaded' && preview.uri === failedPreviewUri);
     const accessibilityLabel = resolveSessionMediaAccessibilityLabel(props.media);
 
     return (
@@ -169,7 +171,7 @@ function SessionMediaInlineImagePreviewTile(props: Readonly<{
             }}
             style={previewUnavailable ? undefined : [styles.tile, thumbnailSize]}
         >
-            {preview.status === 'loaded' ? (
+            {preview.status === 'loaded' && !previewUnavailable ? (
                 Platform.OS !== 'web' && preview.svgXml ? (
                     // SVG stays supported, but only after the daemon preview path has read an authorized session file.
                     // Never render transcript-inline XML, provider URLs, or file:// sources here.
@@ -180,6 +182,7 @@ function SessionMediaInlineImagePreviewTile(props: Readonly<{
                         source={{ uri: preview.uri }}
                         resizeMode="contain"
                         onLoad={handleImageLoad}
+                        onError={() => setFailedPreviewUri(preview.uri)}
                         style={styles.image}
                     />
                 )

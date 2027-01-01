@@ -103,6 +103,28 @@ describe('tool-result media disclosure', () => {
         expect(screen.getTextContent()).not.toContain(DETAILS_UNAVAILABLE);
     });
 
+    it('explains a Read image rejected by the platform decoder after download', async () => {
+        chromeMode = 'cards';
+        collapsedDetail = 'title';
+        const { MessageView } = await import('./MessageView');
+        const path = '.happier/uploads/artifacts/read-image/undecodable.png';
+        const message = createImageRead(path);
+        const interaction = deriveTranscriptInteraction({ kind: 'session', accessLevel: 'admin', canApprovePermissions: true });
+        const screen = await renderScreen(<MessageView message={message} metadata={null} sessionId="s1" interaction={interaction} />);
+        await act(async () => { screen.pressByTestId('tool-view-header-primary'); });
+        const previewId = `message-session-media-inline-image-preview:${path}`;
+        await vi.waitFor(() => expect(screen.findByTestId(previewId)).not.toBeNull());
+
+        // The platform decoder can reject a source even after a successful transfer.
+        await act(async () => {
+            screen.findByTestId(previewId)?.props.onError?.({ nativeEvent: { error: 'Could not decode image' } });
+        });
+
+        expect(screen.getTextContent()).toContain('files.sessionMedia.imageUnavailable');
+        expect(screen.findByTestId(previewId)).toBeNull();
+        expect(screen.getTextContent()).not.toContain(DETAILS_UNAVAILABLE);
+    });
+
     it.each(['cards', 'activity_feed'] as const)('says details are unavailable when an expanded %s read returned nothing', async (mode) => {
         chromeMode = mode;
         collapsedDetail = 'title';
