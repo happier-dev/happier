@@ -48,7 +48,7 @@ export type VoicePresenceTranslation = Readonly<{
     unmute: string;
     end: string;
     /** The transport's Send while the call waits on it: send what you said now. */
-    captions: Readonly<{ connecting: string; listening: string; listeningSend: string; listeningInsert: string; transcribing: string; thinking: string; thinkingInputUnavailable: string; speaking: string; interrupted: string; muted: string; reconnecting: string; blocked: string; failed: string; needsYou: string }>;
+    captions: Readonly<{ connecting: string; listening: string; listeningSend: string; listeningInsert: string; transcribing: string; thinking: string; thinkingInputUnavailable: string; speaking: string; speakingNotHeard: string; interrupted: string; muted: string; reconnecting: string; blocked: string; failed: string; needsYou: string }>;
     /** The transport's short recovery verbs; the full recovery label stays the accessible name. */
     recovery: Readonly<{ allow: string; setUp: string; moveHere: string; moveHereFailed: string }>;
     /** Read-aloud (Say) outside a conversation: its status word and Stop. */
