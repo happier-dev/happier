@@ -725,6 +725,11 @@ export type HomeGovernanceActionResultById = {
     };
     readonly "home.billing.bulk.preview": {
         matchCount: number;
+        unfinished?: undefined | {
+            batchId: string;
+            amount: number;
+            note?: string | undefined;
+        };
     };
     readonly "home.billing.bulk.apply": {
         batchId: string;
