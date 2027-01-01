@@ -106,7 +106,7 @@ it('runs the App’s saved Start run step with a private Custom ACP Preset and A
     const detail = WorkflowRunGetResultV1Schema.parse(await act('workflow.run.get', { runId }));
     const child = ExecutionRunStartResponseSchema.parse(step?.progress.result);
     expect(child.wait).toMatchObject({ ok: true, status: 'succeeded', result: { run: {
-      runId: child.runId, permissionMode: 'read-only', status: 'succeeded',
+      runId: child.runId, permissionMode: 'read_only', status: 'succeeded',
     } } });
     if (!child.wait?.ok || child.wait.status !== 'succeeded') throw new Error('The child Run did not succeed');
     expect(readBackendTargetKeyV2(child.wait.result.run.backendTarget)).toBe(buildBackendTargetKeyV2(agentTarget));
