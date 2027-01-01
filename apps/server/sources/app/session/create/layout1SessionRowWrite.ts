@@ -17,6 +17,7 @@ import { readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/
 
 import { applySessionCreationPlacementInTx } from "@/app/session/organization/organizationMutations";
 import { writeSessionDataKeyEnvelopeInTx } from "@/app/session/encryption/sessionDataKeyEnvelopePersistence";
+import { readCurrentServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { writeSessionRuntimeMachineTargetInTx } from "@/app/session/messages/sessionInputAdmission";
 import { ApiTokenOperationError } from "@/app/auth/auth";
 import type { SessionArchiveTransitionPublication } from "@/app/session/archive/publishSessionArchiveTransition";
@@ -308,10 +309,27 @@ export async function insertLayout1SessionRowInTx(
     if (managedBirth === false) throw new SessionCreationOriginError();
     const createdByApiTokenId = await readSessionCreationApiTokenIdInTx(tx, prepared.accountId, authorization);
     let birthMachineId = managedBirth?.enrolledMachineId ?? authorizedMachineId ?? signedBirth?.machineId;
-    if (!birthMachineId && prepared.launch?.machineId && !authorization && !prepared.enrolledManagedBirth) {
+    const launch = prepared.launch;
+    let preparedFirstPlacement: { homeId: string; machineId: string; installationId: string } | undefined;
+    if (launch?.preparedFirstMessage && (!params.authentication.verifiedPresentAccountCredential
+        || authorization || prepared.enrolledManagedBirth || prepared.managedCreation || prepared.restrictedSpawnBirth
+        || prepared.hostedCloudHomeId !== undefined || !launch.machineId || !launch.installationId || birthMachineId)) {
+        throw new SessionCreationOriginError();
+    }
+    if (!birthMachineId && launch?.machineId && !authorization && !prepared.enrolledManagedBirth) {
+        if (launch.preparedFirstMessage) await lockMachinePublicationInTx(tx, launch.machineId);
         const admission = await resolveMachineAdmissionInTx(tx, { actorAccountId: prepared.accountId,
-            machineId: prepared.launch.machineId, requiredRole: 'use' });
+            machineId: launch.machineId, requiredRole: 'use' });
         if (admission.kind === 'admitted') birthMachineId = admission.machineId;
+        if (launch.preparedFirstMessage) {
+            if (admission.kind !== 'admitted' || admission.custodianAccountId !== prepared.accountId
+                || admission.machineId !== launch.machineId || admission.installationId !== launch.installationId) {
+                throw new SessionCreationOriginError();
+            }
+            const homeId = await readCurrentServerIdentityId(process.env, tx);
+            if (!homeId) throw new SessionCreationOriginError();
+            preparedFirstPlacement = { homeId, machineId: admission.machineId, installationId: admission.installationId };
+        }
     }
     const runnerBirth = params.runnerBirthAdmission;
     if (runnerBirth && (effectiveEncryptionMode !== 'e2ee' || params.ownerAccountMode !== 'e2ee'
@@ -347,13 +365,12 @@ export async function insertLayout1SessionRowInTx(
         if (format.kind !== "self") throw new SessionOwnerEnvelopeError();
     }
     if (writesSelfEnvelope && namesComputer) {
-        const launch = prepared.launch;
         // Beside managed files the committing controller runs the Agent's Session, whichever computer the files name.
         const readerMachineId = inPlace ? signedBirth?.machineId : birthMachineId;
         if (!readerMachineId || launch?.machineId !== readerMachineId || !launch.installationId) throw new SessionOwnerEnvelopeError();
         // A scoped start seals the Machine its own copy of the Session key, so that Machine never opens this one.
         if (!prepared.restrictedSpawnBirth) {
-            await lockMachinePublicationInTx(tx, readerMachineId);
+            if (!preparedFirstPlacement) await lockMachinePublicationInTx(tx, readerMachineId);
             const target = await readOwnSessionContentRootTargetInTx(tx, {
                 accountId: prepared.accountId, machineId: readerMachineId, installationId: launch.installationId,
             });
@@ -417,6 +434,11 @@ export async function insertLayout1SessionRowInTx(
         };
         const placed = await writeSessionRuntimeMachineTargetInTx(tx, { id: session.id }, runtimeMachineTarget);
         if (!placed) throw new Error('Could not commit the Restricted Session birth placement');
+        session.runtimeMachineTarget = runtimeMachineTarget;
+    } else if (preparedFirstPlacement) {
+        const runtimeMachineTarget = { ...preparedFirstPlacement, accountId: session.accountId, sessionId: session.id };
+        const placed = await writeSessionRuntimeMachineTargetInTx(tx, { id: session.id }, runtimeMachineTarget);
+        if (!placed) throw new Error('Could not commit the prepared Session birth placement');
         session.runtimeMachineTarget = runtimeMachineTarget;
     }
     // The Account-local birth fence already covers binding an owned installation.

@@ -4902,7 +4902,8 @@ describe('multi-Home Session creation composition', () => {
         } finally { await hook.unmount(); }
     });
 
-    it.each(['removed', 'read_delayed', 'read_failed', 'failed', 'already_delivered', 'delivery_unknown', 'opens', 'computer_unavailable', 'lost_acknowledgement', 'send_before_prepared_read', 'send_before_prepared_read_unavailable'] as const)('hands off a prepared Bot first turn through the Home (%s)', async outcome => {
+    it.each(['removed', 'read_delayed', 'read_failed', 'failed', 'already_delivered', 'delivery_unknown', 'opens', 'computer_unavailable', 'lost_acknowledgement', 'first_submit_rejected', 'send_before_prepared_read', 'send_before_prepared_read_unavailable'] as const)('hands off a prepared Bot first turn through the Home (%s)', async outcome => {
+        const { SESSION_LAUNCH_HEADER_V1 } = await import('@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1');
         const { BotTemplateReleaseV1Schema, projectBotTemplateArtifactHeaderV1 } = await import('@happier-dev/protocol/bots/templates/botTemplateV1');
         const { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } = await import('@happier-dev/protocol/profiles/v2/schema');
         const { PROMPT_LIBRARY_ROWS_ROUTE_V1 } = await import('@happier-dev/protocol/prompts/library/promptLibraryRowsV1');
@@ -4957,6 +4958,7 @@ describe('multi-Home Session creation composition', () => {
         let pendingReads = 0;
         let admittedComputerUnavailable = false;
         const preparedBirths: string[] = [];
+        const attemptedInputs: { sessionId: string; localId: string }[] = [];
         const replacementTurns: unknown[] = [];
         const admitted: Array<ReturnType<typeof SessionPendingTemplateOnboardingRequestV1Schema.parse>['request']> = [];
         const withdrawRequests: string[] = [];
@@ -5025,14 +5027,18 @@ describe('multi-Home Session creation composition', () => {
                 const { tag } = JSON.parse(String(init.body)) as { tag: string };
                 oldTag ??= tag;
                 preparedBirths.push(tag);
-                return metadata.createSessionFromPost(preparedId, init);
+                expect(JSON.parse(new Headers(init.headers).get(SESSION_LAUNCH_HEADER_V1) ?? 'null')).toMatchObject({
+                    machineId: oldMachine, installationId: oldInstallation.installationId, preparedFirstMessage: true,
+                });
+                const id = tag === oldTag ? preparedId : replacementId;
+                return metadata.createSessionFromPost(id, init);
             }
             if (pathname === '/v2/sessions/lookup-by-tags') {
                 const { tags } = JSON.parse(String(init?.body)) as { tags: string[] };
                 const row = oldTag && tags.includes(oldTag) ? await metadata.handle(new URL(`/v2/sessions/${preparedId}`, url))?.json() : null;
                 return Response.json({ sessions: row ? [row.session] : [] });
             }
-            if (outcome !== 'opens' && admitted.length > 0 && (init?.method ?? 'GET') === 'GET'
+            if (outcome !== 'opens' && outcome !== 'first_submit_rejected' && admitted.length > 0 && (init?.method ?? 'GET') === 'GET'
                 && pathname === `/v2/sessions/${preparedId}`) {
                 return Response.json({ error: 'Session not found' }, { status: 404 });
             }
@@ -5045,6 +5051,10 @@ describe('multi-Home Session creation composition', () => {
                 summary: { prepared: 0, pending: 0, invalid: 0, recipientKeyUnavailable: 0 } });
             if (pathname.endsWith('/pending/template-onboarding')) {
                 const { request } = SessionPendingTemplateOnboardingRequestV1Schema.parse(JSON.parse(String(init?.body)));
+                attemptedInputs.push({ sessionId: request.sessionId, localId: request.localId });
+                if (outcome === 'first_submit_rejected' && attemptedInputs.length === 1) {
+                    return Response.json({ v: 1, result: { status: 'rejected', code: 'session_input_machine_binding_unavailable' } });
+                }
                 admitted.push(request);
                 if (outcome === 'lost_acknowledgement') {
                     admittedComputerUnavailable = true;
@@ -5052,6 +5062,9 @@ describe('multi-Home Session creation composition', () => {
                 }
                 return Response.json({ v: 1, result: { status: 'accepted', localId: request.localId },
                     ...(request.preparedFirstMessage ? { waiting: { machineId: request.targetMachineId } } : {}) });
+            }
+            if (pathname.startsWith(`/v2/sessions/${preparedId}/messages/by-local-id/`)) {
+                return Response.json({ error: 'Message not found' }, { status: 404 });
             }
             if (pathname === `/v2/sessions/${preparedId}/pending`) {
                 const pending = admitted.find(row => row.sessionId === preparedId && row.localId === searchParams.get('activationRequestId'));
@@ -5169,6 +5182,22 @@ describe('multi-Home Session creation composition', () => {
             await screen.pressByTestIdAsync('new-session-composer-send');
             await vi.waitFor(() => expect(preparedBirths).toHaveLength(1));
             await vi.waitFor(() => expect(metadata.writes).toContain(preparedId));
+            if (outcome === 'first_submit_rejected') {
+                expect(attemptedInputs).toHaveLength(1);
+                expect(composerText(screen.root.findByType(AgentInput))).toBe(firstText);
+                await vi.waitFor(() => expect(screen.root.findByType(AgentInput).props.isSendDisabled).not.toBe(true));
+                await screen.pressByTestIdAsync('new-session-composer-send');
+                await vi.waitFor(() => expect(attemptedInputs).toHaveLength(2));
+                expect(attemptedInputs).toEqual([expect.objectContaining({ sessionId: preparedId }), attemptedInputs[0]]);
+                expect(preparedBirths).toEqual([expect.any(String), preparedBirths[0]]);
+                expect(admitted).toHaveLength(1);
+                await vi.waitFor(() => expect(routeBoundary.replace).toHaveBeenCalledTimes(1));
+                const href = new URL(String(routeBoundary.replace.mock.calls[0]?.[0]), homeA.serverUrl);
+                expect(href.pathname).toBe(`/session/${preparedId}`);
+                expect(href.searchParams.get('preparedBotDraftId')).toBe(draftId);
+                expect(receiver.requests).toHaveLength(0);
+                return;
+            }
             await vi.waitFor(() => expect(admitted).toHaveLength(1));
             const first = admitted[0];
             expect(first).toMatchObject({ targetMachineId: oldMachine, preparedFirstMessage: true, content: { t: 'plain',

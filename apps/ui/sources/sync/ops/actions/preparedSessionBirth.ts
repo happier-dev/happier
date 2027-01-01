@@ -529,6 +529,7 @@ export async function createUiPreparedSessionBirthV1<TStarted = never>(
                 tag: correspondence.sessionCreationTag, metadata, randomBytes,
                 recordAssociationKey: correspondence.recipe.recordAssociationKey,
                 ...(writesSessionSelf ? { selfBirthTarget: { machineId: machine.id, installationId } } : {}),
+                ...(preparedFirstInput ? { preparedFirstTarget: { machineId: machine.id, installationId } } : {}),
                 recipientHomeId: account.serverIdentityId,
                 organizationPlacement: correspondence.recipe.organization, initialAccess: input.initialAccess,
                 primaryTeamId: input.primaryTeamId, teamCredentialBindings,

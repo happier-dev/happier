@@ -9,6 +9,14 @@ import { SessionSpawnNewInputV2Schema } from '@happier-dev/protocol/sessions/cre
 import { sealSessionRequesterBootstrapRpcRequestV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { installationRecipientFixture, installationXWingPublicKeyFixture, installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 
+import { SESSION_LAUNCH_HEADER_V1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
+import { MACHINE_PREPARED_BIRTH_PROJECTION_V1 } from '@happier-dev/protocol/machines/machineReadBatchV1';
+import { MACHINE_ACCESS_CLASS_HTTP_HEADER_V1 } from '@happier-dev/protocol/machines/machineAccessV1';
+import { sealEncryptedDataKeyEnvelopeV1, signAccountContentKeyBindingV1 } from '@happier-dev/protocol';
+import { V2SessionByIdResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
+import { registerSessionCreateOrLoadRoute } from '@/app/api/routes/session/registerSessionCreateOrLoadRoute';
+import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
+import { accessKeysRoutes } from '@/app/api/routes/accessKeys/accessKeysRoutes';
 import { sessionPendingRoutes } from '@/app/api/routes/session/pendingRoutes';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { auth } from '@/app/auth/auth';
@@ -41,6 +49,7 @@ describe('prepared first input through Session Pending', () => {
         ['plain', 'withdraw'],
         ['e2ee', 'withdraw'],
         ['plain', 'publish'],
+        ['e2ee', 'publish'],
         ['plain', 'remove computer'],
         ['plain', 'replace computer'],
         ['plain', 'switch encryption'],
@@ -48,7 +57,15 @@ describe('prepared first input through Session Pending', () => {
         ['plain', 'sign out computer'],
     ] as const)(
         'retains the exact prepared first input when %s Accounts %s it', async (mode, action) => {
-        const owner = await db.account.create({ data: { encryptionMode: mode } });
+        const signer = tweetnacl.sign.keyPair();
+        const accountContentKey = tweetnacl.box.keyPair().publicKey;
+        const owner = await db.account.create({ data: { encryptionMode: mode, ...(mode === 'e2ee' ? {
+            publicKey: Buffer.from(signer.publicKey).toString('hex'),
+            contentPublicKey: Buffer.from(accountContentKey),
+            contentPublicKeySig: Buffer.from(signAccountContentKeyBindingV1({
+                accountSigningSecretKey: signer.secretKey, contentPublicKey: accountContentKey,
+            })),
+        } : {}) } });
         const signInId = action === 'sign out computer' ? await inTx(tx => createAccountSignInInTx(tx, {
             accountId: owner.id, kind: 'terminal',
         })) : null;
@@ -68,35 +85,61 @@ describe('prepared first input through Session Pending', () => {
                     contentRoot: tweetnacl.randomBytes(32), randomBytes: tweetnacl.randomBytes,
                 }).dataEncryptionKey),
         } });
-        const session = await db.session.create({ data: {
-            accountId: owner.id, tag: deriveSessionCreationTagV1({
-                callerCreationNamespace: PRESENT_USER_SESSION_CREATION_NAMESPACE, creationKey,
-            }), metadata: '{}', encryptionMode: mode,
-            active: false, currentStorageState: 'hosted',
-        } });
-        await db.accessKey.create({ data: { accountId: owner.id, sessionId: session.id, machineId: machine.id, data: 'opaque' } });
-        await db.session.update({ where: { id: session.id }, data: { runtimeMachineTarget: {
-            homeId, accountId: owner.id, sessionId: session.id, machineId: machine.id, installationId,
-        } } });
+        const tag = deriveSessionCreationTagV1({
+            callerCreationNamespace: PRESENT_USER_SESSION_CREATION_NAMESPACE, creationKey,
+        });
         const token = await auth.createToken(owner.id, undefined, {
             signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user',
         });
-        const localId = buildSessionSpawnInitialInputLocalIdV1({ sessionCreationTag: session.tag });
+        const localId = buildSessionSpawnInitialInputLocalIdV1({ sessionCreationTag: tag });
         const spawnInput = SessionSpawnNewInputV2Schema.parse({ creationKey,
             executionTarget: { serverId: homeId, machineId: machine.id }, directory: { kind: 'managed' },
             agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } });
-        const { requesterBootstrap } = sealSessionRequesterBootstrapRpcRequestV1({ request: {
-            kind: 'requester_session_bootstrap_v1', input: spawnInput,
-            requesterBootstrap: { v: 1, disposition: 'ordinary_requester', credentials: { token },
-                sessionId: session.id, sessionCreationDisposition: 'created' },
-        }, installationId, ...installationRecipientFixture(installation, installationId),
-            randomBytes: length => new Uint8Array(randomBytes(length)) });
         const content = mode === 'plain'
             ? { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Start with this exact turn.' } } } as const
             : { t: 'encrypted', c: encodeBase64(randomBytes(128), 'base64') } as const;
+        const ownerMetadata = mode === 'plain' ? { t: 'plain', v: { v: 1 } } as const
+            : { t: 'encrypted', c: 'oRoBAgMEBQYHCAkKCwwNDg8QERITFBUWFxh8aC0+8+YDECLScN6uQTItPyWVR7XbQA==' } as const;
+        const dataEncryptionKey = mode === 'plain' ? null : encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+            suite: 'legacy', purpose: 'session', dataKey: tweetnacl.randomBytes(32),
+            randomBytes: tweetnacl.randomBytes, recipientPublicKey: accountContentKey,
+        }), 'base64');
 
-        await withAuthenticatedTestApp(sessionPendingRoutes, async (app) => {
-            const headers = { authorization: `Bearer ${token}` };
+        await withAuthenticatedTestApp(app => {
+            registerSessionCreateOrLoadRoute(app);
+            machinesRoutes(app);
+            accessKeysRoutes(app);
+            sessionPendingRoutes(app);
+        }, async app => {
+            const headers = { authorization: `Bearer ${token}`, 'x-happier-account-stored-content-protocol': '4' };
+            const machineResponse = await app.inject({ method: 'POST', url: '/v1/machines/read-batch',
+                headers: { ...headers, accept: MACHINE_PREPARED_BIRTH_PROJECTION_V1, [MACHINE_ACCESS_CLASS_HTTP_HEADER_V1]: '1' },
+                payload: { machineIds: [machine.id] },
+            });
+            expect(machineResponse.statusCode, machineResponse.body).toBe(200);
+            expect(machineResponse.json()).toMatchObject({ results: [{ machineId: machine.id, status: 'found',
+                machine: { active: false, installationId },
+            }] });
+            const birth = () => app.inject({ method: 'POST', url: '/v1/sessions', headers: { ...headers, [SESSION_LAUNCH_HEADER_V1]: JSON.stringify({
+                machineId: machine.id, installationId, preparedFirstMessage: true,
+            }) }, payload: {
+                tag, metadataLayoutVersion: 1, encryptionMode: mode,
+                sharedMetadata: { ciphertext: content.t === 'plain' ? JSON.stringify({ v: 1 }) : content.c },
+                ownerMetadata, dataEncryptionKey, agentState: null,
+            } });
+            const response = await birth();
+            expect(response.statusCode, response.body).toBe(200);
+            expect(response.json()).toMatchObject({ created: true });
+            const { session } = V2SessionByIdResponseSchema.parse(response.json());
+            const bindingPath = `/v1/access-keys/${session.id}/${machine.id}`;
+            const binding = await app.inject({ method: 'POST', url: bindingPath, headers, payload: { data: 'opaque' } });
+            expect(binding.statusCode, binding.body).toBe(200);
+            const { requesterBootstrap } = sealSessionRequesterBootstrapRpcRequestV1({ request: {
+                kind: 'requester_session_bootstrap_v1', input: spawnInput,
+                requesterBootstrap: { v: 1, disposition: 'ordinary_requester', credentials: { token },
+                    sessionId: session.id, sessionCreationDisposition: 'created' },
+            }, installationId, ...installationRecipientFixture(installation, installationId),
+                randomBytes: length => new Uint8Array(randomBytes(length)) });
             const input = {
                 v: 1, sessionId: session.id, localId, targetMachineId: machine.id,
                 preparedFirstMessage: true, requesterBootstrap, content, requestedAction: { v: 1, kind: 'send_now' },
@@ -114,6 +157,9 @@ describe('prepared first input through Session Pending', () => {
             const first = await enqueue();
             expect(first.statusCode, first.body).toBe(200);
             expect(first.json()).toEqual({ v: 1, result: { status: 'accepted', localId }, waiting: { machineId: machine.id } });
+            const rejoinedBirth = await birth();
+            expect(rejoinedBirth.statusCode, rejoinedBirth.body).toBe(200);
+            expect(rejoinedBirth.json()).toMatchObject({ created: false, session: { id: session.id } });
             expect((await enqueue()).json()).toEqual({
                 v: 1, result: { status: 'alreadyAccepted', localId }, waiting: { machineId: machine.id },
             });
@@ -175,6 +221,7 @@ describe('prepared first input through Session Pending', () => {
                 expect((await readAdmission()).json()).toEqual(terminal.json());
             }
             if (action === 'publish') {
+                await db.machine.update({ where: { id: machine.id }, data: { active: true } });
                 const binding = { accountId: owner.id, sessionId: session.id, machineId: machine.id };
                 const publisher = await createSessionPublisherPresence().registerPublisher({
                     socket: {}, binding, completeActivitySnapshot: { state: 'idle', activeCount: 0 },
@@ -189,6 +236,7 @@ describe('prepared first input through Session Pending', () => {
                     .toMatchObject({ ok: true, result: { status: 'accepted', localId } });
                 expect(await resolveAcceptedPendingDelivery({ ...actor, localId })).toMatchObject({ ok: true, didResolve: true });
                 expect(await db.sessionPendingMessage.count({ where: { sessionId: session.id, localId } })).toBe(0);
+                expect(await db.sessionMessage.count({ where: { sessionId: session.id, localId } })).toBe(1);
                 const published = await readAdmission();
                 expect(published.statusCode, published.body).toBe(200);
                 expect(published.json()).toEqual({ preparedFirstInput: true, pending: [] });
