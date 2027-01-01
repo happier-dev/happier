@@ -91,6 +91,8 @@ export function useWorkspaceFileEditorCommands(input: Readonly<{
         preparePresentationTransfer: () => latest.current.editor.prepareEditorTransition(),
         prepareGuard: async () => {
             const editor = latest.current.editor;
+            const pendingSave = editor.waitForPendingSave();
+            if (pendingSave) await pendingSave;
             if (!await editor.flushEditor()) throw new Error('Cannot flush the file editor');
             dirty.current = editor.readSnapshot().dirty;
         },

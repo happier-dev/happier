@@ -74,6 +74,7 @@ export type WorkspaceFileEditorState = Readonly<{
     lineEndingNormalization: 'lf' | 'crlf' | null;
     initialLine: number | undefined; onEditorReady(): void; startEditingFile(at?: WorkspaceFileEditStart): void;
     cancelEditingFile(): void; doneEditingFile(): Promise<void>; saveFileEdits(): Promise<boolean>;
+    waitForPendingSave(): Promise<void> | undefined;
     /** Takes the engine's exact text. False only when the engine can't give it; a full device store only warns. */
     flushEditor(): Promise<boolean>;
     /** Also needs the draft on this device: the editor is about to close here and reopen elsewhere. */
@@ -86,6 +87,31 @@ export type WorkspaceFileEditorState = Readonly<{
     refuseStaleApproval(): void;
     readSnapshot(): Readonly<{ isEditingFile: boolean; savedText: string | null; hash: string | null; encoding?: Encoding; dirty: boolean; conflict: WorkspaceFileEditorConflict | null }>;
 }> & Pick<WorkspaceFileEditorComparisonController, 'comparison' | 'usePlaceMine' | 'usePlaceTheirs' | 'useAllMine' | 'useAllTheirs'>;
+
+function createEditorWrite() {
+    const controller = new AbortController();
+    let pendingDeparture: Readonly<{ promise: Promise<void>; resolve(): void }> | undefined;
+    const releaseDeparture = () => {
+        pendingDeparture?.resolve();
+        pendingDeparture = undefined;
+    };
+    return {
+        controller,
+        waitForDeparture() {
+            if (controller.signal.aborted) return;
+            if (pendingDeparture) return pendingDeparture.promise;
+            let resolve!: () => void;
+            const promise = new Promise<void>(ready => { resolve = ready; });
+            pendingDeparture = { promise, resolve };
+            controller.signal.addEventListener('abort', releaseDeparture, { once: true });
+            return promise;
+        },
+        releaseDeparture() {
+            controller.signal.removeEventListener('abort', releaseDeparture);
+            releaseDeparture();
+        },
+    };
+}
 
 /** The shared words for a known cause, otherwise what the Machine said. */
 function presentWriteFailure(failure: Readonly<{ error: string; errorCode?: string }>): string {
@@ -119,6 +145,7 @@ export function useWorkspaceFileEditorState(input: Input): WorkspaceFileEditorSt
     const draft = readEditingDraft(input.persistedDraft, input.accountId);
     const [isEditingFile, setIsEditingFile] = React.useState(draft?.isEditingFile === true);
     const editing = React.useRef(isEditingFile);
+    const hasDraftToClear = React.useRef(draft !== null);
     const initialBase = readEditorBase(input, draft);
     const [base, setBase] = React.useState<Base>(initialBase);
     const baseRef = React.useRef(base);
@@ -137,7 +164,7 @@ export function useWorkspaceFileEditorState(input: Input): WorkspaceFileEditorSt
     const [pendingStart, setPendingStart] = React.useState(input.initialEditing === true && draft?.isEditingFile !== true);
     const editorHandleRef = React.useRef<TextEditorHandle | null>(null);
     const history = React.useMemo(() => createEditorDocumentHistory(), [ownerKey]);
-    const saving = React.useRef<AbortController | null>(null);
+    const saving = React.useRef<ReturnType<typeof createEditorWrite> | null>(null);
     const resumeWaitingSave = React.useRef<(() => void) | null>(null);
     const setAside = React.useRef<SetAside | null>(null);
     // An exact pre-write observation is superseded by the returned write version. No TTL.
@@ -161,10 +188,16 @@ export function useWorkspaceFileEditorState(input: Input): WorkspaceFileEditorSt
     const updateRefusal = React.useCallback((next: WorkspaceFileEditorRefusal | null) => { refusalRef.current = next; setRefusal(next); }, []);
     const persist = React.useCallback((persistToDevice = true) => {
         if (!isCurrentOwner() || !latest.current.accountId) return false;
+        const dirty = editing.current && text.current !== baseRef.current.text;
+        // A clean presenter can checkpoint the same pane as another editor.
+        // Persist a deletion only for a draft this editor restored or wrote.
+        if (!dirty && !hasDraftToClear.current) return true;
+        if (dirty) hasDraftToClear.current = true;
         try {
-            latest.current.persistDraft?.(editing.current && text.current !== baseRef.current.text
+            latest.current.persistDraft?.(dirty
                 ? { accountId: latest.current.accountId, isEditingFile: true, editorOriginalHash: baseRef.current.hash, editorText: text.current } : null,
                 { persist: persistToDevice });
+            if (!dirty && persistToDevice) hasDraftToClear.current = false;
             setDraftPersistenceFailed(false);
             return true;
         } catch { setDraftPersistenceFailed(true); return false; }
@@ -236,7 +269,8 @@ export function useWorkspaceFileEditorState(input: Input): WorkspaceFileEditorSt
                 draft: { accountId: previousInput.accountId, isEditingFile: true,
                     editorOriginalHash: baseRef.current.hash, editorText: previousText } };
         }
-        saving.current?.abort(); saving.current = null; autoSave.cancel(); publishDebounce.cancel(); setStateOwner(ownerKey);
+        saving.current?.controller.abort(); saving.current = null; autoSave.cancel(); publishDebounce.cancel(); setStateOwner(ownerKey);
+        hasDraftToClear.current = draft !== null;
         const nextBase = readEditorBase(input, draft);
         baseRef.current = nextBase; setBase(nextBase); text.current = draft?.editorText ?? input.fileText ?? '';
         editing.current = draft?.isEditingFile === true; setIsEditingFile(editing.current); setEditorSeedText(text.current);
@@ -258,7 +292,7 @@ export function useWorkspaceFileEditorState(input: Input): WorkspaceFileEditorSt
     }, [ownerKey]);
     React.useEffect(() => { liveValue.publish(text.current); }, [liveValue, ownerKey]);
     React.useEffect(() => () => {
-        saving.current?.abort(); saving.current = null; autoSave.cancel(); publishDebounce.flush(); publishDebounce.cancel();
+        saving.current?.controller.abort(); saving.current = null; autoSave.cancel(); publishDebounce.flush(); publishDebounce.cancel();
         setAside.current = null; retirePresentationNotice(noticeKey);
     }, [autoSave, noticeKey, publishDebounce]);
     React.useEffect(() => subscribePresentationNotices(() => {
@@ -269,6 +303,7 @@ export function useWorkspaceFileEditorState(input: Input): WorkspaceFileEditorSt
         const timer = setTimeout(() => setSavedAtMs(null), 2000); return () => clearTimeout(timer);
     }, [savedAtMs]);
     React.useEffect(() => {
+        if (input.unreachable) saving.current?.releaseDeparture();
         if (input.unreachable && editing.current) { updateRefusal({ kind: 'unreachable' }); autoSave.cancel(); }
         if (!input.unreachable) resumeWaitingSave.current?.();
     }, [autoSave, input.unreachable, isEditingFile, updateRefusal]);
@@ -285,6 +320,7 @@ export function useWorkspaceFileEditorState(input: Input): WorkspaceFileEditorSt
         const rendered = readEditingDraft(target.persistedDraft, target.accountId);
         const current = readEditingDraft(target.readPersistedDraft(), target.accountId);
         if (current?.editorText === rendered?.editorText && current?.editorOriginalHash === rendered?.editorOriginalHash) return;
+        hasDraftToClear.current = current !== null;
         editing.current = current !== null;
         setIsEditingFile(editing.current);
         updateBase(readEditorBase(target, current));
@@ -455,8 +491,10 @@ export function useWorkspaceFileEditorState(input: Input): WorkspaceFileEditorSt
         backToEditing();
         // Explicit resolution already retired Undo and owns its pending snapshot.
         if (!shown) retireUndo();
-        const identity = new AbortController(); saving.current = identity;
-        const isCurrentSave = () => saving.current === identity && !identity.signal.aborted && isCurrentOwner() && latest.current.mountedRef.current;
+        const operation = createEditorWrite();
+        const identity = operation.controller;
+        saving.current = operation;
+        const isCurrentSave = () => saving.current === operation && !identity.signal.aborted && isCurrentOwner() && latest.current.mountedRef.current;
         setIsSavingEdits(true); let receipt: SaveReceipt | false = false;
         try {
             if (!reviewed && (!await flushEditor() || !isCurrentSave())) return false;
@@ -542,8 +580,9 @@ export function useWorkspaceFileEditorState(input: Input): WorkspaceFileEditorSt
             }
             return false;
         } finally {
-            const current = isCurrentSave(); if (saving.current === identity) saving.current = null;
+            const current = isCurrentSave(); if (saving.current === operation) saving.current = null;
             if (current) { setIsSavingEdits(false); if (receipt && text.current !== baseRef.current.text && latest.current.filesEditorAutoSave) autoSave.debounced(); }
+            operation.releaseDeparture();
         }
     }, [autoSave, backToEditing, conflictNow, editorSurfaceEnabled, isCurrentOwner, liveValue, persist, flushEditor, publishDebounce, retireUndo, updateBase, updateRefusal, writeWithApproval]);
     saveRef.current = saveEdits;
@@ -551,6 +590,9 @@ export function useWorkspaceFileEditorState(input: Input): WorkspaceFileEditorSt
         const receipt = await saveEdits(false);
         return Boolean(receipt && 'hash' in receipt);
     }, [saveEdits]);
+    const waitForPendingSave = React.useCallback(() => {
+        if (!latest.current.unreachable) return saving.current?.waitForDeparture();
+    }, [latest]);
     const undoSetAside = React.useCallback(async () => {
         if (!isCurrentOwner() || !latest.current.mountedRef.current || saving.current) return;
         const offered = readPresentationNotices().find(notice => notice.key === noticeKey && notice.undo);
@@ -559,8 +601,10 @@ export function useWorkspaceFileEditorState(input: Input): WorkspaceFileEditorSt
         retireUndo();
         if (snapshot.kind === 'draft') { updateBase(snapshot.base); reseed(snapshot.text); persist(); return; }
         const target = latest.current;
-        const identity = new AbortController(); saving.current = identity; setIsSavingEdits(true);
-        const isCurrentWrite = () => saving.current === identity && !identity.signal.aborted && isCurrentOwner() && target.mountedRef.current;
+        const operation = createEditorWrite();
+        const identity = operation.controller;
+        saving.current = operation; setIsSavingEdits(true);
+        const isCurrentWrite = () => saving.current === operation && !identity.signal.aborted && isCurrentOwner() && target.mountedRef.current;
         const textAtUndo = text.current;
         // The disk still holds the other version's replacement, so the same guarded Undo can be pressed again.
         const offerAgain = (failure: Readonly<{ error: string; errorCode?: string }>) => {
@@ -603,8 +647,9 @@ export function useWorkspaceFileEditorState(input: Input): WorkspaceFileEditorSt
                 if (Platform.OS !== 'web') void hapticsError();
             }
         } finally {
-            const current = isCurrentWrite(); if (saving.current === identity) saving.current = null;
+            const current = isCurrentWrite(); if (saving.current === operation) saving.current = null;
             if (current) setIsSavingEdits(false);
+            operation.releaseDeparture();
         }
     }, [isCurrentOwner, noticeKey, persist, reseed, retireUndo, updateBase, updateRefusal, writeWithApproval]);
     const resolveConflict = React.useCallback(async (choice: 'useMine' | 'useTheirs',
@@ -641,7 +686,7 @@ export function useWorkspaceFileEditorState(input: Input): WorkspaceFileEditorSt
     }, [backToEditing, conflictNow, isCurrentOwner, noticeKey, persist, flushEditor, reseed, retireUndo, saveEdits, undoSetAside, updateBase]);
     const cancelEditingFile = React.useCallback(() => {
         if (!isCurrentOwner()) return; retireUndo(); autoSave.cancel(); publishDebounce.cancel();
-        if (resumeWaitingSave.current) { saving.current?.abort(); saving.current = null; setIsSavingEdits(false); }
+        if (resumeWaitingSave.current) { saving.current?.controller.abort(); saving.current = null; setIsSavingEdits(false); }
         editing.current = false; setIsEditingFile(false); setPendingStart(false); backToEditing();
         reseed(latest.current.fileText ?? baseRef.current.text ?? ''); setEditorDirty(false); updateRefusal(null); persist();
         latest.current.onStopEditing?.();
@@ -711,6 +756,6 @@ export function useWorkspaceFileEditorState(input: Input): WorkspaceFileEditorSt
         draftPersistenceFailed: editorDirty && (draftPersistenceFailed || input.panePersistenceFailed === true),
         savedAtMs, initialLine, onEditorReady, startEditingFile, cancelEditingFile, doneEditingFile, flushEditor, prepareEditorTransition,
         lineEndingNormalization: editorDirty && base.encoding?.mixedEol ? base.encoding.eol : null,
-        saveFileEdits, resolveConflict: resolveEditorConflict, undoSetAside, isComparing: comparison !== null, comparison, startComparison,
+        saveFileEdits, waitForPendingSave, resolveConflict: resolveEditorConflict, undoSetAside, isComparing: comparison !== null, comparison, startComparison,
         usePlaceMine, usePlaceTheirs, useAllMine, useAllTheirs, backToEditing, rebaseMergedDraft, readSnapshot, readApprovalDraft, executeApprovedDraft, refuseStaleApproval };
 }

@@ -162,6 +162,59 @@ describe('dirty File Close through the real strip, editor guard and modal host',
         browser.restore();
     });
 
+    it.each(['saved', 'refused', 'typed more', 'computer goes away'] as const)('settles Alt+S before Close asks about the remaining draft (%s)', async outcome => {
+        const response = createDeferred<{ success: true; hash: string } | { success: false; error: string; errorCode: string }>();
+        actionBoundary.read.mockImplementationOnce(() => response.promise);
+        const screen = await renderScreen(<FileWorkspace />);
+        const field = browser.window.document.createElement('textarea');
+        browser.window.document.body.append(field);
+        try {
+            await act(async () => { editor.startEditingFile(); });
+            await act(async () => { editor.onEditorChange('submitted words'); });
+            const shortcut = new browser.window.KeyboardEvent('keydown', {
+                key: 's', code: 'KeyS', altKey: true, bubbles: true, cancelable: true,
+            });
+            await act(async () => { field.dispatchEvent(shortcut); });
+            expect(shortcut.defaultPrevented).toBe(true);
+            await waitForHomeGovernance(() => expect(actionBoundary.calls).toHaveLength(1));
+
+            await screen.pressByTestIdAsync('close-file');
+            const promptedBeforeReceipt = screen.findByTestId('web-modal-button-0') !== null;
+            expect(details.tabsByKey[tab.key]).toBeDefined();
+            if (outcome === 'typed more') await act(async () => { editor.onEditorChange('new unsaved words'); });
+            if (outcome === 'computer goes away') {
+                await screen.update(<FileWorkspace unreachable />);
+                expect(promptedBeforeReceipt).toBe(false);
+                expect(screen.findByTestId('web-modal-button-0')).not.toBeNull();
+                await screen.pressByTestIdAsync('web-modal-button-2');
+                expect(details.tabsByKey[tab.key]).toBeDefined();
+                expect(editor.getEditorText()).toBe('submitted words');
+                return;
+            }
+            await act(async () => {
+                response.resolve(outcome === 'refused'
+                    ? { success: false, error: 'Changed on disk', errorCode: 'hash_mismatch' }
+                    : { success: true, hash: 'receipt' });
+            });
+            await waitForHomeGovernance(() => expect(editor.readSnapshot().hash).toBe(outcome === 'refused' ? 'saved-hash' : 'receipt'));
+            expect(promptedBeforeReceipt).toBe(false);
+            expect(actionBoundary.calls).toHaveLength(1);
+
+            if (outcome === 'saved') {
+                expect(details.tabsByKey[tab.key]).toBeUndefined();
+                expect(screen.findByTestId('web-modal-button-0')).toBeNull();
+            } else {
+                expect(screen.findByTestId('web-modal-button-0')).not.toBeNull();
+                await screen.pressByTestIdAsync('web-modal-button-2');
+                expect(details.tabsByKey[tab.key]).toBeDefined();
+                expect(editor.getEditorText()).toBe(outcome === 'typed more' ? 'new unsaved words' : 'submitted words');
+            }
+        } finally {
+            await act(async () => { response.resolve({ success: true, hash: 'receipt' }); });
+            field.remove();
+        }
+    });
+
     it.each(['discard', 'reconnect'] as const)('leaves Close available after offline Save (%s)', async outcome => {
         actionBoundary.read.mockResolvedValue({ success: true, hash: 'reconnected' });
         const screen = await renderScreen(<FileWorkspace unreachable />);

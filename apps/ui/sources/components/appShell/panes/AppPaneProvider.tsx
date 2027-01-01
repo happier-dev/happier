@@ -6,7 +6,7 @@ import { UiStatePersistenceError, usePersistentUiStateValue } from '@/sync/domai
 import type { PaneDriver, PaneScopeId } from './types';
 import { registerSessionTerminalWorkspaceOwner, notifySessionTerminalWorkspaceChanged, retireProjectTerminalPresentationForHome } from '@/components/sessions/terminal/sessionTerminalWorkspaceRuntime';
 import { EMPTY_TERMINAL_WORKSPACE, getVisibleSessionTerminalWorkspacePane, readSessionTerminalWorkspace } from '@/components/sessions/terminal/sessionTerminalWorkspace';
-import { appPaneReduce, createAppPaneState, type AppPaneAction, type AppPaneState, type PaneScopeState } from './model/appPaneReducer';
+import { applyDetailsTabStatePatch, appPaneReduce, createAppPaneState, type AppPaneAction, type AppPaneState, type PaneScopeState } from './model/appPaneReducer';
 import { normalizePersistedPaneScopes, serializePersistedPaneScope, mergePaneScopePresentationState, reconcilePersistedTerminalWorkspace } from './model/paneScopePersistence';
 import { PersistedPaneScopeSchema } from './model/paneScopePersistenceSchema';
 import { getDeviceType } from '@/utils/platform/responsive';
@@ -28,7 +28,7 @@ import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAc
 import { parseProjectPaneScopeId } from '@/components/projects/detail/projectPaneScope';
 import { isSamePaneOwner, readPaneOwnerAccount } from './paneAccountScope';
 import { isTerminalDetailsTab } from '@/components/terminal/terminalDetailsTabModel';
-import { applyCloseDetailsTab } from './details/workspace/detailsWorkspaceReducer';
+import { applyCloseDetailsTab, applySetDetailsTabState } from './details/workspace/detailsWorkspaceReducer';
 import { AppPaneContext, AppPaneFindSeedContext, AppPaneFocusReturnContext, AppPaneFileFrontContext, AppPaneDriverContext, createFileTabFrontSubscription, type AppPaneContextValue, type AppPaneContextSubscription } from './AppPaneContext';
 import { selectedPaneDestinationTabKey } from './model/selectedPaneDestination';
 import { Modal } from '@/modal';
@@ -37,6 +37,8 @@ import { readDocumentFocusReturnTarget } from '@/keyboard/focusReturn';
 import { paneRegionFocus } from './paneRegionFocus';
 
 export { useAppPaneContext, useOptionalAppPaneContext, useOptionalAppPaneFindSeedContext, useOptionalPaneFocusReturnOwner, useOptionalPaneDriverReader } from './AppPaneContext';
+
+type PresentedDetailsPatch = Extract<AppPaneAction, { type: 'patchDetailsTabState' }>;
 
 type PaneScopePersistenceRead = Readonly<{
     scopeId: string;
@@ -181,7 +183,7 @@ export const AppPaneProvider = React.memo((props: Readonly<{ children: React.Rea
     const persistedScopesRef = useRef<AppPaneState['scopes'] | null>(null);
     // Reducer intents own persistence. Transient draft/dirty publications must
     // not serialize local settings from a passive effect after every edit.
-    const persistScopes = React.useCallback((scopes: AppPaneState['scopes'], options?: Readonly<{ force?: boolean; takeOver?: boolean; throwOnFailure?: boolean; selectedPaneTabKey?: string; storedScope?: PaneScopePersistenceRead; retireLegacyApp?: boolean }>) => {
+    const persistScopes = React.useCallback((scopes: AppPaneState['scopes'], options?: Readonly<{ force?: boolean; takeOver?: boolean; throwOnFailure?: boolean; selectedPaneTabKey?: string; storedScope?: PaneScopePersistenceRead; presentedDetailsPatch?: PresentedDetailsPatch; retireLegacyApp?: boolean }>) => {
         if (props.presentedPaneTab?.detached) return true;
         if (persistedScopesRef.current === scopes && !options?.force) return true;
         try {
@@ -200,8 +202,18 @@ export const AppPaneProvider = React.memo((props: Readonly<{ children: React.Rea
                 const storedScope = stored ? normalizePersistedPaneScopes({ [scopeId]: stored }, true)[scopeId] : null;
                 // Checkpoints normalize presentation; only a scoped intent reduced from this read
                 // may replace retained Shell membership. A flush must not replay an older inventory.
-                const checkpointScope = options?.storedScope?.scopeId === scopeId ? scope
+                let checkpointScope = options?.storedScope?.scopeId === scopeId ? scope
                     : reconcilePersistedTerminalWorkspace(scope, storedScope?.bottom.tabState.terminal);
+                const detailsPatch = options?.presentedDetailsPatch;
+                if (storedScope && detailsPatch?.scopeId === scopeId) {
+                    // A departing window can still save view memory before it observes another
+                    // presenter's draft. Apply only its requested fields to the retained record.
+                    const { tabKey, patch } = detailsPatch;
+                    const retained = applyDetailsTabStatePatch(storedScope.details, tabKey, patch);
+                    checkpointScope = { ...checkpointScope, details: applySetDetailsTabState(
+                        checkpointScope.details, tabKey, retained.tabState[tabKey],
+                    ) };
+                }
                 const ownedScope = mergePaneScopePresentationState(checkpointScope, storedScope, props.presentedPaneTab?.tabKey, options?.selectedPaneTabKey);
                 paneUiState.set(scopeId, serializePersistedPaneScope(ownedScope, {
                     preserveDesktopVisibility,
@@ -357,6 +369,8 @@ export const AppPaneProvider = React.memo((props: Readonly<{ children: React.Rea
                 // Draft/scroll writes continue to own content only, never its source selection.
                 selectedPaneTabKey,
                 storedScope,
+                presentedDetailsPatch: action.type === 'patchDetailsTabState' && action.tabKey === props.presentedPaneTab?.tabKey
+                    ? action : undefined,
                 retireLegacyApp: action.type === 'activateScope' && Boolean(previousState.scopes.app)
                     && !nextState.scopes.app && nextState.scopes[action.scopeId] === previousState.scopes.app,
             });

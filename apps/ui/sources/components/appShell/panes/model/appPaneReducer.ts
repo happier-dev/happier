@@ -317,6 +317,16 @@ function unfoldSideColumn(details: PaneDetailsState): PaneDetailsState {
     return rest;
 }
 
+export function applyDetailsTabStatePatch(
+    details: PaneScopeState['details'],
+    tabKey: string,
+    patch: Readonly<Record<string, unknown>>,
+): PaneScopeState['details'] {
+    const current = getOwnPaneTabStateEntry(details.tabState, tabKey);
+    const record = current && typeof current === 'object' && !Array.isArray(current) ? current : {};
+    return applySetDetailsTabState(details, tabKey, { ...record, ...patch });
+}
+
 export function appPaneReduce(state: AppPaneState, action: AppPaneAction): AppPaneState {
     switch (action.type) {
         case 'setSelectedPanePresentation': {
@@ -697,11 +707,8 @@ export function appPaneReduce(state: AppPaneState, action: AppPaneAction): AppPa
         case 'setDetailsTabPresentation':
             return updateScopeDetails(state, action.scopeId, details => applyDetailsTabPresentation(details, action.tabKey, action.presentation));
         case 'patchDetailsTabState':
-            return updateScopeDetails(state, action.scopeId, (details) => {
-                const current = getOwnPaneTabStateEntry(details.tabState, action.tabKey);
-                const record = current && typeof current === 'object' && !Array.isArray(current) ? current : {};
-                return applySetDetailsTabState(details, action.tabKey, { ...record, ...action.patch });
-            });
+            return updateScopeDetails(state, action.scopeId, details =>
+                applyDetailsTabStatePatch(details, action.tabKey, action.patch));
         case 'pinDetailsTab':
             return updateScopeDetails(state, action.scopeId, (details) => (
                 applyPinDetailsTab(details, action.tabKey)

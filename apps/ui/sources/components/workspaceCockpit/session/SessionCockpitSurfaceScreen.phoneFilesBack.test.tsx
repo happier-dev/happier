@@ -96,7 +96,7 @@ function isPresented(nodes: readonly ReactTestInstance[]): boolean {
     });
 }
 
-it.each(['clean', 'file', 'retained', 'retained-pane-pressure', 'stash', 'chat-file', 'chat-reopen', 'message-link', 'file-chat-file', 'split-files', 'resize-file-draft', 'retained-file-draft', 'board-retained-files', 'board-explicit-files', 'wide-reload-files'] as const)('preserves the opened Session surface and its Back destination (%s)', async (entry) => {
+it.each(['clean', 'file', 'retained', 'retained-pane-pressure', 'stash', 'chat-file', 'chat-reopen', 'message-link', 'file-chat-file', 'split-files', 'resize-file-draft', 'retained-file-draft', 'address-file-draft', 'window-file-draft', 'board-retained-files', 'board-explicit-files', 'wide-reload-files'] as const)('preserves the opened Session surface and its Back destination (%s)', async (entry) => {
     const { Platform } = await import('react-native');
     const platform = Platform.OS;
     Object.assign(Platform, { OS: 'web' });
@@ -112,7 +112,9 @@ it.each(['clean', 'file', 'retained', 'retained-pane-pressure', 'stash', 'chat-f
     const fromChat = entry === 'chat-file' || entry === 'chat-reopen';
     const resize = entry === 'split-files';
     const retainedFileDraft = entry === 'retained-file-draft';
-    const resizeDraft = entry === 'resize-file-draft' || retainedFileDraft;
+    const windowFileDraft = entry === 'window-file-draft';
+    const addressFileDraft = entry === 'address-file-draft' || windowFileDraft;
+    const resizeDraft = entry === 'resize-file-draft' || retainedFileDraft || addressFileDraft;
     const reloadFromWide = entry === 'wide-reload-files';
     const fromBoard = entry === 'board-retained-files' || entry === 'board-explicit-files';
     const retainedSurface = entry === 'board-retained-files' ? 'browse' : 'chat';
@@ -122,7 +124,7 @@ it.each(['clean', 'file', 'retained', 'retained-pane-pressure', 'stash', 'chat-f
         onTestFinished(installReactDomPortalBoundaryForTests().restore);
         setViewportWidth(1440);
     }
-    const fileName = entry === 'retained' ? 'untracked.txt' : fromChat || resizeDraft ? 'note-a.txt' : 'README.md';
+    const fileName = addressFileDraft ? 'a.md' : entry === 'retained' ? 'untracked.txt' : fromChat || resizeDraft ? 'note-a.txt' : 'README.md';
     const filePath = fromChat ? `notes/${fileName}` : fileName;
     const { toTestIdSafeValue } = await import('@/utils/ui/toTestIdSafeValue');
     const fileRowTestId = `repository-tree-row-${toTestIdSafeValue(filePath)}`;
@@ -139,7 +141,7 @@ it.each(['clean', 'file', 'retained', 'retained-pane-pressure', 'stash', 'chat-f
         serverUrl: 'https://phone-intents.test',
         serverIdentityId: 'srv_phone_intents',
         rootPath,
-        settings: resizeDraft ? { featureToggles: { 'files.editor': true }, filesEditorWebMonacoEnabled: true, filesEditorAutoSave: false } : undefined,
+        settings: resizeDraft ? { featureToggles: { 'files.editor': true }, filesEditorWebMonacoEnabled: true, filesEditorAutoSave: false, ...(addressFileDraft ? { markdownDefaultEditMode: 'raw' } : {}) } : undefined,
         rpc: request => {
             if (request.method === RPC_METHODS.DAEMON_FILESYSTEM_READ_FILE || request.method === RPC_METHODS.READ_FILE) {
                 return { success: true, content: Buffer.from('Session note contents').toString('base64') };
@@ -197,6 +199,11 @@ it.each(['clean', 'file', 'retained', 'retained-pane-pressure', 'stash', 'chat-f
     route.replace.mockClear();
     const browser = await installBrowserRuntimeForTests({ url: 'https://happier.test/sessions' });
     onTestFinished(() => browser.restore());
+    if (addressFileDraft) {
+        vi.stubGlobal('addEventListener', browser.window.addEventListener.bind(browser.window));
+        vi.stubGlobal('removeEventListener', browser.window.removeEventListener.bind(browser.window));
+        onTestFinished(() => vi.unstubAllGlobals());
+    }
     if (resizeDraft) {
         // The test DOM cannot run the external AMD engine. Use the real fallback editor.
         window.require = Object.assign((_dependencies: unknown, _loaded: unknown, fail: (error: Error) => void) => {
@@ -364,7 +371,25 @@ it.each(['clean', 'file', 'retained', 'retained-pane-pressure', 'stash', 'chat-f
     await act(async () => { workspace.openHref(`/session/s1?${params}`); });
     await settle();
     if (resizeDraft) {
-        await act(async () => { workspace.openHref(`/session/s1?${params}&details=file&path=${filePath}&fileOpenAs=preview`); });
+        const addresses = {
+            file: (path: string) => `/session/s1?details=file&path=${path}&fileOpenAs=preview`,
+            restore: (path: string) => `/session/s1?details=file&path=${path}&fileView=edit`,
+        };
+        const { paneUiState } = await import('@/sync/domains/state/filePaneUiState');
+        const priorPanes = addressFileDraft ? paneUiState.readAll() : null;
+        if (priorPanes) onTestFinished(() => replacePersistentUiStateForTest(paneUiState, priorPanes));
+        let windowView: React.ReactNode = null;
+        const loadAddress = async (href: string) => {
+            await act(async () => { browser.window.dispatchEvent(new Event('pagehide')); });
+            await screen.update(<></>);
+            route.href = href;
+            route.params = { id: 's1', ...Object.fromEntries(new URL(href, window.location.origin).searchParams) };
+            window.history.replaceState(null, '', href);
+            await screen.update(fixture.wrap(<>{page}{windowView}</>));
+            await settle();
+        };
+        if (addressFileDraft) await loadAddress(addresses.file(filePath));
+        else await act(async () => { workspace.openHref(`/session/s1?${params}&details=file&path=${filePath}&fileOpenAs=preview`); });
         await settle();
         const { FilePageHeader } = await import('@/components/workspaces/files/file/FilePageHeader');
         const fileHeaders = () => screen.findAllByType(FilePageHeader).filter(header => isPresented([header]));
@@ -372,10 +397,10 @@ it.each(['clean', 'file', 'retained', 'retained-pane-pressure', 'stash', 'chat-f
         const { getActiveUnsavedChangesGuard, runUnsavedChangesGuard } = await import('@/utils/navigation/runGuardedNavigation');
         const { Modal } = await import('@/modal');
         const { StatusPill } = await import('@/components/ui/status/StatusPill');
-        const { FileEditorPanel } = await import('@/components/workspaces/files/file/editor/FileEditorPanel');
+        const { FileEditorPanel, FileMarkdownEditorPanel } = await import('@/components/workspaces/files/file/editor/FileEditorPanel');
         const { MonacoFallbackSurface } = await import('@/components/ui/code/editor/surfaces/MonacoFallbackSurface.web');
         const edit = () => fileHeaders().find(header => header.props.fileName === fileName)?.props.edit;
-        const editor = () => screen.findAllByType(FileEditorPanel).find(node => isPresented([node]));
+        const editor = () => screen.findAllByType(addressFileDraft ? FileMarkdownEditorPanel : FileEditorPanel).find(node => isPresented([node]));
         const typeDraft = async (value: string) => {
             const field = () => screen.findAllByType(MonacoFallbackSurface).find(node => isPresented([node]));
             await vi.waitFor(() => expect(field(), JSON.stringify({ editor: !!editor(), action: edit()?.kind, width: viewport.width })).toBeDefined());
@@ -391,6 +416,21 @@ it.each(['clean', 'file', 'retained', 'retained-pane-pressure', 'stash', 'chat-f
             });
         };
         await vi.waitFor(() => expect(edit()?.kind).toBe('edit'));
+        if (windowFileDraft) {
+            const { WorkspaceFileDetailsView } = await import('@/components/workspaces/files/details/WorkspaceFileDetailsView');
+            const { PaneTabDestination } = await import('@/components/appShell/panes/PaneTabDestination');
+            const scopedFile = screen.findAllByType(WorkspaceFileDetailsView).find(node => isPresented([node]));
+            expect(scopedFile?.props.filePath).toBe(filePath);
+            const scopeId = scopedFile?.props.scopeId;
+            if (!scopeId) throw new Error('Expected the addressed file pane');
+            windowView = <div aria-hidden><PaneTabDestination address={{ kind: 'paneTab', scopeId, tabKey: `file:${filePath}`,
+                serverId: fixture.home.id, accountId: 'alice', layoutId: 'separate-window' }} /></div>;
+            await screen.update(fixture.wrap(<>{page}{windowView}</>));
+            await settle();
+            await vi.waitFor(() => expect(screen.findAllByType(WorkspaceFileDetailsView)
+                .filter(node => node.props.filePath === filePath && node.props.scopeId === scopeId)).toHaveLength(2));
+            expect(screen.findAllByType(FileMarkdownEditorPanel)).toHaveLength(0);
+        }
         await act(async () => { const action = edit(); if (action?.kind === 'edit') action.onPress(); });
         const wideDraft = 'An unsaved note from the wide editor';
         await typeDraft('First wide edit');
@@ -456,6 +496,33 @@ it.each(['clean', 'file', 'retained', 'retained-pane-pressure', 'stash', 'chat-f
             return;
         }
 
+        if (windowFileDraft) {
+            const owner = () => Object.values(paneUiState.readAll()).find(pane => pane.details.tabsByKey[`file:${filePath}`]);
+            const draft = () => owner()?.details.tabState[`file:${filePath}`];
+            await act(async () => { browser.window.dispatchEvent(new Event('pagehide')); });
+            expect(draft(), 'the clean window must leave the edited draft available after pagehide').toMatchObject({ editorText: wideDraft });
+            windowView = null;
+            await loadAddress(addresses.restore(filePath));
+            await expectDraft(wideDraft);
+
+            const prompt = vi.mocked(Modal.alert);
+            prompt.mockClear();
+            const navigate = vi.fn();
+            const guard = getActiveUnsavedChangesGuard();
+            if (!guard) throw new Error('Expected the restored draft to guard departure');
+            let departure!: ReturnType<typeof runUnsavedChangesGuard>;
+            await act(async () => { departure = runUnsavedChangesGuard(guard, navigate); });
+            await vi.waitFor(() => expect(prompt).toHaveBeenCalledOnce());
+            await act(async () => { prompt.mock.calls[0][2]?.find(button => button.style === 'destructive')?.onPress?.(); });
+            expect(await departure).toBe(true);
+            expect(navigate).toHaveBeenCalledOnce();
+            expect(draft()).not.toMatchObject({ isEditingFile: true });
+            await loadAddress(addresses.file('README.md'));
+            await loadAddress(addresses.restore(filePath));
+            await vi.waitFor(() => expect(editor()?.props.editorRef.current?.getValue()).toBe('Session note contents'));
+            return;
+        }
+
         await act(async () => { setViewportWidth(390); });
         await settle();
         await expectDraft(wideDraft);
@@ -467,6 +534,28 @@ it.each(['clean', 'file', 'retained', 'retained-pane-pressure', 'stash', 'chat-f
         await act(async () => { setViewportWidth(1440); });
         await settle();
         await expectDraft(phoneDraft);
+
+        if (addressFileDraft) {
+            const prompt = vi.mocked(Modal.alert);
+            prompt.mockClear();
+            const drafts = () => Object.entries(paneUiState.readAll()).flatMap(([scopeId, pane]) => {
+                const state = pane.details.tabState[`file:${filePath}`];
+                return state && typeof state === 'object' && 'editorText' in state ? [[scopeId, state.editorText]] : [];
+            });
+            await act(async () => { browser.window.dispatchEvent(new Event('pagehide')); });
+            const saved = drafts();
+            expect(saved).toEqual([[expect.any(String), phoneDraft]]);
+            for (const otherFile of ['README.md', 'editable.txt']) {
+                await loadAddress(addresses.file(otherFile));
+                await vi.waitFor(() => expect(fileHeaders().map(header => header.props.fileName)).toContain(otherFile));
+                expect(drafts(), otherFile).toEqual(saved);
+            }
+            await loadAddress(addresses.restore(filePath));
+            await expectDraft(phoneDraft);
+            expect(prompt).not.toHaveBeenCalled();
+            return;
+        }
+
         const navigate = vi.fn();
         const guard = getActiveUnsavedChangesGuard()!;
         const prompt = vi.mocked(Modal.alert);
