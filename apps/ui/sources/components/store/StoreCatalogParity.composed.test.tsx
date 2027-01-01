@@ -3865,6 +3865,48 @@ it.each(['delayed', 'refused'] as const)('settles the installed pack inventory b
     expect(screen.findByTestId(retry)).toBeNull();
 });
 
+it.each(['icon', 'illustration', 'photo', 'sticker', 'emoji'] as const)(
+    'reopens an installed %s pack from a configured catalog with its original item ID',
+    async itemType => {
+        const suffix = `generic-pack-${itemType}`;
+        const url = `https://store-parity-${suffix}.test/catalog.json`;
+        const sourceId = deriveMarketplaceSourceId(url);
+        const { answer, fixture } = await setup(suffix, 'asset', undefined, undefined, [], false, false, [
+            { id: sourceId, title: 'Catalog', url, format: 'happier-catalog', kinds: ['asset'], enabled: true, addedAt: 1 },
+        ]);
+        const { projectRegistryAssetPackListingV1 } = await import('@happier-dev/protocol/registries');
+        const version = '1';
+        const itemId = 'Example.Pack';
+        const contentBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aMBsAAAAASUVORK5CYII=';
+        const payload = {
+            kind: 'asset' as const, itemType, version,
+            items: [
+                { id: 'img', label: 'Cover', mediaType: 'image/png' as const, contentBase64 },
+                { id: '.', label: 'Detail', mediaType: 'image/png' as const, contentBase64 },
+            ],
+        };
+        answer('/catalog.json', { body: { v: 1, kind: 'happier-catalog', items: [{
+            summary: { sourceId, itemId, version, kind: 'asset', title: 'Example pack',
+                assetPackMetadata: projectRegistryAssetPackListingV1(payload) },
+            payload,
+        }] } });
+        const reference = { type: 'registryItem', kind: 'asset', sourceId, itemId, version } as const;
+        const open = () => renderScreen(<StoreListingBody reference={reference} presentation="pane" onClose={() => {}} />);
+        const listing = await open();
+        try {
+            await waitForHomeGovernance(() => expect(listing.findByTestId('store.asset:primary')).not.toBeNull());
+            await listing.pressByTestIdAsync('store.asset:primary');
+            await waitForHomeGovernance(() => expect(fixture.boundary.list()).toHaveLength(1));
+        } finally { await listing.unmount(); }
+        const reopened = await open();
+        try {
+            await waitForHomeGovernance(() => expect(reopened.findByTestId('store.asset.installed')).not.toBeNull());
+            expect(reopened.findByTestId('store.asset:primary')).toBeNull();
+            expect(fixture.boundary.list()).toHaveLength(1);
+        } finally { await reopened.unmount(); }
+    },
+);
+
 it('says Added for the held version on its listing, Store row and posted sticker', async () => {
     const { answer, serve, sourceId, fixture } = await setup('asset-added', 'asset');
     const { ASSET_PACK_ARTIFACT_KIND_V1 } = await import('@happier-dev/protocol/artifacts/artifactKindV1');

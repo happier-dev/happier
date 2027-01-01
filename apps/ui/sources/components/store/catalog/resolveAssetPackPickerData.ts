@@ -6,7 +6,7 @@ import {
 import {
   RegistryAssetPackListingV1Schema,
   RegistryAssetPackPayloadV1Schema,
-  RegistryCopyLineageV1Schema,
+  readStoreArtifactCopyLineageV1,
   makeRegistryPublishedAssetPackIdV1,
   type RegistryAssetPackPayloadV1,
 } from '@happier-dev/protocol/registries';
@@ -43,16 +43,13 @@ export function installedAssetPackTitle(artifact: Omit<InstalledAssetPackArtifac
 
 export function projectInstalledAssetPackHeader(artifact: Omit<InstalledAssetPackArtifactLike, 'body'>) {
   const storeCopy = artifact.rawHeader?.storeCopy;
-  const lineage = RegistryCopyLineageV1Schema.safeParse(
-    typeof storeCopy === 'object' && storeCopy !== null && 'lineage' in storeCopy ? storeCopy.lineage : undefined,
-  );
-  const publishedPackId = lineage.success ? makeRegistryPublishedAssetPackIdV1(lineage.data.source) : null;
+  const lineage = readStoreArtifactCopyLineageV1(artifact.rawHeader ?? undefined);
   const listing = RegistryAssetPackListingV1Schema.safeParse(artifact.rawHeader?.assetPackMetadata);
   return {
     packId: artifact.id,
     title: installedAssetPackTitle(artifact),
     itemType: listing.success ? listing.data.itemType : null,
-    publication: publishedPackId && lineage.success ? { packId: publishedPackId, version: lineage.data.source.version } : null,
+    publication: lineage ? { ...lineage.source, packId: makeRegistryPublishedAssetPackIdV1(lineage.source) } : null,
     // A pack the Account made itself (Design's Save as pack) carries no Store copy header; a shared one is not ours.
     madeHere: storeCopy === undefined && readArtifactAccessCapabilities(artifact).isOwner,
   };

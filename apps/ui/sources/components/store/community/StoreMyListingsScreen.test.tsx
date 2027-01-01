@@ -117,9 +117,16 @@ async function open(
   accountCatalog?: (path: string, init?: RequestInit) => Promise<Response | null> | null,
   community?: 'closed' | 'outage' | (() => boolean),
   homeAlsoOffersIndex = false,
+  restored?: {
+    target: 'home' | 'service';
+    homeFeatureStatus?: () => 'error' | 'on' | 'off';
+    signedOut?: boolean;
+    refuseCommunityFeatures?: () => Promise<boolean>;
+  },
 ) {
   const writes: ServedHomeRequest[] = [];
   let reads = 0;
+  let screenOpening = false;
   const features = createRootLayoutFeaturesResponse();
   if (!tryWriteServerEnabledBitInPlace(features, 'communityIndex', !remote || homeAlsoOffersIndex)
     || !tryWriteServerEnabledBitInPlace(features, 'happierCloud.publishToCommunity', remote))
@@ -147,7 +154,16 @@ async function open(
       if (request.home === 'community' && (community === 'outage' || typeof community === 'function' && community())) {
         return Response.json({ error: 'unavailable' }, { status: 503 });
       }
-      if (request.path === '/v1/features') return Response.json(request.home === 'community' ? communityFeatures : features);
+      if (request.path === '/v1/features') {
+        if (request.home === 'community') {
+          return screenOpening && await restored?.refuseCommunityFeatures?.()
+            ? Response.json({ error: 'unavailable' }, { status: 503 })
+            : Response.json(communityFeatures);
+        }
+        return restored?.homeFeatureStatus?.() === 'error'
+          ? Response.json({ error: 'unavailable' }, { status: 503 })
+          : Response.json(features);
+      }
       if (request.home === 'community' && request.path === '/v1/account-directory/community-index/publisher-credential') {
         return Response.json({ token: 'community-publisher-credential' });
       }
@@ -186,18 +202,28 @@ async function open(
   if (remote) {
     await setAccountServiceEndpoint({ url: endpoint, serverIdentityId, source: 'user' });
     const token = `header.${btoa(JSON.stringify({ sub: 'publisher-at-service' }))}.sig`;
-    await TokenStorage.accountDirectoryAuthCredentials.set({ endpoint, serverIdentityId }, { token });
+    if (restored?.signedOut) await TokenStorage.accountDirectoryAuthCredentials.remove({ endpoint, serverIdentityId });
+    else await TokenStorage.accountDirectoryAuthCredentials.set({ endpoint, serverIdentityId }, { token });
+  }
+  if (restored?.refuseCommunityFeatures) {
+    // Let the mounted screen probe the Community endpoint again after harness setup.
+    resetServerFeaturesClientForTests();
   }
   const serverId = served.homes.home!.id;
   primeServerFeaturesSnapshot({
     serverId,
-    snapshot: { status: 'ready', features },
+    snapshot: restored?.homeFeatureStatus?.() === 'error' ? { status: 'error', reason: 'response_status', httpStatus: 503 }
+      : { status: 'ready', features },
   });
+  if (restored?.homeFeatureStatus?.() === 'off') tryWriteServerEnabledBitInPlace(features, 'communityIndex', false);
   const scope = { serverId, accountId };
+  const destinationId = restored?.target === 'home' ? `home:${serverId}`
+    : restored?.target === 'service' ? `account-service:${serverIdentityId}` : undefined;
   getStorage().setState({ profileScope: scope, settingsScope: scope });
+  screenOpening = true;
   const screen = await renderScreen(
     <>
-      {host(<StoreMyListingsScreen slug={slug} />)}
+      {host(<StoreMyListingsScreen slug={slug} destinationId={destinationId} />)}
       <ModalProvider />
     </>,
   );
@@ -221,6 +247,75 @@ it('shows the Account Service outage in Following and recovers when the person r
 });
 
 describe('Store → My listings', () => {
+  it.each([false, true])('keeps unsaved Home listing edits when the pending Community probe settles (refused: %s)', async refused => {
+    let probeStarted = false;
+    const answer = createDeferred<boolean>();
+    const { screen, writes } = await open('warm-paper', true, undefined, LISTINGS, undefined, undefined, undefined, true, {
+      target: 'home',
+      refuseCommunityFeatures: () => {
+        probeStarted = true;
+        return answer.promise;
+      },
+    });
+    try {
+      await vi.waitFor(() => expect(probeStarted).toBe(true));
+      const field = 'store.mine.details.summary';
+      const draft = 'Cream paper with a coral accent.';
+      await vi.waitFor(() => expect(screen.findByTestId('store.mine.details.edit.summary')).not.toBeNull());
+      await screen.pressByTestIdAsync('store.mine.details.edit.summary');
+      await act(async () => screen.changeTextByTestId(field, draft));
+      expect(screen.findByTestId(field)?.props.value).toBe(draft);
+
+      await act(async () => answer.resolve(refused));
+      await flushHookEffects();
+
+      expect(screen.findByTestId(field)?.props.value).toBe(draft);
+      expect(writes).toEqual([]);
+    } finally {
+      answer.resolve(refused);
+      await screen.unmount();
+    }
+  });
+
+  it('retries an unanswered Home on its saved listing route', async () => {
+    let answers = false;
+    const { screen } = await open('warm-paper', false, undefined, LISTINGS, undefined, undefined, undefined, false,
+      { target: 'home', homeFeatureStatus: () => answers ? 'on' : 'error' });
+    try {
+      await vi.waitFor(() => expect(screen.findByTestId('store.publish.destination.recover')).not.toBeNull());
+      expect(screen.getTextContent()).not.toContain(t('capabilities.store.community.publish.errors.not_found'));
+      answers = true;
+      await screen.pressByTestIdAsync('store.publish.destination.recover');
+      await vi.waitFor(() => expect(screen.getTextContent()).toContain('Warm Paper'));
+    } finally {
+      await screen.unmount();
+    }
+  });
+
+  it('shows that the Home confirmed publishing is off on its saved listing route', async () => {
+    const { screen, reads } = await open('warm-paper', false, undefined, LISTINGS, undefined, undefined, undefined, false,
+      { target: 'home', homeFeatureStatus: () => 'off' });
+    try {
+      await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('capabilities.store.community.publish.errors.not_found')));
+      expect(reads()).toBe(0);
+    } finally {
+      await screen.unmount();
+    }
+  });
+
+  it('offers sign-in on a saved Community listing route even when the Home offers its own Index', async () => {
+    const { screen, reads } = await open('warm-paper', true, undefined, LISTINGS, undefined, undefined, undefined, true,
+      { target: 'service', signedOut: true });
+    try {
+      await vi.waitFor(() => expect(screen.findByTestId('store.publish.destination.recover')).not.toBeNull());
+      expect(screen.getTextContent()).toContain(t('capabilities.store.community.publish.signInToPublish', {
+        name: t('capabilities.store.community.publish.destinationAccountService'),
+      }));
+      expect(reads()).toBe(0);
+    } finally {
+      await screen.unmount();
+    }
+  });
   it.each([
     ['closed', 'Publishing to Happier Community isn’t open yet.'],
     ['outage', 'Couldn’t reach Happier Community'],

@@ -50,6 +50,7 @@ import { Modal } from '@/modal';
 import {
   readMyCommunityListings,
   storeListingGalleryImageUrl,
+  storePublishDestinationIndexUrl,
   storePublishDestinationForListing,
   updateCommunityListingMetadata,
   withdrawCommunityListing,
@@ -79,6 +80,7 @@ import { alertStorePreparationFailure } from '../publish/alertStorePreparationFa
 import { StoreListingGalleryField } from '../publish/StoreListingGalleryField';
 import { storeGalleryMetadata, type StoreListingGallery } from '../publish/storeListingGallery';
 import { heldCopyScope } from './useHeldStoreCopy';
+import { SavedStoreDestinationState } from '../publish/SavedStoreDestinationState';
 import { useStorePublishDestinations } from '../publish/useStorePublishDestinations';
 import { showStoreAppealSheet } from './StoreAppealSheet';
 import { StorePublishedListingActions, usePublishedListingTarget } from './StorePublishedListingActions';
@@ -232,13 +234,21 @@ export function StoreMyListingsScreen(
   props: Readonly<{ slug: string | null; destinationId?: string }>,
 ): React.ReactNode {
   const scope = useAccountSettingsScope();
-  const { destinations, loading, communityRefusal, refreshCommunity } = useStorePublishDestinations(scope);
-  const requested = React.useMemo(() => {
-    if (loading) return NO_DESTINATIONS;
-    return props.destinationId === undefined
-      ? destinations
-      : destinations.filter(destination => destination.id === props.destinationId);
-  }, [destinations, loading, props.destinationId]);
+  const { destinations, loading, communityRefusal, refreshCommunity, saved } = useStorePublishDestinations(scope, true, props.destinationId);
+  const exact = props.destinationId !== undefined;
+  const destination = saved?.destination;
+  const lastExactRequest = React.useRef(NO_DESTINATIONS);
+  const previous = lastExactRequest.current[0];
+  const exactRequest = !destination ? NO_DESTINATIONS
+    : previous?.id === destination.id
+      && areServerAccountScopesEqual(previous.scope, destination.scope)
+      && storePublishDestinationIndexUrl(previous) === storePublishDestinationIndexUrl(destination)
+      ? lastExactRequest.current
+      : [destination];
+  React.useLayoutEffect(() => {
+    lastExactRequest.current = exactRequest;
+  }, [exactRequest]);
+  const requested = exact ? exactRequest : loading ? NO_DESTINATIONS : destinations;
   const mine = useMyListings(requested, props.slug);
   const router = useRouter();
   const go = React.useCallback(
@@ -251,12 +261,21 @@ export function StoreMyListingsScreen(
   const matches = mine.listings?.filter(row => row.listing.slug === props.slug);
   const entry = matches?.length === 1 ? matches[0] : matches?.find(row => row.destination.kind === 'home');
 
-  const showCommunityOutage = communityRefusal === 'unreachable'
+  const showCommunityOutage = !exact && communityRefusal === 'unreachable'
     && (requested.length === 0 || (props.slug === null && props.destinationId === undefined));
 
   const hasListings = (mine.listings?.length ?? 0) > 0;
   let body: React.ReactNode;
-  if (requested.length === 0 && !loading)
+  if (exact && requested.length === 0)
+    body = saved && scope ? <SavedStoreDestinationState saved={saved} scope={scope} /> : (
+      <SurfaceStateCard
+        testID="store.mine.unavailable"
+        size="page"
+        kind="unavailable"
+        title={t('capabilities.store.community.publish.errors.listing_unavailable')}
+      />
+    );
+  else if (requested.length === 0 && !loading)
     body = showCommunityOutage ? null : (
       <SurfaceStateCard
         testID="store.mine.unavailable"
@@ -372,7 +391,7 @@ export function StoreMyListingsScreen(
               onPress: () => go('/artifacts'),
             }}
           />
-          {mine.listings === null && (loading || mine.loading) && !mine.failure ? (
+          {mine.listings === null && ((!exact && loading) || mine.loading) && !mine.failure ? (
             <ItemGroup surface="none" testID="store.mine.loading">
               <SkeletonRows rows={3} accessibilityLabel={t('common.loading')} />
             </ItemGroup>

@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { ASSET_PACK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
-import type { RegistryAssetPackPayloadV1 } from '@happier-dev/protocol/registries';
+import type { RegistryAssetPackPayloadV1, RegistryCopyLineageV1 } from '@happier-dev/protocol/registries';
 
 import { useArtifactInventoryRead } from '@/components/artifacts/useArtifactInventoryRead';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
@@ -240,7 +240,7 @@ export function readLoadedInstalledAssetPacks(
     if (publishedPackIds.size === 0) return EMPTY_PACKS;
     return selectAssetPackArtifacts(state.artifacts).flatMap(artifact => {
         const publication = projectInstalledAssetPackHeader(artifact).publication;
-        if (!publication || !publishedPackIds.has(publication.packId)) return [];
+        if (!publication?.packId || !publishedPackIds.has(publication.packId)) return [];
         const entry = parseInstalledAssetPackArtifact(artifact);
         return entry ? [entry] : [];
     });
@@ -381,40 +381,48 @@ export function useInstalledAssetCopies(enabled: boolean, scope?: ServerAccountS
 }
 
 export type InstalledAssetCopySummary = Pick<InstalledAssetRow, 'publication' | 'itemType' | 'title'>;
+type InstalledAssetSource = Pick<RegistryCopyLineageV1['source'], 'sourceId' | 'itemId'>;
 type InstalledAssetCopyMatch<Copy = InstalledAssetRow> = Readonly<{ copy: Copy | null; exact: boolean }>;
 
 /** An exact install requires a known version. Keep another held copy for the installed line and sticker callout. */
 export function matchInstalledAssetCopy<Copy extends InstalledAssetCopySummary>(
     copies: readonly Copy[],
-    publishedPackId: string | null,
+    source: InstalledAssetSource | null,
     version?: string,
 ): InstalledAssetCopyMatch<Copy> {
+    if (!source) return { copy: null, exact: false };
     let copy: Copy | null = null;
     for (const row of copies) {
-        if (row.publication?.packId !== publishedPackId) continue;
-        if (version !== undefined && row.publication.version === version) return { copy: row, exact: true };
+        const publication = row.publication;
+        if (!publication || publication.sourceId !== source.sourceId || publication.itemId !== source.itemId) continue;
+        if (version !== undefined && publication.version === version) return { copy: row, exact: true };
         copy ??= row;
     }
     return { copy, exact: false };
 }
 
-export function useInstalledAssetCopy(publishedPackId: string | null, version?: string, scope?: ServerAccountScope | null) {
-    const { copies, resolving, retry } = useInstalledAssetCopies(publishedPackId !== null, scope);
-    return React.useMemo(() => ({ ...matchInstalledAssetCopy(copies, publishedPackId, version), resolving, retry }),
-        [copies, publishedPackId, version, resolving, retry]);
+export function useInstalledAssetCopy(source: InstalledAssetSource | null, version?: string, scope?: ServerAccountScope | null) {
+    const { copies, resolving, retry } = useInstalledAssetCopies(source !== null, scope);
+    const sourceId = source?.sourceId;
+    const itemId = source?.itemId;
+    return React.useMemo(() => ({
+        ...matchInstalledAssetCopy(copies, sourceId && itemId ? { sourceId, itemId } : null, version),
+        resolving,
+        retry,
+    }), [copies, sourceId, itemId, version, resolving, retry]);
 }
 
 /** A hosted callout reads the viewer's installed copy even while another Home has the foreground inventory. */
 export async function readInstalledAssetCopy(
     lifetime: ServerAccountScopeLifetime,
-    publishedPackId: string | null,
+    source: InstalledAssetSource | null,
     version?: string,
     signal?: AbortSignal,
 ): Promise<InstalledAssetCopySummary | null> {
-    if (publishedPackId === null) return null;
+    if (source === null) return null;
     const artifacts = await readInstalledAssetPackArtifactHeaders(lifetime, signal);
     const copies = artifacts.filter(artifact => readArtifactAccessCapabilities(artifact).isOwner).map(projectInstalledAssetPackHeader);
-    return matchInstalledAssetCopy(copies, publishedPackId, version).copy;
+    return matchInstalledAssetCopy(copies, source, version).copy;
 }
 
 /** Expression surfaces use one bound Account and open only demanded installed pack bodies. */

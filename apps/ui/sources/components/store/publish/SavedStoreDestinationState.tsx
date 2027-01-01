@@ -15,7 +15,7 @@ import type { SavedStoreDestination } from './useStorePublishDestinations';
 type SavedStoreDestinationStateProps = Readonly<{
   saved: SavedStoreDestination;
   scope: ServerAccountScope;
-  onClose: () => void;
+  onClose?: () => void;
 }>;
 
 /** Inside the chosen destination, on its title's edge: why the Store this item is listed on can't be used now, and the one way on. */
@@ -31,7 +31,7 @@ function DestinationState({ saved, scope, onClose }: SavedStoreDestinationStateP
     return <SurfaceStateCard kind="loading" size="line" title={t('common.loading')} accessibilitySemantics="status" />;
   }
   const openHomeSettings = () => {
-    onClose();
+    onClose?.();
     router.push(saved.onHome ? homeAdministrationFeaturesPath(scope.serverId) : homeAdministrationHappierCloudPath(scope.serverId));
   };
   const { title, action } = {

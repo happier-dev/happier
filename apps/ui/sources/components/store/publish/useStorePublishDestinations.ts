@@ -3,10 +3,11 @@ import type { StorePublishedAsV1 } from '@happier-dev/protocol/registries';
 
 import { useStoredAccountServiceSignIn } from '@/components/account/auth/useAccountServiceSignedInName';
 import { resolveFeatureAvailabilityArm } from '@/hooks/server/resolveFeatureAvailabilityArm';
-import { useFeatureDecision } from '@/hooks/server/useFeatureDecision';
-import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
+import { useFeatureDecisions } from '@/hooks/server/useFeatureDecision';
 import { getServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
-import { resolveStorePublishDestinations, storePublishDestinationForListing } from '@/sync/api/communityIndex/apiCommunityIndexPublisher';
+import {
+  resolveStorePublishDestinations, storePublishAccountServiceDestinationId, storePublishDestinationForListing, storePublishHomeDestinationId,
+} from '@/sync/api/communityIndex/apiCommunityIndexPublisher';
 import { formatAccountServiceHost, normalizeAccountDirectoryEndpoint } from '@/sync/domains/accountDirectory/accountDirectoryEndpoint';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import {
@@ -16,11 +17,19 @@ import { t } from '@/text';
 
 import { useAccountServiceCommunity } from './useAccountServiceCommunity';
 
+const publishFeatures = ['communityIndex', 'happierCloud.publishToCommunity'] as const;
+const noPublishFeatures = [] as const;
+
 /** Share and My listings use the same Home and connected Account Service destinations. */
-export function useStorePublishDestinations(scope: ServerAccountScope | null, enabled = true) {
+export function useStorePublishDestinations(
+  scope: ServerAccountScope | null,
+  enabled = true,
+  savedTarget?: string | StorePublishedAsV1,
+) {
   const serverId = enabled ? scope?.serverId : undefined;
-  const homeCommunityIndexEnabled = useFeatureEnabled(serverId ? 'communityIndex' : null, { scopeKind: 'spawn', serverId });
-  const cloudCommunityPublishEnabled = useFeatureEnabled(serverId ? 'happierCloud.publishToCommunity' : null, { scopeKind: 'spawn', serverId });
+  const decisions = useFeatureDecisions(serverId ? publishFeatures : noPublishFeatures, { scopeKind: 'spawn', serverId });
+  const homeCommunityIndexEnabled = decisions.communityIndex?.state === 'enabled';
+  const cloudCommunityPublishEnabled = decisions['happierCloud.publishToCommunity']?.state === 'enabled';
   const service = React.useSyncExternalStore(subscribeAccountServiceEndpoint, resolveSelectedAccountServiceEndpoint, resolveSelectedAccountServiceEndpoint);
   const signIn = useStoredAccountServiceSignIn(cloudCommunityPublishEnabled ? service : { url: '' });
   const community = useAccountServiceCommunity(service, cloudCommunityPublishEnabled && signIn.signedIn === true && !!service.serverIdentityId);
@@ -34,55 +43,52 @@ export function useStorePublishDestinations(scope: ServerAccountScope | null, en
       ? { endpoint: service.url, serverIdentityId: service.serverIdentityId }
       : null,
   }) : [], [scope, enabled, homeCommunityIndexEnabled, cloudCommunityPublishEnabled, service, signIn.signedIn, community.open]);
-  return {
-    destinations,
-    refreshCommunity: community.refresh,
-    loading: cloudCommunityPublishEnabled && !!service.serverIdentityId && signIn.credentialReadKind === null || community.reading,
-    /** Why a person signed in to the community's server cannot publish there: it does not offer it (yet), or it gave no answer. */
-    communityRefusal: !cloudCommunityPublishEnabled || signIn.signedIn !== true || community.reading || community.open ? null
-      : community.answered ? 'notOpen' as const : 'unreachable' as const,
-  };
-}
-
-/**
- * The Store a private item was already published to, when it is not among the destinations offered for it: its name, why
- * it can't be used now, and the destination itself once it can. Null when nothing is asked.
- */
-export function useSavedStoreDestination(scope: ServerAccountScope, publishedAs: StorePublishedAsV1 | undefined) {
-  const { serverId } = scope;
-  const live = useStorePublishDestinations(scope, publishedAs !== undefined);
-  const onHome = publishedAs !== undefined && areServerProfileIdentifiersEquivalent(serverId, publishedAs.indexUrl);
-  const arm = resolveFeatureAvailabilityArm(useFeatureDecision(
-    publishedAs ? onHome ? 'communityIndex' : 'happierCloud.publishToCommunity' : null, { scopeKind: 'spawn', serverId },
-  ));
-  const service = React.useSyncExternalStore(subscribeAccountServiceEndpoint, resolveSelectedAccountServiceEndpoint, resolveSelectedAccountServiceEndpoint);
+  const loading = cloudCommunityPublishEnabled && !!service.serverIdentityId && signIn.credentialReadKind === null || community.reading;
+  const communityRefusal = !cloudCommunityPublishEnabled || signIn.signedIn !== true || community.reading || community.open ? null
+    : community.answered ? 'notOpen' as const : 'unreachable' as const;
+  const { refresh } = community;
   const [asking, setAsking] = React.useState(false);
-  const { refreshCommunity } = live;
-  const homeUnknown = arm === 'unknown';
+  const exactId = typeof savedTarget === 'string' ? savedTarget : undefined;
+  const publication = typeof savedTarget === 'object' ? savedTarget : undefined;
+  const onHome = serverId !== undefined && (publication
+    ? areServerProfileIdentifiersEquivalent(serverId, publication.indexUrl)
+    : exactId === storePublishHomeDestinationId(serverId));
+  // Another service's refusal says nothing about the one this listing is on.
+  const selected = !onHome && !!service.url && (publication
+    ? normalizeAccountDirectoryEndpoint(service.url) === normalizeAccountDirectoryEndpoint(publication.indexUrl)
+    : !!service.serverIdentityId && exactId === storePublishAccountServiceDestinationId(service.serverIdentityId));
+  const arm = resolveFeatureAvailabilityArm((onHome ? decisions.communityIndex : decisions['happierCloud.publishToCommunity']) ?? null);
   const retry = React.useCallback(() => {
-    if (!homeUnknown) return refreshCommunity();
+    if (arm !== 'unknown') return refresh();
+    if (!serverId) return;
     setAsking(true);
     void getServerFeaturesSnapshot({ serverId, force: true }).finally(() => setAsking(false));
-  }, [homeUnknown, refreshCommunity, serverId]);
-  if (!publishedAs) return null;
-  // Another service's refusal says nothing about the one this listing is on.
-  const selected = !onHome && service.url && normalizeAccountDirectoryEndpoint(service.url) === normalizeAccountDirectoryEndpoint(publishedAs.indexUrl);
+  }, [arm, refresh, serverId]);
+
   const label = onHome ? t('capabilities.store.community.publish.listedOnValue')
-    : selected ? t('capabilities.store.community.publish.destinationAccountService') : formatAccountServiceHost(publishedAs.indexUrl);
+    : selected ? t('capabilities.store.community.publish.destinationAccountService')
+    : publication ? formatAccountServiceHost(publication.indexUrl) : '';
   const problem = asking || arm === 'checking' ? 'checking' as const
-    : homeUnknown ? 'unreachable' as const
+    : arm === 'unknown' ? 'unreachable' as const
     : arm !== 'available' ? 'off' as const
-    : live.loading ? 'checking' as const
-    : selected && live.communityRefusal || 'signedOut' as const;
-  return {
-    destination: storePublishDestinationForListing(live.destinations, publishedAs),
+    : selected && loading ? 'checking' as const
+    : selected && communityRefusal || 'signedOut' as const;
+  const saved = serverId && (onHome || selected || publication) ? {
+    destination: publication ? storePublishDestinationForListing(destinations, publication)
+      : destinations.find(destination => destination.id === exactId),
     label,
     problem,
-    /** What gave no answer: the Home itself when even its features are unknown. */
-    unreachable: homeUnknown ? getServerProfileById(serverId)?.name ?? label : label,
+    unreachable: arm === 'unknown' ? getServerProfileById(serverId)?.name ?? label : label,
     onHome,
     retry,
-  };
+  } : null;
+
+  return { destinations, refreshCommunity: refresh, loading, communityRefusal, saved };
+}
+
+/** The destination of an existing publication and the reason it cannot currently be used. */
+export function useSavedStoreDestination(scope: ServerAccountScope, publishedAs: StorePublishedAsV1 | undefined) {
+  return useStorePublishDestinations(scope, publishedAs !== undefined, publishedAs).saved;
 }
 
 export type SavedStoreDestination = NonNullable<ReturnType<typeof useSavedStoreDestination>>;

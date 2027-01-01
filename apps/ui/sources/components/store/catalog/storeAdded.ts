@@ -2,7 +2,6 @@ import * as React from 'react';
 import { registrySkillReferenceKeyV1, type RegistrySkillReferenceV1 } from '@happier-dev/protocol/prompts/library/skills/skillLibraryItemV1';
 import { canonicalizeProviderContributionKeyV1 } from '@happier-dev/protocol/providers/contribution-identity';
 import type { ProviderConnectionsCatalogV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
-import { makeRegistryPublishedAssetPackIdV1 } from '@happier-dev/protocol/registries';
 import { useShallow } from 'zustand/react/shallow';
 
 import { useArtifactInventoryRead } from '@/components/artifacts/useArtifactInventoryRead';
@@ -74,7 +73,7 @@ export function useAgentAdded(presented: boolean): (item: RegistryCatalogItemSum
 export function useAssetPackAdded(presented: boolean): (item: RegistryCatalogItemSummary) => boolean {
     const { copies } = useInstalledAssetCopies(presented);
     return React.useCallback(item => copies.length > 0
-        && matchInstalledAssetCopy(copies, makeRegistryPublishedAssetPackIdV1(item), item.version).exact, [copies]);
+        && matchInstalledAssetCopy(copies, item, item.version).exact, [copies]);
 }
 
 /** A Prompt, Role, design and the like is Added while the Account holds its own copy of it, whichever version that is. */

@@ -167,8 +167,8 @@ function createStorePacksSource(kind: 'illustration' | 'sticker', lifetime: Serv
         const headers = pages.flatMap(page => page.items.flatMap(item => {
             if (item.assetPackMetadata?.itemType !== kind || !item.version) return [];
             const packId = makeRegistryPublishedAssetPackIdV1(item);
-            return packId ? [{ packId, title: item.title, publication: { packId, version: item.version }, madeHere: false,
-                address: { sourceId: item.sourceId, itemId: item.itemId, version: item.version } }] : [];
+            const address = { sourceId: item.sourceId, itemId: item.itemId, version: item.version };
+            return packId ? [{ packId, title: item.title, publication: { ...address, packId }, madeHere: false, address }] : [];
         }));
         const failed = pages.find(page => page.status.state !== 'ok')?.status;
         return { headers, ...(failed && failed.state !== 'ok' ? {

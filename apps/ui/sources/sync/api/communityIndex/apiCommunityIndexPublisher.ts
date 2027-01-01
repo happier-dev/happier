@@ -119,6 +119,14 @@ export async function resolveConnectedStoreUseDestination(
   return destination && (await readStorePublisherActionRouting(destination))?.destination;
 }
 
+export function storePublishHomeDestinationId(serverId: string): string {
+  return `home:${serverId}`;
+}
+
+export function storePublishAccountServiceDestinationId(serverIdentityId: string): string {
+  return `account-service:${serverIdentityId}`;
+}
+
 export function resolveStorePublishDestinations(input: Readonly<{
   scope: ServerAccountScope;
   homeCommunityIndexEnabled: boolean;
@@ -131,7 +139,7 @@ export function resolveStorePublishDestinations(input: Readonly<{
   if (input.homeCommunityIndexEnabled) {
     destinations.push({
       kind: 'home',
-      id: `home:${input.scope.serverId}`,
+      id: storePublishHomeDestinationId(input.scope.serverId),
       label: input.homeLabel,
       scope: input.scope,
     });
@@ -140,7 +148,7 @@ export function resolveStorePublishDestinations(input: Readonly<{
   if (input.cloudCommunityPublishEnabled && accountService?.endpoint && accountService.serverIdentityId && !areServerProfileIdentifiersEquivalent(accountService.serverIdentityId, input.scope.serverId)) {
     destinations.push({
       kind: 'account_service',
-      id: `account-service:${accountService.serverIdentityId}`,
+      id: storePublishAccountServiceDestinationId(accountService.serverIdentityId),
       label: input.accountServiceLabel,
       scope: input.scope,
       endpoint: accountService.endpoint,

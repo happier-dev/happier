@@ -1,7 +1,6 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { makeRegistryPublishedAssetPackIdV1 } from '@happier-dev/protocol/registries';
 
 import { Modal, type CustomModalInjectedProps } from '@/modal';
 import { createAnchoredSheetChrome } from '@/modal/components/card/anchoredSheetChrome';
@@ -55,7 +54,7 @@ export function PackListingCallout(props: PackListingCalloutProps & Readonly<{
 
 function ObservedPackListingCallout(props: PackListingCalloutProps) {
     const { listing, accountLifetime } = props;
-    const { copy } = useInstalledAssetCopy(makeRegistryPublishedAssetPackIdV1(listing), listing.version, accountLifetime ? accountLifetime.scope : accountLifetime);
+    const { copy } = useInstalledAssetCopy(listing, listing.version, accountLifetime ? accountLifetime.scope : accountLifetime);
     return <PackListingCalloutBody {...props} copy={copy} />;
 }
 
@@ -126,7 +125,7 @@ export async function showHostedPackListingCallout(input: Readonly<{
 }>): Promise<void> {
     const { anchor, signal, ...props } = input;
     const { accountLifetime, listing, mountSignal } = props;
-    const copy = await readInstalledAssetCopy(accountLifetime, makeRegistryPublishedAssetPackIdV1(listing), listing.version, signal)
+    const copy = await readInstalledAssetCopy(accountLifetime, listing, listing.version, signal)
         .catch(() => null);
     if (signal?.aborted || mountSignal?.aborted || !accountLifetime.isCurrent()) return;
     const chrome = createAnchoredSheetChrome({

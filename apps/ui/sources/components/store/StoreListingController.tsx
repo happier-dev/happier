@@ -2,7 +2,7 @@ import * as React from 'react';
 import { storePublisherLine } from './catalog/StoreVerifiedBadge';
 import { isStorePublisherVerified } from './catalog/storeCommunityFacts';
 import type { MarketplaceCatalogReferenceV1 } from '@happier-dev/protocol/marketplace';
-import { isRegistryVersionUpdateV1, makeRegistryPublishedAssetPackIdV1 } from '@happier-dev/protocol/registries';
+import { isRegistryVersionUpdateV1 } from '@happier-dev/protocol/registries';
 import { isWave2CommunityArtifactKindV1,
     type RegistryItemPointerV1, type RegistryItemV1, type Wave2CommunityArtifactKindV1 } from '@happier-dev/protocol/registries';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
@@ -205,7 +205,7 @@ function StoreArtifactListing({ kind, reference, openRoute, children, content, p
     const likeInFooter = Boolean(recipient) && engagement.like !== null;
     const listedVersion = read.item?.payload.kind === 'asset' ? read.item.payload.version : reference.version;
     const { copy: packCopy, exact: packAdded, resolving: packResolving, retry: retryPack } = useInstalledAssetCopy(
-        kind === 'asset' && recipient ? makeRegistryPublishedAssetPackIdV1(reference) : null, listedVersion);
+        kind === 'asset' && recipient ? reference : null, listedVersion);
     // Prefer the copy made on this page while it is still in the Account's inventory.
     const listingKey = JSON.stringify([recipient, reference]);
     const [made, setMade] = React.useState<Readonly<{ listingKey: string; artifactId: string; version: string }> | null>(null);

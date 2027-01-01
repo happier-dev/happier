@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { ASSET_PACK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
-import { hashRegistryCopyContentV1, makeRegistryPublishedAssetPackIdV1, type RegistryAssetPackPayloadV1 } from '@happier-dev/protocol/registries';
+import { hashRegistryCopyContentV1, type RegistryAssetPackPayloadV1 } from '@happier-dev/protocol/registries';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { createArtifactInventoryDemandHarness, initializeArtifactInventoryDemandHarness } from '@/dev/testkit/harness/artifactInventoryDemandHarness';
 import { createArtifactStoreBoundary, createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
@@ -29,7 +29,7 @@ const receivedAdmin = '11111111-1111-4111-8111-000000020005';
 
 /** A pack listing's installed line, bound to the installed copy exactly as the listing binds it. */
 function InstalledLine({ itemId, title }: Readonly<{ itemId: string; title: string }>) {
-    const { copy } = useInstalledAssetCopy(makeRegistryPublishedAssetPackIdV1({ sourceId: 'community', itemId }), '3');
+    const { copy } = useInstalledAssetCopy({ sourceId: 'community', itemId }, '3');
     return copy ? <StoreAssetPackInstalled copy={copy} title={title} /> : null;
 }
 
