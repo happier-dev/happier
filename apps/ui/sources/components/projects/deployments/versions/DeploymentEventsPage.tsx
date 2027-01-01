@@ -51,7 +51,7 @@ export function DeploymentEventsPage({ lifetime, demand, projectSourceId, enviro
     return <DeploymentEventsView events={items} nowMs={nowMs} pictures={pictures} incomplete={read.status === 'unavailable'} onRetry={read.failure?.retryable ? read.retry : undefined}
         onOpenUse={(use, fromEvent) => {
             if (use.kind === 'check') router.pushRetainingCurrent(use.href);
-            else open(use.kind === 'test' ? deploymentInsightsPath(address, 'tests', use.id, { fromEvent }) : deploymentInsightsPath(address, 'product'));
+            else open(use.kind === 'test' ? deploymentInsightsPath(address, 'tests', use.id, { fromEvent }) : deploymentInsightsPath(address, 'product', use.id));
         }}
         onOpenTests={() => open(deploymentInsightsPath(address, 'tests'))}
         {...(mayDeploy ? { onPointAgain: event.pointAgain, onMakePartOfCode: event.makePartOfCode, onTellMe: event.tellMe, ...(liveUrl ? { onAdd: () => event.add(liveUrl) } : {}) } : {})}

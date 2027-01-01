@@ -46,13 +46,13 @@ function arrival(name: string, lastArrivedAtMs: number) {
     return { name, count: 1, days: [0, 0, 0, 0, 0, 0, 1], lastArrivedAtMs };
 }
 
-function comparison(goal: string, limit: string): NonNullable<DeploymentVersionDraftV1['testReading']> {
+function comparison(goal: string, limit: string, furtherGoals: readonly string[] = []): NonNullable<DeploymentVersionDraftV1['testReading']> {
     const measure = (id: string, event: string) => ({
         id, kind: 'frequency' as const, unit: 'count', direction: 'higher' as const, windowMs: 1000, step: { event },
     });
     return { decision: 'manual', comparison: {
         versions: [{ version: 'original', share: 5000, needed: null }, { version: 'challenger', share: 5000, needed: null }],
-        goal: measure('goal', goal), furtherGoals: [], limits: [{ measure: measure('limit:0', limit), permittedWorsening: 0 }],
+        goal: measure('goal', goal), furtherGoals: furtherGoals.map((event, index) => measure(`further:${index}`, event)), limits: [{ measure: measure('limit:0', limit), permittedWorsening: 0 }],
     } };
 }
 
@@ -110,14 +110,15 @@ describe('Deployment Events', () => {
         expect(hook.getCurrent().items).toMatchObject([{ name: 'offer_opened', lastArrivedAtMs: 101, missing: null }]);
     });
 
-    it('shows main goals and limits only for tests saved in this Environment', async () => {
+    it('shows every goal and limit once per test in this Environment', async () => {
         transport.listVersionRows.mockResolvedValue({ ok: true, value: { items: [
-            version(environmentId, 'offer', { title: 'Offer', testReading: comparison('purchase', 'returns') }),
+            version(environmentId, 'offer', { title: 'Offer', testReading: comparison('purchase', 'returns', ['cart', 'purchase']) }),
             version('preview', 'preview-offer', { title: 'Preview offer', testReading: comparison('preview_purchase', 'purchase') }),
         ] } });
         const hook = await fixture(async () => ({ events: [], hasMore: false }));
         await vi.waitFor(() => expect(hook.getCurrent().items.map(({ name, uses }) => ({ name, uses }))).toEqual([
             { name: 'purchase', uses: [{ kind: 'test', id: 'offer', title: 'Offer' }] },
+            { name: 'cart', uses: [{ kind: 'test', id: 'offer', title: 'Offer' }] },
             { name: 'returns', uses: [{ kind: 'test', id: 'offer', title: 'Offer' }] },
         ]));
     });

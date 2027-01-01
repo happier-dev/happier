@@ -285,7 +285,8 @@ function productReads(options: Readonly<{
     }
     if (actionId === database.TELEMETRY_FUNNEL_READ_ACTION_ID_V1) {
       const { funnelId } = schemas.funnelRead.input.parse(input);
-      const active = funnelId === undefined ? funnels[0]! : funnels.find(entry => entry.id === funnelId)!;
+      const active = funnelId === undefined ? funnels[0] : funnels.find(entry => entry.id === funnelId);
+      if (!active) return { ok: false, errorCode: 'funnel_not_found', error: 'funnel_not_found' };
       return { definition: { revision, steps: funnels[0]!.steps, funnels }, activeFunnelId: active.id, funnels,
         steps: options.omitFunnelMeasurements ? [] : active.steps.map(({ event }, index) => ({
           index, event, actors: 2 - index, conversionFromStart: index ? 0.5 : 1,
@@ -352,17 +353,33 @@ function productTab(
   refreshKey: number | null = null,
   canEditFunnel = true,
   window = { label: '24 h', ms: 86_400_000 },
+  initialFunnelId?: string,
 ) {
   return (
     <AppPresentationPlatformProvider><ModalProvider><CoreCollectionScope>
       <ProductAnalyticsTab reads={reads} active environmentName="production" collectorName="collector"
         window={window} refreshKey={refreshKey} collectorReadiness={null}
-        endpoint={ENDPOINT} canEditFunnel={canEditFunnel} />
+        endpoint={ENDPOINT} canEditFunnel={canEditFunnel} initialFunnelId={initialFunnelId} />
     </CoreCollectionScope></ModalProvider></AppPresentationPlatformProvider>
   );
 }
 
 describe('ProductAnalyticsView', () => {
+  it.each([['checkout', 'cart'], ['removed', '/pricing']])('opens the linked funnel %s or the first if it was removed', async (funnelId, firstStep) => {
+    const { reads, calls } = productReads();
+    const screen = await renderScreen(productTab(reads, null, true, undefined, funnelId));
+    try {
+      await vi.waitFor(() => expect(textIn(screen.findByTestId('project-deployments.telemetry.product.funnel.step.0'))).toContain(firstStep));
+      if (funnelId === 'removed') {
+        const requested = calls.filter(({ actionId }) => actionId === database.TELEMETRY_FUNNEL_READ_ACTION_ID_V1);
+        expect(requested[0]?.input).toMatchObject({ funnelId });
+        expect(requested.at(-1)?.input).not.toHaveProperty('funnelId');
+      }
+    } finally {
+      await screen.unmount();
+    }
+  });
+
   it('refreshes an open Deploy Impact on a collector push and stops when closed', async () => {
     const liveAt = PRODUCT_ANALYTICS_NOW - 60_000;
     const fixture = createCaptureSqliteFixture();

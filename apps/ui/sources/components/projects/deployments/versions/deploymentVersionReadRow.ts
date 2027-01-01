@@ -3,15 +3,12 @@ import type { DeploymentArtifactReadFailureV1 } from '@happier-dev/protocol/depl
 import { bindDeploymentVersionComparisonV1, projectDeploymentVersionAudiencesV1, type DeploymentVersionReadableItemV1 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
 import type { DeploymentVersionReadRowV1, DeploymentVersionSettledTestReadingV1, DeploymentVersionTestReadingV1 } from '@happier-dev/deployments';
 
-import { countedMeasures } from './testReading';
+import { comparisonMeasures, countedMeasures } from './testReading';
 import { versionForEverybody } from './versionForEverybody';
 import { versionCodeIsId } from './versionWords';
 
 /** A version an experiment made starts with its Run's ID. A person may well name the code like the version, and that name is worth reading. */
 const RUN_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-/;
-
-const comparisonMeasures = ({ goal, furtherGoals, limits }: Pick<NonNullable<DeploymentVersionSettledTestReadingV1['operands']>, 'goal' | 'furtherGoals' | 'limits'>) =>
-    [goal, ...furtherGoals, ...limits.map(({ measure }) => measure)];
 
 export function projectDeploymentVersionReadRow(row: DeploymentVersionReadableItemV1, serving: DeploymentVersionServingV1,
     draft: DeploymentVersionDraftV1 | null, privateContentFailure?: DeploymentArtifactReadFailureV1, supportsSteps?: true, supportsStepGuards?: true): DeploymentVersionReadRowV1 {

@@ -17,7 +17,7 @@ import { useDeploymentVersionNoticePreferences } from './useDeploymentVersionPri
 import { changeTitle, versionTestRuns } from './versionWords';
 import { askAgentForEvent } from './useAddEvent';
 import { openChangeShares } from './openChangeShares';
-import { countedMeasures, measureOf, measureTitleOf } from './testReading';
+import { comparisonMeasures, countedMeasures, measureOf, measureTitleOf } from './testReading';
 import { useDeploymentAnotherRound } from './useDeploymentAnotherRound';
 import { useDeploymentTestGoalCheck } from './useDeploymentTestGoalCheck';
 import { useDeploymentTestLinks } from './useDeploymentTestLinks';
@@ -74,7 +74,7 @@ export function DeploymentTestPage({ lifetime, projectSourceId, demand, round, .
     const askAboutEvent = (measureId: string) => {
         if (!reading) return;
         const { title } = measureOf(reading, measureId), plan = testReading?.comparison;
-        const name = plan && [plan.goal, ...plan.furtherGoals, ...plan.limits.map(({ measure }) => measure)].find(({ id }) => id === measureId)?.step?.event;
+        const name = plan && comparisonMeasures(plan).find(({ id }) => id === measureId)?.step?.event;
         void askAgentForEvent(lifetime, projectSourceId, t('visitorVersions.unversionedPrompt', { event: name && name !== title ? `${title} (${name})` : title, test: changeTitle(view.change) }));
     };
     const roundFrom = useDeploymentAnotherRound({ lifetime, address, version: view.version });

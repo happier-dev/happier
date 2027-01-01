@@ -246,6 +246,7 @@ export function DeploymentInsightsEnvironment({ lifetime, demand, location }: In
                 demand={demand}
                 servingReceipt={receipt.snapshot.value}
                 initialTelemetryTab={telemetryTabForInsights(location.lens)}
+                initialFunnelId={location.lens === 'product' ? location.key : undefined}
                 openTelemetrySetup={location.lens === 'enable' && !detail.environment.telemetryPlacement}
                 onChanged={onChanged} onApproval={requestApproval} />
         </React.Suspense>

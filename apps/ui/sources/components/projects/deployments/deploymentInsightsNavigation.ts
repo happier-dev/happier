@@ -32,7 +32,7 @@ export function isDeploymentProjectInsightsLocation(location: DeploymentInsights
 }
 
 export function deploymentInsightsPath(environment: EnvironmentAddress, lens: DeploymentInsightsLens): string;
-export function deploymentInsightsPath(environment: EnvironmentAddress, lens: KeyedLens | 'newTest', key: string | undefined): string;
+export function deploymentInsightsPath(environment: EnvironmentAddress, lens: KeyedLens | 'newTest' | 'product', key: string | undefined): string;
 export function deploymentInsightsPath(environment: EnvironmentAddress, lens: 'tests', key: string, suffix: number | Readonly<{ fromEvent: string }>): string;
 export function deploymentInsightsPath(environment: EnvironmentAddress, lens: DeploymentInsightsLens, key?: string, suffix?: number | Readonly<{ fromEvent: string }>): string {
     const path = `environment/${encodeURIComponent(environment.projectSourceId)}/${encodeURIComponent(environment.id)}/${lens}`;
@@ -78,7 +78,7 @@ export function readDeploymentInsightsPath(subPath: string): DeploymentInsightsL
         const location = { kind: 'environment', projectSourceId: decodeURIComponent(project),
             environmentId: decodeURIComponent(environment), lens: knownLens } as const;
         if (encodedKey === undefined) return location;
-        if ((!keyedLens && lens !== 'newTest') || !encodedKey) return { kind: 'index' };
+        if ((!keyedLens && lens !== 'newTest' && lens !== 'product') || !encodedKey) return { kind: 'index' };
         return { ...location, key: decodeURIComponent(encodedKey), ...(round === undefined ? {} : { round }),
             ...(fromEvent && encodedEvent ? { fromEvent: decodeURIComponent(encodedEvent) } : {}) };
     } catch {

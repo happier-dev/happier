@@ -14,7 +14,14 @@ describe('Insights navigation', () => {
         }
         expect(readDeploymentInsightsPath('enable')).toEqual({ kind: 'enable' });
         expect(readDeploymentInsightsPath('environment/my-project/preview-1/unknown')).toEqual({ kind: 'index' });
-        expect(readDeploymentInsightsPath('environment/my-project/preview-1/product/extra')).toEqual({ kind: 'index' });
+        expect(readDeploymentInsightsPath('environment/my-project/preview-1/product/extra/trailing')).toEqual({ kind: 'index' });
+    });
+
+    it('reopens Product with the exact funnel id', () => {
+        const path = deploymentInsightsPath(environment, 'product', 'checkout/paid');
+        expect(readDeploymentInsightsPath('environment/my-project/preview-1/product/checkout%2Fpaid'))
+            .toEqual({ kind: 'environment', projectSourceId: 'my-project', environmentId: 'preview-1', lens: 'product', key: 'checkout/paid' });
+        expect(path).toBe('environment/my-project/preview-1/product/checkout%2Fpaid');
     });
 
     it('reopens Product with the exact test, version and browser values and removes a dependent version with its test', () => {

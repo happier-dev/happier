@@ -38,6 +38,10 @@ export type DeploymentTestReading = Readonly<{ comparison: TestComparison; measu
 
 type CountedMeasure = VersionComparisonInputV1['goal'];
 
+export function comparisonMeasures({ goal, furtherGoals, limits }: Pick<VersionComparisonInputV1, 'goal' | 'furtherGoals' | 'limits'>) {
+    return [goal, ...furtherGoals, ...limits.map(({ measure }) => measure)];
+}
+
 /** A test started without words of its own is counted by its events, so their own names stand for its measures. */
 export function countedMeasures(measures: readonly CountedMeasure[], events: DeploymentVersionView['pageEvents'] = []): Readonly<Record<string, TestMeasure>> {
     return Object.fromEntries(measures.flatMap(({ id, kind, step }) => {

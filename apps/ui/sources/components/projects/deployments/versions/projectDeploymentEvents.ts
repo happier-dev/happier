@@ -3,6 +3,7 @@ import type { DeploymentChangeView } from '@happier-dev/deployments';
 import type { DeploymentTelemetryNamedFunnelV1 } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
 import type { DeploymentVersionPageEventV1 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
 
+import { comparisonMeasures } from './testReading';
 import type { DeploymentEventView } from './useDeploymentEvents';
 
 export type DeploymentEventArrival = Readonly<{
@@ -32,7 +33,7 @@ export function deploymentVersionEvents(changes: readonly DeploymentChangeView[]
         const comparison = version.testReading?.comparison;
         if (!comparison) continue;
         const use = { kind: 'test' as const, id: change.key, title: change.title ?? change.key };
-        for (const measure of [comparison.goal, ...comparison.limits.map(limit => limit.measure)]) {
+        for (const measure of comparisonMeasures(comparison)) {
             if (measure.step) references.push({ name: measure.step.event, use });
         }
     }

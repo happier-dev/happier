@@ -124,6 +124,7 @@ export function ProductAnalyticsTab(
     servingDeploymentId?: string | null;
     endpoint: ProductEventsEndpoint;
     canEditFunnel: boolean;
+    initialFunnelId?: string;
     onReloadEnvironment?: () => void;
     range?: ProductAnalyticsRange;
     menu?: ProductAnalyticsMenu;
@@ -152,8 +153,8 @@ export function ProductAnalyticsTab(
   const [funnelResult, setFunnelResult] = React.useState<FunnelRead | null>(null);
   const [attempt, setAttempt] = React.useState(0);
   const [funnelAttempt, setFunnelAttempt] = React.useState(0);
-  // The funnel the person chose; null reads the Environment's first. Only the funnel read follows it.
-  const [funnelId, setFunnelId] = React.useState<string | null>(null);
+  // The linked or chosen funnel; null reads the Environment's first. Only the funnel read follows it.
+  const [funnelId, setFunnelId] = React.useState<string | null>(props.initialFunnelId ?? null);
   const [retentionResult, setRetentionResult] = React.useState<ProductRead<
     Pick<ProductSelection, 'source' | 'filters'>, ProductRetention
   > | null>(null);
@@ -257,6 +258,10 @@ export function ProductAnalyticsTab(
     } catch (error) {
       if (!signal.aborted) {
         const failure = projectProductReadFailure(error);
+        if (funnelId !== null && failure.code === 'funnel_not_found') {
+          setFunnelId(null);
+          return;
+        }
         setFunnelResult((current) => ({
           selection: funnelSelection,
           kind: 'failed',
