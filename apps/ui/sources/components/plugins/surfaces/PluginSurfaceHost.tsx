@@ -3187,7 +3187,7 @@ function PluginSurfaceHostMount(props: Readonly<(
             pluginUiProjection: mountedPresentationUiProjection,
             // The mounted page declares the saved areas independently of its Machine projection.
             widgetAreas: selectedSurfaceBinding?.kind === 'destination' && selectedSurfaceBinding.container === 'appPage'
-                && descriptor && 'widgetAreas' in descriptor ? descriptor.widgetAreas : undefined,
+                && descriptor?.contributionKind === 'surfacePlacement' ? descriptor.widgetAreas : undefined,
             targetedContributions,
             accountLifetime,
             mountInstanceKey: mountedInstanceKey,

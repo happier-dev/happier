@@ -306,9 +306,10 @@ it('opens both saved cards from Home even when the followed computer has no proj
     await fixture.store.apply({ kind: 'add', instance: follow, size: 'small' });
     const mountedPage = {
         pluginId: 'acme.prs', contributionId: 'overview', surfaceId: 'prs.overview',
-        platform: 'web' as const, channel: 'internal' as const, placement: 'appPage' as const,
+        platform: 'web' as const, channel: 'internal' as const, placement: 'appSurface' as const,
         accountLifetime: captureActiveServerAccountScopeLifetime(), serverId: scope.serverId,
         machineId: 'computer-a', occurrenceId: null, resourceScope: [], interactionEnabled: true,
+        daemonInteractionEnabled: false,
         widgetAreas: declarations,
         pluginUiProjection: null,
     };
