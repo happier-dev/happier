@@ -150,7 +150,7 @@ export function useOfficeFileAnswer({ sessionId, serverId, accountServerId, path
     }
     if (failed) {
         const reason = readFailedApprovalReason(isTargetActionRequest(failed) ? { family: 'target_action', request: failed } : { family: 'built_in', request: failed });
-        return { waiting: false, line: <OfficeFileLine testID="office-file-refused" mark={<Icon name="warning-circle" size={16} color={theme.colors.state.warning.textForeground} />}
+        return { waiting: false, line: <OfficeFileLine testID="office-file-refused" mark={<Icon name="info" size={16} color={theme.colors.text.secondary} />}
             words={reason ?? t('approvals.failureNoReason')} whole onClose={() => followRequest(null)}
             onOpen={() => router.pushRetainingCurrent(buildScopedSessionRouteHref({ sessionId, serverId }))} /> };
     }
