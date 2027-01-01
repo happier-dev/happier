@@ -48,7 +48,8 @@ export function useStorePublishDestinations(
     : community.answered ? 'notOpen' as const : 'unreachable' as const;
   const { refresh } = community;
   const [asking, setAsking] = React.useState(false);
-  const exactId = typeof savedTarget === 'string' ? savedTarget : undefined;
+  const exactId = typeof savedTarget === 'string' ? savedTarget
+    : savedTarget === undefined && serverId !== undefined ? storePublishHomeDestinationId(serverId) : undefined;
   const publication = typeof savedTarget === 'object' ? savedTarget : undefined;
   const onHome = serverId !== undefined && (publication
     ? areServerProfileIdentifiersEquivalent(serverId, publication.indexUrl)

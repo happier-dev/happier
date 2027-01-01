@@ -118,7 +118,7 @@ async function open(
   community?: 'closed' | 'outage' | (() => boolean),
   homeAlsoOffersIndex = false,
   restored?: {
-    target: 'home' | 'service';
+    target?: 'home' | 'service';
     homeFeatureStatus?: () => 'error' | 'on' | 'off';
     signedOut?: boolean;
     refuseCommunityFeatures?: () => Promise<boolean>;
@@ -281,6 +281,21 @@ describe('Store → My listings', () => {
     let answers = false;
     const { screen } = await open('warm-paper', false, undefined, LISTINGS, undefined, undefined, undefined, false,
       { target: 'home', homeFeatureStatus: () => answers ? 'on' : 'error' });
+    try {
+      await vi.waitFor(() => expect(screen.findByTestId('store.publish.destination.recover')).not.toBeNull());
+      expect(screen.getTextContent()).not.toContain(t('capabilities.store.community.publish.errors.not_found'));
+      answers = true;
+      await screen.pressByTestIdAsync('store.publish.destination.recover');
+      await vi.waitFor(() => expect(screen.getTextContent()).toContain('Warm Paper'));
+    } finally {
+      await screen.unmount();
+    }
+  });
+
+  it('can retry an unanswered Home from the My listings shelf', async () => {
+    let answers = false;
+    const { screen } = await open(null, false, undefined, LISTINGS, undefined, undefined, undefined, false,
+      { homeFeatureStatus: () => answers ? 'on' : 'error' });
     try {
       await vi.waitFor(() => expect(screen.findByTestId('store.publish.destination.recover')).not.toBeNull());
       expect(screen.getTextContent()).not.toContain(t('capabilities.store.community.publish.errors.not_found'));

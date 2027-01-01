@@ -266,8 +266,10 @@ export function StoreMyListingsScreen(
 
   const hasListings = (mine.listings?.length ?? 0) > 0;
   let body: React.ReactNode;
-  if (exact && requested.length === 0)
-    body = saved && scope ? <SavedStoreDestinationState saved={saved} scope={scope} /> : (
+  if (requested.length === 0 && saved && scope && (exact || saved.problem === 'unreachable' || saved.problem === 'checking'))
+    body = <SavedStoreDestinationState saved={saved} scope={scope} />;
+  else if (exact && requested.length === 0)
+    body = (
       <SurfaceStateCard
         testID="store.mine.unavailable"
         size="page"
