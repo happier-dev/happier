@@ -701,7 +701,7 @@ function CollectionBoard<Item>(props: CollectionCardsProps<Item>): ReactElement 
   const fits = availableWidth === null || tracks.reduce((sum, track) => sum + track.min, 0) <= availableWidth;
   const columnWidths = availableWidth === null ? null : shareBoardWidth(availableWidth, tracks);
   useLayoutEffect(() => {
-    horizontalScroll.current?.scrollTo({ x: boardViewport.horizontalOffsetRef.current, animated: false });
+    if (!fits && !narrow && !stacked) horizontalScroll.current?.scrollTo({ x: boardViewport.horizontalOffsetRef.current, animated: false });
     if (!props.pageScroll) stackedScroll.current?.scrollTo({ y: boardViewport.offsetRef.current, animated: false });
   }, [boardViewport, fits, narrow, props.pageScroll, stacked]);
   const columnKeys = useMemo(() => sections.map((section, index) => section.group?.key ?? `collection-${index}`), [sections]);
@@ -795,54 +795,55 @@ function CollectionBoard<Item>(props: CollectionCardsProps<Item>): ReactElement 
     {sections.map((section, index) => columnFor(section, index, {}, true))}
   </ScrollView>;
 
-  if (narrow) {
-    // A phone pages the columns: one column at a time, chosen by name and count.
-    const index = pageKey === null ? -1 : columnKeys.indexOf(pageKey);
-    const section = index < 0 ? undefined : sections[index];
-    return (
-      <View style={fillStyle}>
-        {sections.length < 2 ? null : (
-          <View style={card.pagerStyle}>
-            <HappierSegmentedChoice
-              accessibilityLabel={translate('happier.plugin-ui.collection.board.columns', 'Columns')}
-              scrollable
-              segments={sections.map((candidate, candidateIndex) => ({
-                key: columnKeys[candidateIndex]!,
-                label: `${candidate.group?.title ?? ''} ${candidate.group?.count ?? candidate.items.length}`,
-                selected: candidateIndex === index,
-                disabled: false,
-              }))}
-              onSelect={(next) => { const key = columnKeys[next]; if (key !== undefined) model.actions.showColumn(key); }}
-              colors={{
-                // A dense Board's columns are plain pills, as its filters are; a second track under those would read as one more view switch.
-                ...(dense ? { track: 'transparent', thumb: theme.colors.control } : {
-                  track: palette.segmentTrack,
-                  thumb: palette.segmentThumb,
-                  thumbLift: palette.segmentThumbLift,
-                }),
-                label: theme.colors.secondaryText,
-                activeLabel: dense ? resolveHappierToneTextColor(theme, HAPPIER_WORK_STATUS_SEMANTIC_TONE[section?.group?.tone ?? 'neutral']) : theme.colors.text,
-                focusRing: theme.colors.focus,
-              }}
-              {...(props.testID === undefined ? {} : { testID: `${props.testID}:pager` })}
-            />
-          </View>
-        )}
-        {/* One dense column alone stands on the page's own edge, as its pager does. */}
-        {section === undefined ? null : columnFor(section, index, dense ? densePagedStyle : fillStyle, sections.length < 2)}
-      </View>
-    );
-  }
-
-  const columns = sections.map((section, index) => columnFor(section, index, [
-    columnWidths === null ? { flex: 1, minWidth: 0 } : { width: columnWidths[index]!, flexShrink: 0 },
-    dense && index > 0 ? { borderLeftWidth: 1, borderLeftColor: palette.rowDivider } : null,
-  ], true));
-  return fits ? (
-    <View style={card.boardRowStyle}>{columns}</View>
-  ) : (
-    <ScrollView ref={horizontalScroll} horizontal style={fillStyle} contentContainerStyle={card.boardRowScrollStyle} scrollEventThrottle={16}
-      onScroll={event => { boardViewport.horizontalOffsetRef.current = event.nativeEvent.contentOffset.x; }}>{columns}</ScrollView>
+  // Keep the active column mounted when the host companion changes the available width.
+  // A phone pages the columns: one column at a time, chosen by name and count.
+  const index = pageKey === null ? -1 : columnKeys.indexOf(pageKey);
+  const section = index < 0 ? undefined : sections[index];
+  const scrollsSideways = !narrow && !fits;
+  const columns = narrow
+    ? (section === undefined ? [] : [columnFor(section, index, dense ? densePagedStyle : fillStyle, sections.length < 2)])
+    : sections.map((candidate, candidateIndex) => columnFor(candidate, candidateIndex, [
+      columnWidths === null ? { flex: 1, minWidth: 0 } : { width: columnWidths[candidateIndex]!, flexShrink: 0 },
+      dense && candidateIndex > 0 ? { borderLeftWidth: 1, borderLeftColor: palette.rowDivider } : null,
+    ], true));
+  return (
+    <View style={fillStyle}>
+      {narrow && sections.length >= 2 ? (
+        <View style={card.pagerStyle}>
+          <HappierSegmentedChoice
+            accessibilityLabel={translate('happier.plugin-ui.collection.board.columns', 'Columns')}
+            scrollable
+            segments={sections.map((candidate, candidateIndex) => ({
+              key: columnKeys[candidateIndex]!,
+              label: `${candidate.group?.title ?? ''} ${candidate.group?.count ?? candidate.items.length}`,
+              selected: candidateIndex === index,
+              disabled: false,
+            }))}
+            onSelect={(next) => { const key = columnKeys[next]; if (key !== undefined) model.actions.showColumn(key); }}
+            colors={{
+              // A dense Board's columns are plain pills, as its filters are; a second track under those would read as one more view switch.
+              ...(dense ? { track: 'transparent', thumb: theme.colors.control } : {
+                track: palette.segmentTrack,
+                thumb: palette.segmentThumb,
+                thumbLift: palette.segmentThumbLift,
+              }),
+              label: theme.colors.secondaryText,
+              activeLabel: dense ? resolveHappierToneTextColor(theme, HAPPIER_WORK_STATUS_SEMANTIC_TONE[section?.group?.tone ?? 'neutral']) : theme.colors.text,
+              focusRing: theme.colors.focus,
+            }}
+            {...(props.testID === undefined ? {} : { testID: `${props.testID}:pager` })}
+          />
+        </View>
+      ) : null}
+      {/* Columns that fit stand in it as in a plain View: nothing is cut at its edge, and on the web, where a switched
+          off scroller takes every touch, a finger still scrolls the page through it. */}
+      <ScrollView ref={horizontalScroll} horizontal scrollEnabled={scrollsSideways || Platform.OS === 'web'} style={scrollsSideways ? fillStyle : boardFitStyle}
+        contentContainerStyle={narrow ? fillStyle : fits ? card.boardRowStyle : card.boardRowScrollStyle}
+        scrollEventThrottle={16}
+        onScroll={scrollsSideways ? event => { boardViewport.horizontalOffsetRef.current = event.nativeEvent.contentOffset.x; } : undefined}>
+        {columns}
+      </ScrollView>
+    </View>
   );
 }
 
@@ -1578,6 +1579,7 @@ const ringStyle: HappierPortableStyle = {
   borderRadius: RADIUS + 1,
 };
 const boardRowStyle: HappierPortableStyle = { flex: 1, flexDirection: 'row', minWidth: 0, minHeight: 0 };
+const boardFitStyle: HappierPortableStyle = { ...fillStyle, overflow: 'visible' };
 const boardRowScrollStyle: HappierPortableStyle = { flexGrow: 1, flexDirection: 'row' };
 const boardCardStyle: HappierPortableStyle = { borderWidth: 1, borderRadius: RADIUS, overflow: 'visible', pointerEvents: HAPPIER_ROW_CONTENT_POINTER_EVENTS };
 const gridContentStyle: HappierPortableStyle = { padding: GUTTER, gap: HAPPIER_PAGE_METRICS.sectionGapPx };

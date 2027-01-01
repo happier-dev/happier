@@ -7281,6 +7281,35 @@ describe('board', () => {
     view.unmount();
   });
 
+  it('keeps focus on the opener after closing a hosted Board detail returns to an overflowing Board', async () => {
+    const pane = createPaneHost(undefined, true);
+    const view = mount({ presentation: 'board', pane, minCardWidth: 560 });
+    try {
+      view.measure(1096);
+      act(() => {
+        const card = view.query('row:b')!;
+        card.focus();
+        card.click();
+      });
+      expect(view.openChanges).toEqual(['b']);
+      await view.setOpen('b');
+      // The pane shares the page width and the Board shows only its current column.
+      view.measure(404);
+      expect(view.query('collection:pager')).not.toBeNull();
+      act(() => pane.close());
+      await view.setOpen(null);
+      expect(document.activeElement).toBe(view.query('row:b'));
+
+      // The host gives the width back as its retained companion finishes closing.
+      act(() => pane.finishClose());
+      view.measure(1096);
+      expect(view.query('collection:pager')).toBeNull();
+      expect(document.activeElement).toBe(view.query('row:b'));
+    } finally {
+      view.unmount();
+    }
+  });
+
   it('crosses columns with the arrow keys, keeping the row as near as the next column allows', () => {
     const view = mount({ presentation: 'board' });
     view.measure(1440);
