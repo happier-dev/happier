@@ -6,11 +6,10 @@ import { DESIGN_REFINEMENT_ATTACHMENT_ID } from '../actions/designAttachmentIds.
 import { DESIGN_PLUGIN_ID } from '../actions/designActionIds.js';
 import type { ComposerSnapshotV1 } from '@happier-dev/plugin-sdk/ui';
 import { afterAll, beforeAll, expect, it, onTestFinished, vi } from 'vitest';
-import type { JsonValue } from '@happier-dev/plugin-sdk';
+import { PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
 import { CanvasEditDecisionInputV1Schema, prepareCanvasDiscussionMutationV1, type ActionExecutionOptions, type PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import type { PluginUiDeviceStateRequestV1, PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 
-import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { derivePluginSessionInputLocalIdV1 } from '@happier-dev/plugin-sdk/sessions';
 import { DESIGN_ACTION_IDS } from '../actions/designActionIds.js';
 import { decodeDesignWorkContent } from '../artifacts/decodeDesignWorkContent.js';
@@ -19,7 +18,7 @@ import { designRepoMarkup } from '../artifacts/designMarkup.js';
 import { mountDesignPageFixture } from '../testkit/mountDesignPageFixture.js';
 import { createDesignMixFixture, frameId, pinned, session, work } from '../../testkit/designMixFixture.js';
 import { DESIGN_MARKUP_APPROVAL_INBOX } from './designMessages.js';
-import { mountDesignEditor } from './mountDesignEditor.js';
+import { mountDesignEditor, type DesignEditorMountInput } from './mountDesignEditor.js';
 
 type Fixture = Awaited<ReturnType<typeof createDesignMixFixture>>;
 type Invocation = Parameters<Fixture['invoke']>[1];
@@ -235,6 +234,7 @@ it.each([
     { scenario: 'an approved send after closing the sender, on another device after a newer Built', matched: true, approve: true, newer: true, otherDevice: true },
     { scenario: 'retrying after the send was declined', matched: true, reject: true },
     { scenario: 'retrying after the Session refused the send', matched: true, refuseSend: true },
+    { scenario: 'an accepted proposal whose drawing could not reopen', matched: true, failReopen: true },
     { scenario: 'an accepted proposal whose Built answer failed to save', matched: true, failAnswer: true },
     { scenario: 'an approval lookup that rejects', matched: false, lookup: 'reject' },
     { scenario: 'an approval lookup that ends unsettled', matched: false, lookup: 'unsettled' },
@@ -245,6 +245,8 @@ it.each([
     const builds = new Map<number, StoredBuild>();
     const reads: { number: number; sourceInput: boolean }[] = [];
     let refuseAnswer = false;
+    let refuseReopen = false;
+    const decide = vi.fn();
     let source: { sourceSessionId: string; sourceInputId: string } | undefined;
     const picture = { mime: 'image/png' as const, sizeBytes: 120, sha256: 'a'.repeat(64), width: 1440, height: 900 };
     const designBuilds: BuildStore = {
@@ -280,7 +282,7 @@ it.each([
     const waitForApprovalDecision = () => new Promise<void>(resolve => { approvalDecided = resolve; });
     let approval = waitForApprovalDecision();
     let refuseSend = 'refuseSend' in scenario;
-    const onStatus = vi.fn();
+    const onStatus = vi.fn<DesignEditorMountInput['onStatus']>();
     const home = await createDesignMixFixture({
         designBuilds, proposalSessionId: session.sessionId, requireHandoffApproval: needsApproval,
         sessionSendRefusal: () => refuseSend
@@ -333,6 +335,7 @@ it.each([
                 return home.readHandoffApproval(receipt.artifactId);
             },
             executeAction: (id, value, options) => {
+                if (id === DESIGN_ACTION_IDS.proposalsDecide) decide();
                 if (id === DESIGN_ACTION_IDS.builtRead) {
                     const { number, sourceInput } = value as { number: number; sourceInput?: unknown };
                     reads.push({ number, sourceInput: sourceInput !== undefined });
@@ -340,7 +343,13 @@ it.each([
                 return id === DESIGN_ACTION_IDS.builtList || id === DESIGN_ACTION_IDS.builtRead || id === DESIGN_ACTION_IDS.builtAccept
                     ? home.invoke(id, value as Invocation) : executeAction(id, value, options);
             },
-            opened: reopened(), reopen: async () => reopened(), onImplement: async () => {},
+            opened: reopened(), async reopen() {
+                if (refuseReopen) {
+                    refuseReopen = false;
+                    throw new PluginError({ code: 'design_content_unavailable' });
+                }
+                return reopened();
+            }, onImplement: async () => {},
             hostApi: { publishCurrentUiContext: vi.fn(), openSideChat: vi.fn(async () => {}), readSession: async () => null, watchSession: async () => ({ dispose() {} }),
                 async deviceState(state: PluginUiDeviceStateRequestV1) {
                     if (state.operation === 'write') device.set(state.key, state.value);
@@ -470,6 +479,7 @@ it.each([
     await act(async () => view.chip()!.click());
     expect(view.review()).toContain('Why With a gap');
     refuseAnswer = 'failAnswer' in scenario;
+    refuseReopen = 'failReopen' in scenario;
     onStatus.mockClear();
     await view.press('Accept');
     if ('approve' in scenario) {
@@ -478,6 +488,14 @@ it.each([
             .resolves.toMatchObject({ messages: [{ docEditProposalDispositionV1: { state: 'open' } }] });
     }
     expect(home.rows.get(ref.artifactId)!.frames[frameId]!.layerTree.nodes.copy).toMatchObject({ text: 'With a gap' });
+    if ('failReopen' in scenario) {
+        expect(decide).toHaveBeenCalledOnce();
+        expect(onStatus).toHaveBeenLastCalledWith(expect.any(String), { label: 'Retry', run: expect.any(Function) });
+        const retry = onStatus.mock.lastCall?.[1];
+        await act(async () => retry!.run());
+        expect(decide).toHaveBeenCalledOnce();
+        expect(view.chip()).toBeNull();
+    }
     const read = await home.invoke(DESIGN_ACTION_IDS.builtRead, { designArtifactRef, number });
     if ('failAnswer' in scenario) {
         expect(read).not.toHaveProperty(['decisions', observation.id]);

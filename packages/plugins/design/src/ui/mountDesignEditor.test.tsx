@@ -6523,6 +6523,9 @@ describe('Studio editing commands', () => {
                 return { artifactId: 'work', revision };
             } } } } as unknown as PluginAccountActionContext;
         const executeAction = vi.fn(async (id: string, value: JsonValue, options?: Pick<PluginUiActionExecutionOptions, 'signal' | 'externalActionTarget'>) => {
+            if (observeSaves && id === 'artifact.revisions.list') return {
+                revisions: [...versions.keys()].map(bodyVersion => ({ bodyVersion })), historyWriters: [],
+            };
             if (id === 'discussion.list') return emptyDiscussions;
             if (template && id === 'artifact.list') return { items: [
                 { artifactId: 'template', access: 'owner', filing: {}, header: { kind: template.kind, title: 'Launch kit' } },
@@ -8977,6 +8980,35 @@ describe('Studio editing commands', () => {
         await act(async () => f.host.querySelector<HTMLButtonElement>('.dce-band button[aria-label="Undo"]')!.click());
         expect(f.scene().frames[f.frameId]!.layerTree).toEqual(original[f.frameId]!.layerTree);
         expect(f.scene().frames.checkout!.layerTree).toEqual(original.checkout!.layerTree);
+    });
+
+    it('reopens a version restored from History without requesting Restore again', async () => {
+        const f = await studio({ observeSaves: 'plain', sameLayersInCheckout: true });
+        const text = (f.nodes()[f.layerId] as { children: string[] }).children[0]!;
+        const original = f.nodes()[text];
+        await f.saveObservedText(text, 'New price');
+        await act(async () => f.publishRevision());
+        const button = (label: string) => [...f.host.querySelectorAll<HTMLButtonElement>('button')]
+            .find(item => (item.getAttribute('aria-label') ?? item.textContent?.trim()) === label)!;
+        await act(async () => button('Pricing: rename or link to a Project').click());
+        await act(async () => button('Version history').click());
+        await act(async () => f.host.querySelector<HTMLButtonElement>('[role=dialog][aria-label=History] button[data-version="1"]')!.click());
+
+        f.reopen.mockRejectedValueOnce(new PluginError({ code: 'design_content_unavailable' }));
+        const restores = () => f.called().filter(id => id === DESIGN_ACTION_IDS.restore);
+        await act(async () => button('Restore this version').click());
+        expect(restores()).toHaveLength(1);
+        expect(f.nodes()[text]).toEqual(original);
+        expect(f.status).toHaveBeenLastCalledWith(expect.any(String), { label: 'Retry', run: expect.any(Function) });
+
+        await f.editFromAnotherStudio([{ op: 'set_text', nodeId: text, text: 'Peer checkout' }], 'checkout');
+        const retry = f.status.mock.lastCall![1] as { run(): Promise<void> };
+        await act(async () => retry.run());
+        expect(restores()).toHaveLength(1);
+        expect(f.status).toHaveBeenLastCalledWith('');
+        await f.reload();
+        expect(f.nodes()[text]).toEqual(original);
+        expect(f.scene().frames.checkout!.layerTree.nodes[text]).toMatchObject({ text: 'Peer checkout' });
     });
 
     it('finishes Undo without restoring twice when the saved drawing cannot be read', async () => {

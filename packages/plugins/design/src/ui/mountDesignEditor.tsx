@@ -2060,21 +2060,24 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       projectDiscussion(discussion);
       return docEditProposalDispositionV1;
     }
-    if (decision === 'accept') enqueue(async (snapshot, refuse) => {
+    if (decision === 'accept') enqueueReopeningMutation(async (refuse, snapshot) => {
       // A revision can answer a different Session input within the original proposal discussion.
       const producer = discussions.get(proposalRef.discussion.discussionId)?.first.producerV1;
       const cause = producer?.kind === 'agent' ? producer.sourceSession : undefined;
       const disposition = await applyDecision(refuse);
       if (disposition?.state !== 'accepted') return;
       continuation = undefined;
+      const { target: { frameId }, operations } = proposal;
+      const revision = disposition.acceptedRevision;
+      const { work: edited, inverse } = editLinkedDesignLayers(snapshot, repoTokenModes, frameId, operations, revision.bodyVersion);
+      const frameRevision = edited.frames[frameId]!.frameRevision;
+      const source = cause?.sourceInputId
+        ? { sourceSessionId: cause.sourceSessionId, sourceInputId: cause.sourceInputId }
+        : undefined;
+      return { result: { revision }, frameId, frameRevision, inverse, source };
+    }, async ({ result: { revision }, frameId, frameRevision, inverse, source }) => {
       try {
-        const { target: { frameId }, operations } = proposal;
-        const revision = disposition.acceptedRevision;
-        const { work: edited, inverse } = editLinkedDesignLayers(snapshot, repoTokenModes, frameId, operations, revision.bodyVersion);
-        const frameRevision = edited.frames[frameId]!.frameRevision;
-        await adoptMutation({ revision }, 'proposal', { frameId, frameRevision });
-        if (cause?.sourceInputId) {
-          const source = { sourceSessionId: cause.sourceSessionId, sourceInputId: cause.sourceInputId };
+        if (source) {
           const answered = builtSource
             ? await builtSource.takenOver(source, revision.bodyVersion)
             : await answerDesignBuildChange(
@@ -2086,7 +2089,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       } finally {
         await retireProducerBadge();
       }
-    });
+    }, ({ result: { revision }, frameId, frameRevision }) => reopen({ frameId, frameRevision }, revision));
     else void applyDecision().then(async disposition => {
       if (!disposition) return;
       render();
@@ -2252,21 +2255,21 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   /** Retry and reconnect finish reopening the acknowledged save through the same queued operation. */
   function enqueueReopeningMutation<Saved extends { result: unknown }>(
     send: (refuse: RefuseSave, snapshot: DesignWorkV1, keepReopen: KeepSaveReopen) => Promise<Saved | undefined>,
-    onReopened?: (saved: Saved) => void,
+    onReopened?: (saved: Saved) => void | Promise<void>,
     reopenWork: (saved: Saved) => Promise<void> = () => reopen(undefined, undefined, 'own-write'),
   ) {
     const write: SaveWrite = async (snapshot, refuse, _retrying, keepReopen) => {
       const saved = await send(refuse, snapshot, keepReopen);
       if (!saved) return;
-      const finish = () => { if (!stopped()) onReopened?.(saved); };
+      const finish = () => { if (!stopped()) return onReopened?.(saved); };
       const keepReopening: KeepSaveReopen = read => keepReopen(async reopenRefuse => {
         await read(reopenRefuse);
-        finish();
+        await finish();
       });
       if (!repo) keepReopening(() => reopenWork(saved));
       if (!await adoptMutation(saved.result, undefined, undefined, refuse, keepReopening)) return;
       if (write.reopenSaved) await write.reopenSaved(refuse);
-      else finish();
+      else await finish();
     };
     return enqueue(write);
   }
@@ -3409,7 +3412,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       let outcome: Awaited<ReturnType<DesignHistoryActions['restore']>> = {
         kind: 'refused', error: new Error(say('plugins.design.ui.thisDesignVersionIsUnavailable', 'This Design version is unavailable.')),
       };
-      await enqueue(async (_snapshot, refuse) => {
+      await enqueueReopeningMutation(async refuse => {
         const { ref } = artifactBasis();
         try {
           const result = await input.executeAction(DESIGN_ACTION_IDS.restore, { ref, expectedRevision, bodyVersion }, options);
@@ -3417,8 +3420,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
             outcome = { kind: 'approval' };
             return;
           }
-          await adoptMutation(result);
           outcome = { kind: 'restored' };
+          return { result };
         } catch (error) {
           refuse(error);
           if (!isPluginError(error) || error.code !== 'version_mismatch') {
@@ -3430,8 +3433,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
           if (committed) outcome = { kind: 'conflict', error, current: artifactBasis().revision };
           return;
         }
-        await reopen();
-      });
+      }, undefined, () => reopen());
       return outcome;
     },
   };
