@@ -7,6 +7,7 @@ import { SessionMetadataTuplePatchV1Schema, StopSessionResultSchema } from '@hap
 import { SessionOwnerMetadataV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { configuration } from '@/configuration';
 import type { StoredCredentials } from '@/persistence';
+import * as localSessionRpc from '@/session/transport/rpc/localSessionRpcChannel';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { withConfiguredDaemonTestHome } from '../testkit/fakeDaemonLifecycle.testkit';
 import { readProcessIdentityByPid } from '../processIdentity';
@@ -155,6 +156,8 @@ it.each(['owner', 'explicit-owner', 'explicit-intent-refused', 'explicit-detail-
         processStartTimeMs: identity.processStartTimeMs, processCommandHash: hashProcessCommand(identity.command) });
       const explicitRefused = wiring === 'explicit-intent-refused' || detailRateLimited;
       const explicit = wiring === 'explicit-owner' || explicitRefused;
+      // The separate runner's authenticated local Stop is the transport boundary.
+      const handOverStop = vi.spyOn(localSessionRpc, 'handOverLocalSessionStopReason').mockResolvedValue(true);
       if (!explicit) {
         child.kill('SIGTERM');
         await exited;
@@ -163,7 +166,7 @@ it.each(['owner', 'explicit-owner', 'explicit-intent-refused', 'explicit-detail-
       const started = Date.now();
       stopping = (explicit ? fetch(`http://127.0.0.1:${runtime.controlPort}/stop-session`, {
         method: 'POST', headers: { 'content-type': 'application/json', 'x-happier-daemon-token': runtime.controlToken },
-        body: JSON.stringify({ sessionId }),
+        body: JSON.stringify({ sessionId, stoppedByPerson: true }),
       }).then(async response => StopSessionResultSchema.parse(await response.json())) : runtime.stopSession(sessionId))
         .then(result => { receipt = result; return result; });
       void stopping.catch(() => {});
@@ -172,6 +175,13 @@ it.each(['owner', 'explicit-owner', 'explicit-intent-refused', 'explicit-detail-
         ? { status: 'incomplete', reason: 'explicit_stop_failed' } : { status: 'stopped' }), { timeout: 5000 });
       expect(retired).toBe(wiring === 'owner' || wiring === 'explicit-owner');
       expect(explicitIntent).toBe(wiring === 'explicit-owner');
+      if (wiring === 'explicit-owner') {
+        expect(handOverStop).toHaveBeenCalledWith(expect.objectContaining({
+          sessionId, expectedHostPid: pid, stoppedByPerson: true,
+        }));
+      } else {
+        expect(handOverStop).not.toHaveBeenCalled();
+      }
       if (wiring === 'owner' || explicit) expect(reads.some(path => path.endsWith('/account/profile'))).toBe(false);
       expect(sessions.size).toBe(explicitRefused ? 1 : 0);
       if (explicitRefused) expect(child.exitCode === null && child.signalCode === null).toBe(true);

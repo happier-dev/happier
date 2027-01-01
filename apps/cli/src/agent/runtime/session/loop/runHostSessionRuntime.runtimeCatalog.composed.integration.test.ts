@@ -11844,6 +11844,7 @@ describe('runHostSessionRuntime', () => {
     { by: 'Stop Session', connection: 'new' },
     { by: 'the Stop button', connection: 'single account' },
     { by: 'the Stop button', connection: 'account pool' },
+    { by: 'automation', connection: 'account pool' },
   ] as const)('ends a Session its person stops while its Agent still opens ($by, $connection)', async ({ by, connection }) => {
     const harness = createHarness();
     const environment: NodeJS.ProcessEnv = {};
@@ -11887,13 +11888,18 @@ describe('runHostSessionRuntime', () => {
       () => runHostSessionRuntime(harness.opts, harness.config, harness.deps)).then(() => 'ended' as const);
     try {
       await opening.promise;
-      if (by === 'the Stop button') {
+      if (by !== 'Stop Session') {
         const abort = harness.handlers.get('abort');
         expect(abort).toBeTypeOf('function');
-        await expect(abort!({ reason: 'stop' })).resolves.toBeUndefined();
+        await expect(abort!({ reason: 'stop' }, {
+          ...ownerRealtimeNetworkContext(harness.session.sessionId, new AbortController().signal),
+          callerAuthority: by === 'the Stop button' ? 'present_user' : 'account_automation',
+        })).resolves.toBeUndefined();
       } else void endFromDaemon!();
       await expect(Promise.race([running, new Promise(resolve => setTimeout(() => resolve('still waiting'), 2_000))])).resolves.toBe('ended');
-      expect(daemonStop.mock.calls).toEqual(by === 'the Stop button' ? [[harness.session.sessionId]] : []);
+      expect(daemonStop.mock.calls).toEqual(by === 'Stop Session' ? [] : [[
+        harness.session.sessionId, by === 'the Stop button' ? { stoppedByPerson: true } : { stopIntent: 'lifecycle_control' },
+      ]]);
       expect(harness.session.endSessionAndClose).toHaveBeenCalledOnce();
       // The opening message stays with Home until it can be delivered.
       expect(harness.session.materializeNextPendingMessageSafely).not.toHaveBeenCalled();
@@ -11901,9 +11907,9 @@ describe('runHostSessionRuntime', () => {
       // A stopped start is no failed turn.
       expect(harness.session.enqueueSessionTurnMutation).not.toHaveBeenCalledWith(expect.objectContaining({ action: 'fail' }));
       expect(enterLoop).not.toHaveBeenCalled();
-      if (connection === 'account pool') {
+      if (connection === 'account pool' && by === 'the Stop button') {
         expect(note).toHaveBeenCalledWith({ sessionId: harness.session.sessionId, event: 'foreground_stop_requested' });
-      }
+      } else expect(note).not.toHaveBeenCalled();
     } finally {
       endOpen();
       void endFromDaemon?.().catch(() => {});

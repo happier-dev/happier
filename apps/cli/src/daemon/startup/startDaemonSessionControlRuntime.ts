@@ -9794,6 +9794,7 @@ export async function startDaemonSessionControlRuntime(
             accountEncryptionCurrentness,
             ...(metadataContext.currentness ? { currentness: metadataContext.currentness } : {}),
           });
+          return true;
         }, credentials);
       }, undefined, signal);
     } catch (error) {

@@ -635,10 +635,11 @@ export async function requestSessionStop(params: Readonly<{
     let physicalStopResult: StopSessionAttemptResult;
     phase = 'stop_local_daemon';
     try {
-      const daemonResult = params.stopIntent === 'lifecycle_control'
-        ? await stopDaemonSession(resolved.sessionId, { stopIntent: params.stopIntent, ...(signal ? { signal } : {}) })
-        : signal ? await stopDaemonSession(resolved.sessionId, { signal })
-        : await stopDaemonSession(resolved.sessionId);
+      const daemonResult = await stopDaemonSession(resolved.sessionId, {
+        ...(params.stopIntent === 'explicit_stop' && controlIntent === 'person'
+          ? { stoppedByPerson: true } : { stopIntent: 'lifecycle_control' }),
+        ...(signal ? { signal } : {}),
+      });
       physicalStopResult = daemonResult.status === 'not_sent' ? { status: 'not_found' } : daemonResult;
     } catch (error) {
       physicalStopResult = { status: 'incomplete', reason: 'transport_ambiguous',

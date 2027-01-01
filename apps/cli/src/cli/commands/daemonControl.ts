@@ -116,7 +116,7 @@ export async function handleDaemonControlCliCommand(context: CommandContext): Pr
 
     try {
       const { stopDaemonSession } = await import('@/daemon/controlClient');
-      const result = await stopDaemonSession(sessionId);
+      const result = await stopDaemonSession(sessionId, { stoppedByPerson: true });
       if (result.status === 'not_sent') {
         console.log(warn('No daemon running'));
         return;

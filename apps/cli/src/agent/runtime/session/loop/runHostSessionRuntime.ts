@@ -4191,16 +4191,18 @@ async function runHostedSessionRuntime(
     : null;
   // Stop ends startup. A hosted pool resume can also owe a continuation
   // from the preceding turn, so record the foreground Stop before ending it.
-  currentControlRpcRegistrar.registrar.registerHandler('abort', async () => {
+  currentControlRpcRegistrar.registrar.registerHandler('abort', async (_request, context) => {
     const sessionId = currentLifecycleSession.sessionId;
-    if (runtimeOpts.startedBy === 'daemon' && initialResumeId && runtimeOpts.existingSessionId === sessionId
+    const stoppedByPerson = context?.callerAuthority === 'present_user';
+    if (stoppedByPerson && runtimeOpts.startedBy === 'daemon' && initialResumeId && runtimeOpts.existingSessionId === sessionId
       && [...(readConnectedServiceChildSelectionsFromEnv(sessionEnvironment)?.values() ?? [])].some(selection => selection.kind === 'group')) {
       const result = await notifyDaemonConnectedServiceTurnLifecycle({ sessionId, event: 'foreground_stop_requested' });
       if (!('status' in result) || result.status !== 'foreground_stop_recorded') {
         throw new Error('Daemon could not record the foreground Stop');
       }
     }
-    void stopDaemonSession(sessionId).catch(() => null)
+    void stopDaemonSession(sessionId, stoppedByPerson ? { stoppedByPerson: true } : { stopIntent: 'lifecycle_control' })
+      .catch(() => null)
       .then(() => requestRuntimeStop()).catch(() => {});
     return undefined;
   });

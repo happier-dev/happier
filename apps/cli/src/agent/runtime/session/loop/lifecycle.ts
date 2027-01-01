@@ -17,7 +17,7 @@ import { projectActionFailureCauseV1, readActionFailureCauseV1, readUnexpectedAc
 import { SESSION_TURN_CANCEL_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { isForegroundTurnRuntimeTranscriptEvent, isSessionScopedRuntimeTranscriptEvent } from '@happier-dev/agent-session-host/runtimeTranscriptScope';
 import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
-import { readSessionExplicitStopV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
+import { projectPersonExplicitStopAtMs, readSessionExplicitStopV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { isRecord } from '@happier-dev/plugin-sdk';
 import { SessionCompactRequestV1Schema } from '@happier-dev/protocol/sessions/control/index';
@@ -1748,7 +1748,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
       // Daemon Stop commits intent before signalling, but the socket projection can lag.
       await params.session.refreshSessionSnapshotFromServerRequired({ reason: 'explicit-drain', afterCurrentRead: true });
       const stop = readSessionExplicitStopV1FromMetadata(params.session.getMetadataSnapshot());
-      return stop !== null && !('status' in stop);
+      return projectPersonExplicitStopAtMs(stop) !== undefined;
     } catch {
       logger.infoFile(`${params.config.uiLogPrefix} Stop intent unavailable during runtime retirement; preserving questions`, {
         error: 'retirement_stop_intent_unavailable',

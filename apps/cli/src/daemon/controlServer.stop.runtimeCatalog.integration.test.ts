@@ -4,7 +4,8 @@ import { once } from 'node:events';
 import { request as requestHttp } from 'node:http';
 import { accountSettingsParse } from '@happier-dev/protocol';
 
-import { createDaemonControlApp } from './controlServer';
+import { createDaemonControlApp, startDaemonStartupControl } from './controlServer';
+import { createDaemonLocalSessionControl } from './sessions/createDaemonLocalSessionControl';
 import { createDaemonShutdownController } from './lifecycle/shutdown';
 import { createBeforeShutdownDrain } from './lifecycle/createBeforeShutdownDrain';
 import { cleanupAndShutdown } from './lifecycle/cleanupAndShutdown';
@@ -17,6 +18,10 @@ import {
   resetActiveAccountSettingsSnapshotForTests,
   setActiveAccountSettingsSnapshot,
 } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { reloadConfiguration } from '@/configuration';
+import { closeDaemonControlHttpDispatcher } from '@/daemon/controlHttp';
+import { writeDaemonState } from '@/persistence';
+import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 
 type Deferred<T> = {
@@ -114,14 +119,77 @@ describe('daemon control server: /stop', () => {
     try {
       await app.ready();
       const explicit = await app.inject({ method: 'POST', url: '/stop-session',
-        headers: { 'x-happier-daemon-token': 'test-token' }, payload: { sessionId: 'sess-1' } });
+        headers: { 'x-happier-daemon-token': 'test-token' }, payload: { sessionId: 'sess-1', stoppedByPerson: true } });
       expect(explicit.statusCode).toBe(200);
+      const unmarked = await app.inject({ method: 'POST', url: '/stop-session',
+        headers: { 'x-happier-daemon-token': 'test-token' }, payload: { sessionId: 'sess-1' } });
+      expect(unmarked.statusCode).toBe(200);
       const shutdown = await app.inject({ method: 'POST', url: '/stop',
         headers: { 'x-happier-daemon-token': 'test-token' }, payload: { stopSessions: true } });
       expect(shutdown.statusCode).toBe(200);
-      expect(intents).toEqual(['explicit_stop', 'lifecycle_control']);
+      expect(intents).toEqual(['explicit_stop', 'explicit_stop', 'lifecycle_control']);
     } finally { await app.close(); }
   });
+
+  it.each(['lifecycle request', 'unmarked older CLI request', 'bare daemon stop-session command'] as const)(
+    'handles a %s while Home is unavailable', async mode => {
+      const trackingKey = legacyPidSessionTrackingKey(111);
+      const stop = vi.fn(async () => ({ status: 'stopped' as const }));
+      const owner = createDaemonLocalSessionControl({
+        credentials: { token: 'test-token', encryption: null },
+        serverId: 'server-1', serverBaseUrl: 'http://127.0.0.1:1', machineId: 'machine_local',
+        trackedSessionsByKey: new Map([[trackingKey, {
+          trackingKey, startedBy: 'daemon', pid: 111, happySessionId: 'sess-1', processStartTimeMs: 111,
+        }]]),
+        mutationCustody: { stageStopHold: vi.fn(async () => {}) }, stop,
+      });
+      const startup = await startDaemonStartupControl({
+        owner, custody: { serverIdentityId: 'server-1', accountId: 'account-1' },
+        machineId: 'machine_local', controlToken: 'test-token', runtimeId: 'test', requestShutdown: () => {},
+      });
+      const send = async (payload: object) => await fetch(`http://127.0.0.1:${startup.port}/stop-session`, {
+        method: 'POST', headers: { 'x-happier-daemon-token': 'test-token', 'content-type': 'application/json' },
+        body: JSON.stringify({ sessionId: 'sess-1', ...payload }),
+      });
+      try {
+        if (mode === 'lifecycle request') {
+          const response = await send({ stopIntent: 'lifecycle_control' });
+          expect(response.status).toBe(503);
+          await expect(response.json()).resolves.toMatchObject({ errorCode: 'server_unreachable' });
+          expect(stop).not.toHaveBeenCalled();
+          return;
+        }
+
+        if (mode === 'unmarked older CLI request') {
+          const response = await send({});
+          expect(response.status).toBe(200);
+          await expect(response.json()).resolves.toEqual({ status: 'stopped' });
+        } else {
+          const homeDirectory = await createTempDir('happier-stop-session-offline-');
+          vi.stubEnv('HAPPIER_HOME_DIR', homeDirectory);
+          reloadConfiguration();
+          try {
+            writeDaemonState({
+              pid: process.pid, httpPort: 0, startedAt: Date.now(), startedWithCliVersion: 'test',
+              startedWithPublicReleaseChannel: 'dev', startupSource: 'manual', machineControlReady: false,
+              localSessionControl: { httpPort: startup.port, controlToken: startup.controlToken },
+            });
+            const { handleDaemonControlCliCommand } = await import('@/cli/commands/daemonControl');
+            const args = ['daemon', 'stop-session', 'sess-1'];
+            await handleDaemonControlCliCommand({ args, rawArgv: args, terminalRuntime: null });
+          } finally {
+            await closeDaemonControlHttpDispatcher();
+            vi.unstubAllEnvs();
+            reloadConfiguration();
+            await removeTempDir(homeDirectory);
+          }
+        }
+        expect(stop).toHaveBeenCalledExactlyOnceWith('sess-1', expect.objectContaining({ stoppedByPerson: true }));
+      } finally {
+        await startup.stop();
+      }
+    },
+  );
 
   it('finishes an accepted Stop when the caller leaves during child cleanup', async () => {
     const cleanupStarted = createDeferred<void>();

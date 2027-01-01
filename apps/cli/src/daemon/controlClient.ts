@@ -681,16 +681,17 @@ export async function notifyDaemonProviderAccountUsageAdoption(
 
 export async function stopDaemonSession(
   sessionId: string,
-  options: DaemonControlRequestOptions & { stopIntent?: SessionStopIntent } = {},
+  options: DaemonControlRequestOptions & { stopIntent?: SessionStopIntent; stoppedByPerson?: true } = {},
 ): Promise<StopSessionResult | typeof DAEMON_CONTROL_NOT_SENT_NO_DAEMON> {
   const { StopSessionResultSchema } = await import('./sessions/stopSessionContract');
-  const { stopIntent, ...requestOptions } = options;
+  const { stopIntent, stoppedByPerson, ...requestOptions } = options;
   const result: unknown = await daemonPost('/stop-session', {
     sessionId,
-    ...(stopIntent === 'lifecycle_control' ? { stopIntent } : {}),
+    ...(stoppedByPerson && stopIntent !== 'lifecycle_control'
+      ? { stoppedByPerson } : { stopIntent: 'lifecycle_control' }),
   }, {
     ...requestOptions,
-    allowLocalSessionControl: true,
+    ...(stoppedByPerson && stopIntent !== 'lifecycle_control' ? { allowLocalSessionControl: true } : {}),
     reportNoDaemonBeforeDispatch: true,
   });
   if (result === DAEMON_CONTROL_NOT_SENT_NO_DAEMON) return DAEMON_CONTROL_NOT_SENT_NO_DAEMON;

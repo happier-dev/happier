@@ -4737,15 +4737,21 @@ export function createDaemonControlApp({
       body: z.object({
         sessionId: z.string(),
         stopIntent: z.optional(z.literal('lifecycle_control')),
+        stoppedByPerson: z.optional(z.literal(true)),
       }),
       response: {
         200: StopSessionResultSchema,
         401: authSchema401,
+        503: z.object({ ok: z.literal(false), errorCode: z.literal('server_unreachable'), error: z.string() }),
       }
     },
     preHandler: requireAuth,
   }, async (request, reply) => {
+    // Older CLIs send only the Session id for an explicit Stop.
     const { sessionId, stopIntent = 'explicit_stop' } = request.body;
+    if (startupLocalControl && stopIntent !== 'explicit_stop') {
+      return await reply.code(503).send(startupLocalControl.owner.unavailable);
+    }
     logger.debug(`[CONTROL SERVER] Stop session request: ${sessionId}`);
     const lifetime = createDaemonControlRequestLifetime(request, reply);
     try {

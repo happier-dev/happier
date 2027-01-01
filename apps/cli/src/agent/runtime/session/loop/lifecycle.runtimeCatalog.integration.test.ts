@@ -1678,10 +1678,17 @@ describe('runSessionLoopLifecycle daemon exact-turn custody', () => {
     ["a person's Stop from the Processes page, in a shared host", { stoppedByPerson: true }, false, 'user'],
     ["a person's Stop from the Processes page, in a process of its own", {}, true, 'user'],
     ['a restart or a cleanup', {}, false, 'providerCancelled'],
+    ["a managing Agent's Stop of its helper", {}, false, 'providerCancelled', 'lead-session'],
     ["the Session's own Stop", null, false, 'user'],
-  ] as const)('records who stopped the answer: %s', async (_label, signal, toldBefore, cause) => {
+  ] as const)('records who stopped the answer: %s', async (_label, signal, toldBefore, cause, managerSessionId) => {
     const base = createLifecycleParams({ policyAgentId: 'codex' });
     Object.assign(base.session, { wasStoppedByPerson: () => toldBefore });
+    if (managerSessionId) {
+      const metadata = writeSessionExplicitStopV1ToMetadata(createMetadata(), {
+        v: 1, cause: 'explicit_stop', requestId: 'managed-stop', requestedAtMs: 1, managerSessionId,
+      });
+      Object.assign(base.session, { getMetadataSnapshot: () => metadata });
+    }
     let emit: RuntimeTurnMessageHandler | null = null;
     const runtime = base.runtime as unknown as Record<'cancelTurn' | 'subscribeRuntimeEvents', ReturnType<typeof vi.fn>>;
     runtime.subscribeRuntimeEvents.mockImplementation((handler: RuntimeTurnMessageHandler) => { emit = handler; return () => undefined; });
@@ -1714,6 +1721,7 @@ describe('runSessionLoopLifecycle daemon exact-turn custody', () => {
     } else await abort!();
     loop.resolve();
     await running;
+    if (managerSessionId) expect(base.session.settleExplicitStopTurn).not.toHaveBeenCalled();
     expect(vi.mocked(base.session.enqueueAgentMessageCommitted!).mock.calls.map(([, body]) => body)
       .filter(body => body.type === 'turn_cancelled')).toEqual([{ type: 'turn_cancelled', id: 'agent-turn-1', cause }]);
   });

@@ -6,6 +6,8 @@ import { spawn } from 'node:child_process';
 import { EventEmitter, once } from 'node:events';
 import { Console } from 'node:console';
 import { createServer } from 'node:http';
+import { createDaemonControlApp } from '@/daemon/controlServer';
+import { writeDaemonState } from '@/persistence';
 import axios from 'axios';
 import { decodeBase64, decrypt, encodeBase64, encrypt, encryptWithDataKey } from '@/api/encryption';
 import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
@@ -1483,6 +1485,65 @@ describe('requestSessionStop machine transport', () => {
     ok: false, error: 'RPC target unavailable', errorCode: 'target_unavailable',
     machineAvailabilityDiagnostic: offlineDiagnostic,
   };
+  it.each(['person', 'manager', 'automatic'] as const)(
+    'preserves the %s Stop authority through the online local HTTP fallback', async caller => {
+      vi.useRealTimers();
+      const homeDirectory = await createTempDir('happier-stop-online-');
+      vi.stubEnv('HAPPIER_HOME_DIR', homeDirectory);
+      reloadConfiguration();
+      const physicalStops: string[] = [];
+      const app = createDaemonControlApp({
+        getChildren: () => [], machineId: 'owning-machine', controlToken: 'test-token',
+        spawnSession: async () => ({ type: 'success', sessionId }),
+        onHappySessionWebhook: () => {}, requestShutdown: () => {},
+        stopSession: async (target, intent) => {
+          expect(target).toBe(sessionId);
+          physicalStops.push(intent);
+          active = false;
+          return { status: 'stopped' };
+        },
+      });
+      try {
+        await app.listen({ host: '127.0.0.1', port: 0 });
+        const address = app.server.address();
+        if (!address || typeof address === 'string') throw new Error('Expected HTTP address');
+        writeDaemonState({ pid: process.pid, httpPort: address.port,
+          startedAt: Date.now(), startedWithCliVersion: 'test', controlToken: 'test-token' });
+        await updateMachineRegistration(() => ({ machineId: 'owning-machine' }));
+        boundary.stopAcknowledgement = offlineAtAdmission;
+        active = true;
+        sessionMetadata.manager = { sessionId: 'lead-session' };
+        const agentStartContext = resolveCliAgentStartContextV1({
+          sessionId: 'lead-session', machineId: 'owning-machine', directory: '/repo',
+          backendTarget: { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' },
+          metadata: {}, starterDepth: 0, turnDepth: 1, callerPermissionMode: 'default',
+          settings: accountSettingsParse({}), roles: {},
+        });
+        if (!agentStartContext || 'ok' in agentStartContext) throw new Error('Expected admitted caller context');
+        await expect(requestSessionStop({ credentials, idOrPrefix: sessionId, stopIntent: 'explicit_stop',
+          actionContext: caller === 'person' ? { surface: 'ui', authority: 'present_user' } : {
+            surface: 'agent', authority: 'account_automation',
+            ...(caller === 'manager' ? { agentStartContext,
+              actionCaller: { kind: 'session', sessionId: 'lead-session', starterDepth: 0, turnDepth: 1 },
+            } : {}),
+          },
+        })).resolves.toMatchObject({ ok: true, stopped: true });
+        expect(physicalStops).toEqual([caller === 'person' ? 'explicit_stop' : 'lifecycle_control']);
+        if (caller === 'automatic') expect(readPersistedStop()).toBeNull();
+        else if (caller === 'manager') expect(readPersistedStop()).toMatchObject({ managerSessionId: 'lead-session' });
+        else {
+          expect(readPersistedStop()).toMatchObject({ cause: 'explicit_stop' });
+          expect(readPersistedStop()).not.toHaveProperty('managerSessionId');
+        }
+      } finally {
+        await app.close();
+        vi.unstubAllEnvs();
+        reloadConfiguration();
+        await removeTempDir(homeDirectory);
+      }
+    },
+  );
+
   it.each([
     { name: 'Home refused admission', acknowledgement: offlineAtAdmission, local: true, stopped: true },
     { name: 'Home found the socket gone', acknowledgement: socketVanished, local: true, stopped: true },
