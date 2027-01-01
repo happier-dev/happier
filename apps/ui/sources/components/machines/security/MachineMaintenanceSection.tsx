@@ -5,7 +5,7 @@ import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierValidationMessage } from '@happier-dev/plugin-ui/presentation';
 import { MACHINE_REPAIR_ACTION_IDS_V1 } from '@happier-dev/protocol/machines/managed/repairActionIdsV1';
-import { MachineRepairStateV1Schema } from '@happier-dev/protocol/machines/managed/repairCredentialV1';
+import { MachineRepairRefusalV1Schema, MachineRepairStateV1Schema } from '@happier-dev/protocol/machines/managed/repairCredentialV1';
 import {
   DEFAULT_MACHINE_MAINTENANCE_MODE_V1,
   MACHINE_MAINTENANCE_GET_ACTION_ID_V1,
@@ -21,6 +21,7 @@ import {
   type MaintenanceWindowV1,
 } from '@happier-dev/protocol/machines/maintenanceWindowV1';
 
+import { readMachineRepairFailureCode } from '@/components/machines/repair/useMachineRepair';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { LocalDateTimeEditor } from '@/components/ui/dateTime/LocalDateTimeEditor';
@@ -323,11 +324,17 @@ export const MachineMaintenanceSection = React.memo(function MachineMaintenanceS
     void (async () => {
       try {
         const context = { surface: 'ui', authority: 'present_user', signal: controller.signal } as const;
-        const repairResult = await execute(MACHINE_REPAIR_ACTION_IDS_V1.get, { machineId: props.machineId }, context)
-          .catch(() => null);
-        if (controller.signal.aborted || !activeBinding.isCurrent()) return;
-        const parsedRepair = repairResult?.ok ? MachineRepairStateV1Schema.safeParse(repairResult.result) : null;
-        const repair = parsedRepair?.success ? parsedRepair.data : null;
+        let repair: MaintenanceState['repair'] = null;
+        if (props.canManage) {
+          const repairResult = await execute(MACHINE_REPAIR_ACTION_IDS_V1.get, { machineId: props.machineId }, context);
+          if (controller.signal.aborted || !activeBinding.isCurrent()) return;
+          if (repairResult.ok) {
+            repair = MachineRepairStateV1Schema.parse(repairResult.result);
+          } else {
+            const code = readMachineRepairFailureCode(repairResult);
+            if (!MachineRepairRefusalV1Schema.safeParse({ ok: false, error: code }).success) throw repairResult;
+          }
+        }
 
         const result = await execute(
           MACHINE_MAINTENANCE_GET_ACTION_ID_V1,
@@ -360,6 +367,7 @@ export const MachineMaintenanceSection = React.memo(function MachineMaintenanceS
           previous.targetKey === targetKey
             ? {
                 ...previous,
+                policy: null,
                 repair: null,
                 loading: false,
                 loadFailed: true,
@@ -376,7 +384,7 @@ export const MachineMaintenanceSection = React.memo(function MachineMaintenanceS
       controller.abort();
       readingRef.current = false;
     };
-  }, [scopeServerId, scopeAccountId, props.machineId, targetKey, reloadToken]);
+  }, [scopeServerId, scopeAccountId, props.machineId, props.canManage, targetKey, reloadToken]);
 
   React.useEffect(() => {
     if (!scopeServerId || !targetKey) return;
@@ -422,10 +430,11 @@ export const MachineMaintenanceSection = React.memo(function MachineMaintenanceS
           const restartMode = edit.grants?.serviceRestart ?? policy?.grants.serviceRestart;
           let repairPermission: MachineMaintenanceSetInputV1['repairPermission'];
           if (brokerRepair?.target && (edit.grants?.serviceRestart !== undefined || edit.window !== undefined)) {
-            if (restartMode === 'automatic') {
+            const window = edit.window === undefined ? policy?.window ?? null : edit.window;
+            if (restartMode === 'automatic' && window) {
               repairPermission = await enrollBrokerMachineRepairPermission(binding.scope, {
                 machineId: props.machineId, installationId: brokerRepair.installationId, target: brokerRepair.target,
-                window: edit.window === undefined ? policy?.window ?? null : edit.window, previous,
+                window, previous,
               }, controller.signal);
             } else if (previous) {
               repairPermission = null;

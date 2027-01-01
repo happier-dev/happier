@@ -81,6 +81,8 @@ let storedPolicy: MachineMaintenancePolicyV1;
 let getCalls: Array<Record<string, unknown>>;
 let setCalls: Array<Record<string, unknown>>;
 let failGetOnce: boolean;
+let failRepairOnce: boolean;
+let refuseRepair: boolean;
 let repairState: ReturnType<typeof MachineRepairStateV1Schema.parse> | null;
 let customGetHandler:
   | ((body: Record<string, unknown>) => Promise<Response> | Response | undefined)
@@ -108,6 +110,8 @@ beforeEach(async () => {
   repairState = null;
   customGetHandler = undefined;
   customSetHandler = undefined;
+  failRepairOnce = false;
+  refuseRepair = false;
 
   served = await serveAccountHomes({
     homes: [
@@ -130,9 +134,12 @@ beforeEach(async () => {
     ],
     route: async (req) => {
       if (req.path === '/v1/machines/repair/get') {
-        return repairState
-          ? Response.json(repairState)
-          : Response.json({ error: 'not_found' }, { status: 404 });
+        if (failRepairOnce) {
+          failRepairOnce = false;
+          return Response.json({ error: 'internal_error' }, { status: 503 });
+        }
+        if (refuseRepair) return Response.json({ ok: false, error: 'machine_access_denied' }, { status: 403 });
+        return Response.json(repairState ?? { state: 'off' });
       }
       if (req.path === '/v1/machines/maintenance/get') {
         const body = (req.body ?? {}) as Record<string, unknown>;
@@ -326,16 +333,29 @@ describe('MachineMaintenanceSection', () => {
     expect(screen.findByTestId(`${prefix}:service-restart-by-hand`)).toBeNull();
 
     // This device can't withdraw the permission; the choice is saved all the same.
-    storedPolicy = {
+    const permitted: MachineMaintenancePolicyV1 = {
       ...storedPolicy,
+      window: { v: 1, schedule: { kind: 'daily', startTime: '02:00', endTime: '04:00', timeZone: 'Europe/Amsterdam' } },
       grants: { ...storedPolicy.grants, serviceRestart: 'automatic' },
       repairPermission: {
         permissionId: '5b0f2b52-6a0c-4f3e-9a55-0c0c6e1f7a10', permissionDigest: Buffer.alloc(32, 5).toString('base64url'),
         brokerId: 'broker', receiptPublicKey: Buffer.alloc(1952, 7).toString('base64url'),
       },
     };
+    storedPolicy = permitted;
     await publishMachineChange();
     await vi.waitFor(() => expect(grantRow('serviceRestart')?.props.value).toBe('automatic'));
+    const windowRow = () => findTestInstanceByTypeWithProps(screen, SegmentedChoiceItem, { testID: `${prefix}:window-kind` });
+    await vi.waitFor(() => expect(windowRow()?.props.value).toBe('daily'));
+    await React.act(async () => windowRow()?.props.onChange('off'));
+    await vi.waitFor(() => expect(windowRow()?.props.value).toBe('off'));
+    expect(setCalls.at(-1)).toEqual({
+      machineId: MACHINE_ID, includeServiceRestart: true, window: null, repairPermission: null,
+    });
+
+    storedPolicy = permitted;
+    await publishMachineChange();
+    await vi.waitFor(() => expect(windowRow()?.props.value).toBe('daily'));
     await React.act(async () => grantRow('serviceRestart')?.props.onChange('ask'));
     await vi.waitFor(() => expect(grantRow('serviceRestart')?.props.value).toBe('ask'));
     expect(setCalls.at(-1)).toEqual({
@@ -533,6 +553,7 @@ describe('MachineMaintenanceSection', () => {
   });
 
   it('renders loaded policy read-only when canManage is false', async () => {
+    refuseRepair = true;
     const screen = await renderScreen(
       <MachineMaintenanceSection
         serverId={serverId}
@@ -551,8 +572,9 @@ describe('MachineMaintenanceSection', () => {
     expect(setCalls).toHaveLength(0);
   });
 
-  it('shows Retry when machines.maintenance.get fails and recovers on retry', async () => {
-    failGetOnce = true;
+  it.each(['maintenance', 'repair'])('shows Retry when the %s read fails and recovers on retry', async (read) => {
+    failGetOnce = read === 'maintenance';
+    failRepairOnce = read === 'repair';
 
     const screen = await renderScreen(
       <MachineMaintenanceSection
@@ -578,12 +600,23 @@ describe('MachineMaintenanceSection', () => {
     });
 
     await vi.waitFor(() => {
-      expect(getCalls).toHaveLength(2);
+      expect(getCalls.at(-1)).toMatchObject({ machineId: MACHINE_ID });
       const osRow = findTestInstanceByTypeWithProps(screen, SegmentedChoiceItem, {
         testID: `${prefix}:grant-osUpdates`,
       });
       expect(osRow?.props.value).toBe('ask');
     }, { timeout: 5000 });
+  });
+
+  it('keeps maintenance available after a typed repair refusal', async () => {
+    refuseRepair = true;
+    const screen = await renderScreen(
+      <MachineMaintenanceSection serverId={serverId} machineId={MACHINE_ID} machineName="shop-prod" canManage />,
+    );
+    await vi.waitFor(() => {
+      expect(findTestInstanceByTypeWithProps(screen, SegmentedChoiceItem, { testID: `${prefix}:grant-reboot` })).toBeDefined();
+    }, { timeout: 5000 });
+    expect(findTestInstanceByTypeWithProps(screen, Item, { testID: `${prefix}:retry` })).toBeUndefined();
   });
 
   it('resets stale policy immediately and aborts an in-flight save when switching machineId', async () => {

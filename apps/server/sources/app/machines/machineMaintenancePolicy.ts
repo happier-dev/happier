@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import type { Prisma } from '@prisma/client';
 import { getActivePrismaRuntime } from '@/storage/prisma';
 import {
@@ -156,18 +157,23 @@ export async function setMachineMaintenancePolicyInTx(
         grants: { ...current.grants, ...input.grants },
         ...(repairPermission ? { repairPermission } : {}),
     };
-    if (brokerCustody && policy.grants.serviceRestart === 'automatic' && policy.window && !repairPermission) {
-        return { ok: false, error: 'machine_access_denied' };
+    const automatic = policy.grants.serviceRestart === 'automatic' && policy.window !== null;
+    const wasAutomatic = current.grants.serviceRestart === 'automatic' && current.window !== null;
+    if (brokerCustody && automatic) {
+        const needsNewPermission = !wasAutomatic || !isDeepStrictEqual(policy.window, current.window);
+        if (!repairPermission || (needsNewPermission && repairPermission.permissionDigest === current.repairPermission?.permissionDigest)) {
+            return { ok: false, error: 'machine_access_denied' };
+        }
     }
     await tx.machine.update({
         where: { id: machine.id },
         data: { maintenancePolicyV1: policy as Prisma.InputJsonValue },
         select: { id: true },
     });
-    if (brokerCustody && input.repairPermission !== undefined) {
+    if (brokerCustody && (input.repairPermission !== undefined || automatic !== wasAutomatic)) {
         await refreshManagedRepairHomeMonitorInTx(tx, {
             accountId: machine.accountId, machineId: machine.id,
-            enabled: Boolean(repairPermission) && policy.grants.serviceRestart === 'automatic', now: new Date(),
+            enabled: automatic && Boolean(repairPermission), now: new Date(),
         });
     }
     // The Machine's own daemon carries the policy out; its change row tells it to read it again.

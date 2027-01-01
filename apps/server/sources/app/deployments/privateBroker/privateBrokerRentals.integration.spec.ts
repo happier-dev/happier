@@ -473,6 +473,17 @@ it.each([
                 repairPermission: { ...ref, brokerId, receiptPublicKey },
             }, renter.bearer);
             expect(updates.statusCode, updates.body).toBe(200);
+            const maintenancePath = homeDomainActionPathForMethod(MACHINE_MAINTENANCE_SET_ACTION_ID_V1, 'POST');
+            const changeWindow = { ...window, schedule: { ...window.schedule, startTime: clock(60), endTime: clock(120) } };
+            const changedWithoutPermission = await send(maintenancePath, {
+                machineId: old.machineId, window: changeWindow,
+            }, renter.bearer);
+            expect(changedWithoutPermission.statusCode, changedWithoutPermission.body).toBe(403);
+            expect(changedWithoutPermission.json()).toMatchObject({ ok: false, error: 'machine_access_denied' });
+            const unchangedWindow = await send(maintenancePath, {
+                machineId: old.machineId, window, grants: { osUpdates: 'off' },
+            }, renter.bearer);
+            expect(unchangedWindow.statusCode, unchangedWindow.body).toBe(200);
             expect(await readRepairMonitor()).toMatchObject({ enabled: true, scheduledAt: expect.any(Date) });
             const calls = sshRemote.mock.calls.length;
             sshRemote.mockResolvedValueOnce({ status: 0, stdout: 'BOOTED_AT=12345678\n', stderr: '' });
@@ -562,12 +573,29 @@ it.each([
                 const endedByTarget = await sendRoutedJob({ occurrence: { ...occurrence, permission: ref }, input: old });
                 expect(endedByTarget.json()).toMatchObject({ ok: false, errorCode: 'broker_credential_withdrawn' });
                 expect(sshRemote).toHaveBeenCalledTimes(calls + 3);
+                const existing = await enroll(renter, '8.8.8.8');
+                const existingPin = { ...existing.ref, brokerId, receiptPublicKey: existing.receiptPublicKey };
+                const automaticBeforePausing = await send(maintenancePath, {
+                    machineId: old.machineId, grants: { serviceRestart: 'automatic' }, repairPermission: existingPin,
+                }, renter.bearer);
+                expect(automaticBeforePausing.statusCode, automaticBeforePausing.body).toBe(200);
+                const paused = await send(maintenancePath, { machineId: old.machineId, window: null }, renter.bearer);
+                expect(paused.statusCode, paused.body).toBe(200);
+                expect(await readRepairMonitor()).toEqual({ enabled: false, scheduledAt: null });
+                for (const repairPermission of [undefined, existingPin]) {
+                    const unsignedResume = await send(maintenancePath, {
+                        machineId: old.machineId, window, repairPermission,
+                    }, renter.bearer);
+                    expect(unsignedResume.statusCode, unsignedResume.body).toBe(403);
+                    expect(unsignedResume.json()).toMatchObject({ ok: false, error: 'machine_access_denied' });
+                }
                 const renewed = await enroll(renter, '8.8.8.8');
                 const automaticAgain = await send(homeDomainActionPathForMethod(MACHINE_MAINTENANCE_SET_ACTION_ID_V1, 'POST'), {
-                    machineId: old.machineId, includeServiceRestart: true, grants: { serviceRestart: 'automatic' },
+                    machineId: old.machineId, includeServiceRestart: true, grants: { serviceRestart: 'automatic' }, window,
                     repairPermission: { ...renewed.ref, brokerId, receiptPublicKey: renewed.receiptPublicKey },
                 }, renter.bearer);
                 expect(automaticAgain.statusCode, automaticAgain.body).toBe(200);
+                expect(await readRepairMonitor()).toMatchObject({ enabled: true });
                 const withdrawal = { ...request, ...renewed.ref, issuedAt: Date.now() };
                 const withdrew = await send(HOME_BROKER_WITHDRAW_PERMISSION_PATH_V1, {
                     request: withdrawal, signature: await renter.sign(createBrokerPermissionWithdrawalSigningInputV1(withdrawal)),
