@@ -6480,7 +6480,8 @@ describe('Studio editing commands', () => {
         const persist = vi.fn();
         // The registered own-Account Action, run against the Artifact boundary: what the mounted press reaches.
         const artifactBoundary = { signal: new AbortController().signal, accountScope: { serverId: 'home', accountId: 'owner' },
-            services: { actions: { async execute(id: string, value: unknown, options?: { artifactBinaryTransfer?: NonNullable<
+            services: { storage: { account: { kv: { async get() { return null; } } } },
+                actions: { async execute(id: string, value: unknown, options?: { artifactBinaryTransfer?: NonNullable<
                 import('@happier-dev/plugin-sdk/actions').ActionExecutionOptions['artifactBinaryTransfer']> }) {
                 if (id === 'artifact.get') {
                     const request = value as { artifactId: string; revision?: typeof head.revision };
@@ -9368,6 +9369,52 @@ describe('Studio editing commands', () => {
         expect(f.writes()).toHaveLength(2);
         await f.reload();
         expect(pictures()).toEqual(['first.png', 'second.png']);
+    });
+
+    it('keeps Redo when a grouped picture drop was undone but its reopen failed', async () => {
+        vi.stubGlobal('Image', class {
+            src = '';
+            naturalWidth = 1;
+            naturalHeight = 1;
+            async decode() {}
+        });
+        const f = await studio({ observeSaves: 'plain', sameLayersInCheckout: true });
+        const before = f.scene();
+        const canvas = f.host.querySelector<HTMLElement>('.dce-canvas')!;
+        const box = canvas.getBoundingClientRect();
+        const drop = new MouseEvent('drop', {
+            bubbles: true, cancelable: true, clientX: box.left - 10000, clientY: box.top - 10000,
+        });
+        const other = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYPgPAAEDAQAIicLsAAAAAElFTkSuQmCC'), char => char.charCodeAt(0));
+        const files = [png, other].map((image, index) => {
+            const bytes = new Uint8Array(image);
+            const file = new File([bytes], `image-${index}.png`, { type: 'image/png' });
+            Object.defineProperty(file, 'arrayBuffer', { value: async () => bytes.buffer });
+            return file;
+        });
+        Object.defineProperty(drop, 'dataTransfer', { value: { files } });
+        await act(async () => canvas.dispatchEvent(drop));
+
+        const added = () => Object.keys(f.scene().frames).filter(id => !before.frames[id]);
+        await act(async () => vi.waitFor(() => expect(added(), String(f.status.mock.lastCall?.[0])).toHaveLength(2)));
+        const addedFrames = added();
+        expect(f.scene().assets).toHaveLength(before.assets.length + 2);
+        const band = (label: string) => f.host.querySelector<HTMLButtonElement>(`.dce-band button[aria-label="${label}"]`)!;
+        const restores = () => f.executeAction.mock.calls.filter(([id]) => id === DESIGN_ACTION_IDS.restore).length;
+        f.reopen.mockRejectedValueOnce(new PluginError({ code: 'design_content_unavailable' }));
+        await act(async () => band('Undo').click());
+        expect(restores()).toBe(1);
+        const retry = f.status.mock.lastCall?.[1] as { label: string; run: () => Promise<void> } | undefined;
+        expect(retry?.label).toBe('Retry');
+        await act(async () => retry!.run());
+        expect(restores()).toBe(1);
+        expect(f.scene().assets).toEqual(before.assets);
+        expect(band('Redo').disabled).toBe(false);
+        await act(async () => band('Redo').click());
+        expect(restores()).toBe(2);
+        await f.reload();
+        expect(Object.keys(f.scene().frames)).toEqual(expect.arrayContaining(addedFrames));
+        expect(f.scene().assets).toHaveLength(before.assets.length + 2);
     });
 
     it('keeps an offline picture available to Retry before the following layer edit', async () => {

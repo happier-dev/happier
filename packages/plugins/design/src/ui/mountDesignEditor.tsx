@@ -5030,25 +5030,20 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       return;
     }
     if ('restore' in entry) {
-      let saved: { from: number; to: number } | undefined;
-      return enqueue(async (snapshot, refuse) => {
+      return enqueueReopeningMutation(async (refuse, snapshot) => {
         if (layerHistory.peek(direction) !== entry || !editable()) return;
-        // A Retry after a failed read only needs to reopen the restore we already saved.
-        if (!saved) {
-          if (!sameDesignContent(snapshot, entry.restore.work)) {
-            // Going back a version would also take out what somebody else, or a step outside this history, changed since.
-            layerHistory.invalidate(found => found === entry);
-            throw new Error(say('plugins.design.ui.thisDesignVersionIsUnavailable', 'This Design version is unavailable.'));
-          }
-          const { bodyVersion } = artifactBasis().revision;
-          const result = await input.executeAction(DESIGN_ACTION_IDS.restore, { ...mutationBasis(), bodyVersion: entry.restore.bodyVersion }, options);
-          if (awaitingApproval(result, 'restore', refuse)) return;
-          await adoptMutation(result);
-          saved = { from: bodyVersion, to: artifactBasis().revision.bodyVersion };
+        if (!sameDesignContent(snapshot, entry.restore.work)) {
+          // Going back a version would also take out what somebody else, or a step outside this history, changed since.
+          layerHistory.invalidate(found => found === entry);
+          throw new Error(say('plugins.design.ui.thisDesignVersionIsUnavailable', 'This Design version is unavailable.'));
         }
-        await reopen(undefined, undefined, 'own-write');
-        if (committed && saved.to === artifactBasis().revision.bodyVersion) {
-          layerHistory.record({ restore: { bodyVersion: saved.from, work: committed } }, { direction, entry });
+        const { bodyVersion } = artifactBasis().revision;
+        const result = await input.executeAction(DESIGN_ACTION_IDS.restore, { ...mutationBasis(), bodyVersion: entry.restore.bodyVersion }, options);
+        if (awaitingApproval(result, 'restore', refuse)) return;
+        return { result, from: bodyVersion };
+      }, ({ result, from }) => {
+        if (committed && readRevision(result).bodyVersion === artifactBasis().revision.bodyVersion) {
+          layerHistory.record({ restore: { bodyVersion: from, work: committed } }, { direction, entry });
         }
         input.onStatus('');
       });
