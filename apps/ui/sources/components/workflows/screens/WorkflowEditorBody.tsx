@@ -1821,7 +1821,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
             canEdit={inspectedRun.detail?.callerAccess.canEdit === true} accountLifetime={inspectedLifetime}
             floats={desktopCanvasFullBleed} definition={inspectedRun.detail?.definition ?? null}
             frozenChildren={inspectedRun.detail?.acceptedContext?.frozenChildren}
-            onOpenRun={() => router.push(createWorkflowRunRoute(shownRun.id, inspectedLifetime.scope.serverId) as never)} />
+            onOpenRun={() => router.pushRetainingCurrent(createWorkflowRunRoute(shownRun.id, inspectedLifetime.scope.serverId) as never)} />
     );
     // The shown Run's bar floats over the wide Canvas and names the Run, so the zoom need not (lab `run-running`, `run-debug`).
     const debugNoticeFloats = desktopCanvasFullBleed && props.debugRun != null && props.reviewNotice != null;
