@@ -9,13 +9,8 @@ export const RoleLeftOutV1Schema = lazyZodSchema(() => z.strictObject({
 }));
 export type RoleLeftOutV1 = Readonly<z.infer<typeof RoleLeftOutV1Schema>>;
 
-// An unreadable Role has no name to show: it couldn't be read either.
-const UNREADABLE_COPY = "The Role you chose can't be read from your Account. Choose another Role, or create this one again.";
-const REASON_COPY = {
-  library_document: "uses a document from your library, which that Machine can't read. Write its instructions as text, then start a new Session or Workflow.",
-  plugin: "comes from one of your plugins, which that Machine can't use. Choose another Role.",
-  provider_connection: "uses one of your own Provider connections, which that Machine can't use. Give it another model, then start a new Session or Workflow.",
-} as const satisfies Record<Exclude<RoleLeftOutV1['reason'], 'unreadable'>, string>;
+import { describeRoleLeftOutV1 } from './roleCopyV1.js';
+export { describeRoleLeftOutV1 } from './roleCopyV1.js';
 
 /** The Roles a start can't use, each with its reason: they stayed behind, or their stored content can't be read. */
 export function listRolesLeftOutV1(inventory: RoleSourceInventoryV1 | undefined): readonly RoleLeftOutV1[] {
@@ -27,11 +22,6 @@ export function listRolesLeftOutV1(inventory: RoleSourceInventoryV1 | undefined)
 /** Only a source that couldn't be asked holds back a start; trying again helps then. An unreadable Role holds back itself. */
 export function roleSourcesUnavailableV1(inventory: RoleSourceInventoryV1 | undefined): boolean {
   return !inventory || inventory.diagnostics.some(diagnostic => diagnostic.reason === 'unavailable');
-}
-
-export function describeRoleLeftOutV1(details: Pick<RoleLeftOutV1, 'name' | 'reason'>): string {
-  if (details.reason === 'unreadable') return UNREADABLE_COPY;
-  return `The Role “${details.name}” ${REASON_COPY[details.reason]}`;
 }
 
 export function createRoleLeftOutFailureV1(roleLeftOut: RoleLeftOutV1): ActionExecuteFailure {

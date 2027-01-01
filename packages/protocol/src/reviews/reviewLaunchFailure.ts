@@ -10,10 +10,14 @@ export const ReviewLaunchFailureSchema = lazyZodSchema(() => z.strictObject({
 }));
 export type ReviewLaunchFailure = z.infer<typeof ReviewLaunchFailureSchema>;
 
-export const REVIEW_FIX_REQUIRES_WORKSPACE_WRITES_CODE_V1 = 'review_fix_requires_workspace_writes';
-
-export const reviewFixRequiresWorkspaceWritesMessageV1 =
-  'Choose a Session or Role that can change files to implement the findings.';
+import {
+  REVIEW_FIX_REQUIRES_WORKSPACE_WRITES_CODE_V1,
+  reviewFixRequiresWorkspaceWritesMessageV1,
+} from './reviewLaunchCopyV1.js';
+export {
+  REVIEW_FIX_REQUIRES_WORKSPACE_WRITES_CODE_V1,
+  reviewFixRequiresWorkspaceWritesMessageV1,
+} from './reviewLaunchCopyV1.js';
 
 export function readReviewFixWorkspaceWriteRefusalV1(
   workspaceWrites: RoleWorkspaceWritesV1 | undefined,

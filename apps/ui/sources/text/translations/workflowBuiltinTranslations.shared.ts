@@ -1,4 +1,4 @@
-import { BUILTIN_WORKFLOW_TITLES_V1 } from '@happier-dev/protocol/workflows/workflowRunDisplayMetadataV1';
+import { BUILTIN_WORKFLOW_TITLES_V1 } from '@happier-dev/protocol/workflows/workflowCopyV1';
 
 export type WorkflowBuiltinTranslations = typeof en;
 

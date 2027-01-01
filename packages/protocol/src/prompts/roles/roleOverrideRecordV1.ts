@@ -28,10 +28,8 @@ export const AccountRoleOverridesUnavailableReasonV1Schema = lazyZodSchema(() =>
   z.enum(['loading', 'catalog-unobserved', 'source-unavailable', 'credentials-unavailable']),
 ]));
 
-export const ACCOUNT_ROLE_SETTINGS_START_REFUSAL_COPY_V1 = {
-  'review-withheld': "Reviews on someone else's Machine aren't available yet with an encrypted Account. Run this one on your own Machine.",
-  'read-failed': 'Happier could not read your Account role settings.',
-} as const;
+import { ACCOUNT_ROLE_SETTINGS_START_REFUSAL_COPY_V1 } from './roleCopyV1.js';
+export { ACCOUNT_ROLE_SETTINGS_START_REFUSAL_COPY_V1 } from './roleCopyV1.js';
 
 export const REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 = 'requester_settings_withheld';
 

@@ -1,5 +1,5 @@
 import { managedWakeFailureEnglish } from '@happier-dev/protocol/machines/managed/managedWakeFailureCopy';
-import { requesterMachineNoticeEnglish } from '@happier-dev/protocol/machines/managed/requesterMachineNotice';
+import { requesterMachineNoticeEnglish } from '@happier-dev/protocol/machines/managed/requesterMachineNoticeCopy';
 import { marketplacePresentationEnglish } from './pluginMarketplaceDiscoverTranslations.shared';
 
 /**

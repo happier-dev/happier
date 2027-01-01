@@ -1,4 +1,4 @@
-import { WORKFLOW_AUTOMATION_REMOVAL_WARNING } from '@happier-dev/protocol/actions/specs/workflowInputHints';
+import { WORKFLOW_AUTOMATION_REMOVAL_WARNING } from '@happier-dev/protocol/workflows/workflowCopyV1';
 import { workflowFieldTranslationsEnglish as workflowFieldTranslations } from './workflowFieldTranslations.shared';
 
 

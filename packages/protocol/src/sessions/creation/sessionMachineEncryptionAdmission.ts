@@ -12,14 +12,17 @@ import type {
 } from './sessionRequesterBootstrapV1.js';
 
 export { INSTALLATION_KEY_REFUSAL_CODES_V1, isInstallationKeyRefusalV1 } from './installationKeyRefusalCodesV1.js';
-export const installationKeyRefusedMessage = (machine: string) => `If the computer was just updated, wait a minute and try again. Otherwise, update or restart Happier on ${machine}, then try again. If it still fails, open Happier on a device where you signed in with your recovery key, or pair the computer again. Nothing was sent to it.`;
-
-export const COMPUTER_OWNER_ENCRYPTION_DISABLED_MESSAGE = "This computer's owner doesn't use encryption, so Happier can't make sure your encrypted content reaches only that computer. Ask them to turn on encryption, or choose another computer.";
-
-export const PQ_ACCOUNT_FOREIGN_MACHINE = 'pq_account_foreign_machine' as const;
-export const PQ_ACCOUNT_FOREIGN_MACHINE_MESSAGE = "This Machine belongs to another person and can't open this Account's encrypted data. Start on one of your own Machines.";
-/** The App says the same through errors.machineKeyPending; CLI and agents read this text with the typed recipient_key_pending code. */
-export const RECIPIENT_KEY_PENDING_MESSAGE = "Access is waiting for this Machine’s encryption key. The owner’s Happier can deliver it when they’re online.";
+import {
+  PQ_ACCOUNT_FOREIGN_MACHINE,
+  PQ_ACCOUNT_FOREIGN_MACHINE_MESSAGE,
+} from './sessionMachineEncryptionCopyV1.js';
+export {
+  installationKeyRefusedMessage,
+  COMPUTER_OWNER_ENCRYPTION_DISABLED_MESSAGE,
+  PQ_ACCOUNT_FOREIGN_MACHINE,
+  PQ_ACCOUNT_FOREIGN_MACHINE_MESSAGE,
+  RECIPIENT_KEY_PENDING_MESSAGE,
+} from './sessionMachineEncryptionCopyV1.js';
 const PAIRED_TERMINAL_SESSION_START_MESSAGE = "A CLI sign-in made by pairing can't start an encrypted Session on another person's Machine. Sign this CLI in with your recovery key (happier auth recovery-key login) or your email and password (happier auth email login), or start it from the Happier app.";
 
 type RequesterCustodyRpcRequestUnionV1 =

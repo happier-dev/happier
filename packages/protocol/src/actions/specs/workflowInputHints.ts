@@ -5,8 +5,8 @@ import { ARTIFACT_OWNER_INPUT_HINT } from './artifactOwnerInputHint.js';
 type WorkflowInputHints = NonNullable<PreNormalizedActionSpec['inputHints']>;
 type Field = WorkflowInputHints['fields'][number];
 
-export const WORKFLOW_AUTOMATION_REMOVAL_WARNING: string = 'Past runs stay for 30 days or forever according to your history setting, unless your Home has a shorter limit.';
-export const WORKFLOW_MAY_STILL_START_REMOVAL_WARNING = `This Home won’t start this workflow after you delete it. The service that would run it can’t be told, because this device can’t open the workflow any more. ${WORKFLOW_AUTOMATION_REMOVAL_WARNING}`;
+import { WORKFLOW_AUTOMATION_REMOVAL_WARNING } from '../../workflows/workflowCopyV1.js';
+export { WORKFLOW_AUTOMATION_REMOVAL_WARNING, WORKFLOW_MAY_STILL_START_REMOVAL_WARNING } from '../../workflows/workflowCopyV1.js';
 
 const runRevision = {
   path: 'expectedRevision', title: 'Observed Run revision', widget: 'number', required: true,

@@ -1,4 +1,4 @@
-import { WORKFLOW_MAY_STILL_START_REMOVAL_WARNING } from '@happier-dev/protocol/actions/specs/workflowInputHints';
+import { WORKFLOW_MAY_STILL_START_REMOVAL_WARNING } from '@happier-dev/protocol/workflows/workflowCopyV1';
 
 
 export type Count = { count: number };

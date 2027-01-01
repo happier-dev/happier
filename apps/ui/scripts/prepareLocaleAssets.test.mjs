@@ -441,3 +441,33 @@ test('exact source asset preparation reuses unchanged outputs after retiring the
     for (const path of sourceOutputs(nodeOnly)) assert.ok((await stat(path)).isFile());
     assert.match(await run(nodeOnly, undefined, 'first full after cold Node only'), /compiled=4 reused=5/);
 });
+
+test('native locale packs exclude protocol schema runtime and zod closures', async t => {
+    const repoRoot = fileURLToPath(new URL('../../../', import.meta.url));
+    const uiPackageDir = join(repoRoot, 'apps/ui');
+    const fixture = await createTempFixture(t, { prefix: 'happier-locale-closure-' });
+    const outputDirectory = fixture.path('locales');
+    const outputPath = fixture.path('candidate.js');
+    const prepared = await prepareLocaleAssets({
+        uiPackageDir,
+        outputDirectory,
+        outputPath,
+        publicationPath: fixture.path('published.js'),
+        projection: 'native',
+    });
+    const forbidden = prepared.inputPaths.filter(input =>
+        input.includes('/node_modules/zod/')
+        || input.endsWith('/zodRuntimePolicy.ts')
+        || input.endsWith('/actionSpecs.ts')
+        || input.endsWith('/workflowV1.ts'));
+    assert.deepEqual(forbidden, [], 'native locale compilation must stay on pure copy modules without schema or zod closures');
+
+    const map = await readFile(outputPath, 'utf8');
+    const specifier = /"fr": require\(("(?:[^"\\]|\\.)*")\)/u.exec(map);
+    assert.ok(specifier, 'native locale map contains the compiled French asset');
+    const frAssetPath = join(dirname(outputPath), JSON.parse(specifier[1]));
+    const module = { exports: {} };
+    runInNewContext(await readFile(frAssetPath, 'utf8'), { module, exports: module.exports });
+    assert.equal(typeof module.exports.bundle.host.workflows.problem.preExecution.selectionUnavailable, 'string');
+    assert.ok(module.exports.bundle.host.workflows.problem.preExecution.selectionUnavailable.length > 0);
+});

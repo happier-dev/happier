@@ -201,22 +201,14 @@ export type WorkflowAcceptedWorkspaceTargetV1 = z.infer<typeof WorkflowAcceptedW
 export const WORKFLOW_ENCRYPTED_REMOTE_SESSION_REQUIRES_OWN_LEAD_V1 = 'workflow_encrypted_remote_session_requires_own_lead';
 export const WORKFLOW_API_TOKEN_REMOTE_SESSION_REQUIRES_LEAD_V1 = 'workflow_api_token_remote_session_requires_lead';
 
-export const WORKFLOW_PROJECT_FILES_COPY_UNAVAILABLE_V1 = 'project_files_copy_unavailable';
-export const WORKFLOW_PROJECT_FILES_COPY_SOURCE_OFFLINE_V1 = 'project_files_copy_source_offline';
-export const WORKFLOW_PROJECT_FILES_COPY_SOURCE_UNREADABLE_V1 = 'project_files_copy_source_unreadable';
-
-export const WORKFLOW_PROJECT_FILES_COPY_REFUSALS_V1 = [
+import type { WorkflowProjectFilesCopyRefusalV1 } from './workflowCopyV1.js';
+export {
   WORKFLOW_PROJECT_FILES_COPY_UNAVAILABLE_V1,
   WORKFLOW_PROJECT_FILES_COPY_SOURCE_OFFLINE_V1,
   WORKFLOW_PROJECT_FILES_COPY_SOURCE_UNREADABLE_V1,
-  'machines_unreachable',
-  'machines_unreachable_no_relay',
-] as const;
-type WorkflowProjectFilesCopyRefusalV1 = typeof WORKFLOW_PROJECT_FILES_COPY_REFUSALS_V1[number];
-
-export function isWorkflowProjectFilesCopyRefusalV1(code: string | undefined): code is WorkflowProjectFilesCopyRefusalV1 {
-  return WORKFLOW_PROJECT_FILES_COPY_REFUSALS_V1.some(refusal => refusal === code);
-}
+  WORKFLOW_PROJECT_FILES_COPY_REFUSALS_V1,
+  isWorkflowProjectFilesCopyRefusalV1,
+} from './workflowCopyV1.js';
 
 export type WorkflowAcceptedWorkspaceTargetPreparation =
   | Readonly<{ ok: true; workspaceTarget: WorkflowAcceptedWorkspaceTargetV1 }>
