@@ -18,7 +18,7 @@ import { shareLine, VersionLanes, type VersionLaneLine } from './VersionLanes';
 import { VersionPicture } from './VersionPicture';
 import { VersionStack } from './VersionStack';
 import { VersionStrip } from './VersionStrip';
-import { changeTitle, versionNameAlone } from './versionWords';
+import { changeTitle, testLeavesSomeOut, versionNameAlone } from './versionWords';
 
 type Entry = Readonly<{ change: DeploymentChangeView; version: DeploymentVersionView; reading: DeploymentTestReading | null; answer: TestAnswer | null; words: string; onOpen: (key: string) => void }>;
 type Hover = Readonly<{ pressed: boolean; hovered?: boolean }>;
@@ -33,7 +33,8 @@ export const RunningTestLanes = React.memo(function RunningTestLanes({ version, 
     const shares = React.useMemo(() => version.choices.map((choice) => version.test?.shares.find((share) => share.versionId === choice.id)?.percent ?? 0), [version]);
     // Paused, and after the last day for new visitors, everybody new gets what the test falls back to.
     const arriving = React.useMemo(() => running ? shares : version.choices.map((choice) => choice.id === testFallbackId(version.serving) ? 100 : 0), [running, shares, version]);
-    const line = React.useCallback((_: unknown, index: number): VersionLaneLine | null => reading ? null : shareLine(shares[index]!, running), [reading, running, shares]);
+    const leavesSomeOut = testLeavesSomeOut(version);
+    const line = React.useCallback((_: unknown, index: number): VersionLaneLine | null => reading ? null : shareLine(shares[index]!, running, leavesSomeOut), [leavesSomeOut, reading, running, shares]);
     const below = React.useMemo(() => reading ? (choice: DeploymentVersionChoiceView, _: number, widthPx: number) => (
         <VersionFigure reading={reading} versionId={choice.id} widthPx={widthPx} size="normal" winner={false} close={false} over={false} />
     ) : undefined, [reading]);

@@ -54,6 +54,7 @@ export type VisitorVersionsCopy = Readonly<{
     everybodyElse: string;
     onlyBeforeStart: string;
     share: string;
+    shareTakingPart: string;
     ofHundred: string;
     byName: string;
     onlyUs: string;
@@ -764,6 +765,7 @@ export function createVisitorVersionsTranslations(copy: VisitorVersionsCopy) {
         visitorVersions: {
             ...copy,
             share: fillTranslation<{ percent: string }>(copy.share),
+            shareTakingPart: fillTranslation<{ percent: string }>(copy.shareTakingPart),
             ofHundred: fillTranslation<{ count: number | string }>(copy.ofHundred),
             startedAt: fillTranslation<{ when: string }>(copy.startedAt),
             runningUntil: fillTranslation<{ last: string; result: string }>(copy.runningUntil),

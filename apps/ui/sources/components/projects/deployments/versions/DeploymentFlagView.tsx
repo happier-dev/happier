@@ -40,9 +40,10 @@ import { testMakingLinks, TestNextStepLine, testNextStepAction } from './TestNex
 import { testProgressWords } from './testNow';
 import { useNarrowPage } from './useNarrowPage';
 import { useVersionEffect, versionEffectNote } from './useVersionEffect';
+import { shareLine } from './VersionLanes';
 import { VersionEffectLine, VersionNotes, type VersionNote } from './VersionNotes';
 import { Icon } from '@/components/ui/icons/Icon';
-import { audienceWords, backWords, changeTitle, offForWords, offInTest, ruleWords, versionLetter, versionName, versionTestHolds } from './versionWords';
+import { audienceWords, backWords, changeTitle, offForWords, offInTest, ruleWords, testLeavesSomeOut, versionLetter, versionName, versionTestHolds } from './versionWords';
 
 /** When a step comes. On a phone the clock stands under the day, so two dates beside each other don't meet. */
 function stepMoment(atMs: number, phone: boolean): string {
@@ -246,10 +247,12 @@ export const DeploymentFlagView = React.memo(function DeploymentFlagView({ chang
     const people = names.length > 0 && (draft || !version.off) ? names.join(', ') : null;
     // Before its first day a test changes nothing for anybody. Past its result date a test gives everybody the original until somebody chooses.
     const tests = !testRuns || version.test?.state === 'planned' ? null : version.test?.state === 'decide' ? 0 : version.test?.shares.find((part) => part.versionId === changed.id)?.percent ?? null;
+    const ofThoseInTest = tests !== null && version.test?.state !== 'decide' && testLeavesSomeOut(version);
+    const inTestWords = (count: number) => ofThoseInTest ? shareLine(count, true, true).text : t('visitorVersions.ofHundred', { count });
     const originalLabel = t(tests === null && share >= 100 ? 'visitorVersions.before' : 'visitorVersions.today');
     const sides = tests !== null ? [
-        { choice: original, who: t('visitorVersions.ofHundred', { count: 100 - tests }), count: 100 - tests },
-        { choice: changed, who: t('visitorVersions.ofHundred', { count: tests }), count: tests },
+        { choice: original, who: inTestWords(100 - tests), count: 100 - tests },
+        { choice: changed, who: inTestWords(tests), count: tests },
     ] : [
         { choice: original, who: share >= 100 ? t('visitorVersions.nobody') : share > 0 ? t('visitorVersions.ofHundred', { count: 100 - share }) : t('visitorVersions.everybody'), count: 100 - share },
         { choice: changed, who: share >= 100 ? t('visitorVersions.everybody') : share > 0 ? t('visitorVersions.ofHundred', { count: share }) : people ?? t('visitorVersions.nobody'), count: share },
@@ -308,7 +311,7 @@ export const DeploymentFlagView = React.memo(function DeploymentFlagView({ chang
                         {phone && (environments || somebody) ? <View style={styles.headPhone}>{environments}{somebody}</View> : null}
                         <VersionEffectLine note={note} onOpenApproval={onOpenApproval} />
                         {making ? <TestNextStepLine making={making} startable={Boolean(onTryWithVisitors) && !testRuns} action={phone ? nextStep : undefined} /> : null}
-                        <FlagPanel sides={sides.map(({ choice, who }) => ({ choice, who, name: nameOf(choice), ...(choice === changed && number !== null ? { choice: { ...choice, value: { kind: 'number' as const, number } } } : {}),
+                        <FlagPanel sides={sides.map(({ choice, who }) => ({ choice, who, whoWraps: ofThoseInTest, name: nameOf(choice), ...(choice === changed && number !== null ? { choice: { ...choice, value: { kind: 'number' as const, number } } } : {}),
                             control: choice === changed && !choice.original && typed?.kind === 'number' && !testRuns ? <NumberStepper testID="visitor-flag.number" label={changeTitle(change)} value={number ?? typed.number} disabled={busy !== null} onChange={tryNumber} onType={() => void changeValue()} /> : null, below: <>
                             {choice === changed && !choice.original && typed?.kind === 'text' && !testRuns ? <TextLinkButton testID="visitor-flag.value" label={t('visitorVersions.changeValue')} disabled={busy !== null} onPress={() => void changeValue()} /> : null}
                             {making ? <VersionDesignLink links={making.links} versionId={choice.id} /> : null}

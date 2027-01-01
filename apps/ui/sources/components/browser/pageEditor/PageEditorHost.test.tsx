@@ -62,6 +62,7 @@ const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/act
 const { openPageEditor } = await import('./openPageEditor');
 const { createPageEditorSlot, PageEditorChrome, PageEditorMount, PageEditorOverPage, presentSayFailure } = await import('./PageEditorHost');
 const { Modal } = await import('@/modal');
+const { t } = await import('@/text');
 const { PageEditorSessionError } = await import('@/sync/domains/browser/pageEdits/sessionBinding');
 type Handle = import('./PageEditorHost').PageEditorHandle;
 
@@ -255,6 +256,10 @@ describe('changing a page in the Browser', () => {
             expect(screen.findByTestId('visitor-start.start')?.props.disabled, screen.getTextContent()).toBeFalsy();
         });
         expect(writes).toEqual([]);
+        // Everybody has the page from before this edit, which the edited one replaces.
+        const audience = screen.getTextContent(screen.findByTestId('visitor-start.audience')!);
+        expect(audience).toContain(t('visitorVersions.everybody'));
+        expect(audience).toContain(t('visitorVersions.ofHundred', { count: 25 }));
         await screen.pressByTestIdAsync('visitor-start.start');
         expect(writes).toEqual([[DEPLOYMENT_VERSION_START_ACTION_ID_V1, expect.objectContaining({
             serverId: serverIdentityId, key, environmentId, expectedRevision: 4,

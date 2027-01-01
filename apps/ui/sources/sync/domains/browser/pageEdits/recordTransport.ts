@@ -226,12 +226,14 @@ export function createPageEditorRecordTransport(
         if (!address.ok) return address;
         const { key, environmentId, expectedRevision } = input;
         const proposed = publicationServing(publication.serving, before?.serving ?? null);
+        // Who sees the change now. The proposed rules can't say: an edited page no longer has the version people got.
+        const now = before?.serving ? projectDeploymentVersionAudiencesV1(before.serving, new Map(before.audience?.groups.map(group => [group.id, group.name]))) : undefined;
         const withTest: DeploymentVersionServingV1 = { ...proposed, test: before?.serving?.test ?? null };
         const serving = withTest.test && !deploymentVersionTargetsExistV1(withTest) ? { ...proposed, test: null } : withTest;
         const row = {
             ...before, ...address.result, environmentId, key, mayChange: true, revision: (expectedRevision ?? 0) + 1,
             changedAtMs: before?.changedAtMs ?? 0, lastAskedOnDay: before?.lastAskedOnDay ?? null,
-            content: before?.content ?? null, serving, audience: undefined, offFor: undefined,
+            content: before?.content ?? null, serving, audience: before?.audience ?? now?.audience, offFor: now?.offFor,
         } satisfies DeploymentVersionReadableItemV1;
         return { ok: true as const, result: { row, draft, publication: { expectedRevision, ...publication } } satisfies PageEditorPreparedComparison };
     }

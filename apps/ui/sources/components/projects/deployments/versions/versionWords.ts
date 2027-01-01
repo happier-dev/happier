@@ -125,6 +125,19 @@ export function takingPartWords({ participation = 100, groupIds = [] }: Pick<Dep
     return participation < 100 ? t('visitorVersions.takePartGroupOfHundred', { group, count: participation }) : t('visitorVersions.takePartGroup', { group });
 }
 
+/** Some visitors never come into the test: few or only some groups take part, or its rule doesn't reach everybody. */
+export function testLeavesSomeOut({ test, serving }: Pick<DeploymentVersionView, 'test' | 'serving'>): boolean {
+    if (test && takingPartWords(test) !== null) return true;
+    const rule = serving.rules.find((candidate) => candidate.id === serving.test?.ruleId);
+    switch (rule?.kind) {
+        case undefined: return false;
+        case 'share': return rule.percent < 100;
+        // Whoever gets a share of their own is asked first, unless the test goes on with that share.
+        case 'everyone': return serving.rules.some((candidate) => candidate.kind === 'share' && candidate.id !== serving.test?.continuedShareRuleId);
+        default: return true;
+    }
+}
+
 /** For whom it is off while others have it. */
 export function offForWords(version: DeploymentVersionView): string | null {
     if (version.off || !version.offFor) return null;

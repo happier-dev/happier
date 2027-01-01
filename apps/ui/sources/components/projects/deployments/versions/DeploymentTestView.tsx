@@ -39,7 +39,7 @@ import { useVersionEffect } from './useVersionEffect';
 import { VersionFigure } from './VersionFigure';
 import { shareLine, VersionLanes, type VersionLaneLine } from './VersionLanes';
 import { VersionEffectLine, VersionNotes, type VersionNote } from './VersionNotes';
-import { audienceWords, changeTitle, takingPartWords, versionLetter, versionTestRuns } from './versionWords';
+import { audienceWords, changeTitle, takingPartWords, testLeavesSomeOut, versionLetter, versionTestRuns } from './versionWords';
 import { joinList } from '@/utils/text/joinList';
 
 const formatDay = testDayWords;
@@ -169,12 +169,13 @@ export const DeploymentTestView = React.memo(function DeploymentTestView({ chang
     // On its first day the shares stand where the numbers will be.
     const begun = testJustBegun(test, nowMs);
     const read = begun ? null : reading;
+    const leavesSomeOut = testLeavesSomeOut(version);
     const line = React.useCallback((choice: DeploymentVersionChoiceView, index: number): VersionLaneLine | null => {
         if (read) return null;
-        if (running) return shareLine(percents[index]!, takesNew);
+        if (running) return shareLine(percents[index]!, takesNew, leavesSomeOut);
         if (choice.id === (kept?.id ?? fallbackId)) return { text: t('visitorVersions.everybody') };
         return { text: t(over ? 'visitorVersions.nobody' : 'visitorVersions.onlyBeforeStart') };
-    }, [fallbackId, kept, over, percents, read, running, takesNew]);
+    }, [fallbackId, kept, leavesSomeOut, over, percents, read, running, takesNew]);
 
     const originalId = original.id;
     const originalWasTested = tested.has(originalId);

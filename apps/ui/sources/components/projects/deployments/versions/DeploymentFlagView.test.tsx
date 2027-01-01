@@ -214,6 +214,14 @@ it('offers what is left to do: everybody, the same in Production, the old code, 
     expect(text('visitor-flag.sentence')).toBe(t('visitorVersions.testDecidesUntil', { environment: 'Production', when: formatCalendarDate(new Date(resultOnMs), undefined, VISITOR_VERSIONS_NOW) }));
     expect(text('visitor-flag.off')).toBe(t('visitorVersions.turnOff'));
 
+    // Of those who take part, where not everybody does.
+    const shares = (version: React.ComponentProps<typeof DeploymentFlagView>['change']['environments'][number]) => screen.update(page([version])).then(() => screen.getTextContent());
+    const halves = createVisitorVersion({ audience: some, revision: 6, test: { ...createVisitorTest('running'), resultOnMs } });
+    expect(await shares(halves)).toContain(t('visitorVersions.ofHundred', { count: 50 }));
+    const narrowed = await shares({ ...halves, test: { ...halves.test!, participation: 10 } });
+    expect(narrowed).toContain(t('visitorVersions.shareTakingPart', { percent: '50%' }));
+    expect(narrowed).not.toContain(t('visitorVersions.ofHundred', { count: 50 }));
+
     // The name of the Environment comes a moment later: no ID stands in for it.
     const unnamed = createVisitorVersion({ audience: some, revision: 6, test: { ...createVisitorTest('running'), resultOnMs } });
     await screen.update(page([{ ...unnamed, environmentName: unnamed.environmentId }]));

@@ -54,6 +54,7 @@ export const visitorVersions = createVisitorVersionsTranslations({
     everybodyElse: "todos os outros",
     onlyBeforeStart: "Ninguém vê ainda",
     share: "{percent} dos novos visitantes",
+    shareTakingPart: "{percent} dos participantes",
     ofHundred: "{count} de 100",
     byName: "Por nome",
     onlyUs: "Só nós",

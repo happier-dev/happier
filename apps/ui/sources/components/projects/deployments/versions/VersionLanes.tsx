@@ -21,9 +21,9 @@ const GRID_GAP_PX = 14;
 export type VersionLaneLine = Readonly<{ text: string; strong?: string }>;
 
 /** A version's share; after the last day for new visitors it's only what those before were given. */
-export function shareLine(share: number, takesNew: boolean): VersionLaneLine {
+export function shareLine(share: number, takesNew: boolean, leavesSomeOut: boolean): VersionLaneLine {
     const percent = formatWithCachedNumberFormatter(share / 100, undefined, { style: 'percent' });
-    return { text: takesNew ? t('visitorVersions.share', { percent }) : percent, strong: percent };
+    return { text: takesNew ? t(leavesSomeOut ? 'visitorVersions.shareTakingPart' : 'visitorVersions.share', { percent }) : percent, strong: percent };
 }
 
 /** All visitors above, the versions below, and as many of them running into each version as it gets. */

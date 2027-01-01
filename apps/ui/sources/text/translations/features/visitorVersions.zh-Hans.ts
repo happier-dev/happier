@@ -54,6 +54,7 @@ export const visitorVersions = createVisitorVersionsTranslations({
     everybodyElse: "其他所有人",
     onlyBeforeStart: "还没有人看到",
     share: "新访客的 {percent}",
+    shareTakingPart: "参加者的 {percent}",
     ofHundred: "100 人中的 {count} 人",
     byName: "按姓名",
     onlyUs: "仅我们自己",

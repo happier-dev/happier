@@ -8,7 +8,7 @@ import { t } from '@/text';
 import type { DeploymentVersionView } from './deploymentVersionViews';
 import { hasChosen } from './flagPlaces';
 import { ShareBar } from './ShareBar';
-import { shareDuringTest } from './testAudienceShare';
+import { rulesBesideTest, shareDuringTest } from './testAudienceShare';
 import { useNarrowPage } from './useNarrowPage';
 import { audienceWords, ruleWords, sentenceStart } from './versionWords';
 
@@ -32,6 +32,8 @@ export const TestAudience = React.memo(function TestAudience({ version, ruleId, 
     const { off, audience } = version;
     const now = off ? 0 : audience.share;
     const chosen = !off && hasChosen(audience);
+    // An edited page replaces what they have, and then they are visitors like everybody else.
+    const chosenKeep = chosen && rulesBesideTest(version.serving, ruleId, continuedShareRuleId).some((rule) => rule.kind !== 'share' && rule.kind !== 'everyone');
     const then = newShare === null ? now : shareDuringTest(version.serving, ruleId, newShare, continuedShareRuleId, participation);
     const more = (then ?? now) - now;
     const difference = t(more > 0 ? 'visitorVersions.moreThanNow' : more < 0 ? 'visitorVersions.fewerThanNow' : 'visitorVersions.sameAsNow', { count: Math.abs(more) });
@@ -49,7 +51,7 @@ export const TestAudience = React.memo(function TestAudience({ version, ruleId, 
             {row('now', t('visitorVersions.audienceNow'), chosen && now === 0 ? 'chosen' : now, off ? t('visitorVersions.startOffNow') : audienceWords(version))}
             {newShare === null ? row('then', t('visitorVersions.audienceThen'), 'chosen', audienceWords(version), t('visitorVersions.sameAsNow'))
                 : groupWords ? row('then', t('visitorVersions.audienceThen'), 'chosen', `${sentenceStart(groupWords)}: ${t('visitorVersions.ofHundred', { count: then ?? newShare })}`, off ? t('visitorVersions.startOffRest') : undefined)
-                : then !== null || !tested ? row('then', t('visitorVersions.audienceThen'), then ?? newShare, t('visitorVersions.ofHundred', { count: then ?? newShare }), compared ? difference : off ? t('visitorVersions.startOffRest') : chosen ? t('visitorVersions.chosenKeep') : undefined)
+                : then !== null || !tested ? row('then', t('visitorVersions.audienceThen'), then ?? newShare, t('visitorVersions.ofHundred', { count: then ?? newShare }), compared ? difference : off ? t('visitorVersions.startOffRest') : chosenKeep ? t('visitorVersions.chosenKeep') : undefined)
                 : row('then', t('visitorVersions.audienceThen'), 'chosen', `${ruleWords(tested, version)}: ${t('visitorVersions.ofHundred', { count: newShare })}`, off ? t('visitorVersions.startOffRest') : undefined)}
             {others.map((other) => row(other.environmentId, other.environmentName, null, t('visitorVersions.staysAsIs')))}
         </View>

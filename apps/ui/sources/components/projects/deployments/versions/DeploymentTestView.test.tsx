@@ -305,6 +305,26 @@ describe('a test with visitors', () => {
         expect(unnamed).not.toContain('trade');
         const everybody = await page(reopened({}));
         expect(everybody).not.toContain('take part');
+        // Each version's share is of those who take part, never of all new visitors, here and in the list.
+        const list = async (version: DeploymentVersionView) => {
+            const screen = await renderScreen(<DeploymentTestsView entries={[{ change, version }]} nowMs={VISITOR_VERSIONS_NOW} visible onOpen={() => {}} />);
+            const said = screen.getTextContent();
+            standardCleanup();
+            return said;
+        };
+        const ofAll = t('visitorVersions.share', { percent: '25%' }), ofThose = t('visitorVersions.shareTakingPart', { percent: '25%' });
+        const onRules = (...rules: DeploymentVersionView['serving']['rules']) => { const version = reopened({}); return { ...version, serving: { ...version.serving, rules } }; };
+        const all = { id: 'original', kind: 'everyone' as const, versionId: 'original', off: false };
+        const narrowed = [reopened({ participation: 10 }), reopened({ groupIds: ['trade'] }, trade), onRules({ ...all, kind: 'share', percent: 20 }),
+            onRules({ ...all, kind: 'group', groupIds: ['trade'] }), onRules({ ...all, kind: 'person', personIds: ['nora'] }), onRules({ ...all, id: 'some', kind: 'share', percent: 20 }, all)];
+        for (const version of narrowed) for (const said of [await page(version), await list(version)]) {
+            expect(said).toContain(ofThose);
+            expect(said).not.toContain(ofAll);
+        }
+        for (const said of [everybody, await list(reopened({})), await page(onRules({ ...all, id: 'team', kind: 'team', versionId: 'a' }, all))]) {
+            expect(said).toContain(ofAll);
+            expect(said).not.toContain(ofThose);
+        }
         expect(everybody).toContain(t('visitorVersions.tests'));
     });
 
@@ -477,6 +497,31 @@ describe('a test with visitors', () => {
         // It doesn't turn into the short window: the length can still be changed.
         await vi.waitFor(async () => { await act(async () => {}); expect(unknown.findByTestId('visitor-start.start')?.props.disabled).toBe(false); });
         expect(unknown.findByTestId('visitor-start.weeks')).not.toBeNull();
+        await act(async () => { modal.spies.hideAll(); });
+    });
+
+    it('says who has the change now and who gets it while it runs, wherever the test is started from', async () => {
+        const original = { id: 'original', kind: 'everyone' as const, versionId: 'original', off: false };
+        const open = async (version: DeploymentVersionView) => {
+            modal.spies.hideAll();
+            const sheet = await renderScreen(<modal.module.ModalProvider><></></modal.module.ModalProvider>);
+            await act(async () => { void openTestStart({ change, version, actions: { start: async () => ({ status: 'done' }) }, counted: true, shares: [{ versionId: 'original', percent: 75 }, { versionId: 'a', percent: 25 }],
+                numbers: { ...createVisitorStartNumbers(), loadTraffic: async () => null } }); });
+            const audience = sheet.findByTestId('visitor-start.audience');
+            return audience && sheet.getTextContent(audience);
+        };
+        // An edited page comes with the original's rule alone; who has the version before the edit stands beside it.
+        const edited = createVisitorVersion({ audience: { us: true, people: [], groups: [], share: 20 } });
+        const said = await open({ ...edited, serving: { ...edited.serving, rules: [original] } });
+        expect(said).toContain(t('visitorVersions.ofHundred', { count: 20 }));
+        expect(said).toContain(t('visitorVersions.ofHundred', { count: 25 }));
+        // We have no rule of our own any more, so nobody is promised to see it anyway.
+        expect(said).not.toContain(t('visitorVersions.chosenKeep'));
+        standardCleanup();
+        expect(await open(edited)).toContain(t('visitorVersions.chosenKeep'));
+        standardCleanup();
+        // Nobody has it yet: there is nothing to compare with.
+        expect(await open(createVisitorVersion())).toBeNull();
         await act(async () => { modal.spies.hideAll(); });
     });
 

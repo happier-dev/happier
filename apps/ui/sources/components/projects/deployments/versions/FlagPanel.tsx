@@ -13,20 +13,20 @@ export const SIDE_GAP_PHONE_PX = 14;
 
 /** What people have today beside what changes, and below them who gets which. */
 export function FlagPanel({ sides, children }: Readonly<{
-    sides: readonly Readonly<{ choice: DeploymentVersionChoiceView; name: string; who?: string; /** Changes this side; between its name and who gets it, below them on a phone. */ control?: React.ReactNode; below?: React.ReactNode }>[];
+    sides: readonly Readonly<{ choice: DeploymentVersionChoiceView; name: string; who?: string; /** A sentence rather than a number, so it may take a second line. */ whoWraps?: boolean; /** Changes this side; between its name and who gets it, below them on a phone. */ control?: React.ReactNode; below?: React.ReactNode }>[];
     children: React.ReactNode;
 }>) {
     const phone = useNarrowPage();
     return (
         <View style={[styles.panel, phone ? styles.panelPhone : null]}>
             <View style={[styles.sides, phone ? styles.sidesPhone : null]}>
-                {sides.map(({ choice, name, who, control, below }) => (
+                {sides.map(({ choice, name, who, whoWraps, control, below }) => (
                     <View key={choice.id} style={styles.side} accessibilityLabel={who ? `${name}. ${who}` : name}>
                         <VersionPicture version={choice} />
                         <View style={[styles.sideHead, control && !phone ? styles.sideHeadControl : null]}>
                             <Text variant="heading" emphasis="semiBold" style={styles.sideName} numberOfLines={1}>{name}</Text>
                             {phone ? null : control}
-                            {who ? <Text variant="body" style={styles.sideWho} numberOfLines={1}>{who}</Text> : null}
+                            {who ? <Text variant="body" style={styles.sideWho} numberOfLines={whoWraps ? 2 : 1}>{who}</Text> : null}
                         </View>
                         {phone && control ? <View style={styles.controlPhone}>{control}</View> : null}
                         {below}
