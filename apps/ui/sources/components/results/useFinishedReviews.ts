@@ -1,14 +1,15 @@
 import * as React from 'react';
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
-import { REVIEW_LIST_PAGE_LIMIT_DEFAULT_V1 } from '@happier-dev/protocol/reviews/reviewListV1';
+import { REVIEW_LIST_PAGE_LIMIT_DEFAULT_V1, type ReviewListRequestV1 } from '@happier-dev/protocol/reviews/reviewListV1';
 
 import { reviewViewRoute } from '@/components/artifacts/artifactViewRoute';
 import { reviewRowFact } from '@/components/reviews/list/reviewRowFact';
 import { reviewSubjectIcon } from '@/components/reviews/list/reviewSubjectLabel';
 import { useReviewList } from '@/components/reviews/useReviewList';
 import type { OpenedReviewListRow } from '@/sync/api/reviews/list';
-import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
+import { selectActiveServerAccountScopeForServer, type ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
+import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
 import { t } from '@/text';
 
 import type { ReturnedReviewReference } from './returnedResult';
@@ -47,7 +48,7 @@ export type WaitingReview = Readonly<{
 /** The Reviews of one place, parted once: what waits for this person, and the rounds that came back. */
 export type PlacedReviews = Readonly<{
     waiting: readonly WaitingReview[];
-    /** All that wait, also those not shown here. */
+    /** Waiting Reviews on the Home’s attention page, including those not shown here. */
     waitingCount: number;
     rounds: readonly FinishedReviewRound[];
     /** False until the Home said which Reviews there are: one of them may be asking. */
@@ -122,46 +123,79 @@ function readWaitingReview(row: OpenedReviewListRow, serverId: string): WaitingR
 
 type PlacedReviewsOptions = Readonly<{ enabled: boolean; limit: number }>;
 
-/** The newest Reviews' own facts say what waits and what is over; only the few that are shown are opened. */
-function usePlacedReviews(serverId: string, sourceSessionId: string | undefined, belongs: ((sessionId: string) => boolean) | undefined,
-    { enabled, limit }: PlacedReviewsOptions): PlacedReviews {
-    const scope = useActiveServerAccountScope(serverId);
-    const { items, status, error, refresh } = useReviewList({ limit: REVIEW_LIST_PAGE_LIMIT_DEFAULT_V1,
-        ...(sourceSessionId === undefined ? {} : { sourceSessionId }) }, { scope, enabled });
-    const here = React.useMemo(() => !belongs ? items ?? NO_ROWS
-        : items?.filter(row => row.sourceSessionId && belongs(row.sourceSessionId)) ?? NO_ROWS, [belongs, items]);
+type ReviewConversationSelection = Pick<ReviewListRequestV1, 'sourceSessionId' | 'sourceSessionIds'>;
+
+function isReviewReadPending({ items, error }: ReturnType<typeof useReviewList>): boolean {
+    return items === null && error === null;
+}
+
+function isReviewReadFailed({ error }: ReturnType<typeof useReviewList>): boolean {
+    return error !== null && error.kind !== 'unsupported';
+}
+
+/** Read the newest work and the work that waits together, then open the few rows the overview can show. */
+function usePlacedReviews(serverId: string, placeId: string, conversations: ReviewConversationSelection | null, { enabled, limit }: PlacedReviewsOptions): PlacedReviews {
+    const lifetime = useActiveServerAccountScopeLifetime();
+    const scope = selectActiveServerAccountScopeForServer(lifetime?.scope ?? null, serverId);
+    const selected = conversations !== null;
+    const reads = enabled && selected;
+    const selection = { ...conversations, limit: REVIEW_LIST_PAGE_LIMIT_DEFAULT_V1 };
+    const newest = useReviewList(selection, { scope, enabled: reads });
+    const attention = useReviewList({ ...selection, scope: 'needsYou' }, { scope, enabled: reads });
+    const waiting = React.useMemo(() => attention.items?.filter(row => row.needsYou.needsYou) ?? NO_ROWS, [attention.items]);
     const ids = React.useMemo(() => {
-        const waits = here.filter(row => row.needsYou.needsYou);
-        const others = here.filter(row => !row.needsYou.needsYou);
-        return [...waits.slice(0, limit), ...others.slice(0, limit)].map(row => row.reviewId);
-    }, [here, limit]);
+        if (!selected || newest.items === null || attention.items === null) return [];
+        const waitingIds = new Set(waiting.slice(0, limit).map(row => row.reviewId));
+        const others = newest.items.filter(row => !row.needsYou.needsYou && !waitingIds.has(row.reviewId));
+        return [...waitingIds, ...others.slice(0, limit).map(row => row.reviewId)];
+    }, [attention.items, limit, newest.items, selected, waiting]);
     const shows = ids.length > 0;
-    const opened = useReviewList(shows ? { reviewIds: ids, limit: ids.length, includeRoundEvidence: true } : NO_REQUEST, { scope, enabled: enabled && shows });
+    const opened = useReviewList(shows ? { reviewIds: ids, limit: ids.length, includeRoundEvidence: true } : NO_REQUEST, { scope, enabled: reads && shows });
     const rows = shows ? opened.items ?? NO_ROWS : NO_ROWS;
     const placed = React.useMemo(() => ({
         waiting: rows.filter(row => row.needsYou.needsYou).map(row => readWaitingReview(row, serverId)),
         rounds: rows.flatMap(row => readFinishedRounds(row, serverId)).sort((left, right) => right.at - left.at),
     }), [rows, serverId]);
-    const waitingCount = React.useMemo(() => here.reduce((count, row) => count + Number(row.needsYou.needsYou), 0), [here]);
-    // A Home without Reviews has none to miss.
-    const unsupported = error?.kind === 'unsupported';
-    const readAgain = opened.refresh;
+    const listsPending = isReviewReadPending(newest) || isReviewReadPending(attention);
+    const listsFailed = isReviewReadFailed(newest) || isReviewReadFailed(attention);
+    const pending = listsPending || (shows && isReviewReadPending(opened));
+    const failed = selected && (listsFailed || (shows && isReviewReadFailed(opened)));
+    const waitingCount = selected ? waiting.length : 0;
+    // When the conversations change, keep one answer until the replacement rows are open.
+    const [held, setHeld] = React.useState<Readonly<{
+        lifetime: ActiveServerAccountScopeLifetime;
+        placeId: string;
+        placed: typeof placed;
+        waitingCount: number;
+    }> | null>(null);
+    const samePlace = held && held.lifetime === lifetime && held.placeId === placeId ? held : null;
+    const previous = scope && selected && pending && !failed ? samePlace : null;
+    if (scope && lifetime && selected && !pending && !failed) {
+        if (samePlace?.placed !== placed || samePlace.waitingCount !== waitingCount) {
+            setHeld({ lifetime, placeId, placed, waitingCount });
+        }
+    } else if (held && !previous) {
+        setHeld(null);
+    }
+    const { refresh: refreshNewest } = newest;
+    const { refresh: refreshAttention } = attention;
+    const { refresh: refreshOpened } = opened;
     return {
-        ...placed,
-        waitingCount,
-        known: unsupported || (items !== null && error === null),
-        loading: status === 'loading' || (shows && opened.status === 'loading'),
-        failed: (error !== null && !unsupported) || (shows && opened.error !== null && opened.error.kind !== 'unsupported'),
-        retry: React.useCallback(() => { void refresh(); void readAgain(); }, [readAgain, refresh]),
+        ...(previous?.placed ?? placed),
+        waitingCount: previous?.waitingCount ?? waitingCount,
+        known: !selected || previous !== null || (!listsPending && !listsFailed),
+        loading: reads && scope !== null && pending && previous === null,
+        failed,
+        retry: React.useCallback(() => { void refreshNewest(); void refreshAttention(); void refreshOpened(); }, [refreshAttention, refreshNewest, refreshOpened]),
     };
 }
 
 /** The Reviews of one conversation's work. */
 export function useSessionReviews({ serverId, sessionId }: SessionAddress, options: PlacedReviewsOptions): PlacedReviews {
-    return usePlacedReviews(serverId, sessionId, undefined, options);
+    return usePlacedReviews(serverId, sessionId, { sourceSessionId: sessionId }, options);
 }
 
-/** The Reviews of a Project's conversations. The Home doesn't know which conversations a Project holds: the caller does. */
-export function useProjectReviews({ serverId, belongs, ...options }: Readonly<{ serverId: string; belongs: (sessionId: string) => boolean }> & PlacedReviewsOptions): PlacedReviews {
-    return usePlacedReviews(serverId, undefined, belongs, options);
+/** The Reviews of a Project's conversations. */
+export function useProjectReviews({ serverId, projectKey, sessionIds, ...options }: Readonly<{ serverId: string; projectKey: string; sessionIds: string[] }> & PlacedReviewsOptions): PlacedReviews {
+    return usePlacedReviews(serverId, projectKey, sessionIds.length > 0 ? { sourceSessionIds: sessionIds } : null, options);
 }

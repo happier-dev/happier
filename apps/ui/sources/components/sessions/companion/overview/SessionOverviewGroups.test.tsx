@@ -97,8 +97,12 @@ const runtime = installSessionPaneRuntimeTestHarness({
         if (url.pathname === '/v1/reviews/list' && init?.body) {
             const query = ReviewListHttpBodyV1Schema.parse(JSON.parse(String(init.body)));
             reviewReads.push(query);
-            return reviewStatus === 200 ? Response.json(createReviewListResponseFixture(Object.entries(reviewRounds)
-                .map(([reviewId, rounds]) => ({ reviewId, sourceSessionId: leadId, rounds })), accountId)) : Response.json({ error: 'Forbidden' }, { status: reviewStatus });
+            if (reviewStatus !== 200) return Response.json({ error: 'Forbidden' }, { status: reviewStatus });
+            const reviews = createReviewListResponseFixture(Object.entries(reviewRounds)
+                .filter(([reviewId]) => query.reviewIds?.includes(reviewId) ?? true)
+                .map(([reviewId, rounds]) => ({ reviewId, sourceSessionId: leadId, rounds })), accountId);
+            return Response.json(query.scope === 'needsYou'
+                ? { ...reviews, items: reviews.items.filter(row => row.needsYou.needsYou) } : reviews);
         }
         if (url.pathname === '/v3/automations/runs/workflow-storage' && init?.body) {
             const body = JSON.parse(String(init.body));
@@ -469,8 +473,10 @@ describe('Session Overview groups', () => {
             expect(reviewReads).toEqual([]);
             await screen.update(frame(true));
             await vi.waitFor(() => expect(testIdsInOrder(screen, [...rows, 'overview-came-back:review:prices:2', 'overview-came-back:review:labels:1', 'overview-came-back:review:boxes:1'])).toEqual(rows));
-            // The Session's Reviews, then the few that are shown.
-            expect(reviewReads).toMatchObject([{ sourceSessionId: leadId }, { reviewIds: ['labels', 'boxes', 'letter', 'prices'] }]);
+            expect(reviewReads).toMatchObject([
+                { sourceSessionId: leadId }, { sourceSessionId: leadId, scope: 'needsYou' },
+                { reviewIds: ['labels', 'boxes', 'letter', 'prices'] },
+            ]);
             expect(testIdsInOrder(screen, ['overview-needs-you:review:labels', 'overview-needs-you:review:boxes', rows[0]!]))
                 .toEqual(['overview-needs-you:review:labels', 'overview-needs-you:review:boxes', rows[0]]);
             expect(screen.findByTestId('overview-nothing-waits')).toBeNull();

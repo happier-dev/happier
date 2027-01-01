@@ -83,14 +83,14 @@ function Groups({ workspaceRef, scope, presented, testID }: Readonly<{
     const phone = useDeviceType() === 'phone';
     const pictures = phone ? 'small' : 'regular';
     const { serverId } = scope;
-    const { needsYou, didntWork, belongsToProject, loading, failedSources, retry } = useProjectSinceYouWereHere({ workspaceRef, enabled: presented });
+    const { needsYou, didntWork, belongsToProject, sessionIds, loading, failedSources, retry } = useProjectSinceYouWereHere({ workspaceRef, enabled: presented });
     const waitingWork = React.useMemo(() => [{ items: needsYou.filter(row => 'kind' in row) }], [needsYou]);
     const results = useReturnedResults(scope, { enabled: presented, reuseCurrent: true });
     const navigate = React.useCallback((route: string) => { router.push(route as never); }, [router]);
     const shown = React.useMemo(() => results.rows.slice(0, GROUP_ROWS), [results.rows]);
     useReturnedRunsRead(shown, presented);
     const keptHere = React.useCallback((sessionId: string) => belongsToProject({ serverId, sessionId }), [belongsToProject, serverId]);
-    const reviews = useProjectReviews({ serverId, belongs: keptHere, enabled: presented, limit: GROUP_ROWS });
+    const reviews = useProjectReviews({ serverId, projectKey: scope.projectKey, sessionIds, enabled: presented, limit: GROUP_ROWS });
     const items = React.useMemo(() => newestCameBack(shown.map(row => ({
         key: row.key,
         testID: `${testID}.cameBack.${row.key}`,

@@ -15,7 +15,7 @@ import { useInboxPendingRequests } from '@/hooks/inbox/useInboxPendingRequests';
 import { useInboxWorkProjectionWhen } from '@/hooks/inbox/useInboxWorkProjection';
 import { readApprovalArtifactAutomationOrigin, readWorkflowPublicationApprovalRunId } from '@/sync/domains/artifacts/approvalArtifactAdmission';
 import { createProjectSessionListMatcher } from '@/sync/domains/session/listing/projectSessionList';
-import { readSessionListRowForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
+import { readSessionListRowForServerId, readSessionListRowsForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
 import { areServerProfileIdentifiersEquivalent, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { sessionAddressKey, type SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { admitProjectWorkspaceCensusForSubject } from '@/sync/domains/workspaces/projectWorkspaceCensusAdmission';
@@ -48,6 +48,11 @@ export function useProjectSinceYouWereHere({ workspaceRef, enabled }: Readonly<{
     const belongsToProject = React.useCallback(({ serverId, sessionId }: SessionAddress) =>
         matchSession(readSessionListRowForServerId(rowsByHome, serverId, sessionId) ?? undefined, serverId) === 'match',
     [matchSession, rowsByHome]);
+    const homeRows = readSessionListRowsForServerId(rowsByHome, home);
+    const sessionIds = React.useMemo(() => Object.values(homeRows ?? {})
+        .filter(row => matchSession(row, home) === 'match')
+        .map(row => row.id)
+        .sort(), [home, homeRows, matchSession]);
     const sessionPresentation = projection?.sessionPresentation;
     const projectSessions = React.useMemo<InboxSessionPresentation>(() => {
         if (!sessionPresentation) return EMPTY_SESSIONS;
@@ -162,5 +167,5 @@ export function useProjectSinceYouWereHere({ workspaceRef, enabled }: Readonly<{
     const retry = React.useCallback(() => {
         for (const readAgain of Object.values(failed)) readAgain?.();
     }, [failed]);
-    return { ...groups, belongsToProject, loading: enabled && (projection === null || projection.membership.isLoading), failedSources, retry };
+    return { ...groups, belongsToProject, sessionIds, loading: enabled && (projection === null || projection.membership.isLoading), failedSources, retry };
 }
