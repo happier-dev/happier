@@ -65,12 +65,17 @@ async function readAcceptedChange(client: PoolClient, scope: SignerScope): Promi
     return rows[0]?.target;
 }
 
+/** Person permissions that somebody else signed for this Account, ended ones included, by the key they pin now. */
+const pinnedRecipient = `target #>> '{permission,subject,kind}' = 'person' AND target #>> '{permission,subject,accountId}' = $3
+    AND COALESCE(target->>'recipientSigningPublicKey', target #>> '{permission,subject,signingPublicKey}') = $4`;
+
 /** Account rows fit by Home, Account and key. A Team's or Home's entry names no Account: it fits by Home and key. */
 async function holdsAnything(client: PoolClient, { brokerId, homeId, accountId }: SignerScope, signingPublicKey: string): Promise<boolean> {
     const { rows } = await client.query<{ holds: boolean }>(`SELECT EXISTS (
             SELECT 1 FROM broker_credential_binding WHERE scope->>'brokerId' = $1 AND scope->>'homeId' = $2
-                AND (scope->>'accountId' = $3 OR scope ? 'owner')
-                AND (signing_public_key = $4 OR (scope ? 'owner' AND target->'pins'->>$4 IS NOT NULL))
+                AND (((scope->>'accountId' = $3 OR scope ? 'owner')
+                    AND (signing_public_key = $4 OR (scope ? 'owner' AND target->'pins'->>$4 IS NOT NULL)))
+                    OR (${pinnedRecipient}))
         ) OR EXISTS (
             SELECT 1 FROM broker_rental WHERE home_id = $2 AND account_id = $3 AND renter_signing_public_key = $4
         ) AS holds`, [brokerId, homeId, accountId, signingPublicKey]);
@@ -104,6 +109,9 @@ async function acceptSignerChange(store: Store, settings: Settings, { statement,
             WHERE scope->>'brokerId' = $1 AND scope->>'homeId' = $2 AND scope ? 'owner'
                 AND (signing_public_key = $3 OR target->'pins'->>$3 IS NOT NULL)`,
         [scope.brokerId, scope.homeId, from, to, { signerChange: statement, signature }]);
+        await client.query(`UPDATE broker_credential_binding SET target = target || jsonb_build_object('recipientSigningPublicKey', $5::text)
+            WHERE scope->>'brokerId' = $1 AND scope->>'homeId' = $2 AND ${pinnedRecipient}`,
+        [scope.brokerId, scope.homeId, scope.accountId, from, to]);
         await moveBrokerRentalSigner(client, scope, from, to);
 
         const setting = settings.rentalOperatorSigningPublicKey;

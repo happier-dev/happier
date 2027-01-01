@@ -158,11 +158,12 @@ export function useTeamCredentialShareAgain(input: Readonly<{
         } : undefined;
         try {
             const selectedAccountIds: string[] = [];
-            // Only a named broker audience needs membership-to-Account resolution.
-            if (audience && !audience.allMembersAllowedRoutes?.includes('brokered')
-                && !audience.groupGrants.some(grant => grant.allowedRoutes.includes('brokered'))) {
+            const giveValue = needed.deliveryPolicy.preferredAllowedModes.includes('direct');
+            const included = (routes: readonly string[]) => routes.includes('brokered') || (giveValue && routes.includes('direct'));
+            if (audience && !included(audience.allMembersAllowedRoutes ?? [])
+                && !audience.groupGrants.some(grant => included(grant.allowedRoutes))) {
                 const members = await Promise.all(audience.memberGrants
-                    .filter(grant => grant.allowedRoutes.includes('brokered'))
+                    .filter(grant => included(grant.allowedRoutes))
                     .map(grant => getTeamMember({ scope, address, membershipId: grant.teamMembershipId })));
                 for (const member of members) {
                     if (member.kind === 'failed') return failed(member.failure.code, teamMemberRefusalLabel(member.failure));
@@ -173,7 +174,7 @@ export function useTeamCredentialShareAgain(input: Readonly<{
                 const failure = hostedCandidate ? await submitTeamCredentialBrokerShare({
                     scope, source: hostedCandidate, teamId: address.teamId, resourceId: needed.id,
                     selectedAccountIds, existingOffer: true,
-                    ...(needed.deliveryPolicy.preferredAllowedModes.includes('direct') ? { giveValue: { resourceRevision } } : {}),
+                    ...(giveValue ? { giveValue: { resourceRevision } } : {}),
                 }) : null;
                 if (failure) return failed(failure.code, credentialFailureMessage(failure));
                 if (mounted.current) onShared();

@@ -376,6 +376,7 @@ export const TeamCredentialDirectMaterialPreparationRecipientV1Schema = lazyZodS
   signedXWingRecipient: z.optional(ResourceCurrentAccountRecipientV1Schema.shape.signedXWingRecipient),
   recipientEd25519Pk: z.optional(ResourceCurrentAccountRecipientV1Schema.shape.recipientEd25519Pk),
   expectedStoredSourceVersion: z.nullable(SourceVersionSchema),
+  brokerValueOnly: z.optional(z.literal(true)),
   /**
    * The Home's census answer for the stored tuple: bound to the published
    * source version and to the recipient's current encryption binding. The
@@ -404,19 +405,24 @@ export type TeamCredentialDirectMaterialPreparationResponseV1 = z.infer<
 >;
 
 /** Private Broker press with the exact Account bindings the custodian picked. */
-export const TeamCredentialBrokerShareValueInputV1Schema = lazyZodSchema(() => z.strictObject({
-  teamId: BoundedIdentitySchema,
-  resourceId: BoundedIdentitySchema,
-  resourceRevision: z.number().check(z.int(), z.nonnegative()),
-  sourceMember: TeamCredentialSourceMemberV1Schema,
-  sourceVersion: SourceVersionSchema,
-  recipients: z.array(z.strictObject({
+export const TeamCredentialBrokerShareValueInputV1Schema = lazyZodSchema(() => {
+  const recipient = {
     accountId: BoundedIdentitySchema,
     signedXWingRecipient: ResourceCurrentAccountRecipientV1Schema.shape.signedXWingRecipient,
     recipientEd25519Pk: ResourceCurrentAccountRecipientV1Schema.shape.recipientEd25519Pk,
-    permissionRef: BrokerPermissionRefV1Schema,
-  })).check(z.minLength(1), z.maxLength(100)),
-}));
+  };
+  return z.strictObject({
+    teamId: BoundedIdentitySchema,
+    resourceId: BoundedIdentitySchema,
+    resourceRevision: z.number().check(z.int(), z.nonnegative()),
+    sourceMember: TeamCredentialSourceMemberV1Schema,
+    sourceVersion: SourceVersionSchema,
+    recipients: z.array(z.union([
+      z.strictObject({ ...recipient, permissionRef: BrokerPermissionRefV1Schema, valueOnly: z.optional(z.never()) }),
+      z.strictObject({ ...recipient, permissionRef: z.optional(z.never()), valueOnly: z.literal(true) }),
+    ])).check(z.minLength(1), z.maxLength(100)),
+  });
+});
 
 export type TeamCredentialBrokerShareValueInputV1 = z.infer<typeof TeamCredentialBrokerShareValueInputV1Schema>;
 

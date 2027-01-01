@@ -1302,6 +1302,30 @@ async function exercisePermissions(machine: boolean, sharerChangesKey = false) {
                     expect(accepted.statusCode, accepted.body).toBe(201);
                     await storeMixed(explicitReplacement, changed);
                     await useMixed('Use from the replacement device after Share again');
+
+                    const replacement = await prepareInstalledBrokerEntry(administratorAuthority, {
+                        brokerId, wrappingKey, entry: {
+                            entryId: randomUUID(), entryVersion: 1, authenticationModeId: 'token',
+                            destination: null, settings: {}, ref: account, replaces: takeover.entryDigest,
+                        },
+                        secret: { credentialValues: { apiKey: 'replacement-administrator-key' }, configurationValues: {} },
+                    });
+                    if (!replacement) throw new Error('Expected the App to sign the replacement credential');
+                    const replaced = await post(HOME_BROKER_ENTRIES_PATH_V1, replacement.enrollment, administratorToken);
+                    expect(replaced.statusCode, replaced.body).toBe(201);
+                    expect(await mutateQualifiedConnectedServiceCredential({
+                        accountId: intruder.id, ref: account, authenticationModeId: 'token',
+                        expectedCredentialRevision: encryptedIdentity.credentialRevision, expectedConfigurationRevision: null,
+                        content: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+                            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+                            kind: 'connected_service_credential', material: { type: 'legacy', secret: intruder.secret },
+                            payload: { entryDigest: replacement.entryDigest }, randomBytes,
+                        }) },
+                        metadata: { kind: 'oauth', scopes: [], secretLocation: 'broker' }, directExportContract: null,
+                    })).toMatchObject({ status: 'written' });
+                    expect((await readMixed()).stored.permission.permissionId).toBe(explicitReplacement.ref.permissionId);
+                    await expect(useMixed('The Plain member presses Use after the owner replaces the value'))
+                        .rejects.toMatchObject({ errorCode: 'broker_credential_withdrawn' });
                 } finally {
                     press.close();
                 }

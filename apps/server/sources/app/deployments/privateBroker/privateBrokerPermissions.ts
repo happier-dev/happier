@@ -262,21 +262,36 @@ export async function admitPrivateBrokerMachinePermission(
 /** Use the enrolled person key, including the existing withdrawal and replacement rules. */
 export async function readPrivateBrokerValueRecipientKeys(store: Store, input: Readonly<{
     homeId: string; brokerId: string; ownerAccountId: string; teamId: string; resourceId: string;
-    entryDigest: string; restoredAt?: number; recipients: readonly Readonly<{ accountId: string; permissionRef: BrokerPermissionRefV1 }>[];
+    entryDigest: string; restoredAt?: number; ownerSigningPublicKey: string;
+    recipients: readonly Readonly<{ accountId: string; permissionRef?: BrokerPermissionRefV1; signingPublicKey: string }>[];
 }>): Promise<{ ok: true; keys: ReadonlyMap<string, string> }
     | ReturnType<typeof brokerUnavailable> | ReturnType<typeof heldBack>> {
-    const rows = new Map((await readPermissions(store.pool, input.recipients.map(({ permissionRef }) =>
-        permissionRef.permissionId))).map(row => [row.target.permission.permissionId, row]));
+    const accounts = input.recipients.map(({ accountId }) => accountId);
+    if (new Set(accounts).size !== accounts.length) return brokerUnavailable();
+    const directOnly = input.recipients.filter(({ permissionRef }) => !permissionRef);
+    if (directOnly.length) {
+        // Once this owner allowed a member's key in the Team, the value goes only to that key, whatever key the Home names.
+        const history = groupPersonRows(await readPersonRows(store.pool, {
+            homeId: input.homeId, brokerId: input.brokerId, accountId: input.ownerAccountId,
+        }, input.teamId, directOnly.map(({ accountId }) => accountId)));
+        for (const { accountId, signingPublicKey } of directOnly) {
+            const latest = history.get(accountId)?.find(row => row.signing_public_key === input.ownerSigningPublicKey);
+            if (latest && readPinnedRecipientKey(latest) !== signingPublicKey) return signerUnavailable();
+        }
+    }
+    const ids = input.recipients.flatMap(({ permissionRef }) => permissionRef ? [permissionRef.permissionId] : []);
+    const rows = new Map((await readPermissions(store.pool, ids)).map(row => [row.target.permission.permissionId, row]));
     const now = Date.now();
     const keys = new Map<string, string>();
     for (const { accountId, permissionRef } of input.recipients) {
+        if (!permissionRef) continue;
         const row = rows.get(permissionRef.permissionId);
         if (!matchesPermission(row, permissionRef, input)) return brokerUnavailable();
         const { permission } = row.target;
         const { subject, entries, issuedAt, startsAt } = permission;
         if (('computerStart' in permission && permission.computerStart === true) || subject.kind !== 'person' || subject.accountId !== accountId || subject.teamId !== input.teamId
             || subject.resourceId !== input.resourceId || now < startsAt || !isAfterBrokerRestore(issuedAt, input.restoredAt)
-            || entries.length !== 1 || entries[0]?.entryDigest !== input.entryDigest || keys.has(accountId)) return brokerUnavailable();
+            || entries.length !== 1 || entries[0]?.entryDigest !== input.entryDigest) return brokerUnavailable();
         if (row.withdrawn) return heldBack(row);
         keys.set(accountId, subject.signingPublicKey);
     }
@@ -381,7 +396,11 @@ type PersonEnrollment = z.output<typeof BrokerPersonPermissionEnrollmentV1Schema
 type PersonPermission = PersonEnrollment['permission'];
 type PersonRow = Omit<PermissionRow, 'target'> & Readonly<{
     revision: string;
-    target: { permission: PersonPermission; digest: string; signerChange?: true };
+    target: {
+        permission: PersonPermission; digest: string; signerChange?: true;
+        /** The member's own signed key change moves the pin. The signed permission keeps naming the former key. */
+        recipientSigningPublicKey?: string;
+    };
 }>;
 type PersonEnrollmentFailure = ReturnType<typeof signerUnavailable | typeof brokerUnavailable | typeof heldBack>
     & { details?: { previousPermission: BrokerPermissionRefV1 } };
@@ -407,6 +426,8 @@ async function readPersonRows(client: Pick<PoolClient, 'query'>, scope: Permissi
     `, [scope, teamId, accountIds, permissionIds]);
     return rows;
 }
+
+const readPinnedRecipientKey = ({ target }: PersonRow) => target.recipientSigningPublicKey ?? target.permission.subject.signingPublicKey;
 
 function readPersonRef(row: PersonRow): BrokerPermissionRefV1 {
     return { permissionId: row.target.permission.permissionId, permissionDigest: row.target.digest };
@@ -477,7 +498,7 @@ export async function enrollPrivateBrokerPersonPermissions(store: Store, setting
             const latest = history[0];
             const predecessor = permission.replaces && history.find(row =>
                 row.target.permission.permissionId === permission.replaces?.permissionId && row.target.digest === permission.replaces.permissionDigest);
-            if (latest && latest.target.permission.subject.signingPublicKey !== subject.signingPublicKey && latest !== predecessor) {
+            if (latest && readPinnedRecipientKey(latest) !== subject.signingPublicKey && latest !== predecessor) {
                 return reject({ ...signerUnavailable(), details: { previousPermission: readPersonRef(latest) } });
             }
             if (latest && permission.replaces && !predecessor) return reject(brokerUnavailable());

@@ -380,7 +380,7 @@ export function createBoundUiConnectedAccountBroker(bound: Extract<ReturnType<ty
     }
 
     async function shareValue(input: Share & { giveValue: NonNullable<Share['giveValue']> }, version: string | null,
-        permissions: ReadonlyMap<string, BrokerPermissionRefV1>, waiting: Set<string>,
+        permissions: ReadonlyMap<string, BrokerPermissionRefV1>, selectedAccounts: ReadonlySet<string> | null, waiting: Set<string>,
         getSigning: () => Promise<{ signer: Awaited<ReturnType<typeof authority>>; selected: BrokerConnectedAccountCredentialV1 }>) {
         const path = teamCredentialDirectMaterialPathV1(input);
         const accountRef = input.source.target.account;
@@ -398,13 +398,15 @@ export function createBoundUiConnectedAccountBroker(bound: Extract<ReturnType<ty
             }
             const byAccount = new Map(page.recipients.map(recipient => [recipient.recipientAccountId, recipient]));
             const recipients = page.recipients.flatMap(recipient => {
+                if (selectedAccounts && !selectedAccounts.has(recipient.recipientAccountId)) return [];
                 if (recipient.storedTupleCurrent) {
                     waiting.delete(recipient.recipientAccountId);
                     return [];
                 }
                 const permissionRef = permissions.get(recipient.recipientAccountId);
-                if (!permissionRef || !recipient.signedXWingRecipient || !recipient.recipientEd25519Pk) return [];
-                return [{ accountId: recipient.recipientAccountId, permissionRef,
+                if ((!permissionRef && !recipient.brokerValueOnly) || !recipient.signedXWingRecipient || !recipient.recipientEd25519Pk) return [];
+                return [{ accountId: recipient.recipientAccountId,
+                    ...(permissionRef ? { permissionRef } : { valueOnly: true as const }),
                     signedXWingRecipient: recipient.signedXWingRecipient, recipientEd25519Pk: recipient.recipientEd25519Pk }];
             });
             if (recipients.length) {
@@ -447,10 +449,10 @@ export function createBoundUiConnectedAccountBroker(bound: Extract<ReturnType<ty
         credential?: Awaited<ReturnType<typeof persistence.readCredential>>) {
         if (!background && consent !== 'plain' && typeof consent === 'string') return connectedAccountBrokerFailure(consent);
         const admission = typeof consent !== 'string' && admitTeamCredentialShareV1(consent, {
-            teamId: input.teamId, resourceId: input.resourceId, source: input.source, route: 'brokered',
+            teamId: input.teamId, resourceId: input.resourceId, source: input.source, route: input.giveValue ? 'direct' : 'brokered',
         });
         const allowed = admission && admission.ok ? admission.share : null;
-        if (input.giveValue && allowed && !allowed.routes.includes('direct')) return connectedAccountBrokerFailure('share_again_required');
+        const mayEnrollStandingPermissions = consent === 'plain' || allowed?.routes.includes('brokered');
         const chosen = input.shareAgainForAccountId ? [input.shareAgainForAccountId] : input.selectedAccountIds ?? [];
         const maySign = background ? allowed?.alsoLaterMembers
             : allowed || consent === 'plain';
@@ -488,6 +490,7 @@ export function createBoundUiConnectedAccountBroker(bound: Extract<ReturnType<ty
             }
             const items: TeamCredentialDirectMaterialUpsertRequestV1['items'] = [];
             const recipients = page.recipients.flatMap(recipient => {
+                if (!mayEnrollStandingPermissions) return [];
                 const previous = recipient.previous?.permission;
                 const explicitShare = !background && input.shareAgainForAccountId === recipient.accountId;
                 const sameKey = previous?.subject.kind === 'person'
@@ -572,9 +575,9 @@ export function createBoundUiConnectedAccountBroker(bound: Extract<ReturnType<ty
             }
             return;
         }
-        if (valuePermissions.size) {
-            await shareValue({ ...input, giveValue: input.giveValue }, pageSourceVersion, valuePermissions, waiting,
-                () => signing ??= prepareSigning());
+        if (includeAll || waiting.size) {
+            await shareValue({ ...input, giveValue: input.giveValue }, pageSourceVersion, valuePermissions,
+                includeAll ? null : new Set(chosen), waiting, () => signing ??= prepareSigning());
         }
         if (waiting.size) return connectedAccountBrokerFailure('recipient_binding_changed');
     }

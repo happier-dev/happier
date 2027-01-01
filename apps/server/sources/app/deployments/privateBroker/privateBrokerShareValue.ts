@@ -38,11 +38,14 @@ export async function readPrivateBrokerShareValue(
     try {
         const admission = await readPrivateBrokerValueRecipientKeys(store, {
             ...binding, homeId, brokerId, ownerAccountId: requester.accountId,
-            entryDigest: row.pinned_digest, restoredAt: settings.restoredAt, recipients,
+            entryDigest: row.pinned_digest, restoredAt: settings.restoredAt, ownerSigningPublicKey: scope.ownerSigningPublicKey,
+            recipients: recipients.map(({ accountId, permissionRef, signedXWingRecipient }) => ({
+                accountId, ...(permissionRef ? { permissionRef } : {}), signingPublicKey: signedXWingRecipient.binding.mlDsa65Pk,
+            })),
         });
         if (!admission.ok) return admission;
         const verified = await Promise.all(recipients.map(async proof =>
-            admission.keys.get(proof.accountId) === proof.signedXWingRecipient.binding.mlDsa65Pk
+            proof.valueOnly || admission.keys.get(proof.accountId) === proof.signedXWingRecipient.binding.mlDsa65Pk
                 ? resolveVerifiedResourceRecipientV1({ ...proof, homeId })
                 : null));
         if (verified.some(recipient => recipient === null)) return brokerUnavailable();

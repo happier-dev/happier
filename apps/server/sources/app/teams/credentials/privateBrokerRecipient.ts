@@ -74,6 +74,20 @@ export function readActiveTeamCredentialBrokerPermission(
     return stored && !stored.ending ? stored : null;
 }
 
+export function readTeamCredentialBrokerPermissionForSource(
+    row: (Parameters<typeof readStoredTeamCredentialBrokerPermission>[0] & { sourceVersion: string }) | null,
+    source: NonNullable<ReturnType<typeof projectTeamCredentialBrokerAccountSource>>,
+) {
+    const stored = readActiveTeamCredentialBrokerPermission(row);
+    if (!row || !stored) return { status: 'missing' as const };
+    // A replacement typed value retires the entry this grant signed for.
+    // Other Broker sources can carry a standing grant through a reconnect.
+    if (source.permissionVersionBound && row.sourceVersion !== source.sourceVersion) {
+        return { status: 'share_again_required' as const };
+    }
+    return { status: 'ready' as const, stored };
+}
+
 async function readPlainBrokerPermissionOwnerInTx(tx: Tx, input: Readonly<{
     accountId: string;
     homeId: string;
@@ -246,8 +260,9 @@ export async function readTeamCredentialBrokerPermissionInTx(tx: Tx, input: Read
             resourceId: input.resourceId, recipientAccountId: input.accountId, sourceMemberKey: brokerSource.sourceMemberKey,
         } },
     });
-    const stored = readActiveTeamCredentialBrokerPermission(row);
-    if (!stored) {
+    const permission = readTeamCredentialBrokerPermissionForSource(row, brokerSource);
+    if (permission.status === 'share_again_required') return permission.status;
+    if (permission.status === 'missing') {
         if (row) return null;
         const requester = await tx.account.findUnique({
             where: { id: input.accountId, status: 'active', encryptionMode: 'plain' }, select: { id: true },
@@ -258,7 +273,7 @@ export async function readTeamCredentialBrokerPermissionInTx(tx: Tx, input: Read
         });
         return entitlement.ok && entitlement.mayBroker ? 'broker_signer_unavailable' as const : null;
     }
-    const { ownerSigningPublicKey: pinnedOwnerKey, ...signedPermission } = stored;
+    const { ownerSigningPublicKey: pinnedOwnerKey, ...signedPermission } = permission.stored;
     const ownerSigningPublicKey = pinnedOwnerKey ?? readLegacyBrokerPermissionOwnerKey(resource.custodianAccount);
     return ownerSigningPublicKey ? {
         account: source.data.target.account, ownerSigningPublicKey, stored: signedPermission,

@@ -10,7 +10,7 @@ import { brokerFailure } from '@/app/deployments/privateBroker/runPrivateBrokerO
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import { inTx } from '@/storage/inTx';
 
-import { readActiveTeamCredentialBrokerPermission } from './privateBrokerRecipient';
+import { readTeamCredentialBrokerPermissionForSource } from './privateBrokerRecipient';
 import { admitTeamCredentialOperationBindingInTx } from './sessionBinding';
 import { projectTeamCredentialBrokerAccountSource } from './sourceResolution';
 import { admitTeamCredentialUsageInTx } from './teamCredentialUsageAdmission';
@@ -33,18 +33,16 @@ export async function admitTeamCredentialPrivateBrokerPress(
         }
         const source = projectTeamCredentialBrokerAccountSource(admitted.source);
         if (!source) return { status: 403 as const, body: brokerFailure('broker_signer_unavailable') };
-        // Source admission already checked the credential incarnation. The stored
-        // revision coordinates Share writes and can move during a reconnect.
         const key = { resourceId, recipientAccountId: accountId, sourceMemberKey: source.sourceMemberKey };
         const row = await tx.teamCredentialRecipientMaterial.findUnique({
             where: { resourceId_recipientAccountId_sourceMemberKey: key },
-            select: { recipientMode: true, storedMaterial: true },
+            select: { recipientMode: true, storedMaterial: true, sourceVersion: true },
         });
-        const stored = readActiveTeamCredentialBrokerPermission(row ? { ...key, ...row } : null);
-        if (!stored) {
-            return { status: 403 as const, body: brokerFailure('broker_signer_unavailable') };
+        const current = readTeamCredentialBrokerPermissionForSource(row ? { ...key, ...row } : null, source);
+        if (current.status !== 'ready') {
+            return { status: 403 as const, body: brokerFailure(current.status === 'missing' ? 'broker_signer_unavailable' : current.status) };
         }
-        const { permission } = stored;
+        const { permission } = current.stored;
         const { subject, entries } = permission;
         if (subject.kind !== 'person' || subject.accountId !== accountId || subject.resourceId !== resourceId
             || subject.teamId !== teamId || teamId !== admitted.binding.teamId || permission.ownerAccountId !== admitted.custodianAccountId

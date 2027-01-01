@@ -70,6 +70,7 @@ export function projectTeamCredentialBrokerAccountSource(source: TeamCredentialR
     return {
         sourceMemberKey: source.usageSourceMemberKey,
         sourceVersion: source.requestPolicyCurrentness.identity.credentialRevision,
+        permissionVersionBound: source.brokerHeldDirect === true,
         credentialIncarnation: source.requestPolicyCurrentness.identity.incarnation,
     };
 }

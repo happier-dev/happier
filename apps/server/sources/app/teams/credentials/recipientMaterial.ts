@@ -2,7 +2,7 @@ import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/protocol/con
 import { projectTeamCredentialBrokerAccountSource } from './sourceResolution';
 import {
     teamCredentialBrokerRecipientKeySelect,
-    brokerPermissionWithdrawalRowSelect, readActiveTeamCredentialBrokerPermission, readStoredTeamCredentialBrokerPermission, readTeamCredentialBrokerRecipientKey,
+    brokerPermissionWithdrawalRowSelect, readTeamCredentialBrokerPermissionForSource, readStoredTeamCredentialBrokerPermission, readTeamCredentialBrokerRecipientKey,
     removeTeamCredentialRecipientRowsInTx, writeTeamCredentialBrokerPermissionsInTx,
 } from './privateBrokerRecipient';
 import {
@@ -224,7 +224,7 @@ export async function prepareTeamCredentialBrokerPermissionsInTx(tx: Tx, input: 
         const row = rowsByAccountId.get(account.id);
         return key ? [{
             accountId: account.id, ...key,
-            ...(input.giveValue && directRecipients.has(account.id) ? { mayReceiveDirect: true as const } : {}),
+            ...(key.recipientMode === 'e2ee' && directRecipients.has(account.id) ? { mayReceiveDirect: true as const } : {}),
             previous: row ? readStoredTeamCredentialBrokerPermission(row) : null,
             storedSourceVersion: row?.sourceVersion ?? null,
         }] : [];
@@ -257,7 +257,7 @@ async function countTeamCredentialBrokerShareWaitersInTx(
         }),
     ]);
     const keys = new Map(accounts.map(account => [account.id, readTeamCredentialBrokerRecipientKey(account)]));
-    const permitted = new Set(rows.flatMap(row => readActiveTeamCredentialBrokerPermission(row)
+    const permitted = new Set(rows.flatMap(row => readTeamCredentialBrokerPermissionForSource(row, brokerSource).status === 'ready'
         && row.recipientContentPublicKeyFingerprint === keys.get(row.recipientAccountId)?.fingerprint ? [row.recipientAccountId] : []));
     return recipients.filter(({ recipientAccountId, readiness }) => keys.get(recipientAccountId)
         && (readiness === "preparing" || !permitted.has(recipientAccountId))).length;
@@ -338,7 +338,10 @@ async function readTeamCredentialCensusPageInTx(
         sourceOwner: true as const,
         recipients,
         pending: brokerHeld
-            ? await countTeamCredentialBrokerShareWaitersInTx(tx, basis, recipients.filter(({ recipientAccountId }) => {
+            ? recipients.filter(({ recipientAccountId, readiness }) => {
+                const entitlement = entitlements.get(recipientAccountId);
+                return entitlement?.ok === true && !entitlement.mayBroker && readiness === "preparing";
+            }).length + await countTeamCredentialBrokerShareWaitersInTx(tx, basis, recipients.filter(({ recipientAccountId }) => {
                 const entitlement = entitlements.get(recipientAccountId);
                 return entitlement?.ok === true && entitlement.mayBroker;
             }))
@@ -500,12 +503,15 @@ export async function prepareTeamCredentialRecipientMaterialInTx(
     const bindings = await readTeamCredentialRecipientBindingsInTx(tx, entitled.map(row => row.account));
     const recipients = [];
     for (const row of entitled) {
+        if (sourceCurrentness.brokerHeld && row.accountId === resource.custodianAccountId) continue;
         const binding = bindings.get(row.accountId);
         if (!binding) continue;
         recipients.push({
             recipientAccountId: row.accountId,
             recipientMode: binding.mode,
             recipientContentPublicKeyFingerprint: binding.fingerprint,
+            ...(sourceCurrentness.brokerHeld && entitlements.get(row.accountId)?.mayBroker === false
+                ? { brokerValueOnly: true as const } : {}),
             ...(binding.format === "encrypted-other" ? {
                 signedXWingRecipient: binding.current.signedXWingRecipient,
                 recipientEd25519Pk: binding.current.recipientEd25519Pk,

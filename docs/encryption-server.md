@@ -165,6 +165,11 @@ signed post input. The provider can receive a different picture from the one
 reviewed in the App. For media the Broker uploads itself, it verifies the bytes
 against the digest in the signed input.
 
+When a person shares only a credential's value with a Team member, the Broker seals
+it to the signing key it already pinned for that member from a permission by the same
+owner. Without such a pin, every value-only Share, including a second one to the same
+member, trusts the key that the Home supplies. A value-only Share request works once.
+
 For SSH repair, the Broker derives the login key with the existing rental
 receipt seed. The derivation is scoped to the Broker, Home, owner Account, and
 rental or personal enrolment ID. Personal login, rental login, and rental host
@@ -186,7 +191,8 @@ the Broker checks. The old key signs one statement that names the Home, Broker,
 Account, both keys, the time, and the digests of the permissions the person kept.
 The Broker accepts it only from the old key and only if it is newer than the last
 one. In one transaction it seals the Account's entries again and moves the
-entries, rentals, permissions and the operator's right to the next key. From then
+entries, rentals, permissions and the operator's right to the next key. The key that
+other people's permissions pin for this Account as a Team member moves too. From then
 on the old key signs nothing for them. An entry that the Broker can't open stays
 behind and is named, so that the person can connect it again.
 

@@ -136,7 +136,7 @@ export async function sealSessionGrantEnvelopeFixture(accountId: string, dataKey
 }
 
 /** A disposable E2EE Account whose signing key derives from its recovery secret, enrolled for current Home writes. */
-export async function createEnrolledE2eeFixtureAccount(): Promise<Readonly<{
+export async function createEnrolledE2eeFixtureAccount(recoverySecret = tweetnacl.randomBytes(32)): Promise<Readonly<{
     id: string;
     content: tweetnacl.BoxKeyPair;
     /** The Home this Account enrolled at, as its own records name it. */
@@ -146,7 +146,6 @@ export async function createEnrolledE2eeFixtureAccount(): Promise<Readonly<{
     /** Open an envelope as this Account's device does; null for an envelope sealed to someone else. */
     openDataKey: (envelope: Uint8Array, purpose: ResourceDataKeyPurpose) => Promise<Uint8Array | null>;
 }>> {
-    const recoverySecret = tweetnacl.randomBytes(32);
     const content = tweetnacl.box.keyPair();
     const { id } = await db.account.create({
         data: { ...createSignedAccountContentBinding(content.publicKey, tweetnacl.sign.keyPair.fromSeed(recoverySecret)), encryptionMode: "e2ee" },

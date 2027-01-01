@@ -831,6 +831,11 @@ export function registerPrivateBrokerJobRoutes(
         try {
             const result = await readPrivateBrokerShareValue(store, settings, press, admitted.entries[0]!, input.data);
             if (!result.ok) return reply.code(403).send(result);
+            // No standing permission can be withdrawn for a value-only recipient, so that press counts once.
+            if (input.data.recipients.some(recipient => recipient.valueOnly)) {
+                const consumed = await store.consumeJobEntries(admitted.digests, press.operationId, admitted.digest, { exactEntry: true });
+                if (!Array.isArray(consumed)) return reply.code(403).send(consumed ? brokerFailure(consumed.errorCode) : brokerUnavailable());
+            }
             return reply.header('Cache-Control', 'no-store').send({
                 ok: true, result: sealPersonResult(answerKey, press.operationId, result.result),
             });
