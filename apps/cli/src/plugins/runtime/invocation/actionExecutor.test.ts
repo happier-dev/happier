@@ -116,7 +116,7 @@ describe('target action executor', () => {
     await expect(run(effect)).resolves.toMatchObject({ status: 'executed', value: 'ran' });
     expect(requestCurrentIntent).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       action: expect.objectContaining({ policyFingerprint: fingerprintTargetActionPolicy({ ...effect, declaration }) }),
-    }));
+    }), expect.objectContaining({ occurrenceId: effect.occurrenceId }));
     expect(enumerateDeclaration).toHaveBeenCalledTimes(1);
   });
 

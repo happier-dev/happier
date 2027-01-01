@@ -6,6 +6,8 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { createActionExecutor, arePluginMachineMaterializationRefsEqual, MachineServicesDiscoveryResultV1Schema, MachineServicesListResultV1Schema, type MachineMetadataFieldReadV1, type MachineMetadataFieldPortV1,
     PluginEventAutomationSetupResultV1Schema,
     ActionsSettingsV1Schema, setActionApprovalOverride } from '@happier-dev/protocol';
+import { deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { HEALTH_CHECK_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 import { runCheckpointedPluginEventObserverV1, type BackgroundServiceContext } from '@happier-dev/plugin-sdk/background-services';
@@ -53,18 +55,19 @@ it.skipIf(process.platform !== 'linux').each(['e2ee', 'plain'] as const)('%s: re
     await withTempDir('health-registration-', async happyHomeDir => {
         vi.stubEnv('HAPPIER_HOME_DIR', happyHomeDir);
         vi.stubEnv('HAPPIER_ACCOUNT_SETTINGS_MODE', 'never');
-        vi.stubEnv('HAPPIER_ACTIONS_SETTINGS_V1', '');
         reloadConfiguration();
         const refusalBodies: unknown[] = [];
         const adoptionHttpFailures: unknown[] = [];
-        const home = await createDeploymentSocketHome({ serverId, encryptionMode, prepareMachineContent: (key, metadata) => createMachineContentCodec({ encryptionMode: 'e2ee', encryptionKey: key, encryptionVariant: 'dataKey' }).encodeStored(metadata), configureApp(app) {
+        const home = await createDeploymentSocketHome({ serverId, encryptionMode, enrollPqAccount: encryptionMode === 'e2ee',
+            prepareMachineContent: (key, metadata) => createMachineContentCodec({ encryptionMode: 'e2ee', encryptionKey: key, encryptionVariant: 'dataKey' }).encodeStored(metadata), configureApp(app) {
             registerAutomationV3Routes(app);
             registerAutomationEventRoutes(app);
             app.addHook('onSend', async (request, reply, payload) => {
-                if (request.url === '/v3/automations' && reply.statusCode === 400 && typeof payload === 'string') {
+                const isAutomationCreate = request.method === 'POST' && request.routeOptions.url === '/v3/automations';
+                if (isAutomationCreate && reply.statusCode === 400 && typeof payload === 'string') {
                     refusalBodies.push(JSON.parse(payload));
                 }
-                if (request.url !== '/v3/automations' && reply.statusCode >= 400 && typeof payload === 'string') {
+                if (!isAutomationCreate && reply.statusCode >= 400 && typeof payload === 'string') {
                     adoptionHttpFailures.push({ path: request.url, status: reply.statusCode, response: JSON.parse(payload) });
                 }
                 return payload;
@@ -84,7 +87,7 @@ it.skipIf(process.platform !== 'linux').each(['e2ee', 'plain'] as const)('%s: re
             }));
             await mkdir(dirname(configuration.installationIdentityFile), { recursive: true });
             await writeFile(configuration.installationIdentityFile, JSON.stringify({ version: 1, createdAt: Date.now(),
-                installationId: home.installationId, publicKey: Buffer.from(home.keys.publicKey).toString('base64url'),
+                installationId: home.installationId, publicKey: Buffer.from(home.keys.ed25519PublicKey).toString('base64url'),
                 privateKey: Buffer.from(home.keys.secretKey).toString('base64url') }), { mode: 0o600 });
             const credentials = { token: home.token, encryption: home.encryption, credentialProvenance: 'stored_session' as const };
             const origin = { serverIdentityId: home.serverId, machineId: home.machineId };
@@ -289,6 +292,12 @@ else process.exitCode=17;
                     context, source: adapter, mode: 'once', now: () => now }));
                 return { adopted, cycle };
             }
+            // Account enrollment can leave Notices of its own before any Health observation.
+            const noticeScope = { accountId: home.accountId, kind: deriveArtifactStoredKindV1({ kind: ACCOUNT_NOTICE_ARTIFACT_KIND_V1 }) };
+            const existingNotices = await db.artifact.findMany({ where: noticeScope, select: { id: true } });
+            const readHealthNotices = () => db.artifact.findMany({ where: {
+                ...noticeScope, id: { notIn: existingNotices.map(({ id }) => id) },
+            } });
             let observer = startObservation(runtime);
             expect(observer.adopted.readPublicProjection().kind).toBe('initializing');
             await observer.cycle();
@@ -312,7 +321,7 @@ else process.exitCode=17;
                 reporterMaterializationRef: materialization,
             }) })]);
             expect(noticeResults).toEqual([expect.objectContaining({ kind: 'consumed', changed: true })]);
-            const notices = await db.artifact.findMany();
+            const notices = await readHealthNotices();
             expect(notices).toHaveLength(1);
             const healthTrigger = observed?.triggers.find(trigger => trigger.kind === 'pluginEvent');
             if (!healthTrigger || healthTrigger.kind !== 'pluginEvent') throw new Error('Expected registered Health trigger');
@@ -344,7 +353,7 @@ else process.exitCode=17;
             ]) });
             expect(probes).toBe(2);
             expect(noticeResults).toEqual([expect.objectContaining({ kind: 'consumed', changed: true })]);
-            expect(await db.artifact.findMany()).toEqual(notices);
+            expect(await readHealthNotices()).toEqual(notices);
             now += 60_000;
             httpStatus = 200;
             await observer.cycle();
@@ -353,7 +362,7 @@ else process.exitCode=17;
                 expect.objectContaining({ kind: 'consumed', changed: true }),
                 expect.objectContaining({ kind: 'consumed', changed: true }),
             ]);
-            const recoveredNotices = await db.artifact.findMany();
+            const recoveredNotices = await readHealthNotices();
             expect(recoveredNotices).toEqual([expect.objectContaining({ id: notices[0]!.id,
                 headerVersion: notices[0]!.headerVersion + 1 })]);
             expect(await readInventoryHealth()).toMatchObject({ kind: 'available', checks: [

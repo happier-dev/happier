@@ -486,12 +486,12 @@ describe('credentialed Action policy binding before settings bootstrap', () => {
         return snapshot;
       };
       try {
-        const executor = createCliActionExecutorFromCredentials({ credentials, requesterSessionBootstrap: bootstrap,
+        const executor = createCliActionExecutorFromCredentials({ credentials: bootstrap.credentials, requesterSessionBootstrap: bootstrap,
           actionsSettingsProvider: {
             getActionsSettings: () => normalizeActionsSettingsV1(readSnapshot().settings.actionsSettingsV1),
             getAccountSettings: () => readSnapshot().settings,
             getAccountRoleOverrides: () => readAccountRoleOverridesFromSnapshot(readSnapshot()),
-          }, readCredentials: async () => await bootstrap.isCurrent() ? credentials : null,
+          }, readCredentials: async () => await bootstrap.isCurrent() ? bootstrap.credentials : null,
           pluginActionExecutionOwner: 'current_process' });
         const result = await executor.execute('roles.get', { roleId: 'scout' }, { surface: 'cli', authority: 'present_user' });
         expect(result.ok ? { ok: true } : result).toEqual({ ok: true });

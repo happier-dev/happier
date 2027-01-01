@@ -1443,7 +1443,8 @@ it(
                     ? [
                         expect.objectContaining({
                           ok: false,
-                          errorCode: 'credential_scope_denied',
+                          errorCode: 'machine_manage_required',
+                          effectAttempted: false,
                           failureCause: expect.objectContaining({
                             errorCode: 'machine_manage_required',
                           }),
