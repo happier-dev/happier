@@ -277,7 +277,7 @@ function findLinkedHistory(thread: DiscussionRepositoryThreadSnapshot, messageId
 
 const NO_HISTORY_MESSAGES: readonly DiscussionOpenedMessageV1[] = [];
 
-export function selectDiscussionHistory(thread: DiscussionRepositoryThreadSnapshot | undefined, messageId: string | undefined) {
+export function selectDiscussionHistory(thread: DiscussionRepositoryThreadSnapshot | null | undefined, messageId: string | undefined) {
     if (!thread) return { messages: NO_HISTORY_MESSAGES, hasMoreOlder: false, hasMoreNewer: false };
     const linked = findLinkedHistory(thread, messageId);
     const hasMoreNewer = linked !== undefined && linked.newestSeq + 1 < thread.oldestHistorySeq!;
