@@ -1491,6 +1491,13 @@ describe('hosted deployment admission', () => {
             try {
                 const cancellations: string[] = [];
                 const statusReads: string[] = [];
+                const markerReads: string[] = [];
+                let lostCreate: {
+                    pause?: { started: PromiseWithResolvers<void>; finish: PromiseWithResolvers<void> };
+                    operationId?: string;
+                    matches: number;
+                    refuse?: true;
+                } | undefined;
                 let providerStatus: 'unavailable' | 'BUILDING' | 'READY' | 'ERROR' = 'READY';
                 const variableWrites: { key: string; value: string; type: string; target: string[] }[] = [];
                 const vendorVariables = new Map<string, (typeof variableWrites)[number] & { id: string; updatedAt: number }>();
@@ -1567,8 +1574,32 @@ describe('hosted deployment admission', () => {
                             return Response.json({ id: 'dpl_exact', projectId: 'prj_exact', target: 'production',
                                 readyState: providerStatus, aliasAssigned: providerStatus === 'READY' });
                         }
+                        if (pathname === '/v7/deployments') {
+                            expect(init?.method).toBe('GET');
+                            expect(new Headers(init?.headers).get('authorization')).toBe(`Bearer ${brokerPlatformKey}`);
+                            const operationId = address.searchParams.get('meta-happierDeploymentOperationId');
+                            expect(operationId).toBe(lostCreate?.operationId);
+                            expect(address.searchParams.get('projectId')).toBe('prj_exact');
+                            expect(address.searchParams.get('teamId')).toBe('team_exact');
+                            if (!operationId) throw new Error('Expected the admitted operation in the provider query');
+                            markerReads.push(operationId);
+                            return Response.json({ pagination: { next: null }, deployments: Array.from(
+                                { length: lostCreate?.matches ?? 0 }, (_, i) => ({
+                                    uid: i === 0 ? 'dpl_exact' : 'dpl_other', projectId: 'prj_exact',
+                                    meta: { happierDeploymentOperationId: operationId },
+                                }),
+                            ) });
+                        }
                         const response = await provider(url, { ...init, redirect: 'error' });
                         if (pathname !== '/v13/deployments' || init?.method !== 'POST') return response;
+                        if (lostCreate) {
+                            const body = JSON.parse(new TextDecoder().decode(init.body as Uint8Array));
+                            lostCreate.operationId = body.meta?.happierDeploymentOperationId;
+                            if (lostCreate.refuse) return Response.json({ error: { code: 'forbidden' } }, { status: 403 });
+                            lostCreate.pause?.started.resolve();
+                            await lostCreate.pause?.finish.promise;
+                            throw new TypeError('Connection lost after Vercel created the deployment');
+                        }
                         return Response.json({ ...await response.json(), readyState: 'BUILDING', aliasAssigned: false });
                     },
                     resolveProviderAddresses: async () => ['93.184.215.14'],
@@ -2473,6 +2504,90 @@ describe('hosted deployment admission', () => {
                     expect(noAnswer.json()).toMatchObject(refusedRead);
                     expect(noAnswer.body).not.toContain('Build failed');
 
+                    const lostBrokerJobs: unknown[] = [];
+                    async function observeAtBroker(payload: unknown) {
+                        return broker.app.inject({ method: 'POST', url: `${BROKER_JOBS_PATH_V1}?observe=1`,
+                            headers: { authorization: `Bearer ${submitToken}`, 'content-type': 'application/json' },
+                            payload: JSON.stringify(payload) });
+                    }
+
+                    for (const scenario of ['settled', 'unsettled', 'refused'] as const) {
+                        const settlementLost = scenario === 'unsettled';
+                        await page.refresh({ supersede: true });
+                        const admitted = await deployPage();
+                        if (!admitted.ok || !('deploymentId' in admitted)) throw new Error(JSON.stringify(admitted));
+                        const deploymentId = admitted.deploymentId;
+                        const original = jobs.BrokerJobV1Schema.parse(effectRequests.get(`${path}/deploy`)?.brokerJob);
+                        const pause = settlementLost ? { started: Promise.withResolvers<void>(), finish: Promise.withResolvers<void>() } : undefined;
+                        lostCreate = { pause, matches: 1, ...(scenario === 'refused' ? { refuse: true } : {}) };
+                        // Break the database write after the real consume and provider call.
+                        if (settlementLost) await storage.database.exec(`
+                            CREATE FUNCTION lose_deployment_settlement() RETURNS trigger LANGUAGE plpgsql
+                            AS $$ BEGIN RAISE EXCEPTION 'fixture lost the settlement write'; END $$;
+                            CREATE TRIGGER lose_deployment_settlement BEFORE UPDATE OF result ON broker_operation
+                                FOR EACH ROW EXECUTE FUNCTION lose_deployment_settlement();
+                        `);
+                        const ledger = () => storage.database.query<{ result: unknown }>(
+                            'SELECT result FROM broker_operation WHERE operation_id = $1', [deploymentId]);
+                        const beforeCreates = provider.mock.calls.filter(([, init]) => init?.method === 'POST').length;
+                        const worker = startDeploymentWorker();
+                        try {
+                            if (pause) {
+                                await pause.started.promise;
+                                expect((await ledger()).rows).toEqual([{ result: null }]);
+                                const inFlight = await observeAtBroker(original);
+                                expect(inFlight.json()).toMatchObject({ ok: false });
+                                expect(markerReads).not.toContain(deploymentId);
+                                expect((await ledger()).rows).toEqual([{ result: null }]);
+                            }
+                        } finally {
+                            pause?.finish.resolve();
+                            await worker.settled();
+                            await worker.stop();
+                            if (settlementLost) await storage.database.exec('DROP TRIGGER lose_deployment_settlement ON broker_operation');
+                        }
+
+                        expect(lostCreate.operationId).toBe(deploymentId);
+                        const afterLoss = (await ledger()).rows;
+                        if (scenario === 'refused') {
+                            expect(afterLoss).toMatchObject([{ result: { ok: false, errorCode: 'deployment_access_denied' } }]);
+                            expect((await observeAtBroker(original)).statusCode).toBe(403);
+                            expect(markerReads).not.toContain(deploymentId);
+                            lostCreate = undefined;
+                            continue;
+                        }
+                        lostBrokerJobs.push(original);
+                        if (settlementLost) expect(afterLoss).toEqual([{ result: null }]);
+                        else expect(afterLoss).toMatchObject([{ result: { ok: false, errorCode: 'outcome_unknown' } }]);
+                        expect(await db.deployment.findUniqueOrThrow({ where: { id: deploymentId } }))
+                            .toMatchObject({ state: 'outcome_unknown' });
+                        const substituted = await observeAtBroker({ ...original, input: { providerDeploymentId: 'dpl_other' } });
+                        expect(substituted.statusCode).toBe(403);
+                        expect(markerReads).not.toContain(deploymentId);
+
+                        const reopenedAccount = await accountModule.captureLazyActionAccountContext(connection.serverId);
+                        try {
+                            const reopened = appUiActions.createDeploymentActions(reopenedAccount.accountLifetime);
+                            const checkStatus = () => answerOf(reopened.observeReceipt({ environmentId: env.environmentId, deploymentId }));
+                            if (!settlementLost) {
+                                for (const matches of [0, 2]) {
+                                    lostCreate.matches = matches;
+                                    expect.soft(await checkStatus(), `${matches} matching provider deployments`)
+                                        .toMatchObject({ ok: false, errorCode: 'outcome_unknown' });
+                                }
+                                lostCreate.matches = 1;
+                            }
+                            expect.soft(await checkStatus(), settlementLost ? 'claimed without settlement' : 'settled lost response')
+                                .toMatchObject({ ok: true, deploymentId, state: 'succeeded' });
+                            expect.soft(markerReads.filter(id => id === deploymentId)).toHaveLength(settlementLost ? 1 : 3);
+                            expect((await ledger()).rows).toEqual(afterLoss);
+                            expect(provider.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(beforeCreates + 1);
+                        } finally {
+                            reopenedAccount.dispose();
+                            lostCreate = undefined;
+                        }
+                    }
+
                     await page.refresh({ supersede: true });
                     const recovery = await deployPage();
                     if (!recovery.ok) throw new Error(JSON.stringify(recovery));
@@ -2536,6 +2651,11 @@ describe('hosted deployment admission', () => {
                     const readsAtWithdrawal = statusReads.length;
                     expect.soft(await checkStatus(), 'Check status after withdrawing the original entry')
                         .toMatchObject({ ok: false, errorCode: 'broker_credential_withdrawn' });
+                    const readsBeforeWithdrawnLookup = markerReads.length;
+                    for (const lost of lostBrokerJobs) {
+                        expect((await observeAtBroker(lost)).json()).toMatchObject({ ok: false, errorCode: 'broker_credential_withdrawn' });
+                    }
+                    expect(markerReads).toHaveLength(readsBeforeWithdrawnLookup);
                     const refusedLog = await sendBrokerLog(logRequest);
                     expect(refusedLog.json()).toMatchObject({ ok: false, errorCode: 'broker_credential_withdrawn' });
                     expect(refusedLog.body).not.toContain('Build failed');

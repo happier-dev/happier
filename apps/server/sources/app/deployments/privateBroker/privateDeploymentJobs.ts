@@ -13,7 +13,7 @@ import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue'
 import { isPluginError, PluginError } from '@happier-dev/cli-common/plugins/errors';
 import { readDeploymentTargetInspectionV1 } from '@happier-dev/deployments';
 import { bindPlatformDeploymentReceipt } from '@happier-dev/deployments/platform';
-import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionExecuteFailureSchema, isActionOutcomeUnknownErrorCodeV1, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { HOSTED_DEPLOYMENT_SAVED_SECRET_CONSENT_V1, readBrokerSavedSecretConsentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { derivePrivateBrokerOccurrenceIdV1 } from '@happier-dev/protocol/deployments/privateBrokerOccurrenceIdV1';
 import { APPROVAL_REQUEST_CREATE_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
@@ -35,7 +35,6 @@ import {
     DeploymentTargetHostedOptionsResultV1Schema,
 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 
-import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { normalizeScmHostingRepositoryIdentity, sameScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
 import { brokerDigestSchemaV1 } from '@happier-dev/protocol/broker/brokerEntryV1';
 import { BrokerHostedPushAdmissionV1Schema, type BrokerHostedPushApprovalV1, type BrokerHostedPushJobV1 } from '@happier-dev/protocol/plugins/webhooks/privateWebhookBrokerV1';
@@ -44,13 +43,13 @@ import { createRequestAbortSignal } from '@/app/api/utils/createRequestAbortSign
 import type { OutboundIdentityFetch } from '@/app/net/outboundIdentityFetch';
 import { createHostedDeploymentHttp, prepareHostedDeploymentTargetRead, runHostedDeploymentBuildLogs, runHostedDeploymentLifecycle } from '@/app/workers/hostedDeploymentTargetRead';
 import { isPlatformDeploymentTargetKey, platformTargetSupportsRole, readPlatformDeploymentContributionKey, readPlatformDeploymentTarget, runPlatformTargetRole } from '@/app/workers/platformTargetRole';
-import { brokerDeploymentCancelRequestV1, brokerDeploymentEffectAction, brokerDeploymentEffectInputV1, brokerDeploymentEffectResultV1, hostedDeploymentTargetKeyV1, projectHostedDeploymentLifecycleOperands } from '../hostedDeploymentOperationContract';
+import { brokerDeploymentCancelRequestV1, brokerDeploymentEffectAction, brokerDeploymentEffectInputV1, brokerDeploymentEffectResultV1, canObserveHostedDeploymentWithoutProviderId, hostedDeploymentTargetKeyV1, projectHostedDeploymentLifecycleOperands } from '../hostedDeploymentOperationContract';
 import { DeploymentHostedBrokerTargetReadV1Schema } from '@happier-dev/protocol/deployments/deploymentTargetInspectionV1';
 import { lookupHostedNativePreviewCandidates } from '../hostedDeploymentPreviewLookup';
 import { brokerSavedSecretValue, openBrokerEntrySecret, openBrokerStoredEntrySecret, readBrokerEntryWrappingKey, type BrokerEntryKeyring } from './privateBrokerEntrySecret';
 import type { BrokerEntryRow, connectPrivateBrokerStore } from './privateBrokerStore';
 import { admitBrokerPress, computeBrokerPressSignatureDigest, readBrokerSignedPressDigest, verifyBrokerEntryPressSignature } from './privateBrokerJobs';
-import { brokerFailure, brokerUnavailable, runConsumedPrivateBrokerOperation } from './runPrivateBrokerOperation';
+import { brokerFailure, brokerUnavailable, brokerUncertain, runConsumedPrivateBrokerOperation } from './runPrivateBrokerOperation';
 
 const variableSecret = z.string();
 const variablesSyncSuccess = z.strictObject({ ok: z.literal(true), result: DeploymentTargetVariablesSyncResultV1Schema });
@@ -71,6 +70,11 @@ const pushDeploymentTarget = z.strictObject({
 });
 
 const hostedPushEffectOutcome = z.union([brokerDeploymentEffectResultV1, ActionExecuteFailureSchema]);
+function isUncertainDeploymentFailure(failure: z.output<typeof ActionExecuteFailureSchema> | undefined): boolean {
+    return failure !== undefined && failure.effectAttempted !== false
+        && (isActionOutcomeUnknownErrorCodeV1(failure.errorCode) || failure.errorCode === brokerUncertain().errorCode);
+}
+
 const retainedHostedPushEffect = z.strictObject({
     kind: z.literal('hostedDeploymentPush'),
     admission: BrokerHostedPushAdmissionV1Schema,
@@ -149,6 +153,7 @@ export function createPrivateDeploymentPress(store: Awaited<ReturnType<typeof co
         request.body = parsed.data.job;
     }
 
+    const activeCreates = new Set<string>();
     const activeWebhookEffects = new Set<Promise<unknown>>();
     const drainWebhookEffects = () => Promise.allSettled(activeWebhookEffects);
     return { press, personPress, unwrapStop, dispatchWebhook, runHostedPush, readBuildLogs, drainWebhookEffects, supportsWebhookEvent: supportsPrivatePushDeployment };
@@ -275,7 +280,7 @@ export function createPrivateDeploymentPress(store: Awaited<ReturnType<typeof co
         if (!homeId || !address || address.homeId !== homeId || selection.serverId !== homeId) return signerUnavailable();
         const operationId = 'press' in original ? original.press.request.operationId : original.operationId;
         if (selection.deploymentId !== operationId) return signerUnavailable();
-        const accepted = 'press' in original ? await readAcceptedEffect(original, { allowSettled: true })
+        const accepted = 'press' in original ? await readAcceptedEffect(original, 'logs.build')
             : await readHostedPushEffect(operationId, homeId).then(pushed => {
                 const retained = pushed?.retained;
                 const outcome = retained?.outcome;
@@ -359,8 +364,11 @@ export function createPrivateDeploymentPress(store: Awaited<ReturnType<typeof co
         const { row, retained } = pushed;
         const { effect, entryDigest, outcome } = retained;
         if (job.observe || job.cancel) {
-            const providerDeploymentId = outcome?.ok && outcome.result.providerDeploymentId;
-            if (!providerDeploymentId || !outcome?.ok || !isPrivateBrokerEffectPendingV1(outcome.result.state)) {
+            const providerDeploymentId = outcome?.ok && isPrivateBrokerEffectPendingV1(outcome.result.state)
+                ? outcome.result.providerDeploymentId : undefined;
+            if (!providerDeploymentId && (job.cancel || retained.admission.credential.teamCredentialResourceId !== undefined
+                || !canObserveHostedDeploymentWithoutProviderId(effect.target, effect.role)
+                || !isUncertainDeploymentFailure(outcome?.ok === false ? outcome : undefined))) {
                 return reply.code(403).send(brokerUnavailable());
             }
             const [entry] = await store.readEntries([entryDigest]);
@@ -458,6 +466,8 @@ export function createPrivateDeploymentPress(store: Awaited<ReturnType<typeof co
         const secret = await openBrokerStoredEntrySecret(settings, entry.scope, entry.envelope, brokerSavedSecretValue).catch(() => null);
         if (!secret || signal.aborted) return brokerUnavailable();
         const http = createHostedDeploymentHttp(readPlatformDeploymentTarget(target), secret, fetchProvider);
+        const marksOperation = canObserveHostedDeploymentWithoutProviderId(target, role);
+        if (marksOperation) activeCreates.add(operationId);
         try {
             const value = await runPlatformTargetRole(target, role,
                 bindPlatformDeploymentReceipt(operands, { id: operationId, revision: 1, actionOperationId: operationId }),
@@ -467,11 +477,13 @@ export function createPrivateDeploymentPress(store: Awaited<ReturnType<typeof co
             if (!isPluginError(error)) throw error;
             return { ...brokerFailure(error.code), failureCause: projectActionFailureCauseV1(error, 'deployment.hosted.execute'),
                 effectAttempted: error.data.effectAttempted };
+        } finally {
+            if (marksOperation) activeCreates.delete(operationId);
         }
     }
 
     async function observe(job: BrokerJobV1 | BrokerPersonJobV1, reply: FastifyReply, fetchProvider: OutboundIdentityFetch['fetch']) {
-        const accepted = await readAcceptedEffect(job);
+        const accepted = await readAcceptedEffect(job, 'observe');
         if (!accepted.ok) return reply.code(403).send(accepted);
         const [entry] = await store.readEntries([accepted.entryDigest], { exactEntry: accepted.exactEntry });
         if (!entry || entry.withdrawn) return reply.code(403).send(brokerFailure('broker_credential_withdrawn'));
@@ -490,7 +502,7 @@ export function createPrivateDeploymentPress(store: Awaited<ReturnType<typeof co
         if (originalPress.operationId === press.operationId || originalPress.homeId !== press.homeId
             || originalPress.brokerId !== press.brokerId || originalPress.requester.accountId !== press.requester.accountId
             || !sameStrictJsonValue(originalPress.entries, press.entries)) return reply.code(403).send(brokerUnavailable());
-        const accepted = await readAcceptedEffect(original);
+        const accepted = await readAcceptedEffect(original, 'cancel');
         if (!accepted.ok) return reply.code(403).send(accepted);
         const { exactEntry } = accepted;
         const authority = await admitBrokerPress({
@@ -513,7 +525,7 @@ export function createPrivateDeploymentPress(store: Awaited<ReturnType<typeof co
         return reply.code(result.ok ? 200 : 409).send(result);
     }
 
-    async function readAcceptedEffect(job: BrokerJobV1 | BrokerPersonJobV1, { allowSettled = false } = {}) {
+    async function readAcceptedEffect(job: BrokerJobV1 | BrokerPersonJobV1, purpose: 'observe' | 'cancel' | 'logs.build') {
         const { request, signature } = job.press;
         const digest = 'permission' in job
             ? computeBrokerPressSignatureDigest(createBrokerPersonPressSigningInputV1(request, job.permission, job.sealedInput), signature)
@@ -524,8 +536,12 @@ export function createPrivateDeploymentPress(store: Awaited<ReturnType<typeof co
         const outcome = await store.readOutcome(operationId);
         if (!outcome || outcome.digest !== digest) return brokerUnavailable();
         const result = brokerDeploymentEffectResultV1.safeParse(outcome.result);
-        if (!result.success || !result.data.result.providerDeploymentId
-            || (!allowSettled && !isPrivateBrokerEffectPendingV1(result.data.result.state))) return brokerUnavailable();
+        const providerDeploymentId = result.success
+            && (purpose === 'logs.build' || isPrivateBrokerEffectPendingV1(result.data.result.state))
+            ? result.data.result.providerDeploymentId : undefined;
+        const mayRecover = !providerDeploymentId && purpose === 'observe' && !('permission' in job)
+            && (outcome.result === null || isUncertainDeploymentFailure(ActionExecuteFailureSchema.safeParse(outcome.result).data));
+        if (!providerDeploymentId && !mayRecover) return brokerUnavailable();
         // A retained effect follows exactly the admitted press, even after its admission lifetime.
         const operand = 'permission' in job ? await openPrivateBrokerPersonInput(job, settings) : job;
         const input = brokerDeploymentEffectInputV1.safeParse(operand?.input);
@@ -534,8 +550,10 @@ export function createPrivateDeploymentPress(store: Awaited<ReturnType<typeof co
         const principal = effect.operands.credentialPrincipal;
         const exactEntry = principal?.kind === 'account' && principal.target.kind === 'hosted'
             && principal.target.hostedCredential.teamCredentialResourceId !== undefined;
-        return { ok: true as const, effect, operationId, entryDigest: pin.entryDigest, exactEntry,
-            providerDeploymentId: result.data.result.providerDeploymentId };
+        if (!providerDeploymentId && (exactEntry || !canObserveHostedDeploymentWithoutProviderId(effect.target, effect.role))) {
+            return brokerUnavailable();
+        }
+        return { ok: true as const, effect, operationId, entryDigest: pin.entryDigest, exactEntry, providerDeploymentId };
     }
 
     async function runLifecycle(
@@ -545,6 +563,7 @@ export function createPrivateDeploymentPress(store: Awaited<ReturnType<typeof co
         const { effect, operationId, providerDeploymentId } = accepted;
         const secret = await openBrokerStoredEntrySecret(settings, entry.scope, entry.envelope, brokerSavedSecretValue).catch(() => null);
         if (!secret || signal.aborted) return brokerUnavailable();
+        if (!providerDeploymentId && activeCreates.has(operationId)) return brokerUncertain();
         try {
             const result = await runHostedDeploymentLifecycle(effect.target, effect, { id: operationId, revision: 1, actionOperationId: operationId },
                 providerDeploymentId, role, secret, signal, fetchProvider);

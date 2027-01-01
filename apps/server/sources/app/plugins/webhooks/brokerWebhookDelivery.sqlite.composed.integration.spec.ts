@@ -158,21 +158,41 @@ describe("Broker webhook delivery through the App and Home", () => {
         const signer = randomBytes(32);
         const providerToken = 'push-deploy-provider-secret';
         const sha = 'b'.repeat(40);
+        const lostPushSha = 'd'.repeat(40);
         const { publicKey, secretKey: privateKey } = await createXWingDraft11Recipient(randomBytes(32));
         const key = { keyId: 'private-webhook-key', publicKey, privateKey };
         const scope = { v: 1 as const, homeId: SERVER_IDENTITY_ID, brokerId: 'private-broker', accountId: account.id };
         const started = Promise.withResolvers<void>();
         const canComplete = Promise.withResolvers<void>();
+        let loseResponseFor: string | undefined;
         const fetchProvider = vi.fn<typeof fetch>(async (url, init) => {
             expect(new Headers(init?.headers).get('authorization')).toBe(`Bearer ${providerToken}`);
-            const { pathname } = new URL(String(url));
-            if (pathname === '/v13/deployments') {
-                expect(init?.method).toBe('POST');
-                expect(JSON.parse(new TextDecoder().decode(init?.body as Uint8Array))).toMatchObject({
-                    project: 'prj_exact', gitSource: { repoId: '123', sha },
-                });
-                started.resolve();
-                await canComplete.promise;
+            const { pathname, searchParams } = new URL(String(url));
+            if (pathname === '/v7/deployments') {
+                expect(init?.method).toBe('GET');
+                expect(searchParams.get('meta-happierDeploymentOperationId')).toBe(loseResponseFor);
+                expect(searchParams.get('projectId')).toBe('prj_exact');
+                expect(searchParams.get('teamId')).toBe('team_exact');
+                return Response.json({ pagination: { next: null }, deployments: [{
+                    uid: 'dpl_exact', projectId: 'prj_exact', meta: { happierDeploymentOperationId: loseResponseFor },
+                }] });
+            }
+            if (pathname === '/v13/deployments' || pathname === '/v13/deployments/dpl_exact') {
+                if (pathname === '/v13/deployments/dpl_exact') {
+                    expect(init?.method).toBe('GET');
+                } else {
+                    expect(init?.method).toBe('POST');
+                    const body = JSON.parse(new TextDecoder().decode(init?.body as Uint8Array));
+                    expect(body).toMatchObject({
+                        project: 'prj_exact', gitSource: { repoId: '123', sha: loseResponseFor ? lostPushSha : sha },
+                    });
+                    started.resolve();
+                    await canComplete.promise;
+                    if (loseResponseFor) {
+                        expect(body.meta?.happierDeploymentOperationId).toBe(loseResponseFor);
+                        throw new TypeError('Connection lost after Vercel created the push deployment');
+                    }
+                }
                 return Response.json({ id: 'dpl_exact', projectId: 'prj_exact', name: 'backend',
                     target: 'production', readyState: 'READY', aliasAssigned: true, alias: ['backend.vercel.app'] });
             }
@@ -569,6 +589,25 @@ describe("Broker webhook delivery through the App and Home", () => {
                 }
                 expect((await runPush(startedOperationId)).json()).toEqual(deployed.json());
                 expect(fetchProvider).not.toHaveBeenCalled();
+
+                const admittedLostPush = await verifyShared(lostPushSha, [{ permissionId, permissionDigest }]);
+                expect(admittedLostPush.statusCode, admittedLostPush.body).toBe(200);
+                const [lostDeployment] = BrokerWebhookEventResultV1Schema.parse(admittedLostPush.json()).hostedPush ?? [];
+                if (!lostDeployment) throw new Error('Expected the new personal push operation');
+                expect(lostDeployment.environmentId).toBe(personalTarget.environmentId);
+                loseResponseFor = lostDeployment.operationId;
+                const lostResult = await runPush(lostDeployment.operationId);
+                expect(lostResult.json()).toMatchObject({ ok: false, errorCode: 'outcome_unknown' });
+                const callsAfterCreate = fetchProvider.mock.calls.length;
+                const original = { kind: 'deployment.push', operationId: lostDeployment.operationId };
+                const cancelUnknown = await brokerPost(BROKER_JOBS_PATH_V1, { ...original, cancel: true });
+                expect(cancelUnknown.statusCode).toBe(403);
+                expect(fetchProvider.mock.calls).toHaveLength(callsAfterCreate);
+                const observed = await brokerPost(BROKER_JOBS_PATH_V1, { ...original, observe: true });
+                expect(observed.statusCode, observed.body).toBe(200);
+                expect(observed.json()).toMatchObject({ ok: true, result: { providerDeploymentId: 'dpl_exact', state: 'succeeded' } });
+                expect(fetchProvider.mock.calls.slice(callsAfterCreate).filter(([, init]) => init?.method !== 'GET')).toEqual([]);
+                expect(fetchProvider.mock.calls.slice(callsAfterCreate).filter(([url]) => new URL(String(url)).pathname === '/v7/deployments')).toHaveLength(1);
                 return;
             }
             if (variant === 'transient') {

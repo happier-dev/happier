@@ -2,7 +2,6 @@ import { isDeepStrictEqual } from 'node:util';
 import { isPluginError } from '@happier-dev/cli-common/plugins/errors';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { DeploymentReceiptObserveInputV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
-import { VERCEL_DEPLOYMENT_TARGET_KEY_V1 } from '@happier-dev/protocol/deployments/vercelDeploymentIdentityV1';
 import type { z } from 'zod';
 import { DeploymentTargetRoleResultV1Schema } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
 
@@ -13,7 +12,7 @@ import { canAdmitHostedDeployment, canAdmitHostedTeamDeployment, canDeployDeploy
 import { deploymentWriteIsolationLevel, loadDeploymentEnvironmentInTx } from './deploymentEnvironmentService';
 import { readHostedDeploymentReceipt, readHostedDeploymentRoleTargetInTx, readHostedProviderDeploymentId } from './deploymentHostedOperation';
 import { settleRecoveredHostedObservationInTx } from './deploymentService';
-import { observePrivateDeploymentJob } from './hostedDeploymentOperationContract';
+import { canObserveHostedDeploymentWithoutProviderId, observePrivateDeploymentJob } from './hostedDeploymentOperationContract';
 import { isTeamHostedDeploymentEnvironmentInTx } from './deploymentStoredContent';
 import { readDeploymentCredentialCustody } from './privateBroker/submitPrivateBrokerOperation';
 
@@ -98,7 +97,7 @@ export async function observeHostedDeploymentReceipt(accountId: string, authenti
         const job = receipt.brokerJob ?? receipt.brokerPush;
         if (job) return { ...admitted, job };
         if (readDeploymentCredentialCustody() === 'broker') return deploymentFailure('unsupported_action');
-        if (!providerDeploymentId && (receipt.target !== VERCEL_DEPLOYMENT_TARGET_KEY_V1 || receipt.operation.role !== 'deploy')) {
+        if (!providerDeploymentId && !canObserveHostedDeploymentWithoutProviderId(receipt.target, receipt.operation.role)) {
             return { ok: false as const, error: 'outcome_unknown', errorCode: 'outcome_unknown' };
         }
         const credential = await readHostedReceiptCredentialInTx(tx, accountId, input.environmentId, requestId, selected.pin);

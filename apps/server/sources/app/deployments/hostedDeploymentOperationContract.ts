@@ -2,6 +2,7 @@ import { z } from 'zod/mini';
 import { BROKER_JOBS_PATH_V1, BrokerJobV1Schema, type BrokerJobV1 } from '@happier-dev/protocol/broker/brokerJobV1';
 import type { BrokerPersonJobV1 } from '@happier-dev/protocol/broker/brokerPermissionV1';
 import { DeploymentRevisionV1Schema } from '@happier-dev/protocol/deployments/deploymentIdentifiersV1';
+import { VERCEL_DEPLOYMENT_TARGET_KEY_V1 } from '@happier-dev/protocol/deployments/vercelDeploymentIdentityV1';
 import { bindPlatformDeploymentReceipt } from '@happier-dev/deployments/platform';
 
 import {
@@ -37,6 +38,10 @@ export function isDurableBrokerDeploymentAction(actionId: string): boolean {
 }
 
 export const brokerDeploymentEffectResultV1 = z.strictObject({ ok: z.literal(true), result: DeploymentTargetRoleResultV1Schema });
+
+export function canObserveHostedDeploymentWithoutProviderId(target: PlatformDeploymentTargetKey, role: z.output<typeof hostedDeploymentOperationV1>['role']): boolean {
+    return target === VERCEL_DEPLOYMENT_TARGET_KEY_V1 && role === 'deploy';
+}
 
 export function projectHostedDeploymentLifecycleOperands(
     effect: z.output<typeof hostedDeploymentOperationV1>,
