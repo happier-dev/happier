@@ -2338,9 +2338,9 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
         audience: { key: 'audience', icon: rosterSummary.inherited ? 'users' as const : 'lock' as const,
             text: t(rosterSummary.inherited ? 'session.collaboration.discussion.participants.teamCanRead' : 'session.collaboration.discussion.participants.invitedOnly') },
     } : null;
-    const rosterFaces = roster ? <DiscussionRosterFaces roster={roster} serverId={props.scope.serverId} accountActors={participantProfiles.accounts}
+    const rosterFaces = taskShareRef ? null : roster ? <DiscussionRosterFaces roster={roster} serverId={props.scope.serverId} accountActors={participantProfiles.accounts}
         viewerAccountId={props.scope.accountId} accessibilityLabel={rosterFacts?.who.text ?? t('session.collaboration.discussion.participants.title')} />
-        : <DiscussionRosterFaces members={summaryParticipants} serverId={props.scope.serverId} accountActors={participantProfiles.accounts}
+        : summaryParticipants.accountIds.length === 0 ? null : <DiscussionRosterFaces members={summaryParticipants} serverId={props.scope.serverId} accountActors={participantProfiles.accounts}
             viewerAccountId={props.scope.accountId} accessibilityLabel={t('session.collaboration.discussion.participants.title')} />;
     // A phone folds the header into its one navigation band; the way back to the source moves into ⋯.
     const anchorOpen = anchorFact && anchorFact.kind !== 'diffStat' ? anchorFact.onPress : undefined;
@@ -2355,7 +2355,7 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
         meta={[...(rosterFacts ? [rosterFacts.who] : []), ...(anchorFact && anchorFact.kind !== 'diffStat' && !taskTitle ? [{ key: 'anchor', text: anchorFact.text }] : []),
             ...(rosterFacts ? [rosterFacts.audience] : [])]}
         metaLeadingKind="mark"
-        metaLeading={roster || summaryParticipants.accountIds.length > 0 ? rosterFaces : undefined}
+        metaLeading={rosterFaces ?? undefined}
         navigation={{ onBack: closeSurface, includeTopInset: true }}
         actionsFit="compact"
         actions={headerActions}
@@ -2439,7 +2439,7 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
                 actions={headerActions}
                 // Who is in it leads the line (lab T2-A); live presence follows the faces when someone is here.
                 metaLeadingKind="mark"
-                metaLeading={roster || summaryParticipants.accountIds.length > 0 || presenceLabel ? <View style={styles.presenceRow}>
+                metaLeading={rosterFaces || presenceLabel ? <View style={styles.presenceRow}>
                             {rosterFaces}
                             {presenceLabel ? <>
                                 <DiscussionPresenceFaces viewers={presentViewers} stale={presenceStale} />

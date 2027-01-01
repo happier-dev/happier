@@ -108,6 +108,7 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
+const { defaultDiscussionTaskTitleV1 } = await import('@happier-dev/protocol/actions/discussionActionFamily');
 const TASK: TriageEntryRefV1 = {
   source: { pluginId: 'happier.triage', localId: 'internal' },
   kindId: 'task',
@@ -505,7 +506,10 @@ describe('ItemDiscussionThread', () => {
     await flushHookEffects({ cycles: 4 });
     expect(discussionApi.create.mock.calls).toHaveLength(2);
     const [first, retry] = discussionApi.create.mock.calls.map(([request]) => request);
+    // The App shows the Task's own name for this title; the comment's words would name the whole thread.
+    expect(first.title).toBe(defaultDiscussionTaskTitleV1(TASK));
     expect(retry).toMatchObject({
+      title: first.title,
       creationLocalId: first.creationLocalId,
       messageLocalId: first.messageLocalId,
       content: first.content,

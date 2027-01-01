@@ -10,6 +10,7 @@ import { useInboxOtherHomeApprovalDemand } from '@/hooks/inbox/useInboxArtifactS
 import type { InboxView as InboxContentView } from '@/components/inbox/InboxContent';
 import { createInboxItemRoute, readInboxView, resolveInboxItemPageRoute, resolveInboxNoticeOwnPageRoute, type InboxItemDetailContext, type InboxItemFocus } from '@/components/inbox/inboxItemFocus';
 import { findInboxItemForFocus, readInboxItemSelectionKey } from '@/components/inbox/inboxItemNavigation';
+import { AppShellTailContext } from './appShellTail';
 import { PaneLoadingFallback } from '@/components/ui/panels/PaneLoadingFallback';
 import { countInboxMentions, countInboxNeedsYou, countInboxNeedsYouByKind, countInboxUpdates, readInboxNeedsYouSummaryKinds } from '@/components/inbox/inboxCounts';
 import { IconButton } from '@/components/ui/buttons/IconButton';
@@ -344,10 +345,13 @@ const InboxListDetail = React.memo(function InboxListDetail(props: Readonly<{
                         list={props.renderList(layout?.mode === 'split' ? props.select : undefined)} close={props.close} />
                 </>
             )}
+            // One pane of a split, never the page sheet: a page shown in it budgets the pane's width, not the window's.
             detail={props.focusedItem ? (
-                <React.Suspense fallback={<PaneLoadingFallback />}>
-                    <InboxItemDetail focus={props.focusedItem} onClose={props.close} needsYou={props.keyboard.view === 'needs_you'} />
-                </React.Suspense>
+                <AppShellTailContext.Provider value={null}>
+                    <React.Suspense fallback={<PaneLoadingFallback />}>
+                        <InboxItemDetail focus={props.focusedItem} onClose={props.close} needsYou={props.keyboard.view === 'needs_you'} />
+                    </React.Suspense>
+                </AppShellTailContext.Provider>
             ) : null}
         />
     );

@@ -324,7 +324,8 @@ export function useNewDiscussionCreate(
       const content = draft.prepareContent(textContent);
       const title = resolveDiscussionCreationTitle({
         title: draft.title,
-        text: readDiscussionMessagePartsV1(content)
+        // A Task's comments are named after the Task, never after the first thing somebody wrote there.
+        text: anchor?.kind === 'task' ? '' : readDiscussionMessagePartsV1(content)
           .map((part) => (part.t === 'text' ? part.text : ''))
           .join(''),
       }) ?? anchoredTitle;

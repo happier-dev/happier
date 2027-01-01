@@ -5091,7 +5091,7 @@ it('names a Task’s comments after the Task, leads to it and claims no readers 
     const { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } = await import('@happier-dev/protocol/tasks/entryRefV1');
     const { defaultDiscussionTaskTitleV1 } = await import('@happier-dev/protocol/actions/discussionActionFamily');
     const { TaskResourcesListResponseV1Schema } = await import('@happier-dev/protocol/actions/internalTaskActions');
-    const { formatDiscussionRosterLine } = await import('./DiscussionParticipantsPopover');
+    const { DiscussionRosterFaces, formatDiscussionRosterLine } = await import('./DiscussionParticipantsPopover');
     const { t } = await import('@/text');
     const entry = { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('fence') };
     expect((await client.create({ creationLocalId: 'fence', messageLocalId: 'fence-root', title: defaultDiscussionTaskTitleV1(entry),
@@ -5124,6 +5124,10 @@ it('names a Task’s comments after the Task, leads to it and claims no readers 
         const header = screen.getTextContent(screen.findHostByTestId('session-discussion-header')!);
         expect(header).not.toContain(formatDiscussionRosterLine({ peopleCount: 1, agentCount: 0, inherited: false }));
         expect(header).not.toContain(t('session.collaboration.discussion.participants.invitedOnly'));
+        expect(screen.findAllByType(DiscussionRosterFaces)).toHaveLength(0);
+        // The general title never reaches the tab: the name this page gives it does.
+        const { readDiscussionTitle } = await import('@/sync/ops/discussions/useDiscussionRepositorySnapshot');
+        expect(readDiscussionTitle({ serverId, discussionId: 'committed-thread' })).toBeNull();
     } finally {
         show.mockRestore();
         await screen.unmount();
