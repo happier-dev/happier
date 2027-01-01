@@ -300,7 +300,11 @@ it.each([
         .map(line => line.slice(0, 384));
       throw new Error(JSON.stringify({
         composed, pendingActivationAuthorization, reopen,
-        delivery: queue.data.pending?.map(({ status, requestedAction, deliveryStatus }) => ({ status, requestedAction, deliveryStatus })),
+        delivery: queue.data.pending?.map(row => ({
+          status: row.status,
+          requestedAction: 'requestedAction' in row ? row.requestedAction : undefined,
+          deliveryStatus: 'deliveryStatus' in row ? row.deliveryStatus : undefined,
+        })),
         latestTurnStatus, lastRuntimeIssue, wait: (await readWait())?.status, intent: !!await readIntent(),
         prompts: requests.length,
         vendorReceivedInterruptedInput: requests.some(request => request.prompt.endsWith(interrupted)),

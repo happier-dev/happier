@@ -113,17 +113,23 @@ it.each(['e2ee', 'plain'] as const)('uses the %s guest OpenAI pool for every Wor
     const currentness = AccountEncryptionCurrentnessResponseSchema.parse((await fetchJson<unknown>(
       new URL(ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, baseUrl).href, { headers: { authorization: `Bearer ${account.auth.token}` } },
     )).data);
-    const material = resolveCliAccountScopedCryptoMaterial(account.credentials);
-    if (currentness.mode !== guestMode || (guestMode === 'e2ee' && !material)) throw new Error('Unexpected guest Account mode or content material');
+    if (currentness.mode !== guestMode) throw new Error('Unexpected guest Account mode');
     const ref = { service, accountId: profileId };
     const metadata = { scopes: [] as string[] };
     const authenticationModeId = 'api-key';
     const payload = projectQualifiedConnectedAccountCredentialPlaintextV1({ ref, authenticationModeId, metadata,
       payload: { v: 1, values: { token: key } }, now: Date.now() });
-    const content = sealQualifiedConnectedAccountContentEnvelope({
-      writePolicy: admitAccountWritePolicy({ mode: currentness.mode, accountScopedWriteV2At: currentness.accountScopedWriteV2At ?? null }),
-      kind: 'credential', accountMode: currentness.mode, material: material ?? null, payload, randomBytes,
-    });
+    let content: ReturnType<typeof sealQualifiedConnectedAccountContentEnvelope>;
+    if (currentness.mode === 'plain') {
+      content = sealQualifiedConnectedAccountContentEnvelope({ kind: 'credential', accountMode: 'plain', payload, randomBytes });
+    } else {
+      const material = resolveCliAccountScopedCryptoMaterial(account.credentials);
+      if (!material) throw new Error('Missing guest Account content material');
+      content = sealQualifiedConnectedAccountContentEnvelope({
+        writePolicy: admitAccountWritePolicy({ mode: currentness.mode, accountScopedWriteV2At: currentness.accountScopedWriteV2At ?? null }),
+        kind: 'credential', accountMode: currentness.mode, material, payload, randomBytes,
+      });
+    }
     QualifiedConnectedAccountCredentialMutationSuccessV4Schema.parse(await qualifiedPost(account, 'credential', {
       ref, authenticationModeId, expectedCredentialRevision: null, content, metadata,
     }));

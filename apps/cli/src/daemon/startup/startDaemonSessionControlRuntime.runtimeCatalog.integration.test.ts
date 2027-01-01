@@ -22407,12 +22407,12 @@ describe('startDaemonSessionControlRuntime', () => {
         const selectionFromEnvironment = (environment: Record<string, string> | undefined) =>
             JSON.parse(environment?.[HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY] ?? '[]')[0];
         let shareWithdrawn = false;
-        const launchReplacement: Parameters<typeof spawn.mockImplementationOnce>[0] = async (spawnInput) => {
+        const launchReplacement: Parameters<typeof spawn.mockImplementationOnce>[0] = async (spawnInput): Promise<SpawnSessionResult> => {
             const { options } = spawnInput;
             if (scenario !== 'second move after reattachment') replacements.push(options);
             if (shareWithdrawn) {
                 // The Home-to-launch composition checks the same refusal against real Home admission.
-                return { type: 'error', errorCode: 'session_creation_team_credential_refused',
+                return { type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
                     errorMessage: 'Team credential access removed',
                     errorDetail: { kind: 'session_creation_team_credential_refused',
                         code: 'session_team_credential_binding_rejected', reason: 'access_removed' } };
@@ -23117,7 +23117,7 @@ describe('startDaemonSessionControlRuntime', () => {
                     spawnSession: async () => { throw new Error('The Action must reach the running Session'); },
                     stopSession: async () => false, requestShutdown() {},
                 } });
-                const deps = createCliControlActionDeps({ token: fixtureCredentials.token }, {
+                const deps = createCliControlActionDeps({ token: fixtureCredentials.token, sessionId }, {
                     callMachineAction: ({ machineId, method, request }) => machine.handleRequest({
                         method: `${machineId}:${method}`, params: request,
                         authorization: { kind: 'session.write', sessionId, authority: 'sessionOwner' },

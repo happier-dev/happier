@@ -759,7 +759,7 @@ describe('core e2e: Claude due usage-limit continuation', () => {
         } }),
       })).status).toBe(200);
     }
-    const ids = new Set(messages.map(({ localId }) => localId));
+    const ids = new Set<string>(messages.map(({ localId }) => localId));
     const queue = async () => ((await listPendingQueueV2(query)).data.pending ?? [])
       .filter(row => ids.has(row.localId))
       .map(({ localId, status }) => ({ localId, status }));
@@ -770,7 +770,8 @@ describe('core e2e: Claude due usage-limit continuation', () => {
     let retryTurnId: string | null = null;
     await waitFor(async () => {
       const session = (await readSessionContent(sessionId)).session;
-      if (!session.latestTurnId || session.latestTurnId === refusal || session.latestTurnStatus !== 'in_progress') return false;
+      if (typeof session.latestTurnId !== 'string' || !session.latestTurnId || session.latestTurnId === refusal
+        || session.latestTurnStatus !== 'in_progress') return false;
       if ((await readIntent(sessionId))?.status !== 'resumed_awaiting_proof'
         || (await promptsEndingWith(USAGE_LIMIT_CONTINUATION_RESUME_PROMPT)).length !== 1) return false;
       retryTurnId = session.latestTurnId;

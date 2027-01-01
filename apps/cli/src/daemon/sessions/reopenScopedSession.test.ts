@@ -15,7 +15,7 @@ import { projectRequesterRolesV1, readRequesterRoleSourcesV1 } from '@happier-de
 import { RoleArtifactV1Schema } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { SessionCreationKeyV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
-import { readSessionMessageCollectV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { createPlainSessionOwnerMetadataEnvelopeV1, readSessionMessageCollectV1, SessionOwnerMetadataV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { PendingRequestedActionV1Schema } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { readSessionWorkCapacityV1 } from '@happier-dev/protocol/sessions/work/workCapacityV1';
 import { resolveSessionBirthSettingsV1 } from '@happier-dev/protocol/teams/managedDefaults';
@@ -393,9 +393,11 @@ describe('reopening a stopped Session of another person', () => {
     })).toMatchObject({ type: 'error',
       errorDetail: { code: 'connected_account_session_binding_unavailable' } });
     answer = () => detail({
-      ownerMetadata: { t: 'plain', v: { v: 1, connectedServices: { v: 2, bindingsByServiceId: {
-        [serviceId]: { source: 'connected', selection: 'group', groupId: 'pool', appliedProfileId: 'present-account' },
-      } } } },
+      ownerMetadata: createPlainSessionOwnerMetadataEnvelopeV1(SessionOwnerMetadataV1Schema.parse({
+        v: 1, connectedServices: { connectedServices: { v: 2, bindingsByServiceId: {
+          [serviceId]: { source: 'connected', selection: 'group', groupId: 'pool', appliedProfileId: 'present-account' },
+        } } },
+      })),
       pendingActivationAuthorization: { status: 'waiting', requestId: 'waiting-message', requestedAt: 5,
       admittedTarget: { homeId: 'home', accountId: 'guest', sessionId, machineId: 'machine', installationId } } });
     await (await machine()).reconnect();

@@ -207,22 +207,22 @@ describe('refreshQualifiedConnectedAccount', () => {
   ] as const)('settles $provider rotation and Disconnect with the admitted bundled runtime', async ({ provider, tokenUrl, remoteStatus }) => {
     const harness = await createHarness(undefined, undefined, undefined, provider);
     const ref = harness.credentialSnapshot.ref;
-    const request = vi.fn(async (input: URL | string | Request, init?: RequestInit) => {
+    const request = vi.fn(async (input: URL | string | Request, init?: ConstructorParameters<typeof Request>[1]) => {
       const url = String(input);
+      const outbound = new Request(url, init);
+      const form = new URLSearchParams(await outbound.text());
       if (url === tokenUrl) {
-        const fields = new URLSearchParams(await new Response(init?.body).text());
-        expect(fields.get('refresh_token')).toBe('refresh-old');
-        expect(fields.has('client_secret')).toBe(false);
+        expect(form.get('refresh_token')).toBe('refresh-old');
+        expect(form.has('client_secret')).toBe(false);
         return Response.json({ token_type: 'Bearer', access_token: 'access-new', refresh_token: 'refresh-new', expires_in: 3600,
           ...(provider === 'boat' ? { scope: 'account.read sandbox.read' } : {}) });
       }
-      const form = new URLSearchParams(await new Request(url, init).text());
       if (provider === 'boat') {
         expect(url).toBe('https://boat.dev/api/boat/oauth2/revoke');
         expect(form.get('token')).toBe('refresh-new');
       } else {
         expect(url).toBe('https://cloud.digitalocean.com/v1/oauth/revoke');
-        expect(new Headers(init?.headers).get('authorization')).toBe('Bearer access-new');
+        expect(outbound.headers.get('authorization')).toBe('Bearer access-new');
         expect(form.get('token')).toBe('access-new');
       }
       return Response.json({});

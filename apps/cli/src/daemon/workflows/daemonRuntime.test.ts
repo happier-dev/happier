@@ -2127,7 +2127,7 @@ describe('production daemon detached Workflow admission', () => {
     // Another person's Run without a sign-in still asks for its own Agent home; a chosen sign-in brings one.
     const runBindings = bobWorkflow ? { v: 2 as const, bindingsByServiceId: {} } : pool;
     let materializations = 0;
-    const fetchFixture: typeof fetch = async (url, options) => {
+    const fetchFixture: typeof fetchInstalledHome = async (url, options) => {
       const path = new URL(String(url)).pathname;
       if (path === '/session-activity-changed') return Response.json(SessionActivityChangedResponseSchema.parse({ ok: true }));
       if (path === '/connected-service-run/materialize') {
