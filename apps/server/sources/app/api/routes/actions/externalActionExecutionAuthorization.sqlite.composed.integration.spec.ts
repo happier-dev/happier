@@ -31261,6 +31261,32 @@ describe("external Action execution authorization", () => {
         }
     });
 
+    it("never lets a sign-in made for another person's computer approve on the person's own computer", async () => {
+        const fixture = await createFixture({ qualifiedPat: false });
+        const { app } = await createApp(fixture.team.id);
+        try {
+            const person = await auth.createToken(fixture.account.id, undefined, { signIn: 'new', kind: 'account', authority: 'present_user' });
+            const made = await app.inject({ method: 'POST', url: ACCOUNT_SIGN_INS_OTHER_COMPUTER_HTTP_PATH_V1,
+                headers: { authorization: `Bearer ${person}` }, payload: { machineId: 'their-computer' } });
+            expect(made.statusCode, made.body).toBe(200);
+            const serverHttpBaseUrl = await app.listen({ port: 0, host: '127.0.0.1' });
+            // What the receiving computer asks the Home before it runs anything.
+            const maySpend = async (token: string, decision: 'approve' | 'reject') => {
+                const issued = await app.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1('approval.request.decide'),
+                    headers: { authorization: `Bearer ${token}` }, payload: { v: 1, machineId: fixture.machine.id, envelope: {
+                        ...fixture.envelope, requestId: crypto.randomUUID(), input: { artifactId: 'request', decision } } } });
+                if (issued.statusCode !== 200) return { mint: issued.statusCode };
+                const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(issued.json());
+                return await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => verifyExternalActionExecutionAuthorizationCurrent({
+                    authorization, effectActionId: 'approval.request.decide', target: authorization.binding.target,
+                    privateKey: fixture.keyPair.secretKey, installationId: fixture.machine.installationId!, serverHttpBaseUrl }))
+                    .catch((error: unknown) => error);
+            };
+            expect({ own: await maySpend(person, 'approve'), withdrawn: await maySpend(made.json().token, 'reject'),
+                approved: await maySpend(made.json().token, 'approve') }).toEqual({ own: true, withdrawn: true, approved: { mint: 403 } });
+        } finally { await app.close(); }
+    });
+
     it("admits a signed decision proof only when the current credential retains approve", async () => {
         const fixture = await createFixture({ qualifiedPat: true });
         const { app } = await createApp(fixture.team.id);

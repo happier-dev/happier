@@ -29,7 +29,7 @@ import { narrowCredentialAuthority } from '@happier-dev/protocol/actions/invocat
 import { isWorkspaceSyncRelationshipWriteActionId, SESSION_TURN_CANCEL_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { readWorkspaceSyncCopyRetirementReceiptV1 } from '@happier-dev/protocol/actions/specs/projectWorkersActionIdsV1';
 import { SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS, parseSocketRpcAuthorizationContext, isAttachedRunObservationSessionRpc, isSocketRpcSessionAuthorizationNamespace, resolveSocketRpcSessionAuthorization, type SocketRpcAuthorizationContext, type SocketRpcSessionWriteClassificationV1, type SocketRpcCurrentSessionPresentationOriginAuthorizationContext, type SessionPermissionDecisionAuthenticationV1 } from '@happier-dev/protocol/socketRpc';
-import { AuthTokenAuthenticationEvidenceSnapshotV1Schema } from '@happier-dev/protocol/auth/authToken';
+import { AuthTokenAuthenticationEvidenceSnapshotV1Schema, OtherComputerSignInV1Schema } from '@happier-dev/protocol/auth/authToken';
 import { WORKFLOW_RUN_REVISION_DAEMON_RPC_METHOD_V1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { AUTOMATION_REPLY_HANDOFF_DAEMON_RPC_METHOD_V1 } from '@happier-dev/protocol/automations/event';
 import { CURRENT_SESSION_PRESENTATION_BIND_RPC_METHOD, CURRENT_SESSION_PRESENTATION_UNBIND_RPC_METHOD } from '@happier-dev/protocol/sessions/presentation/currentSessionPresentationV1';
@@ -2374,6 +2374,14 @@ export function registerSocketRpcHandlers(params: Readonly<{
             const machinePrefix = appClientContinuation ? null : readMachineIdPrefix(method);
             let structuredMessageRouting: StructuredMessageActionRoutingV1 | undefined;
             const machineRpcMethod = machinePrefix ? method.slice(method.indexOf(':') + 1) : null;
+            // A sign-in made for another person's computer can write an approved Ask itself, so it may have one run
+            // only on the computer it was made for. Deciding needs the present person above.
+            const madeForComputer = machineRpcMethod === RPC_METHODS.APPROVAL_REQUEST_REPLAY_APPROVED
+                ? OtherComputerSignInV1Schema.safeParse(readSocketData(params.socket).authOtherComputer).data : undefined;
+            if (madeForComputer && madeForComputer.machineId !== machinePrefix) {
+                callback?.(buildForbiddenRpcResponse('present_user_required'));
+                return;
+            }
             if (machinePrefix && (machineRpcMethod === RPC_METHODS.DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_EXECUTE
                 || machineRpcMethod === RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_OPEN)) {
                 const supplied = (data as { structuredMessageRouting?: unknown }).structuredMessageRouting;
