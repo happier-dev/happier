@@ -1,5 +1,6 @@
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
+import { satisfies } from 'semver';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import type { ProjectPackageManagerVersionV1, ProjectDefinitionDetectionV1, ProjectDevcontainerSelectionV1, ProjectToolchainSelectionV1, ProjectExecutionInputV1, ProjectNativeRefV1 } from '@happier-dev/protocol/workspaces/projectSetup/projectManifestV1';
 import type { PluginProjectNativeCommandResultV1 } from '@happier-dev/plugin-sdk';
@@ -444,6 +445,11 @@ async function resolveSelectedNativeCommand(intent: NativeCommandIntent, io: Pro
             environmentOverlay = { ...environmentOverlay, FLOX_SHELL: '/bin/bash' };
         } else args = [...(executable.args ?? []), ...args];
         if (executable.environmentOverlay) environmentOverlay = { ...executable.environmentOverlay, ...environmentOverlay };
+        // Yarn Classic accepts Yarn 0/1 pins. Its 1.22.21+ switch allows running newer-pinned scripts with the installed Classic runtime.
+        if (tool === 'yarn' && packageManagerVersion && !/^[01]\./u.test(packageManagerVersion.requestedVersion)
+            && installedVersion && satisfies(installedVersion, '^1.22.21')) {
+            environmentOverlay = { ...environmentOverlay, SKIP_YARN_COREPACK_CHECK: '1' };
+        }
         return { kind: 'resolved', command: executable.executablePath, args, cwd, reviewInputs,
             ...(packageManagerVersion ? { packageManagerVersion } : {}), toolchain: { tool, ...(executable.version ? { version: executable.version } : {}) },
             reviewInvocation: { args: floxService ? args.slice(executable.args?.length ?? 0) : intent.args,
