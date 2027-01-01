@@ -636,8 +636,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.analytics-views.actions.read'
     | 'plugins.analytics-views.actions.read-series'
     | 'plugins.analytics-views.actions.update'
-    | 'plugins.analytics-views.failure.database_connection_wrong_installation'
-    | 'plugins.analytics-views.failure.database_connection_wrong_machine'
     | 'plugins.analytics-views.widget.description'
     | 'plugins.analyticsViews.category.direct'
     | 'plugins.analyticsViews.page.asOf'
@@ -648,7 +646,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.analyticsViews.page.choose'
     | 'plugins.analyticsViews.page.collectorElsewhere'
     | 'plugins.analyticsViews.page.databaseQuery'
-    | 'plugins.analyticsViews.page.databaseUnavailable'
     | 'plugins.analyticsViews.page.deprecatedQuery'
     | 'plugins.analyticsViews.page.draftQuery'
     | 'plugins.analyticsViews.page.editChart'
@@ -13542,8 +13539,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.analytics-views.actions.read",
   "plugins.analytics-views.actions.read-series",
   "plugins.analytics-views.actions.update",
-  "plugins.analytics-views.failure.database_connection_wrong_installation",
-  "plugins.analytics-views.failure.database_connection_wrong_machine",
   "plugins.analytics-views.widget.description",
   "plugins.analyticsViews.category.direct",
   "plugins.analyticsViews.page.asOf",
@@ -13554,7 +13549,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.analyticsViews.page.choose",
   "plugins.analyticsViews.page.collectorElsewhere",
   "plugins.analyticsViews.page.databaseQuery",
-  "plugins.analyticsViews.page.databaseUnavailable",
   "plugins.analyticsViews.page.deprecatedQuery",
   "plugins.analyticsViews.page.draftQuery",
   "plugins.analyticsViews.page.editChart",
