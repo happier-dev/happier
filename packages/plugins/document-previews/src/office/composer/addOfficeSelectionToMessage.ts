@@ -71,7 +71,9 @@ export async function addOfficeSelectionToMessage(
     const { source, sha256, place } = selection.address;
     const key = computeSha256HexDigest(createCanonicalJsonSigningInput([source, sha256, place]));
     const attachment = authorSelection(selection, key);
-    if (!composer) {
+    const read = composer && await host.readComposer(composer);
+    // A file alone in its own tab has no message on the screen: they choose where it goes, as from a Project's files.
+    if (!composer || !read || (read.status === 'unavailable' && read.reason === 'scopeClosed')) {
         const update = host.updateEntityDragDrop;
         if (!update) return { status: 'composerUnavailable' } as const;
         const mountId = `office-selection:${key}`;
@@ -85,7 +87,6 @@ export async function addOfficeSelectionToMessage(
             await update({ kind: 'unmount', mountId }).catch(() => undefined);
         }
     }
-    const read = await host.readComposer(composer);
     if (read.status !== 'ready') return read;
 
     const result = await host.applyComposer(composer, {

@@ -38,6 +38,27 @@ test('uses the chooser from Project Files even while another Session is focused'
     }));
 });
 
+test('uses the chooser when the Session of a file has no message on the screen', async () => {
+    const ref = { kind: 'session' as const, sessionId: 'session' };
+    const selection: OfficeSelectionAttachmentValue = {
+        address: { v: 1, source: { kind: 'workspaceFile', workspaceId: 'riverbank', machineId: 'machine', path: 'letter.docx' },
+            sha256: 'a'.repeat(64), place: { format: 'docx', paragraph: 2, text: 'Dear shops' }, label: 'The second paragraph' },
+        cells: [], outline: [],
+    };
+    const applyComposer = vi.fn<PluginUiHostApi['applyComposer']>();
+    const host = {
+        activeComposer: async () => null,
+        readComposer: async () => ({ status: 'unavailable' as const, reason: 'scopeClosed' as const, requestId: 'read' }),
+        applyComposer,
+        focusComposer: vi.fn<PluginUiHostApi['focusComposer']>(),
+        updateEntityDragDrop: vi.fn<PluginUiHostApi['updateEntityDragDrop']>(async command =>
+            command.kind === 'mentionInComposer' ? { accepted: true, outcome: { status: 'applied' } } : { accepted: true }),
+    };
+
+    await expect(addOfficeSelectionToMessage(host, selection, ref)).resolves.toEqual({ status: 'applied' });
+    expect(applyComposer).not.toHaveBeenCalled();
+});
+
 test('addresses two places independently and reopens the remaining sent attachment with its label and address', async ({ onTestFinished }) => {
     const kit = await createPluginTestkit({ manifest, module: { activate } });
     onTestFinished(() => kit.dispose());
