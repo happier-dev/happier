@@ -6,7 +6,7 @@ import { DeploymentTargetRoleInputProtocolSchemasV1 as inputs, DeploymentTargetR
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { isObject } from '../connectedAccounts/probe.js';
 import { failure, refuseCloudflareRole, request, requestTeardownResource, type CloudflareAccountIo, type DeploymentContext } from './deploymentHttp.js';
-import { findPagesPreviewDeployment, observePagesDeployment, pagesDeploymentResult } from './pages.js';
+import { findPagesPreviewDeployment, observePagesDeployment, pagesDeploymentResult, pagesUploadOperationMessage } from './pages.js';
 import { pagesCommon, pagesIo } from './pagesPrepare.js';
 import { cloudflareRoleSchema, pagesBranch, type CloudflareRoleInput, type PagesSelection } from './targetSelection.js';
 
@@ -28,6 +28,9 @@ export async function createPagesDeployment(input: CloudflareRoleInput<Deploymen
   form.set('branch', branch);
   // Git builds branch HEAD; commit_hash only labels the deployment. Uploads
   // contain the exact reviewed checkout and can truthfully carry that label.
+  if (input.sourceMethod === 'upload') {
+    form.set('commit_message', pagesUploadOperationMessage(input.actionOperationId));
+  }
   if (input.sourceMethod === 'upload' && source.kind === 'repository') {
     form.set('commit_hash', source.sha);
     form.set('commit_dirty', 'false');

@@ -220,7 +220,7 @@ function deploymentId(input: DeploymentTargetObserveInputV1): string {
 
 async function observe(input: DeploymentTargetObserveInputV1, context: RailwayAccountIo): Promise<DeploymentTargetRoleResultV1> {
   if (input.operation === 'teardown') return removeServiceInstance(input, context, true);
-  if (input.operation === 'rollback' && !input.providerDeploymentId) {
+  if ((input.operation === 'deploy' || input.operation === 'rollback') && !input.providerDeploymentId) {
     return { v: 1, state: 'outcome_unknown', observedAtMs: context.now?.() ?? Date.now() };
   }
   const { environmentId, serviceId, ...project } = readRailwayCoordinates(input);

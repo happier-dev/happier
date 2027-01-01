@@ -177,7 +177,8 @@ async function upload(input: UploadInput, context: PluginInvocationContext) {
   // Scratch custody stays uncommitted: invocation cleanup owns abort on every
   // outcome. commit() would retain an own-server serving release indefinitely.
   const result = await deployVercelFiles({ providerIdentity: input.providerIdentity, providerEnvironment: input.providerEnvironment,
-    projectName: input.preparedNative.projectName, files, ...(sourceIntent.kind === 'repository' ? { sha: sourceIntent.sha } : {}) }, io);
+    projectName: input.preparedNative.projectName, actionOperationId: input.actionOperationId,
+    files, ...(sourceIntent.kind === 'repository' ? { sha: sourceIntent.sha } : {}) }, io);
   return 'code' in result ? result : { ...result, uploadProvenance: {
     sourceManifestFingerprint: source.manifestFingerprint, build: { location: 'provider' as const },
   } };

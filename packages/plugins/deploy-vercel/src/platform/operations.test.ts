@@ -163,6 +163,51 @@ describe('Vercel internal platform producer', () => {
     expect(h.requests).toHaveLength(2);
   });
 
+  it.each(['ready', 'absent', 'duplicate', 'failed'] as const)(
+    'reconciles an accepted Vercel create with a lost answer when the marked deployment is %s', async mode => {
+      const actionOperationId = 'accepted-operation';
+      let sends = 0;
+      let mark: unknown;
+      const http = createPluginHttpFixture({ async request(request) {
+        const url = new URL(request.url);
+        let value: unknown;
+        if (request.method === 'POST' && url.pathname === '/v13/deployments') {
+          sends++;
+          mark = JSON.parse(new TextDecoder().decode(request.body)).meta?.happierDeploymentOperationId;
+          throw new Error('answer was lost');
+        } else if (url.pathname === '/v7/deployments') {
+          expect(url.searchParams.get('teamId')).toBe(project.accountId);
+          expect(url.searchParams.get('projectId')).toBe(project.id);
+          const match = { uid: 'dpl_exact', projectId: project.id, meta: { happierDeploymentOperationId: mark } };
+          const matches = mark === url.searchParams.get('meta-happierDeploymentOperationId') && mode !== 'absent'
+            ? mode === 'duplicate' ? [match, { ...match, uid: 'dpl_duplicate' }] : [match] : [];
+          value = { deployments: [...matches, { uid: 'dpl_legacy', projectId: project.id, meta: {} }],
+            pagination: { next: null } };
+        } else if (url.pathname === '/v13/deployments/dpl_exact') {
+          value = { id: 'dpl_exact', projectId: project.id, target: 'production',
+            ...(mode === 'failed' ? { readyState: 'ERROR', errorCode: 'BUILD_FAILED' } : { readyState: 'READY' }) };
+        } else if (url.pathname === '/v9/projects/prj_exact') {
+          value = mark ? { ...project, targets: { production: {
+            ...serving.targets.production, alias: ['app.vercel.app'], url: 'app-exact.vercel.app',
+          } } } : project;
+        } else {
+          throw new Error(`Unexpected request ${request.url}`);
+        }
+        return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify(value)) };
+      } });
+      const context = { http, signal: new AbortController().signal, now: () => 1000 };
+      const deploy = { ...preparation, sourceIntent: source, actionOperationId };
+      await expect(provider.deployVercelCommit(deploy, context)).resolves.toMatchObject({ code: 'outcome_unknown' });
+      const result = await provider.observeVercelDeployment({ ...deploy }, context);
+      expect(result).toMatchObject(mode === 'ready'
+        ? { state: 'succeeded', providerDeploymentId: 'dpl_exact', urls: ['https://app.vercel.app'] }
+        : mode === 'failed'
+          ? { state: 'failed', providerDeploymentId: 'dpl_exact', failureCause: { nativeErrorCode: 'BUILD_FAILED' } }
+          : { code: 'outcome_unknown' });
+      expect(mark).toBe(actionOperationId);
+      expect(sends).toBe(1);
+    });
+
   it('ends as a plain failure when the traffic read before the create gets no answer', async () => {
     const h = boundary([{ failure: true }]);
     expect(await provider.deployVercelCommit({ ...preparation, sourceIntent: source }, h.context))

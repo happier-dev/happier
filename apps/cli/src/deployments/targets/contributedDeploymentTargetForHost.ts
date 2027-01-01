@@ -60,6 +60,20 @@ import { resolveOwnServerDeploymentIdentityForHost } from './ownServer/paths';
 import { openDeploymentStageLog, readDeploymentStageLogs, type DeploymentStageLogWriter } from './stageLog';
 
 type ContributedReceiptContent = DeploymentPlatformContentV1 | DeploymentProviderTeardownContentV1;
+
+function canRecoverDeploymentId(receipt: DeploymentReceiptDetailV1['deployment']): boolean {
+    return receipt.operation === 'deploy' && receipt.state === 'outcome_unknown';
+}
+
+function canObserveContributedReceipt(receipt: DeploymentReceiptDetailV1['deployment'], content: ContributedReceiptContent): boolean {
+    return receipt.operation === 'teardown' || content.platform.observation.providerDeploymentId !== undefined || canRecoverDeploymentId(receipt);
+}
+
+function matchesObservedDeploymentId(receipt: DeploymentReceiptDetailV1['deployment'], content: ContributedReceiptContent,
+    observedId: string | undefined): boolean {
+    const retainedId = content.platform.observation.providerDeploymentId;
+    return receipt.operation === 'teardown' || observedId === retainedId || (retainedId === undefined && canRecoverDeploymentId(receipt));
+}
 const readContributedReceiptContent = (content: unknown): ContributedReceiptContent => {
     const teardown = DeploymentProviderTeardownContentV1Schema.safeParse(content);
     return teardown.success ? teardown.data : DeploymentPlatformContentV1Schema.parse(content);
@@ -638,8 +652,7 @@ export function createContributedDeploymentTargetForHost(host: Host) {
                 return written.ok ? { ok: true, result: written } : written;
             }
             const observation = readPlatformDeploymentProgress(result.result);
-            if (!observation.success || receipt.deployment.operation !== 'teardown'
-                && observation.data.providerDeploymentId !== content.platform.observation.providerDeploymentId)
+            if (!observation.success || !matchesObservedDeploymentId(receipt.deployment, content, observation.data.providerDeploymentId))
                 return failure('provider_response_invalid');
             const written = await writeObservation(receipt, content, observation.data, context, environmentRevision,
                 controller, { observedTargetLinkRevision: stopping ? expectedTargetLinkRevision : undefined });
@@ -677,8 +690,7 @@ export function createContributedDeploymentTargetForHost(host: Host) {
                     deploymentId: receipt.deployment.id, deploymentRevision: receipt.deployment.revision, state: receipt.deployment.state,
                 } }) };
             }
-            // Without a provider id, the platform's answer to the send may have been lost.
-            if (receipt.deployment.operation !== 'teardown' && !content.platform.observation.providerDeploymentId) return failure('outcome_unknown');
+            if (!canObserveContributedReceipt(receipt.deployment, content)) return failure('outcome_unknown');
             return await withRole<HostReviewedChildrenPreparationV1>({ environmentId: request.input.environmentId,
                 targetLinkId: receipt.deployment.targetLinkId, context: request.context }, environment, 'observe', async scope => {
                 // The provider read follows the retained Receipt. The live Link revision is a separate settlement operand.
@@ -801,13 +813,13 @@ export function createContributedDeploymentTargetForHost(host: Host) {
                 preparedPlatform = candidate.content.platform;
             }
             if (!request.context.hostReviewedChild) return refuse('unsupported_action');
-            // A retained running/uncertain operation is observed by its exact provider id, never sent again.
+            // A retained running/uncertain operation is observed, never sent again.
             // A resumed removal had failed, so the provider still holds the resource and gets the request again.
             const role: Role = receipt.deployment.state !== 'queued' && !observed.resumed ? 'observe'
                 : request.actionId === 'deployments.deploy' ? deployRole(deploymentSource?.sourceMethod ?? refuse('deployment_conflict'))
                     : request.actionId === 'deployments.rollback' ? 'rollback'
                         : request.actionId === 'deployments.promote' ? 'promote' : 'teardown';
-            if (role === 'observe' && receipt.deployment.operation !== 'teardown' && !content.platform.observation.providerDeploymentId) return failure('outcome_unknown');
+            if (role === 'observe' && !canObserveContributedReceipt(receipt.deployment, content)) return failure('outcome_unknown');
             return await withRole({ ...request.input, context: request.context }, environment, role, async scope => {
                 const previous = request.actionId === 'deployments.rollback' ? await host.readReceipt({ environmentId: request.input.environmentId,
                     deploymentId: request.input.deploymentId, context: request.context }) : request.actionId === 'deployments.promote'
@@ -926,8 +938,8 @@ export function createContributedDeploymentTargetForHost(host: Host) {
                 const deferred = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result);
                 if (deferred.success) return refuse('action_interactive_review_required');
                 const observation = readPlatformDeploymentProgress(result.result);
-                if (!observation.success || role === 'observe' && receipt!.deployment.operation !== 'teardown'
-                    && observation.data.providerDeploymentId !== content.platform.observation.providerDeploymentId) {
+                if (!observation.success || role === 'observe'
+                    && !matchesObservedDeploymentId(receipt!.deployment, content, observation.data.providerDeploymentId)) {
                     providerEffectObserved = true;
                     transitionAttempted = true;
                     await host.writeTransition({ environmentId: request.input.environmentId, deploymentId: receipt!.deployment.id,
@@ -977,8 +989,7 @@ export function createContributedDeploymentTargetForHost(host: Host) {
                                         } };
                                     }
                                     const latestContent = readContributedReceiptContent(latestReceipt.content);
-                                    if (latestReceipt.deployment.operation !== 'teardown'
-                                        && !latestContent.platform.observation.providerDeploymentId) return failure('outcome_unknown');
+                                    if (!canObserveContributedReceipt(latestReceipt.deployment, latestContent)) return failure('outcome_unknown');
                                     const observeInput = normalizeStrictJsonValue(DeploymentTargetRoleInputSchemasV1.observe.parse({
                                         ...scope.common,
                                         expectedTargetLinkRevision: latestContent.platform.targetLinkRevision,
