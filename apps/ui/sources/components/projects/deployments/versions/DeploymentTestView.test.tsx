@@ -453,6 +453,21 @@ describe('a test with visitors', () => {
         expect(later.getTextContent()).not.toContain(t('visitorVersions.pausedLine'));
     });
 
+    it('compares with the original when only some visitors have the new version so far', async () => {
+        const start = vi.fn<DeploymentVersionActions['start']>(async () => ({ status: 'done' }));
+        const version = createVisitorVersion();
+        const some: DeploymentVersionView = { ...version, test: null, serving: { ...version.serving, test: null,
+            rules: [{ id: 'team', versionId: 'a', kind: 'team', off: false }, { id: 'share', versionId: 'a', kind: 'share', percent: 50, off: false }] } };
+        const sheet = await renderScreen(<modal.module.ModalProvider><></></modal.module.ModalProvider>);
+        const numbers = { ...createVisitorStartNumbers(), loadTraffic: async () => ({ visitorsPerWeek: 7400, goalRate: 3, keepsDays: 180 }) };
+        await act(async () => { void openTestStart({ change, version: some, actions: { start }, counted: true, numbers }); });
+        await sheet.pressByTestIdAsync('visitor-start.start');
+        const [input] = start.mock.calls[0]!;
+        expect(input.ruleId).toBe('share');
+        expect(input.counted?.plan.comparison.versions[0]?.version).toBe('original');
+        expect(input.shares[0]?.versionId).toBe('original');
+    });
+
     it('compares against the version kept for the default rule', async () => {
         const start = vi.fn<DeploymentVersionActions['start']>(async () => ({ status: 'done' }));
         const draft: DeploymentVersionView = { ...four, test: null, serving: {

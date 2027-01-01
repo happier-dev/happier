@@ -33,7 +33,7 @@ import { RoundsApart, roundsApart } from './RoundsApart';
 import { choiceByResults, testDayWords, testDaysRun, testJustBegun, testPaused, testProgressWords, testWeekdayWords, versionsKeptUntil } from './testNow';
 import { fallbackWords, testFallbackId, todayWords } from './testFallback';
 import type { DeploymentTestLink } from './useDeploymentTestLinks';
-import { testVersionChoices } from './testVersionChoices';
+import { comparedVersionChoices, testVersionChoices } from './testVersionChoices';
 import { useNarrowPage } from './useNarrowPage';
 import { useVersionEffect } from './useVersionEffect';
 import { VersionFigure } from './VersionFigure';
@@ -111,9 +111,9 @@ export const DeploymentTestView = React.memo(function DeploymentTestView({ chang
     const planned = test?.state === 'planned';
     const ordinaryId = test ? resolveDeploymentVersionTestRuleV1(version.serving, version.serving.test?.ruleId)?.baselineVersionId : undefined;
     const choices = React.useMemo(() => {
-        if (testVersions) return testVersionChoices(version.choices, testVersions.map(({ version }) => version));
+        if (testVersions) return comparedVersionChoices(version.choices, testVersions);
         if (test && version.serving.test?.id === test.id) {
-            const ordinary = resolveDeploymentVersionTestRuleV1(version.serving, version.serving.test.ruleId)?.baselineVersionId;
+            const ordinary = resolveDeploymentVersionTestRuleV1(version.serving, version.serving.test.ruleId, test.shares)?.baselineVersionId;
             // What people had before the test is today's version, also when another one than the original was on.
             const replaced = test.state !== 'kept' && ordinary !== version.serving.originalVersionId;
             if (ordinary && (awaitingClose || test.countedCloseUnavailable || replaced)) return testVersionChoices(version.choices, [

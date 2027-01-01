@@ -87,9 +87,14 @@ function ordinaryVersionForRule(serving: Pick<DeploymentVersionServingV1, 'origi
 
 export function resolveDeploymentVersionTestRuleV1(serving: Pick<DeploymentVersionServingV1, 'originalVersionId' | 'rules'>,
     ruleId?: string,
+    shares?: readonly Readonly<{ versionId: string }>[],
 ): Readonly<{ ruleId: string; baselineVersionId: string }> | null {
     const rule = ruleId === undefined ? serving.rules[0] : serving.rules.find(rule => rule.id === ruleId);
-    return rule ? { ruleId: rule.id, baselineVersionId: ordinaryVersionForRule(serving, rule) } : null;
+    if (!rule) return null;
+    // A version only some visitors have hasn't replaced the original: a test that holds both compares with the original.
+    const reachesEverybody = rule.kind === 'everyone' || (rule.kind === 'share' && rule.percent === 100);
+    const comparesOriginal = !reachesEverybody && shares?.some(({ versionId }) => versionId === serving.originalVersionId);
+    return { ruleId: rule.id, baselineVersionId: comparesOriginal ? serving.originalVersionId : ordinaryVersionForRule(serving, rule) };
 }
 
 export function resolveDeploymentVersionTestFallbackV1(

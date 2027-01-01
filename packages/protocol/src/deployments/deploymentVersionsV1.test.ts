@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { DeploymentVersionSaveActionInputV1Schema, DeploymentVersionSaveInputV1Schema, decideDeploymentVersionV1, projectDeploymentVersionAudiencesV1, resolveDeploymentVersionTestFallbackV1, type DeploymentVersionServingV1 } from './deploymentVersionsV1.js';
+import { DeploymentVersionSaveActionInputV1Schema, DeploymentVersionSaveInputV1Schema, decideDeploymentVersionV1, projectDeploymentVersionAudiencesV1, resolveDeploymentVersionTestFallbackV1, resolveDeploymentVersionTestRuleV1, type DeploymentVersionServingV1 } from './deploymentVersionsV1.js';
 
 it('accepts one exact Domain or deployment reference per origin in the Action and Home request', () => {
     const input = { serverId: 'home', environmentId: 'environment', key: 'page', expectedRevision: null, keepOnPurpose: true };
@@ -54,6 +54,17 @@ it('keeps admitted visitors until the result date, then serves the original if n
     const stopped = { ...row, serving: { ...serving, rules: serving.rules.map(rule => ({ ...rule, off: true })),
         test: { ...serving.test!, state: 'stopped' as const, endedAtMs: 8 } } };
     expect(decideDeploymentVersionV1(stopped, returning, 9)).toMatchObject({ key: row.key, revision: row.revision, versionId: 'a', reason: 'off' });
+});
+
+it.each([
+    { reaches: 'some visitors', rule: { kind: 'share' as const, percent: 50 }, tested: ['new', 'today'], baseline: 'today' },
+    { reaches: 'a group', rule: { kind: 'team' as const }, tested: ['today', 'new'], baseline: 'today' },
+    { reaches: 'some visitors, without the original in the test', rule: { kind: 'share' as const, percent: 50 }, tested: ['new', 'other'], baseline: 'new' },
+    { reaches: 'all visitors by share', rule: { kind: 'share' as const, percent: 100 }, tested: ['today', 'new'], baseline: 'new' },
+    { reaches: 'everybody', rule: { kind: 'everyone' as const }, tested: ['today', 'new'], baseline: 'new' },
+])('compares a test with $baseline when its rule reaches $reaches', ({ rule, tested, baseline }) => {
+    const serving = { originalVersionId: 'today', rules: [{ id: 'rollout', versionId: 'new', off: false, ...rule }] };
+    expect(resolveDeploymentVersionTestRuleV1(serving, 'rollout', tested.map(versionId => ({ versionId })))).toEqual({ ruleId: 'rollout', baselineVersionId: baseline });
 });
 
 it('counts only rules that serve a change, on or off', () => {

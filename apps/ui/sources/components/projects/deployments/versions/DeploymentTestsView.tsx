@@ -23,6 +23,7 @@ import { DoneTestRow, ReadyTestCard, RunningTestCard, WaitingTestCard } from './
 import { todayWords } from './testFallback';
 import { testPaused, testProgressWords, testWaits, versionsKeptUntil } from './testNow';
 import { TestRow } from './TestRow';
+import { comparedVersionChoices } from './testVersionChoices';
 import { useDeploymentTestReadings, type DeploymentTestReadSource } from './useDeploymentTestReadings';
 import { VersionsEmpty } from './VersionsEmpty';
 import { changeTitle, versionLetter, versionTestRuns, versionValueWords } from './versionWords';
@@ -124,8 +125,10 @@ export const DeploymentTestsView = React.memo(function DeploymentTestsView({ ent
     for (const entry of found) groups[deploymentTestGroup(entry.version)].push(entry);
     const { waits, running, planned, done } = groups;
     const people = [...new Set(entries.flatMap(({ version }) => version.changedByName ?? []))].sort((a, b) => a.localeCompare(b));
-    const partsOf = ({ change, version }: DeploymentTestEntry) => {
+    const partsOf = ({ change, version: saved }: DeploymentTestEntry) => {
         const reading = (readings ?? liveReadings)[change.key] ?? null;
+        const choices = reading ? comparedVersionChoices(saved.choices, reading.comparison.versions) : saved.choices;
+        const version = choices === saved.choices ? saved : { ...saved, choices };
         return { change, version, reading, ...describeDeploymentTest(version, reading, nowMs, many), onOpen };
     };
     const waiting = waits.filter(({ version }) => version.test?.state !== 'draft');

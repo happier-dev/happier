@@ -640,7 +640,7 @@ async function writeDeploymentVersionChangeInTx(tx: Tx, actor: string, authentic
             if (refusal) return refusal;
             preparedContent = { content: reference };
         }
-        const baseline = resolveDeploymentVersionTestRuleV1(serving, test.ruleId)?.baselineVersionId;
+        const baseline = resolveDeploymentVersionTestRuleV1(serving, test.ruleId, test.shares)?.baselineVersionId;
         if (requested.comparison.versions[0]?.version !== baseline
             || requested.comparison.versions.length !== test.shares.length
             || requested.comparison.versions.some(operand =>

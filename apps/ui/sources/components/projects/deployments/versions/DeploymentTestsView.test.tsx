@@ -114,6 +114,20 @@ it('lets someone take the old code out from a finished test', async () => {
     expect(screen.getTextContent()).toContain(`${t('visitorVersions.newVersionsInCode')} ${t('visitorVersions.takeThemOut')}`);
 });
 
+it('names the versions in the list as the test compared them', async () => {
+    const change = createVisitorChanges()[1]!;
+    const version = createVisitorVersion();
+    // A version everybody already had was compared with the original, and it stayed.
+    const had = version.choices.find((choice) => !choice.original)!, original = version.choices.find((choice) => choice.original)!;
+    const done: DeploymentVersionView = { ...version, test: { ...createVisitorTest('kept', version.choices), endedAtMs: VISITOR_VERSIONS_NOW, keptVersionId: had.id } };
+    const page = (first: string, second: string) => <DeploymentTestsView nowMs={VISITOR_VERSIONS_NOW} visible onOpen={() => {}} entries={[{ change, version: done }]}
+        readings={{ [change.key]: createVisitorReading('one-winner', [first, second]) }} />;
+    const screen = await renderScreen(page(had.id, original.id));
+    expect(screen.getTextContent()).toContain(t('visitorVersions.stayedTitle'));
+    await screen.update(page(original.id, had.id));
+    expect(screen.getTextContent()).not.toContain(t('visitorVersions.stayedTitle'));
+});
+
 it('leaves a test the results already closed out of what waits for somebody', async () => {
     const change = createVisitorChanges()[1]!;
     const version = change.environments[0]!;
