@@ -9016,6 +9016,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.sentry.ui.selection.selected'
     | 'plugins.sentry.ui.selectionIdentity'
     | 'plugins.sentry.ui.selectionIdentityRecorded'
+    | 'plugins.sentry.ui.sensitiveRetained'
     | 'plugins.sentry.ui.sensitiveRetained.description'
     | 'plugins.sentry.ui.sentryNow'
     | 'plugins.sentry.ui.shortened'
@@ -10428,6 +10429,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.telemetry.actions.exceptions.get-v1'
     | 'plugins.telemetry.actions.exceptions.list-instances-v1'
     | 'plugins.telemetry.actions.exceptions.scan-v1'
+    | 'plugins.telemetry.actions.funnel.read'
     | 'plugins.telemetry.actions.funnel.set'
     | 'plugins.telemetry.capture.costNotReported'
     | 'plugins.telemetry.capture.endpoints'
@@ -21971,6 +21973,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.sentry.ui.selection.selected",
   "plugins.sentry.ui.selectionIdentity",
   "plugins.sentry.ui.selectionIdentityRecorded",
+  "plugins.sentry.ui.sensitiveRetained",
   "plugins.sentry.ui.sensitiveRetained.description",
   "plugins.sentry.ui.sentryNow",
   "plugins.sentry.ui.shortened",
@@ -23383,6 +23386,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.telemetry.actions.exceptions.get-v1",
   "plugins.telemetry.actions.exceptions.list-instances-v1",
   "plugins.telemetry.actions.exceptions.scan-v1",
+  "plugins.telemetry.actions.funnel.read",
   "plugins.telemetry.actions.funnel.set",
   "plugins.telemetry.capture.costNotReported",
   "plugins.telemetry.capture.endpoints",
