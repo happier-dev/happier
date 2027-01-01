@@ -86,7 +86,7 @@ function usePlanStepAgents(
                 const name = self ? t('shareSheet.you') : profile ? formatAccountDisplayName(profile)
                     : picked?.id === saved.accountId ? picked.name : t('common.unknown');
                 return { ...step, who: { kind: 'person', id: saved.accountId, name, ...(self ? { self } : {}) },
-                    assignment: { kind: 'given', ...(saved.kind === 'person' ? { held: true } : {}) } };
+                    assignment: saved.kind === 'person' ? { kind: 'given', held: true } : { kind: 'given' } };
             }
             const name = titlesBySession.get(saved.sessionId) ?? t('common.unknown');
             return { ...step, who: { kind: 'agent', name, mark: null },
