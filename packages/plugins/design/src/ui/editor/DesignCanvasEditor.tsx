@@ -91,7 +91,7 @@ import {
 import { rasterizeMountedDesignFrame } from '../../render/mountedDesignRender.js';
 import type { DesignTokenModeV1 } from '../../artifacts/designSystemV1.js';
 import { projectDesignSceneTokenModes, resolveDesignFrameModeId, resolveDesignRenderScene, resolveDesignSceneTokens } from '../../render/resolveDesignRenderScene.js';
-import { DesignWorkHistory, designHistoryFrames, type DesignHistoryActions, type DesignHistorySelection } from './DesignWorkHistory.js';
+import { DesignWorkHistory, designHistoryPage, type DesignHistoryActions, type DesignHistorySelection } from './DesignWorkHistory.js';
 import { DesignFramePreview, designPreviewViewport } from '../designPanelCard.js';
 import { designBuildPictureFailureText, errorMessage } from '../designMessages.js';
 import { DesignForm } from '../DesignForm.js';
@@ -620,6 +620,21 @@ function chooseFeedbackAudience(wantsAgent: boolean, canTell: boolean, canCommen
   return canTell && (wantsAgent || !canComment) ? 'agent' : 'discussion';
 }
 
+// Effective styles (class rules + inline) per frame, through the cascade owner; recomputed when the Work changes.
+function designFrameStyles(work: DesignWorkV1) {
+  const cascades = new Map<string, ReadonlyMap<string, Readonly<Record<string, string>>>>();
+  return (frameId: string): DesignStylesOf => {
+    let cascade = cascades.get(frameId);
+    if (!cascade) {
+      const frame = work.frames[frameId];
+      cascade = frame ? inlineDesignCascade(frame) : new Map();
+      cascades.set(frameId, cascade);
+    }
+    const resolved = cascade;
+    return (layerId, layer) => resolved.get(layerId) ?? layer.styles;
+  };
+}
+
 export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   const { work, chrome } = props;
   // A frozen public preview is outside the live room and read-only: decided once here, consumed by every piece below.
@@ -909,20 +924,9 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     [sceneModes, inheritedTokens]);
   const tokensForFrame = useCallback((savedModeId?: string) => tokensForMode(modeForFrame(savedModeId)), [tokensForMode, modeForFrame]);
   const tokens = tokensForMode(modeId);
-  // Effective styles (class rules + inline) per frame, through the cascade owner; recomputed when the Work changes.
-  const stylesOf = useMemo(() => {
-    const cascades = new Map<string, ReadonlyMap<string, Readonly<Record<string, string>>>>();
-    return (frameId: string): DesignStylesOf => {
-      let cascade = cascades.get(frameId);
-      if (!cascade) {
-        const frame = work.frames[frameId];
-        cascade = frame ? inlineDesignCascade(frame) : new Map();
-        cascades.set(frameId, cascade);
-      }
-      const resolved = cascade;
-      return (layerId, layer) => resolved.get(layerId) ?? layer.styles;
-    };
-  }, [work]);
+  const stylesOf = useMemo(() => designFrameStyles(work), [work]);
+  const historicalWork = historical?.preview.work;
+  const historicalStylesOf = useMemo(() => historicalWork && designFrameStyles(historicalWork), [historicalWork]);
   const selectedId = selection[0] ?? null;
   const activeInspectorTab = inspectorTab === 'auto' ? (selectedId ? 'style' : 'tokens') : inspectorTab;
   // The result's level bar reads the frame in view; "All" shows every variant of the screen.
@@ -1469,7 +1473,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   };
 
   const mainPageOpen = props.mainPage != null;
-  const canvasShortcutsCovered = mainPageOpen || improveSetup != null;
+  const canvasShortcutsCovered = mainPageOpen || improveSetup != null || Boolean(historical);
   const playingRef = useRef(playing);
   playingRef.current = playing;
   // ⌘. focus, ⌘+ / ⌘− / ⌘0 zoom, tool keys, Escape and space-to-pan.
@@ -1653,8 +1657,9 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     frameId: exportPlacement.frameId, viewportId: exportPlacement.viewport.id,
     modeId: modeForFrame(work.frames[exportPlacement.frameId]?.modeId),
   } : undefined;
-  const exportWork = historical?.preview.work ?? work;
-  const retainedPlacements = historical ? designHistoryFrames(exportWork, pageId) : undefined;
+  const exportWork = historicalWork ?? work;
+  const historicalPage = useMemo(() => historicalWork && designHistoryPage(historicalWork, pageId), [historicalWork, pageId]);
+  const retainedPlacements = historicalPage?.placements;
   const shownExportPlacement = retainedPlacements
     ? retainedPlacements.find(placement => placement.frameId === activeFrameId) ?? retainedPlacements[0]
     : exportPlacement;
@@ -1690,23 +1695,24 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     if (found?.built) showBuilt(found.built.number, found.built.viewId);
     else if (found) openCommentThread(found);
   };
+  const canEditLayers = editable && !historical;
   const layersBody = (
     <LayersBody
-      libraryPlacements={props.library?.placements}
+      libraryPlacements={historical ? undefined : props.library?.placements}
       comments={comments}
       commentsTab={showComments}
-      onCreatePage={createPage}
+      onCreatePage={canEditLayers ? createPage : undefined}
       openThreadId={thread?.threadId ?? null}
       onOpenThread={openListedThread}
       variant={chrome === 'touch' ? 'sheet' : 'rail'}
-      work={work}
-      pageId={pageId}
-      onPage={viewPage}
+      work={historicalWork ?? work}
+      pageId={historicalPage?.pageId ?? pageId}
+      onPage={historical ? undefined : viewPage}
       tab={showComments ? leftTab : 'layers'}
       onTab={setLeftTab}
-      frameId={activeFrameId ?? placements[0]?.frameId ?? null}
+      frameId={historical ? shownExportPlacement?.frameId ?? null : activeFrameId ?? placements[0]?.frameId ?? null}
       expanded={expanded}
-      onToggle={(id, open) =>
+      onToggle={historical ? undefined : (id, open) =>
         setExpanded((current) => {
           const next = new Set(current);
           if (id.startsWith('frame:')) {
@@ -1723,12 +1729,12 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
           return next;
         })
       }
-      stylesOf={stylesOf}
+      stylesOf={historicalStylesOf ?? stylesOf}
       store={store}
-      agentLayerId={agent?.layerId ?? null}
-      onMoveLayer={editable ? onMoveLayer : undefined}
-      onToggleHidden={editable ? onToggleLayerHidden : undefined}
-      layerActions={editable ? {
+      agentLayerId={historical ? null : agent?.layerId ?? null}
+      onMoveLayer={canEditLayers ? onMoveLayer : undefined}
+      onToggleHidden={canEditLayers ? onToggleLayerHidden : undefined}
+      layerActions={canEditLayers ? {
         // The row's menu acts on the selection, so a row outside it becomes the selection first (as a press would).
         open: (frameId, layerId, viewportId) => {
           if (frameId !== activeFrameRef.current || !store.selection().includes(layerId)) select(frameId, [layerId], viewportId);
@@ -1743,7 +1749,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
         ...(props.library?.save ? { saveToLibrary: (frameId: string, nodeId: string, name: string) =>
           setLibrarySheet(previous => ({ id: (previous?.id ?? 0) + 1, open: true, source: { frameId, nodeId, name } })) } : {}),
       } : undefined}
-      onSelect={(frameId, id, viewportId, additive) => {
+      onSelect={historical ? undefined : (frameId, id, viewportId, additive) => {
         select(frameId, [id], viewportId, additive ? 'toggle' : 'replace');
         const bound = additive ? undefined : designLibrarySelection(work, props.library?.placements ?? [], frameId, id);
         setParameterFocus(bound?.parameterKey
@@ -2313,7 +2319,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
           <DesignShareChoices choices={share} onChosen={() => setSheet(null)} />
         </DesignSheet> : null}
         {sheet === 'history' && props.history ? <DesignSheet label={say('plugins.design.ui.history', 'History')} title={say('plugins.design.ui.versionHistory', 'Version history')} detent="medium" onClose={() => setSheet(null)}>
-          <DesignWorkHistory phone actions={props.history} pageId={pageId} modeId={modeId} previewHost={historyPreviewHost} selected={historical} setSelected={setHistorySelection} onRestored={() => setSheet(null)} />
+          <DesignWorkHistory phone actions={props.history} placements={retainedPlacements} modeId={modeId} previewHost={historyPreviewHost} selected={historical} setSelected={setHistorySelection} onRestored={() => setSheet(null)} />
         </DesignSheet> : null}
       </>
     );
@@ -2324,7 +2330,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
       <b>{say('plugins.design.ui.versionHistory', 'Version history')}</b>
       <button type="button" className="dce-ib" aria-label={say('plugins.design.ui.closeHistory', 'Close History')} onClick={() => setHistoryOpen(false)}><DesignIcon name="x" /></button>
     </div>
-    <DesignWorkHistory actions={props.history} pageId={pageId} modeId={modeId} previewHost={historyPreviewHost} selected={historical} setSelected={setHistorySelection} onRestored={() => setHistoryOpen(false)} />
+    <DesignWorkHistory actions={props.history} placements={retainedPlacements} modeId={modeId} previewHost={historyPreviewHost} selected={historical} setSelected={setHistorySelection} onRestored={() => setHistoryOpen(false)} />
   </div> : null;
   // The versions take the Inspector's rail while they are open; without that rail they float over the canvas.
   const historyInRail = historyBody !== null && showRightRail && !mainPageOpen;
@@ -4217,16 +4223,16 @@ type LayersBodyProps = {
   variant: 'rail' | 'sheet';
   work: DesignWorkV1;
   pageId: string;
-  onPage: (id: string) => void;
+  onPage?: (id: string) => void;
   tab: 'layers' | 'comments';
   onTab: (tab: 'layers' | 'comments') => void;
   frameId: string | null;
   expanded: ReadonlySet<string>;
-  onToggle: (id: string, open: boolean) => void;
+  onToggle?: (id: string, open: boolean) => void;
   stylesOf: (frameId: string) => DesignStylesOf;
   store: DesignCanvasStore;
   agentLayerId: string | null;
-  onSelect: (frameId: string, layerId: string, viewportId: string, additive: boolean) => void;
+  onSelect?: (frameId: string, layerId: string, viewportId: string, additive: boolean) => void;
   onMoveLayer?: (move: DesignLayerMove) => void;
   /** A layer row's eye: `hidden` is the layer's current state; absent when the viewer cannot edit. */
   onToggleHidden?: (frameId: string, layerId: string) => void;
@@ -4292,7 +4298,7 @@ function LayersBody(props: LayersBodyProps) {
             trigger={<><DesignIcon name="pages" size={14} />{page?.title ?? say('plugins.design.ui.page2', 'Page')}<DesignIcon name="chevD" size={12} /></>}>
             {(close) => designPages(work).map(({ id, title }) => (
               <button key={id} type="button" role="menuitemradio" aria-checked={id === props.pageId} className={`dce-mi2${id === props.pageId ? ' on' : ''}`}
-                onClick={() => { close(); props.onPage(id); }}>
+                disabled={!props.onPage} onClick={() => { close(); props.onPage?.(id); }}>
                 <span className="t">{title}</span>
                 {id === props.pageId ? <DesignIcon name="check" size={14} /> : null}
               </button>
@@ -4352,7 +4358,8 @@ function LayersBody(props: LayersBodyProps) {
               key={page.id}
               type="button"
               className={`dce-pg${page.id === props.pageId ? ' on' : ''}`}
-              onClick={() => props.onPage(page.id)}
+              disabled={!props.onPage}
+              onClick={() => props.onPage?.(page.id)}
             >
               <span className="g">
                 <DesignIcon name="pages" />
@@ -4469,7 +4476,7 @@ function LayerRows(props: LayersBodyProps & { query: string }) {
       }
     }
     return out;
-  }, [work, props.pageId, props.expanded, props.frameId, props.query]);
+  }, [work, props.pageId, props.expanded, props.frameId, props.query, props.stylesOf]);
 
   const visible = rows.slice(
     windowRange.start,
@@ -4490,15 +4497,16 @@ function LayerRows(props: LayersBodyProps & { query: string }) {
             key={row.key}
             row={row}
             top={(windowRange.start + index) * rowHeight}
-            store={store}
+            store={props.onSelect ? store : undefined}
             selected={
+              Boolean(props.onSelect) &&
               row.id !== null &&
               selection.includes(row.id) &&
               row.frameId === props.frameId
             }
             agent={row.id !== null && row.id === props.agentLayerId}
             libraryUpdate={behind.has(`${row.frameId}:${row.id}`)}
-            onToggle={() => props.onToggle(row.id ?? row.key, row.expanded)}
+            onToggle={props.onToggle ? () => props.onToggle?.(row.id ?? row.key, row.expanded) : undefined}
             onToggleHidden={props.onToggleHidden && row.id ? () => props.onToggleHidden!(row.frameId, row.id!) : undefined}
             actions={props.layerActions && props.onMoveLayer && row.id ? (() => {
               const { layerActions, onMoveLayer } = props;
@@ -4524,11 +4532,11 @@ function LayerRows(props: LayersBodyProps & { query: string }) {
               };
             })() : undefined}
             move={dragHandlers(index)}
-            onSelect={(additive) => {
+            onSelect={props.onSelect ? (additive) => {
               const layerId = row.id ?? work.frames[row.frameId]?.layerTree.roots[0];
-              if (!row.id && !row.expanded) props.onToggle(row.key, false);
-              if (layerId) props.onSelect(row.frameId, layerId, row.viewportId, additive);
-            }}
+              if (!row.id && !row.expanded) props.onToggle?.(row.key, false);
+              if (layerId) props.onSelect?.(row.frameId, layerId, row.viewportId, additive);
+            } : undefined}
           />
         ))}
       </div>
@@ -4548,12 +4556,12 @@ function LayerRow(props: {
     masked?: true;
   };
   top: number;
-  store: DesignCanvasStore;
+  store?: DesignCanvasStore;
   selected: boolean;
   agent: boolean;
   libraryUpdate?: boolean;
-  onToggle: () => void;
-  onSelect: (additive: boolean) => void;
+  onToggle?: () => void;
+  onSelect?: (additive: boolean) => void;
   /** Hides or shows the row's layer; absent on frame rows and when the viewer cannot edit. */
   onToggleHidden?: () => void;
   actions?: DesignLayerRowActions;
@@ -4564,10 +4572,10 @@ function LayerRow(props: {
   const hovered = useSyncExternalStore(
     useCallback(
       (listener) =>
-        row.id ? store.subscribeHover(row.id, listener) : () => undefined,
+        store && row.id ? store.subscribeHover(row.id, listener) : () => undefined,
       [store, row.id],
     ),
-    () => row.id !== null && store.hover() === row.id,
+    () => row.id !== null && store?.hover() === row.id,
   );
   return (
     <div
@@ -4583,7 +4591,7 @@ function LayerRow(props: {
         right: 0,
         ['--d' as string]: row.depth,
       }}
-      onClick={event => props.onSelect(event.shiftKey)}
+      onClick={props.onSelect && (event => props.onSelect?.(event.shiftKey))}
       onContextMenu={event => {
         // A right-click is the row's own menu, as it is behind ⋯.
         const trigger = event.currentTarget.querySelector<HTMLButtonElement>('.act button');
@@ -4593,9 +4601,9 @@ function LayerRow(props: {
       }}
       draggable={Boolean(props.move)}
       {...props.move}
-      onPointerEnter={() => row.id && store.setHover(row.id)}
+      onPointerEnter={() => row.id && store?.setHover(row.id)}
       onPointerLeave={() =>
-        row.id && store.hover() === row.id && store.setHover(null)
+        row.id && store?.hover() === row.id && store.setHover(null)
       }
     >
       {row.masked ? <i className="lk" role="img" aria-label={say('plugins.design.ui.maskedByTheLayerAbove', 'Masked by the layer above')} /> : null}
@@ -4603,8 +4611,8 @@ function LayerRow(props: {
         className={`car${row.expanded ? ' open' : ''}`}
         onClick={(event) => {
           event.stopPropagation();
-          if (row.expandable) props.onToggle();
-          else props.onSelect(event.shiftKey);
+          if (row.expandable) props.onToggle?.();
+          else props.onSelect?.(event.shiftKey);
         }}
       >
         {row.expandable ? <DesignIcon name="chevR" /> : null}

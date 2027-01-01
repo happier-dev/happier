@@ -3,11 +3,12 @@ import { act, useState, type ComponentProps } from 'react';
 import { createRoot } from 'react-dom/client';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { createPricingWork } from '../../testkit/pricingWork.js';
-import { DesignWorkHistory, type DesignHistoryActions, type DesignHistorySelection } from './DesignWorkHistory.js';
+import { DesignWorkHistory, designHistoryPage, type DesignHistoryActions, type DesignHistorySelection } from './DesignWorkHistory.js';
 
-function History(props: Omit<ComponentProps<typeof DesignWorkHistory>, 'selected' | 'setSelected'>) {
+function History({ pageId, ...props }: Omit<ComponentProps<typeof DesignWorkHistory>, 'selected' | 'setSelected' | 'placements'> & { pageId: string }) {
   const [selected, setSelected] = useState<DesignHistorySelection>();
-  return <DesignWorkHistory {...props} selected={selected} setSelected={setSelected} />;
+  const placements = selected && designHistoryPage(selected.preview.work, pageId).placements;
+  return <DesignWorkHistory {...props} placements={placements} selected={selected} setSelected={setSelected} />;
 }
 
 const retained = {

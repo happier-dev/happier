@@ -10,7 +10,7 @@ import { say } from '../designText.js';
 import type { DesignCanvasEditorProps } from './DesignCanvasEditor.js';
 import type { DesignRenderExports } from './DesignExport.js';
 import { DesignIcon } from './designIcons.js';
-import { designFramePlacements } from './designWorkProjection.js';
+import { designFramePlacements, type DesignFramePlacement } from './designWorkProjection.js';
 
 type RetainedDesignWork = Readonly<{
     preview: DesignPanelPreview;
@@ -35,10 +35,9 @@ export type DesignHistoryActions = Readonly<{
     restore(expectedRevision: ArtifactRevisionV1, bodyVersion: number): Promise<DesignHistoryRestoreResult>;
 }>;
 
-export function DesignWorkHistory({ actions, pageId, modeId, previewHost, phone = false, selected, setSelected, onRestored }: {
+export function DesignWorkHistory({ actions, placements, modeId, previewHost, phone = false, selected, setSelected, onRestored }: {
     actions: DesignHistoryActions;
-    /** The page in view, so a version opens on the same page. */
-    pageId: string;
+    placements: readonly DesignFramePlacement[] | undefined;
     modeId: string | null;
     /** Over the canvas: the version's frames and, beside the rail, what to do with it. */
     previewHost: HTMLElement | null;
@@ -143,7 +142,6 @@ export function DesignWorkHistory({ actions, pageId, modeId, previewHost, phone 
         setFailure(undefined);
     };
     const shown = selected ? history?.versions.find(({ version }) => version === selected.revision.bodyVersion) : undefined;
-    const placements = selected ? designHistoryFrames(selected.preview.work, pageId) : [];
     const restoreButton = <button type="button" className="dce-btn primary" disabled={blocked} onClick={() => void restore()}>
         {say('plugins.design.ui.restoreThisVersion', 'Restore this version')}</button>;
 
@@ -184,7 +182,7 @@ export function DesignWorkHistory({ actions, pageId, modeId, previewHost, phone 
                     {restoreButton}
                 </div>}
                 <div className="dce-history-frames">
-                    {placements.map(({ frameId, title, viewport }) => {
+                    {placements?.map(({ frameId, title, viewport }) => {
                         const height = phone ? 250 : 290;
                         return <figure key={frameId} style={{ width: height * viewport.width / viewport.height }}>
                             <figcaption><b>{title}</b><span>{`${viewport.width} × ${viewport.height}`}</span></figcaption>
@@ -201,8 +199,10 @@ export function DesignWorkHistory({ actions, pageId, modeId, previewHost, phone 
 const initialsOf = (name: string) => name.trim().split(/\s+/u).slice(0, 2).map((word) => [...word][0] ?? '').join('').toUpperCase();
 
 /** The version's frames on the page in view, each once; a page the version does not have yet shows its first one. */
-export function designHistoryFrames(work: DesignWorkV1, pageId: string) {
+export function designHistoryPage(work: DesignWorkV1, pageId: string) {
     const own = designFramePlacements(work, pageId).filter(({ primary }) => primary);
     const first = own.length ? undefined : work.roots.find((id) => id !== pageId);
-    return first === undefined ? own : designFramePlacements(work, first).filter(({ primary }) => primary);
+    return first === undefined
+        ? { pageId, placements: own }
+        : { pageId: first, placements: designFramePlacements(work, first).filter(({ primary }) => primary) };
 }

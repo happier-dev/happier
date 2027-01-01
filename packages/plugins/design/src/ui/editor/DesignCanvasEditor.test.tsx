@@ -734,6 +734,83 @@ describe('DesignCanvasEditor', () => {
     await editor.unmount();
   });
 
+  it('shows the historical Layers tree read-only and returns to the current selection and folders', async () => {
+    const frameId = 'pricing-page';
+    const work = createPricingWork();
+    const tree = importDesignHtml('<section data-name="Copy"><h1>FIRST VERSION</h1><p>Other layer</p></section>');
+    const old: DesignWorkV1 = {
+      ...work,
+      roots: ['pricing'],
+      nodes: {
+        pricing: { ...work.nodes.pricing!, title: 'Original page' },
+        [frameId]: { ...work.nodes[frameId]!, title: 'Original frame' },
+        checkout: work.nodes.checkout!,
+      },
+      frames: { [frameId]: { ...work.frames[frameId]!, layerTree: tree }, checkout: work.frames.checkout! },
+    };
+    const folderId = tree.roots[0]!;
+    const folder = tree.nodes[folderId]!;
+    if (folder.kind !== 'element') throw new Error('Expected a folder');
+    const [headingId] = folder.children;
+    const heading = tree.nodes[headingId!]!;
+    if (heading.kind !== 'element') throw new Error('Expected a heading');
+    work.frames[frameId] = editDesignWorkLayers(old, frameId, [
+      { op: 'set_text', nodeId: heading.children[0]!, text: 'SECOND VERSION' },
+    ], 2).work.frames[frameId]!;
+    work.nodes.pricing!.title = 'Current page';
+    work.nodes[frameId]!.title = 'Current frame';
+    const restore = vi.fn(async () => ({ kind: 'restored' as const }));
+    const editor = await mount({
+      work, chrome: 'studio', canEdit: true, onCreatePage: vi.fn(),
+      history: {
+        list: async () => ({ current: { headerVersion: 2, bodyVersion: 2 }, versions: [{ version: 1 }] }),
+        read: async () => ({ preview: { work: old }, readCode: async () => '', renderExports: { prepare: vi.fn() } }),
+        restore,
+      },
+    });
+    const layers = () => editor.container.querySelector('.dce-rail.l [role=tree]')!;
+    const row = (name: string) => [...layers().querySelectorAll<HTMLElement>('[role=treeitem]')]
+      .find(element => element.querySelector('.t')?.textContent === name);
+    const click = (element: HTMLElement) => act(async () => element.click());
+    const browse = async () => {
+      await click(editor.button('History')!);
+      await click(editor.container.querySelector<HTMLButtonElement>('[data-version="1"]')!);
+    };
+    try {
+      await click(row('Copy')!.querySelector<HTMLElement>('.car')!);
+      await click(row('SECOND VERSION')!);
+      expect(row('SECOND VERSION')?.getAttribute('aria-selected')).toBe('true');
+      expect(row('SECOND VERSION')?.querySelector('button[aria-label="Hide layer"]')).toBeTruthy();
+      await browse();
+      expect(editor.container.querySelector('[aria-label="Historical version 1"]')).toBeTruthy();
+      expect(layers().textContent).toContain('FIRST VERSION');
+      expect(layers().textContent).not.toContain('SECOND VERSION');
+      expect(row('Original frame · Desktop')).toBeTruthy();
+      expect(editor.button('Original page')?.disabled).toBe(true);
+      expect(editor.button('Onboarding')).toBeUndefined();
+      expect(editor.button('New page')).toBeUndefined();
+      expect(layers().querySelector('button, [draggable="true"]')).toBeNull();
+      await click(row('Other layer')!);
+      await act(async () => row('Other layer')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete', bubbles: true })));
+      await click(row('Copy')!.querySelector<HTMLElement>('.car')!);
+      expect(editor.onEdit).not.toHaveBeenCalled();
+      await click(editor.button('Back to current')!);
+      expect(row('SECOND VERSION')?.getAttribute('aria-selected')).toBe('true');
+      await click(editor.button('Close History')!);
+
+      await click(editor.button('Onboarding')!);
+      await browse();
+      expect(layers().textContent).toContain('FIRST VERSION');
+      expect(row('Original frame · Desktop')).toBeTruthy();
+      await click(editor.button('Close History')!);
+      expect(layers().textContent).toContain('Welcome');
+      await browse();
+      await click(editor.button('Restore this version')!);
+      expect(restore).toHaveBeenCalledWith({ headerVersion: 2, bodyVersion: 2 }, 1);
+      expect(layers().textContent).toContain('Welcome');
+    } finally { await editor.unmount(); }
+  });
+
   it('Phone: the Work title in the top bar opens Name and Project, as the Studio band title does', async () => {
     const onRename = vi.fn();
     const editor = await mount({
