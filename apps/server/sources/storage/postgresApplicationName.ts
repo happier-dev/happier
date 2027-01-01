@@ -1,4 +1,4 @@
-import { readRuntimeHomeBaseEnv } from "@/app/home/settings/startupHomeEnv";
+import { readRuntimeHomeBaseEnv } from "@/app/home/settings/runtimeHomeBaseEnv";
 
 // PostgreSQL reserves one byte of NAMEDATALEN for the terminator.
 const MAX_APPLICATION_NAME_BYTES = 63;

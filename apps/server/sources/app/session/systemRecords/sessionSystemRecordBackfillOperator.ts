@@ -1,11 +1,6 @@
-import type { DbProvider } from "@/storage/db";
-import { inTx } from "@/storage/inTx";
+import type { DbProvider } from "@/config/databaseProvider";
 
-import {
-    auditSessionSystemRecordAddressesPage,
-    backfillSessionSystemRecordAddressesPage,
-    SESSION_SYSTEM_RECORD_BACKFILL_PAGE_MAX,
-} from "./backfillSessionSystemRecordAddresses";
+import { SESSION_SYSTEM_RECORD_BACKFILL_PAGE_MAX } from "./backfillSessionSystemRecordAddresses";
 
 const DEFAULT_PAGE_SIZE = 100;
 const DEFAULT_TIME_BUDGET_MS = 5 * 60_000;
@@ -119,46 +114,23 @@ export function parseSessionSystemRecordBackfillOperatorArgs(
     return result;
 }
 
-async function runCanonicalPage(params: Readonly<{
-    afterId: string | undefined;
-    limit: number;
-}>): Promise<SessionSystemRecordBackfillPageResult> {
-    return await inTx(async (tx) => await backfillSessionSystemRecordAddressesPage({
-        db: tx,
-        ...(params.afterId === undefined ? {} : { afterId: params.afterId }),
-        limit: params.limit,
-    }));
-}
-
-async function runCanonicalAuditPage(params: Readonly<{
-    afterId: string | undefined;
-    limit: number;
-}>): Promise<SessionSystemRecordAddressAuditPageResult> {
-    return await inTx(async (tx) => await auditSessionSystemRecordAddressesPage({
-        db: tx,
-        ...(params.afterId === undefined ? {} : { afterId: params.afterId }),
-        limit: params.limit,
-    }));
-}
-
 export async function runSessionSystemRecordBackfillOperator(params: Readonly<{
     pageSize: number;
     timeBudgetMs: number;
     signal?: AbortSignal;
     nowMs?: () => number;
-    runPage?: (params: Readonly<{
+    runPage: (params: Readonly<{
         afterId: string | undefined;
         limit: number;
     }>) => Promise<SessionSystemRecordBackfillPageResult>;
-    runAuditPage?: (params: Readonly<{
+    runAuditPage: (params: Readonly<{
         afterId: string | undefined;
         limit: number;
     }>) => Promise<SessionSystemRecordAddressAuditPageResult>;
 }>): Promise<SessionSystemRecordBackfillOperatorResult> {
     const startedAt = (params.nowMs ?? Date.now)();
     const nowMs = params.nowMs ?? Date.now;
-    const runPage = params.runPage ?? runCanonicalPage;
-    const runAuditPage = params.runAuditPage ?? runCanonicalAuditPage;
+    const { runPage, runAuditPage } = params;
     let afterId: string | undefined;
     let pages = 0;
     let processed = 0;

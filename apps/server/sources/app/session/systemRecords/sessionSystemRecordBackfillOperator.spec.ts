@@ -130,6 +130,7 @@ describe("runSessionSystemRecordBackfillOperator", () => {
             timeBudgetMs: 10,
             nowMs,
             runPage,
+            runAuditPage: vi.fn(),
         })).resolves.toEqual({
             outcome: "time_budget",
             pages: 1,

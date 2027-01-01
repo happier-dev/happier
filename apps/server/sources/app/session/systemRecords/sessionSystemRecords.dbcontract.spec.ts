@@ -12,6 +12,7 @@ import { readSessionAccessAuthenticationFromRequest } from "@/app/session/access
 import { createPresentUserSessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication.testkit";
 import { deriveSessionSystemRecordAddressKeys } from "./sessionSystemRecordAddressKeys";
 import { runSessionSystemRecordBackfillOperator } from "./sessionSystemRecordBackfillOperator";
+import { auditSessionSystemRecordAddressesPage, backfillSessionSystemRecordAddressesPage } from "./backfillSessionSystemRecordAddresses";
 import {
     initializeSessionSystemRecordsProtocolV1Activation,
     resetSessionSystemRecordsProtocolV1ActivationForTests,
@@ -24,6 +25,11 @@ import {
 } from "./sessionSystemRecordService";
 
 const authentication = createPresentUserSessionAccessAuthentication();
+
+const backfillPages: Pick<Parameters<typeof runSessionSystemRecordBackfillOperator>[0], "runPage" | "runAuditPage"> = {
+    runPage: page => inTx(tx => backfillSessionSystemRecordAddressesPage({ db: tx, ...page })),
+    runAuditPage: page => inTx(tx => auditSessionSystemRecordAddressesPage({ db: tx, ...page })),
+};
 
 function resolveContractProvider(): "postgres" | "mysql" {
     const raw = (process.env.HAPPIER_DB_PROVIDER ?? process.env.HAPPY_DB_PROVIDER ?? "postgres")
@@ -622,6 +628,7 @@ describe("SessionSystemRecord native CONTRACT database behavior", () => {
             await expect(runSessionSystemRecordBackfillOperator({
                 pageSize: 100,
                 timeBudgetMs: 10_000,
+                ...backfillPages,
             })).resolves.toMatchObject({
                 outcome: "drained",
                 processed: 0,
@@ -636,6 +643,7 @@ describe("SessionSystemRecord native CONTRACT database behavior", () => {
             await expect(runSessionSystemRecordBackfillOperator({
                 pageSize: 100,
                 timeBudgetMs: 10_000,
+                ...backfillPages,
             })).resolves.toMatchObject({
                 outcome: "verification_failed",
                 audit: { nullRows: 0, mismatchedRows: 1 },
