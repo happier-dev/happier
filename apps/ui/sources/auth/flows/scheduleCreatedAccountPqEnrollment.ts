@@ -39,6 +39,8 @@ export function scheduleCreatedAccountPqEnrollment(
     const signingKeyOnly = 'signingKeyOnly' in target && target.signingKeyOnly === true;
     const publish = (state: Parameters<typeof completeAccountPqSelfEnrollment>[2]) =>
         scope ? completeAccountPqSelfEnrollment(scope, completion, signingKeyOnly ? null : state) : true;
+    let startNow = () => {};
+    const neededNow = new Promise<void>(resolve => { startNow = resolve; });
     const run = Promise.resolve().then(async () => {
         let home: CreatedAccountHome | null = null;
         const isActiveSignIn = () => home?.isCurrent?.() !== false
@@ -46,7 +48,8 @@ export function scheduleCreatedAccountPqEnrollment(
         let acquired: EnrollmentTransportLease | undefined;
         try {
             home = 'resolveHome' in target ? await target.resolveHome() : target;
-            if (home) await whenLaunchUsable();
+            // In the background after the first page, or at once for work that needs the new key.
+            if (home) await Promise.race([whenLaunchUsable(), neededNow]);
             if (!home || home.isCurrent?.() === false) {
                 publish(null);
                 return;
@@ -81,7 +84,7 @@ export function scheduleCreatedAccountPqEnrollment(
     // Publish before resolving the transport. An available recipient only needs background verification.
     if (scope) {
         beginAccountPqSelfEnrollment(scope, completion,
-            !signingKeyOnly && !('recipientAlreadyAvailable' in target && target.recipientAlreadyAvailable));
+            !signingKeyOnly && !('recipientAlreadyAvailable' in target && target.recipientAlreadyAvailable), startNow);
     }
     fireAndForget(run, {
         onError: (error) => {

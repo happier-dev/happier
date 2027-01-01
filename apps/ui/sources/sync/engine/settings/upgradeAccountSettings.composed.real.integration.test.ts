@@ -29,6 +29,7 @@ import { authGetTokenAtEndpoint } from '@/auth/flows/getToken';
 import { exchangeOpenHomeLegacyCredentialOnce } from '@/auth/flows/legacyHomeCredentialExchange';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { readOwnSignInId } from '@/auth/storage/resolveAuthCredentialsScopeKey';
+import { finishLaunchCurtain, holdLaunchCurtain, resetLaunchCurtainForTests } from '@/boot/launchCurtain';
 import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
 import { installLocalStorageMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -1374,6 +1375,36 @@ describe('the first opening of an encrypted 0.2 Account', () => {
         intercept = null;
         await openApp(account);
         expectConverted(await read(account));
+    }, timeout);
+});
+
+/** Every first page but `/` keeps the loading mark until the Settings are open, and the key setup otherwise waits for that page. */
+describe('a first page that waits for the Settings of an encrypted 0.2 Account', () => {
+    it.each(['works', 'is offline'] as const)('opens when the key setup %s', async keySetup => {
+        const account = await createAccount('e2ee');
+        await writeVersions(account, releasedVersions(account));
+        if (keySetup === 'is offline') intercept = async (path, init) => {
+            if (path === '/v1/account/encryption' && init?.method === 'PATCH') throw new TypeError('Failed to fetch');
+            return null;
+        };
+        vi.stubGlobal('document', { documentElement: { classList: { contains: (name: string) => name === 'launch-planet', remove() {} } } });
+        resetLaunchCurtainForTests();
+        const releaseLoadingMark = holdLaunchCurtain();
+        try {
+            storage.setState({ isDataReady: false });
+            const opening = startApp(account);
+            try {
+                await vi.waitFor(() => expect(storage.getState().isDataReady).toBe(true), { timeout: 30_000 });
+            } finally {
+                releaseLoadingMark();
+                finishLaunchCurtain();
+                await opening;
+            }
+            // A conversion refused to the 0.2 sign-in goes on by itself with the new one.
+            if (keySetup === 'works') await vi.waitFor(async () => expectConverted(await read(account)), { timeout: 30_000 });
+        } finally {
+            vi.unstubAllGlobals();
+        }
     }, timeout);
 });
 

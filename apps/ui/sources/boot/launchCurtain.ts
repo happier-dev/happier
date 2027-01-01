@@ -82,6 +82,7 @@ export function resetLaunchCurtainForTests(): void {
   state = null;
   holds = 0;
   mountedBodyPathname = undefined;
+  launchUsable = null;
 }
 
 function subscribe(listener: () => void) {
