@@ -1522,10 +1522,11 @@ describe('useInboxModel work groups (ORC R-10)', () => {
                 phase: 'establishing', interactionEnabled: false, machineId: null, serverId, platform: 'web', accountLifetime: lifetime,
                 reloadConnectedAccountProjection: () => {}, clientExecutableActivation: { status: 'ready' }, reloadClientExecutables: () => {} };
             const { PluginSurfaceFocusEligibilityProvider } = await import('@/components/ui/presentation/PluginSurfaceFocusEligibility');
-            const view = (active: boolean, readInventory = false, shown: 'needs_you' | 'updates' = 'updates') => <PluginSurfaceFocusEligibilityProvider active={active}>
-                <AppShellPluginUiProjectionValueProvider value={value}>
+            let plugins = value;
+            const view = (active: boolean, readInventory = false, shown: 'needs_you' | 'updates' = 'updates', detail?: React.ReactNode) => <PluginSurfaceFocusEligibilityProvider active={active}>
+                <AppShellPluginUiProjectionValueProvider value={plugins}>
                     {readInventory && <OtherInventoryReader />}
-                    <InboxModelProvider><Probe /><MountedInboxContent view={shown} /></InboxModelProvider>
+                    <InboxModelProvider><Probe /><MountedInboxContent view={shown} />{detail}</InboxModelProvider>
                 </AppShellPluginUiProjectionValueProvider></PluginSurfaceFocusEligibilityProvider>;
             screen = await renderScreen(view(false));
             expect(queries).not.toHaveBeenCalled();
@@ -1680,6 +1681,11 @@ describe('useInboxModel work groups (ORC R-10)', () => {
             expect.soft(model!.showCaughtUp).toBe(false);
             expect.soft(screen.findHostByTestId('inbox.artifacts_stale')).not.toBeNull();
             expect.soft(await readInbox()).toMatchObject({ ok: true, result: { status: 'partial', refreshFailed: true } });
+            // A page opened on returns this read never delivered offers the same Retry, not a dead end.
+            const { InboxItemDetail } = await import('@/components/inbox/detail/InboxItemDetail');
+            await screen.update(view(true, true, 'needs_you',
+                <InboxItemDetail focus={{ kind: 'task_return', id: 'unread', serverId }} onClose={() => {}} />));
+            expect.soft(screen.findHostByTestId('inbox.task-returns.retry')).not.toBeNull();
 
             expect.soft(taskReads.slice(initialInventoryReads.length + readsPerChange.flat().length)).toEqual([
                 [{ ownerAccountId: own.ownerAccountId, taskId: own.taskId }],
@@ -1690,6 +1696,8 @@ describe('useInboxModel work groups (ORC R-10)', () => {
             await vi.waitFor(() => expect(inventoryStatus).toBe('ready'));
             expect(taskReads.slice(readsBeforeRetry), 'Retry reads the inventory once without waiting for another change').toEqual([null]);
             expect(screen.findHostByTestId('inbox.artifacts_stale')).toBeNull();
+            expect(screen.findHostByTestId('inbox.task-returns.retry')).toBeNull();
+            expect(screen.findHostByTestId('inbox.task-returns.over'), 'Read again, and nothing is left to decide').not.toBeNull();
 
             const beforeWithdrawal = taskReads.length;
             returnedTasks = [own, deploying, merging];
@@ -1699,6 +1707,13 @@ describe('useInboxModel work groups (ORC R-10)', () => {
             }));
             expect.soft(taskReads.slice(beforeWithdrawal)).toEqual([[{ ownerAccountId: shared.ownerAccountId, taskId: shared.taskId }]]);
             expect.soft(watchReads).toHaveLength(beforeTaskChanges);
+
+            // The Home holds the Tasks: an unreadable plugin list hides no return, and never reads as "nothing needs you".
+            plugins = { ...value, pluginUiProjection: null, phase: 'unavailable' };
+            await screen.update(view(true, true));
+            expect(returnRows().map(row => row.title)).toContain('Returned widgets');
+            plugins = value;
+            await screen.update(view(true, true));
 
             await changePr(true, 2);
             await vi.waitFor(() => expect(model!.isComplete).toBe(false));

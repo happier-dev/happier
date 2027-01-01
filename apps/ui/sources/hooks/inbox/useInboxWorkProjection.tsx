@@ -130,9 +130,11 @@ export function deriveInboxSnoozedSessions(
 const NO_TASK_RETURNS: readonly InboxTaskReturn[] = Object.freeze([]);
 
 function useInboxTaskReturns(profileScope: ServerAccountScope | null, enabled: boolean) {
-    const lifetime = useAppShellPluginUiProjection(view =>
-        view.pluginUiProjection?.installedPackagesById[TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1]?.enabled === true
-            ? view.accountLifetime : null, enabled);
+    // The Home holds the Tasks: when the plugin list cannot be read they are read all the same, or the returns would be
+    // missing from an Inbox that says nothing waits.
+    const lifetime = useAppShellPluginUiProjection(({ pluginUiProjection, phase, accountLifetime }) =>
+        (pluginUiProjection ? pluginUiProjection.installedPackagesById[TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1]?.enabled === true
+            : phase === 'unavailable') ? accountLifetime : null, enabled);
     const binding = enabled && areServerAccountScopesEqual(profileScope, lifetime?.scope) ? lifetime : null;
     const read = useAccountTaskInventory(binding);
     const failed = read.status === 'unavailable';

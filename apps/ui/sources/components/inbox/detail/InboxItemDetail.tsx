@@ -418,7 +418,13 @@ function PageDetailAdapter(props: DetailBodyProps & Readonly<{ plugin?: Readonly
 // Rendering mechanisms only; every source-to-adapter/page decision belongs to the registry above.
 function TaskReturnsDetailAdapter({ taskReturnTargets }: DetailBodyProps) {
   const router = useRouter();
-  if (!taskReturnTargets?.length) return <SurfaceStateCard kind="unavailable" title={t('common.unavailable')} />;
+  const model = useOptionalInboxModel();
+  if (!taskReturnTargets?.length) {
+    if (model?.retryTaskReturns) return <SurfaceStateCard kind="unavailable" title={t('inbox.work.stale.sourcesTitle')}
+      reason={t('inbox.work.stale.sources')} action={{ label: t('common.retry'), onPress: model.retryTaskReturns, testID: 'inbox.task-returns.retry' }} />;
+    return model?.isLoading ? <PaneLoadingFallback />
+      : <SurfaceStateCard testID="inbox.task-returns.over" kind="success" title={t('inbox.resolvedReceipt')} />;
+  }
   return <ItemList><ItemGroup>
     {taskReturnTargets.map(target => {
       // Tasks about one issue often share its title: who brought each back, and what it says it did, tell them apart.
