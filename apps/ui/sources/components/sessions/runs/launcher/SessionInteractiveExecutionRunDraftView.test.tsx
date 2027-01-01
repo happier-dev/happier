@@ -23,7 +23,7 @@ import { notifyExecutionRunActivityFromUpdate } from '@/sync/runtime/executionRu
 import { peekServerReachabilityState } from '@/sync/runtime/connectivity/serverReachabilitySupervisorPool';
 import { pushRuntimeFetchOverlay } from '@/utils/system/runtimeFetch';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
-import { primeServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
+import { deleteServerFeaturesSnapshot, primeServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { RunWorkNotifications } from '@/components/sessions/work/RunWorkNotifications';
 import { ExecutionRunPublicStateSchema} from '@happier-dev/protocol/execution/runs/responseSchemas';
@@ -64,11 +64,12 @@ import { ServerReachabilityOfflineError } from '@/sync/runtime/connectivity/tran
 import { changeTextTestInstance, collectNodeText, createDeferred, createMachineFixture, createSessionFixture, flattenTestStyle, renderScreen, standardCleanup } from '@/dev/testkit';
 import { SheetDismissProvider } from '@/modal/components/card/sheetDragDismiss';
 import { withPopoverWebGlobals } from '@/dev/testkit/harness/popoverHarness';
-import { createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createMachineReadBatchResponseFixture, createPlainMachineRowFixture, createPlainSharedMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createPlainSessionCurrentProjectionRecordFixture, createSessionAccessFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createServedHomeAccountToken, serveActionHomes, type ServedHomeRequest } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createSessionReadBatchHttpBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
+import { MACHINE_ACCESS_CLASS_HTTP_HEADER_V1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, ProviderConnectionsRowReadResponseV1Schema } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
@@ -146,7 +147,7 @@ import { parseQualifiedPluginContributionKey, qualifyPluginContributionReference
 import { BUNDLED_ACCOUNT_PROVIDER_DECLARATIONS, BUNDLED_CANONICAL_AGENTS_CORE, BUNDLED_CANONICAL_AGENT_DECLARATIONS } from '@/agents/registry/generatedBundledPluginEntries';
 
 declare module 'vitest' {
-    interface TaskMeta { encryptedAccount?: boolean }
+    interface TaskMeta { encryptedAccount?: boolean; restrictedReviewMachine?: boolean }
 }
 
 // Platform, credentials, local persistence, HTTP and RPC are the boundaries. The composer,
@@ -831,6 +832,16 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
             }) }),
         });
         const accountMode = task.meta.encryptedAccount ? 'e2ee' : 'plain';
+        const restrictedReviewMachine = task.meta.restrictedReviewMachine ? createPlainSharedMachineRowFixture({
+            id: 'restricted_machine', custodianAccountId: 'lender',
+            machine: createMachineFixture({ id: 'restricted_machine', activeAt: Date.now(), accessClass: 'restricted',
+                metadata: { ...createMachineFixture().metadata!, displayName: 'Restricted lender', homeDir: '' } }),
+        }) : null;
+        const readRestrictedReviewMachine = (request: ServedHomeRequest) => {
+            if (!restrictedReviewMachine) return null;
+            const { accessClass, ...row } = restrictedReviewMachine;
+            return new Headers(request.headers).has(MACHINE_ACCESS_CLASS_HTTP_HEADER_V1) ? { ...row, accessClass } : row;
+        };
         home = await serveActionHomes({
             homes: [{ key: 'home', serverUrl, serverIdentityId,
                 accountId: 'account_1', currentAccount: true, accountMode,
@@ -860,6 +871,15 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
                 if (teamModelsEnabled && request.path === '/v1/teams/credential-resources/entitled/list') {
                     const { application } = TeamCredentialResourceReadInputV1Schema.parse(request.body);
                     return Response.json({ resources: [teamResource(application)], nextCursor: null });
+                }
+                if (restrictedReviewMachine && request.path === '/v1/machines') {
+                    const restricted = readRestrictedReviewMachine(request);
+                    return Response.json([detachedStart.projectMachineRow({ headers: request.headers }), restricted]);
+                }
+                if (restrictedReviewMachine && request.path === '/v1/machines/read-batch') {
+                    return createMachineReadBatchResponseFixture(request.body, id => id === 'machine_1'
+                        ? detachedStart.projectMachineRow({ headers: request.headers })
+                        : id === 'restricted_machine' ? readRestrictedReviewMachine(request) : null);
                 }
                 const detachedResponse = await detachedStart.handle(request.url, { method: request.method,
                     headers: request.headers, signal: request.signal,
@@ -917,7 +937,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
                             createdAt: 1, updatedAt: 1, discardedAt: null, discardedReason: null } });
                 }
                 if (request.path === '/v1/features') return Response.json(FeaturesResponseSchema.parse({
-                    features: { ...(runFollowHttp ? { sessions: { enabled: true, following: { enabled: true } } } : {}), workflows: { enabled: true, ...(reviewOriginRunSupported ? { reviewOriginRun: { enabled: true } } : {}) }, execution: { runs: { enabled: true } }, teams: { enabled: true, credentialResources: { enabled: true } }, encryption: { plaintextStorage: { enabled: true }, accountOptOut: { enabled: true } } },
+                    features: { ...(restrictedReviewMachine ? { machines: { enabled: true, accessClassRead: { enabled: true } } } : {}), ...(runFollowHttp ? { sessions: { enabled: true, following: { enabled: true } } } : {}), workflows: { enabled: true, ...(reviewOriginRunSupported ? { reviewOriginRun: { enabled: true } } : {}) }, execution: { runs: { enabled: true } }, teams: { enabled: true, credentialResources: { enabled: true } }, encryption: { plaintextStorage: { enabled: true }, accountOptOut: { enabled: true } } },
                     // As the server's connected-services feature advertises them (apps/server connectedServicesFeature.ts).
                     capabilities: { connectedServices: { qualifiedAccounts: { protocolVersion: 4 } },
                         session: { pendingInput: { protocolVersion: 3 } }, accountStoredContentCompatibility: { v: 1, currentProtocolVersion: 3, minimumProtocolVersion: 3, declarationTransport: 'http-header-and-socket-auth-v1' } },
@@ -1030,7 +1050,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         getStorage().setState({ sessions: { session_1: session },
             settings: launcherSettings,
             settingsVersion: 1, settingsScope: { serverId, accountId: 'account_1' }, profileScope: { serverId, accountId: 'account_1' } });
-        await publishMachineInventoryForTest({ serverId, accountId: 'account_1' }, [machine]);
+        if (!restrictedReviewMachine) await publishMachineInventoryForTest({ serverId, accountId: 'account_1' }, [machine]);
         await ensureSessionDraftRepositoryHydrated({ serverId, accountId: 'account_1' });
     });
     afterEach(async () => { await disconnectActiveServerConnection(); await standardCleanup(); stopHomeChecks?.(); await home?.dispose(); restorePopoverGlobals?.(); });
@@ -2692,6 +2712,43 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
                 }
             });
     }
+    it('names the encrypted Review restriction after choosing a Restricted computer without a folder',
+        { meta: { encryptedAccount: true, restrictedReviewMachine: true } }, async () => {
+            const { sync } = await import('@/sync/sync');
+            // The first roster can arrive before this Home's features are cached.
+            deleteServerFeaturesSnapshot({ serverId });
+            await sync.refreshMachines({ serverId });
+            let footer: React.ReactNode = null;
+            await mount({ sessionId: null, workspace: { machineId: 'machine_1', cwd: '/repo' }, intent: 'review',
+                sheet: { onFooterChange: next => { footer = next; }, onCancel: vi.fn() },
+                initialActionInput: { target: { kind: 'detached' }, reviewers: [
+                    { kind: 'engine', engineId: 'claude' }, { kind: 'engine', engineId: 'codex' },
+                ] } });
+            const footerScreen = await renderScreen(<>{footer}</>);
+            const words = t('workflows.problem.reviewWorkflowNeedsOwnMachine');
+            try {
+                await vi.waitFor(async () => {
+                    await footerScreen.update(<>{footer}</>);
+                    expect(footerScreen.findByTestId('agent-input-machine-chip')).not.toBeNull();
+                });
+                expect(footerScreen.getTextContent()).not.toContain(words);
+                await footerScreen.pressByTestIdAsync('agent-input-machine-chip');
+                const machineRow = () => footerScreen.findAllByType(SelectionList).flatMap(list => list.props.rootStep.sections)
+                    .flatMap((section: SelectionListSectionDescriptor) => section.kind === 'static' ? section.options : [])
+                    .find((option: SelectionListOption) => option.testID === 'run-start-machine-option:restricted_machine');
+                await waitFor(() => expect(machineRow()).toBeDefined());
+                await act(async () => { await machineRow()?.onSelect?.(); });
+                await waitFor(() => expect(composer().workspace).toEqual({ machineId: 'restricted_machine', cwd: '' }));
+                await vi.waitFor(async () => {
+                    await footerScreen.update(<>{footer}</>);
+                    expect(screen.getTextContent() + footerScreen.getTextContent()).toContain(words);
+                });
+                expect(footerScreen.findByTestId('review-start-footer-start')?.props.disabled).toBe(true);
+                expect(relayedReviewStarts).toEqual([]);
+            } finally {
+                await footerScreen.unmount();
+            }
+        });
     it('opened while the network is away, never says the computer offers nothing, and starts by itself once its Home answers', async () => {
         let asked = 0;
         let lose!: () => void;

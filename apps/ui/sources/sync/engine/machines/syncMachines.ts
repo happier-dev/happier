@@ -22,6 +22,7 @@ import { projectMachinePublishedMetadataFromRowV1 } from '@happier-dev/protocol/
 import { yieldToEventLoop } from '@/sync/encryption/cryptoBatchYield';
 import { isMachineOnline } from '@/utils/sessions/machineUtils';
 import { hasCurrentMachineContent, readObservedMachineDaemonStateVersion } from '@/sync/domains/machines/resolveServerScopedMachines';
+import { getCachedServerFeaturesSnapshot, getServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { readMachineCensus, readMachineRows } from '@/sync/api/machines/machineRowsApi';
 import { createCanonicalJsonSigningInput } from '@happier-dev/plugin-sdk';
 import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
@@ -450,6 +451,13 @@ export async function fetchAndApplyMachines(params: {
     let expectedAccountMode = params.expectedAccountMode;
     let nextValidator: string | null = null;
     try {
+        // The first inventory can open before the Home advertises its Machine
+        // access projection. Use the shared descriptor before publishing those rows.
+        const serverId = params.readTransport?.serverId;
+        if (serverId && !getCachedServerFeaturesSnapshot({ serverId })) {
+            await getServerFeaturesSnapshot({ serverId, signal: params.signal });
+            if (!shouldContinue()) return;
+        }
         // New/unknown discovery still uses the persistent-only census. Exact
         // selection also admits Session runners and must not broaden discovery.
         const knownSelection = params.machineIds?.every(id => requestMachineSnapshot?.[id] ?? params.getExistingMachine?.(id));
