@@ -47,9 +47,10 @@ const plugin = definePlugin({
             sessionTarget: { field: 'sessionId', cardinality: 'one' },
             execution: { target: 'account', account: { artifactId: 'account-runtime', exportName: 'activateAccount' } },
             async run({ sessionId }, context) {
-                return await context.services.actions.execute(SESSION_MESSAGE_SEND_ACTION_ID_V1, {
+                const sent = await context.services.actions.execute(SESSION_MESSAGE_SEND_ACTION_ID_V1, {
                     sessionId, message: 'Review the selected change', idempotencyKey: 'manual-workflow-message',
                 });
+                return 'status' in sent ? { status: sent.status } : null;
             },
         },
         'account-only': { title: 'Read Account data for Session', surfaces: ['plugin', 'cli'], dangerLevel: 'safe', inputSchema,
