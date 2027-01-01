@@ -111,6 +111,15 @@ describe('keyboard bindings', () => {
     it('matches the question mark shortcut when the browser event omits a physical key code', () => {
         expect(matchKeybindingRule(parseKeybindingRule('?'), keyEvent({ key: '?', shiftKey: true }), {
             platform: 'macos',
+            surface: 'web',
+            context: baseContext,
+        })).toBe(true);
+    });
+
+    it('accepts Shift+Slash from a native bridge reporting an unshifted key', () => {
+        expect(matchKeybindingRule(parseKeybindingRule('?'), keyEvent({ key: '/', code: 'Slash', shiftKey: true }), {
+            platform: 'android',
+            surface: 'native',
             context: baseContext,
         })).toBe(true);
     });

@@ -155,9 +155,17 @@ describe('walkthrough key hints (lab WT1-A rail footer)', () => {
         const c = await composition();
         expect(railText(c.screen)).toMatch(/^J K .+ R .+ \/ .+$/);
         expect(markKeys(c.screen)).toHaveLength(1);
+        c.root.focus();
+        for (const key of ['j', 'k', 'r', '/']) expect((await c.key(c.root, key)).defaultPrevented).toBe(true);
+        expect(c.marked).toEqual([reading.stops[0]!.id]);
+        expect(c.asked).toEqual([reading.stops[0]!.id]);
+
         await act(async () => { storage.setState({ settings: { ...storage.getState().settings, keyboardSingleKeyShortcutsEnabled: false } }); });
         expect(railText(c.screen)).toBeNull();
         expect(markKeys(c.screen)).toHaveLength(0);
+        for (const key of ['j', 'k', 'r', '/']) expect((await c.key(c.root, key)).defaultPrevented).toBe(false);
+        expect(c.marked).toEqual([reading.stops[0]!.id]);
+        expect(c.asked).toEqual([reading.stops[0]!.id]);
     });
 
     it('draws no keys on a touch screen', async () => {

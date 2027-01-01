@@ -1258,23 +1258,93 @@ describe('KeyboardShortcutProvider', () => {
         }
     });
 
-    it('opens the shared shortcut sheet through the registered help key', async () => {
-        await renderScreen(
-            <KeyboardShortcutProvider handlers={{}}>
-                <Child />
-            </KeyboardShortcutProvider>,
-        );
-
-        await act(async () => {
-            window.dispatchEvent(createKeyboardEvent({
-                key: '?',
-                code: 'Slash',
-                shiftKey: true,
-            }));
+    it('gives the enabled help key priority over typing from a button, link, page or read-only code view', async () => {
+        const dom = new JSDOM(`<button>Session title</button><a href="#file">File</a>
+            <div id="code" tabindex="0"><code>export const value = 1;</code></div>
+            <textarea data-testid="session-composer-input"></textarea><input>
+            <div role="textbox" tabindex="0"></div><div contenteditable="true" tabindex="0"></div>`);
+        vi.stubGlobal('window', dom.window);
+        vi.stubGlobal('document', dom.window.document);
+        const document: Document = dom.window.document;
+        const composer = document.querySelector('textarea')!;
+        const focusComposer = vi.fn(() => composer.focus());
+        const shortcuts = (enabled: boolean) => act(async () => {
+            storage.setState(state => ({ settings: { ...state.settings, keyboardSingleKeyShortcutsEnabled: enabled } }));
         });
+        const press = async (target: HTMLElement, key: KeyboardEventInit) => {
+            if (target === document.body) (document.activeElement as HTMLElement | null)?.blur();
+            else target.focus();
+            expect(document.activeElement).toBe(target);
+            const event = new dom.window.KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...key });
+            await act(async () => { target.dispatchEvent(event); });
+            return event;
+        };
+        const shiftedSlash = { key: '?', code: 'Slash', shiftKey: true };
+        const button = document.querySelector('button')!;
+        await shortcuts(false);
+        const screen = await renderScreen(<KeyboardShortcutProvider handlers={{ 'composer.focus': focusComposer }}><Child /></KeyboardShortcutProvider>);
+        try {
+            expect((await press(button, shiftedSlash)).defaultPrevented).toBe(false);
+            expect(Modal.show).not.toHaveBeenCalled();
+            expect(document.activeElement).toBe(composer);
+            focusComposer.mockClear();
 
-        expect(Modal.show).toHaveBeenCalledWith({ component: ShortcutsSheet,
-            props: expect.objectContaining({ singleKeyShortcutsEnabled: true }) });
+            await shortcuts(true);
+            for (const target of [button, document.querySelector('a')!, document.body, document.querySelector<HTMLElement>('#code')!]) {
+                vi.mocked(Modal.show).mockClear();
+                expect((await press(target, shiftedSlash)).defaultPrevented).toBe(true);
+                expect(Modal.show).toHaveBeenCalledExactlyOnceWith({ component: ShortcutsSheet,
+                    props: expect.objectContaining({ singleKeyShortcutsEnabled: true }) });
+            }
+            expect(focusComposer).not.toHaveBeenCalled();
+
+            vi.mocked(Modal.show).mockClear();
+            for (const target of [composer, ...document.querySelectorAll<HTMLElement>('input, [role="textbox"], [contenteditable]')]) {
+                expect((await press(target, shiftedSlash)).defaultPrevented).toBe(false);
+                expect(document.activeElement).toBe(target);
+            }
+            expect(Modal.show).not.toHaveBeenCalled();
+            expect(focusComposer).not.toHaveBeenCalled();
+
+            await shortcuts(false);
+            expect((await press(button, shiftedSlash)).defaultPrevented).toBe(false);
+            expect(Modal.show).not.toHaveBeenCalled();
+            expect(document.activeElement).toBe(composer);
+        } finally {
+            await screen.unmount();
+            vi.unstubAllGlobals();
+            dom.window.close();
+        }
+    });
+
+    it.each([
+        ['Shift+ß', { key: '?', code: 'Minus', shiftKey: true }, true],
+        ['a question mark sent without Shift', { key: '?' }, true],
+        ['Shift on Slash producing a different character', { key: '§', code: 'Slash', shiftKey: true }, false],
+    ] as const)('uses the produced character for help from a focused button (%s)', async (_label, key, opensHelp) => {
+        const dom = new JSDOM('<button>Session title</button><textarea></textarea>');
+        vi.stubGlobal('window', dom.window);
+        vi.stubGlobal('document', dom.window.document);
+        const document: Document = dom.window.document;
+        const button = document.querySelector('button')!;
+        const composer = document.querySelector('textarea')!;
+        const screen = await renderScreen(<KeyboardShortcutProvider handlers={{ 'composer.focus': () => composer.focus() }}><Child /></KeyboardShortcutProvider>);
+        try {
+            button.focus();
+            expect(document.activeElement).toBe(button);
+            const event = new dom.window.KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...key });
+            await act(async () => { button.dispatchEvent(event); });
+
+            expect(event.defaultPrevented).toBe(opensHelp);
+            expect(document.activeElement).toBe(opensHelp ? button : composer);
+            if (opensHelp) expect(Modal.show).toHaveBeenCalledWith({ component: ShortcutsSheet,
+                props: expect.objectContaining({ singleKeyShortcutsEnabled: true }) });
+            else expect(Modal.show).not.toHaveBeenCalled();
+        } finally {
+            await screen.unmount();
+            vi.unstubAllGlobals();
+            dom.window.close();
+        }
     });
 
     it('routes native hardware keyboard events through the central registry when the native hook is present', async () => {

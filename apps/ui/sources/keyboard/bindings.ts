@@ -123,6 +123,7 @@ function modifierMatches(
     rule: ParsedKeybindingRule,
     event: NormalizedKeyboardEvent,
     platform: KeyboardPlatform,
+    matchQuestionMarkByCharacter: boolean,
 ): boolean {
     const requiredMod = rule.mod ? resolveModModifier(platform) : null;
     const expectedMeta = rule.meta === true || requiredMod === 'meta';
@@ -130,7 +131,8 @@ function modifierMatches(
     return event.metaKey === expectedMeta
         && event.ctrlKey === expectedCtrl
         && event.altKey === (rule.alt === true)
-        && event.shiftKey === (rule.shift === true || rule.key === '?');
+        && ((matchQuestionMarkByCharacter && rule.shift !== true)
+            || event.shiftKey === (rule.shift === true || rule.key === '?'));
 }
 
 function platformMatches(
@@ -150,9 +152,11 @@ export function getKeybindingMatchFailure(
     event: NormalizedKeyboardEvent,
     options: Readonly<{ platform: KeyboardPlatform; surface?: KeyboardSurface; context: KeyboardContext; allowRepeat?: boolean }>,
 ): KeybindingMatchFailure | null {
+    // The browser reports the character produced by the layout. Native bridges can report unshifted Slash.
+    const matchQuestionMarkByCharacter = options.surface === 'web' && rule.key === '?';
     // AltGr text entry can expose Ctrl+Alt; it is not an application chord.
-    if (event.altGraphKey === true || !modifierMatches(rule, event, options.platform)) return 'modifiers';
-    if (rule.code) {
+    if (event.altGraphKey === true || !modifierMatches(rule, event, options.platform, matchQuestionMarkByCharacter)) return 'modifiers';
+    if (rule.code && !matchQuestionMarkByCharacter) {
         // Native Enter consumption uses the semantic key for both Return locations.
         const nativeKeypadEnter = options.surface === 'native' && rule.code === 'Enter'
             && event.key === 'Enter' && event.code === 'NumpadEnter';
