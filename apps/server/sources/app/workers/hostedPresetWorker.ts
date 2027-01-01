@@ -76,6 +76,7 @@ import type { BrokerScheduledJobV1 } from '@happier-dev/protocol/broker/brokerPe
 import { BROKER_RENTAL_SCHEDULED_COMPLETE_PATH_V1, BrokerRentalScheduledDeliveryV1Schema,
     type BrokerRentalScheduledCompletionV1 } from '@happier-dev/protocol/broker/brokerRentalScheduledDeliveryV1';
 import { BrokerRentalStartV1Schema } from '@happier-dev/protocol/broker/brokerRentalStartV1';
+import { deriveBrokerRentalEventIdsV1, type BrokerRentalEventJobV1 } from '@happier-dev/protocol/broker/brokerPermissionV1';
 import { deriveBrokerScheduledJobOperationIdV1 } from '@happier-dev/protocol/broker/brokerScheduledJobOperationIdV1';
 import { MANAGED_ACQUIRE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { createHostedMachineMaterializer, readDeclaredHostedRetentionForProvider, readHostedMachineProvisionerTargetKey } from './hostedMachineProvisionerTargets';
@@ -1698,9 +1699,9 @@ async function provisionScheduledBrokerRental(
     onError: (error: unknown) => void,
 ): Promise<string> {
     if (!job.scheduledBrokerRental) throw new ManagedMachineError('automation_rearm_required');
-    const { arm, scheduledFor } = job.scheduledBrokerRental;
+    const { arm, scheduledFor, event } = job.scheduledBrokerRental;
     const { homeId, requestId: runId, requesterAccountId: accountId, presetId } = job;
-    const { brokerId, permission, triggerId, triggerRevision } = arm;
+    const { brokerId } = arm;
     const actionId = MANAGED_ACQUIRE_ACTION_ID_V1;
     const recorded = await db.managedMachine.findUnique({
         where: { homeId_admittedActionRequestId: { homeId, admittedActionRequestId: runId } },
@@ -1713,11 +1714,14 @@ async function provisionScheduledBrokerRental(
         const input = BrokerRentalStartV1Schema.safeParse(arm.input);
         if (!input.success || input.data.retention.kind !== 'scheduled-run') throw new ManagedMachineError('automation_rearm_required');
         const { entries, funding, retention: { durationMs } } = input.data;
-        const operationId = deriveBrokerScheduledJobOperationIdV1({
-            brokerId, homeId, accountId, permissionId: permission.permissionId, triggerId, triggerRevision, actionId, scheduledFor,
-        });
-        const occurrence = { v: 1, kind: 'schedule', brokerId, homeId,
-            ownerAccountId: accountId, permission, actionId, scheduledFor } satisfies BrokerScheduledJobV1['occurrence'];
+        const start = 'permission' in arm ? {
+            operationId: deriveBrokerScheduledJobOperationIdV1({ brokerId, homeId, accountId, permissionId: arm.permission.permissionId,
+                triggerId: arm.triggerId, triggerRevision: arm.triggerRevision, actionId, scheduledFor }),
+            authority: { occurrence: { v: 1, kind: 'schedule', brokerId, homeId,
+                ownerAccountId: accountId, permission: arm.permission, actionId, scheduledFor } satisfies BrokerScheduledJobV1['occurrence'] },
+        } : event && { operationId: deriveBrokerRentalEventIdsV1(event.occurrence).operationId, authority: event };
+        if (!start) throw new ManagedMachineError('automation_rearm_required');
+        const { operationId, authority } = start;
         const routed = await routeHomeBrokerRentalHold({ homeId, accountId, operationId, entries, funding,
             retention: { kind: 'run', endsAt: scheduledFor + durationMs } }, signal, {
             async admitInTx(tx, managedId) {
@@ -1727,7 +1731,7 @@ async function provisionScheduledBrokerRental(
             async submit(rentalRouting) {
                 await onAdmitted(rentalRouting.managedId);
                 signal.throwIfAborted();
-                const request = { occurrence, input: arm.input, rentalRouting } satisfies BrokerScheduledJobV1;
+                const request = { ...authority, input: arm.input, rentalRouting } satisfies BrokerScheduledJobV1 | BrokerRentalEventJobV1;
                 return submitPrivateBrokerRequestWithStatus(BROKER_JOBS_PATH_V1, request, BrokerJobSuccessV1Schema, signal);
             },
             async onDefiniteAbsenceInTx(tx, failedId) {

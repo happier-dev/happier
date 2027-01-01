@@ -2,6 +2,7 @@ import {
     BrokerEventWorkflowTriggerV1Schema, BrokerPermissionRefV1Schema, BrokerWebhookVerifierEndpointV1Schema,
     StoredWebhookEventPermissionV1Schema,
 } from '../../broker/brokerPermissionReferenceV1.js';
+import { BrokerRentalEventProofV1Schema } from '../../broker/brokerPermissionV1.js';
 import { brokerDigestSchemaV1, brokerScopeFieldsV1, SignedBrokerEntryV1Schema } from '../../broker/brokerEntryV1.js';
 import { PluginWebhookSignedVerifierKindV1Schema } from '../contributions/webhooks.js';
 import { encodeBase64 } from '../../crypto/base64.js';
@@ -124,6 +125,7 @@ export type BrokerHostedPushJobV1 = z.output<typeof BrokerHostedPushJobV1Schema>
 
 export const BrokerWebhookEventResultV1Schema = lazyZodSchema(() => z.extend(BrokerWebhookVerificationResultV1Schema, {
     workflowTriggers: z.array(BrokerEventWorkflowTriggerV1Schema),
+    rentalEvents: z.optional(z.array(BrokerRentalEventProofV1Schema)),
     hostedPush: z.optional(z.array(BrokerHostedPushAdmissionV1Schema)),
     hostedPushApprovals: z.optional(z.array(BrokerHostedPushApprovalV1Schema)),
 }));

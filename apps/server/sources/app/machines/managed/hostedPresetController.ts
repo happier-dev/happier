@@ -306,8 +306,8 @@ export function computeHostedPresetAcquireRequestEnvelopeDigest(input: Readonly<
     if (input.hostedEscrowArmingGrantId) hash.update(`:hosted_escrow:${input.hostedEscrowArmingGrantId}`);
     if (input.privateProvision) hash.update(`:private_broker:${input.privateProvision.arm.armId}:${input.privateProvision.scheduledFor}`);
     if (input.scheduledBrokerRental) {
-        const { arm, scheduledFor } = input.scheduledBrokerRental;
-        hash.update(`:scheduled_broker_rental:${arm.permission.permissionId}:${scheduledFor}`);
+        const { armingGrantId, scheduledFor } = input.scheduledBrokerRental;
+        hash.update(`:scheduled_broker_rental:${armingGrantId}:${scheduledFor}`);
     }
     return hash.digest('hex');
 }
@@ -565,14 +565,13 @@ export async function enrollHostedPresetSandboxInTx(tx: Tx, input: Readonly<{
     if (scheduledRental && scheduledStart) {
         const { installationBinding, hostedRunDelivery } = scheduledRental;
         const { homeId, requesterAccountId: accountId, requestId: runId, presetId } = job;
-        const { automationId, templateVersion, resources, accountSigningPublicKey: accountMlDsa65Pk } = scheduledStart;
+        const { armingGrantId, automationId, templateVersion, resources, accountSigningPublicKey: accountMlDsa65Pk } = scheduledStart;
         const { installationId, installationXWingPk, installationEd25519Pk, delegation: armingDelegation } = installationBinding;
         if (retained.data?.t !== 'encrypted'
             || installationEd25519Pk !== encodeBase64(input.installationPublicKey, 'base64url')) {
             throw new ManagedMachineError('automation_rearm_required');
         }
         const managedId = row.id;
-        const armingGrantId = scheduledStart.arm.permission.permissionId;
         const machineId = deriveManagedRestrictedMachineIdV1({ homeId, accountId, managedId, installationId });
         const installation = { homeId, accountId, machineId, installationId, installationXWingPk, installationEd25519Pk };
         const scope = { automationId, templateVersion, armingGrantId, managedId, runId };

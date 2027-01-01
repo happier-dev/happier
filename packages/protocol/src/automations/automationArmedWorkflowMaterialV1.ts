@@ -56,7 +56,7 @@ import { createSharedPoolRunSignInRefusalV1, WorkflowRunSignInsV1Schema, type Wo
 import { commitArmedActionOperandV1, commitArmedActionsV1, isArmedActionOperandCommittedV1 } from './armedActionCommitmentV1.js';
 import { AutomationAccountCurrentnessWitnessV1Schema, sameAutomationAccountContentIdentityV1 } from './automationAccountCurrentnessV1.js';
 import { AutomationArmingGrantV1Schema, AutomationKeptStartGrantRequestV1Schema, automationArmingGrantXWingContextV1, automationRunGrantXWingContextV1,
-  type AutomationScheduledBrokerRentalArmV1, type AccountArmedWorkflowGrantV1, type AutomationArmingGrantV1, type AutomationKeptStartGrantRequestV1, type AutomationKeptStartMaterialV1, type HostedRestrictedRunDeliveryV2, type MachineAutomationRunSecretGrantV1 } from './automationApiV3.js';
+  type AutomationBrokerRentalArmV1, type AccountArmedWorkflowGrantV1, type AutomationArmingGrantV1, type AutomationKeptStartGrantRequestV1, type AutomationKeptStartMaterialV1, type HostedRestrictedRunDeliveryV2, type MachineAutomationRunSecretGrantV1 } from './automationApiV3.js';
 import { openAutomationRunTriggerEvidenceForInstallationV1, sealAutomationKeptConversationRecipientV1,
   type AutomationTriggerInstallationOccurrenceV1 } from './automationEventTriggerEvidence.js';
 import { AutomationStoredWorkflowDefinitionV2ReadSchema, type AutomationStoredWorkflowDefinitionV2 } from './automationWorkflowRecipeSchemaV2.js';
@@ -607,7 +607,7 @@ export type PrepareAutomationArmingGrantV1Input =
       wrappingKey: Parameters<typeof sealBrokerRentalOperandV1>[0]['wrappingKey'];
       pinResources: (resources: TeamControllerArmingScopeV1['resources']) => Promise<TeamControllerArmingScopeV1['resources']>;
       enroll: (input: Readonly<{ scope: ArmedWorkflowRunMaterialV1['scope']; funding: BrokerRentalStartV1['funding'];
-        renterSigningPublicKey: string; renterEncryptionPublicKey: string; sealedOperand: BrokerRentalStartV1['sealedOperand'] }>) => Promise<AutomationScheduledBrokerRentalArmV1 | null>;
+        renterSigningPublicKey: string; renterEncryptionPublicKey: string; sealedOperand: BrokerRentalStartV1['sealedOperand'] }>) => Promise<AutomationBrokerRentalArmV1 | null>;
     }>;
     signBrokerArm: (message: Uint8Array, accountSigningPublicKey: string) => Promise<string | null>;
     now: () => number;

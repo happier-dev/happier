@@ -141,6 +141,7 @@ export function createPrivateDeploymentPress(store: Awaited<ReturnType<typeof co
     ) {
         const authority = await admitPrivateBrokerWebhookEvent(store, reference, ref, evidence, event, now, settings);
         if (!authority) return;
+        if ('occurrence' in authority) return authority;
         const { subject, actions: [{ actionId }] } = authority.permission;
         // The Home's Workflow admission owner receives exactly the trigger the Broker admitted.
         if (actionId === WORKFLOW_RUN_START_ACTION_ID_V1) return subject.trigger;

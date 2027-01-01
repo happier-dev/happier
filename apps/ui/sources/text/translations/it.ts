@@ -3938,6 +3938,7 @@ export const it: TranslationStructure = {
         materialUnavailable: "Questo dispositivo non dispone della chiave di cifratura corrente dell'account.",
         modeMismatch: "I dettagli privati conservati usano una modalità di cifratura dell'account diversa.",
         contentInvalid: "I dettagli privati conservati non sono validi.",
+        heldByPrivateService: "Solo il computer cloud che svolge questo lavoro riceve il contenuto dell’evento. Non può essere mostrato qui.",
         invalidTemplate: "Il modello ammesso non è valido. Questa esecuzione non verrà inviata né ritentata.",
         outcomeUnknown: "L'esito dell'invio è sconosciuto. Happier non invierà di nuovo la destinazione congelata.",
       },

@@ -33,6 +33,7 @@ import { z } from '../zodRuntimePolicy.js';
 import { SocketRpcMachineAdmissionContextV1Schema } from '../machines/machineAccessV1.js';
 import { GROWTH_INDEXNOW_KEY_PATTERN } from '../growth/growthPlacementV1.js';
 import { PrivateProvisionBrokerArmV1Schema, PrivateProvisionBrokerPressV1Schema } from '../machines/managed/privateProvisionBrokerV1.js';
+import { WorkflowBrokerEventRentalArmV1Schema, type WorkflowBrokerEventRentalArmV1 } from '../machines/managed/privateProvisionBrokerArmReferenceV1.js';
 import { BrokerDataViewDeliveryPinV1Schema } from '../dataViews/brokerDataViewDeliveryPinV1.js';
 
 import {
@@ -572,11 +573,12 @@ export const AutomationScheduledBrokerRentalArmV1Schema = lazyZodSchema(() => z.
   intervalStartsAt: z.optional(DeploymentTimestampV1Schema),
 }));
 export type AutomationScheduledBrokerRentalArmV1 = z.infer<typeof AutomationScheduledBrokerRentalArmV1Schema>;
+export type AutomationBrokerRentalArmV1 = AutomationScheduledBrokerRentalArmV1 | WorkflowBrokerEventRentalArmV1;
 
 const scheduledBrokerRentalArmFields = () => ({
   ...automationArmingGrantFields(),
   issuerMode: z.literal('private_provision_broker'),
-  brokerRental: AutomationScheduledBrokerRentalArmV1Schema,
+  brokerRental: z.union([AutomationScheduledBrokerRentalArmV1Schema, WorkflowBrokerEventRentalArmV1Schema]),
   brokerArm: z.optional(z.never()),
   armingDelegation: z.optional(z.never()),
   hostedDelivery: z.optional(z.never()),
@@ -584,9 +586,9 @@ const scheduledBrokerRentalArmFields = () => ({
 });
 
 function matchesScheduledBrokerRentalArm(grant: Pick<z.infer<typeof RestrictedArmingDelegationV1Schema>,
-  'homeId' | 'armingGrantId'> & Readonly<{ brokerRental: AutomationScheduledBrokerRentalArmV1 }>): boolean {
+  'homeId' | 'armingGrantId'> & Readonly<{ brokerRental: AutomationBrokerRentalArmV1 }>): boolean {
   const request = BrokerRentalStartV1Schema.safeParse(grant.brokerRental.input);
-  return grant.armingGrantId === grant.brokerRental.permission.permissionId && request.success
+  return (!('permission' in grant.brokerRental) || grant.armingGrantId === grant.brokerRental.permission.permissionId) && request.success
     && request.data.home.homeServerIdentityId === grant.homeId;
 }
 

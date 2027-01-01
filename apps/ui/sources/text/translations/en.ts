@@ -3330,6 +3330,7 @@ const enAutomations = {
       modeMismatch:
         'Retained private detail uses a different Account encryption mode.',
       contentInvalid: 'Retained private detail is invalid.',
+      heldByPrivateService: "Only the cloud computer that does this work receives the event's content. It can't be shown here.",
       invalidTemplate:
         'The admitted template was invalid. This Run will not dispatch or retry.',
       outcomeUnknown:

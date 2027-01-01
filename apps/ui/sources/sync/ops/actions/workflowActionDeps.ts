@@ -928,13 +928,12 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
                 const current = await resolveEncryption(signal);
                 return isAvailableE2eeAutomationAccountEncryptionV1(current) ? current.material.material.contentRoot : undefined;
             }, prepareBrokerArm: async (input, signal, caller) => {
-            if (input.armingCustody !== 'hosted' || !input.presetTarget || !input.scheduled
+            const reviewed = input.presetTarget && (input.scheduled ?? input.eventRental);
+            if (input.armingCustody !== 'hosted' || !reviewed
                 || input.presetTarget.homeId !== account.serverIdentityId) return null;
             // A browser can't sign for the Broker, so saving there again never helps.
             if (readInstalledBrokerClient() === null) throw Object.assign(new Error('automation_installed_app_required'), { code: 'automation_installed_app_required' });
             const { homeId, presetId } = input.presetTarget;
-            const reviewed = input.scheduled;
-            const { triggerId, trigger, withdrawalPublicKey } = reviewed;
             const result = await createMachinePresetActionClient(account).execute('machines.presets.get', { homeId, id: presetId }, { signal });
             account.assertCurrent();
             if (result.kind !== 'found') throw Object.assign(new Error(result.code), { code: result.code });
@@ -1004,6 +1003,9 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
                             }
                         }
                     }
+                    // The fixed start of an older private service knows due times only.
+                    if (!('trigger' in reviewed)) return {};
+                    const { triggerId, trigger, withdrawalPublicKey } = reviewed;
                     const broker = await readTrustedProvisionBroker(account, signal);
                     if (!broker) {
                         await setHostedWorkflowCustody(account, { enabled: false }, turnOffPrivateProvisionWorkflows, signal);

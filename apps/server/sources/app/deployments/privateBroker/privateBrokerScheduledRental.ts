@@ -15,7 +15,7 @@ import { sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { verifyRestrictedArmingDelegationV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import {
-    derivePrivateProvisionBrokerIdsV1, PrivateProvisionBrokerOperationCompletionAcceptedV1Schema,
+    PrivateProvisionBrokerOperationCompletionAcceptedV1Schema,
 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
 import { isPluginError } from '@happier-dev/protocol/plugins/errorPredicate';
 import type { FastifyInstance } from 'fastify';
@@ -36,9 +36,9 @@ type Store = Awaited<ReturnType<typeof connectPrivateBrokerStore>>;
 
 export async function readAuthorizedRentalWorkflow(input: Readonly<{
     store: Store; body: BrokerRentalStartV1; wrapping: BrokerEntryWrappingKey; operandContext: Uint8Array; brokerId: string;
-    homeId: string; accountId: string; permissionId: string; subject: BrokerScheduledPermissionSubjectV1; scheduledFor: number;
+    homeId: string; accountId: string; permissionId: string; subject: Pick<BrokerScheduledPermissionSubjectV1, 'automationId' | 'triggerId'>; runId: string;
 }>) {
-    const { store, body, wrapping, operandContext, brokerId, homeId, accountId, permissionId, subject, scheduledFor } = input;
+    const { store, body, wrapping, operandContext, brokerId, homeId, accountId, permissionId, subject, runId } = input;
     const opened = await openBrokerEntrySecret(wrapping, operandContext, body.sealedOperand, BrokerRentalScheduledOperandV1Schema);
     if (!opened) return null;
     const { material, armingDelegation } = opened;
@@ -77,7 +77,6 @@ export async function readAuthorizedRentalWorkflow(input: Readonly<{
     }
     const delegateSigningSeed = await readPinnedBrokerReceiptSeed(opened.delegateSigningSeed, armingDelegation.delegate.mlDsa65Pk);
     if (!delegateSigningSeed) return null;
-    const { runId } = derivePrivateProvisionBrokerIdsV1({ homeId, accountId, armId: permissionId }, scheduledFor);
     return { kind: 'scheduled' as const, material, armingDelegation, delegateSigningSeed, runId, triggerId: subject.triggerId, pinnedSignIns };
 }
 

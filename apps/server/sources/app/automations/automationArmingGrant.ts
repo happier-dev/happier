@@ -26,6 +26,7 @@ import { readArmedWorkflowRunMaterialV1, sealRestrictedWorkflowRunDeliveryV1, us
 import { sameQualifiedConnectedAccountRef, type QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import type { HostedTermsAcceptance } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
+import { BrokerRentalEventProofV1Schema, deriveBrokerRentalEventIdsV1, type BrokerRentalEventProofV1 } from '@happier-dev/protocol/broker/brokerPermissionV1';
 import {
     AccountArmedWorkflowGrantV1Schema,
     HostedRestrictedRunDeliveryV2Schema,
@@ -33,7 +34,7 @@ import {
     type AccountArmedWorkflowGrantV1,
     type ArmedWorkflowRunFrozenInputsV1,
     type AutomationArmingGrantV1,
-    type AutomationScheduledBrokerRentalArmV1,
+    type AutomationBrokerRentalArmV1,
     type AutomationCloudDataViewTarget,
     type AutomationDefinitionDetail,
     type HostedRestrictedRunDeliveryV2,
@@ -998,7 +999,10 @@ function matchesFirstArmedWorkflowClaim(run: Readonly<{
 const privateStartRequired = { ...rearmRequired, privateStartRequired: true } as const;
 export type PrivateProvisionStart = PrivateProvisionBrokerOccurrenceV1 & Readonly<{ press?: PrivateProvisionBrokerPressV1 }>;
 export type ScheduledBrokerRentalStart = Readonly<{
-    arm: AutomationScheduledBrokerRentalArmV1;
+    arm: AutomationBrokerRentalArmV1;
+    event?: BrokerRentalEventProofV1;
+    /** Also the id of the Broker permission that starts it. */
+    armingGrantId: string;
     scheduledFor: number;
     automationId: string;
     templateVersion: number;
@@ -1073,22 +1077,28 @@ export async function readArmedWorkflowStartForRunInTx(
         const arm = grant.brokerArm;
         if (!arm) {
             const rental = grant.brokerRental;
-            const scheduledFor = run.causeScheduledFor?.getTime();
+            const event = !('permission' in rental) && run.admittedPresetPlacement && typeof run.admittedPresetPlacement === 'object' && !Array.isArray(run.admittedPresetPlacement)
+                ? BrokerRentalEventProofV1Schema.safeParse(run.admittedPresetPlacement.brokerRentalEvent).data : undefined;
+            const scheduledFor = event?.occurrence.verifiedAt ?? run.causeScheduledFor?.getTime();
             const placement = readAutomationRunPresetPlacement(run);
             if (!firstStart || placedTarget || !placement || placement.controllerMachineId
                 || placement.homeId !== grant.homeId || placement.presetId !== rental.presetId
                 || grant.accountId !== accountId || grant.automationId !== run.automationId || grant.templateVersion !== row.templateVersion
-                || run.causeKind !== 'trigger' || run.causeTriggerKind !== 'schedule'
-                || run.triggerId !== rental.triggerId || run.causeTriggerRevision !== rental.triggerRevision || scheduledFor === undefined
-                || derivePrivateProvisionBrokerIdsV1({ homeId: grant.homeId, accountId,
-                    armId: rental.permission.permissionId }, scheduledFor).runId !== runId) return rearmRequired;
+                || run.causeKind !== 'trigger' || run.triggerId !== rental.triggerId || scheduledFor === undefined) return rearmRequired;
+            const expectedRunId = 'permission' in rental
+                ? run.causeTriggerKind === 'schedule' && run.causeTriggerRevision === rental.triggerRevision
+                    ? derivePrivateProvisionBrokerIdsV1({ homeId: grant.homeId, accountId,
+                        armId: rental.permission.permissionId }, scheduledFor).runId : undefined
+                : event && run.causeTriggerKind === 'pluginEvent' && event.occurrence.permission.permissionId === grant.armingGrantId
+                    ? deriveBrokerRentalEventIdsV1(event.occurrence).runId : undefined;
+            if (runId !== expectedRunId) return rearmRequired;
             const { renterSigningPublicKey: accountSigningPublicKey, renterEncryptionPublicKey } = BrokerRentalStartV1Schema.parse(rental.input);
             const account = await readCurrentAccountPqBindingInTx(tx, accountId);
             if (!account || account.binding.mlDsa65Pk !== accountSigningPublicKey
                 || account.binding.xWingDraft11Pk !== renterEncryptionPublicKey) {
                 return rearmRequired;
             }
-            return { ...privateStartRequired, scheduledBrokerRental: { arm: rental, scheduledFor,
+            return { ...privateStartRequired, scheduledBrokerRental: { arm: rental, armingGrantId: grant.armingGrantId, scheduledFor, ...(event ? { event } : {}),
                 automationId: grant.automationId, templateVersion: grant.templateVersion,
                 resources: grant.resources, accountSigningPublicKey } };
         }

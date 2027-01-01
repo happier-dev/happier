@@ -1,3 +1,4 @@
+import { readSep3415ManagedWebhookSourceV1, SEP3415_MCP_EVENTS_PLUGIN_ID_V1 } from '@happier-dev/protocol/mcp/protocol2026V1';
 import * as React from 'react';
 import { Platform, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
@@ -900,7 +901,8 @@ function NewAccountTriggerDraftPopover(props: NewAccountTriggerPopoverProps): Re
                         cloudDraft.current = null;
                         setDelivery(next);
                     }} /> : null}
-                {canChooseProvisioning() && when.kind === 'schedule' && <FieldSelect
+                {canChooseProvisioning() && (when.kind === 'schedule'
+                    || (when.kind === 'pluginEvent' && when.eventRef?.pluginId === SEP3415_MCP_EVENTS_PLUGIN_ID_V1)) && <FieldSelect
                     testID="workflows-column-new-trigger-funded-provisioning"
                     title={t('workflows.triggers.hosted.fundedProvisioning')}
                     subtitle={[t('workflows.triggers.hosted.fundedProvisioningProvider'),
@@ -945,7 +947,8 @@ function NewAccountTriggerDraftPopover(props: NewAccountTriggerPopoverProps): Re
                     return;
                 }
                 if (write.target === null || write.trigger === null || project === null) return;
-                const useFundedProvisioning = fundedProvisioning && canChooseProvisioning() && write.trigger.kind === 'schedule';
+                const useFundedProvisioning = fundedProvisioning && canChooseProvisioning() && (write.trigger.kind === 'schedule' || (write.trigger.kind === 'pluginEvent'
+                    && 'sourceConfig' in write.trigger && readSep3415ManagedWebhookSourceV1(write.trigger.eventRef, write.trigger.sourceConfig) !== null));
                 const { deploymentEnvironment } = readEnvironmentScheduleAuthoring(props.scheduleEnvironment, write.trigger.kind);
                 await receipt.add({
                     target: write.target,

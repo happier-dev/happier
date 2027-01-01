@@ -9,7 +9,8 @@ import {
 } from '@happier-dev/protocol/broker/brokerJobV1';
 import {
     BROKER_PERMISSIONS_PATH_V1, BROKER_WITHDRAW_PERMISSION_PATH_V1, computeBrokerPermissionDelegateDigestV1, computeBrokerPermissionDigestV1,
-    createBrokerPermissionDelegateContextV1, createBrokerPermissionSigningInputV1, createBrokerPermissionWithdrawalSigningInputV1, type BrokerPermissionV1,
+    createBrokerPermissionDelegateContextV1, createBrokerPermissionSigningInputV1, createBrokerPermissionWithdrawalSigningInputV1, deriveBrokerRentalEventIdsV1,
+    type BrokerEventPermissionV1, type BrokerPermissionV1, type BrokerRentalEventProofV1,
 } from '@happier-dev/protocol/broker/brokerPermissionV1';
 import { BROKER_RENTAL_SCHEDULED_COMPLETE_PATH_V1, BrokerRentalScheduledDeliveryV1Schema } from '@happier-dev/protocol/broker/brokerRentalScheduledDeliveryV1';
 import {
@@ -26,6 +27,9 @@ import { createPublisherBodyHash } from '@/app/plugins/installations/publisherPr
 import { deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { openXWingBoxV1WithPortableKem } from '@happier-dev/protocol/crypto/xWingBoxV1';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { SEP3415_MCP_EVENTS_PLUGIN_ID_V1, SEP3415_WEBHOOK_CONTRIBUTION_LOCAL_ID_V1 } from '@happier-dev/protocol/mcp/protocol2026V1';
+import { PRIVATE_WEBHOOK_VERIFICATION_PATH_V1 } from '@happier-dev/protocol/plugins/webhooks/privateWebhookBrokerV1';
+import { signStandardWebhook } from '@/app/plugins/webhooks/sep3415WebhookIngress.testkit';
 import { openMachineSecretGrantBoxV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { MANAGED_ACQUIRE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { openPrivateProvisionBrokerArmV1 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
@@ -139,7 +143,59 @@ async function createRentalFixture() {
             return { kind: 'connectedService', ownerAccountId: accountId, ref: signInRef,
                 ...(entryDigest ? { brokerPin: { entryDigest, credentialRevision } } : {}) };
         }
-        const prepare = async (wrongVersion: boolean, selectedDigest = entryDigest, otherRenterEncryptionKey?: string,
+        /** The person's webhook secret and the signed permission that lets one of its events start `input`. */
+        const prepareEvent = async (arm: Awaited<ReturnType<typeof createSignedArm>>['arm'], input: object, providerDigest: string) => {
+            const secret = randomBytes(32);
+            const endpoint = { routeId: randomUUID(), endpointId: randomUUID(), endpointRevision: 1 };
+            const ownerSigningPublicKey = await publicKeyOf(accountSeed);
+            const header = { ...scope, accountId, entryId: randomUUID(), entryVersion: 1, ownerSigningPublicKey,
+                ref: { service: { pluginId: SEP3415_MCP_EVENTS_PLUGIN_ID_V1, localId: SEP3415_WEBHOOK_CONTRIBUTION_LOCAL_ID_V1 }, accountId: endpoint.endpointId },
+                authenticationModeId: 'webhook', destination: null,
+                settings: { webhookVerifier: { ...endpoint, kind: 'standard_webhooks_v1' } } } satisfies BrokerEntryHeaderV1;
+            const sealedSecret = await sealBrokerEntrySecret(key, createBrokerEntrySealContextV1(header, key.keyId),
+                { signingSecret: `whsec_${secret.toString('base64')}` });
+            const entry = { ...header, sealedSecretDigest: computeBrokerSealedSecretDigestV1(sealedSecret) };
+            const enrolled = await post(BROKER_ENTRIES_PATH_V1, { entry, sealedSecret, signature: await sign(createBrokerEntrySigningInputV1(entry), accountSeed) });
+            expect(enrolled.statusCode, enrolled.body).toBe(201);
+            const verifierEntryDigest = BrokerEntrySuccessV1Schema.parse(enrolled.json()).entryDigest;
+            const target = { input, source: { eventRef: { pluginId: SEP3415_MCP_EVENTS_PLUGIN_ID_V1, localId: 'mcp-event' },
+                sourceSelectorId: randomUUID(), sourceContractVersion: 1, sourceInstanceId: 'mcp:linear-server:issues.opened' },
+                sourceIdentity: 'linear-server:issues.opened', filter: null, maximumObservationAgeMs: null };
+            const issuedAt = Math.floor(Date.now() / 1_000) * 1_000;
+            const permissionHeader: Omit<BrokerEventPermissionV1, 'sealedDelegateDigest'> = {
+                ...scope, permissionId: arm.armId, ownerAccountId: accountId,
+                entries: [verifierEntryDigest, providerDigest].sort().map(entryDigest => ({ entryDigest })),
+                subject: { kind: 'event', requester: { accountId, sessionId: null }, verifierEntryDigest, endpoint, events: ['issues.opened'], filter: {},
+                    trigger: { automationId: arm.automationId, triggerId: arm.triggerId, triggerRevision: 0, automationTemplateVersion: arm.templateVersion } },
+                actions: [{ actionId, rule: { kind: 'event', targetDigest: computeActionInputApprovalDigestV1(actionId, target) } }],
+                issuedAt, startsAt: issuedAt, withdrawalPublicKey: ownerSigningPublicKey, receiptPublicKey: await publicKeyOf(receiptSeed),
+            };
+            const sealedDelegate = await sealBrokerEntrySecret(key, createBrokerPermissionDelegateContextV1(permissionHeader, key.keyId),
+                { receiptSeed: encodeBase64(receiptSeed, 'base64url'), target });
+            const permission = { ...permissionHeader, sealedDelegateDigest: computeBrokerPermissionDelegateDigestV1(sealedDelegate) };
+            const ref = { permissionId: arm.armId, permissionDigest: computeBrokerPermissionDigestV1(permission) };
+            const saved = await post(BROKER_PERMISSIONS_PATH_V1, { permission, sealedDelegate,
+                signature: await sign(createBrokerPermissionSigningInputV1(permission), accountSeed) });
+            expect(saved.statusCode, saved.body).toBe(201);
+            const verify = async (eventId: string) => {
+                const rawBody = Buffer.from(JSON.stringify({ eventId, name: 'issues.opened', timestamp: new Date().toISOString(), data: { issueId: 'ENG-777' } }));
+                const webhookId = randomUUID();
+                const webhookTimestamp = String(Math.floor(Date.now() / 1_000));
+                const verified = await post(PRIVATE_WEBHOOK_VERIFICATION_PATH_V1, { ...scope, accountId, endpoint, verifierEntryDigest,
+                    eventPermissions: [ref], rawBodyBase64: rawBody.toString('base64'), headers: { 'webhook-id': webhookId, 'webhook-timestamp': webhookTimestamp,
+                        'webhook-signature': signStandardWebhook({ keyBytes: secret, webhookId, webhookTimestamp, rawBody }) } });
+                expect(verified.statusCode, verified.body).toBe(200);
+                const { rentalEvents = [] } = verified.json() as { rentalEvents?: BrokerRentalEventProofV1[] };
+                return rentalEvents;
+            };
+            const withdraw = async () => {
+                const request = { ...scope, ...ref, ownerAccountId: accountId, issuedAt: Date.now() };
+                return post(BROKER_WITHDRAW_PERMISSION_PATH_V1, { request,
+                    signature: await sign(createBrokerPermissionWithdrawalSigningInputV1(request), accountSeed) });
+            };
+            return { verify, withdraw };
+        };
+        const prepareWorkflow = async (wrongVersion: boolean, selectedDigest = entryDigest, otherRenterEncryptionKey?: string,
             wrongSigner = false, checkFirst = false, armingResources: AutomationArmingResourceV1[] = []) => {
             const otherRecoverySecret = wrongSigner ? randomBytes(32) : null;
             const { arm, runId } = await createSignedArm({ ...key, brokerId, homeId, accountId,
@@ -169,6 +225,21 @@ async function createRentalFixture() {
                 kind: 'rental-start', entries: [{ entryDigest: selectedDigest, providerId: 'operator-boat' }], renterSigningPublicKey, renterEncryptionPublicKey,
                 funding: arm.funding, retention: { kind: 'scheduled-run', durationMs }, home: arm.home, sealedOperand,
             };
+            return { arm, runId, permissionId, material, input, renterSigningPublicKey, selectedDigest };
+        };
+        const prepareSignedEvent = async (armingResources: AutomationArmingResourceV1[]) => {
+            const { arm, input, selectedDigest } = await prepareWorkflow(false, undefined, undefined, false, false, armingResources);
+            const { verify, withdraw } = await prepareEvent(arm, input, selectedDigest);
+            const jobFor = (proof: BrokerRentalEventProofV1) => {
+                const ids = deriveBrokerRentalEventIdsV1(proof.occurrence);
+                return { ...ids, job: { ...proof, input, rentalRouting: { entryDigest: selectedDigest, holdId: randomUUID(),
+                    managedId: deriveHomeBrokerRentalManagedIdV1(homeId, accountId, ids.operationId, 0),
+                    lease: { id: randomUUID(), endsAt: proof.occurrence.verifiedAt + 120_000 } } } };
+            };
+            return { verify, withdraw, jobFor };
+        };
+        const prepare = async (...args: Parameters<typeof prepareWorkflow>) => {
+            const { arm, runId, permissionId, material, input, renterSigningPublicKey, selectedDigest } = await prepareWorkflow(...args);
             const header: Omit<Extract<BrokerPermissionV1, { endsAt: number }>, 'sealedDelegateDigest'> = {
                 ...scope, permissionId, ownerAccountId: accountId, entries: [{ entryDigest: selectedDigest }],
                 subject: { kind: 'schedule', requester: { accountId, sessionId: null }, automationId: arm.automationId,
@@ -202,7 +273,7 @@ async function createRentalFixture() {
             };
         };
 
-        return { post, scope, scheduledFor, durationMs, prepare, enrollThirdParty, enrollWorkflowSignIn, activateSameProviderAccount, signInResource, credentialRevision, provider, guestSeed, guestKeys, guestSigner, receiptPublicKey: await publicKeyOf(receiptSeed), cleanup };
+        return { post, scope, scheduledFor, durationMs, prepare, prepareSignedEvent, enrollThirdParty, enrollWorkflowSignIn, activateSameProviderAccount, signInResource, credentialRevision, provider, guestSeed, guestKeys, guestSigner, receiptPublicKey: await publicKeyOf(receiptSeed), cleanup };
     } catch (error) {
         await cleanup();
         throw error;
@@ -301,6 +372,56 @@ it('seals the approved access-only sign-in and Run key to the same rental, then 
     expect(replay.statusCode, replay.body).toBe(200);
     expect(replay.json()).toEqual(first.json());
     expect(provider.state.created).toBe(before + 1);
+});
+
+it('starts one computer with the pinned sign-in for a signed event, and still answers that Run after a withdrawal', async () => {
+    const { enrollWorkflowSignIn, prepareSignedEvent, post, provider, guestSeed, signInResource } = fixture;
+    const entryDigest = await enrollWorkflowSignIn();
+    const { verify, withdraw, jobFor } = await prepareSignedEvent([signInResource(entryDigest)]);
+    const [proof, ...others] = await verify('evt_rental');
+    const [again] = await verify('evt_rental');
+    if (!proof || !again) throw new Error('Expected the signed occurrence of the event');
+    expect(others).toEqual([]);
+    const { job, runId } = jobFor(proof);
+    expect(jobFor(again).runId).toBe(runId);
+    const before = provider.state.created;
+    const first = await post(BROKER_JOBS_PATH_V1, job);
+    expect(first.statusCode, first.body).toBe(200);
+    const { hostedRunDelivery: { sealedContent, ...runScope } } = BrokerRentalScheduledDeliveryV1Schema.parse(first.json().result);
+    const plaintext = await openMachineSecretGrantBoxV1({ sealedContent, recipientXWingSeed: guestSeed, context: automationRunGrantXWingContextV1(runScope) });
+    if (!plaintext) throw new Error('The confirmed guest must be able to open its Run');
+    try {
+        const claim = readRestrictedWorkflowRunClaimPlaintext(plaintext, runScope, { accounts: [], providerKeys: [] });
+        expect(claim?.runId).toBe(runId);
+        expect(claim?.signIns?.accounts).toMatchObject([{ account: signInResource().ref, content: { payload: { values: { accessToken: 'signed-access-token' } } } }]);
+    } finally { plaintext.fill(0); }
+    expect((await withdraw()).statusCode).toBe(200);
+    expect(await verify('evt_after_withdrawal')).toEqual([]);
+    expect(provider.state.created).toBe(before + 1);
+});
+
+it('starts nothing for an event without its own signature, without picked sign-ins, or after a withdrawal', async () => {
+    const { prepareSignedEvent, post, provider, signInResource } = fixture;
+    const before = provider.state.created;
+    const refuse = async (job: object, errorCode?: string) => {
+        const result = await post(BROKER_JOBS_PATH_V1, job);
+        expect(result.statusCode, result.body).toBe(403);
+        if (errorCode) expect(result.json()).toMatchObject({ ok: false, errorCode });
+    };
+    const withoutPick = await prepareSignedEvent([signInResource()]);
+    const [unpinned] = await withoutPick.verify('evt_without_pick');
+    const open = await prepareSignedEvent([]);
+    const [proof] = await open.verify('evt_open');
+    if (!unpinned || !proof) throw new Error('Expected the signed occurrences');
+    await refuse(withoutPick.jobFor(unpinned).job, 'broker_signer_unavailable');
+    const { job } = open.jobFor(proof);
+    const { signature: _signature, ...unsigned } = job;
+    await refuse(unsigned);
+    await refuse({ ...job, occurrence: { ...job.occurrence, verifiedAt: job.occurrence.verifiedAt + 1 } }, 'broker_signer_unavailable');
+    await refuse({ ...job, signature: unpinned.signature }, 'broker_signer_unavailable');
+    expect((await open.withdraw()).statusCode).toBe(200);
+    await refuse(job, 'broker_credential_withdrawn');
+    expect(provider.state.created).toBe(before);
 });
 
 it('delivers the exact held Run’s pinned sign-in again to its confirmed rental', async () => {

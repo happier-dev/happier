@@ -25,7 +25,7 @@ export async function readManualBrokerRentalWorkflowInTx(tx: Tx, input: Readonly
     if (!stored.success) return null;
     const grant = stored.data;
     const rental = grant.issuerMode === 'private_provision_broker' ? grant.brokerRental : undefined;
-    if (!rental || grant.accountId !== accountId || grant.homeId !== homeId
+    if (!rental || !('permission' in rental) || grant.accountId !== accountId || grant.homeId !== homeId
         || grant.automationId !== workflow.automationId || grant.templateVersion !== workflow.templateVersion
         || rental.brokerId !== brokerId || rental.presetId !== presetId
         || rental.triggerId !== workflow.triggerId || rental.triggerRevision !== trigger.revision) return null;

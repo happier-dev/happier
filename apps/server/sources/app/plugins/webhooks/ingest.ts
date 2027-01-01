@@ -1,5 +1,5 @@
 import { PluginWebhookBrokerSealedContentV2Schema } from '@happier-dev/protocol/plugins/webhooks/privateWebhookBrokerV1';
-import type { BrokerEventWorkflowTriggerV1 } from '@happier-dev/protocol/broker/brokerPermissionV1';
+import type { BrokerEventWorkflowTriggerV1, BrokerRentalEventProofV1 } from '@happier-dev/protocol/broker/brokerPermissionV1';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createHash, randomUUID } from 'node:crypto';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
@@ -139,6 +139,7 @@ export type VerifiedPluginWebhookSignatureV1 = Readonly<{
     sharedGithubVerifier?: SharedGitHubWebhookVerifierReferenceV1;
     resolvedEndpoint?: ActivePluginWebhookEndpointV1 | null;
     brokerWorkflowTriggers?: readonly BrokerEventWorkflowTriggerV1[];
+    brokerRentalEvents?: readonly BrokerRentalEventProofV1[];
     brokerHostedPush?: readonly BrokerHostedPushAdmissionV1[];
     brokerHostedPushApprovals?: readonly BrokerHostedPushApprovalV1[];
     brokerRetryRequired?: true;
@@ -305,6 +306,7 @@ export async function preparePluginWebhookSignatureVerifierV1(params: Readonly<{
                 if (body && 'challenge' in body) return { kind: "challenge", challenge: body.challenge };
                 return { route, providerDeliveryId: verified.occurrenceId, ...(binding && !privateSlack ? { privateCredential: binding } : {}),
                     ...(ordinary ? { brokerWorkflowTriggers: event?.ok ? event.workflowTriggers : [] } : {}),
+                    ...(event?.ok && event.rentalEvents ? { brokerRentalEvents: event.rentalEvents } : {}),
                     ...(event?.ok && event.hostedPush ? { brokerHostedPush: event.hostedPush } : {}),
                     ...(event?.ok && event.hostedPushApprovals ? { brokerHostedPushApprovals: event.hostedPushApprovals } : {}),
                     ...(eventResponse?.status === 503 ? { brokerRetryRequired: true } : {}),
@@ -481,6 +483,7 @@ export async function admitVerifiedPluginWebhookV1(params: Readonly<{
                 rawBody: params.rawBody,
                 now,
                 brokerTriggers: params.verification.brokerWorkflowTriggers,
+                brokerRentalEvents: params.verification.brokerRentalEvents,
                 ...(params.io ? { io: params.io } : {}),
             });
             const afterSep3415 = unavailableIfAborted();

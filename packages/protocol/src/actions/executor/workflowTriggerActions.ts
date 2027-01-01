@@ -73,6 +73,7 @@ import {
   supportsStandaloneWorkflowSpendingLimitV1,
 } from '../../workflows/triggers/workflowTriggerActionsV1.js';
 import { SessionInitialTriggerAdmissionV1Schema, type SessionInitialTriggerAdmissionV1 } from '../../sessions/creation/sessionInitialTriggerAdmissionV1.js';
+import { readSep3415ManagedWebhookSourceV1, SEP3415_MCP_EVENTS_PLUGIN_ID_V1 } from '../../mcp/protocol2026V1.js';
 import { isAccountSessionLifecycleTriggerV1, AutomationScheduleTriggerInputSchema, AutomationTriggerDefinitionInputSchema, type AutomationScheduleTriggerInput, type AutomationPluginEventDefinitionTrigger, type AutomationTriggerDefinition, type AutomationTriggerDefinitionInput } from '../../automations/automationTriggerDefinition.js';
 import { ActionIdSchema } from '../actionIds.js';
 import { formatQualifiedPluginActionId, parseQualifiedPluginActionId, type QualifiedPluginActionId } from '../../plugins/actions/qualifiedActionId.js';
@@ -232,6 +233,7 @@ export type WorkflowTriggerArmInput = Readonly<{
   armingIssuer?: 'private_provision_broker';
   scheduled?: Readonly<{ triggerId: AutomationTriggerId; triggerRevision: AutomationTriggerRevision;
     trigger: AutomationScheduleTriggerInput; withdrawalPublicKey: string }>;
+  eventRental?: Readonly<{ triggerId: AutomationTriggerId }>;
 }> | Readonly<{
   context: Readonly<{ observationOnly: AutomationObservationOnlyDefinitionV1; cloudDataView: AutomationCloudDataViewTarget;
     hostedDeliverySelection?: HostedDataViewDeliverySelectionV1 }>;
@@ -678,6 +680,15 @@ export function isWorkflowTriggerAgentCallerV1(caller?: Caller) {
 }
 function isSignedForBroker(row: Pick<AutomationDefinitionDetail, 'executionRecipe'>): boolean {
   return row.executionRecipe?.v === 2 && row.executionRecipe.privateProvisionArm === true;
+}
+
+type BrokerStartCandidate = AutomationTriggerDefinition | AutomationTriggerDefinitionInput | AutomationDefinitionDetail['triggers'][number];
+
+/** The private Broker can only start what it verifies itself: a due time, or a signed event. A stored event source may be sealed. */
+function isBrokerStartableTrigger(trigger: BrokerStartCandidate): boolean {
+  return trigger.kind === 'schedule' || (trigger.kind === 'pluginEvent' && ('sourceConfig' in trigger
+    ? readSep3415ManagedWebhookSourceV1(trigger.eventRef, trigger.sourceConfig) !== null
+    : trigger.eventRef.pluginId === SEP3415_MCP_EVENTS_PLUGIN_ID_V1));
 }
 
 function retainedTriggers(row: AutomationDefinitionDetail): AutomationTriggerReconcileExistingItem[] {
@@ -1429,7 +1440,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       observationOnly: AutomationObservationOnlyDefinitionV1; cloudDataView?: AutomationCloudDataViewTarget;
       hostedDeliverySelection?: HostedDataViewDeliverySelectionV1;
     }>, caller?: Caller, reviewed?: Readonly<{
-      triggerId: AutomationTriggerId; triggerRevision: AutomationTriggerRevision; trigger: unknown;
+      triggerId: AutomationTriggerId; triggerRevision: AutomationTriggerRevision; trigger: BrokerStartCandidate;
     }>, workflow?: Readonly<{ target: TriggerTargetV1; source: Awaited<ReturnType<typeof resolveTarget>>;
       resolveWorkflow: WorkflowTriggerActionsDependencies['resolveWorkflow']; replaced?: ArmedWorkflowVersionsV1; fixedTargets?: readonly FixedEnvironment[];
     }>): Promise<Pick<AutomationDefinitionCreateRequest, 'restrictedArmingGrant' | 'termsAcceptance'>> => {
@@ -1450,7 +1461,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       if (placement?.kind !== 'preset') refuse('automation_rearm_required');
       const { homeId, presetId } = placement;
       const schedule = AutomationScheduleTriggerInputSchema.safeParse(reviewed?.trigger);
-      if (armingIssuer && (!reviewed || !schedule.success)) refuse('automation_rearm_required');
+      if (armingIssuer && (!reviewed || !isBrokerStartableTrigger(reviewed.trigger))) refuse('automation_rearm_required');
       if (!workflow) refuse('automation_rearm_required');
       const { workflowCopy, versions, definitions, roles, rolesDigest } = await readTriggerWorkflowCopy({ ...workflow, inputs: context.inputs, roleOverrides: context.roleOverrides,
         readActionsSettings: deps.readActionsSettings, readProviderConnections: deps.readProviderConnections,
@@ -1461,11 +1472,12 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       const failingSteps = armingCustody === 'hosted' ? listStepsFailingWithoutAccountKeysV1(definitions, context.inputs, roles) : [];
       context.armedWorkflow = { ...versions, ...(failingSteps.length ? { failingSteps } : {}) };
       if (workflow.fixedTargets !== undefined) await deps.captureArmedEnvironmentOwners?.(context, workflow.fixedTargets, caller);
-      if (armingIssuer) withdrawalSigningSeed = randomBytes(32);
+      if (armingIssuer && schedule.success) withdrawalSigningSeed = randomBytes(32);
       request = { ...scope, context, presetTarget: { homeId, presetId }, workflowCopy, ...(roles ? { roles } : {}),
         ...(armingIssuer && reviewed && schedule.success && withdrawalSigningSeed
           ? { armingIssuer, scheduled: { ...reviewed, trigger: schedule.data,
-            withdrawalPublicKey: encodeBase64(await deriveAccountMlDsa65PublicKey(withdrawalSigningSeed), 'base64url') } } : {}) };
+            withdrawalPublicKey: encodeBase64(await deriveAccountMlDsa65PublicKey(withdrawalSigningSeed), 'base64url') } } : {}),
+        ...(armingIssuer && reviewed && !schedule.success ? { armingIssuer, eventRental: { triggerId: reviewed.triggerId } } : {}) };
     }
     signal?.throwIfAborted();
     const grant = await deps.prepareArm(request, signal, caller);
@@ -1484,11 +1496,16 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         refuse('automation_rearm_required');
       }
       if (request.context.armedWorkflow && holder) request.context.armedWorkflow.holder = holder;
-      if (grant.issuerMode === 'private_provision_broker') {
+      if (grant.issuerMode === 'private_provision_broker' && grant.brokerRental && !('permission' in grant.brokerRental)) {
+        const { brokerRental: arm, armingGrantId } = grant;
+        if ('observationOnly' in context || arm.triggerId !== request.eventRental?.triggerId
+          || arm.presetId !== request.presetTarget.presetId) refuse('automation_rearm_required');
+        context.brokerEventRental = { armingGrantId, arm };
+      } else if (grant.issuerMode === 'private_provision_broker') {
         const { scheduled, presetTarget } = request;
         if (!scheduled || !withdrawalSigningSeed || 'observationOnly' in context) refuse('automation_rearm_required');
         const seed = encodeBase64(withdrawalSigningSeed, 'base64url');
-        if (grant.brokerRental) {
+        if (grant.brokerRental && 'permission' in grant.brokerRental) {
           const { brokerId, permission, permissionReceiptPublicKey, triggerId, triggerRevision, presetId, input } = grant.brokerRental;
           const rental = BrokerRentalStartV1Schema.safeParse(input);
           const accountId = caller?.runtimeAccountId;
@@ -1497,7 +1514,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
           context.privateProvisionArm = { v: 1, kind: 'broker-rental', brokerId, homeId: grant.homeId, accountId,
             triggerId, permission, permissionReceiptPublicKey, withdrawalSigningSeed: seed,
             manualStart: { funding: rental.data.funding, durationMs: rental.data.retention.durationMs } };
-        } else {
+        } else if (grant.brokerArm) {
           const { v, brokerId, homeId, accountId, armId, automationId, templateVersion, triggerId, armingDelegation } = grant.brokerArm;
           if (grant.brokerArm.withdrawalPublicKey !== scheduled.withdrawalPublicKey || triggerId !== scheduled.triggerId
             || grant.brokerArm.presetId !== presetTarget.presetId
@@ -1803,7 +1820,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       ...(row.templateCiphertext !== undefined && !row.observationOnly ? { legacy: { editable: false as const, reason: 'created_in_0_2' as const } } : {}) };
   };
   /** Whoever reads a set may learn that it is not turned off yet, never the secret that turns it off. */
-  const disclosedContext = ({ privateProvisionArm, privateGscSchedule: _retiredGsc, brokerGscSchedule: _privateGsc, startedByBroker: _starter,
+  const disclosedContext = ({ privateProvisionArm, privateGscSchedule: _retiredGsc, brokerGscSchedule: _privateGsc, startedByBroker: _starter, brokerEventRental: _eventRental,
     scopeSessionId: _scope, fixedEnvironmentOwners: _owners, spendingLimits, ...context }: WorkflowTriggerContextV1, caller?: Caller) => ({
     context: {
       ...context,
@@ -2851,7 +2868,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         const attached = linked !== undefined && linked.previewRole === undefined;
         const placementDiffers = storedPlacement !== (targetProject === undefined ? sourcePlacement ?? 'action_invocation' : undefined);
         const current = await opened(row, false, caller);
-        if (current.context.repeatResult !== context.repeatResult || current.context.privateProvisionArm || current.context.startedByBroker
+        if (current.context.repeatResult !== context.repeatResult || current.context.privateProvisionArm || current.context.startedByBroker || current.context.brokerEventRental
           || current.context.privateGscSchedule || current.context.brokerGscSchedule) continue;
         // A set whose triggers are all gone holds no place: the next trigger brings its own.
         const placeIsFree = !linked && row.triggers.length === 0;
@@ -3155,8 +3172,9 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         }, setEnabled, true, current.storedContext, caller), input.triggerId);
       }
       // A Workflow signed for the Broker has one trigger. A turned off one is only signed again once that trigger is on.
-      const signedTrigger = row.triggers.find(item => previousArm ? item.id === previousArm.triggerId : current.context.startedByBroker);
-      const staysWithBroker = signedTrigger !== undefined && (trigger ?? signedTrigger).kind === 'schedule'
+      const previousArmTriggerId = previousArm?.triggerId ?? current.context.brokerEventRental?.arm.triggerId;
+      const signedTrigger = row.triggers.find(item => previousArmTriggerId ? item.id === previousArmTriggerId : current.context.startedByBroker);
+      const staysWithBroker = signedTrigger !== undefined && isBrokerStartableTrigger(trigger ?? signedTrigger)
         && (input.armingCustody !== 'device' || deps.automaticRenewal !== undefined)
         && (nextProject ?? current.context.workspace)?.sessionPlacement?.kind === 'preset';
       // The person changes a Workflow they let run while away, or turns it on, so it is signed again without another question.
@@ -3367,6 +3385,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         row.scopeSessionId, admittedSource, resolveSelectedWorkflow(targetProject, caller));
       delete context.privateProvisionArm;
       delete context.startedByBroker;
+      delete context.brokerEventRental;
       if (staysWithBroker && !rearms) context.startedByBroker = true;
       const fixedTargets = fixedEnvironments(prepared, context, row.scopeSessionId);
       const armedTrigger = row.triggers.find(item => item.id === (input.triggerId ?? signedTrigger?.id));
@@ -3377,8 +3396,10 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
           ...('overlapPolicy' in armedSchedule && armedSchedule.overlapPolicy !== undefined ? { overlapPolicy: armedSchedule.overlapPolicy } : {}),
           enabled: enabled ?? true },
       } : undefined;
+      const reviewedEvent = armedTrigger && armedSchedule?.kind === 'pluginEvent'
+        ? { triggerId: armedTrigger.id, triggerRevision: armedTrigger.revision, trigger: armedSchedule } : undefined;
       const arming = await prepareArming(armingRequest, { automationId: row.id, templateVersion: row.templateVersion + 1 },
-        context, caller, reviewedSchedule,
+        context, caller, reviewedSchedule ?? reviewedEvent,
         { target, source: admittedSource, resolveWorkflow: resolveSelectedWorkflow(targetProject, caller), fixedTargets,
           ...(nextTarget || !current.context.armedWorkflow ? {} : { replaced: current.context.armedWorkflow }) });
       const grant = arming.restrictedArmingGrant;
@@ -3474,7 +3495,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
             triggers: retainedTriggers(row), removedTriggers: [] }, row, undefined, caller?.signal, caller);
           return;
         }
-        if (!content?.context.privateProvisionArm) return;
+        if (!content?.context.privateProvisionArm && !content?.context.brokerEventRental) return;
         await actions.update({ automationId: row.id, expectedRevision: row.templateVersion, patch: { enabled: false } }, caller)
           // One without a receipt is paused and marked by its own update.
           .catch((error: unknown) => { if (readActionErrorCodeV1(error) !== 'automation_not_turned_off') throw error; });

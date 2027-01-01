@@ -4121,6 +4121,7 @@ export const es: TranslationStructure = {
         materialUnavailable: "Este dispositivo no tiene la clave de cifrado actual de la cuenta.",
         modeMismatch: "Los detalles privados guardados usan un modo de cifrado de cuenta distinto.",
         contentInvalid: "Los detalles privados guardados no son válidos.",
+        heldByPrivateService: "Solo el ordenador en la nube que hace este trabajo recibe el contenido del evento. No se puede mostrar aquí.",
         invalidTemplate: "La plantilla admitida no es válida. Esta ejecución no se enviará ni se reintentará.",
         outcomeUnknown: "Se desconoce el resultado del envío. Happier no volverá a enviar el destino congelado.",
       },

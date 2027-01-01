@@ -93,6 +93,16 @@ import { resolvePresenceTimeoutConfig } from '@/app/presence/timeout';
 import { DEFAULT_MACHINE_UNUSED_RETENTION_MS_V1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
 import { computeProviderSettings } from '@/app/deployments/privateBroker/privateProvisionBroker.testFixture';
 import { createPrivateDeploymentBroker } from '@/app/deployments/privateBroker/privateDeploymentBroker';
+import { BrokerRentalEventProofV1Schema, deriveBrokerRentalEventIdsV1 } from '@happier-dev/protocol/broker/brokerPermissionV1';
+import { isActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { openAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
+import { buildSep3415EventSourceInstanceIdV1 } from '@happier-dev/protocol/mcp/protocol2026V1';
+import { WorkflowTriggerWriteResultV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
+import { registerPluginWebhookEndpointRoutes } from '@/app/api/routes/plugins/webhooks/registerPluginWebhookEndpointRoutes';
+import { registerPluginWebhookIngressRoute } from '@/app/api/routes/plugins/webhooks/registerPluginWebhookIngressRoute';
+import type { ForwardManagedPluginWebhookOperation } from '@/app/api/socket/managedPluginWebhookDispatcher';
+import { createPluginAvailabilityOperations } from '@/app/plugins/availability/operations';
+import { signStandardWebhook } from '@/app/plugins/webhooks/sep3415WebhookIngress.testkit';
 import { sealBrokerEntrySecret } from '@/app/deployments/privateBroker/privateBrokerEntrySecret';
 import { BROKER_RENTAL_HOME_PATH_V1 } from '@/app/deployments/privateBroker/privateBrokerRentalWire';
 import { createBoatWeb } from '@/app/workers/hostedBoatWeb.testkit';
@@ -247,7 +257,7 @@ describe('a Broker-made computer\'s first start', () => {
         contentRoot: Uint8Array;
         /** The daemon takes its Run. Reaching the coordinator is the first step starting. */
         run(): Promise<Readonly<{ directory?: unknown; result: unknown; accounts?: unknown }>>;
-    }>) => Promise<void>, stepAccounts: readonly QualifiedConnectedAccountRef[] = [], mode: 'legacy' | 'schedule' | 'schedule-delete' | 'schedule-spending-skip' | 'manual' | 'manual-renew' | 'manual-input-wake' | 'manual-gone-running' | 'manual-gone-parked' | 'manual-start-interrupted' | 'manual-pending-deadline' | 'manual-pending-pause-reply' | 'manual-pending-unused' | 'manual-chosen-stop' | 'manual-idle-stop' | 'manual-delete' | 'manual-long' | 'manual-early' | 'manual-lost' | 'manual-lost-computer' | 'manual-lost-computer-expired' | 'manual-refused' | 'manual-ordinary' | 'manual-wake-absent' | 'manual-wake-unconfirmed' | 'manual-wake-interrupted' | 'manual-review-wake-reply' | 'manual-review-stale-stop' | 'manual-review-start-reply' | 'manual-review-fallback' | 'manual-review-provider-archived-get' | 'manual-terms' | 'manual-ssh-restart' = 'legacy', accountMode: 'e2ee' | 'plain' = 'e2ee') {
+    }>) => Promise<void>, stepAccounts: readonly QualifiedConnectedAccountRef[] = [], mode: 'legacy' | 'event' | 'schedule' | 'schedule-delete' | 'schedule-spending-skip' | 'manual' | 'manual-renew' | 'manual-input-wake' | 'manual-gone-running' | 'manual-gone-parked' | 'manual-start-interrupted' | 'manual-pending-deadline' | 'manual-pending-pause-reply' | 'manual-pending-unused' | 'manual-chosen-stop' | 'manual-idle-stop' | 'manual-delete' | 'manual-long' | 'manual-early' | 'manual-lost' | 'manual-lost-computer' | 'manual-lost-computer-expired' | 'manual-refused' | 'manual-ordinary' | 'manual-wake-absent' | 'manual-wake-unconfirmed' | 'manual-wake-interrupted' | 'manual-review-wake-reply' | 'manual-review-stale-stop' | 'manual-review-start-reply' | 'manual-review-fallback' | 'manual-review-provider-archived-get' | 'manual-terms' | 'manual-ssh-restart' = 'legacy', accountMode: 'e2ee' | 'plain' = 'e2ee') {
         await withConfiguredDaemonTestHome({ prefix: 'happier-broker-creation-setup-guest-' }, async () => {
             const homeId = `srv_${'r'.repeat(32)}`;
             const harness = await createLightSqliteHarness({
@@ -273,6 +283,8 @@ describe('a Broker-made computer\'s first start', () => {
             const spendingSkip = mode === 'schedule-spending-skip';
             const scheduled = mode === 'schedule' || mode === 'schedule-delete' || spendingSkip;
             const manual = mode.startsWith('manual');
+            const signedEvent = mode === 'event';
+            let subscribeOnMachine: ForwardManagedPluginWebhookOperation | undefined;
             const interruptedStart = mode === 'manual-start-interrupted';
             let daemonStartAttempts = 0;
             const realSsh = mode === 'manual-ssh-restart';
@@ -310,7 +322,7 @@ describe('a Broker-made computer\'s first start', () => {
                     deriveBrokerScheduledJobOperationIdV1({ brokerId, homeId, accountId, permissionId: armingGrantId,
                         triggerId, triggerRevision: 0, actionId: MANAGED_ACQUIRE_ACTION_ID_V1, scheduledFor }), entryIndex);
                 let managedId = scheduled ? rentalManagedId(scheduledAt, 1) : legacyIds.managedId;
-                const maxLeaseSeconds = scheduled || manual ? 7_200 : 300;
+                const maxLeaseSeconds = scheduled || manual || signedEvent ? 7_200 : 300;
                 const everyMs = (maxLeaseSeconds + 30) * 1_000;
                 const funding = { kind: 'home', size: 'small' } as const;
                 const recipe = { v: 2 as const, templateVersion: 1, workflow: { t: 'encrypted' as const, c: 'sealed-definition' },
@@ -324,7 +336,7 @@ describe('a Broker-made computer\'s first start', () => {
                     : await (async () => {
                         const sealed = await sealManagedMachinePresetContentV1({ homeId, presetId, mode: 'e2ee', content, recipientCensus: census.recipients,
                             randomBytes, actor: { accountId, readXWingPublicKey: async () => currentRecipient.publicKey,
-                                sealOwnDataKey: manual ? async dataKey => encodeBase64(sealOwnResourceDataKeyEnvelopeV1({
+                                sealOwnDataKey: manual || signedEvent ? async dataKey => encodeBase64(sealOwnResourceDataKeyEnvelopeV1({
                                     dataKey, contentRoot: rotatedRoot, purpose: 'machine-preset', randomBytes,
                                 })) : undefined } });
                         return storeOpaquePresetLaunch({ contentEncryptionMode: 'e2ee', content: sealed.content, recipients: [...sealed.recipients] });
@@ -385,6 +397,14 @@ describe('a Broker-made computer\'s first start', () => {
                     sessionPendingRoutes(app);
                 }
                 automationRoutes(app);
+                if (signedEvent) {
+                    const plugins = { HAPPIER_FEATURE_PLUGINS__ENABLED: '1', HAPPIER_FEATURE_PLUGINS_WEBHOOKS__ENABLED: '1' };
+                    for (const [name, value] of Object.entries(plugins)) vi.stubEnv(name, value);
+                    app.decorate('forwardManagedPluginWebhookToMachine', async (request: Parameters<ForwardManagedPluginWebhookOperation>[0]) =>
+                        subscribeOnMachine?.(request) ?? { kind: 'unavailable', code: 'mcp_sign_in_required' });
+                    registerPluginWebhookIngressRoute(app, { env: process.env });
+                    registerPluginWebhookEndpointRoutes(app, undefined, plugins);
+                }
                 featuresRoutes(app, { homeConnectionDescriptorContinuityStore: continuityStore });
                 if (manual) closeBroker.push(startSocket(app));
                 const serverHttpBaseUrl = await app.listen({ port: 0, host: '127.0.0.1' });
@@ -1809,6 +1829,207 @@ describe('a Broker-made computer\'s first start', () => {
                         nextRunAt: new Date(scheduledAt),
                     });
                 }
+                async function proveSignedEventStart() {
+                    const { key, origin, receiptPublicKey, enrolledEntries, store } = await prepareBrokerProviders();
+                    const homeHost = new URL(unsigned.home.canonicalServerUrl).hostname;
+                    const serverUrl = await startHttpsTestTransport(app, closeBroker, homeHost);
+                    mapAppHomeTransport(homeHost, closeBroker);
+                    vi.stubEnv('HAPPIER_CANONICAL_SERVER_URL', serverUrl);
+                    vi.stubEnv('HAPPIER_PUBLIC_SERVER_URL', serverUrl);
+                    const { Platform } = await import('react-native');
+                    const originalPlatform = Platform.OS;
+                    Object.assign(Platform, { OS: 'ios' });
+                    closeBroker.push(() => { Object.assign(Platform, { OS: originalPlatform }); embeddedApp.config = undefined; });
+                    embeddedApp.config = { happierCloudBrokerPin: { v: 1, homeId, homeOrigin: serverUrl, brokerId,
+                        wrappingKey: { keyId: key.keyId, publicKey: base64(key.publicKey) }, rentalReceiptPublicKey: receiptPublicKey,
+                        proofLifetimeMs: 55_000, callbackUrl: origin + BROKER_OAUTH_CALLBACK_PATH_V1,
+                        appCallbackUrl: serverUrl + CONNECTED_ACCOUNT_OAUTH_CALLBACK_PATH_V1 } };
+                    await inTx(tx => recordSandboxCreditEntryInTx(tx, { accountId, kind: 'purchased', credits: 10_000, key: 'broker-event-start-credit' }));
+
+                    const source = { serverId: 'linear-server', eventName: 'issues.opened', delivery: 'webhook', input: { team: 'ENG' } } as const;
+                    const { cliRoot, declareMachineMcpEvents } = await import('../../../../../cli/scripts/testkit/sep3415Events');
+                    const pluginVersion = '1.0.0';
+                    const declaration = declareMachineMcpEvents({
+                        sources: [{ id: source.serverId, title: 'Linear', descriptors: [{ name: source.eventName, delivery: ['poll', 'webhook'] }] }],
+                        cliRoot, version: pluginVersion, readHistoryGapTransport: () => null, acknowledgeHistoryGap: async () => ({ kind: 'stale' }),
+                    });
+                    const manifest = declaration?.module.manifest;
+                    const event = manifest?.contributes.events.find(candidate => candidate.automation?.eligible === true);
+                    if (!manifest || !event) throw new Error('Expected the eligible event of the connected server');
+                    const eventRef = { pluginId: manifest.id, localId: event.id };
+                    const [ownMachineId, ownInstallationId, materializationId] = [randomUUID(), randomUUID(), randomUUID()];
+                    await db.machine.create({ data: { id: ownMachineId, accountId, metadata: '{}', installationId: ownInstallationId,
+                        active: true, lastActiveAt: new Date(), pluginMaterializationRevision: 1n,
+                        operationProtocolCapabilities: { pluginWebhookClaim: { protocolVersions: [1] } }, operationProtocolCapabilitiesRevision: 1 } });
+                    await db.pluginMachineMaterialization.create({ data: { accountId, serverIdentityId: homeId, machineId: ownMachineId,
+                        materializationId, pluginId: manifest.id, version: pluginVersion, sourceClass: 'bundledFirstParty', portableRelease: false,
+                        uiArtifacts: [], enabled: true, trustState: 'trusted', observedAt: new Date() } });
+                    await createPluginAvailabilityOperations({ resolveHostingCapability: () => ({ enabled: false }) }).claimCollectionWriters({
+                        accountId, input: { manifest }, publisher: { machineId: ownMachineId, installationId: ownInstallationId } });
+                    let subscription: { signingSecret: string; callbackUrl: string } | undefined;
+                    // The person's computer registers with the outside event server once, while the Workflow is saved.
+                    subscribeOnMachine = async ({ operation }) => {
+                        if (operation.kind !== 'subscribeSep3415') return { kind: 'removed' };
+                        const opened = openAutomationTriggerDefinitionStoredEnvelopeV1({ mode: 'e2ee', binding: operation.binding,
+                            envelope: operation.storedDefinitionEnvelope, material: { type: 'contentRoot', contentRoot: new Uint8Array(rotatedRoot) },
+                            sep3415WebhookSigningSecretFor: 'machineSubscribe' });
+                        const definition = opened.kind === 'available' ? opened.definition : undefined;
+                        if (!definition || typeof definition !== 'object' || !('sep3415WebhookSigningSecret' in definition)
+                            || typeof definition.sep3415WebhookSigningSecret !== 'string') throw new Error('Expected the sealed signing secret');
+                        subscription = { signingSecret: definition.sep3415WebhookSigningSecret, callbackUrl: operation.publicUrl };
+                        return { kind: 'subscribedSep3415', requiresMachineOnlySecret: true,
+                            subscription: { id: 'sub_rental', refreshBefore: new Date(Date.now() + 24 * 60 * 60_000).toISOString() } };
+                    };
+
+                    const { restoreServerAccountForTest, settleInitialHomeReadsForTest } = await import(
+                        '../../../../../ui/sources/dev/testkit/harness/serverAccountConnectionHarness');
+                    const { captureLazyActionAccountContext } = await import('../../../../../ui/sources/sync/ops/actions/actionAccountContext');
+                    const { createUiWorkflowAction } = await import('../../../../../ui/sources/sync/ops/actions/workflowActionDeps');
+                    const { setHostedWorkflowCustody } = await import('../../../../../ui/sources/sync/ops/settings/hostedWorkflowCustody');
+                    const appAccount = await restoreServerAccountForTest({ serverUrl, serverIdentityId: homeId, accountId,
+                        credentials: await appCredentials(), request: (url, init) => fetch(url, init) });
+                    closeBroker.push(() => appAccount.dispose());
+                    await settleInitialHomeReadsForTest();
+                    const account = await captureLazyActionAccountContext(appAccount.serverId);
+                    closeBroker.push(() => account.dispose());
+                    const terms = await account.request('/v1/account/legal/terms-acceptance', { method: 'POST',
+                        headers: { 'content-type': 'application/json' },
+                        body: JSON.stringify({ context: 'cloud_machine', termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION } }) });
+                    expect(terms.status).toBe(200);
+                    expect(await setHostedWorkflowCustody(account, { enabled: true }, async () => {})).toEqual({ enabled: true });
+                    const workflowAction = createUiWorkflowAction({ account });
+                    const write = async (actionId: 'workflow.trigger.add' | 'workflow.trigger.update', input: object) => {
+                        const result = await workflowAction({ actionId, input: input as never, context: { surface: 'ui', authority: 'present_user',
+                            serverId: account.serverId, runtimeAccountId: accountId, actionRequestId: randomUUID() } });
+                        if (isActionExecuteFailure(result)) throw new Error(JSON.stringify(result));
+                        return WorkflowTriggerWriteResultV1Schema.parse(result);
+                    };
+                    const saved = await write('workflow.trigger.add', {
+                        target: { kind: 'inline', definition: material.definition.inlineDefinition },
+                        project: { machineId: ownMachineId, directory: '/work', sessionPlacement: { kind: 'preset', homeId, presetId } },
+                        executionTarget: { kind: 'session' }, armingCustody: 'hosted', armingIssuer: 'private_provision_broker',
+                        trigger: { kind: 'pluginEvent', enabled: true, eventRef, sourceInstanceId: buildSep3415EventSourceInstanceIdV1(source),
+                            sourceConfig: source, sourceContractVersion: 1, displayLabel: 'Opened issues',
+                            observationTransport: { kind: 'checkpointedPull',
+                                watcherMaterializationRef: { machineId: ownMachineId, pluginId: manifest.id, materializationId } },
+                            filter: null, maximumObservationAgeMs: null },
+                    });
+                    expect(saved).not.toHaveProperty('postWriteFailure');
+                    expect(JSON.stringify(saved)).not.toContain('brokerEventRental');
+                    if (!subscription) throw new Error('Expected the save to register the event');
+                    const { signingSecret, callbackUrl } = subscription;
+                    const eventTriggerId = saved.triggerId;
+                    const savedAutomationId = saved.set.automationId;
+                    await db.machine.updateMany({ where: { accountId }, data: { active: false } });
+
+                    // A source repeats the same event, so every delivery of one id carries the same time.
+                    const timestamp = new Date().toISOString();
+                    const deliver = async (eventId: string, secret: string | null = signingSecret) => {
+                        const rawBody = Buffer.from(JSON.stringify({ eventId, name: source.eventName, timestamp,
+                            data: { issueId: 'ENG-777' } }));
+                        const webhookId = randomUUID();
+                        const webhookTimestamp = String(Math.trunc(Date.now() / 1_000));
+                        return app.inject({ method: 'POST', url: new URL(callbackUrl).pathname, payload: rawBody, headers: {
+                            'content-type': 'application/json', 'webhook-id': webhookId, 'webhook-timestamp': webhookTimestamp,
+                            ...(secret === null ? {} : { 'webhook-signature': signStandardWebhook({ webhookId, webhookTimestamp, rawBody,
+                                keyBytes: Buffer.from(secret.slice('whsec_'.length), 'base64') }) }) } });
+                    };
+                    const readRuns = () => db.automationRun.findMany({ where: { accountId, automationId: savedAutomationId } });
+                    const workerErrors: unknown[] = [];
+                    const sweep = () => runWithServerHttpBaseUrl(serverHttpBaseUrl, async () => {
+                        const worker = startHostedPresetWorker({ serverRole: 'all', onError: error => workerErrors.push(error), now: () => new Date(),
+                            provisionSandbox: async () => { throw new Error('Only the Broker makes this computer'); } });
+                        try { await worker.settled(); } finally { await worker.stop(); }
+                        expect(workerErrors.map(error => error instanceof Error ? error.stack : error)).toEqual([]);
+                    });
+
+                    for (const secret of [null, `whsec_${randomBytes(32).toString('base64')}`]) {
+                        expect((await deliver('evt_unverified', secret)).statusCode).toBe(401);
+                    }
+                    await sweep();
+                    expect([await readRuns(), readProviderCreations?.()]).toEqual([[], 0]);
+
+                    for (const delivery of [1, 2]) {
+                        const accepted = await deliver('evt_rental');
+                        expect(accepted.statusCode, `${delivery}: ${accepted.body}`).toBe(202);
+                    }
+                    const [run, ...otherRuns] = await readRuns();
+                    expect(otherRuns).toEqual([]);
+                    if (!run || !eventTriggerId) throw new Error('Expected the Run of the signed event');
+                    expect(run).toMatchObject({ causeTriggerKind: 'pluginEvent', triggerId: eventTriggerId });
+                    const proof = BrokerRentalEventProofV1Schema.parse(
+                        (run.admittedPresetPlacement as { brokerRentalEvent?: unknown }).brokerRentalEvent);
+                    const ids = deriveBrokerRentalEventIdsV1(proof.occurrence);
+                    expect(run.id).toBe(ids.runId);
+                    runId = run.id;
+                    managedId = deriveHomeBrokerRentalManagedIdV1(homeId, accountId, ids.operationId, 1);
+                    machineId = guestMachineId();
+
+                    // The Home's own word starts nothing: neither the stored reference nor a changed occurrence.
+                    const stored = await db.automation.findUniqueOrThrow({ where: { id: savedAutomationId } });
+                    const { brokerRental } = stored.armedWorkflowGrant as { brokerRental: { input: unknown } };
+                    const submit = (job: object) => fetch(new URL(BROKER_JOBS_PATH_V1, origin), { method: 'POST', headers: {
+                        'content-type': 'application/json', authorization: `Bearer ${process.env.HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN}`,
+                    }, body: JSON.stringify(job) });
+                    const rentalRouting = { entryDigest: enrolledEntries[1]!.broker.entryDigest, managedId, holdId: randomUUID(),
+                        lease: { id: randomUUID(), endsAt: proof.occurrence.verifiedAt + maxLeaseSeconds * 1_000 } };
+                    const { permission } = proof.occurrence;
+                    for (const job of [
+                        { occurrence: proof.occurrence },
+                        { occurrence: { ...proof.occurrence, eventId: 'another-event' }, signature: proof.signature },
+                        { occurrence: { v: 1, kind: 'schedule', brokerId, homeId, ownerAccountId: accountId, permission,
+                            actionId: MANAGED_ACQUIRE_ACTION_ID_V1, scheduledFor: Date.now() } },
+                    ]) {
+                        expect((await submit({ ...job, input: brokerRental.input, rentalRouting })).status).toBe(403);
+                    }
+                    expect(readProviderCreations?.()).toBe(0);
+
+                    await sweep();
+                    expect(readProviderCreations?.()).toBe(1);
+                    expect(attemptedProviders).toEqual([provider.id, fallbackProvider.id]);
+                    expect(await db.hostedSandboxLease.findUniqueOrThrow({ where: { managedMachineId: managedId } }))
+                        .toMatchObject({ provider: fallbackProvider.id, status: 'running' });
+                    expect((await readRuns())[0]?.admittedPresetPlacement)
+                        .toMatchObject({ brokerRentalEndsAt: proof.occurrence.verifiedAt + maxLeaseSeconds * 1_000 });
+
+                    // The person ends the rule while the computer works on this Run.
+                    const withdraw = async () => {
+                        const off = await write('workflow.trigger.update', { automationId: savedAutomationId, triggerId: eventTriggerId,
+                            expectedRevision: saved.set.revision, patch: { enabled: false } });
+                        expect(off).not.toHaveProperty('postWriteFailure');
+                        expect((await store.database.query(`SELECT withdrawn FROM broker_credential_binding WHERE resource_id = $1`,
+                            [`permission:${permission.permissionId}`])).rows).toEqual([{ withdrawn: true }]);
+                        await deliver('evt_after_withdrawal');
+                        await deliver('evt_rental');
+                        await sweep();
+                        expect(await readRuns()).toMatchObject([{ id: runId, state: 'claimed', errorCode: null }]);
+                        expect(readProviderCreations?.()).toBe(1);
+                    };
+
+                    const registration = scheduledRegistration;
+                    if (!registration) throw new Error('Expected the Restricted guest sign-in');
+                    expect(registration.installationBinding.machineId).toBe(machineId);
+                    let started: unknown;
+                    const result = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => {
+                        const claims = createAutomationClaimClient({ token: registration.token });
+                        return runInstalledRestrictedWorkflowFirstStart({
+                            serverId: configuration.activeServerId, homeId, accountId, machineId,
+                            installationId: installation.installationId, managedEnrollment: { managedId, requestId: runId }, leaseDurationMs: 120_000,
+                            hostedDelegation: registration.installationBinding.delegation, installationPublicFacts: installation,
+                            loadInstallationXWingSeed: () => readOrCreateInstallationXWingSeed(identity),
+                            claimRun: claims.claimRun, heartbeatRun: claims.heartbeatRun, failRun: claims.failRun,
+                            coordinate: async (_claim, start) => {
+                                started = start.definition.workspace;
+                                await withdraw();
+                                return { state: 'succeeded' };
+                            } });
+                    });
+                    expect({ started, result }).toMatchObject({ started: { directory: '/work' }, result: { state: 'succeeded' } });
+                }
+                if (signedEvent) {
+                    await proveSignedEventStart();
+                    return;
+                }
                 if (manual) {
                     await proveManualAppStart();
                     return;
@@ -2229,6 +2450,10 @@ describe('a Broker-made computer\'s first start', () => {
         await onBrokerGuest(async guest => {
             expect(await guest.run()).toEqual({ directory: { directory: '/work' }, result: { state: 'succeeded' } });
         }, [], 'schedule');
+    }, 120_000);
+
+    it('starts one rented computer for one signed event while every own computer is off', async () => {
+        await onBrokerGuest(async () => {}, [], 'event');
     }, 120_000);
 
     it('ends the Restricted computer rented for a scheduled Run after a signed spending skip', async () => {

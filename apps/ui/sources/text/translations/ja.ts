@@ -4100,6 +4100,7 @@ export const ja: TranslationStructure = {
         materialUnavailable: "このデバイスには現在のアカウント暗号化キーがありません。",
         modeMismatch: "保持された非公開詳細は別のアカウント暗号化モードを使用しています。",
         contentInvalid: "保持された非公開詳細は無効です。",
+        heldByPrivateService: "イベントの内容を受け取るのは、この作業を行うクラウドコンピューターだけです。ここでは表示できません。",
         invalidTemplate: "受理済みテンプレートは無効です。この実行は送信も再試行もされません。",
         outcomeUnknown: "送信結果は不明です。Happier は固定された対象を再送しません。",
       },

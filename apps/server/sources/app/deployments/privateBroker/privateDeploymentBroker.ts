@@ -182,6 +182,7 @@ export async function createPrivateDeploymentBroker(settings: WorkerBrokerSettin
                     ?? rentalAdministration(job, request, reply, fetchProvider)
                     ?? rentals.press(job, request, reply, fetchProvider, readCredential),
                 runBuiltInScheduled: rentals.scheduled,
+                runBuiltInRentalEvent: rentals.event,
                 hostedContributions: [createWorkosHostedBrokerContribution(), ...(settings.hostedContributions ?? [])],
             });
         } else {

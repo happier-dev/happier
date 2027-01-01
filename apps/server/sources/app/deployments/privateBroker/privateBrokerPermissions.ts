@@ -5,6 +5,13 @@ import { z } from 'zod/mini';
 import { APPROVAL_REQUEST_CREATE_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { SEP3415_MCP_EVENTS_PLUGIN_ID_V1, SEP3415_WEBHOOK_CONTRIBUTION_LOCAL_ID_V1 } from '@happier-dev/protocol/mcp/protocol2026V1';
 import { BrokerHomeComputeTermsV1Schema } from '@happier-dev/protocol/machines/managed/homeComputeV1';
+import {
+    AutomationEventTriggerDefinitionStoredPayloadV1Schema,
+    evaluateAutomationEventFilterV1, isAutomationEventObservationFreshV1,
+} from '@happier-dev/protocol/automations/event';
+import { AutomationRunPluginEventTriggerEvidenceV1Schema } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
+import { brokerRentalOperandContext, BrokerRentalStartV1Schema } from '@happier-dev/protocol/broker/brokerRentalStartV1';
+import type { McpEventEnvelopeV1 } from '@happier-dev/protocol/mcp/protocol2026V1';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { derivePrivateBrokerOccurrenceIdV1 } from '@happier-dev/protocol/deployments/privateBrokerOccurrenceIdV1';
@@ -18,6 +25,8 @@ import {
 } from '@happier-dev/protocol/broker/brokerJobV1';
 import {
     BROKER_PERMISSIONS_PATH_V1, BROKER_WITHDRAW_PERMISSION_PATH_V1,
+    createBrokerRentalEventSigningInputV1, deriveBrokerRentalEventIdsV1,
+    type BrokerRentalEventJobV1, type BrokerRentalEventProofV1,
     BrokerPersonPermissionBatchV1Schema, BrokerPersonPermissionEnrollmentV1Schema,
     BrokerPermissionAdmissionV1Schema, SignedBrokerPermissionWithdrawalV1Schema, type BrokerScopedPermissionV1,
     BrokerPermissionEndRequestV1Schema,
@@ -38,7 +47,7 @@ import { HOSTED_DATA_VIEW_DELIVER_ACTION_ID_V1 } from '@happier-dev/protocol/dat
 import { createPublisherBodyHash, isPluginInstallationPublisherProofFresh, parseEncodedPluginInstallationPublisherProof, verifyPluginInstallationPublisherSignature } from '@/app/plugins/installations/publisherProofSignature';
 import { openPrivateBrokerDataViewDeliveryOperand } from './privateBrokerDataViewDelivery';
 import { admitBrokerAccount } from './privateBrokerAccountStore';
-import { openBrokerEntrySecret, readBrokerEntryWrappingKey, type BrokerEntryKeyring } from './privateBrokerEntrySecret';
+import { openBrokerEntrySecret, readBrokerEntryWrappingKey, sealBrokerEntrySecret, type BrokerEntryKeyring } from './privateBrokerEntrySecret';
 import { readPinnedBrokerReceiptSeed, signBrokerReceipt } from './privateBrokerReceiptSigning';
 import { readPrivateWebhookVerifierEntry, readSharedGitHubWebhookVerifierEntry } from './privateWebhookBroker';
 import { isPrivateBrokerDueOccurrence } from './privateBrokerSchedule';
@@ -171,7 +180,7 @@ export async function admitPrivateBrokerMachinePermission(
     if (permission.startsAt > now || !isAfterBrokerRestore(permission.issuedAt, settings.restoredAt)) return null;
     const forRun = 'run' in delivery;
     const schedule = 'computer' in permission && permission.computer ? permission : null;
-    const rental = forRun && schedule
+    const rental = forRun && (schedule || isRentalEventPermission(permission))
         ? await readScheduledRentalCredentialBinding(store, delivery, now) : null;
     const binding = forRun ? rental?.binding
         : subject.kind === 'machine' && permission.entries[0]?.entryDigest === delivery.entryDigest ? subject.binding : null;
@@ -214,6 +223,30 @@ function supportsWorkflowEvent(permission: BrokerEventPermissionV1, target: unkn
     return actionId === WORKFLOW_RUN_START_ACTION_ID_V1 && !!trigger
         && requester.accountId === ownerAccountId && requester.sessionId === null
         && createCanonicalJsonSigningInput(trigger) === createCanonicalJsonSigningInput(target);
+}
+
+const { eventRef, sourceSelectorId, sourceInstanceId, sourceContractVersion } = AutomationRunPluginEventTriggerEvidenceV1Schema.shape;
+const { filter, maximumObservationAgeMs, defaultApprovalProfileId } = AutomationEventTriggerDefinitionStoredPayloadV1Schema.shape;
+const rentalEventTarget = z.strictObject({
+    input: BrokerRentalStartV1Schema,
+    source: z.strictObject({ eventRef, sourceSelectorId, sourceInstanceId, sourceContractVersion }),
+    sourceIdentity: z.string().check(z.minLength(1)),
+    filter, maximumObservationAgeMs, defaultApprovalProfileId,
+});
+
+/** An event that starts a rented computer itself, instead of handing the Home a Workflow start. */
+function isRentalEventPermission(permission: BrokerStandingPermissionV1): permission is BrokerEventPermissionV1 {
+    return isBrokerEventPermissionV1(permission) && permission.actions[0].actionId === MANAGED_ACQUIRE_ACTION_ID_V1;
+}
+
+function readRentalEventTarget(permission: BrokerEventPermissionV1, value: unknown) {
+    const { subject: { trigger, requester, verifierEntryDigest }, ownerAccountId, entries } = permission;
+    const target = rentalEventTarget.safeParse(value).data;
+    if (!target || !trigger?.automationTemplateVersion || target.input.retention.kind !== 'scheduled-run'
+        || requester.accountId !== ownerAccountId || requester.sessionId !== null) return null;
+    const signed = entries.map(pin => pin.entryDigest).sort();
+    const needed = [verifierEntryDigest, ...target.input.entries.map(pin => pin.entryDigest)].sort();
+    return createCanonicalJsonSigningInput(signed) === createCanonicalJsonSigningInput(needed) ? target : null;
 }
 
 async function openEventTarget(permission: BrokerEventPermissionV1, envelope: BrokerSealedSecretV1 | null, keyring: BrokerEntryKeyring) {
@@ -625,10 +658,13 @@ export function registerPrivateBrokerPermissionRoutes(app: FastifyInstance, stor
         const scheduledActionId = scheduled?.actions[0]?.actionId;
         if (Boolean(computer) !== (scheduledActionId === MANAGED_ACQUIRE_ACTION_ID_V1)) return reply.code(403).send(brokerUnavailable());
         const analytics = scheduled?.privateAnalytics;
-        const ownerKey = computer?.renterSigningPublicKey ?? pins[0]?.scope.ownerSigningPublicKey ?? analytics?.signingPublicKey;
+        // The providers belong to their operator, so the person's own verifier entry names who signs.
+        const eventVerifier = isRentalEventPermission(permission)
+            ? pins.find(pin => pin.pinned_digest === permission.subject.verifierEntryDigest) : undefined;
+        const ownerKey = computer?.renterSigningPublicKey ?? (eventVerifier ?? pins[0])?.scope.ownerSigningPublicKey ?? analytics?.signingPublicKey;
         if (!ownerKey || (analytics && analytics.signingPublicKey !== ownerKey) || pins.length !== digests.length
-            || !pins.every(({ scope }) => scope.homeId === homeId && scope.brokerId === brokerId
-                && (computer || (sameBrokerOwnerV1(readBrokerOwnerV1(scope), { kind: 'account', accountId }) && scope.ownerSigningPublicKey === ownerKey)))
+            || !pins.every(pin => pin.scope.homeId === homeId && pin.scope.brokerId === brokerId
+                && (computer || (eventVerifier && pin !== eventVerifier) || (sameBrokerOwnerV1(readBrokerOwnerV1(pin.scope), { kind: 'account', accountId }) && pin.scope.ownerSigningPublicKey === ownerKey)))
             || !await verifyBrokerOwnerSignatureV1(ownerKey, signature, signingBytes)) {
             return reply.code(403).send(signerUnavailable());
         }
@@ -657,7 +693,9 @@ export function registerPrivateBrokerPermissionRoutes(app: FastifyInstance, stor
             const ref = credential?.row.scope.ref;
             const sep3415 = ref && 'service' in ref && ref.service.pluginId === SEP3415_MCP_EVENTS_PLUGIN_ID_V1
                 && ref.service.localId === SEP3415_WEBHOOK_CONTRIBUTION_LOCAL_ID_V1;
-            const supported = opened && sep3415 && supportsWorkflowEvent(permission, opened.target);
+            const supported = opened && sep3415 && (isRentalEventPermission(permission)
+                ? readRentalEventTarget(permission, opened.target)?.input.renterSigningPublicKey === ownerKey
+                : supportsWorkflowEvent(permission, opened.target));
             const deployment = opened && !sep3415 && credential && settings.supportsEvent?.(permission, opened.target)
                 && (credential.verifier.projectEvent || (ref && 'service' in ref
                     && await settings.readRepositoryWebhookProjector?.(ref.service, credential.verifier.kind)));
@@ -1008,7 +1046,7 @@ export async function admitPrivateBrokerScheduledJob(
 export async function admitPrivateBrokerWebhookEvent(
     store: Store, reference: BrokerWebhookVerifierReferenceV1, ref: BrokerPermissionRefV1,
     evidence: Readonly<{ occurrenceId: string; signedAt?: number; homeApprovalOnly?: true }>,
-    event: Readonly<{ kind: string; facts: Readonly<Record<string, unknown>> }>,
+    event: Readonly<{ kind: string; facts: Readonly<Record<string, unknown>>; sep3415?: McpEventEnvelopeV1 }>,
     now: number, settings: BrokerEntryKeyring & Pick<BrokerPressTimeSettings, 'restoredAt'>,
 ) {
     const row = await readPermission(store, ref.permissionId);
@@ -1034,6 +1072,7 @@ export async function admitPrivateBrokerWebhookEvent(
             || createCanonicalJsonSigningInput(event.facts[key]) !== createCanonicalJsonSigningInput(value))) return;
     const opened = await openEventTarget(permission, row.envelope, settings);
     if (!opened) return;
+    if (isRentalEventPermission(permission)) return signRentalEvent(permission, ref, opened, event.sep3415, now, settings);
     const source = createCanonicalJsonSigningInput([permission.permissionId, subject.trigger ?? null, evidence.occurrenceId]);
     const operationId = derivePrivateBrokerOccurrenceIdV1('happier:broker:webhook-event:v1', permission.homeId,
         permission.ownerAccountId, source, 0);
@@ -1043,4 +1082,72 @@ export async function admitPrivateBrokerWebhookEvent(
     return { permission, target: opened.target, operationId, digest,
         digests: permission.entries.map(entry => entry.entryDigest),
         permissionResourceId: permissionResourceId(permission.permissionId) };
+}
+
+/**
+ * The Home asks for the computer only after it holds the funds, so it carries this signed occurrence back.
+ * Without it a Home could start a paid computer by naming the trigger alone.
+ */
+async function signRentalEvent(
+    permission: BrokerEventPermissionV1, ref: BrokerPermissionRefV1,
+    opened: NonNullable<Awaited<ReturnType<typeof openEventTarget>>>, event: McpEventEnvelopeV1 | undefined,
+    now: number, settings: BrokerEntryKeyring,
+): Promise<BrokerRentalEventProofV1 | undefined> {
+    const target = readRentalEventTarget(permission, opened.target);
+    const { trigger, endpoint: { endpointId } } = permission.subject;
+    if (!event || !target || !trigger) return;
+    const { filter, maximumObservationAgeMs, source, sourceIdentity } = target;
+    const eventId = computeCanonicalDomainSeparatedDigest('happier:broker:signed-event-id:v1', [endpointId, event.eventId]);
+    const evidence = AutomationRunPluginEventTriggerEvidenceV1Schema.safeParse({
+        v: 1, kind: 'pluginEvent', ...source, occurrenceId: eventId, occurredAt: Date.parse(event.timestamp),
+        observationReceivedAt: now, filter: { version: filter?.v ?? null, result: 'matched' },
+        payload: { ...event, trust: 'untrustedExternalEvent', sourceIdentity, receivedAtMs: now },
+    }).data;
+    if (!evidence || !evaluateAutomationEventFilterV1(filter, evidence.payload)
+        || !isAutomationEventObservationFreshV1({ occurredAt: evidence.occurredAt, observationReceivedAt: now, maximumObservationAgeMs })) return;
+    const seed = await readPinnedBrokerReceiptSeed(opened.receiptSeed, permission.receiptPublicKey);
+    if (!seed) return;
+    const { v, homeId, brokerId, ownerAccountId } = permission;
+    const occurrence = {
+        v, kind: 'event', actionId: MANAGED_ACQUIRE_ACTION_ID_V1, homeId, brokerId, ownerAccountId, permission: ref, trigger,
+        eventId, verifiedAt: now, occurredAt: evidence.occurredAt,
+        sealedEvidence: await sealBrokerEntrySecret(settings.key, brokerRentalOperandContext(eventId, settings.key.keyId), evidence),
+    } satisfies BrokerRentalEventProofV1['occurrence'];
+    return { occurrence, signature: await signBrokerReceipt(createBrokerRentalEventSigningInputV1(occurrence), seed) };
+}
+
+export async function admitPrivateBrokerRentalEvent(
+    store: Store, { occurrence, signature, input }: BrokerRentalEventJobV1,
+    settings: BrokerEntryKeyring & Pick<BrokerPressTimeSettings, 'restoredAt'>,
+) {
+    const { permission: ref, eventId, actionId } = occurrence;
+    const row = await readPermission(store, ref.permissionId);
+    if (!matchesPermission(row, ref, occurrence)) return brokerUnavailable();
+    if (row.withdrawn) return withdrawn();
+    const { permission } = row.target;
+    // Only this service holds the receipt key, so its signature covers the trigger, the event and the time it was verified.
+    if (!isRentalEventPermission(permission) || !isAfterBrokerRestore(permission.issuedAt, settings.restoredAt)
+        || !await verifyBrokerOwnerSignatureV1(permission.receiptPublicKey, signature, createBrokerRentalEventSigningInputV1(occurrence))) {
+        return signerUnavailable();
+    }
+    const opened = await openEventTarget(permission, row.envelope, settings);
+    const target = opened && readRentalEventTarget(permission, opened.target);
+    if (!target || computeActionInputApprovalDigestV1(actionId, target.input) !== computeActionInputApprovalDigestV1(actionId, input)) {
+        return brokerFailure('scheduled_parts_mismatch');
+    }
+    const wrapping = readBrokerEntryWrappingKey(settings, occurrence.sealedEvidence.keyId);
+    const evidence = wrapping && await openBrokerEntrySecret(wrapping, brokerRentalOperandContext(eventId, wrapping.keyId),
+        occurrence.sealedEvidence, AutomationRunPluginEventTriggerEvidenceV1Schema);
+    const digests = target.input.entries.map(pin => pin.entryDigest);
+    const entries = await store.readEntries(digests);
+    if (!evidence || entries.length !== digests.length) return brokerUnavailable();
+    return {
+        ok: true as const, ...deriveBrokerRentalEventIdsV1(occurrence), entries, digests,
+        digest: computeCanonicalDomainSeparatedDigest('happier:broker:rental-event-job:v1', [ref.permissionDigest, eventId]),
+        subject: occurrence.trigger, requester: permission.subject.requester,
+        permissionResourceId: permissionResourceId(ref.permissionId), operandId: ref.permissionId,
+        receiptPublicKey: permission.receiptPublicKey,
+        trigger: { evidence, triggerApproval: target.defaultApprovalProfileId === undefined ? {}
+            : { defaultApprovalProfileId: target.defaultApprovalProfileId } },
+    };
 }

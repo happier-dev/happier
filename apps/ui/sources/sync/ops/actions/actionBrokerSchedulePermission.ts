@@ -70,6 +70,9 @@ type PermissionTerms = Readonly<{ replaces?: BrokerPermissionRefV1 }> & (Readonl
     event: Omit<BrokerEventPermissionV1['subject'], 'requester' | 'kind'>;
     actionId: BrokerPressV1['actionId'];
     target: JsonValue;
+    /** An event that starts a rented computer: the arming id, and the providers the permission may use. */
+    permissionId?: string;
+    rentalProviderDigests?: readonly string[];
 }>);
 
 type PreparePermission = PermissionEntries & PermissionTerms;
@@ -165,7 +168,8 @@ async function prepareInstalledBrokerPermissions<Permission extends BrokerPermis
                 const issuedAt = 'event' in input ? Math.floor(Date.now() / 1000) * 1000 : Date.now();
                 const header = {
                     v: 1 as const, brokerId, homeId, permissionId, ownerAccountId: accountId,
-                    entries: digests.map(entryDigest => ({ entryDigest })),
+                    entries: [...new Set([...digests, ...('event' in input ? input.rentalProviderDigests ?? [] : [])])]
+                        .sort().map(entryDigest => ({ entryDigest })),
                     ...terms,
                     ...(input.replaces ? { replaces: input.replaces } : {}),
                     ...(computer ? { computer: { renterSigningPublicKey: accountPublicKey } } : {}),

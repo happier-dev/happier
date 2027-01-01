@@ -100,6 +100,7 @@ export async function sealPrivateProvisionWorkflowDelivery(input: Readonly<{
     managedId: string;
     scheduled?: boolean;
     signIns?: WorkflowRunSignInsV1['accounts'];
+    trigger?: Parameters<typeof useArmedWorkflowRunClaimV1>[0]['trigger'];
     brokerRefresh?: BrokerRunCredentialGrantV1;
 }>) {
     const { material, armingDelegation, delegateSigningSeed, accountSigningPublicKey, installation, runId, managedId } = input;
@@ -122,7 +123,7 @@ export async function sealPrivateProvisionWorkflowDelivery(input: Readonly<{
     }
     // The computer compares the armed Account state with the Home's before starting.
     const hostedRunDelivery = await useArmedWorkflowRunClaimV1({
-        material, runId, accountCurrentness: material.runKeyCensus.ownerAccountCurrentness, randomBytes: random,
+        material, runId, accountCurrentness: material.runKeyCensus.ownerAccountCurrentness, trigger: input.trigger, randomBytes: random,
         ...(input.scheduled ? { hostedScheduledReceiverMachineId: machineId } : {}),
         use: claim => sealRestrictedWorkflowRunDeliveryV1({ ...signer, brokerRefresh: input.brokerRefresh, claim: {
             ...claim, stepApprovalAccountMlDsa65Pk: accountSigningPublicKey,

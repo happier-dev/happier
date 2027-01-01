@@ -1187,7 +1187,11 @@ preset. An E2EE preset launches in one of these ways:
   starts, seals the selected saved sign-in to that computer.
 - **Prepared Workflow.** A Workflow the person prepared and approved can start a
   computer on schedule with their devices off, through a private Broker or a
-  prepared copy of that exact preset revision.
+  prepared copy of that exact preset revision. Through the private Broker, a
+  signed SEP-3415 event can do the same. The Broker verifies the event itself and
+  seals its content to its own key, so only the Broker and the started computer
+  read it. The Home stores the sealed content, and the app's Run page says that it
+  can't be shown there.
 - **The person's own Machine.** It opens the preset as its keyholding controller.
 
 An agent reads the E2EE presets its person can open in the UI, including Team

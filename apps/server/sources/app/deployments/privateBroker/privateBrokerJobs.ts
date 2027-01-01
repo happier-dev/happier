@@ -23,7 +23,7 @@ import {
 import {
     BROKER_PERSON_JOB_ANSWER_KIND_V1, BrokerDataViewDeliverySchedulePressJobV1Schema,
     BrokerDataViewDeliverySchedulePressResultV1Schema,
-    BrokerJobSubmissionV1Schema, type BrokerScheduledJobV1, type BrokerPermissionRefV1,
+    BrokerJobSubmissionV1Schema, type BrokerRentalEventJobV1, type BrokerScheduledJobV1, type BrokerPermissionRefV1,
 } from '@happier-dev/protocol/broker/brokerPermissionV1';
 import {
     BROKER_MACHINE_CREDENTIAL_PERMISSION_DENIED, BrokerMachineCredentialJobV1Schema,
@@ -184,6 +184,8 @@ type BrokerJobSettings = Readonly<{
     slackWebhook?: Readonly<{ opaqueRouteId: string; signingSecret: string }>;
     runBuiltInPress?: (job: BrokerJobV1, request: FastifyRequest, reply: FastifyReply, fetchProvider: OutboundIdentityFetch['fetch'],
         readCredential: MaterializeBrokerPersonalSessionCredential) => Promise<unknown> | undefined;
+    runBuiltInRentalEvent?: (job: BrokerRentalEventJobV1, request: FastifyRequest, reply: FastifyReply, fetchProvider: OutboundIdentityFetch['fetch'],
+        readCredential: MaterializeBrokerPersonalSessionCredential) => Promise<unknown>;
     runBuiltInScheduled?: (job: BrokerScheduledJobV1, request: FastifyRequest, reply: FastifyReply, fetchProvider: OutboundIdentityFetch['fetch'],
         readCredential: MaterializeBrokerPersonalSessionCredential) => Promise<unknown> | undefined;
 }> & BrokerEntryKeyring & HostedBrokerOperatorOptions;
@@ -794,6 +796,12 @@ export function registerPrivateBrokerJobRoutes(
         const parsed = apiKeyJob.success ? apiKeyJob : BrokerJobSubmissionV1Schema.safeParse(body);
         if (!parsed.success) return reply.code(403).send(brokerUnavailable());
         const payload = parsed.data;
+        if ('signature' in payload) {
+            if (loadMedia || !matchesHome(payload.occurrence, request) || !settings.runBuiltInRentalEvent) {
+                return reply.code(403).send(brokerUnavailable());
+            }
+            return settings.runBuiltInRentalEvent(payload, request, reply, outbound.fetch, readCredential);
+        }
         const scheduled = 'occurrence' in payload;
         const delegated = 'permission' in payload;
         const apiKey = 'apiKeyPress' in payload;

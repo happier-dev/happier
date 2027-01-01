@@ -1,6 +1,8 @@
 import { ManagedSep3415WebhookSaveResultV1Schema } from '../automations/automationEventSetupResultV1.js';
 import { ApiTokenUuidV4Schema } from '../auth/accountApiTokenCredentialV1.js';
 import { ActionExecuteFailureSchema } from '../actions/actionExecutionResult.js';
+import { derivePrivateBrokerOccurrenceIdV1 } from '../deployments/privateBrokerOccurrenceIdV1.js';
+import { MANAGED_ACQUIRE_ACTION_ID_V1 } from '../machines/managed/actionIdsV1.js';
 import { AutomationScheduleSchema } from '../automations/automationSchedule.js';
 import { AutomationTriggerIdSchema, AutomationTriggerRevisionSchema } from '../automations/automationTriggerIdentity.js';
 import { ACCOUNT_ML_DSA_65_SIGNATURE_BYTES } from '../crypto/accountMlDsa65WireSizes.js';
@@ -307,6 +309,45 @@ export const BrokerScheduledJobV1Schema = lazyZodSchema(() => z.strictObject({
     runtime: z.optional(StrictJsonValueSchema),
 }));
 export type BrokerScheduledJobV1 = z.output<typeof BrokerScheduledJobV1Schema>;
+const brokerRentalEventOccurrence = () => z.extend(scope(), {
+    kind: z.literal('event'),
+    actionId: z.literal(MANAGED_ACQUIRE_ACTION_ID_V1),
+    ownerAccountId: BrokerPressV1Schema.shape.requester.shape.accountId,
+    permission: BrokerPermissionRefV1Schema,
+    trigger: BrokerEventWorkflowTriggerV1Schema,
+    eventId: BrokerPressV1Schema.shape.inputDigest,
+    verifiedAt: timestamp,
+    occurredAt: timestamp,
+    sealedEvidence: BrokerSealedSecretV1Schema,
+});
+type BrokerRentalEventOccurrenceV1 = z.output<ReturnType<typeof brokerRentalEventOccurrence>>;
+
+export const BrokerRentalEventProofV1Schema = lazyZodSchema(() => z.strictObject({
+    occurrence: brokerRentalEventOccurrence(),
+    signature: signature(),
+}));
+export type BrokerRentalEventProofV1 = z.output<typeof BrokerRentalEventProofV1Schema>;
+
+export const BrokerRentalEventJobV1Schema = lazyZodSchema(() => z.extend(BrokerRentalEventProofV1Schema, {
+    input: StrictJsonValueSchema,
+    rentalRouting: BrokerRentalRoutingV1Schema,
+}));
+export type BrokerRentalEventJobV1 = z.output<typeof BrokerRentalEventJobV1Schema>;
+
+export function createBrokerRentalEventSigningInputV1(occurrence: BrokerRentalEventOccurrenceV1): Uint8Array {
+    return new TextEncoder().encode(createCanonicalJsonSigningInput({
+        domain: 'happier:broker:rental-event-admission:v1', occurrence,
+    }));
+}
+
+export function deriveBrokerRentalEventIdsV1({ homeId, ownerAccountId, trigger, eventId, brokerId }: BrokerRentalEventOccurrenceV1) {
+    const source = createCanonicalJsonSigningInput([brokerId, trigger.automationId, trigger.triggerId, eventId]);
+    return {
+        operationId: derivePrivateBrokerOccurrenceIdV1('happier:broker:rental-event:v1', homeId, ownerAccountId, source, 0),
+        runId: derivePrivateBrokerOccurrenceIdV1('happier:broker:rental-event-run:v1', homeId, ownerAccountId, source, 0),
+    };
+}
+
 export const BrokerPersonJobV1Schema = lazyZodSchema(() => z.strictObject({
     press: z.strictObject({ request: BrokerPressV1Schema, signature: signature() }),
     permission: BrokerPermissionRefV1Schema,
@@ -340,7 +381,7 @@ export type BrokerDataViewDeliverySchedulePressResultV1 = z.output<typeof Broker
 export const BROKER_DATA_VIEW_DELIVERY_SCHEDULE_PRESS_ANSWER_KIND_V1 = 'data-view-delivery-schedule-press';
 export const BrokerJobRequestWithScheduleV1Schema = lazyZodSchema(() => z.union([BrokerJobV1Schema, BrokerScheduledJobV1Schema]));
 export const BrokerJobSubmissionV1Schema = lazyZodSchema(() =>
-    z.union([BrokerJobRequestWithScheduleV1Schema, BrokerPersonJobV1Schema]));
+    z.union([BrokerJobRequestWithScheduleV1Schema, BrokerPersonJobV1Schema, BrokerRentalEventJobV1Schema]));
 
 const encoder = new TextEncoder();
 const canonicalBytes = (value: unknown) => encoder.encode(createCanonicalJsonSigningInput(value));

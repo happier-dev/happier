@@ -3944,6 +3944,7 @@ export const fr: TranslationStructure = {
         materialUnavailable: "Cet appareil ne dispose pas de la clé de chiffrement actuelle du Compte.",
         modeMismatch: "Le détail privé conservé utilise un autre mode de chiffrement du Compte.",
         contentInvalid: "Le détail privé conservé est invalide.",
+        heldByPrivateService: "Seul l’ordinateur cloud qui fait ce travail reçoit le contenu de l’événement. Il ne peut pas être affiché ici.",
         invalidTemplate: "Le template admis était invalide. Cette Exécution ne sera ni lancée ni retentée.",
         outcomeUnknown: "L’issue du lancement est inconnue. Happier ne relancera pas la cible figée.",
       },

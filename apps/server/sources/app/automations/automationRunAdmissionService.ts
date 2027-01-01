@@ -36,6 +36,7 @@ import { choosesComputerAtAdmission, PRESET_MANAGED_BY_OTHER_MEMBER, readAutomat
 import { allowsHostedAutomationReportPreset, projectAdmittedAutomationPresetPlacement, withAdmittedTriggerDefinition } from './automationRunPresetPlacement';
 import { readAutomationPriorSchedulePeriodMs, type AutomationScheduleTiming } from './automationSchedulingService';
 import { getSessionReviewProjectionIdForRun, invalidateSessionReviewProjectionForRunInTx } from './sessionReviewProjectionInvalidation';
+import { deriveBrokerRentalEventIdsV1, type BrokerRentalEventProofV1 } from '@happier-dev/protocol/broker/brokerPermissionV1';
 import { queuedScopedWorkflowRunsPublicationWhere } from '@/app/workflows/workflowPublicationAudience';
 import { classifyMachineAvailabilityState } from "@/app/machines/machineStateGuards";
 import { readCurrentCommittedSessionInputMachineTargetForSessionInTx, readStoredSessionMachineBinding } from '@/app/session/messages/sessionInputAdmission';
@@ -192,7 +193,7 @@ function sameOccurrenceCause(left: AutomationRunCause, right: AutomationRunCause
 }
 
 type RunOccurrenceEvidenceInput = string | Readonly<{
-    kind: "serviceDatabaseFinding";
+    kind: "serviceDatabaseFinding" | "brokerRentalEvent";
     envelope: Readonly<{ t: "encrypted"; c: string }>;
 }>;
 
@@ -218,6 +219,7 @@ export type AutomationRunAdmissionRequest = Readonly<{
     /** A reading of this exact saved schedule, never a normal manual Run. */
     checkTriggerId?: string;
     privateProvisionPress?: PrivateProvisionBrokerPressV1;
+    brokerRentalEvent?: BrokerRentalEventProofV1;
     /** Run now only: the route verified that this Account's person pressed it. */
     invokedByOwner?: true;
     scheduledSocialPostId?: string;
@@ -1078,15 +1080,21 @@ async function insertPreparedAutomationRunTx(params: Readonly<{
     const brokerTime = privateProvisionPress?.pressedAt ?? (matchingArm?.triggerId === triggerId ? scheduledFor : undefined);
     const rental = storedArm?.issuerMode === 'private_provision_broker' ? storedArm.brokerRental : undefined;
     if (rental && cause.kind === 'manual') return { kind: 'ineligible', reason: 'automation_rearm_required' };
-    const matchesRental = storedArm && rental && scheduledFor !== undefined && cause.kind === 'trigger'
-        && rental.triggerId === triggerId && rental.triggerRevision === cause.triggerRevision
+    const matchesRental = storedArm && rental && cause.kind === 'trigger'
+        && rental.triggerId === triggerId
         && presetTarget?.homeId === storedArm.homeId && presetTarget.presetId === rental.presetId
         && storedArm.accountId === params.accountId && storedArm.automationId === automation.id
         && storedArm.templateVersion === automation.templateVersion;
-    const pinnedRunId = matchingArm && brokerTime !== undefined
-        ? derivePrivateProvisionBrokerIdsV1(matchingArm, brokerTime).runId
-        : matchesRental ? derivePrivateProvisionBrokerIdsV1({ homeId: storedArm.homeId, accountId: params.accountId,
-            armId: rental.permission.permissionId }, scheduledFor).runId : null;
+    const brokerRentalEvent = request.brokerRentalEvent;
+    const occurrence = brokerRentalEvent?.occurrence;
+    // An event starts a rented computer only with the occurrence its private Broker signed for the present arm.
+    if (occurrence ? !matchesRental || terminal || 'permission' in rental || occurrence.permission.permissionId !== storedArm.armingGrantId
+        : rental && !('permission' in rental)) return { kind: 'ineligible', reason: 'automation_rearm_required' };
+    const pinnedRunId = occurrence ? deriveBrokerRentalEventIdsV1(occurrence).runId
+        : matchingArm && brokerTime !== undefined ? derivePrivateProvisionBrokerIdsV1(matchingArm, brokerTime).runId
+        : matchesRental && 'permission' in rental && rental.triggerRevision === cause.triggerRevision && scheduledFor !== undefined
+            ? derivePrivateProvisionBrokerIdsV1({ homeId: storedArm.homeId, accountId: params.accountId,
+                armId: rental.permission.permissionId }, scheduledFor).runId : null;
     if (pinnedRunId) {
         // A replay, or a press and a schedule at the very same time, shares the Broker's Run.
         const existing = await params.tx.automationRun.findUnique({ where: { id: pinnedRunId }, select: automationRunItemSelect });
@@ -1245,7 +1253,8 @@ async function insertPreparedAutomationRunTx(params: Readonly<{
             admittedPresetPlacement: withAdmittedTriggerDefinition({
                 ...(presetTarget && (!scheduledPreset || managedCreationId)
                     ? { ...projectAdmittedAutomationPresetPlacement(presetTarget, automation.templateVersion, params.admission.presetPoolId),
-                        ...(privateProvisionPress ? { privateProvisionPress } : {}) }
+                        ...(privateProvisionPress ? { privateProvisionPress } : {}),
+                        ...(brokerRentalEvent ? { brokerRentalEvent } : {}) }
                     : { kind: 'none', ...(socialBrokerPress ? { socialBrokerPress } : {}) }),
                 ...(params.admission.chartCheckArtifactId ? { chartCheckArtifactId: params.admission.chartCheckArtifactId } : {}),
                 ...(schedulePeriodMs === undefined ? {} : { schedulePeriodMs }),

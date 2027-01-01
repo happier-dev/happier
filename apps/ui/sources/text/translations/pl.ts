@@ -3958,6 +3958,7 @@ export const pl: TranslationStructure = {
         materialUnavailable: "To urządzenie nie ma aktualnego klucza szyfrowania konta.",
         modeMismatch: "Zachowane prywatne szczegóły używają innego trybu szyfrowania konta.",
         contentInvalid: "Zachowane prywatne szczegóły są nieprawidłowe.",
+        heldByPrivateService: "Treść zdarzenia otrzymuje tylko komputer w chmurze, który wykonuje tę pracę. Nie można jej tu wyświetlić.",
         invalidTemplate: "Przyjęty szablon jest nieprawidłowy. To uruchomienie nie zostanie wysłane ani ponowione.",
         outcomeUnknown: "Wynik wysłania jest nieznany. Happier nie wyśle ponownie zamrożonego celu.",
       },

@@ -184,7 +184,7 @@ export type WorkflowWebhookPermissionChange = Readonly<{
   caller?: Parameters<WorkflowTriggerAutomationOperations['create']>[3];
   onWithdrawalFailure?: (cause: unknown) => void;
   onManagedSep3415Webhook?: (result: NonNullable<AutomationDefinitionDetail['managedSep3415Webhooks']>[number]) => void;
-  openDeployment?: (row: AutomationDefinitionDetail) => Promise<AutomationStoredWorkflowDefinitionV2 | undefined>;
+  openWorkflow?: (row: AutomationDefinitionDetail) => Promise<AutomationStoredWorkflowDefinitionV2 | undefined>;
   openEvent: (row: AutomationDefinitionDetail, triggerId: string) =>
     Promise<ReturnType<typeof readAccountStoredPluginEventTriggerV1>['definition']>;
 }>;
@@ -489,7 +489,7 @@ function createAccountWorkflowTriggerActionOwner(
     params.reconcileWebhookPermissions?.({
       previous, next, webhookEndpointId, caller, onWithdrawalFailure, onManagedSep3415Webhook,
       openEvent: async (row, triggerId) => (await storedEventForSave(row, triggerId, await resolveReadEncryption())).definition,
-      openDeployment: async row => row.deploymentEnvironment && row.executionRecipe?.v === 2
+      openWorkflow: async row => row.executionRecipe?.v === 2
         ? (await openWorkflowDefinition(row.executionRecipe)).context : undefined,
     }, signal);
   const finishWebhookSave = async (previous: WorkflowWebhookPermissionChange['previous'],

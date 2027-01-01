@@ -17,7 +17,7 @@ export function formatStructuredPrivateDetail(value: unknown): string {
 }
 
 export function formatPrivateDetailFailure(
-    reason: 'materialUnavailable' | 'currentnessUnavailable' | 'modeMismatch' | 'contentInvalid',
+    reason: 'materialUnavailable' | 'currentnessUnavailable' | 'modeMismatch' | 'contentInvalid' | 'heldByPrivateService',
 ): string {
     switch (reason) {
         case 'currentnessUnavailable':
@@ -28,6 +28,8 @@ export function formatPrivateDetailFailure(
             return t('automations.detail.runDetail.modeMismatch');
         case 'contentInvalid':
             return t('automations.detail.runDetail.contentInvalid');
+        case 'heldByPrivateService':
+            return t('automations.detail.runDetail.heldByPrivateService');
     }
 }
 

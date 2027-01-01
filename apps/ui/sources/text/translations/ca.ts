@@ -3947,6 +3947,7 @@ export const ca: TranslationStructure = {
                 materialUnavailable: 'Aquest dispositiu no té la clau de xifratge actual del compte.',
                 modeMismatch: 'Els detalls privats desats utilitzen un altre mode de xifratge del compte.',
                 contentInvalid: 'Els detalls privats desats no són vàlids.',
+                heldByPrivateService: "Només l’ordinador al núvol que fa aquesta feina rep el contingut de l’esdeveniment. No es pot mostrar aquí.",
                 invalidTemplate: 'La plantilla admesa no és vàlida. Aquesta execució no s\'enviarà ni es tornarà a provar.',
                 outcomeUnknown: 'El resultat de l\'enviament és desconegut. Happier no tornarà a enviar la destinació congelada.',
             },

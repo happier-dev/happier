@@ -3074,6 +3074,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
                 materialUnavailable: '此裝置沒有目前的帳戶加密金鑰。',
                 modeMismatch: '保留的私密詳細資料使用不同的帳戶加密模式。',
                 contentInvalid: '保留的私密詳細資料無效。',
+                heldByPrivateService: "只有執行這項工作的雲端電腦會收到事件內容，無法在此顯示。",
                 invalidTemplate: '已接納範本無效。此執行不會排程或重試。',
                 outcomeUnknown: '排程結果不明。Happier 不會再次排程已凍結目標。',
             },

@@ -681,7 +681,7 @@ export function readBrokerSignedIntervalStart(storedGrant: unknown) {
         return { triggerId: grant.brokerArm.triggerId, triggerRevision: undefined, startsAt: grant.brokerArm.startsAt };
     }
     const rental = grant.brokerRental;
-    if (rental?.intervalStartsAt !== undefined) return { triggerId: rental.triggerId, triggerRevision: rental.triggerRevision, startsAt: rental.intervalStartsAt };
+    if (rental && 'permission' in rental && rental.intervalStartsAt !== undefined) return { triggerId: rental.triggerId, triggerRevision: rental.triggerRevision, startsAt: rental.intervalStartsAt };
 }
 
 export async function startSignedIntervalInTx(tx: Tx, automationId: string, armedWorkflowGrant: unknown): Promise<void> {

@@ -1,11 +1,13 @@
 import { createActionExecuteFailureError, parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { DEPLOYMENT_DEPLOY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { MANAGED_ACQUIRE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/acquireActionIdV1';
+import { BrokerRentalStartV1Schema } from '@happier-dev/protocol/broker/brokerRentalStartV1';
 import { APPROVAL_REQUEST_CREATE_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { WorkflowWebhookPermissionChange } from '@happier-dev/protocol/actions/executor/workflowTriggerAccountHost';
 import { HOME_BROKER_PERMISSIONS_PATH_V1, HOME_BROKER_WITHDRAW_PERMISSION_PATH_V1, HomeBrokerPermissionEnrollmentSuccessV1Schema } from '@happier-dev/protocol/broker/brokerPermissionV1';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { readSep3415ManagedWebhookSourceV1 } from '@happier-dev/protocol/mcp/protocol2026V1';
+import { buildSep3415EventSourceIdentityV1, readSep3415ManagedWebhookSourceV1 } from '@happier-dev/protocol/mcp/protocol2026V1';
 import { PluginWebhookActionHttpPathsV1, PluginWebhookEndpointReadResultV1Schema } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
 
 import { enrollInstalledBrokerWebhookVerifier } from '@/sync/api/plugins/webhooks/brokerVerifier';
@@ -26,7 +28,7 @@ type ReadDeploymentTarget = (input: Readonly<{
     serverId: string; environmentId: string; repositoryId: string;
 }>) => Promise<Readonly<{ entry: SelectedBrokerEntry; target: JsonValue }>>;
 
-function fail(code: 'broker_signer_unavailable' | 'broker_operation_outcome_uncertain' | 'broker_operation_unavailable'): never {
+function fail(code: 'broker_signer_unavailable' | 'broker_operation_outcome_uncertain' | 'broker_operation_unavailable' | 'automation_rearm_required'): never {
     throw createActionExecuteFailureError({ ok: false, errorCode: code, error: code });
 }
 
@@ -38,7 +40,7 @@ function webhookTriggers(row: WorkflowWebhookPermissionChange['previous']) {
 }
 
 export async function reconcileInstalledBrokerWebhookPermissions(
-    account: BrokerAccount, { previous, next, openEvent, openDeployment, onWithdrawalFailure, onManagedSep3415Webhook, webhookEndpointId: onlyEndpoint }: WorkflowWebhookPermissionChange,
+    account: BrokerAccount, { previous, next, openEvent, openWorkflow, onWithdrawalFailure, onManagedSep3415Webhook, webhookEndpointId: onlyEndpoint }: WorkflowWebhookPermissionChange,
     readDeploymentTarget?: ReadDeploymentTarget,
 ) {
     const automationId = next?.id ?? previous?.id;
@@ -50,6 +52,8 @@ export async function reconcileInstalledBrokerWebhookPermissions(
         ? after.filter(item => item.enabled && item.webhookEndpointId === onlyEndpoint)
         : [...before, ...after];
     const endpoints = new Set(affected.map(item => item.webhookEndpointId));
+    const rental = next?.executionRecipe?.v === 2 && next.executionRecipe.presetTarget
+        ? (await openWorkflow?.(next))?.brokerEventRental : undefined;
     for (const webhookEndpointId of endpoints) {
         const response = await account.post(PluginWebhookActionHttpPathsV1['plugin.webhook.endpoint.read'], {
             webhookEndpointId, includeBrokerVerifier: true,
@@ -69,9 +73,10 @@ export async function reconcileInstalledBrokerWebhookPermissions(
             }
         }
         const current = installed ?? verifier?.current;
-        const deployment = next?.executionRecipe?.v === 2 && next.executionRecipe.placement === 'hosted_deploy_on_push' ? await openDeployment?.(next) : undefined;
+        const deployment = next?.deploymentEnvironment && next.executionRecipe?.v === 2 && next.executionRecipe.placement === 'hosted_deploy_on_push' ? await openWorkflow?.(next) : undefined;
         const hostsDeployment = Boolean(verifier?.githubInstallationId || verifier?.hostedRepository);
         if (!verifier || !current || (deployment && !hostsDeployment)) {
+            if (rental && active.some(({ trigger }) => trigger.id === rental.arm.triggerId)) fail('broker_operation_unavailable');
             if (after.some(({ trigger, enabled, webhookEndpointId: id }) => enabled && id === webhookEndpointId
                 && deployment?.deploymentTriggers?.some(row => row.triggerId === trigger.id && row.brokerManaged))) {
                 fail('broker_operation_unavailable');
@@ -87,14 +92,16 @@ export async function reconcileInstalledBrokerWebhookPermissions(
             const prior = ownPermissions.find(ref => ref.trigger?.triggerId === trigger.id);
             if (!next) continue;
             const deploymentTrigger = deployment?.deploymentTriggers?.find(row => row.triggerId === trigger.id && row.brokerManaged);
+            const rented = rental?.arm.triggerId === trigger.id ? rental : undefined;
+            const automationTemplateVersion = rented || hostsDeployment ? next.templateVersion : undefined;
             const retryManagedSubscription = verifier.kind === 'standard_webhooks_v1' && endpoint.readiness !== 'ready'
                 && prior?.trigger?.triggerRevision === trigger.revision
                 && Boolean((await openEvent(next, trigger.id)).sep3415WebhookSigningSecret);
             if (!retryManagedSubscription && prior?.trigger?.triggerRevision === trigger.revision
-                && (!hostsDeployment || prior.trigger.automationTemplateVersion === next.templateVersion)
+                && prior.trigger.automationTemplateVersion === automationTemplateVersion
                 && deploymentTrigger === undefined) continue;
             const target = { automationId, triggerId: trigger.id, triggerRevision: trigger.revision,
-                ...(hostsDeployment ? { automationTemplateVersion: next.templateVersion } : {}) };
+                ...(automationTemplateVersion === undefined ? {} : { automationTemplateVersion }) };
             const event = { endpoint: { routeId: verifier.routeId, endpointId: webhookEndpointId,
                 endpointRevision: endpoint.revision }, verifierEntryDigest: entryDigest, trigger: target };
             const replaces = prior ? { replaces: { permissionId: prior.permissionId, permissionDigest: prior.permissionDigest } } : {};
@@ -125,8 +132,22 @@ export async function reconcileInstalledBrokerWebhookPermissions(
                 }
                 const definition = await openEvent(next, trigger.id);
                 const source = readSep3415ManagedWebhookSourceV1(trigger.eventRef, definition.sourceConfig);
-                if (!source) return null;
+                if (!source) return rented ? fail('broker_operation_unavailable') : null;
                 if (!signedEntry) fail('broker_signer_unavailable');
+                if (rented) {
+                    const { arm, armingGrantId } = rented;
+                    // This save's permission is used up; only a new save makes another.
+                    if (prior?.permissionId === armingGrantId) fail('automation_rearm_required');
+                    if (arm.brokerId !== brokerId) fail('broker_operation_unavailable');
+                    const { eventRef, sourceSelectorId, sourceContractVersion } = trigger;
+                    const { sourceInstanceId, filter, maximumObservationAgeMs, defaultApprovalProfileId } = definition;
+                    return { ...account.pin, ...replaces, permissionId: armingGrantId, entries: [{ entryDigest, signedEntry }],
+                        rentalProviderDigests: BrokerRentalStartV1Schema.parse(arm.input).entries.map(pin => pin.entryDigest),
+                        actionId: MANAGED_ACQUIRE_ACTION_ID_V1, event: { ...event, events: [source.eventName], filter: {} },
+                        target: { input: arm.input, source: { eventRef, sourceSelectorId, sourceContractVersion, sourceInstanceId },
+                            sourceIdentity: buildSep3415EventSourceIdentityV1(source), filter, maximumObservationAgeMs,
+                            ...(defaultApprovalProfileId === undefined ? {} : { defaultApprovalProfileId }) } };
+                }
                 return { ...account.pin, ...replaces, entries: [{ entryDigest, signedEntry }],
                     actionId: WORKFLOW_RUN_START_ACTION_ID_V1, event: { ...event, events: [source.eventName], filter: {} }, target };
             })();

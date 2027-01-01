@@ -7,7 +7,8 @@ import { compareVersions } from '@happier-dev/cli-common/update';
 import { readBrokerOwnerV1 } from '@happier-dev/protocol/broker/brokerEntryV1';
 import { BrokerJobSuccessV1Schema, type BrokerJobV1 } from '@happier-dev/protocol/broker/brokerJobV1';
 import { sealBrokerAnswerV1 } from '@happier-dev/protocol/broker/brokerOAuthV1';
-import type { BrokerScheduledJobV1 } from '@happier-dev/protocol/broker/brokerPermissionV1';
+import { derivePrivateProvisionBrokerIdsV1 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
+import type { BrokerScheduledJobV1, BrokerRentalEventJobV1 } from '@happier-dev/protocol/broker/brokerPermissionV1';
 import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { deriveManagedRestrictedMachineIdV1 } from '@happier-dev/protocol/machines/enrollmentV1';
 import { BrokerRentalSessionSignInRequestV1Schema, createBrokerRentalReceiptSigningInputV1,
@@ -37,7 +38,7 @@ import { createBrokerRentalControl } from './privateBrokerRentalControl';
 import type { WorkflowRunSignInsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import { admitBrokerPress, type MaterializeBrokerPersonalSessionCredential } from './privateBrokerJobs';
 import { registerManualRentalCompletion } from './privateBrokerManualRental';
-import { admitPrivateBrokerRentalPerson, admitPrivateBrokerScheduledJob } from './privateBrokerPermissions';
+import { admitPrivateBrokerRentalEvent, admitPrivateBrokerRentalPerson, admitPrivateBrokerScheduledJob } from './privateBrokerPermissions';
 import { signBrokerReceipt } from './privateBrokerReceiptSigning';
 import { readAuthorizedRentalWorkflow, registerScheduledRentalCompletion } from './privateBrokerScheduledRental';
 import { sealPrivateProvisionWorkflowDelivery } from './privateProvisionBrokerEffect';
@@ -101,6 +102,10 @@ export function createPrivateBrokerRentalPress(store: Store, settings: BrokerRen
             if (job.press.request.actionId === BROKER_RENTAL_START_ACTION) return start(job, request, reply, fetchProvider);
             return controls.press(job, request, reply);
         },
+        event(job: BrokerRentalEventJobV1, request: FastifyRequest, reply: FastifyReply,
+            fetchProvider: OutboundIdentityFetch['fetch'], readCredential: MaterializeBrokerPersonalSessionCredential) {
+            return start(job, request, reply, fetchProvider, readCredential);
+        },
         scheduled(job: BrokerScheduledJobV1, request: FastifyRequest, reply: FastifyReply,
             fetchProvider: OutboundIdentityFetch['fetch'], readCredential: MaterializeBrokerPersonalSessionCredential) {
             if (job.occurrence.actionId === BROKER_RENTAL_START_ACTION) return start(job, request, reply, fetchProvider, readCredential);
@@ -155,7 +160,7 @@ export function createPrivateBrokerRentalPress(store: Store, settings: BrokerRen
         return reply.code(result.ok ? 200 : 409).send(result);
     }
 
-    async function start(job: BrokerJobV1 | BrokerScheduledJobV1, request: FastifyRequest, reply: FastifyReply,
+    async function start(job: BrokerJobV1 | BrokerScheduledJobV1 | BrokerRentalEventJobV1, request: FastifyRequest, reply: FastifyReply,
         fetchProvider: OutboundIdentityFetch['fetch'], readCredential?: MaterializeBrokerPersonalSessionCredential) {
         const parsed = BrokerRentalStartV1Schema.safeParse(job.input);
         const scope = 'occurrence' in job ? job.occurrence : job.press.request;
@@ -169,7 +174,9 @@ export function createPrivateBrokerRentalPress(store: Store, settings: BrokerRen
         const body = parsed.data;
         const homeUrl = resolveDescriptorApplicationOrigin(body.home, 'remote');
         const authority = 'occurrence' in job
-            ? await admitPrivateBrokerScheduledJob(store, job, settings, { allowsSessionRequester: true, computer: body })
+            ? 'signature' in job
+                ? await admitPrivateBrokerRentalEvent(store, job, settings)
+                : await admitPrivateBrokerScheduledJob(store, job, settings, { allowsSessionRequester: true, computer: body })
             : await admitBrokerPress({ job, store, settings, authenticatedHome,
                 operation: { actionId: BROKER_RENTAL_START_ACTION, allowsSessionRequester: true },
                 resolveSigningKey: () => body.renterSigningPublicKey, allowWithdrawn: true,
@@ -179,11 +186,15 @@ export function createPrivateBrokerRentalPress(store: Store, settings: BrokerRen
                 } : admitted);
         if (!authority.ok) return reply.code(403).send(authority);
         const { digest, operationId, requester: { accountId, sessionId }, operandId } = authority;
+        const startsAt = 'occurrence' in job
+            ? job.occurrence.kind === 'event' ? job.occurrence.verifiedAt : job.occurrence.scheduledFor
+            : job.press.request.issuedAt;
         const rentalScope = 'subject' in authority && 'occurrence' in job
-            ? { subject: authority.subject, scheduledFor: job.occurrence.scheduledFor, refreshPermission: job.occurrence.permission,
+            ? { subject: authority.subject, refreshPermission: job.occurrence.permission,
+                runId: 'runId' in authority ? authority.runId
+                    : derivePrivateProvisionBrokerIdsV1({ homeId, accountId, armId: operandId }, startsAt).runId,
                 receiptPublicKey: authority.receiptPublicKey } : null;
         if (Boolean(rentalScope) !== (body.retention.kind === 'scheduled-run')) return reply.code(403).send(brokerUnavailable());
-        const startsAt = 'occurrence' in job ? job.occurrence.scheduledFor : job.press.request.issuedAt;
         const retention = body.retention.kind === 'scheduled-run'
             ? { kind: 'run' as const, endsAt: startsAt + body.retention.durationMs } : body.retention;
         const entryIndex = body.entries.findIndex(pin => pin.entryDigest === routing.entryDigest);
@@ -373,6 +384,7 @@ export function createPrivateBrokerRentalPress(store: Store, settings: BrokerRen
                                 const delivery = await sealPrivateProvisionWorkflowDelivery({
                                     ...authorization, accountSigningPublicKey: body.renterSigningPublicKey, scheduled: true,
                                     installation: provisioned.installation, managedId, signIns,
+                                    ...('trigger' in authority ? { trigger: authority.trigger } : {}),
                                     ...(signIns.length && rentalScope ? { brokerRefresh: {
                                         brokerId: settings.brokerId, permission: rentalScope.refreshPermission, receiptPublicKey: rentalScope.receiptPublicKey,
                                     } } : {}),

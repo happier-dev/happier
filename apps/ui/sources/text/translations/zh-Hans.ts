@@ -3925,6 +3925,7 @@ export const zhHans: TranslationStructure = {
         materialUnavailable: "此设备没有当前账户加密密钥。",
         modeMismatch: "保留的私密详情使用了不同的账户加密模式。",
         contentInvalid: "保留的私密详情无效。",
+        heldByPrivateService: "只有执行这项工作的云端计算机会收到事件内容，无法在此显示。",
         invalidTemplate: "已接纳的模板无效。此运行不会调度或重试。",
         outcomeUnknown: "调度结果未知。Happier 不会再次调度冻结目标。",
       },

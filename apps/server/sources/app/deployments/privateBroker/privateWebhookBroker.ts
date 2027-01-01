@@ -22,9 +22,9 @@ import { PRIVATE_WEBHOOK_CREDENTIAL_PATH_V1, PRIVATE_WEBHOOK_VERIFICATION_PATH_V
 } from '@happier-dev/protocol/plugins/webhooks/privateWebhookBrokerV1';
 
 import { readPluginWebhookSignedVerifierV1, verifyPluginWebhookEvidenceV1, type VerifiedPluginWebhookEventV1 } from '@/app/plugins/webhooks/verifiers/catalog';
-import { SEP3415_MCP_EVENTS_PLUGIN_ID_V1, SEP3415_WEBHOOK_CONTRIBUTION_LOCAL_ID_V1 } from '@happier-dev/protocol/mcp/protocol2026V1';
+import { SEP3415_MCP_EVENTS_PLUGIN_ID_V1, SEP3415_WEBHOOK_CONTRIBUTION_LOCAL_ID_V1, type McpEventEnvelopeV1 } from '@happier-dev/protocol/mcp/protocol2026V1';
 import { parseSep3415WebhookPayload } from '@/app/plugins/webhooks/sep3415WebhookPayload';
-import type { BrokerEventWorkflowTriggerV1, BrokerPermissionRefV1 } from '@happier-dev/protocol/broker/brokerPermissionV1';
+import type { BrokerEventWorkflowTriggerV1, BrokerPermissionRefV1, BrokerRentalEventProofV1 } from '@happier-dev/protocol/broker/brokerPermissionV1';
 import { brokerEntrySecret, openBrokerStoredEntrySecret, type BrokerEntryKeyring } from './privateBrokerEntrySecret';
 import type { connectPrivateBrokerStore } from './privateBrokerStore';
 import { brokerFailure, brokerUnavailable, brokerUncertain, verifyBrokerRequest } from './runPrivateBrokerOperation';
@@ -64,17 +64,19 @@ export async function readSharedGitHubWebhookVerifierEntry(store: Pick<Store, 'r
 }
 
 type SignedEvidence = NonNullable<ReturnType<typeof verifyPluginWebhookEvidenceV1>>;
+type WebhookEvent = VerifiedPluginWebhookEventV1 & Readonly<{ sep3415?: McpEventEnvelopeV1 }>;
 type EventDispatch = (reference: BrokerWebhookVerifierReferenceV1, permission: BrokerPermissionRefV1,
-    event: VerifiedPluginWebhookEventV1, evidence: SignedEvidence & { homeApprovalOnly?: true }, now: number) =>
-        Promise<BrokerEventWorkflowTriggerV1 | BrokerHostedPushAdmissionV1 | BrokerHostedPushApprovalV1 | ActionExecuteFailure | void>;
+    event: WebhookEvent, evidence: SignedEvidence & { homeApprovalOnly?: true }, now: number) =>
+        Promise<BrokerEventWorkflowTriggerV1 | BrokerHostedPushAdmissionV1 | BrokerHostedPushApprovalV1 | BrokerRentalEventProofV1 | ActionExecuteFailure | void>;
 
 async function dispatchBrokerWebhookEvent(
     reply: FastifyReply, dispatch: EventDispatch | undefined, reference: BrokerWebhookVerifierReferenceV1,
-    permissions: readonly BrokerPermissionRefV1[], event: VerifiedPluginWebhookEventV1 | null | undefined,
+    permissions: readonly BrokerPermissionRefV1[], event: WebhookEvent | null | undefined,
     evidence: SignedEvidence, now: number, homeApprovalOnly?: true,
 ) {
     if (!dispatch) return reply.code(503).send(brokerUnavailable());
     const workflowTriggers: BrokerEventWorkflowTriggerV1[] = [];
+    const rentalEvents: BrokerRentalEventProofV1[] = [];
     const hostedPush: BrokerHostedPushAdmissionV1[] = [];
     const hostedPushApprovals: BrokerHostedPushApprovalV1[] = [];
     let retry: ActionExecuteFailure | undefined;
@@ -83,6 +85,7 @@ async function dispatchBrokerWebhookEvent(
             const outcome = await dispatch(reference, permission, event, homeApprovalOnly ? { ...evidence, homeApprovalOnly } : evidence, now).catch(brokerUncertain);
             if (!outcome) continue;
             if ('ok' in outcome) retry ??= outcome;
+            else if ('occurrence' in outcome) rentalEvents.push(outcome);
             else if ('credentialDigest' in outcome) hostedPushApprovals.push(outcome);
             else if ('operationId' in outcome) hostedPush.push(outcome);
             else workflowTriggers.push(outcome);
@@ -91,7 +94,7 @@ async function dispatchBrokerWebhookEvent(
     // A Home workflow delivery seals the complete trigger list. On retry it must still be able to publish that list.
     // Shared GitHub admissions are independently recorded by operation ID and can be returned on a partial failure.
     if (retry && hostedPush.length === 0) return reply.code(503).send(retry);
-    const result = { ok: true, ...evidence, workflowTriggers, ...(hostedPush.length > 0 ? { hostedPush } : {}),
+    const result = { ok: true, ...evidence, workflowTriggers, ...(rentalEvents.length ? { rentalEvents } : {}), ...(hostedPush.length > 0 ? { hostedPush } : {}),
         ...(hostedPushApprovals.length > 0 ? { hostedPushApprovals } : {}) };
     return retry ? reply.code(503).send(result) : result;
 }
@@ -211,7 +214,7 @@ export function registerPrivateWebhookBroker(app: FastifyInstance, store: Awaite
                 && service.localId === SEP3415_WEBHOOK_CONTRIBUTION_LOCAL_ID_V1;
             const parsedEvent = isSep3415 ? parseSep3415WebhookPayload(rawBody) : null;
             const event = isSep3415
-                ? parsedEvent?.kind === 'event' ? { kind: parsedEvent.event.name, facts: { data: parsedEvent.event.data } } : null
+                ? parsedEvent?.kind === 'event' ? { kind: parsedEvent.event.name, facts: { data: parsedEvent.event.data }, sep3415: parsedEvent.event } : null
                 : verifier.projectEvent
                     ? verifier.projectEvent(rawBody, evidence.occurrenceId, now.getTime())
                     : (await settings.readRepositoryWebhookProjector(service, verifier.kind))?.({ rawBody,

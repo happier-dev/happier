@@ -4,6 +4,7 @@ import { AutomationRunTriggerEvidenceEnvelopeV1ReadSchema, AutomationRunTriggerE
 import { AutomationConversationOccurrenceEvidenceV1Schema, AutomationPluginEventOccurrenceEvidenceV1Schema, type AutomationConversationOccurrenceEvidenceV1, type AutomationPluginEventOccurrenceEvidenceV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { AUTOMATION_TRIGGER_EVIDENCE_ACCOUNT_SCOPED_BLOB_KIND_V1 } from '@happier-dev/protocol/automations/automationEventTriggerEvidence';
 import { AutomationStoredContentEnvelopeV1ReadSchema } from '@happier-dev/protocol/automations/automationStoredContentEnvelopeV1';
+import { BrokerSealedSecretV1Schema } from '@happier-dev/protocol/broker/brokerEntryV1';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { createAccountScopedStoredContentHistoryReader, openAccountScopedBlobCiphertext, type AccountScopedBlobKind, type AccountScopedContentCryptoMaterial, type ReadAccountScopedPredecessorHistory } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
@@ -67,7 +68,8 @@ type AutomationRunDetailRetainedEvidenceInspection<T> =
     | Readonly<{ kind: 'unavailable'; reason: 'materialUnavailable' | 'currentnessUnavailable' }>
     | Readonly<{ kind: 'invalid'; reason: 'modeMismatch' | 'contentInvalid' }>;
 
-export type AutomationRunDetailEventInspection = AutomationRunDetailRetainedEvidenceInspection<AutomationPluginEventOccurrenceEvidenceV1>;
+export type AutomationRunDetailEventInspection = AutomationRunDetailRetainedEvidenceInspection<AutomationPluginEventOccurrenceEvidenceV1>
+    | Readonly<{ kind: 'unavailable'; reason: 'heldByPrivateService' }>;
 export type AutomationRunDetailConversationInspection = AutomationRunDetailRetainedEvidenceInspection<AutomationConversationOccurrenceEvidenceV1>;
 
 export type AutomationRunDetailPrivateContentInspection = Readonly<{
@@ -119,6 +121,17 @@ function readRetainedWorkflowEvidenceEnvelope(detail: AutomationV3RunDetail): Re
     return detail.workflowRun || cause.kind === 'trigger' && cause.triggerKind === 'pluginEvent'
         ? { arm: 'event', raw }
         : null;
+}
+
+/** A rented computer's start event is sealed to the private service, never to the Account. */
+function isHeldByPrivateService(detail: AutomationV3RunDetail, raw: string): boolean {
+    try {
+        const envelope = AutomationStoredContentEnvelopeV1ReadSchema.parse(JSON.parse(raw));
+        return detail.cause.kind === 'trigger' && envelope.t === 'encrypted'
+            && BrokerSealedSecretV1Schema.safeParse(JSON.parse(envelope.c)).success;
+    } catch {
+        return false;
+    }
 }
 
 function openEncryptedContent(
@@ -362,6 +375,8 @@ export async function inspectAutomationRunDetailPrivateContent(params: Automatio
         const event = retained === null ? {}
             : retained.arm === 'conversation'
                 ? { conversation: await inspectRetainedWorkflowEvidence(retained.raw, retainedConversationReadSchema, params, openContent) }
+                : isHeldByPrivateService(params.detail, retained.raw)
+                ? { event: { kind: 'unavailable', reason: 'heldByPrivateService' } as const }
                 : { event: await inspectRetainedWorkflowEvidence(retained.raw, retainedEventReadSchema, params, openContent) };
         if (params.eventOnly) {
             return { ...event, recipe: { kind: 'absent' }, result: { kind: 'absent' }, failureDetail: { kind: 'absent' } };

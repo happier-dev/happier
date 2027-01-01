@@ -1,5 +1,5 @@
 import { readPrivateDeploymentBrokerOrigin } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
-import type { BrokerEventWorkflowTriggerV1 } from '@happier-dev/protocol/broker/brokerPermissionV1';
+import type { BrokerEventWorkflowTriggerV1, BrokerRentalEventProofV1 } from '@happier-dev/protocol/broker/brokerPermissionV1';
 import { parseSep3415WebhookPayload } from './sep3415WebhookPayload';
 import { randomUUID } from "node:crypto";
 import {
@@ -27,6 +27,7 @@ import { MCP_EVENT_CALLBACK_ENDPOINT_ERROR } from "@/app/events/mcpEventNotice";
 import { publishAutomationSourceStatusChangeTx } from "@/app/automations/automationChangePublisher";
 import {
     admitAutomationEventV1,
+    admitBrokerRentalWebhookEvents,
     prepareSep3415WebhookPoolSelections,
     type VerifiedSep3415WebhookEventAdmissionResultV1,
 } from "@/app/automations/automationEventAdmissionService";
@@ -124,6 +125,7 @@ export async function admitVerifiedSep3415WebhookEndpointV1(params: Readonly<{
     endpoint: ActivePluginWebhookEndpointV1;
     rawBody: Uint8Array;
     brokerTriggers?: readonly BrokerEventWorkflowTriggerV1[];
+    brokerRentalEvents?: readonly BrokerRentalEventProofV1[];
     now?: Date;
     io?: MachineDaemonPresenceSocketServer;
 }>): Promise<Sep3415WebhookEndpointResult> {
@@ -137,6 +139,14 @@ export async function admitVerifiedSep3415WebhookEndpointV1(params: Readonly<{
         return { kind: "rejected", statusCode: 400, code: "invalid_payload" };
     }
     if (payload.kind !== "event") return { kind: "control", control: payload };
+    const rentalEvents = params.brokerRentalEvents;
+    if (rentalEvents?.length) {
+        const result = await admitBrokerRentalWebhookEvents({
+            accountId: params.endpoint.accountId, endpointId: params.endpoint.endpointId, events: rentalEvents, now,
+        });
+        if (result === 'unavailable') return { kind: 'rejected', statusCode: 503, code: 'unavailable' };
+        if (result === 'quotaExceeded') return { kind: 'rejected', statusCode: 429, code: 'quotaExceeded' };
+    }
     if (params.brokerTriggers?.length === 0) return { kind: "receiptAccepted" };
     const parsedEvent = payload.event;
     const cursor = parsedEvent.cursor;

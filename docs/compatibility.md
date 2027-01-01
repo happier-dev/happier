@@ -268,6 +268,11 @@ optional `brokerRentalEndsAt` field, so earlier strict Run readers need a
 matching App to open that Run. The deadline is retained with the existing Run
 data and requires no database migration.
 
+The same arm can name a signed SEP-3415 event trigger instead of a schedule. The
+Broker then signs one occurrence per verified event, and a repeated delivery
+settles on the same operation. An event trigger on this arm requires an E2EE
+Account.
+
 The Home's opaque Machine projection can carry `homeStop` for a Broker-backed
 Machine. Updated clients send Stop to Home without opening the provider or
 preset credentials. Earlier strict development clients require an update to

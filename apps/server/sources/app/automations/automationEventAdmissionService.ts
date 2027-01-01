@@ -3,7 +3,7 @@ import {
     isHomeViewCheckReachedEventV1, type HomeViewCheckLocatorV1,
 } from '@happier-dev/protocol/dataViews/homeViewCheckV1';
 import { homeViewCheckSubjectKey, homeViewCheckSubjectKind, readStoredHomeViewCheckTrigger } from './homeViewCheckTrigger';
-import type { BrokerEventWorkflowTriggerV1 } from '@happier-dev/protocol/broker/brokerPermissionV1';
+import type { BrokerEventWorkflowTriggerV1, BrokerRentalEventProofV1 } from '@happier-dev/protocol/broker/brokerPermissionV1';
 import { DATABASE_FINDING_EVENT_REF, DATABASE_FINDING_SOURCE_CONTRACT_VERSION,
     databaseFindingEventOccurrenceId, databaseFindingEventSourceInstanceId, type CapturedDatabaseFindingV1 } from '@happier-dev/database-protocol';
 import {
@@ -90,6 +90,62 @@ import { ManagedRefusalCodeV1Schema } from '@happier-dev/protocol/machines/manag
 import type { MachineDaemonPresenceSocketServer } from '@/app/machines/machineDaemonPresence';
 import { db } from '@/storage/db';
 import { resolveAutomationPresetPoolSelections, type AutomationPresetPoolSelection } from './automationPresetPoolSelection';
+
+/** The installed verifier already selected, authenticated and filtered these exact occurrences. */
+export async function admitBrokerRentalWebhookEvents(params: Readonly<{
+    accountId: string; endpointId: string; events: readonly BrokerRentalEventProofV1[]; now: Date;
+}>) {
+    const { accountId, endpointId, events, now } = params;
+    return await rejoinAutomationOccurrenceInsertRace(() => inTx(async tx => {
+        await acquireWorkflowPublicationLocksInTx(tx, {
+            accountId, automationIds: events.map(proof => proof.occurrence.trigger.automationId),
+        }, { intent: 'exclusive' });
+        const accountFence = await acquireAccountEncryptionTransitionFenceInTx(tx, accountId, 'exclusive');
+        if (accountFence.status !== 'ready') return 'unavailable';
+        const triggers = await tx.automationTrigger.findMany({
+            where: { id: { in: events.map(proof => proof.occurrence.trigger.triggerId) }, webhookEndpointId: endpointId,
+                kind: 'pluginEvent', observationTransport: 'durablePush', enabled: true, deletedAt: null,
+                automation: { accountId, enabled: true, deletedAt: null } },
+            select: currentEventAdmissionTriggerSelect,
+        });
+        const byId = new Map(triggers.map(trigger => [trigger.id, trigger]));
+        const starts = events.flatMap(proof => {
+            const { occurrence } = proof;
+            const trigger = byId.get(occurrence.trigger.triggerId);
+            if (!trigger?.eventPluginId || !trigger.eventLocalId || !trigger.sourceSelectorId
+                || occurrence.ownerAccountId !== accountId || trigger.automationId !== occurrence.trigger.automationId
+                || trigger.revision !== occurrence.trigger.triggerRevision) return [];
+            const evidence = buildAutomationPluginEventOccurrenceEvidenceV1({
+                eventRef: { pluginId: trigger.eventPluginId, localId: trigger.eventLocalId },
+                sourceSelectorId: trigger.sourceSelectorId, occurredAt: occurrence.occurredAt,
+                occurrenceId: occurrence.eventId, payload: {},
+            });
+            const triggerId = AutomationTriggerIdSchema.parse(trigger.id);
+            const occurrenceKey = deriveAutomationOccurrenceKeyV1({ triggerId, evidence });
+            return [{ trigger, admission: { automationId: trigger.automationId, now, brokerRentalEvent: proof,
+                // Only the private Broker and the started computer open this evidence, so the occurrence key is its equality tag.
+                triggerEvidenceEnvelope: { kind: 'brokerRentalEvent', envelope: { t: 'encrypted', c: createCanonicalJsonSigningInput(occurrence.sealedEvidence) } },
+                occurrenceEvidenceEqualityTag: AutomationOccurrenceEvidenceEqualityTagV1Schema.parse(occurrenceKey),
+                cause: { kind: 'trigger', triggerId, triggerRevision: trigger.revision, triggerKind: 'pluginEvent',
+                    occurrenceKey, occurredAt: occurrence.occurredAt,
+                    evidence: { eventRef: evidence.eventRef, sourceSelectorId: evidence.sourceSelectorId } },
+            } satisfies AutomationRunAdmissionRequest }];
+        });
+        if (!starts.length) return 'accepted';
+        const admitted = await admitAutomationRunsTx({ tx, accountId, accountFence,
+            preloadedTriggers: new Map(triggers.map(trigger => [trigger.id, toPreloadedAdmissionTrigger(trigger)])),
+            admissions: starts.map(start => start.admission),
+        });
+        const entries: AutomationTriggerDispositionWrite[] = [];
+        for (const [index, result] of admitted.entries()) {
+            if (result) collectTriggerRunDisposition(entries, starts[index]!.trigger, result,
+                { key: starts[index]!.admission.cause.occurrenceKey });
+        }
+        await appendAutomationTriggerDispositionsInTx(tx, { accountId, observedAt: now, entries });
+        if (admitted.some(result => result?.kind === 'ineligible' && result.reason === 'concurrentRunLimitReached')) return 'quotaExceeded';
+        return admitted.some(result => !result || result.kind === 'ineligible') ? 'unavailable' : 'accepted';
+    }, { transactionClass: 'automation-event-admit-webhook-ingress' }));
+}
 
 function encodePlainMissedIssueEvidence(params: Parameters<typeof readAdmittedAutomationMissedIssueEvidenceV1>[0]): string | undefined {
     const evidence = readAdmittedAutomationMissedIssueEvidenceV1(params);

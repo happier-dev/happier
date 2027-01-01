@@ -3776,6 +3776,7 @@ export const de: TranslationStructure = {
                 materialUnavailable: 'Dieses Gerät hat den aktuellen Verschlüsselungsschlüssel des Kontos nicht.',
                 modeMismatch: 'Die aufbewahrten privaten Details nutzen einen anderen Verschlüsselungsmodus des Kontos.',
                 contentInvalid: 'Die aufbewahrten privaten Details sind ungültig.',
+                heldByPrivateService: "Den Inhalt des Ereignisses erhält nur der Cloud-Computer, der diese Arbeit ausführt. Er kann hier nicht angezeigt werden.",
                 invalidTemplate: 'Das zugelassene Template war ungültig. Dieser Lauf wird weder zugestellt noch wiederholt.',
                 outcomeUnknown: 'Das Ergebnis der Zustellung ist unbekannt. Happier stellt das eingefrorene Ziel nicht erneut zu.',
             },
