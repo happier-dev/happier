@@ -171,12 +171,13 @@ export function projectTriageBulkEntryOutcomesV1(input: Readonly<{
     const send = directSendOutcome(input.start);
     const refusals = new Map(('outsideTakeRefusals' in input.start ? input.start.outsideTakeRefusals ?? [] : [])
         .map(({ entryRef, refusal }) => [triageEntryRowKey(entryRef), refusal]));
+    const primaryTake = input.start.type === 'linkPending' ? input.start.outsideTake : undefined;
     const releaseFailures = new Map((input.start.type === 'openPending' ? input.start.taskReleaseFailures ?? [] : [])
         .map(({ entryRef, failure }) => [triageEntryRowKey(entryRef), failure]));
     const stoppedBeforeLink = hasUnconfirmedTake(input.start);
     return input.entries.map((entry, index) => {
         const key = triageEntryRowKey(entry.entryRef);
-        const takeRefusal = refusals.get(key);
+        const takeRefusal = refusals.get(key) ?? (index === 0 && primaryTake?.status === 'task_claimed' ? primaryTake : undefined);
         if (takeRefusal !== undefined) {
             const uncertain = takeRefusal.status === 'uncertain';
             return {

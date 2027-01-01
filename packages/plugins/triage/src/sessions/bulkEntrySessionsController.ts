@@ -967,11 +967,9 @@ export function createTriageBulkEntrySessionsController(
                 // before the first side effect; cancellation therefore still
                 // has an honest "nothing started" outcome.
                 const inputs: Array<TriageBulkRetryContextV1['inputs'][number]> = [];
-                const fixCheckout = action.actionId === TRIAGE_DEFAULT_FIX_ACTION_ID_V1 && action.workspaceMode === 'repository'
-                    ? 'pressed' : undefined;
-                // Only a start nobody was asked about leaves its checkout to the Session start: an answer stands as given.
-                type Draft = TriageNewSessionDraftResultV1 & Readonly<{ fixCheckout?: 'pressed' }>;
-                const settledByPlace = new Map<string, Extract<Draft, { status: 'settled' }>>();
+                const repositoryFix = action.actionId === TRIAGE_DEFAULT_FIX_ACTION_ID_V1 && action.workspaceMode === 'repository';
+                const fixCheckout = repositoryFix && checkoutIntent !== 'ask' ? 'pressed' : undefined;
+                const settledByPlace = new Map<string, Extract<TriageNewSessionDraftResultV1, { status: 'settled' }>>();
                 const questions = units.map(({ unit, explicitSettlement }) => {
                     const placement = placementFor(unit.entries);
                     const askForProject = unit.entries.some(entry => taskProjectId(entry) !== undefined);
@@ -994,18 +992,19 @@ export function createTriageBulkEntrySessionsController(
                     const label = request.destination === 'oneSessionPerEntry' ? unit.entries[0]?.presentation.label : undefined;
                     const answered = place === undefined ? undefined : settledByPlace.get(place);
                     const exactPlacement = placement.kind === 'exact' ? placement.placement : null;
-                    const unitCheckout = !fixCheckout && answered === undefined && explicitSettlement === undefined
+                    const unitCheckout = !repositoryFix && answered === undefined && explicitSettlement === undefined
                         ? await readTriageActionCheckoutV1(host, action.workspaceMode, preferences, exactPlacement, cancellation, readSavedCheckout)
                         : checkoutIntent;
                     if (retired.current) return;
                     if (stopped || controller.signal.aborted) { setPhase(IDLE); return; }
                     const directory = !askForProject && action.workspaceMode === 'repository'
-                        ? readTriageActionLaunchDirectoryV1(exactPlacement, unitCheckout, fixCheckout !== undefined && unitCheckout !== 'ask') : undefined;
-                    const agent = directory !== undefined && preferredAgentKey !== undefined
-                        ? await (directAgent ??= readTriageAgentExecutionTargetV1(host, preferredAgentKey, { signal: controller.signal })) : undefined;
+                        ? readTriageActionLaunchDirectoryV1(exactPlacement, unitCheckout, fixCheckout !== undefined) : undefined;
+                    const agent = answered === undefined && explicitSettlement === undefined && directory !== undefined
+                        && (repositoryFix || preferredAgentKey !== undefined)
+                        ? await (directAgent ??= readTriageAgentExecutionTargetV1(host, preferredAgentKey, cancellation)) : undefined;
                     const settlement = explicitSettlement ?? (agent?.status === 'resolved' && exactPlacement !== null && directory !== undefined
                         ? { executionTarget: exactPlacement.executionTarget, agentTarget: agent.agentTarget, directory } : undefined);
-                    const draft: Draft = answered ?? (settlement === undefined ? await requestTriageNewSessionDraft(
+                    const draft: TriageNewSessionDraftResultV1 = answered ?? (settlement === undefined ? await requestTriageNewSessionDraft(
                         host,
                         {
                             preference: {},
@@ -1027,7 +1026,7 @@ export function createTriageBulkEntrySessionsController(
                             } }),
                         },
                         { signal: controller.signal },
-                    ) : { status: 'settled' as const, settlement, ...(explicitSettlement === undefined ? { fixCheckout } : {}) });
+                    ) : { status: 'settled' as const, settlement });
                     if (retired.current) return;
                     if (draft.status === 'cancelled' || stopped || controller.signal.aborted) {
                         setPhase(IDLE);
@@ -1045,7 +1044,8 @@ export function createTriageBulkEntrySessionsController(
                         workspaceMode: action.workspaceMode,
                         creationKey: unit.creationKey,
                         settlement: draft.settlement,
-                        fixCheckout: draft.fixCheckout,
+                        // The placement dialog settles the Agent and folder. Saved Fix checkout is resolved at Session start.
+                        fixCheckout: explicitSettlement === undefined ? fixCheckout : undefined,
                         ...(action.profileId === null ? {} : { profileId: action.profileId }),
                         ...(unit.entries[0]?.reviewWorkspace === undefined ? {} : {
                             reviewWorkspace: unit.entries[0].reviewWorkspace.preparation,

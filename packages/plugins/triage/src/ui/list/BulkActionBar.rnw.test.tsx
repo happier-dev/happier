@@ -274,13 +274,15 @@ it('opens the one Session that started beside the issue somebody else has', asyn
   await expect(fixture!.getByRole('button', { name: 'Open' })).resolves.toBeDefined();
 });
 
-it.each([true, false])('names the refused issue and uses only a readable holder title (%s)', async (readable) => {
+it.each([
+  { path: 'one entry', readable: true }, { path: 'one entry', readable: false },
+  { path: 'grouped', readable: true }, { path: 'grouped', readable: false },
+])('names the refused issue and uses only a readable holder title ($path, $readable)', async ({ path, readable }) => {
   const unit = refusedStart('Ticket 17').unit;
+  const refusal = { status: 'task_claimed', task: { ownerAccountId: 'owner', taskId: 'task' },
+    holder: { sessionId: 'private-holder' } } as const;
   const start = { v: 1, type: 'linkPending', sessionId: 'empty', disposition: 'created',
-    outsideTakeRefusals: [{ entryRef: unit.entries[0]!.entryRef, refusal: {
-      status: 'task_claimed', task: { ownerAccountId: 'owner', taskId: 'task' },
-      holder: { sessionId: 'private-holder' },
-    } }],
+    ...(path === 'one entry' ? { outsideTake: refusal } : { outsideTakeRefusals: [{ entryRef: unit.entries[0]!.entryRef, refusal }] }),
   } as const;
   const outcome = { start, entries: projectTriageBulkEntryOutcomesV1({
     entries: unit.entries, start, secondaryLinks: [], compose: 'notRequested',

@@ -64,7 +64,7 @@ function readNonEmptyString(value: unknown): string | null {
 
 export async function readTriageAgentExecutionTargetV1(
     host: TriageAgentInventoryHostV1,
-    preferredAgentTargetKey: string,
+    preferredAgentTargetKey: string | undefined,
     options?: PluginCancellationOptions,
 ): Promise<TriageAgentExecutionTargetReadV1> {
     return (await readTriageInvestigationAgentV1(host, preferredAgentTargetKey, options)).selection;

@@ -427,7 +427,7 @@ function TriageBulkPhaseStatus(props: Readonly<{
         if (takeRefusal !== undefined) return [<TriageBulkTakeRefusal key={key} label={label} refusal={takeRefusal} />];
         if (taskReleaseFailure === undefined) return [];
         return [(
-          <Stack key={key} gap="xsmall" align="flex-start">
+          <Stack key={key} gap="xsmall">
             {label === undefined ? null : <Status tone="secondary" label={label} />}
             <TriageBulkFailureLine label={text('plugins.triage.surface.bulk.giveBackFailed', 'Could not give this task back.')} failure={taskReleaseFailure} />
           </Stack>
@@ -451,7 +451,7 @@ function TriageBulkPhaseStatus(props: Readonly<{
       if (single) return [<React.Fragment key={result.unit.creationKey}>{notice}</React.Fragment>];
       const label = result.unit.entries[0]?.presentation.label;
       return [(
-        <Stack key={result.unit.creationKey} gap="xsmall" align="flex-start">
+        <Stack key={result.unit.creationKey} gap="xsmall">
           {label === undefined ? null : <Status tone="secondary" label={label} />}
           {notice}
         </Stack>
@@ -507,7 +507,7 @@ function TriageBulkTakeRefusal({ label, refusal }: Readonly<{
     return () => lifetime.abort();
   }, [host, holder]);
   if (refusal.status === 'task_choices') return (
-    <Stack gap="xsmall" align="flex-start">
+    <Stack gap="xsmall">
       {label === undefined ? null : <Status tone="secondary" label={label} />}
       <TriageBulkTaskChoicesNotice choices={refusal.choices} />
     </Stack>
@@ -520,7 +520,7 @@ function TriageBulkTakeRefusal({ label, refusal }: Readonly<{
       ? text('plugins.triage.surface.bulk.takenBy', 'Taken by {session}', { session: name.title })
       : text('plugins.triage.surface.bulk.alreadyTaken', 'Already taken');
   return (
-    <Stack gap="xsmall" align="flex-start">
+    <Stack gap="xsmall">
       {label === undefined ? null : <Status tone="secondary" label={label} />}
       {'reason' in refusal ? <ActionFailureDetails code={refusal.reason}
         message={'message' in refusal ? refusal.message : undefined} inline={{ fallback: reason }} />
