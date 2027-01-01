@@ -145,6 +145,7 @@ it('serializes the SSH repair refusal for an older rental at the Home route', as
 it.each([
     { title: 'lets a different encrypted Account rent on operator entries by press and by authorized repeating slot', failedState: null },
     { title: 'lets a plain Account use automatic computer repair', failedState: null, plainRepair: true },
+    { title: 'notifies the renter when automatic computer repair is refused by the Broker', failedState: null, refuseAutomatic: true },
     { title: 'lets a failed Boat rental (error) change key and be deleted', failedState: 'error' },
     { title: 'lets a failed Boat rental (cancelled) change key and be deleted', failedState: 'cancelled' },
     { title: 'lets the renter delete a computer that was rented before their signing key changed', failedState: null, signerChange: 'renter' },
@@ -486,6 +487,38 @@ it.each([
             expect(unchangedWindow.statusCode, unchangedWindow.body).toBe(200);
             expect(await readRepairMonitor()).toMatchObject({ enabled: true, scheduledAt: expect.any(Date) });
             const calls = sshRemote.mock.calls.length;
+            if ('refuseAutomatic' in testCase) {
+                const request = { v: 1 as const, ...ref, brokerId, homeId, ownerAccountId: renter.accountId, issuedAt: Date.now() };
+                const ended = await send(HOME_BROKER_WITHDRAW_PERMISSION_PATH_V1, {
+                    request, signature: await renter.sign(createBrokerPermissionWithdrawalSigningInputV1(request)),
+                }, renter.bearer);
+                expect(ended.statusCode, ended.body).toBe(200);
+                expect(await readRepairMonitor()).toMatchObject({ enabled: true });
+                const occurrence = { v: 1, brokerId, homeId, kind: 'schedule', ownerAccountId: renter.accountId,
+                    actionId: MACHINE_REPAIR_ACTION_IDS_V1.restart, permission: ref, scheduledFor: issuedAt };
+                expect((await sendRoutedJob({ occurrence, input: old })).json())
+                    .toMatchObject({ ok: false, errorCode: 'broker_credential_withdrawn' });
+                const noticeCount = () => db.artifact.count({ where: { accountId: renter.accountId } });
+                const before = await noticeCount();
+                let checkedAt = issuedAt + 120_000;
+                const monitor = startHomeMonitorWorker({ now: () => checkedAt, arm: () => () => {} });
+                try {
+                    await monitor.settled();
+                    checkedAt = machinePresenceStartupGraceEndsAt(checkedAt);
+                    publishHomeMonitorWake();
+                    await monitor.settled();
+                    expect(sshRemote).toHaveBeenCalledTimes(calls);
+                    expect(await readManagedRepairReturn({ ...source, installationId: old.installationId })).toBeNull();
+                    expect(await db.machine.findUniqueOrThrow({ where: { id: old.machineId } }))
+                        .toMatchObject({ repairServiceOccurrence: expect.anything() });
+                    expect(await noticeCount()).toBe(before + 1);
+                    expect(await db.machine.findUniqueOrThrow({ where: { id: old.machineId } }))
+                        .toMatchObject({ maintenancePolicyV1: { grants: { serviceRestart: 'ask' } } });
+                } finally {
+                    await monitor.stop();
+                }
+                return;
+            }
             sshRemote.mockResolvedValueOnce({ status: 0, stdout: 'BOOTED_AT=12345678\n', stderr: '' });
             let checkedAt = issuedAt + 120_000;
             const automatic = startHomeMonitorWorker({ now: () => checkedAt, arm: () => () => {} });

@@ -2422,10 +2422,16 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
           }
         }
         caller.signal?.throwIfAborted();
-        admitted = await deps.runBrokerRentalNow({ ...manualStart, brokerId, homeId, accountId, triggerId,
-          presetId: presetTarget.presetId, automationId: input.automationId, templateVersion: row.templateVersion,
-          idempotencyKey: input.idempotencyKey, workflow: { source, inputs: context.inputs,
-            executionTarget: context.executionTarget, roleOverrides: context.roleOverrides } }, caller);
+        try {
+          admitted = await deps.runBrokerRentalNow({ ...manualStart, brokerId, homeId, accountId, triggerId,
+            presetId: presetTarget.presetId, automationId: input.automationId, templateVersion: row.templateVersion,
+            idempotencyKey: input.idempotencyKey, workflow: { source, inputs: context.inputs,
+              executionTarget: context.executionTarget, roleOverrides: context.roleOverrides } }, caller);
+        } catch (error) {
+          const refusal = parseActionExecuteFailure(error);
+          if (!refusal) throw error;
+          return refusal;
+        }
       } else {
         const privateProvisionPress = privateProvisionArm && !privateProvisionArm.withdrawalPending
           ? await signPrivateProvisionBrokerPressV1(privateProvisionArm, Date.now(), randomBytes) : undefined;

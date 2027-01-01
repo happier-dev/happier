@@ -8,7 +8,7 @@ import { PRIVATE_PROVISION_BROKER_MAX_LEASE_SECONDS_V1 } from '@happier-dev/prot
 import { reportHostedPresetProviderAbsence } from '@/app/machines/managed/hostedMachineCleanup';
 import { ManagedMachineError } from '@/app/machines/managed/managedRows';
 import { reportRefusedComputeSpendingLimit } from '@/app/sandboxes/computeNotices';
-import { BROKER_RENTAL_LEASE_KIND, matchesSignedBrokerRentalTerms, readBrokerRentalLeaseResource, readTeamComputeProviderSlotsInTx } from '@/app/sandboxes/homeComputeProviderStorage';
+import { BROKER_RENTAL_LEASE_KIND, matchesSignedBrokerRentalTerms, readBrokerRentalLeaseResource, readTeamComputeProviderSlotsInTx, readTerminalRentalRefusal } from '@/app/sandboxes/homeComputeProviderStorage';
 import { loadHomeCompute, requireHomeComputerStartInTx, reserveHomeComputerInTx } from '@/app/sandboxes/homeComputeProviders';
 import { SandboxCreditError, sandboxReserveTx, settleLoadedHostedSandboxLeaseInTx } from '@/app/sandboxes/sandboxLedger';
 import { db } from '@/storage/db';
@@ -18,11 +18,6 @@ import { warn } from '@/utils/logging/log';
 import { recordHomeBrokerRentalLease } from './homeBrokerRentalLifecycle';
 import { BrokerRentalControlV1Schema, BrokerRentalHomeControlSuccessV1Schema } from './privateBrokerRentalWire';
 import { brokerFailure, brokerUnavailable } from './runPrivateBrokerOperation';
-
-function readTerminalRentalRefusal(resource: unknown) {
-    if (!resource || typeof resource !== 'object' || !('terminalRefusal' in resource)) return;
-    return ActionExecuteFailureSchema.safeParse(resource.terminalRefusal).data;
-}
 
 /** Route admitted Home funding through the signed provider offer and its definite-refusal fallback. */
 export async function routeHomeBrokerRentalHold(

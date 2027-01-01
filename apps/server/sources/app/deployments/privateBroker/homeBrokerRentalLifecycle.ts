@@ -7,6 +7,7 @@ import {
 import { readStoredManagedRetention } from '@/app/machines/managed/managedMachineProjection';
 import { reportHostedPresetProviderAbsence, settleActiveHostedSandboxLeaseForMachineInTx } from '@/app/machines/managed/hostedMachineCleanup';
 import { reportManagedStoppedObservationInTx, updateManagedHostedLifecycleInTx } from '@/app/machines/managed/managedMutations';
+import { cancelManagedCreation } from '@/app/machines/managed/managedRead';
 import { readManagedAdmissionState, readManagedBrokerRental, recordManagedBrokerRentalAnswer, type StoredManagedMachine } from '@/app/machines/managed/managedRows';
 import { reportRefusedComputeSpendingLimit } from '@/app/sandboxes/computeNotices';
 import { BROKER_RENTAL_LEASE_KIND, readBrokerRentalLeaseResource } from '@/app/sandboxes/homeComputeProviderStorage';
@@ -37,7 +38,7 @@ export async function recordHomeBrokerRentalLease(homeId: string, hold: Readonly
         const resource = readBrokerRentalLeaseResource(lease.resource) ?? { kind: BROKER_RENTAL_LEASE_KIND, homeId };
         if (confirmed && lease.expiresAt > startedAt) {
             await beginHostedSandboxLeaseInTx(tx, { leaseId: hold.id, fenceToken: hold.fenceToken,
-                providerResourceId: hold.managedMachineId, resource, startedAt });
+                providerResourceId: hold.managedMachineId, resource: { ...resource, wakeOperationId: undefined }, startedAt });
             if (wakeRequestId) {
                 const row = await tx.managedMachine.findUnique({ where: { id: hold.managedMachineId } });
                 const admission = row && readManagedAdmissionState(row.admittedInput).currentAdmission;
@@ -144,13 +145,16 @@ export async function sweepHomeBrokerRentalLeases(input: Readonly<{
             const latestEndAt = runCutoffs.get(lease.managedMachineId);
             const resource = readBrokerRentalLeaseResource(lease.resource);
             const firstStart = lease.status === 'reserved' && lease.hibernatedAt === null ? resource?.start : undefined;
-            const recoveringStart = latestEndAt === undefined && machine?.desired === 'start'
-                && !admitted?.brokerRentalAnswer ? firstStart : undefined;
+            const recoveringStart = (latestEndAt === undefined || (lease.expiresAt > input.now && now < latestEndAt))
+                && machine?.desired === 'start' && !admitted?.brokerRentalAnswer ? firstStart : undefined;
             const current = admitted?.currentAdmission;
-            const wakeRequestId = lease.status === 'reserved' && lease.hibernatedAt !== null && machine?.desired === 'start'
-                && current?.kind === 'control' && current.request.action === MANAGED_POWER_SET_ACTION_ID_V1
+            const currentWakeRequestId = machine?.desired === 'start' && current?.kind === 'control'
+                && current.request.action === MANAGED_POWER_SET_ACTION_ID_V1
                 && (current.request.input.intent === 'start' || current.request.input.intent === 'resume')
                 ? current.request.requestId : undefined;
+            const wakeRequestId = lease.status === 'reserved' && lease.hibernatedAt !== null && machine?.desired !== 'delete'
+                ? resource?.wakeOperationId ?? currentWakeRequestId : undefined;
+            const requestedStop = machine?.desired === 'stop' && machine.desiredWhen === 'now';
             if (lease.status === 'reserved' && lease.expiresAt > input.now && machine?.desired !== 'delete') {
                 consider(lease.expiresAt.getTime());
                 if (!recoveringStart && !wakeRequestId) return;
@@ -173,8 +177,7 @@ export async function sweepHomeBrokerRentalLeases(input: Readonly<{
                     retention, hearingSince: input.hearingSince, presenceTimeoutMs, automationRuns: enrolled?.automationClaimedRuns })
                 : undefined;
             if (decision?.kind === 'retain') consider(decision.nextAt);
-            const pauseNow = decision?.kind === 'stop'
-                || machine?.desired === 'stop' && machine.desiredWhen === 'now' && running;
+            const pauseNow = decision?.kind === 'stop' || requestedStop && running;
             const canRenew = () => latestEndAt === undefined || heldUntil + 1000 <= latestEndAt;
             if (funded && !finishNow && !pauseNow && machine?.desired !== 'delete' && canRenew()) {
                 if (heldUntil - now <= BROKER_COMPUTER_RENEWAL_LEAD_MS) {
@@ -214,7 +217,8 @@ export async function sweepHomeBrokerRentalLeases(input: Readonly<{
             });
             if (!currentRental) return;
             const { rental, answer } = currentRental;
-            const recoveredAnswer = recoveringStart && answer?.managedId === lease.managedMachineId && answer.endsAt === null
+            const recoveredAnswer = recoveringStart && answer?.managedId === lease.managedMachineId
+                && answer.endsAt === (latestEndAt ?? null)
                 ? answer : undefined;
             if (recoveringStart && recoveredAnswer) {
                 await recordManagedBrokerRentalAnswer({ homeId: input.homeId, requestId: recoveringStart.operationId,
@@ -222,7 +226,7 @@ export async function sweepHomeBrokerRentalLeases(input: Readonly<{
             }
             if (wakeRequestId && 'startedAt' in rental && rental.startedAt !== undefined) {
                 await recordHomeBrokerRentalLease(input.homeId, lease, true, wakeRequestId, new Date(rental.startedAt));
-                consider(Math.max(now, heldUntil - BROKER_COMPUTER_RENEWAL_LEAD_MS));
+                consider(requestedStop ? now : Math.max(now, heldUntil - BROKER_COMPUTER_RENEWAL_LEAD_MS));
                 return;
             }
             const expiredFirstStart = Boolean(firstStart && heldUntil <= now);
@@ -241,6 +245,11 @@ export async function sweepHomeBrokerRentalLeases(input: Readonly<{
                 if (absent && machine && rentalAdmission && !await reportHostedPresetProviderAbsence(machine, input.now, endedAt)) {
                     consider(retryAt);
                     return;
+                }
+                if (stopped && expiredFirstStart && machine?.allocation === 'unsubmitted') {
+                    await cancelManagedCreation({ actorAccountId: lease.accountId,
+                        input: { homeId: input.homeId, managedId: machine.id, expectedIntentRevision: machine.intentRevision },
+                    }, { admittedCreationRecovery: true, onlyIfUnsubmitted: true });
                 }
                 const newlyParked = await inTx(async tx => {
                     if (stopped) {
@@ -264,7 +273,7 @@ export async function sweepHomeBrokerRentalLeases(input: Readonly<{
                     await settleActiveHostedSandboxLeaseForMachineInTx(tx, {
                         managedMachineId: lease.managedMachineId, endedAt, activeStatus: absent ? 'settled' : 'hibernated',
                         confirmedAbsent: absent ? true : undefined,
-                        confirmedProviderResource: stopped && expiredFirstStart ? resource : undefined,
+                        confirmedProviderResource: pausedAt !== undefined && expiredFirstStart ? resource : undefined,
                     });
                     return recorded;
                 }, sandboxReserveTx);

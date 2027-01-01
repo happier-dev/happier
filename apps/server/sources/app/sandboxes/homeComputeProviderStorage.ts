@@ -1,4 +1,5 @@
 import { z } from 'zod/mini';
+import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { computeBrokerEntryDigestV1 } from '@happier-dev/protocol/broker/brokerJobV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { BrokerHomeComputeTermsV1Schema, HomeComputeProviderV1Schema, type HomeComputeProviderV1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
@@ -24,11 +25,17 @@ export const HostedComputeRenewalRefusalSchema = z.strictObject({
 const brokerRentalLeaseResource = z.object({
     kind: z.literal(BROKER_RENTAL_LEASE_KIND), homeId: z.string(), entryDigest: z.optional(z.string()),
     start: z.optional(z.object({ operationId: z.uuid(), entryIndex: z.int().check(z.nonnegative()) })),
+    wakeOperationId: z.optional(z.uuid()),
     renewalRefusal: z.optional(HostedComputeRenewalRefusalSchema),
 });
 
 export function readBrokerRentalLeaseResource(resource: unknown) {
     return brokerRentalLeaseResource.safeParse(resource).data;
+}
+
+export function readTerminalRentalRefusal(resource: unknown) {
+    if (!resource || typeof resource !== 'object' || !('terminalRefusal' in resource)) return;
+    return ActionExecuteFailureSchema.safeParse(resource.terminalRefusal).data;
 }
 
 /** The live state can pause or drain a provider. The signed version owns the economic and machine terms. */

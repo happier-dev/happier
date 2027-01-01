@@ -339,7 +339,10 @@ function missedBeforeDelivery(result: ManagedRepairSshResult) {
         || result.outcome === 'ssh_unavailable' || result.outcome === 'custody_unavailable';
 }
 
-export async function recordManagedServiceRestartOutcome(receipt: AutomaticRestartReceipt, result: ManagedRepairSshResult | null, atMs: number): Promise<void> {
+export async function recordManagedServiceRestartOutcome(
+    receipt: AutomaticRestartReceipt, result: ManagedRepairSshResult | null, atMs: number,
+    options: Readonly<{ definitivelyRefused?: boolean }> = {},
+): Promise<void> {
     await inTx(async tx => {
         await acquireAccountChangePublicationLocksInTx(tx, [receipt.accountId], { intent: 'exclusive' });
         if (!await currentInstallationInTx(tx, receipt)) return;
@@ -349,7 +352,11 @@ export async function recordManagedServiceRestartOutcome(receipt: AutomaticResta
         if (pending.repair.readyWhileRunning || !sent) {
             await deleteReceiptInTx(tx, pending);
             if (sent) await tellAccountAboutAutomaticRepairReturnInTx(tx, pending);
-            await markRestartMachineChangedInTx(tx, pending);
+            if (options.definitivelyRefused && !pending.repair.explicit && !pending.repair.readyWhileRunning) {
+                await settleMissedRestartInTx(tx, pending, true);
+            } else {
+                await markRestartMachineChangedInTx(tx, pending);
+            }
             return;
         }
         const restartOutcome = result.outcome === 'service_active' || result.outcome === 'service_failed' ? result.outcome : 'uncertain';

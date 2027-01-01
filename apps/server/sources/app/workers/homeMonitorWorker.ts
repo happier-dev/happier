@@ -252,7 +252,11 @@ export function startHomeMonitorWorker(options: Readonly<{
                             const result = answer.ok
                                 ? await projectManagedRepairTrust(credential, answer.result)
                                 : answer.errorCode === 'broker_operation_outcome_uncertain' ? { outcome: 'dispatched' as const } : null;
-                            await recordManagedServiceRestartOutcome(restart.receipt, result, now());
+                            const definitivelyRefused = !answer.ok && !signal.aborted
+                                && answer.errorCode !== 'broker_operation_outcome_uncertain'
+                                // A service that could not be reached refused nothing; the next window tries again.
+                                && answer.errorCode !== 'broker_operation_unavailable';
+                            await recordManagedServiceRestartOutcome(restart.receipt, result, now(), { definitivelyRefused });
                             return { parked: false };
                         }
                         const status = (await runAdmittedManagedRepairSsh({ credential, command: 'status', signal })).outcome;

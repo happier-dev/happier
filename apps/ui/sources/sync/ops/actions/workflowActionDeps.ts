@@ -52,7 +52,7 @@ import {
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import type { SessionGoalGetRequestV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
 import { isWorkflowHostAdmittedChildActionIdV1 } from '@happier-dev/protocol/actions/clientDispatchV1';
-import { WORKFLOW_TRIGGER_ADD_ACTION_ID, WORKFLOW_TRIGGER_UPDATE_ACTION_ID } from '@happier-dev/protocol/actions/workflowTriggerActionIds';
+import { WORKFLOW_TRIGGER_ADD_ACTION_ID, WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID, WORKFLOW_TRIGGER_UPDATE_ACTION_ID } from '@happier-dev/protocol/actions/workflowTriggerActionIds';
 import { ExternalActionTargetV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { WORKFLOW_DEFINITION_GET_ACTION_ID_V1, WORKFLOW_RUN_INVOCATIONS_RETRY_ACTION_ID_V1, WORKFLOW_RUN_RESUME_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { projectAccountEncryptionIdentity, readRpcRequestDisposition } from '@happier-dev/sync-client';
@@ -920,6 +920,13 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
                     } catch (error) {
                         if (!(error instanceof AutomationApiError) || error.status !== 409 || error.code !== 'currentness_conflict') throw error;
                     }
+                    const refusal = retained.machine.startRefusal;
+                    if (refusal) {
+                        const { ManagedMachineControllerError } = await import('@happier-dev/cli-common/machines/managed');
+                        // Terminal rental refusals are retained only for confirmed 409 responses.
+                        throw createActionExecuteFailureError(new ManagedMachineControllerError(refusal, 409)
+                            .toActionFailure(WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID));
+                    }
                 }
             }
             if (managedId === undefined) {
@@ -931,11 +938,17 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
                     retention: { kind: 'run', endsAt: Date.now() + input.durationMs } });
                 if (!job) return targetUnavailable();
                 const { executeUiManagedAccountAcquire } = await import('@/sync/api/machines/managedMachineAccountAcquire');
+                const { ManagedMachineControllerError } = await import('@happier-dev/cli-common/machines/managed');
                 ({ managedId } = await executeUiManagedAccountAcquire({ account, context: {
                         ...caller, signal, originalActionEnvelope: undefined,
                     }, signal, requestId: operationId, presetSnapshot: result.preset,
                     input: { selection: { kind: 'preset', homeId, id: presetId, revision: result.preset.revision },
                         homeFunding: input.funding, brokerRental: ManagedBrokerRentalJobV1Schema.parse(job) },
+                }).catch((error: unknown) => {
+                    if (error instanceof ManagedMachineControllerError) {
+                        throw createActionExecuteFailureError(error.toActionFailure(WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID));
+                    }
+                    throw error;
                 }));
             }
             const machineId = await waitForUiBrokerRentalEnrollment({ account, managedId, operationId, signal });

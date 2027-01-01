@@ -374,17 +374,22 @@ export async function admitManagedControl(params: Readonly<{
                         || params.admittedCreationRecovery) return carrier;
                     if (!canSign) throw new ManagedMachineError('permission_denied');
                     const storedLease = await tx.hostedSandboxLease.findUnique({ where: { managedMachineId: current.id } });
-                    const entryDigest = readBrokerRentalLeaseResource(storedLease?.resource)?.entryDigest;
-                    if (!storedLease || !entryDigest) throw new ManagedMachineError('broker_operation_unavailable');
+                    const leaseResource = readBrokerRentalLeaseResource(storedLease?.resource);
+                    const entryDigest = leaseResource?.entryDigest;
+                    if (!storedLease || !leaseResource || !entryDigest) throw new ManagedMachineError('broker_operation_unavailable');
                     let brokerRentalControl: ManagedBrokerRentalControlV1;
                     if (deleteNow) {
                         brokerRentalControl = { command: 'delete', entryDigest };
                     } else {
                         if (storedLease.status === 'running' && !replayed) return carrier;
-                        const lease = !replayed && storedLease.status === 'hibernated'
-                            ? await reopenHomeComputerInTx(tx, { accountId: params.actorAccountId,
-                                managedMachineId: current.id, now: new Date() })
-                            : storedLease;
+                        let lease = storedLease;
+                        if (!replayed && storedLease.status === 'hibernated') {
+                            lease = await reopenHomeComputerInTx(tx, { accountId: params.actorAccountId,
+                                managedMachineId: current.id, now: new Date() });
+                            // Subsequent controls own the desired state. The hold keeps the Wake it funded.
+                            await tx.hostedSandboxLease.update({ where: { id: lease.id },
+                                data: { resource: { ...leaseResource, wakeOperationId: request.requestId } } });
+                        }
                         if (lease.status !== 'reserved' && lease.status !== 'running') throw new ManagedMachineError('lease_unavailable');
                         brokerRentalControl = { command: 'wake', entryDigest, lease: { id: lease.id, endsAt: lease.expiresAt.getTime() } };
                     }

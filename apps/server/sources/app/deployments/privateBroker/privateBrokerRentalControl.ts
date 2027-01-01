@@ -387,14 +387,17 @@ export function createBrokerRentalControl(store: Store, settings: BrokerRentalSe
                 || rental.start_operation_id !== deriveBrokerRentalAttemptId(homeId, start.accountId, start.operationId, start.entryIndex)) {
                 return brokerUnavailable();
             }
-            if (rental.retention.kind === 'computer' && !rental.gone && !rental.abandoned) {
+            const now = Date.now();
+            const endsAt = rental.retention.kind === 'run' ? rental.retention.endsAt : null;
+            const expiry = endsAt === null ? start.expiresAt : Math.min(start.expiresAt, Number(rental.ends_at), endsAt);
+            if (!rental.gone && !rental.abandoned && (endsAt === null || (now < expiry && rental.paused_at === null))) {
                 const outcome = BrokerJobSuccessV1Schema.safeParse(await readAnswer(rental.start_operation_id)).data;
                 const answer = outcome && ManagedBrokerRentalAnswerV1Schema.safeParse(outcome.result).data;
-                if (answer?.managedId === rental.managed_id && answer.endsAt === null) startAnswer = answer;
+                if (answer?.managedId === rental.managed_id && answer.endsAt === endsAt) startAnswer = answer;
             }
-            if (Date.now() < start.expiresAt) {
+            if (now < expiry) {
                 // A definite refusal still belongs to the Start trying its signed fallback.
-                return { ok: true as const, result: { rentals: [{ managedId: rental.managed_id, nextAt: start.expiresAt }], startAnswer } };
+                return { ok: true as const, result: { rentals: [{ managedId: rental.managed_id, nextAt: expiry }], startAnswer } };
             }
         }
         if (wake && rental) {
@@ -480,9 +483,9 @@ export function createBrokerRentalControl(store: Store, settings: BrokerRentalSe
             return success(await restartBrokerRentalGuest(settings, provider, rental, signal));
         }
         const pausedAt = rental.paused_at === null ? null : Number(rental.paused_at);
-        const absent = () => command === 'wake'
+        const absent = (endedAt = pausedAt) => command === 'wake'
             ? { ...brokerFailure('managed_not_found'), details: { definiteAbsence: true } }
-            : success({ availability: 'absent', ...(retentionCommand && pausedAt !== null ? { pausedAt } : {}) });
+            : success({ availability: 'absent', ...(retentionCommand && endedAt !== null ? { pausedAt: endedAt } : {}) });
         if (rental.gone) return absent();
         if (rental.abandoned || !entry?.envelope) return brokerFailure('credential_unavailable');
         const deleteAt = rental.retention.kind === 'run' ? rental.retention.endsAt
@@ -544,11 +547,11 @@ export function createBrokerRentalControl(store: Store, settings: BrokerRentalSe
                     ...(rental.retention.kind === 'run' ? { finiteRun: true } : {}) } }));
             if (command !== 'inspect' && command !== 'lookup' && native.kind === 'bound') await recordBrokerRentalNative(store.pool, rental.managed_id, native);
         }
-        const gone = async () => {
+        const gone = async (confirmedDestroyAt?: number) => {
             if (deleting || command === 'due' || command === 'run-finished' || command === 'wake') {
-                await confirmBrokerRentalGone(store.pool, rental);
+                await confirmBrokerRentalGone(store.pool, rental, confirmedDestroyAt);
             }
-            return absent();
+            return absent(pausedAt ?? confirmedDestroyAt ?? null);
         };
         // The start stored this refusal as its result. One only just read can belong to a create still on its way.
         if (rental.native_result?.kind === 'rejected') return gone();
@@ -595,7 +598,7 @@ export function createBrokerRentalControl(store: Store, settings: BrokerRentalSe
                 await store.pool.query('UPDATE broker_rental SET deletion_operation = $2 WHERE managed_id = $1', [rental.managed_id, operation]);
                 result = MachineProvisionerDestroyResultV1Schema.parse(await invoke(destroy, { nativeOperation: operation.value }));
             }
-            if (result.kind === 'confirmed') return gone();
+            if (result.kind === 'confirmed') return gone(Date.now());
             if (result.kind === 'refused') return brokerFailure(result.code);
             if (result.kind === 'unknown') return brokerFailure(result.code ?? 'broker_operation_outcome_uncertain');
             return success({ availability: 'pending', deleteAt });

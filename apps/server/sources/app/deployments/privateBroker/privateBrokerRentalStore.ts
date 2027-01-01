@@ -183,15 +183,17 @@ export async function readBrokerRentals(database: Pool | PoolClient, homeId: str
 }
 
 /** Last confirmed absence and concurrent withdrawal serialize only their database settlement. */
-export async function confirmBrokerRentalGone(pool: Pool, rental: BrokerRentalRow) {
+export async function confirmBrokerRentalGone(pool: Pool, rental: BrokerRentalRow, confirmedDestroyAt?: number) {
     await inBrokerTransaction(pool, async tx => {
         await tx.query('SELECT 1 FROM broker_credential_binding WHERE entry_digest = $1 FOR UPDATE', [rental.entry_digest]);
         await tx.query(`WITH gone AS (
-            UPDATE broker_rental SET gone = true WHERE managed_id = $1 RETURNING entry_digest
+            UPDATE broker_rental SET gone = true, paused_at = COALESCE(paused_at, $2::bigint)
+            WHERE managed_id = $1 RETURNING entry_digest
         ) UPDATE broker_credential_binding AS binding SET envelope = NULL
           FROM gone WHERE binding.entry_digest = gone.entry_digest AND binding.withdrawn
             AND NOT EXISTS (SELECT 1 FROM broker_rental AS remaining WHERE remaining.entry_digest = gone.entry_digest
-                AND remaining.managed_id <> $1 AND NOT remaining.gone AND NOT remaining.abandoned)`, [rental.managed_id]);
+                AND remaining.managed_id <> $1 AND NOT remaining.gone AND NOT remaining.abandoned)`,
+            [rental.managed_id, confirmedDestroyAt ?? null]);
     });
 }
 

@@ -180,16 +180,14 @@ export async function enrollManagedBrokerRental(input: Readonly<{
                     : null;
             if (!issue) throw new ManagedMachineError('permission_denied');
             const issued = await issue;
-            if (answer.endsAt === null) {
-                const hold = await tx.hostedSandboxLease.findUnique({ where: { managedMachineId: row.id } });
-                if (hold?.status === 'reserved') {
-                    // A recovered answer leaves the original hold alone until an App continues enrollment.
-                    const startedAt = new Date();
-                    const resource = readBrokerRentalLeaseResource(hold.resource);
-                    if (!resource || hold.expiresAt <= startedAt) throw new ManagedMachineError('enrollment_retired');
-                    await beginHostedSandboxLeaseInTx(tx, { leaseId: hold.id, fenceToken: hold.fenceToken,
-                        providerResourceId: row.id, startedAt, resource });
-                }
+            const hold = await tx.hostedSandboxLease.findUnique({ where: { managedMachineId: row.id } });
+            if (hold?.status === 'reserved') {
+                // A recovered answer leaves the original hold alone until an App continues enrollment.
+                const startedAt = new Date();
+                const resource = readBrokerRentalLeaseResource(hold.resource);
+                if (!resource || hold.expiresAt <= startedAt) throw new ManagedMachineError('enrollment_retired');
+                await beginHostedSandboxLeaseInTx(tx, { leaseId: hold.id, fenceToken: hold.fenceToken,
+                    providerResourceId: row.id, startedAt, resource });
             }
             return issued;
         }, { ...sandboxReserveTx, transactionClass: 'managed-machine-broker-rental-enrollment' });
