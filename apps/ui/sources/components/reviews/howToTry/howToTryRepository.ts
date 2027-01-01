@@ -93,9 +93,9 @@ export async function openHowToTryFile(checkout: HowToTryCheckout, lifetime: Ser
       if (!result.started) throw new HowToTryError('failed', result.message);
       if (result.response === 'cancelled') throw new HowToTryError('notRun');
       const { response } = result;
-      const commitSha = response.success ? response.commitSha : last.commitSha;
-      if (commitSha) return { kind: 'commit', branch, commitSha,
-        warning: response.success ? null : getScmUserFacingError({ errorCode: response.errorCode as ScmOperationErrorCode, fallback: t('reviewTests.howToTry.afterCommit') }) };
+      if (response.success) return { kind: 'commit', branch, commitSha: response.commitSha, warning: null };
+      if (last.commitSha) return { kind: 'commit', branch, commitSha: last.commitSha,
+        warning: getScmUserFacingError({ errorCode: response.errorCode as ScmOperationErrorCode, fallback: t('reviewTests.howToTry.afterCommit') }) };
       const written = last.refusal?.writtenPaths?.includes(path);
       if (!written && CHANGED_CODES.has(last.refusal?.errorCode ?? '')) throw new HowToTryError('changed');
       const failure = scmError(response);
