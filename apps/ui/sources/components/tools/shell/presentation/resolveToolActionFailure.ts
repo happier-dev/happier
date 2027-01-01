@@ -8,7 +8,7 @@ import type { ActionCurrentSessionScopeFailureDetailsV1 } from '@happier-dev/pro
 import { isMachineAgentStartRefusalCode } from '@/components/machines/agents/machineAgentStartRefusalCode';
 import { presentExecutionRunResultFailure } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { resolveMachineAccessWithdrawalCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
-import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { describeFileOutsideSessionFolder, resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
 import { formatApprovalDecisionFailureLabel } from '@/components/approvals/approvalStatusLabel';
 
@@ -95,6 +95,6 @@ export function resolveToolActionFailure(tool: ToolCall): ToolActionFailurePrese
             ? t('toolView.actionOutcome.cause.toolPolicyUnsupportedAuth')
             // The general sentence tells a person to choose a lower mode; here an Agent asked, for example while its plan waits.
             : failure.code === 'permission_exceeds_ceiling' ? t('toolView.actionOutcome.cause.beyondAgentMode') : resolveCauseSummary(failure.cause))
-            ?? resolveTypedFailureSummary(failure.code) ?? resolveTypedFailureSummary(failure.cause),
+            ?? describeFileOutsideSessionFolder(failure.code, failure.message) ?? resolveTypedFailureSummary(failure.code) ?? resolveTypedFailureSummary(failure.cause),
     };
 }

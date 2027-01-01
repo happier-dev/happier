@@ -13368,6 +13368,7 @@ localTailscale: {
         beyondAgentMode: 'このエージェントは今この操作を行えません',
         authorizationRefused: "認可が拒否されました",
         machineManageRequired: 'このアクションには、このマシンの管理権限が必要です。',
+        fileOutsideSessionFolder: '保存されませんでした。エージェントが保存できるのは、このセッションのフォルダー内のファイルとウェブページだけです。ファイルをそこに置くよう頼んで、もう一度お試しください。',
         toolPolicyUnsupportedAuth: "選択したサインイン方法では、Codex はこの実行のツール権限を適用できません。",
       },
     },

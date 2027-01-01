@@ -13942,6 +13942,7 @@ const enToolView = {
       beyondAgentMode: 'This Agent may not do this right now',
       authorizationRefused: 'Authorization was refused',
       machineManageRequired: 'This Action needs Manage on this Machine.',
+      fileOutsideSessionFolder: 'Not saved. The agent can only save files and web pages from this Session’s folder. Ask it to put the file there and try again.',
       toolPolicyUnsupportedAuth: 'Codex cannot apply this run’s tool permissions with the selected sign-in method.',
     },
   },

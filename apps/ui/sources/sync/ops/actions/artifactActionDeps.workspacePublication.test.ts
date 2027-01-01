@@ -182,7 +182,8 @@ it.each(['missing-machine', 'locked-machine', 'escaped-path', 'foreign-account']
     }, context: { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
         serverId: fixture.home.id, runtimeAccountId: refusal === 'foreign-account' ? 'not-the-captured-account' : account.accountId } });
     expect(result).toMatchObject({ ok: false, errorCode: refusal === 'escaped-path'
-        ? 'artifact_source_forbidden' : 'artifact_source_unavailable' });
+        ? 'artifact_source_forbidden' : 'artifact_source_unavailable',
+        ...(refusal === 'escaped-path' ? { error: 'Only files inside the working folder can be saved, and not through a link. Copy the file into that folder and save it from there.' } : {}) });
     expect(download).not.toHaveBeenCalled();
     expect(fixture.boundary.list()).toHaveLength(0);
 });

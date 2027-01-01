@@ -12722,6 +12722,7 @@ export const zhHans: TranslationStructure = {
         beyondAgentMode: '此智能体目前不能执行此操作',
         authorizationRefused: "授权被拒绝",
         machineManageRequired: '此操作需要这台机器的管理权限。',
+        fileOutsideSessionFolder: '未保存。代理只能保存此会话文件夹中的文件和网页。请让它把文件放到那里，然后重试。',
         toolPolicyUnsupportedAuth: "Codex 无法通过所选登录方式应用此次运行的工具权限。",
       },
     },

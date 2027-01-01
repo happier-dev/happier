@@ -7,7 +7,7 @@ import type { CliMachineActionCall } from './machineTransport';
 import type { CliProjectAdmission } from './projectAdmission';
 import type { CliActionDepsParams } from './types';
 import { createTargetedActionRpcRequestV1 } from '@happier-dev/protocol/actions/actionRpcTransport';
-import { artifactSavedByFromActionContextV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
+import { ARTIFACT_SOURCE_OUTSIDE_FOLDER_ERROR_V1, artifactSavedByFromActionContextV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { createArtifactAccessActionsV1 } from '@happier-dev/protocol/actions/executor/artifactAccessActions';
 import { createWidgetSurfaceArtifactPortV1, readWidgetSurfaceArtifactV1, WIDGET_SURFACE_ARTIFACT_KIND_V1, WidgetAreaMutationErrorV1 } from '@happier-dev/protocol/widgets/widgetSurfaceArtifactV1';
 import type { CliWidgetActionDeps } from './widgets';
@@ -124,7 +124,9 @@ export function createCliArtifactsActionDeps(
     if (input.workspace) {
       const expected = normalizeWorkspaceRootPathV1(caller.directory);
       if (input.workspace.machineId !== caller.machineId || !expected
-        || normalizeWorkspaceRootPathV1(input.workspace.rootPath) !== expected) throw forbidden();
+        || normalizeWorkspaceRootPathV1(input.workspace.rootPath) !== expected) {
+        throw createActionExecuteFailureError({ ok: false, errorCode: 'artifact_source_forbidden', error: ARTIFACT_SOURCE_OUTSIDE_FOLDER_ERROR_V1 });
+      }
     }
     return { ...placement, directory: caller.directory };
   };

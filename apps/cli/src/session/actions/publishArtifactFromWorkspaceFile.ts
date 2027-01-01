@@ -2,6 +2,7 @@ import { realpath } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { basename, isAbsolute, join, relative, sep } from 'node:path';
 import { assembleArtifactHtmlBundleV1, isArtifactHtmlBundleEntrypointV1, prepareArtifactWorkspaceFileV1 } from '@happier-dev/protocol/artifacts/artifactWorkspaceFileV1';
+import { ARTIFACT_SOURCE_OUTSIDE_FOLDER_ERROR_V1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import type { ArtifactSavedByV1 } from '@happier-dev/protocol';
 import { ARTIFACT_RETURNED_BODY_VERSION_V1, type ArtifactReturnPublicationV1, type ReturnedCheckV1 } from '@happier-dev/protocol/artifacts/artifactReturnedV1';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -152,26 +153,28 @@ export async function readArtifactWorkspaceFile(params: ReadArtifactWorkspaceFil
 
 async function readArtifactFromSource(params: ReadArtifactWorkspaceFileInput, workspace: WorkspaceSource) {
   const forbidden = () => Object.assign(new Error('artifact_source_forbidden'), { code: 'artifact_source_forbidden' });
-  if (params.path.split(/[\\/]/u).includes('..')) throw forbidden();
+  const outsideFolder = () => createActionExecuteFailureError({ ok: false, errorCode: 'artifact_source_forbidden',
+    error: ARTIFACT_SOURCE_OUTSIDE_FOLDER_ERROR_V1 });
+  if (params.path.split(/[\\/]/u).includes('..')) throw outsideFolder();
   if (workspace.kind === 'local' || (params.caller.sessionId && params.caller.confineRunTo)) await params.caller.admitLocalRead?.();
   const directory = params.caller.sessionId && params.caller.confineRunTo
     ? await resolveConfinedArtifactRunDirectory(params.caller.confineRunTo, params.caller.directory, realpath)
     : params.caller.directory;
   const authorized = validatePath(params.path, directory, [],
     { kind: 'restrictedRoots', roots: [directory] });
-  if (!authorized.valid || !authorized.resolvedPath) throw forbidden();
+  if (!authorized.valid || !authorized.resolvedPath) throw outsideFolder();
   const sourcePath = authorized.resolvedPath;
   const sourceRelativePath = relative(directory, sourcePath);
   // Realpath containment alone allows in-root symlinks. Publication refuses every link
   // component within the proven root rather than copying a link's mutable destination.
   let componentPath = directory;
   let sourceStats = await workspace.lstat(componentPath);
-  if (sourceStats.isSymbolicLink()) throw forbidden();
+  if (sourceStats.isSymbolicLink()) throw outsideFolder();
   for (const component of sourceRelativePath.split(sep).filter(Boolean)) {
     componentPath = join(componentPath, component);
     params.signal?.throwIfAborted();
     sourceStats = await workspace.lstat(componentPath);
-    if (sourceStats.isSymbolicLink()) throw forbidden();
+    if (sourceStats.isSymbolicLink()) throw outsideFolder();
   }
   if (sourceStats.isSymbolicLink() || (!sourceStats.isFile() && !sourceStats.isDirectory())) throw forbidden();
   const entrypoint = params.entrypoint ?? (sourceStats.isDirectory() ? params.folderEntrypoint : undefined);
@@ -232,7 +235,7 @@ async function readArtifactFromSource(params: ReadArtifactWorkspaceFileInput, wo
       const statList = await Promise.all(paths.map(path => workspace.lstat(path)));
       params.signal?.throwIfAborted();
       for (const stats of statList) {
-        if (stats.isSymbolicLink() || (!stats.isDirectory() && !stats.isFile())) throw forbidden();
+        if (stats.isSymbolicLink() || (!stats.isDirectory() && !stats.isFile())) throw outsideFolder();
       }
       const nested = await Promise.all(paths.map(async (path, index) => {
         const stats = statList[index]!;

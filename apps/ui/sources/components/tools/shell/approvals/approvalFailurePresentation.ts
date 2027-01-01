@@ -12,7 +12,7 @@ import { t } from '@/text';
 import { ProviderErrorCodeV1Schema } from '@happier-dev/protocol/providers/errors';
 import { readProviderRefusalCodeV1 } from '@happier-dev/protocol/providers/refusalTextV1';
 import { presentProviderError } from '@/providers/connection/errorPresentation';
-import { presentActionExecutionFailure, readRuntimeActionDisabledReason } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { describeFileOutsideSessionFolder, presentActionExecutionFailure, readRuntimeActionDisabledReason } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { WorkflowActionFailureV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { formatWorkflowProblemMessage } from '@/components/workflows/presentation/workflowProblemPresentation';
@@ -129,6 +129,9 @@ export function presentApprovalFailure(
     if (code === 'machine_manage_required') return { reason: t('toolView.actionOutcome.cause.machineManageRequired'), code };
     if (code === 'workflow_check_project_required') return { reason: t('workflows.triggers.checks.projectRequired'), code };
     if (code === 'preview_changed') return { reason: t('session.collaboration.discussion.secondOpinion.previewChanged'), code };
+    const outsideFolder = describeFileOutsideSessionFolder(code, error instanceof Error ? error.message
+        : typeof error === 'object' && error !== null && 'error' in error ? error.error : null);
+    if (outsideFolder) return { reason: outsideFolder, code: diagnosticCode };
     // The message arrived; only the wait for its answer ended.
     if (typeof code === 'string' && readSessionReplyTimeoutFailureDetailsV1({ ok: false, errorCode: code,
         details: typeof error === 'object' && error !== null && 'details' in error ? error.details : undefined })) {

@@ -164,16 +164,17 @@ describe('explicit Artifact publication from the caller workspace', () => {
   });
 
   it('refuses folder symlinks, asset symlinks and symlink ancestors even when their destinations stay inside the workspace', async () => {
+    const outsideFolder = 'Only files inside the working folder can be saved, and not through a link. Copy the file into that folder and save it from there.';
     await mkdir(join(root, 'workspace', 'site'));
     await writeFile(join(root, 'workspace', 'site', 'index.html'), '<h1>Hello</h1>');
     await symlink(join(root, 'workspace', 'site'), join(root, 'workspace', 'linked-site'), process.platform === 'win32' ? 'junction' : 'dir');
     const caller = { sessionId: 'session', machineId: 'machine', directory: join(root, 'workspace') };
     for (const input of [{ path: 'linked-site', entrypoint: 'index.html' }, { path: 'linked-site/index.html' }]) {
-      await expect(publishArtifactFromWorkspaceFile({ store: store(), caller, input })).rejects.toMatchObject({ code: 'artifact_source_forbidden' });
+      await expect(publishArtifactFromWorkspaceFile({ store: store(), caller, input })).rejects.toMatchObject({ code: 'artifact_source_forbidden', error: outsideFolder });
     }
     await symlink(join(root, 'workspace', 'site', 'index.html'), join(root, 'workspace', 'site', 'linked.html'));
     await expect(publishArtifactFromWorkspaceFile({ store: store(), caller, input: { path: 'site', entrypoint: 'index.html' } }))
-      .rejects.toMatchObject({ code: 'artifact_source_forbidden' });
+      .rejects.toMatchObject({ code: 'artifact_source_forbidden', error: outsideFolder });
     expect(http.post).not.toHaveBeenCalled();
   });
 

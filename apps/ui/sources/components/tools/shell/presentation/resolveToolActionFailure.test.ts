@@ -21,10 +21,16 @@ function actionCall(actionId: string, outcome: unknown): ToolCall {
 }
 
 describe('resolveToolActionFailure', () => {
-    it('says which files can be kept when a guest’s Agent names one outside its folder', () => {
-        const tool = actionCall('artifact.publish', { ok: false, errorCode: 'artifact_source_forbidden', error: 'artifact_source_forbidden' });
+    it('says what an Agent can save when its file lies outside the folder', () => {
+        const error = 'Only files inside the working folder can be saved, and not through a link. Copy the file into that folder and save it from there.';
+        const tool = actionCall('artifact.publish_from_file', { ok: false, errorCode: 'artifact_source_forbidden', error });
         expect(resolveToolActionFailure(tool)).toMatchObject({ code: 'artifact_source_forbidden',
-            summary: t('sessionWork.cameBack.notKept.outside') });
+            summary: t('toolView.actionOutcome.cause.fileOutsideSessionFolder') });
+    });
+
+    it.each(['artifact.export', 'artifact.create'])('doesn’t blame the folder when %s is refused for another reason', actionId => {
+        const tool = actionCall(actionId, { ok: false, errorCode: 'artifact_source_forbidden', error: 'artifact_source_forbidden' });
+        expect(resolveToolActionFailure(tool)).toMatchObject({ code: 'artifact_source_forbidden', summary: null });
     });
 
     it('explains a Home Workflow switch refusal in the Agent’s tool row', () => {

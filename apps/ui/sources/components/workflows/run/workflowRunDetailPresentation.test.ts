@@ -637,6 +637,17 @@ describe('managed workflow Run presentation', () => {
         expect(headline).toBe(t(text));
     });
 
+    it('keeps the returned-result sentence for a Workflow step whose file lies outside the folder', () => {
+        const reason = { code: 'artifact_source_forbidden', message: 'Only files inside the working folder can be saved, and not through a link. Copy the file into that folder and save it from there.' };
+        const invocation = createWorkflowInvocationIndexFixture({ lifecycle: 'failed' });
+        const progress = WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1',
+            blockKind: 'action', attempt: '0', logicalInvocationRecordId: invocation.id,
+            invocationPath: { blockId: 'save', scope: [] }, reason });
+        const run = createWorkflowRunSummaryFixture({ state: 'failed', workflowCustodyState: 'settled' });
+        expect(projectWorkflowInvocationRecovery({ run, invocation, progress, machineHomeDirectory: null }).failureCause)
+            .toMatchObject({ kind: 'reported_failure', headline: t('sessionWork.cameBack.notKept.outside') });
+    });
+
     it('shows the person why a computer was refused, without the words meant for the Agent', () => {
         const reason = { code: 'machine_reach_denied', message: OTHER_PERSON_MACHINE_REACH_ERROR_V1 };
         const invocation = createWorkflowInvocationIndexFixture({ lifecycle: 'failed' });

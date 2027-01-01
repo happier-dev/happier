@@ -463,6 +463,8 @@ export function projectWorkflowInvocationRecovery(input: Readonly<{
             ?? (params.progress.reason.code === 'held_by_person'
                 && execution?.kind === 'action' && execution.actionId === EXECUTION_RUN_START_ACTION_ID_V1
                 ? reportedMessage : null)
+            // A Workflow step has a worker's folder, not a Session's.
+            ?? (params.progress.reason.code === 'artifact_source_forbidden' ? t('sessionWork.cameBack.notKept.outside') : null)
             ?? (resolveActionExecutionErrorMessage({
                     code: params.progress.reason.code,
                     failureCause: recordedCause,

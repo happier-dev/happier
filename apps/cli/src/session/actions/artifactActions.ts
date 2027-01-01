@@ -1,5 +1,5 @@
 import { ARTIFACT_REVISIONS_ACCEPT_ACTION_ID_V1, ArtifactActionInputSchemasV1, STORAGE_INVENTORY_READ_ACTION_ID_V1, ArtifactQuotaExceededV1Schema, projectArtifactDocumentV1, projectArtifactListItemV1, type ArtifactActionInputV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
-import { artifactSavedByFromActionContextV1, artifactWriteAttributionFromActionContextV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
+import { ARTIFACT_SOURCE_OUTSIDE_FOLDER_ERROR_V1, artifactSavedByFromActionContextV1, artifactWriteAttributionFromActionContextV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { createHash } from 'node:crypto';
 import { readArtifactExportContentV1 } from '@happier-dev/protocol/artifacts/artifactExportV1';
 import { createActionExecuteFailureError, readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -291,13 +291,19 @@ export function createCliArtifactActions(params: Readonly<{
           const input = ArtifactActionInputSchemasV1[args.actionId].parse(args.input);
           const caller = await params.resolvePublishCaller(args.context, input.workspace);
           if (!caller && input.workspace && params.forwardWorkspacePublication) {
+            const projectRefusal = (failure: Parameters<typeof projectMachineActionRpcFailure>[0]) => ({
+              ...projectMachineActionRpcFailure(failure),
+              // The Artifact owner already knows this closed sentence; every other text stays on that Machine.
+              ...(failure.errorCode === 'artifact_source_forbidden' && failure.error === ARTIFACT_SOURCE_OUTSIDE_FOLDER_ERROR_V1
+                ? { error: failure.error } : {}),
+            });
             let result: unknown;
             try {
               result = await params.forwardWorkspacePublication({ ...input, workspace: input.workspace }, args.context, signal);
             } catch (error) {
               const failure = readActionFailureEnvelope(error);
               if (!failure) throw error;
-              return projectMachineActionRpcFailure(failure);
+              return projectRefusal(failure);
             }
             const failure = readActionFailureEnvelope(result);
             if (!failure) return result;
@@ -306,7 +312,7 @@ export function createCliArtifactActions(params: Readonly<{
             const quota = ArtifactQuotaExceededV1Schema.safeParse(failure.errorCode === 'quota_exceeded'
               && failure.details && typeof failure.details === 'object'
               ? { ...failure.details, error: failure.errorCode } : null);
-            const projected = projectMachineActionRpcFailure(failure);
+            const projected = projectRefusal(failure);
             if (!quota.success) return projected;
             const { error: _quotaCode, ...details } = quota.data;
             return { ...projected, details };

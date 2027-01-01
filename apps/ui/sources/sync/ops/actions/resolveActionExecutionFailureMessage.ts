@@ -1,4 +1,5 @@
 import { isProjectCopyDestinationOccupied } from '@/components/projects/activation/projectCopyDestinationOccupied';
+import { ARTIFACT_SOURCE_OUTSIDE_FOLDER_ERROR_V1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { ARTIFACT_VIEW_ONLY_V1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { DatabaseAccessRefusalV1Schema, type DatabaseAccessRefusalV1 } from '@happier-dev/protocol/databases/databaseAccessSummaryV1';
 import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/protocol/scm';
@@ -237,6 +238,12 @@ export function isMachineUnreachableFailureCode(code: unknown): boolean {
 export function isUncausedFailureCode(code: string): boolean {
     return code === 'action_failed' || code === 'execution_run_failed' || code === 'agent_execution_run_failed'
         || /^(?:(?:SOCKET_|MACHINE_)?RPC_[A-Z_]+|E[A-Z0-9]+|EAI_[A-Z]+|(?:UND_)?ERR_[A-Z0-9_]+|-?\d+)$/u.test(code);
+}
+
+/** Only the sender knows whether the file's place was the reason; the bare code has other causes too. */
+export function describeFileOutsideSessionFolder(code: unknown, error: unknown): string | null {
+    return code === 'artifact_source_forbidden' && error === ARTIFACT_SOURCE_OUTSIDE_FOLDER_ERROR_V1
+        ? t('toolView.actionOutcome.cause.fileOutsideSessionFolder') : null;
 }
 
 /** The Home answers alike for a deleted, an archived and an unshared Session, so the words hold for all three. */
@@ -783,7 +790,8 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     if (code === 'contributed_action_unavailable') return t('pluginRuntime.actionUnavailable');
     if (code === 'takeover_required') return t('session.pendingMessages.admissionRejected.takeoverRequired');
     if (isSessionLookupRefusal(code, cause)) return t('session.pendingMessages.admissionRejected.targetNotReachable');
-    if (code === 'artifact_source_forbidden') return t('sessionWork.cameBack.notKept.outside');
+    const outsideFolder = describeFileOutsideSessionFolder(code, record.error);
+    if (outsideFolder) return outsideFolder;
     if (code === 'session_input_target_unavailable' || code === 'requester_session_not_current') return t('session.pendingMessages.admissionRejected.targetUnavailable');
     if (code === 'question_answer_mismatch') return t('errors.questionAnswerMismatch');
     if (code === 'permission_exceeds_ceiling') return t('organizationPolicy.permissionModeChangeRefused');

@@ -41,6 +41,11 @@ export const ArtifactWorkspaceSourceV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ ...workspaceSourceFile, rootPath: z.string().check(z.minLength(1)) }),
 ]));
 export type ArtifactWorkspaceSourceV1 = z.infer<typeof ArtifactWorkspaceSourceV1Schema>;
+/**
+ * What an Agent reads beside `artifact_source_forbidden` when the file, not the request, is the reason.
+ * The same code also answers a wrong Session or an Action that isn't offered; those keep the bare code.
+ */
+export const ARTIFACT_SOURCE_OUTSIDE_FOLDER_ERROR_V1 = 'Only files inside the working folder can be saved, and not through a link. Copy the file into that folder and save it from there.';
 export const ArtifactRevisionProvenanceV1Schema = lazyZodSchema(() => z.strictObject({
   savedBy: z.optional(ArtifactSavedByV1Schema),
   skillCreator: z.optional(ArtifactSavedByV1Schema),

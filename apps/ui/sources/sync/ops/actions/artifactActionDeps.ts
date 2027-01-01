@@ -5,7 +5,7 @@ import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { projectConfirmedActionHttpRefusal, readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { ArtifactActionInputSchemasV1, STORAGE_INVENTORY_READ_ACTION_ID_V1, ArtifactDocumentV1Schema, projectArtifactDocumentV1, projectArtifactListItemV1, type ArtifactActionInputV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { ARTIFACT_REVISIONS_ACCEPT_ACTION_ID_V1, isCloudDesignPreviewOwnerActionIdV1, type CloudDesignPreviewOwnerActionIdV1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
-import { artifactSavedByFromActionContextV1, artifactWriteAttributionFromActionContextV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
+import { ARTIFACT_SOURCE_OUTSIDE_FOLDER_ERROR_V1, artifactSavedByFromActionContextV1, artifactWriteAttributionFromActionContextV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import type { ArtifactReturnedV1 } from '@happier-dev/protocol/artifacts/artifactReturnedV1';
 import { isAddressedArtifactReadAllowedV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import { createArtifactPublicLinkActionsV1, createArtifactPublicLinkOwnerReviewActionsV1, createArtifactSignedInLinkJoinActionV1, updateArtifactPublicReviewSettingsV1,
@@ -268,7 +268,7 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
             requestPath: path, pathKind: 'workspace_entry' });
         const relativePath = resolvePathRelativeToRoot({ root: target.basePath, path: absolutePath, preservePathSpelling: true });
         if (relativePath === null || !isSafeWorkspaceRelativePath(relativePath))
-            throw Object.assign(new Error('artifact_source_forbidden'), { code: 'artifact_source_forbidden' });
+            throw createActionExecuteFailureError({ ok: false, errorCode: 'artifact_source_forbidden', error: ARTIFACT_SOURCE_OUTSIDE_FOLDER_ERROR_V1 });
         if (entrypoint !== undefined && !isArtifactHtmlBundleEntrypointV1(entrypoint)) throw forbidden();
         const retirement = new AbortController();
         const stop = account.accountLifetime.onRetire(() => retirement.abort());

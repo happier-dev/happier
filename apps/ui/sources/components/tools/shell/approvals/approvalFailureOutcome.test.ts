@@ -65,9 +65,18 @@ it('says a Home server failure as one, keeping home_unknown as its code', () => 
     expect(outcome.code).toBe('home_unknown');
 });
 
-it('says which files can be kept when an approved file lies outside the folder', () => {
+it('says what an Agent can save when the approved file lies outside the folder', () => {
+    const failure = ActionExecuteFailureSchema.parse({ ok: false, errorCode: 'artifact_source_forbidden',
+        error: 'Only files inside the working folder can be saved, and not through a link. Copy the file into that folder and save it from there.' });
+    const reason = t('toolView.actionOutcome.cause.fileOutsideSessionFolder');
+    expect(presentRecordedApprovalFailure(failure)).toEqual({ reason, code: 'artifact_source_forbidden' });
+    expect(presentActionFailureOutcome(failure, undefined, failure.error).reason).toBe(reason);
+    expect(presentActionFailureOutcome(failure).reason).toBe(reason);
+});
+
+it('doesn’t blame the folder when a document is refused for another reason', () => {
     const failure = ActionExecuteFailureSchema.parse({ ok: false, errorCode: 'artifact_source_forbidden', error: 'artifact_source_forbidden' });
-    expect(presentRecordedApprovalFailure(failure)).toEqual({ reason: t('sessionWork.cameBack.notKept.outside'), code: 'artifact_source_forbidden' });
+    expect(presentRecordedApprovalFailure(failure)).toEqual({ reason: t('approvals.failureNoReason'), code: 'artifact_source_forbidden' });
 });
 
 it('says a review comment changed after the request, keeping its code', () => {

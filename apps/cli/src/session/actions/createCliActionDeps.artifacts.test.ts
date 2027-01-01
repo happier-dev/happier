@@ -2669,7 +2669,8 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
       .resolves.toMatchObject({ ok: true });
     http.post.mockClear();
     await expect(executor.execute('artifact.create', { header: {}, uploadPath: '../private.png' },
-      { ...caller, presentUserConfirmation: { actionId: 'artifact.create' } })).resolves.toMatchObject({ ok: false, errorCode: 'artifact_source_forbidden' });
+      { ...caller, presentUserConfirmation: { actionId: 'artifact.create' } })).resolves.toMatchObject({ ok: false, errorCode: 'artifact_source_forbidden',
+      error: 'Only files inside the working folder can be saved, and not through a link. Copy the file into that folder and save it from there.' });
     expect(http.post).not.toHaveBeenCalled();
   });
 
@@ -2881,12 +2882,13 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
       expect(details?.readers?.t === 'plain' && details.readers.v.facts).toEqual({ savedBy: { kind: 'agent', accountId } });
       expect(JSON.stringify(details)).not.toContain(sessionId);
     }
+    const outsideFolder = 'Only files inside the working folder can be saved, and not through a link. Copy the file into that folder and save it from there.';
     for (const workspace of [{ machineId, rootPath: outside }, { machineId: 'another-machine', rootPath: directory }]) {
-      await expect(publish({ path: 'result.txt', workspace })).resolves.toMatchObject({ ok: false, errorCode: 'artifact_source_forbidden' });
+      await expect(publish({ path: 'result.txt', workspace })).resolves.toMatchObject({ ok: false, errorCode: 'artifact_source_forbidden', error: outsideFolder });
     }
     await expect(publish({ path: 'result.txt' }, { ...context, defaultSessionId: 'owners-session' }))
-      .resolves.toMatchObject({ ok: false, errorCode: 'artifact_source_forbidden' });
-    await expect(publish({ path: 'outside.txt' })).resolves.toMatchObject({ ok: false, errorCode: 'artifact_source_forbidden' });
+      .resolves.toMatchObject({ ok: false, errorCode: 'artifact_source_forbidden', error: 'artifact_source_forbidden' });
+    await expect(publish({ path: 'outside.txt' })).resolves.toMatchObject({ ok: false, errorCode: 'artifact_source_forbidden', error: outsideFolder });
     for (const policy of [
       { enabled: true, memberProvisioning: 'linuxUsersV1', status: { kind: 'effective', platform: 'linux', agentUser: 'fixture-agent' }, workspaceRoots: [] },
       undefined,
@@ -2905,7 +2907,7 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
       .resolves.toMatchObject({ ok: false, errorCode: 'artifact_source_forbidden' });
     await expect(host.artifactAction!({ actionId: 'artifact.export',
       input: { artifactId: [...rows.keys()][0]!, path: 'export.txt' }, context }))
-      .resolves.toMatchObject({ ok: false, errorCode: 'artifact_source_forbidden' });
+      .resolves.toMatchObject({ ok: false, errorCode: 'artifact_source_forbidden', error: 'artifact_source_forbidden' });
     expect(rows.size).toBe(2);
     await persistPlacement(directory);
     const installationKey = {
@@ -3299,6 +3301,28 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
       }
     },
   );
+
+  it.each([
+    { reply: 'returned', error: 'Only files inside the working folder can be saved, and not through a link. Copy the file into that folder and save it from there.', shown: 'Only files inside the working folder can be saved, and not through a link. Copy the file into that folder and save it from there.' },
+    { reply: 'thrown', error: 'Only files inside the working folder can be saved, and not through a link. Copy the file into that folder and save it from there.', shown: 'Only files inside the working folder can be saved, and not through a link. Copy the file into that folder and save it from there.' },
+    { reply: 'returned', error: 'Private Machine refusal text', shown: 'artifact_source_forbidden' },
+    { reply: 'thrown', error: 'Private Machine refusal text', shown: 'artifact_source_forbidden' },
+  ])('says why another computer refused a file only in the known sentence ($reply, $shown)', async ({ reply, error, shown }) => {
+    const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
+    const host = createCliActionDeps({ token, credentials: { token, encryption: null }, sessionId: 'session', mode: 'plain', ctx: null,
+      rawSession: { machineId: 'local-machine', path: join(root, 'workspace') } });
+    http.get.mockResolvedValue({ status: 200, data: { mode: 'plain', updatedAt: 1 } });
+    // A handler answers with its Action result, or its exception arrives serialized without `ok`.
+    machineTransport.exact.mockResolvedValueOnce({ ...(reply === 'returned' ? { ok: false } : {}), errorCode: 'artifact_source_forbidden', error,
+      details: { path: '/private/elsewhere' } });
+    const result = await host.artifactAction!({ actionId: 'artifact.publish_from_file', input: {
+      path: 'result.txt', workspace: { machineId: 'other-machine', rootPath: join(root, 'selected-workspace') },
+    }, context: { surface: 'agent', actionRequestId: 'forwarded-save', runtimeAccountId: 'owner',
+      actionCaller: { kind: 'session', sessionId: 'session', starterDepth: 0, turnDepth: 0 },
+      defaultSessionId: 'session', presentUserConfirmation: { actionId: 'artifact.publish_from_file' } } });
+    expect(result).toMatchObject({ ok: false, errorCode: 'artifact_source_forbidden', error: shown });
+    expect(result).not.toHaveProperty('details');
+  });
 
   it('refuses a received workspace publication when local Machine authority is unavailable instead of forwarding again', async () => {
     const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
