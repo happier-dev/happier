@@ -97,7 +97,7 @@ it('gives a Plain Account its signing key alone from historical recovery custody
         return reply({ status: 'signing_key_enrolled', mlDsa65Pk: body.mlDsa65Pk });
     };
     const machine: Machine = { id: 'plain-machine', encryptionMode: 'plain', metadata: null, metadataVersion: 0,
-        daemonState: null, daemonStateVersion: 0, encryptionKey: secret, encryptionVariant: 'legacy' };
+        daemonState: null, daemonStateVersion: 0 };
     const client = new ApiMachineClient(token, machine, undefined, { resolveCurrentServerIdentityId: () => homeId });
     try {
         expect(await client.resolveAuthenticatedAccountId()).toBe(accountId);

@@ -117,16 +117,16 @@ it("starts an encrypted guest's Workflow file on somebody else's computer once t
         const login = await runCliJson({ testDir, cliHomeDir: cliHome, label: 'guest-recovery-login',
           serverUrl: fixture.actionServerApiUrl, webappUrl: fixture.server.baseUrl,
           env: { ...process.env, NODE_OPTIONS: fixture.sourceOptions },
-          launchOptions: { preferSourceEntrypoint: true, skipSharedDepsBuild: true }, args: [...args, '--json'], stdin, acceptedExitCodes: [1],
+          launchOptions: { preferSourceEntrypoint: true }, args: [...args, '--json'], stdin, acceptedExitCodes: [1],
         });
-        if (!login.ok) throw new Error(`Guest recovery login refused: ${login.error.code}`);
+        if (!login.ok) throw new Error(`Guest recovery login refused: ${(login.error as { code?: unknown } | undefined)?.code}`);
         return login.data;
       },
     });
     const env = { ...process.env, ...FEATURES, NODE_OPTIONS: fixture.sourceOptions, CI: '0',
       HAPPIER_E2E_PROVIDER_SKIP_CLI_SHARED_DEPS_BUILD: '1', HAPPIER_VARIANT: 'dev', HAPPIER_HOME_DIR: cliHome, HAPPIER_SERVER_URL: fixture.actionServerApiUrl,
       HAPPIER_WEBAPP_URL: fixture.server.baseUrl, HAPPIER_DISABLE_CAFFEINATE: '1', HAPPIER_SESSION_AUTOSTART_DAEMON: '0' };
-    const launch = await resolveCliTestLaunchSpec({ testDir, env }, { preferSourceEntrypoint: true, skipSharedDepsBuild: true });
+    const launch = await resolveCliTestLaunchSpec({ testDir, env }, { preferSourceEntrypoint: true });
     if (launch.cleanup) onTestFinished(launch.cleanup);
     const { spawn } = await import('@homebridge/node-pty-prebuilt-multiarch');
     const startFromTerminal = async (extra: readonly string[] = []) => {
@@ -267,16 +267,16 @@ it('refuses a repository Workflow on a Restricted guest computer before asking',
       const login = await runCliJson({ testDir, cliHomeDir: cliHome, label: 'guest-recovery-login',
         serverUrl: fixture.actionServerApiUrl, webappUrl: fixture.server.baseUrl,
         env: { ...process.env, NODE_OPTIONS: fixture.sourceOptions },
-        launchOptions: { preferSourceEntrypoint: true, skipSharedDepsBuild: true }, args: [...args, '--json'], stdin, acceptedExitCodes: [1],
+        launchOptions: { preferSourceEntrypoint: true }, args: [...args, '--json'], stdin, acceptedExitCodes: [1],
       });
-      if (!login.ok) throw new Error(`Guest recovery login refused: ${login.error.code}`);
+      if (!login.ok) throw new Error(`Guest recovery login refused: ${(login.error as { code?: unknown } | undefined)?.code}`);
       return login.data;
     },
   });
   const env = { ...process.env, ...FEATURES, NODE_OPTIONS: fixture.sourceOptions, CI: '0',
     HAPPIER_E2E_PROVIDER_SKIP_CLI_SHARED_DEPS_BUILD: '1', HAPPIER_VARIANT: 'dev', HAPPIER_HOME_DIR: cliHome, HAPPIER_SERVER_URL: fixture.actionServerApiUrl,
     HAPPIER_WEBAPP_URL: fixture.server.baseUrl, HAPPIER_DISABLE_CAFFEINATE: '1', HAPPIER_SESSION_AUTOSTART_DAEMON: '0' };
-  const launch = await resolveCliTestLaunchSpec({ testDir, env }, { preferSourceEntrypoint: true, skipSharedDepsBuild: true });
+  const launch = await resolveCliTestLaunchSpec({ testDir, env }, { preferSourceEntrypoint: true });
   if (launch.cleanup) onTestFinished(launch.cleanup);
   const { spawn } = await import('@homebridge/node-pty-prebuilt-multiarch');
   const runId = randomUUID();

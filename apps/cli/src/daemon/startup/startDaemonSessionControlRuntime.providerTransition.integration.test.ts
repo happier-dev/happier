@@ -578,7 +578,8 @@ it("keeps a guest's Session and its Runs on the Provider they sent when their si
         backendTarget: { kind: 'backend', backendId: agentId }, agentId, runId: fixture.proof.executionRunId, controllerOccurrenceId: fixture.proof.executionRunOccurrenceId, expectedAccountSettingsScopeKey } });
       if (!prepared.ok) return { refused: prepared.error };
       if (prepared.result.kind !== 'execution_run.provider.prepared') throw new Error('Unexpected answer');
-      return prepared.result.ok ? { connectionId: prepared.result.providerBinding?.connectionId,
+      const binding = prepared.result.ok ? prepared.result.providerBinding : undefined;
+      return prepared.result.ok ? { connectionId: binding && 'connectionId' in binding ? binding.connectionId : undefined,
         key: prepared.result.environmentOverlay.find(entry => entry.name === 'RUN_PROVIDER_TOKEN')?.value }
         : { refused: prepared.result.providerError };
     } finally { await fixture.dispatch({ kind: 'execution_run.snapshot.release_v1', snapshotId }); }
