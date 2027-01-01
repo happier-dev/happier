@@ -2184,7 +2184,7 @@ it.each([
   vi.mocked(axios.get).mockImplementation(async (url, config) => url.endsWith(`/v1/artifacts/${runId}`) ? ({ status: 200, data: {
     id: runId, dataEncryptionKey: key?.mode === 'e2ee' ? key.dataEncryptionKey : ARTIFACT_PLAIN_DATA_KEY_MARKER, ownerAccountId: accountId, access: 'owner', encryptionMode: mode,
     headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1, bodyWrittenBy: accountId,
-    ...(!material ? { provenance: encode({ v: 1, artifactId: runId, bodyVersion: 1, provenance: { savedBy: artifact.savedBy } }) } : {}),
+    ...(!material ? { provenance: plainDetails(1, { savedBy: artifact.savedBy }) } : {}),
     header: encode(artifact.header), body: encode({ body: artifact.body }),
   } }) : get!(url, config));
   const debug = vi.spyOn(logger, 'debug');

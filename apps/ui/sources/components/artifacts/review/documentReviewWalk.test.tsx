@@ -5,6 +5,7 @@ import { Dimensions } from 'react-native';
 import { ARTIFACT_REVISION_ACCEPTANCE_ACCEPT_V1, type ArtifactRevisionAcceptanceV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { ArtifactHttpReadV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { captureDocPassageV1 } from '@happier-dev/protocol/artifacts/artifactPassageV1';
+import { buildPlainArtifactRevisionFrameV1, encodeArtifactRevisionDetailsFrameV1 } from '@happier-dev/protocol/artifacts/artifactRevisionDetailsV1';
 import { encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { openStoredReviewCommentV1 } from '@happier-dev/protocol/reviews/comments/content';
 import { deriveReviewCommentStructuralMutationV1, ReviewCommentCommitMutationRequestV1Schema, ReviewCommentPrepareMutationRequestV1Schema,
@@ -101,6 +102,8 @@ async function openLetter(input: Readonly<{ name: string; newest: 2 | 3; bodyVer
         const needsYou = { reviewId, roundOrdinal: last.ordinal, reason: 'review_needs_you', needsYou: false, requestedVerdict: false, pendingDecisions: false, canSubmitVerdict: false };
         return { artifact, contentArtifact, last, row, needsYou };
     };
+    const returnDetails = (bodyVersion: number) => input.earlierReturn ? { provenance: encodeArtifactRevisionDetailsFrameV1('plain',
+        buildPlainArtifactRevisionFrameV1({ artifactId: 'letter', bodyVersion, provenance: { returned: EARLIER_RETURN } })) } : {};
     const review = makeReview('check', rounds);
     const reviews = input.earlierReturn
         ? [makeReview('another-check', [letterRound(1, 2, 'Sam', 3)]), review] : [review];
@@ -159,12 +162,16 @@ async function openLetter(input: Readonly<{ name: string; newest: 2 | 3; bodyVer
             acceptance = { acceptedBy: { bodyVersion: 2, displayName: null }, acceptedAt: 5 };
             return Response.json(acceptance);
         }
-        if (path === '/v1/artifacts/letter/revisions/2') return Response.json({ bodyVersion: 2, body: encodePlainArtifactStoredContent({ body: stored(READ) }), ...(saysAcceptance(init) ? { acceptance } : {}), createdAt: 2, sizeBytes: 10 });
+        if (path === '/v1/artifacts/letter/revisions/2') return Response.json({ bodyVersion: 2, body: encodePlainArtifactStoredContent({ body: stored(READ) }), ...returnDetails(2), ...(saysAcceptance(init) ? { acceptance } : {}), createdAt: 2, sizeBytes: 10 });
         if (path === '/v1/artifacts/letter/revisions/3' && input.newest === 3) return Response.json({ bodyVersion: 3, body: encodePlainArtifactStoredContent({ body: stored(NEWEST) }), ...(saysAcceptance(init) ? { acceptance: null } : {}), createdAt: 3, sizeBytes: 10 });
         // The Document and the Review themselves are read from the Home's own store.
         return null;
     } });
-    fixture.artifacts.replaceStoredRow(plain('letter', input.prompt ? { v: 1, kind: 'prompt_doc.v2', title: 'Letter to the hosts' } : { kind: 'markdown', title: 'Letter to the hosts', ...(input.earlierReturn ? { returned: EARLIER_RETURN } : {}) }, stored(input.newest === 3 ? NEWEST : READ), input.newest));
+    fixture.artifacts.replaceStoredRow({
+        ...plain('letter', input.prompt ? { v: 1, kind: 'prompt_doc.v2', title: 'Letter to the hosts' }
+            : { kind: 'markdown', title: 'Letter to the hosts' }, stored(input.newest === 3 ? NEWEST : READ), input.newest),
+        ...returnDetails(input.newest),
+    });
     for (const { artifact } of reviews) fixture.artifacts.replaceStoredRow(artifact);
     if (input.shared) fixture.artifacts.seedAccountGrant('letter', 'alice', 'view');
     return fixture.render(input.page ?? <LetterPage bodyVersion={input.bodyVersion} />);

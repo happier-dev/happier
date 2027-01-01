@@ -1,4 +1,4 @@
-import { readArtifactRevisionDetailsFrameV1 } from '@happier-dev/protocol/artifacts/artifactRevisionDetailsV1';
+import { encodeArtifactRevisionDetailsFrameV1, readArtifactRevisionDetailsFrameV1 } from '@happier-dev/protocol/artifacts/artifactRevisionDetailsV1';
 import axios, { AxiosError } from 'axios';
 import { randomBytes } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -46,10 +46,10 @@ function serveHome() {
 
 describe('an encrypted guest’s Review on somebody else’s computer, which holds only the key of its Discussion', () => {
   it.each([
-    ['saved without an author note', {}, undefined],
-    ['the guest’s App saved with a private author note', { provenance: 'note-sealed-for-guest', provenanceDataEncryptionKey: 'note-key-wrapped-for-guest' }, undefined],
-    ['the guest’s Workflow received for its Review', {}, 'workflow'],
-  ] as const)('writes the next round to a Discussion %s, and sends only details its readers can open', async (_name, authorNote, custody) => {
+    ['saved without an author note', false, undefined],
+    ['the guest’s App saved with a private author note', true, undefined],
+    ['the guest’s Workflow received for its Review', false, 'workflow'],
+  ] as const)('writes the next round to a Discussion %s, and sends only details its readers can open', async (_name, hasAuthorNote, custody) => {
     const home = serveHome();
     const reviewDataKey = new Uint8Array(randomBytes(32));
     const credentials = { token: guestToken, encryption: null };
@@ -65,6 +65,12 @@ describe('an encrypted guest’s Review on somebody else’s computer, which hol
       serverHttpBaseUrl, attribution: { serverId: 'home', accountId: 'guest', machineId, installationId: 'installation-1' },
     } } : { held: { credentials, serverHttpBaseUrl, machineId, reviewRunKey } })!;
     const seal = (value: unknown) => encodeBase64(encryptWithDataKey(value, reviewDataKey), 'base64');
+    const authorNote = hasAuthorNote ? {
+      provenance: encodeArtifactRevisionDetailsFrameV1('e2ee', { managers: { t: 'encrypted',
+        c: encodeBase64(encryptWithDataKey({ v: 1, artifactId: reviewId, bodyVersion: 1, part: 'managers',
+          facts: { savedBySessionId: 'guest-author-session' } }, randomBytes(32)), 'base64') } }),
+      provenanceDataEncryptionKey: 'note-key-wrapped-for-guest',
+    } : {};
     // The guest's own device saved the Discussion with its first round.
     home.rows.set(reviewId, { id: reviewId, access: 'owner', ownerAccountId: 'guest', publicAudience: 'none', encryptionMode: 'e2ee', dataEncryptionKey,
       kindHint: null, seq: 1, createdAt: 1, updatedAt: 1, headerVersion: 1, bodyVersion: 1,

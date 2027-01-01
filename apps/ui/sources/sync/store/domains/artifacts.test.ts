@@ -566,6 +566,33 @@ describe('createArtifactsDomain', () => {
         expect(notify).not.toHaveBeenCalled();
     });
 
+    it('reopens plain Team document details when an Admin grantee becomes a Team manager', () => {
+        const store = createHarness();
+        const head = { ...artifact(1), storageMode: 'plain', access: 'admin',
+            owner: { kind: 'team', teamId: 'team' }, bodyVersion: 2 } as const;
+        store.getState().applyArtifacts([{ ...head, canManageGrants: false, detailsOpened: true,
+            body: 'Already opened content', provenance: { savedBy: { kind: 'person', accountId: 'writer' } } }]);
+
+        store.getState().applyArtifacts([{ ...head, canManageGrants: true }]);
+
+        const current = store.getState().artifacts[head.id];
+        expect(current).toMatchObject({ canManageGrants: true, body: 'Already opened content' });
+        expect(current?.detailsOpened).toBeUndefined();
+        expect(current?.provenance).toBeUndefined();
+    });
+
+    it('keeps details when a list leaves out that an encrypted personal document is the reader\'s to manage', () => {
+        const store = createHarness();
+        const head = { ...artifact(1), storageMode: 'e2ee', access: 'owner', ownerAccountId: 'owner', bodyVersion: 2,
+            storageIdentity: { contentKeyEnvelope: 'content', provenanceKeyEnvelope: 'details' } } as const;
+        const provenance = { savedBy: { kind: 'person', accountId: 'owner' } } as const;
+        store.getState().applyArtifacts([{ ...head, canManageGrants: true, detailsOpened: true, body: 'Opened', provenance }]);
+
+        store.getState().applyArtifacts([head]);
+
+        expect(store.getState().artifacts[head.id]).toMatchObject({ detailsOpened: true, provenance });
+    });
+
     it('keeps accepted versions through reads that do not ask for them, never past another reader\'s access or a list without them', () => {
         const store = createHarness();
         const listed: DecryptedArtifact = { ...artifact(1), storageMode: 'plain', access: 'view', ownerAccountId: 'owner', bodyVersion: 1,

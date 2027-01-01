@@ -1,4 +1,5 @@
 import { DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { canWriteArtifactRevisionProvenanceV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { retireNativeAccountCovers } from '../../runtime/files/nativeCacheFileSink';
 import { THEME_ARTIFACT_KIND } from '@happier-dev/protocol/account/settings/themeProfileArtifact';
 import { WORK_BOARD_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/boards/workBoardArtifactV1';
@@ -112,6 +113,7 @@ function retainOpenedContent(
   // First HTTP grant enrichment confirms body access, not omitted private attribution.
   // Known grant changes still invalidate all retained content above.
   const retainProvenance = incoming.access === previous.access && incomingOwner === previousOwner
+    && canWriteArtifactRevisionProvenanceV1(incoming) === canWriteArtifactRevisionProvenanceV1(previous)
     && !Object.hasOwn(incoming, 'provenance') && Object.hasOwn(previous, 'provenance');
   const retainAdmission = incoming.body === undefined && previous.evictedOpenApprovalAdmission !== undefined;
   if (!retainBody && !retainProvenance && !retainAdmission) return { artifact: incoming, sameRawHeader: true };

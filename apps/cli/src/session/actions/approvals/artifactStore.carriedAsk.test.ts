@@ -5,6 +5,7 @@ import { TargetActionApprovalRequestV1Schema, type TargetActionApprovalRequestV1
 import { buildTargetActionApprovalArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { computeOpenedTargetActionAskBodyDigestV1 } from '@happier-dev/protocol/approvals/openedTargetActionAskV1';
 import { createTargetActionApprovalDecision } from '@happier-dev/protocol/actions/targetActionApprovalDecision';
+import { encodeArtifactRevisionDetailsFrameV1 } from '@happier-dev/protocol/artifacts/artifactRevisionDetailsV1';
 import { decodeBase64, decryptWithDataKey, encodeBase64, encryptWithDataKey } from '@/api/encryption';
 import { readCarrierMutation } from '@/api/artifacts/accountArtifactStore.testkit';
 import { createCliApprovalsArtifactStore } from './artifactStore';
@@ -106,7 +107,12 @@ describe('a requester\'s encrypted Ask decided on another person\'s Machine', ()
 
   it('runs once when the App also saved a private author note this Machine cannot open, and sends none of its own', async () => {
     const dataKey = new Uint8Array(randomBytes(32));
-    const authorNote = { provenance: 'note-sealed-for-requester', provenanceDataEncryptionKey: 'note-key-wrapped-for-requester' };
+    const authorNote = {
+      provenance: encodeArtifactRevisionDetailsFrameV1('e2ee', { managers: { t: 'encrypted',
+        c: encodeBase64(encryptWithDataKey({ v: 1, artifactId, bodyVersion: 1, part: 'managers',
+          facts: { savedBySessionId: 'requester-author-session' } }, randomBytes(32)), 'base64') } }),
+      provenanceDataEncryptionKey: 'note-key-wrapped-for-requester',
+    };
     const home = serveEncryptedAsk(dataKey, openAsk(), authorNote);
     const { decide, effects } = decideOn({ dataKey, dataEncryptionKey: wrappedKey,
       expected: { artifactId, headerVersion: 1, bodyVersion: 1, bodySha256: computeOpenedTargetActionAskBodyDigestV1(String(home.row.body)) } });
