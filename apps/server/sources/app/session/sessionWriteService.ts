@@ -3639,7 +3639,7 @@ function mergeTranscriptAnchorsJson(
  */
 async function withAcceptedPromptAnchors(
     tx: Tx, mutation: SessionTurnMutationV1, issue: SessionRuntimeIssueV1 | null,
-    anchorsJson: string | null | undefined,
+    anchorsJson: string | null | undefined, latestTurnId: string | null,
 ): Promise<string | undefined> {
     if (!isSessionTurnEndNoticeIssueCode(issue?.code) || !("turnId" in mutation) || !mutation.turnId) return undefined;
     const anchors = parseStoredSessionTurnTranscriptAnchors(anchorsJson);
@@ -3652,6 +3652,15 @@ async function withAcceptedPromptAnchors(
         select: { seq: true },
         orderBy: { seq: "asc" },
     });
+    if (!prompts[0] && !anchors && mutation.turnId === latestTurnId) {
+        // Released computers linked neither a Turn to its rows nor a prompt to its Turn. The newest prompt asked for the running Turn.
+        const newest = await tx.sessionMessage.findFirst({
+            where: { sessionId: mutation.sessionId, targetExecutionRunId: null, sidechainId: null, messageRole: "user" },
+            select: { seq: true, acceptedTurnId: true },
+            orderBy: { seq: "desc" },
+        });
+        if (newest && newest.acceptedTurnId === null) prompts.push({ seq: newest.seq });
+    }
     if (!prompts[0]) return undefined;
     return JSON.stringify({
         ...anchors,
@@ -4273,7 +4282,7 @@ async function applySessionTurnMutationWithOwnerAccessInTx(params: {
             : buildTranscriptAnchorsJson(params.turnMutation);
         const transcriptAnchorsJson = currentTurn
             ? await withAcceptedPromptAnchors(tx, params.turnMutation, lastRuntimeIssue,
-                mergedTranscriptAnchorsJson ?? currentTurn.transcriptAnchorsJson) ?? mergedTranscriptAnchorsJson
+                mergedTranscriptAnchorsJson ?? currentTurn.transcriptAnchorsJson, session.latestTurnId) ?? mergedTranscriptAnchorsJson
             : mergedTranscriptAnchorsJson;
         const transcriptAnchorProjection = deriveSessionTurnTranscriptAnchorProjection(
             transcriptAnchorsJson ?? currentTurn?.transcriptAnchorsJson,

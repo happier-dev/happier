@@ -98,7 +98,6 @@ import { browserClose } from './guard/actuators/browserClose';
 import { serviceStop } from './guard/actuators/serviceStop';
 import { sessionStop as stopGuardSession } from './guard/actuators/sessionStop';
 import { createComputerSessionStop, createGuardSessionRunnerStop } from './guard/actuators/sessionRunnerStop';
-import { settleRestartedTurn } from './sessions/stageObservedExit';
 import { applySessionMemoryCeilingOverrideToMetadata, readSessionMemoryCeilingOverride } from '@happier-dev/protocol/machines/guard/sessionGuardStateV1';
 import { updateSessionMetadataForTarget } from '@/session/services/updateSessionMetadataForTarget';
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
@@ -5646,11 +5645,7 @@ export async function startDaemon(
           if (!sessionClient) return;
           const stopRestartedSession = createComputerSessionStop({
             ...computerStop,
-            settleRestartedTurn: mutation => settleRestartedTurn({
-              mutation,
-              enqueueExactTurnEnd: end => sessionClient.enqueueDaemonTerminalExactTurnEnd(end, { awaitDelivery: true }),
-              withFailureTranscript: sessionClient.withObservedExitFailureTranscript,
-            }),
+            settleRestartedTurn: end => sessionClient.enqueueDaemonTerminalExactTurnEnd(end, { awaitDelivery: true }),
           });
           const restartRetirementResults =
             await reconcileAgentRuntimeRestartDisposition({

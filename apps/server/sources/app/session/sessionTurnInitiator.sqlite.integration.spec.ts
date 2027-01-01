@@ -409,6 +409,18 @@ describe("Host-stamped SessionTurn facts (SQLite integration)", () => {
             transcriptAnchors: { startUserMessageSeq: asked, userMessageSeqs: [asked, added] } });
         // Where the answer ended stays unknown, so nothing can mistake the cut-off answer for a finished one.
         expect(turn?.transcriptAnchors?.endSeqInclusive).toBeUndefined();
+
+        // A later turn that nobody asked for never takes over this turn's prompts.
+        const wokenId = `woken-${suffix}`;
+        for (const end of [
+            { action: 'begin', observedAt: 300 },
+            { action: 'fail', observedAt: 400, issue: { v: 1, scope: 'primary_session', status: 'failed',
+                code: SESSION_HOST_LOST_TURN_ISSUE_CODE, source: 'stream_error', occurredAt: 400 } },
+        ]) expect(await applySessionTurnMutation({ actorUserId: account.id, authentication, mutation: {
+            v: 1, sessionId: session.id, turnId: wokenId, mutationId: `${end.action}-${wokenId}`, ...end,
+        } })).toMatchObject({ ok: true, didApply: true });
+        expect(parseStoredSessionTurn(await db.sessionTurn.findUniqueOrThrow({
+            where: { sessionId_turnId: { sessionId: session.id, turnId: wokenId } } }))?.transcriptAnchors).toBeUndefined();
     });
 
     it.each(['begin', 'complete'] as const)('keeps a failed turn terminal after newer matching native %s evidence while allowing a new turn', async action => {

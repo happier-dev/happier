@@ -41,8 +41,8 @@ import { createLightSqliteHarness, type LightSqliteHarness } from '../../../../s
 import { db } from '../../../../server/sources/storage/db';
 import { auth } from '../../../../server/sources/app/auth/auth';
 import { applySessionTurnMutation } from '../../../../server/sources/app/session/sessionWriteService';
+import { createReleasedTokenGenerator } from '../../../../../packages/privacy-kit/src/modules/tokens/releasedToken.testkit';
 import { createPresentUserSessionAccessAuthentication } from '../../../../server/sources/app/session/access/sessionAccessAuthentication.testkit';
-import { runtimeFailureDiagnosticLocalId } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { ExactSessionTurnEndMutationV1Schema } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 import { enableAuthentication } from '../../../../server/sources/app/api/utils/enableAuthentication';
 import { enableSchemaValidation } from '../../../../server/sources/app/api/utils/enableSchemaValidation';
@@ -55,10 +55,12 @@ import { registerSocketRpcHandlers } from '../../../../server/sources/app/api/so
 import { machineUpdateHandler } from '../../../../server/sources/app/api/socket/machineUpdateHandler';
 import { createFakeSocket, createSocketRoomDiscoveryHarness, triggerSocketHandler } from '../../../../server/sources/app/api/testkit/socketHarness';
 import { createSessionActionTarget } from '../../../../ui/sources/components/sessions/actions/sessionActionContext';
+import { insertTranscriptMarkers, projectTranscriptTurnEnds } from '../../../../ui/sources/components/sessions/transcript/markers/transcriptMarkers';
 import { createSessionFixture } from '../../../../ui/sources/dev/testkit/fixtures/sessionFixtures';
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { commitSessionStoredMessage, fetchSessionByIdCompat, fetchSessionTurnsProjection } from '@/session/transport/http/sessionsHttp';
+import { insertCutOffAnswerItems } from '@/session/services/transcript/cutOffAnswerItems';
 import { buildAcpAgentMessageEnvelope } from '@/api/session/acpMessageEnvelope';
 import { fetchEncryptedTranscriptMessagesPage } from '@/session/replay/fetchEncryptedTranscriptMessages';
 import { createComputerSessionStop } from '../guard/actuators/sessionRunnerStop';
@@ -69,27 +71,31 @@ import { readProcessIdentityByPid } from '../processIdentity';
 import type { TrackedSession } from '../types';
 import { ApiMachineClient } from '@/api/apiMachine';
 import { removeStoredCredentialsForServerId, writeStoredCredentialsForServerId } from '@/persistence';
-import { settleRestartedTurn } from './stageObservedExit';
 import { createOnChildExited } from './onChildExited';
 import { createStopSession } from './stopSession';
 import { retireExactTerminalControlServiceability } from './retireTerminalControlServiceability';
 import { projectMachineRpcTransportAcknowledgement } from '@/api/machine/projectMachineRpcTransportAcknowledgement';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 
+const AUTH_SEED = 'stop-retirement-test';
+
 describe.skipIf(process.platform !== 'linux')('plain runner Stop retirement through Home publication', () => {
     let database: LightSqliteHarness;
     beforeAll(async () => {
         database = await createLightSqliteHarness({ tempDirPrefix: 'happier-stop-retirement-', initAuth: true,
-            env: { HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' } });
+            env: { HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional', HANDY_MASTER_SECRET: AUTH_SEED } });
     }, 0);
     afterAll(async () => { if (database) await database.close(); });
 
     it.each(['answering', 'completed', 'idle'] as const)(
         'settles a reattached %s runner before the old runner can complete on shutdown', async state => {
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
-        const credentials = { token: await auth.createToken(account.id, undefined, {
+        const appToken = await auth.createToken(account.id, undefined, {
             kind: 'account', authority: 'present_user', signIn: 'new',
-        }), encryption: null };
+        });
+        // The computer still holds its 0.2 sign-in: Home takes the end of its turns, but no transcript rows yet.
+        const released = await createReleasedTokenGenerator({ service: 'handy', seed: AUTH_SEED });
+        const credentials = { token: await released.new({ user: account.id, extras: { session: randomUUID() } }), encryption: null };
         const machineId = randomUUID();
         const metadata = { machineId, path: database.baseDir };
         const owner = createSessionOwnerMetadataV1({ metadata });
@@ -133,11 +139,16 @@ describe.skipIf(process.platform !== 'linux')('plain runner Stop retirement thro
             expect((await once(child, 'message'))[0]).toBe('ready');
             await writeStoredCredentialsForServerId(serverId, credentials);
             const publishReply = (message: string) => commitSessionStoredMessage({
-                token: credentials.token, sessionId: session.id, localId: randomUUID(), messageRole: 'agent',
+                token: appToken, sessionId: session.id, localId: randomUUID(), messageRole: 'agent',
                 content: { t: 'plain', v: buildAcpAgentMessageEnvelope({
                     provider: 'claude', body: { type: 'message', message },
                 }) },
             });
+            const publishPrompt = (text: string) => commitSessionStoredMessage({
+                token: appToken, sessionId: session.id, localId: randomUUID(), messageRole: 'user',
+                content: { t: 'plain', v: { role: 'user', content: { type: 'text', text } } },
+            });
+            if (state !== 'idle') await publishPrompt('The first question');
             const reply = state === 'answering' ? await publishReply('A partial answer') : null;
             const pid = child.pid!;
             const identity = await readProcessIdentityByPid(pid);
@@ -175,15 +186,11 @@ describe.skipIf(process.platform !== 'linux')('plain runner Stop retirement thro
             });
             const retire = createComputerSessionStop({
                 stopSession, withAccess,
-                settleRestartedTurn: mutation => settleRestartedTurn({
-                    mutation,
-                    enqueueExactTurnEnd: end => machine.enqueueDaemonTerminalExactTurnEnd(end, { awaitDelivery: true }),
-                    withFailureTranscript: machine.withObservedExitFailureTranscript,
-                }),
+                settleRestartedTurn: end => machine.enqueueDaemonTerminalExactTurnEnd(end, { awaitDelivery: true }),
             });
             expect(await retire(session.id, tracked)).toEqual({ status: 'stopped' });
             const completion = await shutdown;
-            const projection = await fetchSessionTurnsProjection({ token: credentials.token, sessionId: session.id });
+            const projection = await fetchSessionTurnsProjection({ token: appToken, sessionId: session.id });
             if (state === 'answering') {
                 expect(projection?.turns).toMatchObject([{ turnId, status: 'failed', lastRuntimeIssue: {
                     code: 'session_host_lost',
@@ -194,31 +201,42 @@ describe.skipIf(process.platform !== 'linux')('plain runner Stop retirement thro
             } else {
                 expect(projection?.turns).toEqual([]);
             }
+            const nextPrompt = await publishPrompt('The next question');
             const nextTurnId = randomUUID();
             expect(await publishTurn('begin', nextTurnId, Date.now())).toMatchObject({ ok: true, didApply: true });
             const nextReply = await publishReply('A complete answer to the next question');
-            expect(await publishTurn('complete', nextTurnId, Date.now())).toMatchObject({ ok: true, didApply: true });
-            expect(await fetchSessionTurnsProjection({ token: credentials.token, sessionId: session.id }))
-                .toMatchObject({ latestTurnId: nextTurnId, turns: expect.arrayContaining([
-                    expect.objectContaining({ turnId: nextTurnId, status: 'completed' }),
-                ]) });
-            // A 0.2 transcript has sequence numbers but did not link its rows to the Turn.
-            // After the new answer, the history still needs the old reason below the partial answer.
+            // The current computer records which rows its turn covers.
+            expect(await applySessionTurnMutation({ actorUserId: account.id, authentication, mutation: {
+                v: 1, sessionId: session.id, mutationId: randomUUID(), action: 'complete', turnId: nextTurnId, observedAt: Date.now(),
+                transcriptAnchors: { startUserMessageSeq: nextPrompt.seq, userMessageSeqs: [nextPrompt.seq],
+                    startSeqInclusive: nextPrompt.seq, endSeqInclusive: nextReply.seq },
+            } })).toMatchObject({ ok: true, didApply: true });
+            const reopened = await fetchSessionTurnsProjection({ token: appToken, sessionId: session.id });
+            expect(reopened).toMatchObject({ latestTurnId: nextTurnId, turns: expect.arrayContaining([
+                expect.objectContaining({ turnId: nextTurnId, status: 'completed' }),
+            ]) });
+            // After the next answer, a reopened transcript says below the partial answer why it stops, and nowhere else.
             const { messages } = await fetchEncryptedTranscriptMessagesPage({
-                token: credentials.token, sessionId: session.id, afterSeq: 0, limit: 10,
+                token: appToken, sessionId: session.id, afterSeq: 0, limit: 10,
             });
-            expect(messages.some(row => row.seq === nextReply.seq)).toBe(true);
-            const notice = messages.find(row => row.localId === runtimeFailureDiagnosticLocalId(turnId));
-            if (reply) {
-                expect(messages.some(row => row.seq === reply.seq)).toBe(true);
-                expect(notice?.seq).toBeGreaterThan(reply.seq);
-                expect(notice?.seq).toBeLessThan(nextReply.seq);
-                expect(notice?.content).toMatchObject({
-                    t: 'plain', v: { meta: { source: 'runtime', runtimeIssueV1: { code: 'session_host_lost' } } },
-                });
-            } else {
-                expect(notice).toBeUndefined();
-            }
+            const rows = messages.flatMap(row => typeof row.seq === 'number' ? [{ seq: row.seq, role: row.messageRole }] : [])
+                .sort((left, right) => left.seq - right.seq);
+            expect(rows.at(-1)?.seq).toBe(nextReply.seq);
+            const shown = insertTranscriptMarkers({
+                sessionId: session.id, newDividerAfterSeq: null, viewerScope: null,
+                turnEnds: projectTranscriptTurnEnds(reopened!.turns).filter(({ cutOff }) => cutOff),
+                items: rows.map(({ seq }) => ({ kind: 'message' as const, id: `row:${seq}`, messageId: String(seq), createdAt: seq, seq })),
+                getMessageById: id => rows.find(({ seq }) => String(seq) === id)?.role === 'user'
+                    ? { kind: 'user-text', id, localId: null, createdAt: Number(id), text: '' }
+                    : { kind: 'agent-text', id, localId: null, createdAt: Number(id), text: '' },
+            }).map(item => item.kind === 'transcript-marker' ? item.marker.type : item.id);
+            const history = insertCutOffAnswerItems({
+                items: rows.map(({ seq }) => ({ id: `row:${seq}`, seq, createdAt: seq, semanticRole: 'event', role: 'event', kind: 'text', text: '' })),
+                turns: reopened!.turns, includeRaw: false,
+            }).map(({ id }) => id);
+            const expected = (notice: string) => rows.flatMap(({ seq }) => seq === reply?.seq ? [`row:${seq}`, notice] : [`row:${seq}`]);
+            expect(shown).toEqual(expected('turn-cut-off'));
+            expect(history).toEqual(expected(`turn-cut-off:${turnId}`));
         } finally {
             if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
             await exited;
