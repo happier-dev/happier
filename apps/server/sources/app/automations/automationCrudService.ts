@@ -74,7 +74,7 @@ import { automationAssignmentsMatch, automationCreateHeaderMatches, AutomationCl
 import { AUTOMATION_EVENT_WATCHER_NOT_OWNED, AUTOMATION_ONCE_TIME_IN_PAST, WORKFLOW_UNSETTLED_INVOCATION_LIFECYCLES_V1, type WorkflowRunDestinationWriteV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { openWorkflowResultRecipientStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1, WORKFLOW_RUN_CIPHERTEXT_PREFIX } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { isAccountScopedBlobCiphertextForKind } from '@happier-dev/protocol/crypto/accountScopedCipherEnvelope';
-import { AutomationEventTriggerDefinitionStoredPayloadV1Schema, validateAutomationEventFilterAgainstPayloadSchemaV1, validateAutomationReplyHandoffStoredEnvelopeOuterForModeV1 } from '@happier-dev/protocol/automations/event';
+import { readAutomationEventFilterPolicyV1, AutomationEventTriggerDefinitionStoredPayloadV1Schema, validateAutomationEventFilterAgainstPayloadSchemaV1, validateAutomationReplyHandoffStoredEnvelopeOuterForModeV1 } from '@happier-dev/protocol/automations/event';
 import { projectAutomationPullRequestTriggerDefinitionV1 } from '@happier-dev/protocol/automations/pullRequestTrigger';
 import { readArtifactForCallerInTx } from '@/app/artifacts/artifactAccessService';
 import { sessionAccessAuthenticationFromTeamOperation } from '@/app/session/access/sessionAccessAuthentication';
@@ -116,7 +116,7 @@ import { ensureAutomationScheduleCursorsTx, readBrokerSignedIntervalStart, readS
 import { emitAutomationScheduleWake } from "./automationScheduleWake";
 import { isCanonicalScheduleKind } from "./automationSchedulingService";
 import { isPullRequestWatchDeadlineId, projectAutomationPullRequestWatches, writeAutomationPullRequestWatchDeadlineTx } from "./automationPullRequestWatch";
-import { applyAutomationEnabledTransitionTx, ensureAutomationEventCatalogStateTx } from "./automationEnabledTransition";
+import { applyAutomationEnabledTransitionTx, ensureAutomationEventCatalogStateTx, startAutomationEventObservationWindow } from "./automationEnabledTransition";
 export { ensureAutomationEventCatalogStateTx } from "./automationEnabledTransition";
 import { decodeAutomationRunLifecycleConfiguration } from "./automationRunLifecycleConfigurationCodec";
 import { catchUpAutomationRunLifecycleSourcesTx, validateAutomationRunLifecycleSourceTx } from "./automationRunLifecycleAdmission";
@@ -4528,6 +4528,7 @@ const AUTOMATION_TRIGGER_PRIVATE_FIELDS_CLEARED = {
     observationTransport: null,
     webhookEndpointId: null,
     observationStartsAt: null,
+    checkpointedPullStartsAt: null,
     watcherMachineId: null,
     watcherMachineInstallationId: null,
     watcherPluginId: null,
@@ -4884,6 +4885,11 @@ async function normalizeAutomationTriggerWriteTx(params: Readonly<{
     if (isHomeViewCheckReachedEventV1(params.input.eventRef)) {
         throw new AutomationValidationError("A Home check trigger requires its saved source");
     }
+    const recordsPullStart = params.input.observationTransport.kind === "checkpointedPull"
+        && readAutomationEventFilterPolicyV1(params.automation.workflowDefinitionId, params.input.eventRef) === "activePullRequest";
+    const checkpointedPullStart = (sameSource: boolean) => recordsPullStart && params.input.enabled
+        ? (sameSource && params.existing?.enabled ? (params.existing.checkpointedPullStartsAt ?? null) : params.now)
+        : null;
     const placement = resolveEnvironmentAutomationPlacement({ templateCiphertext: params.automation.templateCiphertext,
         cloudJobKind: null, triggers: [] });
     const observationEnvironment = placement.kind === 'observation'
@@ -4947,6 +4953,8 @@ async function normalizeAutomationTriggerWriteTx(params: Readonly<{
                 eventPluginId: params.input.eventRef.pluginId,
                 eventLocalId: params.input.eventRef.localId,
                 ...event,
+                checkpointedPullStartsAt: checkpointedPullStart(params.existing?.observationTransport === "checkpointedPull"
+                    && params.existing.sourceSelectorId === event.sourceSelectorId),
             },
         };
     }
@@ -5012,6 +5020,7 @@ async function normalizeAutomationTriggerWriteTx(params: Readonly<{
                 params.now,
                 retainedObservationStartsAt,
             ),
+            checkpointedPullStartsAt: checkpointedPullStart(sameSourceIdentity && params.existing?.observationTransport === "checkpointedPull"),
             definitionEnvelope: sealPlainAutomationPluginEventDefinition({
                 automationId: params.automation.id,
                 triggerId: params.triggerId,
@@ -7242,8 +7251,8 @@ export async function reconcileAutomationDefinition(params: AutomationCrudPoolPr
                             }),
                         );
                     }
-                    if (!trigger.enabled && nextEnabled && trigger.observationTransport === "durablePush") {
-                        data.observationStartsAt = now;
+                    if (!trigger.enabled && nextEnabled) {
+                        Object.assign(data, startAutomationEventObservationWindow(existing.workflowDefinitionId, trigger, now));
                     }
                 } else if (item.triggerDefinitionEnvelope) {
                     throw new AutomationValidationError(
@@ -7672,12 +7681,8 @@ export async function updateAutomationTrigger(params: AutomationTriggerUpdate & 
                         }),
                     );
                 }
-                if (
-                    !existing.enabled
-                    && resolvedNextEnabled
-                    && existing.observationTransport === "durablePush"
-                ) {
-                    data.observationStartsAt = now;
+                if (!existing.enabled && resolvedNextEnabled) {
+                    Object.assign(data, startAutomationEventObservationWindow(automation.workflowDefinitionId, existing, now));
                 }
             } else if (params.triggerDefinitionEnvelope) {
                 throw new AutomationValidationError(

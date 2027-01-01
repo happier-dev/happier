@@ -297,6 +297,8 @@ export type AutomationTriggerItem = Readonly<AutomationActionTriggerColumns & {
     observationTransport: AutomationObservationTransport | null;
     webhookEndpointId: string | null;
     observationStartsAt: Date | null;
+    /** Selected by the full trigger reader for checkpointed-pull enablement. */
+    checkpointedPullStartsAt?: Date | null;
     watcherMachineId: string | null;
     watcherMachineInstallationId: string | null;
     watcherPluginId: string | null;

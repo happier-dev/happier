@@ -38,7 +38,7 @@ export const automationTriggerSelect = {
     chartArtifactId: true, chartHeaderVersion: true, chartBodyVersion: true,
     scheduleKind: true, scheduleExpr: true, everyMs: true, timezone: true, nextRunAt: true, scheduledAt: true,
     eventPluginId: true, eventLocalId: true, sourceSelectorId: true, sourceContractVersion: true,
-    observationTransport: true, webhookEndpointId: true, observationStartsAt: true,
+    observationTransport: true, webhookEndpointId: true, observationStartsAt: true, checkpointedPullStartsAt: true,
     watcherMachineId: true, watcherMachineInstallationId: true, watcherPluginId: true,
     watcherMaterializationId: true, definitionEnvelope: true, schedulePolicyEnvelope: true,
     sessionLifecycleEventsJson: true, sessionLifecycleFilterJson: true, sessionLifecyclePolicyKind: true,

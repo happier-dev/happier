@@ -11,7 +11,9 @@ import { AutomationOverlapPolicyV1Schema } from './automationTriggerDefinition.j
 import { AUTOMATION_EVENT_DECIMAL_V1_PATTERN, readAutomationJsonPointerArrayIndexV1 } from './automationEventFilterV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
-import { AutomationObservationOnlyIntentV1Schema, PluginEventAutomationSetupResultV1Schema } from './automationEventSetupResultV1.js';
+import { SCM_HOSTING_PULL_REQUEST_ACTIVE_ACTIONS_V1 } from '../scm/pullRequestLifecycleActionsV1.js';
+import { isRepositoryWorkflowBindingV1 } from '../workflows/workflowDefinitionRefV1.js';
+import { AutomationObservationOnlyIntentV1Schema, PluginEventAutomationSetupResultV1Schema, readManagedGithubRepositoryEventV1 } from './automationEventSetupResultV1.js';
 import { createStoredReadSchema, defineStoredReadProjection, exactAnswerPart } from '../json/storedReadSchema.js';
 
 import {
@@ -757,15 +759,29 @@ function compareAutomationEventDecimals(left: string, right: string): number {
   return (aDigits === bDigits ? 0 : aDigits < bDigits ? -1 : 1) * direction;
 }
 
+/** Repository workflow starts impose their own lifecycle constraint in addition to saved filters. */
+export function readAutomationEventFilterPolicyV1(workflowBinding: unknown,
+  eventRef: Readonly<{ pluginId: string; localId: string }>): 'activePullRequest' | undefined {
+  return isRepositoryWorkflowBindingV1(workflowBinding) && readManagedGithubRepositoryEventV1(eventRef) === 'pull_request'
+    ? 'activePullRequest' : undefined;
+}
+
 /** A total, coercion-free runtime evaluator; authoring validates schema leaf types separately. */
 export function evaluateAutomationEventFilterResultV1(
   filter: AutomationEventFilterV1 | null,
   payload: unknown,
+  policy?: 'activePullRequest',
 ): Readonly<{ matched: true }> | Readonly<{ matched: false; filterRuleIndex?: number }> {
+  if (filter === null && policy === undefined) return { matched: true };
+  const parsedPayload = PluginJsonValueV2Schema.safeParse(payload);
+  if (!parsedPayload.success) return { matched: false };
+  if (policy === 'activePullRequest') {
+    const action = resolveJsonPointer(parsedPayload.data, '/pullRequest/action');
+    if (!SCM_HOSTING_PULL_REQUEST_ACTIVE_ACTIONS_V1.some(active => active === action)) return { matched: false };
+  }
   if (filter === null) return { matched: true };
   const parsedFilter = AutomationEventFilterV1Schema.safeParse(filter);
-  const parsedPayload = PluginJsonValueV2Schema.safeParse(payload);
-  if (!parsedFilter.success || !parsedPayload.success) return { matched: false };
+  if (!parsedFilter.success) return { matched: false };
   const matches = (clause: AutomationEventFilterClauseV1): boolean => {
     const candidate = resolveJsonPointer(parsedPayload.data, clause.field);
     if (clause.op === 'eq') return sameAutomationJsonScalar(candidate, clause.value);
@@ -793,8 +809,9 @@ export function evaluateAutomationEventFilterResultV1(
 export function evaluateAutomationEventFilterV1(
   filter: AutomationEventFilterV1 | null,
   payload: unknown,
+  policy?: 'activePullRequest',
 ): boolean {
-  return evaluateAutomationEventFilterResultV1(filter, payload).matched;
+  return evaluateAutomationEventFilterResultV1(filter, payload, policy).matched;
 }
 
 /**
@@ -874,6 +891,7 @@ export const AutomationEventStoredDefinitionProjectionV1Schema = lazyZodSchema((
   sourceContractVersion: POSITIVE_SAFE_INTEGER_SCHEMA,
   observationTransport: exactAnswerPart(AutomationEventSourceObservationTransportV1Schema),
   storedDefinitionEnvelope: exactAnswerPart(AutomationStoredContentEnvelopeV1Schema),
+  filterPolicy: z.optional(z.literal('activePullRequest')),
   /** For the private host opening a sealed definition originally saved as polling. */
   managedRepositoryHook: z.optional(z.literal(true)),
   payloadSchema: exactAnswerPart(PluginJsonSchemaV2Schema),

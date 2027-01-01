@@ -15,7 +15,7 @@ import {
 import type { DatabaseWorktreeTargetV1 } from '@happier-dev/protocol/databases/databaseTargetIdentityV1';
 import type { BrokerWebhookFilterRejectedTriggerV1 } from '@happier-dev/protocol/plugins/webhooks/privateWebhookBrokerV1';
 import { buildSep3415EventDedupeKeyV1 } from '@happier-dev/protocol/mcp/protocol2026V1';
-import { AutomationEventAdmitHttpRequestV1Schema, AutomationEventTriggerDefinitionStoredPayloadV1Schema, evaluateAutomationEventFilterResultV1, isAutomationEventObservationFreshV1, isSameAutomationEventDeclarationReleaseV1, type AutomationEventAdmitHostEvidenceV1, type AutomationEventAdmitPlainHostEvidenceV1, type AutomationEventTriggerDefinitionStoredPayloadV1 } from '@happier-dev/protocol/automations/event';
+import { AutomationEventAdmitHttpRequestV1Schema, AutomationEventTriggerDefinitionStoredPayloadV1Schema, evaluateAutomationEventFilterResultV1, isAutomationEventObservationFreshV1, isSameAutomationEventDeclarationReleaseV1, readAutomationEventFilterPolicyV1, type AutomationEventAdmitHostEvidenceV1, type AutomationEventAdmitPlainHostEvidenceV1, type AutomationEventTriggerDefinitionStoredPayloadV1 } from '@happier-dev/protocol/automations/event';
 import { AutomationEventAdmitHttpResultV1Schema, type AutomationEventAdmitContinuationV1, type AutomationEventAdmitHttpInputV1, type AutomationEventAdmitItemResultV1, type AutomationEventAdmitHttpResultV1 } from '@happier-dev/protocol/automations/automationActionSpecsV1';
 import { AutomationStoredContentEnvelopeV1Schema } from '@happier-dev/protocol/automations/automationStoredContentEnvelopeV1';
 import type { AutomationRunPluginEventTriggerEvidenceV1 } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
@@ -540,7 +540,7 @@ const currentEventAdmissionTriggerSelect = {
     watcherMaterializationId: true,
     definitionEnvelope: true,
     automation: { select: {
-        id: true, enabled: true, deletedAt: true, scopeSessionId: true,
+        id: true, enabled: true, deletedAt: true, scopeSessionId: true, workflowDefinitionId: true,
         deploymentEnvironmentId: true, deploymentPreviewRole: true,
     } },
 } satisfies Prisma.AutomationTriggerSelect;
@@ -1732,7 +1732,8 @@ async function admitVerifiedSep3415WebhookEventInTx(params: Readonly<{
             continue;
         }
         const filter = triggerDefinition.data.filter;
-        const filterResult = evaluateAutomationEventFilterResultV1(filter, event.payload);
+        const filterResult = evaluateAutomationEventFilterResultV1(filter, event.payload,
+            readAutomationEventFilterPolicyV1(item.trigger.automation.workflowDefinitionId, item.eventRef));
         if (!filterResult.matched) {
             skipTrigger(item.trigger, "filtered", {
                 occurrenceKey: item.occurrenceKey,
@@ -2448,7 +2449,8 @@ async function admitPlainAutomationEventV1(params: Readonly<{
                 continue;
             }
             const subjectMatches = automationSubjectMatchesV1(triggerDefinition.data.subject, subjectContexts);
-            const filterResult = subjectMatches ? evaluateAutomationEventFilterResultV1(triggerDefinition.data.filter, input.payload) : null;
+            const filterResult = subjectMatches ? evaluateAutomationEventFilterResultV1(triggerDefinition.data.filter, input.payload,
+                readAutomationEventFilterPolicyV1(automation.workflowDefinitionId, input.eventRef)) : null;
             if (!filterResult?.matched) {
                 assignGroupResult(results, group, skipped("filtered"));
                 collectFilteredEventDisposition({

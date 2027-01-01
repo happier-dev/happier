@@ -150,6 +150,8 @@ type LoadedCheckpointV1 = Readonly<{
   row: PluginCollectionRow<GithubAutomationEventCheckpointRowV1>;
   cursor: GithubRepositoryEventsCursorV1;
   historyGap: boolean;
+  baseline: GithubAutomationEventCheckpointRowV1['payload']['baseline'];
+  lastContiguousOccurrenceId: string | null;
 }>;
 
 type GithubAutomationObservedSourceCandidateV1 =
@@ -448,10 +450,18 @@ function loadCheckpoint(input: Readonly<{
     throw new GithubRepositoryEventsSourceContractError('GitHub Automation checkpoint is incompatible');
   }
   try {
+    const previous = parseGithubRepositoryEventsCursor(payload.cursor);
+    const transport = source.definition.observationTransport;
+    const enabledAt = transport.kind === 'checkpointedPull' ? transport.observationStartsAt : undefined;
+    const reenabled = enabledAt !== undefined && enabledAt > previous.observationStartsAtMs;
     return Object.freeze({
       row: Object.freeze({ rowId: row.rowId, revision: row.revision, value: checkpoint }),
-      cursor: parseGithubRepositoryEventsCursor(payload.cursor),
-      historyGap: continuity.historyGap,
+      cursor: reenabled ? createGithubRepositoryEventsBaseline({
+        observationStartsAtMs: enabledAt, observedAtMs: enabledAt, events: [], etag: null,
+      }) : previous,
+      historyGap: !reenabled && continuity.historyGap,
+      baseline: reenabled ? { kind: 'currentHead' as const, establishedAt: enabledAt } : payload.baseline,
+      lastContiguousOccurrenceId: reenabled ? null : payload.lastContiguousOccurrenceId,
     });
   } catch {
     throw new GithubRepositoryEventsSourceContractError('GitHub Automation checkpoint cursor is incompatible');
@@ -1321,15 +1331,15 @@ async function runObservedSource(input: Readonly<{
   );
   const rowId = checkpointRowId(input.source);
   let existing: LoadedCheckpointV1 | null = null;
-  const persistHistoryGap = async (checkpoint: LoadedCheckpointV1): Promise<void> => {
+  const persistHistoryGap = async (cursor: GithubRepositoryEventsCursorV1, retained?: LoadedCheckpointV1): Promise<void> => {
     if (!(await input.isDefinitionCurrent())) return;
-    await collection.put(createCheckpointRow({
+    await putCheckpointRow(collection, createCheckpointRow({
       source: input.source,
-      cursor: checkpoint.cursor,
-      lastContiguousOccurrenceId: checkpoint.row.value.payload.lastContiguousOccurrenceId,
-      baseline: checkpoint.row.value.payload.baseline,
+      cursor,
+      lastContiguousOccurrenceId: retained?.lastContiguousOccurrenceId ?? null,
+      baseline: retained?.baseline ?? { kind: 'currentHead', establishedAt: cursor.observationStartsAtMs },
       historyGap: true,
-    }), { expectedRevision: checkpoint.row.revision, signal: input.context.signal });
+    }), { expectedRevision: retained?.row.revision ?? 'absent', signal: input.context.signal });
     input.context.signal.throwIfAborted();
   };
   try {
@@ -1506,7 +1516,12 @@ async function runObservedSource(input: Readonly<{
       ...(headFailure === undefined ? {} : failureStatus(headFailure.reason, observedAtMs)),
     });
 
-    if (existing === null) {
+    const transport = input.source.definition.observationTransport;
+    const enabledAt = transport.kind === 'checkpointedPull' ? transport.observationStartsAt : undefined;
+    if (enabledAt !== undefined && enabledAt > observedAtMs) {
+      return sourceCycleResult(input.sourceKey, nextEligibleAt);
+    }
+    if (existing === null && enabledAt === undefined) {
       if (polled.kind !== 'events') {
         throw new GithubRepositoryEventsHistoryGapError('GitHub repository Events baseline was unexpectedly not modified');
       }
@@ -1533,6 +1548,7 @@ async function runObservedSource(input: Readonly<{
     }
 
     if (polled.kind === 'notModified') {
+      if (existing === null) throw new GithubRepositoryEventsHistoryGapError('GitHub returned 304 without a checkpoint');
       const preview = projectPreviewHeadObservations({
         source: input.source,
         previewHeads: candidate.previewHeads,
@@ -1555,8 +1571,8 @@ async function runObservedSource(input: Readonly<{
         checkpointOnOccurrenceConflict: checkpointOnPullRequestHeadConflict,
         save: async () => { await collection.put(createCheckpointRow({
           source: input.source, cursor: checkpoint,
-          lastContiguousOccurrenceId: heads.observations.at(-1)?.occurrenceId ?? retained.row.value.payload.lastContiguousOccurrenceId,
-          baseline: retained.row.value.payload.baseline,
+          lastContiguousOccurrenceId: heads.observations.at(-1)?.occurrenceId ?? retained.lastContiguousOccurrenceId,
+          baseline: retained.baseline,
         }), { expectedRevision: retained.row.revision, signal: input.context.signal }); },
       });
       if (disposition.kind !== 'checkpointSafe') return sourceCycleResult(input.sourceKey, addDelay(observedAtMs, input.retryDelayMs));
@@ -1569,16 +1585,23 @@ async function runObservedSource(input: Readonly<{
     const project = (facts: GithubRepositoryEventFactsV1) => projectGithubRepositoryEventObservations(
       facts, input.source.repository, [input.source.definition.eventRef.localId],
     );
+    const start = enabledAt ?? observedAtMs;
+    const previous = existing?.cursor;
+    const cursor = previous ?? createGithubRepositoryEventsBaseline({
+      observationStartsAtMs: start, observedAtMs: start, events: [], etag: null,
+    });
+    // Repository-file starts only admit active actions, so a merge needs no detail read for them.
+    const hydrateMerge = input.source.definition.filterPolicy !== 'activePullRequest';
     const classified = classifyGithubRepositoryEvents({
-      cursor: existing.cursor,
+      cursor,
       observedAtMs,
       etag: polled.etag,
       maxEntries: PLUGIN_COLLECTION_MUTATION_BATCH_MAX_ROWS_V1,
       events: polled.events,
-      projectObservation: facts => readGithubCompactMerge(facts, eventLocalId) ?? project(facts),
+      projectObservation: facts => (hydrateMerge ? readGithubCompactMerge(facts, eventLocalId) : null) ?? project(facts),
     });
     if (classified.kind === 'historyGap') {
-      await persistHistoryGap(existing);
+      await persistHistoryGap(cursor, existing ?? undefined);
       await reportSourceStatus({
         context: input.context,
         source: input.source,
@@ -1592,11 +1615,11 @@ async function runObservedSource(input: Readonly<{
     const template = input.source.previewTemplate;
     // Received events don't wait for the Preview read: its failure is reported after they are passed on, and the next poll reads it again.
     const failedPreviewRead = template && candidate.previewHeads?.status === 'rejected' ? candidate.previewHeads : null;
-    const preview = failedPreviewRead ? { observations: [], activeOccurrenceIds: existing.cursor.seenPreviewSyncIds ?? [] } : projectPreviewHeadObservations({
+    const preview = failedPreviewRead ? { observations: [], activeOccurrenceIds: cursor.seenPreviewSyncIds ?? [] } : projectPreviewHeadObservations({
       source: input.source,
       previewHeads: candidate.previewHeads,
       observedAtMs,
-      priorSeenPreviewSyncIds: new Set(existing.cursor.seenPreviewSyncIds ?? []),
+      priorSeenPreviewSyncIds: new Set(cursor.seenPreviewSyncIds ?? []),
     });
     const observations: PluginEventObservationV1[] = [];
     const projected: NonNullable<ReturnType<typeof project>>[number][] = [];
@@ -1653,20 +1676,20 @@ async function runObservedSource(input: Readonly<{
       });
     }
     const heads = projectOpenPullRequestHeads({
-      source: input.source, openPullRequests: await readOpenPullRequests(), previous: existing.cursor, timeline: observations, observedAtMs,
+      source: input.source, openPullRequests: await readOpenPullRequests(), previous, timeline: observations, observedAtMs,
     });
     observations.push(...preview.observations, ...heads.observations);
     const retained = existing;
     const disposition = await processCheckpointedPluginEventAttemptV1({
       context: input.context, definitions: [input.source.definition], observations, complete: failedOpenReads.length === 0, isCurrent: input.isDefinitionCurrent,
       checkpointOnOccurrenceConflict: checkpointOnPullRequestHeadConflict,
-      save: async () => { await collection.put(createCheckpointRow({
+      save: async () => { await putCheckpointRow(collection, createCheckpointRow({
         source: input.source,
         cursor: withOpenPullRequestHeads(withGithubRepositoryEventsPreviewSyncIds(classified.checkpoint, preview.activeOccurrenceIds), heads.heads),
         lastContiguousOccurrenceId: heads.observations.at(-1)?.occurrenceId
-          ?? projected.at(-1)?.occurrenceId ?? retained.row.value.payload.lastContiguousOccurrenceId,
-        baseline: retained.row.value.payload.baseline,
-      }), { expectedRevision: retained.row.revision, signal: input.context.signal }); },
+          ?? projected.at(-1)?.occurrenceId ?? retained?.lastContiguousOccurrenceId ?? null,
+        baseline: retained?.baseline ?? { kind: 'currentHead', establishedAt: start },
+      }), { expectedRevision: retained?.row.revision ?? 'absent', signal: input.context.signal }); },
     });
     if (failedOpenReads.length > 0) throw failedOpenReads[0];
     if (disposition.kind !== 'checkpointSafe') return sourceCycleResult(input.sourceKey, addDelay(observedAtMs, input.retryDelayMs));
@@ -1684,7 +1707,7 @@ async function runObservedSource(input: Readonly<{
     }
     if (failure instanceof GithubRepositoryEventsHistoryGapError && existing !== null) {
       try {
-        await persistHistoryGap(existing);
+        await persistHistoryGap(existing.cursor, existing);
       } catch (persistError) {
         if (input.context.signal.aborted) throw persistError;
         failure = persistError;

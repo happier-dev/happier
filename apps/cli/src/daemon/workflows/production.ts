@@ -3718,7 +3718,11 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
           // it runs on that commit without a review. Every forge says it the same way: merged, and this commit.
           const mergeCommit = pr.success ? (pr.data.action === 'merged' ? pr.data.mergeCommitSha : undefined)
             : id === GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestMerged && isWorkflowJsonObject(prPayload) ? prPayload.mergeCommitSha : undefined;
-          const mergeCommitSha = typeof mergeCommit === 'string' ? mergeCommit : null;
+          const mergeOid = ScmCommitOidSchema.safeParse(mergeCommit);
+          const mergeCommitSha = mergeOid.success ? mergeOid.data : null;
+          const missingGithubMergeCommit = cause.evidence.eventRef.pluginId === GITHUB_EVENT_SETUP_ACTIONS_V1.pluginId
+            && (id === GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestMerged || (pr.success && pr.data.action === 'merged'))
+            && mergeCommitSha === null;
           if (repositoryWorkflow) {
             const target = TriagePullRequestReviewTargetV1Schema.safeParse(isWorkflowJsonObject(payload) ? payload.reviewTarget : undefined);
             const comparison = target.success ? target.data.comparisonSource : undefined;
@@ -3758,7 +3762,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
             }, options);
             return refuse('pull_request_admission', WORKFLOW_PR_HEAD_UNAVAILABLE_V1);
           };
-          if (!admissionFacts.success) return await refuseMissingPullRequestHead();
+          if (missingGithubMergeCommit || !admissionFacts.success) return await refuseMissingPullRequestHead();
           const { headSha } = admissionFacts.data;
           const invocationId = workflowAdmissionReviewIdV1(claim.runId);
           const binding = { v: 1 as const, purpose: 'invocation_progress' as const, accountId: params.accountId,

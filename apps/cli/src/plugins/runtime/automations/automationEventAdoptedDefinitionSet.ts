@@ -1667,7 +1667,7 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
           if (!automationSubjectMatchesV1(definition.subject, subjectContexts)) {
             return sealSkipped('subjectMismatch');
           }
-          if (!evaluateAutomationEventFilterV1(definition.filter, admissionInput.payload)) {
+          if (!evaluateAutomationEventFilterV1(definition.filter, admissionInput.payload, definition.filterPolicy)) {
             return sealSkipped('filtered');
           }
 

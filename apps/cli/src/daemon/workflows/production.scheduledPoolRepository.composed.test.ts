@@ -490,7 +490,7 @@ async function createPoolComputer(input: Readonly<{ startedBy: 'schedule' | 'eve
       }
       const envelope = storage.acceptedEnvelope();
       const accepted = envelope && !material ? WorkflowRunAcceptedContentV1Schema.parse(JSON.parse(envelope).v.content) : undefined;
-      return { outcome, rows: storage.rows(), target: accepted?.workspaceTarget, source: accepted?.source, origin: accepted?.origin, envelope };
+      return { outcome, rows: storage.rows(), target: accepted?.workspaceTarget, source: accepted?.source, origin: accepted && 'origin' in accepted ? accepted.origin : undefined, envelope };
     } finally { await requester.dispose(); }
   } };
 }
@@ -585,6 +585,75 @@ describe.skipIf(process.platform === 'win32')('a pull request that runs a reposi
     expect(result.outcome).toMatchObject({ state: 'failed', reason: 'source_unavailable', admission: 'refused' });
     expect(result.envelope).toBeNull();
     expect(runGit(directory, ['worktree', 'list', '--porcelain'])).toBe(before);
+  });
+
+  it('refuses a confirmed merge without an exact commit before opening a checkout', async () => {
+    const computer = await createPoolComputer({ startedBy: 'event', checkoutWorkflow: true });
+    const directory = computer.checkout.rootPath;
+    await computer.edit('present_user', null, 'base suite');
+    runGit(directory, ['add', '.happier']);
+    runGit(directory, ['commit', '-m', 'Base suite']);
+    const base = runGit(directory, ['rev-parse', 'HEAD']).trim();
+    runGit(directory, ['commit', '--allow-empty', '-m', 'Pull request head']);
+    const head = runGit(directory, ['rev-parse', 'HEAD']).trim();
+    const occurrence = pullRequestOccurrence(22, head, base);
+    if (!occurrence.payload || !('pullRequest' in occurrence.payload)) throw new Error('Expected PR payload');
+    const before = runGit(directory, ['worktree', 'list', '--porcelain']);
+    const merged = { ...occurrence, payload: {
+      ...occurrence.payload, pullRequest: { ...occurrence.payload.pullRequest, action: 'merged' },
+    } };
+    expect((await computer.tick(22, undefined, merged)).outcome).toMatchObject({
+      state: 'failed', reason: 'pull_request_head_unavailable', admission: 'refused',
+    });
+    expect(runGit(directory, ['worktree', 'list', '--porcelain'])).toBe(before);
+
+    runGit(directory, ['commit', '--allow-empty', '-m', 'Merge commit']);
+    const mergeCommitSha = runGit(directory, ['rev-parse', 'HEAD']).trim();
+    const knownMerge = { ...merged, occurredAt: 23, occurrenceId: 'known-merge', payload: {
+      ...merged.payload, pullRequest: { ...merged.payload.pullRequest, mergeCommitSha },
+    } };
+    const accepted = await computer.tick(23, undefined, knownMerge);
+    expect(accepted.outcome, JSON.stringify(accepted.outcome)).toMatchObject({ state: 'succeeded' });
+    expect(accepted.source).toMatchObject({ commit: base });
+    expect(accepted.target).toMatchObject({ expectedHeadSha: mergeCommitSha });
+    expect(runGit(directory, ['worktree', 'list', '--porcelain'])).toContain(`HEAD ${mergeCommitSha}`);
+  });
+
+  it('runs the separate merged start only at the merge commit', async () => {
+    const computer = await createPoolComputer({ startedBy: 'event', inlineInCheckout: true });
+    const directory = computer.checkout.rootPath;
+    const commit = (text: string) => {
+      runGit(directory, ['add', 'sentinel.txt']);
+      runGit(directory, ['commit', '-m', text]);
+      return runGit(directory, ['rev-parse', 'HEAD']).trim();
+    };
+    const base = runGit(directory, ['rev-parse', 'HEAD']).trim();
+    await writeFile(join(directory, 'sentinel.txt'), 'pull request head');
+    const head = commit('Pull request head');
+    const occurrence = pullRequestOccurrence(22, head, base);
+    if (!occurrence.payload || !('pullRequest' in occurrence.payload)) throw new Error('Expected PR payload');
+    const merged = {
+      ...occurrence,
+      eventRef: { ...occurrence.eventRef, localId: GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestMerged },
+      payload: { repository: occurrence.payload.repository, pullRequest: { id: '22', number: 22 } },
+    };
+    const before = runGit(directory, ['worktree', 'list', '--porcelain']);
+    expect((await computer.tick(22, undefined, merged)).outcome).toMatchObject({
+      state: 'failed', reason: 'pull_request_head_unavailable', admission: 'refused',
+    });
+    expect(runGit(directory, ['worktree', 'list', '--porcelain'])).toBe(before);
+
+    await writeFile(join(directory, 'sentinel.txt'), 'merged tree');
+    const mergeCommitSha = commit('Merge commit');
+    runGit(directory, ['commit', '--allow-empty', '-m', 'Later base']);
+    const accepted = await computer.tick(23, undefined, {
+      ...merged, occurredAt: 23, occurrenceId: 'distinct-merge', payload: {
+        ...merged.payload, pullRequest: { ...merged.payload.pullRequest, mergeCommitSha },
+      },
+    });
+    expect(accepted.outcome, JSON.stringify(accepted.outcome)).toMatchObject({ state: 'succeeded' });
+    expect(accepted.target).toMatchObject({ expectedHeadSha: mergeCommitSha });
+    expect(runGit(directory, ['worktree', 'list', '--porcelain'])).toContain(`HEAD ${mergeCommitSha}`);
   });
 
   it('restores a fork after approval and uses the occurrence base even after the checkout advances', async () => {

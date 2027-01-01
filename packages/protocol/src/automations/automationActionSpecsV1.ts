@@ -82,6 +82,7 @@ export type { AutomationEventSourceStatusStateV1, AutomationEventSourceStatusCod
 export const AutomationEventSourceObservationTransportV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({
     kind: z.literal('checkpointedPull'),
+    observationStartsAt: z.optional(NONNEGATIVE_SAFE_INTEGER_SCHEMA),
     watcherMaterializationRef: PluginMachineMaterializationRefV1Schema,
   }),
   z.strictObject({
@@ -102,6 +103,7 @@ export type AutomationEventSourceObservationTransportV1 = z.infer<
 export const AutomationEventSourceDefinitionV1Schema = lazyZodSchema(() => z.strictObject({
   deploymentPreview: z.optional(DeploymentPreviewTemplateRefV1Schema),
   subject: z.optional(AutomationSubjectV1Schema),
+  filterPolicy: z.optional(z.literal('activePullRequest')),
   observationOnly: z.optional(AutomationObservationOnlyIntentV1Schema),
   automationId: asProtocolZod(AutomationIdV1Schema),
   triggerId: AutomationTriggerIdSchema,

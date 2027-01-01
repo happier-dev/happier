@@ -2312,7 +2312,11 @@ describe('GitHub Automation Event checkpointed-pull observer', () => {
       sourceSelectorId: index === 0 ? sourceSelectorA : sourceSelectorB, eventLocalId }));
     const checkpoints = createCheckpointCollection(sources.map(source => checkpointRow({ automationId: source.automationId,
       sourceSelectorId: source.sourceSelectorId, eventLocalId })));
-    const event = capturedRepositoryPullRequestMergedEvent;
+    const event = { ...capturedRepositoryPullRequestMergedEvent, payload: {
+      ...capturedRepositoryPullRequestMergedEvent.payload, pull_request: {
+        ...capturedRepositoryPullRequestMergedEvent.payload.pull_request, merge_commit_sha: null,
+      },
+    } };
     const closed = { ...structuredClone(event), id: '110', payload: { ...event.payload, action: 'closed',
       number: 34, pull_request: { ...event.payload.pull_request, id: 456, number: 34 } } };
     const admissions: AutomationEventAdmitInput[] = [];
@@ -2369,8 +2373,9 @@ describe('GitHub Automation Event checkpointed-pull observer', () => {
   });
 
   it.each([[GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestMerged, 403], [GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestMerged, 404],
-    [GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestLifecycle, 403], [GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestLifecycle, 404]])(
-    'keeps delivering %s when the account may not read pull requests (%i)', async (eventLocalId, status) => {
+    [GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestLifecycle, 403], [GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestLifecycle, 404],
+    [GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestMerged, 200], [GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestLifecycle, 200]])(
+    'keeps delivering %s when the pull request can\'t be read or names no merge commit (%i)', async (eventLocalId, status) => {
     const source = definition({ automationId: 'automation-a', sourceSelectorId: sourceSelectorA, eventLocalId });
     const checkpoints = createCheckpointCollection([checkpointRow({ automationId: source.automationId, sourceSelectorId: source.sourceSelectorId, eventLocalId })]);
     const event = capturedRepositoryPullRequestMergedEvent;
@@ -2389,7 +2394,8 @@ describe('GitHub Automation Event checkpointed-pull observer', () => {
     let now = 2_000;
     const http = { request: vi.fn(async ({ url }: { url: string }) => new URL(url).pathname.endsWith('/events')
       ? { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify(events)) }
-      : { status, headers: {}, body: new TextEncoder().encode('{}') }) };
+      : { status, headers: {}, body: new TextEncoder().encode(JSON.stringify(status === 200
+        ? { ...(url.endsWith('/35') ? next : event).payload.pull_request, state: 'closed', merged: false, merge_commit_sha: null } : {})) }) };
     const observer = createGithubAutomationEventCheckpointedPullObserver({ now: () => now });
     const context = observerBackgroundContext({ actions, collection: checkpoints.collection, http });
     await observer.runCycle(sourceAttemptContext(observer, context));
@@ -3029,6 +3035,46 @@ describe('GitHub Automation Event checkpointed-pull observer', () => {
     expect(checkpoints.put).toHaveBeenCalledTimes(1);
     expect(statuses).toEqual([expect.objectContaining({ kind: 'catalogReconciliation',
       observedRevision: '8', adoptedRevision: '7', state: 'reconciling' })]);
+  });
+
+  it.each([false, true])('admits only newer pull requests after enabling (retained checkpoint: %s)', async retained => {
+    const eventLocalId = GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestLifecycle;
+    const identity = { automationId: 'automation-a', sourceSelectorId: sourceSelectorA, eventLocalId };
+    const source = { ...definition({ ...identity, triggerRevision: retained ? 2 : 1 }),
+      filterPolicy: 'activePullRequest' as const,
+      observationTransport: { kind: 'checkpointedPull' as const, watcherMaterializationRef, observationStartsAt: 1_500 } };
+    const checkpoints = createCheckpointCollection(retained ? [checkpointRow(identity)] : []);
+    const newer = { ...capturedRepositoryPullRequestEvent, id: 'newer', created_at: '1970-01-01T00:00:02.000Z' };
+    const older = { ...newer, id: 'older', created_at: '1970-01-01T00:00:01.500Z', payload: {
+      ...newer.payload, number: 31, pull_request: { ...newer.payload.pull_request, id: 401, number: 31 },
+    } };
+    const admissions: AutomationEventAdmitInput[] = [];
+    const actions = { execute: vi.fn(async (action: string, input: unknown) => {
+      if (action === 'automation.event.sources.list') return sourceListResult(input, '7', [source]);
+      if (action === 'automation.event.source.status.report') return {};
+      if (action === 'automation.event.admit') {
+        admissions.push(AutomationEventAdmitInputV1Schema.parse(input));
+        return { results: [{ kind: 'admitted', runId: 'newer-run', checkpointSafe: true }] };
+      }
+      throw new Error(`Unexpected Action ${action}`);
+    }) };
+    const http = { request: vi.fn(async ({ url }: { url: string }) => ({
+      status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify(
+        new URL(url).pathname.endsWith('/events') ? [newer, older, {
+          id: 'old', type: 'OtherEvent', created_at: '1970-01-01T00:00:01.000Z', repo: newer.repo, payload: {},
+        }] : [],
+      )),
+    })) };
+    let now = 3_000;
+    const observer = createGithubAutomationEventCheckpointedPullObserver({ now: () => now });
+    const context = observerBackgroundContext({ actions, collection: checkpoints.collection, http });
+    await observer.runCycle(sourceAttemptContext(observer, context));
+    expect(admissions).toMatchObject([{ payload: { pullRequest: { number: newer.payload.number, action: 'opened' } } }]);
+    expect(checkpoints.rowCount()).toBe(1);
+    expect(http.request).toHaveBeenCalledTimes(2);
+    now += 60_000;
+    await observer.runCycle(sourceAttemptContext(observer, context));
+    expect(admissions).toHaveLength(1);
   });
 
   it('persists the first baseline of a fresh trigger at Protocol trigger revision zero', async () => {

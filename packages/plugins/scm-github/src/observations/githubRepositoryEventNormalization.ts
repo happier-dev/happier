@@ -1,3 +1,4 @@
+import { ScmCommitOidSchema } from '@happier-dev/plugin-sdk/scm';
 import {
   GITHUB_AUTOMATION_EVENT_LOCAL_IDS,
   normalizeGithubAutomationEvent,
@@ -193,7 +194,8 @@ export function readGithubRepositoryEventTimeline(
 /**
  * GitHub's repository Events name a merge without its commit. The pull request itself has it, so the poll reads that once.
  * Only the merge facts are taken over: they no longer change, and a repeated read must describe the same occurrence.
- * Without access to the pull request (`null`) the merge goes on without its commit.
+ * Without access to the pull request (`null`), or when it names no merge commit, dispatch the merge without its commit so
+ * admission can report the missing commit and the timeline can continue.
  */
 export function readGithubCompactMerge(
   facts: GithubRepositoryEventFactsV1,
@@ -202,19 +204,25 @@ export function readGithubCompactMerge(
   const payload = facts.raw.payload;
   if ((eventLocalId !== GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestMerged
     && eventLocalId !== GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestLifecycle) || facts.raw.type !== 'PullRequestEvent'
-    || !isRecord(payload) || payload.action !== 'merged' || !isRecord(payload.pull_request)
-    || payload.pull_request.merge_commit_sha !== undefined) return null;
+    || !isRecord(payload) || !isRecord(payload.pull_request)) return null;
   const event = payload.pull_request;
+  if (payload.action !== 'merged' && !(payload.action === 'closed' && event.merged === true)) return null;
+  if (event.merged === true && ScmCommitOidSchema.safeParse(event.merge_commit_sha).success) return null;
   const { id, number } = event;
   return Object.freeze({
     number: readPositiveSafeInteger(number, 'pull request number'),
     complete: (pullRequest: unknown) => {
-      if (pullRequest === null) return Object.freeze({ ...facts, raw: { ...facts.raw, payload: { ...payload, pull_request: { ...event, merge_commit_sha: null } } } });
+      const withMergeFacts = (mergeCommitSha?: string): GithubRepositoryEventFactsV1 => Object.freeze({
+        ...facts,
+        raw: { ...facts.raw, payload: { ...payload, action: 'merged',
+          pull_request: { ...event, merged: mergeCommitSha !== undefined, merge_commit_sha: mergeCommitSha } } },
+      });
+      if (pullRequest === null) return withMergeFacts();
       if (!isRecord(pullRequest) || pullRequest.id !== id || pullRequest.number !== number) {
         throw new GithubRepositoryEventsHistoryGapError('GitHub returned another pull request for a merge');
       }
-      const { merged, merge_commit_sha } = pullRequest;
-      return Object.freeze({ ...facts, raw: { ...facts.raw, payload: { ...payload, pull_request: { ...event, merged, merge_commit_sha } } } });
+      const mergeCommit = ScmCommitOidSchema.safeParse(pullRequest.merge_commit_sha);
+      return withMergeFacts(pullRequest.merged === true && mergeCommit.success ? mergeCommit.data : undefined);
     },
   });
 }

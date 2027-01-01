@@ -3914,6 +3914,7 @@ model AutomationTrigger {
     observationTransport         AutomationObservationTransport?
     webhookEndpointId            String?
     observationStartsAt          DateTime?
+    checkpointedPullStartsAt     DateTime?
     watcherMachineId             String?
     watcherMachineInstallationId String?
     watcherPluginId              String?

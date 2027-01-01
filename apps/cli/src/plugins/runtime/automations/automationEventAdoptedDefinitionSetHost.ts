@@ -220,6 +220,7 @@ async function projectStoredDefinition(params: Readonly<{
     && payload.data.deploymentPreview?.serverId === selectedPreview.serverId
     && payload.data.deploymentPreview.environmentId === selectedPreview.environmentId) ? selectedPreview : undefined;
   const projected = AutomationEventSourceDefinitionV1Schema.safeParse({
+    ...(params.storedDefinition.filterPolicy ? { filterPolicy: params.storedDefinition.filterPolicy } : {}),
     ...(params.storedDefinition.observationOnly ? { observationOnly: params.storedDefinition.observationOnly } : {}),
     ...(deploymentPreview ? { deploymentPreview } : {}),
     automationId: params.storedDefinition.automationId,

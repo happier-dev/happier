@@ -1,3 +1,4 @@
+import { readAutomationEventFilterPolicyV1 } from '@happier-dev/protocol/automations/event';
 import { homeViewCheckStartsSubjectKind } from './homeViewCheckTrigger';
 import type { Tx } from "@/storage/inTx";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
@@ -102,11 +103,32 @@ export async function readAutomationEventCatalogAccountTx(tx: Tx, accountId: str
     return account ?? null;
 }
 
+function usesCheckpointedPullEnableTime(
+    workflowDefinitionId: string | null | undefined,
+    trigger: Pick<AutomationListItem["triggers"][number], "observationTransport" | "eventPluginId" | "eventLocalId">,
+): boolean {
+    return trigger.observationTransport === "checkpointedPull"
+        && trigger.eventPluginId !== null && trigger.eventLocalId !== null
+        && readAutomationEventFilterPolicyV1(workflowDefinitionId, {
+            pluginId: trigger.eventPluginId, localId: trigger.eventLocalId,
+        }) === "activePullRequest";
+}
+
+export function startAutomationEventObservationWindow(
+    workflowDefinitionId: string | null | undefined,
+    trigger: Parameters<typeof usesCheckpointedPullEnableTime>[1],
+    now: Date,
+): { observationStartsAt?: Date; checkpointedPullStartsAt?: Date } {
+    if (trigger.observationTransport === "durablePush") return { observationStartsAt: now };
+    if (usesCheckpointedPullEnableTime(workflowDefinitionId, trigger)) return { checkpointedPullStartsAt: now };
+    return {};
+}
+
 /** Apply the source and schedule effects of a locked definition's enablement change. */
 export async function applyAutomationEnabledTransitionTx(params: Readonly<{
     tx: Tx;
     accountId: string;
-    existing: Pick<AutomationListItem, "id" | "enabled" | "triggers">;
+    existing: Pick<AutomationListItem, "id" | "enabled" | "triggers"> & Partial<Pick<AutomationListItem, "workflowDefinitionId">>;
     enabled: boolean;
     now: Date;
     /** Other edits in the same definition mutation changed the Event projection. */
@@ -126,6 +148,19 @@ export async function applyAutomationEnabledTransitionTx(params: Readonly<{
             },
             data: { observationStartsAt: params.now },
         });
+    }
+
+    if (!existing.enabled && params.enabled) {
+        const pullTriggerIds = existing.triggers.filter(trigger => trigger.kind === "pluginEvent"
+            && trigger.enabled && trigger.deletedAt === null
+            && usesCheckpointedPullEnableTime(existing.workflowDefinitionId, trigger)).map(trigger => trigger.id);
+        for (const ids of portableQueryChunks({ values: pullTriggerIds, bindingsPerValue: 1, fixedBindings: 3 })) {
+            await tx.automationTrigger.updateMany({
+                where: { automationId: existing.id, id: { in: [...ids] }, enabled: true, deletedAt: null,
+                    observationTransport: "checkpointedPull" },
+                data: { checkpointedPullStartsAt: params.now },
+            });
+        }
     }
 
     const eventProjectionChanged = params.eventProjectionChanged === true

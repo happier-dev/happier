@@ -58,6 +58,7 @@ import {
   isAutomationEventObservationFreshV1,
   isAutomationEventSourcesListPageProgressingV1,
   normalizeAutomationEventSourcesListSourceInstanceIdsV1,
+  readAutomationEventFilterPolicyV1,
   readScmPullRequestReviewSetupSourceV1,
   validateAutomationEventFilterAgainstPayloadSchemaV1,
 } from './automationEventV1.js';
@@ -73,6 +74,8 @@ import {
   buildAutomationPluginEventOccurrenceEvidenceV1,
   deriveAutomationOccurrenceKeyV1,
 } from './automationOccurrenceV1.js';
+import { GITHUB_EVENT_SETUP_ACTIONS_V1, GITHUB_MANAGED_PREVIEW_EVENT_LOCAL_ID_V1 } from './automationEventSetupResultV1.js';
+import { PRIVATE_REPOSITORY_WORKFLOW_BINDING_V1 } from '../workflows/workflowDefinitionRefV1.js';
 import * as AutomationResultDeliveryV1 from './automationResultDeliveryV1.js';
 import type { PluginJsonSchemaV2 } from '../plugins/contributions/publicTypes.js';
 
@@ -532,6 +535,26 @@ describe('Automation event V1 contracts', () => {
     expect(validateDeclaredInput(paddedTrigger)).toBe(false);
     expect(PluginEventAutomationHistoryGapResetActionInputV1Schema.safeParse(paddedTrigger).success)
       .toBe(false);
+  });
+
+  it.each(['repo:.happier/workflows/suite.yaml', PRIVATE_REPOSITORY_WORKFLOW_BINDING_V1])(
+    'only admits active pull requests for repository binding %s, including with saved ref filters', workflowBinding => {
+    const filter = AutomationEventFilterV1Schema.parse({ v: 1, all: [
+      { op: 'eq', field: '/pullRequest/baseRef', value: 'main' },
+      { op: 'eq', field: '/pullRequest/headRef', value: 'topic' },
+    ] });
+    const payload = (action: string, headRef = 'topic') => ({ pullRequest: { action, baseRef: 'main', headRef } });
+    const eventRef = { pluginId: GITHUB_EVENT_SETUP_ACTIONS_V1.pluginId, localId: GITHUB_MANAGED_PREVIEW_EVENT_LOCAL_ID_V1 };
+    const policy = readAutomationEventFilterPolicyV1(workflowBinding, eventRef);
+    const ordinaryPolicy = readAutomationEventFilterPolicyV1(null, eventRef);
+    for (const action of ['opened', 'reopened', 'synchronize']) {
+      expect(evaluateAutomationEventFilterV1(filter, payload(action), policy)).toBe(true);
+    }
+    for (const action of ['closed', 'merged', 'edited']) {
+      expect(evaluateAutomationEventFilterV1(filter, payload(action), policy)).toBe(false);
+      expect(evaluateAutomationEventFilterV1(null, payload(action), ordinaryPolicy)).toBe(true);
+    }
+    expect(evaluateAutomationEventFilterV1(filter, payload('reopened', 'other'), policy)).toBe(false);
   });
 
   it('uses the one bounded filter grammar and evaluates absent/mismatched fields without coercion', () => {
