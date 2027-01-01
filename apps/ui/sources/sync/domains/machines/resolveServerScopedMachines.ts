@@ -437,6 +437,20 @@ export function resolveServerScopedMachineInventory<T extends MachineLike>(param
     return { machines: rows ?? null, status };
 }
 
+/** Whether this Home's inventory has neither been read nor reported that it cannot be read. */
+export function isServerScopedMachineInventoryUnread(
+    state: Partial<Pick<MachineInventoryState<MachineLike>, 'machineListByServerId' | 'machineListStatusByServerId'>>,
+    serverId: string,
+): boolean {
+    const { machines, status } = resolveServerScopedMachineInventory({
+        serverId,
+        activeServerId: '',
+        machineListByServerId: state.machineListByServerId ?? {},
+        machineListStatusByServerId: state.machineListStatusByServerId,
+    });
+    return machines === null && status !== 'error' && status !== 'signedOut';
+}
+
 export function resolveServerScopedMachines<T extends MachineLike>(params: Parameters<typeof resolveServerScopedMachineInventory<T>>[0], resolveScopeId?: ProfileScopeResolver): ReadonlyArray<T> | null {
     return resolveServerScopedMachineInventory(params, resolveScopeId).machines;
 }

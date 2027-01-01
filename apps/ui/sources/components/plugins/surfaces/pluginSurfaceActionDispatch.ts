@@ -545,6 +545,8 @@ export type DispatchPluginSurfaceActionInput = Readonly<{
     resolveContributedAction?: PluginSurfaceContributedActionDescriptorResolver;
     /** Wait for the exact Account client declaration acquired before this invocation. */
     settleAcquiredAccountClientAction?: (action: PluginUiActionProjection) => Promise<void>;
+    /** A cancellable host read can wait for the initial Account catalogue and Machine inventory. */
+    waitForAccountReadiness?: true;
     /** Exact source retained by an admitted targeted-operation handle, never author supplied. */
     expectedContributorOccurrenceId?: string;
     /**
@@ -3573,6 +3575,7 @@ async function executeContributedAction(
                 const result = await executeContributedActionAtRuntimeHost({ accountScope, action: identity, execution,
                     definition: projectedActionToDefinition(action, input.pluginUiProjection ?? null),
                     input: value, sourceMachineId, readOnly, preferredMachineId: input.contributedAction?.machineId,
+                    waitForAccountReadiness: readOnly ? input.waitForAccountReadiness : undefined,
                     activeOwnHostedUi: isActivePressedAction(input, identity, input.hostAction?.context, action),
                     // A portable Account custody id is outside the admitting Machine's occurrence namespace.
                     expectedContributorOccurrenceId: portableMachinePlacement ? undefined : action.occurrenceId,
@@ -3590,7 +3593,10 @@ async function executeContributedAction(
                     acknowledgeActionWorkspaceFileWrite(accountScope, value, result);
                 }
                 return { ok: true, result: result as PluginUiJsonValueV1 };
-            } catch (error) { return clientActionPreparationFailure(error); }
+            } catch (error) {
+                const stopped = input.waitForAccountReadiness && input.signal?.aborted ? preflightFailure(input) : null;
+                return stopped ?? clientActionPreparationFailure(error);
+            }
         };
         return dispatch.spokenActionRequest && (dispatch.invocationSurface ?? 'ui') === 'voice'
             ? executePreparedPluginSurfaceAction({ input: dispatch, identity, action, normalizedInput: value, run })

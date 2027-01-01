@@ -35,6 +35,7 @@ let syncBridge: Readonly<{ dispose: () => void }> | null = null;
 let reads: Record<string, unknown>[];
 let builds: Record<number, unknown>;
 let deleted: number | null;
+let refusal: string | null;
 
 const build = (number: number, observations: readonly unknown[] = []) => ({ number, manifest: {
     v: 1, design: { serverId, artifactId: 'design' },
@@ -57,6 +58,7 @@ beforeEach(async () => {
     openSurface.mockClear();
     reads = [];
     deleted = null;
+    refusal = null;
     await home.reset();
     serverId = await home.addHome({ name: 'Design Home', serverUrl: 'https://home', accountId: 'requester', currentAccount: true });
     syncBridge ??= await loadSyncSingletonForTests();
@@ -70,6 +72,7 @@ beforeEach(async () => {
     vi.spyOn(await import('@/components/sharing/documents/runDesignPreviewAction'), 'runDesignPreviewAction').mockImplementation(async (_scope, action, input) => {
         const read = { action, ...(input as object) } as Record<string, unknown>;
         reads.push(read);
+        if (refusal) return { ok: false, code: refusal, reason: refusal };
         if (read.number === deleted) return { ok: false, reason: 'artifact_design_build_deleted', code: 'artifact_design_build_deleted' } as never;
         return { ok: true, result: action === 'builtList' ? { builds: [] } : read.picture ? { picture: { data: 'AQID', mime: 'image/png' } } : builds[read.number as number] } as never;
     });
@@ -92,6 +95,7 @@ it('stands as one pair under the save, and opens the comparison at that build an
         expect.objectContaining({ number: 2, picture: { viewId: 'phone', kind: 'reference', reference } }),
         expect.objectContaining({ number: 2, picture: { viewId: 'phone', kind: 'built', reference } }),
     ])));
+    expect(reads.filter(read => read.action === 'builtRead' && read.number === 2 && !read.picture)).toHaveLength(1);
     expect(reads.filter(read => read.picture)).toHaveLength(2);
     expect(screen.getTextContent()).toContain('artifacts.browser.designBuild.design');
     expect(screen.getTextContent()).toContain('artifacts.browser.designBuild.built {"n":2}');
@@ -116,10 +120,29 @@ it('says that the agent could not look, beside the design', async () => {
     expect(reads.some(read => read.action === 'builtRead')).toBe(false);
 });
 
-it('says so when the design can no longer be read', async () => {
-    builds = {};
+it.each(['artifact_access_forbidden', 'artifact_design_build_deleted', 'artifact_not_found'])('shows Unavailable for %s', async code => {
+    refusal = code;
     const screen = await renderScreen(wrapWithSessionTranscriptSource(<ToolView tool={saved({ number: 1 })} metadata={null} messages={[]} sessionId="session-1"
         serverId={serverId} messageId="message" />, { ...createTestSessionTranscriptSource({ sessionId: 'session-1', serverId, navigate: vi.fn() }), kind: 'app' }));
     await vi.waitFor(() => expect(screen.getTextContent()).toContain('common.unavailable'));
     expect(screen.findByTestId(CARD)).toBeNull();
+    expect(reads).toHaveLength(1);
+});
+
+it('keeps the card in place while reading and aborts when the chat closes', async () => {
+    const { runDesignPreviewAction } = await import('@/components/sharing/documents/runDesignPreviewAction');
+    const read = vi.mocked(runDesignPreviewAction).mockImplementation(async (_scope, _action, _input, _isCurrent, signal) => {
+        if (!signal) throw new Error('Expected the card read signal');
+        if (!signal.aborted) {
+            await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
+        }
+        return { ok: false, code: 'unavailable', reason: 'plugin_ui_invocation_aborted' };
+    });
+    const screen = await renderCard({ number: 1 });
+    const pending = read.mock.calls.flatMap(([, , , , signal]) => signal && !signal.aborted ? [signal] : []);
+    expect(pending).toHaveLength(1);
+    expect(screen.findByTestId(CARD)).toBeTruthy();
+    expect(screen.getTextContent()).not.toContain('common.unavailable');
+    await screen.unmount();
+    expect(pending[0]?.aborted).toBe(true);
 });

@@ -8,7 +8,8 @@ import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/act
 import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import { loadDaemonMergedProjectionCacheEntry } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
 import { readPluginAccountAvailability } from '@/sync/domains/plugins/availability/projection';
-import type { PluginAccountExecutionAdmission } from '@/sync/domains/plugins/availability/reader';
+import { settlePluginAccountExecution, type PluginAccountExecutionAdmission } from '@/sync/domains/plugins/availability/reader';
+import { withActionAccountRequestSignal } from '@/sync/ops/actions/actionAccountContext';
 import { createPluginUiProjectedActionResolver, isPluginProjectedActionExecutable,
     type PluginUiActionProjection } from '@/sync/domains/plugins/ui/projection';
 import { mergeInstalledPluginUiProjections, readCurrentDaemonPluginActivationFailureCode } from '@/sync/domains/plugins/ui/projectionUnion';
@@ -112,7 +113,15 @@ export async function acquirePluginSurfaceContributedAction(input: DispatchPlugi
         const availability = readPluginAccountAvailability(accountLifetime.scope);
         // A nested caller can supply the declaration it just read for placement.
         // The projection and its occurrence still come from the current owner.
-        const accountExecution = accountDeclaration ?? await availability.ensureCurrentAccountExecution(identity.pluginId);
+        let accountExecution = accountDeclaration ?? await availability.ensureCurrentAccountExecution(identity.pluginId);
+        const signal = input.signal;
+        if (input.waitForAccountReadiness && signal && accountExecution.kind === 'unavailable'
+            && accountExecution.code === 'account_availability_not_loaded') {
+            const settled = await withActionAccountRequestSignal({ accountLifetime }, signal,
+                requestSignal => settlePluginAccountExecution(availability, identity.pluginId, requestSignal ?? signal));
+            if (!settled) return null;
+            accountExecution = settled;
+        }
         const account = availability.readAccountUiProjection();
         const resolveAccount = createPluginUiProjectedActionResolver(account?.actionsById);
         const accountAction = resolveAccount(identity);

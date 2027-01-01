@@ -64,6 +64,7 @@ export function executeContributedActionAtRuntimeHost(params: ContributedActionR
     activeOwnHostedUi?: boolean;
     /** The mounted declaration admits these operands as a read. */
     readOnly?: boolean;
+    waitForAccountReadiness?: true;
     signal: AbortSignal;
     /** Produced only after the mounted presenter approved and its gate admitted. */
     confirmedInvocation?: Readonly<{ input: unknown; inputDigest: string }>;
@@ -91,7 +92,8 @@ export function executeContributedActionAtRuntimeHost(params: ContributedActionR
                 ?? (params.sourceMachineId && !params.readOnly ? { kind: 'machine' as const, machineId: params.sourceMachineId } : undefined);
             const receiver = pinnedTarget && pinnedTarget.kind !== 'machine' ? null
                 : await resolveUiAccountActionReceiverMachineId(account, { actionId: ACTION_INVOKE_ACTION_ID_V1, input: actionInput,
-                    context: { ...params.context, externalActionTarget: pinnedTarget }, signal: params.signal }, params.preferredMachineId);
+                    context: { ...params.context, externalActionTarget: pinnedTarget }, signal: params.signal },
+                params.preferredMachineId, params.waitForAccountReadiness);
             if (receiver && typeof receiver === 'object') {
                 if (params.execution.target === 'account' && params.execution.requiresNativeHttp !== true
                     && !params.useSelectedHost && !pinnedTarget

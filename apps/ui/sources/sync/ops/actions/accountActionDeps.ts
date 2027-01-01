@@ -4,9 +4,11 @@ import { storage } from '@/sync/domains/state/storage';
 import { resolveMachineForActiveServerFromState, resolveVisibleMachinesForActiveServerFromState } from '@/sync/store/domains/machines/resolveMachinesForActiveServerFromState';
 import { isForeignMachineRestricted, readForeignMachineRole } from '@/sync/domains/machines/canManageMachine';
 import { isOwnMachine, readOwnMachines } from '@/sync/store/domains/machines/ownMachines';
-import type { ActionAccountContext, LazyActionAccountContext } from './actionAccountContext';
+import { withActionAccountRequestSignal, type ActionAccountContext, type LazyActionAccountContext } from './actionAccountContext';
 import { executeOriginalAccountMachineAction } from '@/sync/api/externalActionAccountTransport';
 import { isMachineReachable, resolveMachineReachability } from '@/sync/domains/machines/reachability/machineReachability';
+import { isServerScopedMachineInventoryUnread } from '@/sync/domains/machines/resolveServerScopedMachines';
+import { resolveSessionListHomeSubscriptionKeys } from '@/sync/domains/session/listing/sessionListRowStateLookup';
 import type { AgentConnectedAccountPurposeTeamResourceDefault } from '@happier-dev/protocol/account/settings/connected-services';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { getActionSpec, type PublicActionInputById } from '@happier-dev/protocol/actions/actionSpecs';
@@ -128,7 +130,8 @@ export function resolveCurrentUiActionMachineId(account: Pick<ActionAccountConte
 export async function resolveUiAccountActionReceiverMachineId(account: LazyActionAccountContext,
     args: Parameters<UiAccountActionExecute>[0],
     /** The Machine the caller's surface runs on. It serves the Action while it offers it; it never excludes the others. */
-    preferredMachineId?: string) {
+    preferredMachineId?: string,
+    waitForMachineInventory?: true) {
     const target = args.context.externalActionTarget;
     if (target?.kind === 'machine' && target.machineId.trim()) {
         return resolveCurrentUiActionMachineId(account, target.machineId.trim());
@@ -144,6 +147,24 @@ export async function resolveUiAccountActionReceiverMachineId(account: LazyActio
     // Reuse the registry owner's current answers and demand path. No liveness probe,
     // activation, operation attempt, polling or fallback execution is added.
     const sections = receiverProjectionSections(relayOptions);
+    const signal = args.signal ?? args.context.signal;
+    if (waitForMachineInventory && signal && isServerScopedMachineInventoryUnread(storage.getState(), account.serverId)) {
+        await withActionAccountRequestSignal(account, signal, async requestSignal => {
+            const homeKeys = resolveSessionListHomeSubscriptionKeys(account.serverId);
+            await new Promise<void>(resolve => {
+                const observe = () => {
+                    if (!requestSignal?.aborted && isServerScopedMachineInventoryUnread(storage.getState(), account.serverId)) return;
+                    stop();
+                    requestSignal?.removeEventListener('abort', observe);
+                    resolve();
+                };
+                const stop = storage.subscribe(observe, { machineListByServerId: homeKeys, machineListStatusByServerId: homeKeys });
+                requestSignal?.addEventListener('abort', observe, { once: true });
+                observe();
+            });
+            requestSignal?.throwIfAborted();
+        });
+    }
     const reachable = readOwnMachines(account).filter(machine => isMachineReachable(account, machine));
     const serves = (projection: PluginProjectionV2 | null | undefined) => optionsRequest ? receiverDeclaresOptions(projection, optionsRequest)
         : readReceiverAccountAction(projection, action!)?.available === true;

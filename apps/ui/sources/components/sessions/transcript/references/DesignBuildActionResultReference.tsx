@@ -26,7 +26,8 @@ type Ready = Extract<DesignBuildPairModel, { kind: 'ready' }>;
 const pictureResult = z.object({ picture: z.object({ data: z.string(), mime: z.string() }) });
 
 async function run(binding: ServerCredentialAccountScopeBinding, action: 'builtList' | 'builtRead', input: Parameters<typeof runDesignPreviewAction>[2], signal: AbortSignal) {
-    const outcome = await runDesignPreviewAction(binding.scope, action, input, () => !signal.aborted && binding.isCurrent(), signal);
+    const outcome = await runDesignPreviewAction(binding.scope, action, input, () => !signal.aborted && binding.isCurrent(),
+        signal, { waitForAccountReadiness: true });
     if (!outcome.ok) throw createPluginSurfaceActionFailureError(outcome);
     return outcome.result;
 }
