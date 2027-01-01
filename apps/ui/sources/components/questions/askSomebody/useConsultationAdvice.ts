@@ -125,8 +125,11 @@ export function useConsultationAdvice(consultation: Consultation | null, target?
     let failure = consultation?.failure;
     if (discussion) {
         if (advice.length) visibleStatus = 'advised';
-        else if (thread?.status === 'error' || thread?.status === 'revoked' || thread?.status === 'locked') visibleStatus = 'failed';
-        if (thread?.errorCode) failure = { kind: 'failed', errorCode: thread.errorCode, signInTeamId: thread.signInTeamId };
+        // It was sent. Only what keeps this person out of its thread is shown; a read that failed is made again.
+        else if (thread?.errorCode && (thread.status === 'revoked' || thread.status === 'locked' || thread.signInTeamId)) {
+            visibleStatus = 'failed';
+            failure = { kind: 'failed', errorCode: thread.errorCode, signInTeamId: thread.signInTeamId };
+        }
     }
     if (run && consultation) {
         const privateResult = privateAnswer?.route === run ? privateAnswer : null;

@@ -30,7 +30,7 @@ import { presentSessionAccessReason } from '@/components/sessions/access/present
 import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
 import { readConsultationRecord } from './consultationState';
-import { useConsultationAdvice } from './useConsultationAdvice';
+import { useConsultationAdvice, useDiscussionThread } from './useConsultationAdvice';
 import { useQuestionConsultations } from './useQuestionConsultations';
 
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ confirmResult: true }).module);
@@ -231,6 +231,25 @@ it('leaves no unhandled error when the question closes while its advice is being
         await new Promise(resolve => setTimeout(resolve, 50));
         expect(unhandled).not.toHaveBeenCalled();
     } finally { process.off('unhandledRejection', unhandled); }
+});
+
+it.each([
+    { status: 500, body: { error: 'internal' }, shows: 'sent' },
+    { status: 403, body: { error: 'discussion_read_denied' }, shows: 'failed' },
+])('shows a question that went out as $shows when reading its thread ends with $status', async ({ shows, ...answer }) => {
+    const { serverId, scope, input } = await fixture();
+    answerDiscussionThreadForTests(homes, serverId, { loseCreate: false, loseFirstRejoin: false });
+    const asked = await createConsultationActions(scope).ask(input);
+    if (!asked.ok) throw new Error(JSON.stringify(asked));
+    const thread = '/v1/discussions/committed-thread';
+    homes.answer(serverId, `GET ${thread}`, answer);
+    homes.answer(serverId, `GET ${thread}/messages`, answer);
+    const hook = await renderHook(() => ({ advice: useConsultationAdvice(asked.consultation), thread: useDiscussionThread(scope, 'committed-thread') }));
+    try {
+        await vi.waitFor(() => expect(hook.getCurrent().thread?.errorCode).toBeTruthy());
+        const { status, failure } = hook.getCurrent().advice;
+        expect({ status, explained: failure !== undefined }).toEqual({ status: shows, explained: shows === 'failed' });
+    } finally { await hook.unmount(); }
 });
 
 it('asks one of the person’s own Sessions, which answers because it is mentioned', async () => {
