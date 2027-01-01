@@ -16,7 +16,7 @@ import { describeFileOutsideSessionFolder, presentActionExecutionFailure, readRu
 import { WorkflowActionFailureV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { formatWorkflowProblemMessage } from '@/components/workflows/presentation/workflowProblemPresentation';
-import { readSessionReplyTimeoutFailureDetailsV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { describeSessionReplyTimeout, readSessionReplyTimeoutDisposition } from '@/sync/ops/actions/sessionReplyTimeoutPresentation';
 import { SessionAccessErrorCodeV1Schema } from '@happier-dev/protocol/sessions/access/sessionAccessOperationsV1';
 import { presentSessionAccessReason } from '@/components/sessions/access/presentSessionAccessFailure';
 import { isProjectCopyDestinationOccupied } from '@/components/projects/activation/projectCopyDestinationOccupied';
@@ -133,10 +133,14 @@ export function presentApprovalFailure(
     const outsideFolder = describeFileOutsideSessionFolder(code, error instanceof Error ? error.message
         : typeof error === 'object' && error !== null && 'error' in error ? error.error : null);
     if (outsideFolder) return { reason: outsideFolder, code: diagnosticCode };
-    // The message arrived; only the wait for its answer ended.
-    if (typeof code === 'string' && readSessionReplyTimeoutFailureDetailsV1({ ok: false, errorCode: code,
-        details: typeof error === 'object' && error !== null && 'details' in error ? error.details : undefined })) {
-        return { reason: `${t('session.askRecord.sent')}. ${t('session.askRecord.noAnswerYet')}.`, code };
+    if (code === 'session_reply_timeout' && typeof error === 'object' && error !== null) {
+        const timeout = readSessionReplyTimeoutDisposition({
+            ok: false,
+            errorCode: code,
+            details: 'details' in error ? error.details : undefined,
+            effectAttempted: 'effectAttempted' in error ? error.effectAttempted : undefined,
+        });
+        if (timeout) return { reason: `${describeSessionReplyTimeout(timeout)}.`, code };
     }
     // An approval draws Technical details with the code, so its sentence may point there.
     if (code === 'cancelled') return { reason: t('approvals.failureUnworded'), code };

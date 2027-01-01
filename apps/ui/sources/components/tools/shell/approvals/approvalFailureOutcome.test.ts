@@ -174,11 +174,18 @@ it('says cancelled approved work stopped before it finished, wherever its record
     expect(presentRecordedApprovalFailure(failure)).toEqual({ reason: t('approvals.failureUnworded'), code: 'cancelled' });
 });
 
-it('says that an approved message was sent when only its answer took too long', () => {
+it.each([
+    { name: 'received', details: { inputMessageRef: { kind: 'session',
+        session: { serverId: 'home', sessionId: 'session-1' }, messageId: 'input-message',
+    } }, expected: t('session.askRecord.sent') + '.' },
+    { name: 'queued', details: {}, expected: t('voiceSurface.sessionSendQueued', {}) },
+    { name: 'blocked', details: { waitingBehindBlockedMessage: true }, expected: t('voiceSurface.sessionSendBehindBlockedMessage') },
+])('describes a $name approved message after a reply timeout', ({ name, details, expected }) => {
     const failure = ActionExecuteFailureSchema.parse({ ok: false, errorCode: 'session_reply_timeout', error: 'session_reply_timeout',
-        details: { admission: { status: 'accepted', localId: 'input-1' } } });
-    expect(presentRecordedApprovalFailure(failure)).toEqual({ code: 'session_reply_timeout',
-        reason: `${t('session.askRecord.sent')}. ${t('session.askRecord.noAnswerYet')}.` });
+        details: { admission: { status: 'accepted', localId: 'input-1' }, ...details } });
+    const outcome = presentRecordedApprovalFailure(failure);
+    expect(outcome).toMatchObject({ code: 'session_reply_timeout', reason: expect.stringContaining(expected) });
+    if (name !== 'received') expect(outcome.reason).not.toContain(t('session.askRecord.sent') + '.');
 });
 
 it('shows the registry cause on a failed deployment review without a Receipt', () => {

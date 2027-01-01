@@ -961,7 +961,7 @@ describe('listTranscriptApprovalArtifactsForSession', () => {
         }).map(entry => entry.artifact.id)).toEqual(['failed-review']);
     });
 
-    it('leaves an approved message that arrived out of the failures, although its answer took too long', () => {
+    it('keeps reopened queued and blocked messages visible until receipt is confirmed', () => {
         const actionId = 'session.message.send';
         const open = durableApprovalBody('s1');
         const settled = (details: Record<string, unknown>) => {
@@ -973,8 +973,10 @@ describe('listTranscriptApprovalArtifactsForSession', () => {
             return listComposerApprovalArtifactsForSession([artifact('send', buildApprovalRequestArtifactHeaderV1(request), request)], target,
                 { settledPresentations: COMPOSER_SETTLED_APPROVAL_PRESENTATIONS }).map(row => row.artifact.id);
         };
-        expect(settled({ admission: { status: 'accepted', localId: 'input-1' } })).toEqual([]);
-        // Without a receipt nobody knows that it arrived.
+        const admission = { status: 'accepted', localId: 'input-1' };
+        expect(settled({ admission, inputMessageRef: { kind: 'session', session: { serverId: 'server-a', sessionId: 's1' }, messageId: 'received' } })).toEqual([]);
+        expect(settled({ admission, waitingBehindBlockedMessage: true })).toEqual(['send']);
+        expect(settled({ admission })).toEqual(['send']);
         expect(settled({})).toEqual(['send']);
     });
 

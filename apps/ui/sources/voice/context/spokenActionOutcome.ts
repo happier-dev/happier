@@ -14,7 +14,9 @@ import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { t } from '@/text';
 import { describeSessionLastTurnFailure } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { resolveVoiceSessionLabel } from '@/voice/context/resolveVoiceSessionLabel';
-import { resolveResumeFailurePresentation } from '@/sync/domains/session/resume/resolveResumeFailurePresentation';
+import {
+  describeQueuedSessionSend, describeSessionReplyTimeout, describeSessionSendResumeFailure, readSessionReplyTimeoutDisposition,
+} from '@/sync/ops/actions/sessionReplyTimeoutPresentation';
 import { describeActionExecutionPrerequisite, resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { splitVoiceApprovalAsk, isVoiceShareUseApprovalId } from '@/sync/ops/actions/voiceActionApprovalAuthority';
 import { resolveSessionSpawnNewResultFailureMessage } from '@/sync/ops/actions/sessionSpawnFailurePresentation';
@@ -179,21 +181,11 @@ function describeHeldMessage(message: Extract<SessionMessageSendResultV1, { stat
   return failureMessage ?? queued;
 }
 
-function describeResumeFailure(errorDetail: unknown): string {
-  const fallback = t('session.resumeFailed');
-  const failure = resolveResumeFailurePresentation({ errorCode: 'resume_failed', errorDetail }, fallback);
-  return 'message' in failure ? failure.message : fallback;
-}
-
 function describeReplyFailure(result: unknown): string | undefined {
-  const timeout = readSessionReplyTimeoutFailureDetailsV1(result);
+  const timeout = readSessionReplyTimeoutDisposition(result);
   if (timeout) {
     const title = record(record(result)?.details)?.title;
-    const recipient = typeof title === 'string' ? title : undefined;
-    const noAnswer = t('session.askRecord.noAnswerYet');
-    return timeout.inputMessageRef
-      ? `${recipient ? `${t('session.askRecord.sentTo')} ${recipient}` : t('session.askRecord.sent')}. ${noAnswer}`
-      : describeSessionSend(timeout.admission, recipient, timeout.waitingBehindBlockedMessage, false, noAnswer);
+    return describeSessionReplyTimeout(timeout, typeof title === 'string' ? title : undefined);
   }
   const receipt = readSessionReplyReturnFailureDetailsV1(result);
   return receipt && describeSessionSend(receipt.admission, undefined);
@@ -204,27 +196,19 @@ function describeSessionSend(
   title: string | undefined,
   blocked = false,
   includeRecipient = false,
-  afterAdmission?: string,
 ): string {
   const nameRecipient = (text: string) => includeRecipient ? `${title}: ${text}` : text;
   switch (message.status) {
     case 'accepted':
-    case 'alreadyAccepted': {
-      const queued = message.status === 'accepted'
-        ? t('voiceSurface.sessionSendQueued', { title })
-        : t('voiceSurface.sessionSendAlreadyQueued', { title });
-      const reason = blocked ? t('voiceSurface.sessionSendBehindBlockedMessage') : undefined;
-      const startFailure = 'startFailure' in message ? describeResumeFailure(message.startFailure) : undefined;
-      if (!reason && !startFailure && !afterAdmission) return queued;
-      return [(!reason || title || afterAdmission) && `${queued}.`, reason, startFailure, afterAdmission].filter(Boolean).join(' ');
-    }
+    case 'alreadyAccepted':
+      return describeQueuedSessionSend(message, title, blocked);
     case 'held': return nameRecipient(describeHeldMessage(message));
     case 'rejected': return nameRecipient(describeUnsentMessage(message.code));
     case 'outcomeUnknown': return nameRecipient(describeUnconfirmedMessage());
     case 'cancelled': return nameRecipient(t('voiceSurface.actionCanceled'));
     case 'failed':
       return message.code === 'session_input_turn_failed' ? nameRecipient(describeSessionLastTurnFailure(message.runtimeIssueV1))
-        : `${describeSessionSend(message.admissionResult, title)}. ${describeResumeFailure(message.errorDetail)}`;
+        : `${describeSessionSend(message.admissionResult, title)}. ${describeSessionSendResumeFailure(message.errorDetail)}`;
     case 'replied': {
       const { outcome } = message;
       if (outcome.kind === 'answer' && 'text' in outcome && outcome.text.trim()) return nameRecipient(outcome.text);

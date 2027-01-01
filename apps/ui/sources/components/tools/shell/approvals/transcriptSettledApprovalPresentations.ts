@@ -4,7 +4,7 @@ import { presentsSettledResourceProposal } from '@/components/approvals/resource
 import { readBrowserOpenAcceptance } from '@/sync/domains/browser/firstUse/browserFirstUse';
 import { readCapabilityEnableApproval } from '@/components/sessions/capabilities/capabilityEnableApprovalModel';
 import { readPetImportConfirmationV1 } from '@happier-dev/protocol/pets/importActionV1';
-import { readSessionReplyTimeoutFailureDetailsV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { readSessionReplyTimeoutDisposition } from '@/sync/ops/actions/sessionReplyTimeoutPresentation';
 import { readApprovalExecutionFailure } from '@happier-dev/protocol/approvals/approvalExecutionFailure';
 import { presentsApprovalVisualTranscriptOccurrence } from '@/components/approvals/approvalVisualTranscriptOccurrence';
 import { readApprovedSavedSkillResult } from '@/components/tools/renderers/system/savedSkillResultModel';
@@ -55,8 +55,8 @@ export const TRANSCRIPT_SETTLED_APPROVAL_PRESENTATIONS: readonly ApprovalSettled
 export const COMPOSER_SETTLED_APPROVAL_PRESENTATIONS: readonly ApprovalSettledPresentation[] = [
     (approval) => {
         const failure = readApprovalExecutionFailure(approval);
-        // A message whose answer took too long arrived: it stands in its Session, where the answer comes too.
-        return failure !== null && readSessionReplyTimeoutFailureDetailsV1(failure) === undefined;
+        // Confirmed receipt already stands in the destination Session.
+        return failure !== null && readSessionReplyTimeoutDisposition(failure)?.kind !== 'received';
     },
     isLeftBehindWithoutCall,
 ];
