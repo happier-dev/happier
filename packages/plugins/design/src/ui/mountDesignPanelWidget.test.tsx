@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act } from 'react';
 import { PLUGIN_UI_PRIVATE_HOSTED_WEB_ACCOUNT_DATA_TRANSPORT_KEY } from '../../../../plugin-sdk/src/ui/privateCarrierKeys.js';
+import type { JsonValue } from '@happier-dev/plugin-sdk';
 import type { PluginHostedWebArtifactBinaryOperationV1, SurfaceContext } from '@happier-dev/plugin-sdk/ui';
 import { ArtifactActionOutputSchemasV1 } from '@happier-dev/plugin-sdk/resources';
 import {
@@ -3247,6 +3248,42 @@ describe('Design Panel journeys from the mounted card', () => {
         await card.pick(['ArrowDown', ' ']);
         await act(async () => release.resolve());
         expect(selectedIn(card, 1)).toContain('2 selected');
+    });
+
+    it('starts an open improvement setup from the choice saved after opening', async () => {
+        const { native, hostApi } = await mixedDesigns();
+        const address = pinned('destination');
+        const starts: ReturnType<typeof WorkflowRunStartRequestV1Schema.parse>[] = [];
+        const execute = async (id: string, value: JsonValue, options = { signal: new AbortController().signal }) => {
+            if (id === 'action.options.resolve') return { options: [{ value: 'agent:happier.agent.codex/codex', label: 'Codex' }] };
+            if (id === WORKFLOW_RUN_START_ACTION_ID_V1) {
+                starts.push(WorkflowRunStartRequestV1Schema.parse(value));
+                return { kind: 'started' };
+            }
+            if (id === DESIGN_ACTION_IDS.panelStart) return designPanelStartAction.run(value, {
+                accountScope: scoped, plugin: { id: DESIGN_PLUGIN_ID, version: '0.0.0' }, signal: options.signal,
+                sessionTargetsV1: { targets: [targetSession] }, services: { actions: { execute } },
+            } as unknown as PluginAccountActionContext);
+            if (id === WORKFLOW_RUN_GET_ACTION_ID_V1) {
+                const loaded = await hostApi.executeAction!(id, value, options) as ReturnType<typeof get>;
+                return { ...loaded, acceptedContext: { ...loaded.acceptedContext, inputs: {
+                    brief: 'Explain pricing', engines: [{ agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } }],
+                } } };
+            }
+            return hostApi.executeAction!(id, value, options);
+        };
+        const card = await mountJourney(runId, { ...hostApi, executeAction: execute as NonNullable<typeof hostApi.executeAction> });
+        await card.click('More');
+        const keepImproving = [...card.element.querySelectorAll<HTMLButtonElement>('[role=menuitem]')]
+            .find(item => item.textContent?.startsWith('Keep improving'))!;
+        await act(async () => keepImproving.click());
+        const submit = card.element.querySelector<HTMLButtonElement>('.dce-improve button[type=submit]')!;
+        expect(submit.disabled).toBe(false);
+        native.advance(address.ref.artifactId, work('Refined pricing', address));
+        const refined = native.revisions.get(address.ref.artifactId)!;
+        await designDisplayedRevision(hostApi).write(address.ref, refined, { signal: new AbortController().signal });
+        await act(async () => submit.click());
+        expect(starts).toMatchObject([{ inputs: { improve: { ref: address.ref, revision: refined } } }]);
     });
 
     it('opens the first variant card in the same frame, dark mode and 390px viewport as Details', async () => {

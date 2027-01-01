@@ -1252,7 +1252,12 @@ export function mountDesignPanelWidget(input: MountInput): () => void {
                 retry={engines.length ? index => startControl(index, () => retry(index)) : undefined} reopen={reopen}
                 listEngines={listEngines}
                 improveSetup={candidate => improveSetup({ ref: { serverId: candidate.ref.serverId, artifactId: candidate.ref.artifactId },
-                    revision: async () => candidate.ref.revision, frameId: candidate.frameId, name: candidate.opened.title || `Variant ${candidate.index + 1}`,
+                    revision: async () => {
+                        const fresh = await refreshSelected(candidate.index, { requireReadable: true });
+                        if (!fresh) throw new Error(say('plugins.design.ui.thisDesignChangedSinceYou', 'This design changed since you reviewed it'));
+                        return fresh.ref.revision;
+                    },
+                    frameId: candidate.frameId, name: candidate.opened.title || `Variant ${candidate.index + 1}`,
                     ...(engines[candidate.index] === undefined ? {} : { drewWith: engines[candidate.index] }) })}
                 regenerate={() => startControl('regenerate', () => start(designPanelRegenerationInput(accepted, session.sessionId)))} />);
         }
