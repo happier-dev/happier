@@ -307,14 +307,14 @@ describe('useInboxModel work groups (ORC R-10)', () => {
         const accountLifetime = captureActiveServerAccountScopeLifetime();
         if (!accountLifetime) throw new Error('Inbox requires a current Account');
         const publication = availability === 'coverage-only' ? createAppShellPluginUiProjectionPublication() : null;
-        const sections = ['resourcesById', 'actionsById', 'familiesById.pluginUi'] as const;
+        const sections = ['resourcesById'] as const;
         const report = { pluginUiProjection: null, pluginBrowserProjection: null, phase: 'establishing' as const,
             interactionEnabled: false, machineId, serverId, platform: 'web' as const, accountLifetime };
         if (publication) {
             publication.publishSources({ accountLifetime, availabilityInputs: readPluginAccountAvailability(scope).readUiProjectionInputs(),
                 hostBundledUiEnabled: false, activeServerId: serverId, serverProfilesGeneration: 1, activeInventoryLoaded: true,
                 onlineMachineIds: [machineId], selectableMachineIds: [machineId] });
-            publication.publishMachineCurrentness(machineId, accountLifetime, { ...report, currentPresentationSections: sections.slice(0, -1) });
+            publication.publishMachineCurrentness(machineId, accountLifetime, { ...report, currentPresentationSections: ['actionsById'] });
         }
         try {
             const host = <VoiceSessionRuntimeHost />;
@@ -348,7 +348,7 @@ describe('useInboxModel work groups (ORC R-10)', () => {
                 const { cancelledRead, read } = reads;
                 await vi.waitFor(() => expect(described).toHaveLength(1));
                 expect(described[0]).toMatchObject({
-                    machineId, sectionDemand: ['resourcesById', 'actionsById', 'familiesById.pluginUi'],
+                    machineId, sectionDemand: ['resourcesById'],
                 });
                 expect(settled).toBe(false);
                 await act(async () => cancelled.abort());

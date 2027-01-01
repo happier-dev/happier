@@ -225,18 +225,38 @@ function frameProjectionFields(
     const entries = array && Array.isArray(value) ? value.map((entry, index) => [String(index), entry] as const)
       : Object.entries(record(value) ?? {});
     literal(array ? '[' : '{');
-    // Keep source order, including ordered Composer/Event catalogues. Adjacent
+    if (!array) {
+      // Keyed maps (*ById) have no cross-plugin array order; grouping by pluginId
+      // emits one section part per plugin instead of fragmenting interleaved
+      // declarations across hundreds of micro-parts and multi-frame indexes.
+      const byPlugin = new Map<string, (readonly [string, unknown])[]>();
+      for (const [key, entry] of entries) {
+        const plugin = pluginKey(key, entry);
+        let pluginEntries = byPlugin.get(plugin);
+        if (!pluginEntries) { pluginEntries = []; byPlugin.set(plugin, pluginEntries); }
+        pluginEntries.push([key, entry]);
+      }
+      let first = true;
+      for (const [plugin, pluginEntries] of byPlugin) {
+        if (!first) literal(',');
+        first = false;
+        section(pluginEntries, false, plugin);
+      }
+      literal('}');
+      return;
+    }
+    // Keep source order for ordered Composer/Event arrays. Adjacent
     // entries of one plugin form one section; no presentation ordering changes.
     let group: (readonly [string, unknown])[] = [];
     let previous: string | undefined;
     for (const [key, entry] of entries) {
       const plugin = pluginKey(key, entry);
-      if (group.length && plugin !== previous) { section(group, array, previous!); literal(','); group = []; }
+      if (group.length && plugin !== previous) { section(group, true, previous!); literal(','); group = []; }
       group.push([key, entry]);
       previous = plugin;
     }
-    if (group.length) section(group, array, previous!);
-    literal(array ? ']' : '}');
+    if (group.length) section(group, true, previous!);
+    literal(']');
   };
   const object = (value: Record<string, unknown>, visit: (key: string, child: unknown) => void) => {
     literal('{');

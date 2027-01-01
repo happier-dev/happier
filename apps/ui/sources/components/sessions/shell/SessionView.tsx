@@ -1617,16 +1617,20 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
         }
     }, [headerWorkspaceDisplay.syncWorkspaceRefId, headerWorkspaceSyncSummaries, pane]);
 
-    // Phase 2.2 — plugin-UI projection + open handler for the session header
-    // action menu (closing finding #11; the header action menu was previously
-    // mounted without a projection so plugin-contributed header actions were
-    // inert). Scoped to the session's reachable machine, matching the right
-    // sidebar's plugin projection scope.
-    const headerPluginProjection = useScopedPluginUiProjection({
-        machineId: headerMachineTarget?.machineId ?? null,
-        serverId: currentSessionRouteServerId,
+    // Reuse the Session's already-admitted SESSION_PLUGIN_UI_SECTIONS runtime
+    // whenever it targets the same machine/server, avoiding a duplicate subscription.
+    const headerMachineId = headerMachineTarget?.machineId ?? null;
+    const reuseSessionPluginRuntime = props.sessionPluginRuntime.machineId === headerMachineId
+        && props.sessionPluginRuntime.serverId === currentSessionRouteServerId;
+    const fallbackHeaderPluginProjection = useScopedPluginUiProjection({
+        machineId: reuseSessionPluginRuntime ? null : headerMachineId,
+        serverId: reuseSessionPluginRuntime ? null : currentSessionRouteServerId,
         sections: SESSION_PLUGIN_UI_SECTIONS,
+        enabled: !reuseSessionPluginRuntime,
     });
+    const headerPluginProjection = reuseSessionPluginRuntime
+        ? props.sessionPluginRuntime
+        : fallbackHeaderPluginProjection;
     const clientExecutableRegistrationRevision = usePluginUiClientExecutableRegistrationRevision();
     const headerAccountLifetime = sessionAccountBinding;
     const headerScopedLaunchFacts = React.useMemo(() => Object.freeze({

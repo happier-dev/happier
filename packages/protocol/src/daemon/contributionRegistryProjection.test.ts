@@ -3581,4 +3581,100 @@ describe('daemon contribution registry projection (wire)', () => {
     }).success).toBe(false);
   });
 
+  it('coalesces interleaved *ById map entries per plugin while preserving ordered array sequence', async () => {
+    const { buildDeferredDaemonProjectionSections } = await import('./contributionRegistryProjectionSections.js');
+    const makeComposerEntry = (pluginId: string, localId: string) => ({
+      contribution: { pluginId, localId },
+      occurrenceId: `${pluginId}-occurrence`,
+      projectionGeneration: 1,
+      role: 'attachmentPreview' as const,
+      rendererChain: [{ pluginId, localId: `${localId}-preview` }],
+      selectedRenderer: {
+        identity: { pluginId, localId: `${localId}-preview` },
+        renderer: {
+          kind: 'declarative' as const,
+          contributionId: `${localId}-preview`,
+          model: createValidDeclarativeProjectedModelV1(),
+        },
+        availability: { state: 'available' as const, reason: 'available', diagnostics: [] },
+      },
+      executionOrigin: {
+        serverIdentityId: 'srv_composer',
+        sourceRef: {
+          machineId: 'machine-composer',
+          sourceCustody: CONTRIBUTOR_SOURCE_CUSTODY,
+          pluginId,
+        },
+      },
+      resourceCapability: { readable: true, dynamic: true },
+      contributorTargetedContributions: {
+        target: {
+          pluginId,
+          occurrenceId: `${pluginId}-occurrence`,
+          sourceCustody: CONTRIBUTOR_SOURCE_CUSTODY,
+        },
+        points: [],
+      },
+    });
+    const response = DaemonContributionRegistryProjectionDescribeResponseSchema.parse({
+      protocolVersion: 1,
+      projectionDigest: 'e'.repeat(64),
+      projection: {
+        v: 2,
+        generation: 1,
+        installedPackagesById: {
+          'acme.alpha': { id: 'acme.alpha', displayName: 'Alpha', enabled: true, occurrenceId: 'acme.alpha:1', source: { kind: 'local', locator: '/a' } },
+          'acme.beta': { id: 'acme.beta', displayName: 'Beta', enabled: true, occurrenceId: 'acme.beta:1', source: { kind: 'local', locator: '/b' } },
+        },
+        // Interleave entries from alpha and beta across keys (matching real resource local-id ordering).
+        resourcesById: {
+          'acme.alpha/i18n-en': { id: 'i18n-en', pluginId: 'acme.alpha', resourceKind: 'asset', path: 'en.json', scope: 'global', contentType: 'application/json' },
+          'acme.beta/i18n-en': { id: 'i18n-en', pluginId: 'acme.beta', resourceKind: 'asset', path: 'en.json', scope: 'global', contentType: 'application/json' },
+          'acme.alpha/i18n-de': { id: 'i18n-de', pluginId: 'acme.alpha', resourceKind: 'asset', path: 'de.json', scope: 'global', contentType: 'application/json' },
+          'acme.beta/i18n-de': { id: 'i18n-de', pluginId: 'acme.beta', resourceKind: 'asset', path: 'de.json', scope: 'global', contentType: 'application/json' },
+        },
+      },
+      composerSurfaceCatalog: [
+        makeComposerEntry('acme.alpha', 'first'),
+        makeComposerEntry('acme.beta', 'second'),
+        makeComposerEntry('acme.alpha', 'third'),
+      ],
+    });
+
+    const built = buildDeferredDaemonProjectionSections(response, { bindingOverlay: true });
+    const assembleSection = (section: string, selectedPlugins?: ReadonlySet<string>) => {
+      const index = DaemonContributionRegistryProjectionSectionsResponseSchema.parse(
+        JSON.parse(built.read(built.manifest.sections[section]!, 0)!.chunk));
+      const bindingDigest = built.manifest.bindingSections?.[section];
+      const bindingValues: string[] | undefined = bindingDigest ? JSON.parse(built.read(bindingDigest, 0)!.chunk) : undefined;
+      const framed = bindingValues ? applyDaemonProjectionSectionBindings(index, bindingValues) : index;
+      expect(framed).not.toBeNull();
+      const bodies = new Map(index.parts.flatMap(part => typeof part === 'string'
+        ? [] : [[part.digest, JSON.parse(built.read(part.digest, 0)!.chunk) as string[]] as const]));
+      return { index, assembled: reassembleDaemonProjectionSections(framed!, bodies, selectedPlugins) };
+    };
+
+    const resources = assembleSection('resourcesById');
+    const resourceParts = resources.index.parts.filter((part: unknown) => typeof part !== 'string');
+    // 2 plugins -> 2 coalesced parts, not 4 interleaved micro-parts.
+    expect(resourceParts).toHaveLength(2);
+    expect(resources.index.plugins).toEqual(['acme.alpha', 'acme.beta']);
+    const assembledFullResources = (resources.assembled?.response as { projection: { resourcesById: Record<string, unknown> } }).projection.resourcesById;
+    expect(Object.keys(assembledFullResources)).toEqual([
+      'acme.alpha/i18n-en', 'acme.alpha/i18n-de', 'acme.beta/i18n-en', 'acme.beta/i18n-de',
+    ]);
+    expect(assembledFullResources).toEqual(response.projection.resourcesById);
+
+    const alphaOnly = assembleSection('resourcesById', new Set(['acme.alpha']));
+    const assembledAlphaResources = (alphaOnly.assembled?.response as { projection: { resourcesById: Record<string, unknown> } }).projection.resourcesById;
+    expect(Object.keys(assembledAlphaResources)).toEqual(['acme.alpha/i18n-en', 'acme.alpha/i18n-de']);
+
+    const composer = assembleSection('composerSurfaceCatalog');
+    const composerParts = composer.index.parts.filter((part: unknown) => typeof part !== 'string');
+    // Ordered array preserves exact cross-plugin sequence (alpha, beta, alpha -> 3 parts).
+    expect(composerParts).toHaveLength(3);
+    const assembledComposer = (composer.assembled?.response as { composerSurfaceCatalog: typeof response.composerSurfaceCatalog }).composerSurfaceCatalog;
+    expect(assembledComposer).toEqual(response.composerSurfaceCatalog);
+  });
+
 });
