@@ -1626,11 +1626,12 @@ describe('RuntimeAuthRecoveryScheduler', () => {
       },
     });
     try {
-      for (const sessionId of ['group', 'other-account', 'other-machine', 'profile-ready', 'profile-waiting', 'off', 'cancelled']) {
+      for (const sessionId of ['group', 'other-account', 'other-machine', 'profile-ready', 'profile-waiting', 'ask-hold', 'off', 'cancelled']) {
         const profile = sessionId.startsWith('profile');
         const classification = usageLimitClassification({
           groupId: profile ? null : 'codex-main', resetsAtMs: 5_000, groupGeneration: profile ? undefined : 12,
           sourceProviderAccountId: sessionId === 'other-account' ? 'other' : 'account-a',
+          usageLimitRecoveryPreference: sessionId === 'ask-hold' ? 'ask' : undefined,
         });
         const intake = await scheduler.beginClassifiedFailure({ sessionId, classification,
           resumePromptMode: sessionId === 'off' ? 'off' : 'standard' });
@@ -1647,6 +1648,7 @@ describe('RuntimeAuthRecoveryScheduler', () => {
       expect(checked.sort()).toEqual(['group', 'profile-ready', 'profile-waiting']);
       expect(scheduler.read('profile-ready')).toMatchObject({ status: 'resumed_awaiting_proof' });
       expect(scheduler.read('profile-waiting')).toMatchObject({ status: 'waiting', nextRetryAtMs: 5_000 });
+      expect(scheduler.read('ask-hold')).toMatchObject({ status: 'waiting', nextRetryAtMs: 5_000 });
     } finally {
       scheduler.dispose();
     }
