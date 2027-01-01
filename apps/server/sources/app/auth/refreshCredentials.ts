@@ -143,6 +143,15 @@ export async function issueRefreshCredentialInTx(tx: Tx, signInId: string, conte
     throw new Error('Concurrent refresh credential issuance did not settle');
 }
 
+/** A bearer minted again for this sign-in replaces what its renewals repeat. */
+export async function updateRefreshCredentialContextInTx(tx: Tx, accountId: string, signInId: string,
+    context: RefreshCredentialMintContext): Promise<void> {
+    await tx.accountSignIn.updateMany({
+        where: { id: signInId, accountId, kind: context.provenance.kind, refreshCredentialDigest: { not: null } },
+        data: { refreshCredentialContext: JSON.stringify(context) },
+    });
+}
+
 export type RefreshCredentialResult = Readonly<
     | { status: 'rotated' | 'grace'; accountId: string; signInId: string; credential: string; context: RefreshCredentialMintContext; rotatedSignIn?: Readonly<{ id: string; accountId: string; kind: string }> }
     | { status: 'revoked'; accountId: string; signInId: string }

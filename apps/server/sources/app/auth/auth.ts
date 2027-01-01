@@ -5,7 +5,7 @@ import { ManagedTerminalEnrollmentScopeSchema, pendingManagedTerminalEnrollmentI
 import { CREDENTIAL_LAST_USED_UPDATE_INTERVAL_MS, createAccountSignInInTx, ensureOtherComputerSignInInTx, hasVerifiedMachineBinding, readSignedAccountSignIn, retireSignInBoundStateInTx, revokeAccountSignInInTx, readLegacyPairingId, isLegacyPairingCurrent } from "./accountSignIns";
 import { hasFullMachineCustody, type MachineDrivePolicy } from "@/app/machines/machineDriveReach";
 import { isSignedCredentialAccountCurrent, isSignedCredentialRecordCurrent, type SignedCredentialAccountRecord } from "./signedCredentialCurrentness";
-import { RefreshCredentialBootstrapRefusedError, issueRefreshCredentialInTx, type RefreshCredentialMintContext } from './refreshCredentials';
+import { RefreshCredentialBootstrapRefusedError, issueRefreshCredentialInTx, updateRefreshCredentialContextInTx, type RefreshCredentialMintContext } from './refreshCredentials';
 import { writeSessionEmbedRecipientEnvelopeInTx } from "@/app/session/encryption/sessionDataKeyEnvelopePersistence";
 import type { AccountApiTokenChildCreateRequestV1 } from "@happier-dev/protocol/auth/accountApiTokens";
 import * as privacyKit from "privacy-kit";
@@ -2043,6 +2043,7 @@ class AuthModule {
             if (signIn === "new" || !("existing" in signIn)) throw new AccountSignInMissingError();
         }
         if (directoryPublisher && (signIn === "new" || !("existing" in signIn))) throw new AccountSignInMissingError();
+        const refreshContext = { provenance, extras: this.asTokenExtras(extras) ?? {} };
         let sid: string | undefined;
         if (signIn !== "new" && "existing" in signIn) {
             const existing = signIn.existing;
@@ -2064,6 +2065,7 @@ class AuthModule {
             }
             if (signIn !== "new" && signIn.replaces.tokenEpoch !== tokenEpoch) throw new AccountSignInMissingError();
             sid = signIn === "new" ? undefined : signIn.replaces.signInId;
+            if (sid) await updateRefreshCredentialContextInTx(tx, userId, sid, refreshContext);
             sid ??= await createAccountSignInInTx(tx, {
                 accountId: userId,
                 kind: options.kind,
@@ -2088,8 +2090,7 @@ class AuthModule {
                     ? true : undefined,
             },
         });
-        return { token, ...(sid === undefined ? {} : { signInId: sid }),
-            refreshContext: { provenance, extras: this.asTokenExtras(extras) ?? {} } };
+        return { token, ...(sid === undefined ? {} : { signInId: sid }), refreshContext };
     }
 
     /**

@@ -41,6 +41,7 @@ import { expect, it, onTestFinished, vi } from "vitest";
 
 import { registerPrivateLabelRecipientCensusRoute } from "@/app/api/routes/account/registerPrivateLabelRecipientCensusRoute";
 import { sealE2eePrivateLabelForCensus } from "@/testkit/privateLabelFixture";
+import { ACCOUNT_REFRESH_BOOTSTRAP_HTTP_PATH_V1, ACCOUNT_REFRESH_CREDENTIAL_HTTP_PATH_V1 } from "@happier-dev/protocol/auth/refreshCredential";
 import { authRoutes } from "@/app/api/routes/auth/authRoutes";
 import { registerExternalActionRoutes } from "@/app/api/routes/actions/registerExternalActionRoutes";
 import { connectRoutes } from "@/app/api/routes/connect/connectRoutes";
@@ -673,6 +674,7 @@ it.each(["free", "paid"] as const)("company sign-in through Team departure and r
     if (!pairedTokenBytes) throw new Error("Missing token for the approved browser");
     const pairedToken = new TextDecoder().decode(pairedTokenBytes);
     expect((await auth.verifyToken(pairedToken))?.authenticationEvidence).toBeUndefined();
+    const renewable = ok(await send("POST", ACCOUNT_REFRESH_BOOTSTRAP_HTTP_PATH_V1, pairedToken, {}), "make the approved browser renewable");
 
     person = subject;
     const connectPath = `/v1/connect/external/${provider.id}`;
@@ -685,7 +687,10 @@ it.each(["free", "paid"] as const)("company sign-in through Team departure and r
         pending: callback.get("pending"), username: callback.get("username"),
     }), "finish company sign-in on the approved browser");
     expect(typeof companySignIn.token, "company sign-in rotates the approved browser credential").toBe("string");
-    const returned = { token: companySignIn.token as string, accountId: (await auth.verifyToken(companySignIn.token))?.userId ?? "" };
+    const renewed = ok(await send("POST", ACCOUNT_REFRESH_CREDENTIAL_HTTP_PATH_V1, undefined, {
+        refreshCredential: renewable.refreshCredential,
+    }), "renew the approved browser after company sign-in");
+    const returned = { token: renewed.token as string, accountId: (await auth.verifyToken(renewed.token))?.userId ?? "" };
     expect(returned.accountId).toBe(employee.accountId);
     if (polar) {
         await approveSeat(returned);
