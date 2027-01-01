@@ -22,43 +22,44 @@ import { useLeadAgent } from './useLeadAgent';
 
 type Hold = Readonly<{ reason?: string }>;
 type Name = Parameters<typeof recordSessionWorkEvent>[0]['helpers'][number];
-type WorkHoldTarget = Readonly<{ address: TaskResourceAddressV1; named: Name }>;
+type WorkHoldTarget = Readonly<{ address: TaskResourceAddressV1; named: Name; pieceLeadSessionId?: string }>;
 type Note = Parameters<typeof sendNoteToLead>[0] & Readonly<{ localId: string }>;
-type PendingNotice = Readonly<{ lifetime: ServerAccountScopeLifetime; note: Note; reason: string }>;
+type HoldOperation = Readonly<{ lifetime: ServerAccountScopeLifetime; pageLeadSessionId: string | undefined }>;
+type PendingNotice = Readonly<{ operation: HoldOperation; note: Note; reason: string }>;
 type NoticeRetry = Readonly<{ sessionId: string; serverId: string; reason: string; send: () => void }>;
 
-export function useWorkHold(lifetime: ServerAccountScopeLifetime | null | undefined, leadSessionId: string | undefined) {
+export function useWorkHold(lifetime: ServerAccountScopeLifetime | null | undefined, pageLeadSessionId: string | undefined) {
     const mounted = useMountedRef();
-    const [active, setActive] = React.useState<Readonly<{ lifetime: ServerAccountScopeLifetime; leadSessionId?: string }>>();
-    const [failure, setFailure] = React.useState<Readonly<{ lifetime: ServerAccountScopeLifetime; leadSessionId?: string; error: string | null }>>();
+    const [active, setActive] = React.useState<HoldOperation>();
+    const [failure, setFailure] = React.useState<HoldOperation & Readonly<{ error: string | null }>>();
     const [notices, setNotices] = React.useState<readonly PendingNotice[]>([]);
     const current = lifetime?.isCurrent() === true;
-    const busy = current && active?.lifetime === lifetime && active?.leadSessionId === leadSessionId;
-    const pending = current ? notices.find(notice => notice.lifetime === lifetime && notice.note.sessionId === leadSessionId) : undefined;
+    const busy = current && active?.lifetime === lifetime && active?.pageLeadSessionId === pageLeadSessionId;
+    const pending = current ? notices.find(({ operation }) => operation.lifetime === lifetime && operation.pageLeadSessionId === pageLeadSessionId) : undefined;
 
-    async function sendNotice(lifetime: ServerAccountScopeLifetime, note: Note) {
+    async function sendNotice(operation: HoldOperation, note: Note) {
         const failed = await sendNoteToLead(note);
-        if (!mounted.current || !lifetime.isCurrent()) return;
+        if (!mounted.current || !operation.lifetime.isCurrent()) return;
         setNotices(previous => {
-            const remaining = previous.filter(item => item.lifetime === lifetime && item.note.localId !== note.localId);
-            return failed && !failed.targetUnavailable ? [...remaining, { lifetime, note, reason: failed.message ?? failed.title }] : remaining;
+            const remaining = previous.filter(item => item.operation.lifetime === operation.lifetime && item.note.localId !== note.localId);
+            return failed && !failed.targetUnavailable ? [...remaining, { operation, note, reason: failed.message ?? failed.title }] : remaining;
         });
     }
 
     async function write(
         tasks: readonly TaskResourceAddressV1[],
         next: Hold | null,
-        onApplied?: (results: readonly Awaited<ReturnType<typeof editOwnTask>>[], lifetime: ServerAccountScopeLifetime) => Promise<void> | void,
+        onApplied?: (results: readonly Awaited<ReturnType<typeof editOwnTask>>[], operation: HoldOperation) => Promise<void> | void,
     ) {
         if (!lifetime?.isCurrent()) return false;
-        const operation = { lifetime, leadSessionId };
+        const operation = { lifetime, pageLeadSessionId };
         setActive(operation);
         try {
             const results = await Promise.all(tasks.map(address => editOwnTask(lifetime.scope, address, { fields: { hold: next } })));
             const error = results.find(result => result.error !== null)?.error ?? null;
             if (!lifetime.isCurrent()) return false;
-            if (mounted.current) setFailure({ lifetime, leadSessionId, error });
-            await onApplied?.(results, lifetime);
+            if (mounted.current) setFailure({ ...operation, error });
+            await onApplied?.(results, operation);
             return error === null;
         } finally {
             if (mounted.current && lifetime.isCurrent()) setActive(previous => previous === operation ? undefined : previous);
@@ -66,22 +67,28 @@ export function useWorkHold(lifetime: ServerAccountScopeLifetime | null | undefi
     }
 
     const hold = (targets: readonly WorkHoldTarget[], next: Hold | null) => {
-        fireAndForget(write(targets.map(target => target.address), next, (results, lifetime) => {
-            if (!leadSessionId) return;
-            const helpers = [...new Set(results.flatMap((result, index) => {
-                // A concurrent Pause can already have held a target. Allow has a separate receipt for a cleared hold.
-                const applied = next === null ? 'clearedHold' in result && result.clearedHold : result.error === null;
-                return applied ? [targets[index]!.named] : [];
-            }))];
-            if (helpers.length === 0) return;
+        fireAndForget(write(targets.map(target => target.address), next, async (results, operation) => {
+            const { lifetime, pageLeadSessionId } = operation;
             if (next !== null) {
-                recordSessionWorkEvent({ lifetime, leadSessionId, kind: 'paused', helpers });
+                if (!pageLeadSessionId) return;
+                const helpers = [...new Set(results.flatMap((result, index) => result.error === null ? [targets[index]!.named] : []))];
+                if (helpers.length > 0) recordSessionWorkEvent({ lifetime, leadSessionId: pageLeadSessionId, kind: 'paused', helpers });
                 return;
             }
-            return sendNotice(lifetime, {
-                sessionId: leadSessionId, serverId: lifetime.scope.serverId, expectedAccountId: lifetime.scope.accountId,
-                localId: randomUUID(), message: t('stayInCharge.allowNotice', { names: formatAgentNameListFolded(helpers.map(helper => helper.name)) }),
+            const namesByLead = new Map<string, Set<Name>>();
+            results.forEach((result, index) => {
+                if (!('clearance' in result) || !result.clearance) return;
+                const { named, pieceLeadSessionId } = targets[index]!;
+                const leadSessionId = result.clearance.leadSessionId ?? pieceLeadSessionId;
+                if (!leadSessionId) return;
+                const names = namesByLead.get(leadSessionId) ?? new Set<Name>();
+                names.add(named);
+                namesByLead.set(leadSessionId, names);
             });
+            await Promise.all([...namesByLead].map(([sessionId, names]) => sendNotice(operation, {
+                sessionId, serverId: lifetime.scope.serverId, expectedAccountId: lifetime.scope.accountId,
+                localId: randomUUID(), message: t('stayInCharge.allowNotice', { names: formatAgentNameListFolded([...names].map(({ name }) => name)) }),
+            })));
         }), { tag: 'useWorkHold' });
     };
 
@@ -90,20 +97,20 @@ export function useWorkHold(lifetime: ServerAccountScopeLifetime | null | undefi
         serverId: pending.note.serverId,
         reason: pending.reason,
         send: () => fireAndForget((async () => {
-            if (!pending.lifetime.isCurrent()) return;
-            const operation = { lifetime: pending.lifetime, leadSessionId: pending.note.sessionId };
+            const { operation, note } = pending;
+            if (!operation.lifetime.isCurrent()) return;
             setActive(operation);
             try {
-                await sendNotice(pending.lifetime, pending.note);
+                await sendNotice(operation, note);
             } finally {
-                if (mounted.current && pending.lifetime.isCurrent()) setActive(previous => previous === operation ? undefined : previous);
+                if (mounted.current && operation.lifetime.isCurrent()) setActive(previous => previous === operation ? undefined : previous);
             }
         })(), { tag: 'useWorkHold.notifyLead' }),
     };
 
     return {
         busy, retry,
-        error: current && failure?.lifetime === lifetime && failure?.leadSessionId === leadSessionId ? failure?.error ?? null : null,
+        error: current && failure?.lifetime === lifetime && failure?.pageLeadSessionId === pageLeadSessionId ? failure?.error ?? null : null,
         hold, sayWhy: (tasks: readonly TaskResourceAddressV1[], reason: string) => write(tasks, { reason: reason.trim() }),
     };
 }

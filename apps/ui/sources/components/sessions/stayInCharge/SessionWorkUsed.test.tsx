@@ -547,7 +547,7 @@ describe('What it used', () => {
             close: async () => { await screen.unmount(); await home.dispose(); },
         };
     }
-    const allowed = { ok: true, result: { status: 'applied', clearedHold: { at: 4, by: { kind: 'person', accountId: 'me' } } } };
+    const allowed = { ok: true, result: { status: 'applied', todo: { savedLeadSessionId: 'lead' }, clearedHold: { at: 4, by: { kind: 'person', accountId: 'me' } } } };
     const arrived = { ok: true, result: { status: 'accepted', localId: 'note' } };
     const NOTIFY = 'session-work-notify-lead:job';
 

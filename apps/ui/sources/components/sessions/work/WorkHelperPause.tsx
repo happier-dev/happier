@@ -47,7 +47,8 @@ export function useWorkHelperPause(item: WorkItem, props: Readonly<{ name: strin
     const { busy, error, hold, sayWhy, retry } = useWorkHold(lifetime, sources?.sessionId);
     const targets = (some: readonly WorkPiece[]) => {
         const named = { name: props.name, ...(item.open.kind === 'session' ? { sessionId: item.open.sessionId } : {}) };
-        return tasksOf(some).map(address => ({ address, named }));
+        // Pieces use the job’s lead. Their edit receipt does not name a separate lead.
+        return tasksOf(some).map(address => ({ address, named, pieceLeadSessionId: sources?.sessionId }));
     };
     const [asked, setAsked] = React.useState(false);
     const { lead, stop } = useWorkStops();

@@ -3,9 +3,10 @@ import { Pressable } from 'react-native';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { buildWorkBoardItemKeyV1 } from '@happier-dev/protocol/boards/workBoardV1';
+import { INTERNAL_TASK_EDIT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/internalTaskActionIdsV1';
 import { PENDING_INPUT_PROTOCOL_VERSION_V5 } from '@happier-dev/protocol/clientCompatibility/primitives';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
-import { TaskResourceV1Schema } from '@happier-dev/protocol/actions/internalTaskActions';
+import { TaskResourceMutateRequestV1Schema, TaskResourceV1Schema } from '@happier-dev/protocol/actions/internalTaskActions';
 import { SessionReadBatchRequestV1Schema, SessionReadBatchResponseV1Schema, type SessionReadBatchDetailV1 } from '@happier-dev/protocol/sessions/read/sessionReadBatchV1';
 import { V2SessionByIdNotFoundSchema } from '@happier-dev/protocol/sessions/control/contract';
 
@@ -47,6 +48,9 @@ vi.mock('@/sync/ops/actions/frontDoorRuntimeActionExecutor', async importOrigina
 });
 const { useWorkHold, WorkPauseLine } = await import('./WorkPauseLine');
 const { useWorkJobPause } = await import('./useWorkJobPause');
+const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+const { SESSION_MESSAGE_SEND_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIds');
+const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
 const { projectWork } = await import('./workProjection');
 const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
 const { storage } = await import('@/sync/domains/state/storage');
@@ -56,6 +60,7 @@ const { TokenStorage } = await import('@/auth/storage/tokenStorage');
 const serverUrl = 'https://work-hold-notice.test';
 const accountId = 'nora';
 const leadId = 'lead';
+const successorId = 'successor';
 const pendingPath = '/v2/sessions/lead/pending';
 const messagesPath = '/v2/sessions/lead/messages';
 const conflict = 'errors.operationFailed';
@@ -71,12 +76,13 @@ beforeEach(async () => {
 afterEach(async () => { await standardCleanup(); await homes.reset(); });
 
 async function open({
-    count = 1, refused = 0, alreadyFree = false, pause = false, leadState = 'present', failNotice = false, taskResponse,
+    count = 1, refused = 0, alreadyFree = false, pause = false, leadState = 'present', failNotice = false, handover = false, taskResponse,
 }: {
     count?: number; refused?: number; alreadyFree?: boolean; pause?: boolean;
-    leadState?: 'present' | 'gone' | 'none'; failNotice?: boolean; taskResponse?: Promise<void>;
+    leadState?: 'present' | 'gone' | 'none'; failNotice?: boolean; handover?: boolean; taskResponse?: Promise<void>;
 } = {}) {
-    const serverId = await homes.addHome({ name: 'Work Hold Home', serverUrl, accountId, currentAccount: true });
+    const serverId = await homes.addHome({ name: 'Work Hold Home', serverUrl, accountId,
+        ...(handover ? { serverIdentityId: 'srv_work_hold_notice' } : {}), currentAccount: true });
     const features = createRootLayoutFeaturesResponse();
     features.capabilities.session.pendingInput = { protocolVersion: PENDING_INPUT_PROTOCOL_VERSION_V5 };
     homes.answer(serverId, '/v1/features', { body: features });
@@ -88,7 +94,10 @@ async function open({
     if (!lifetime) throw new Error('Expected a mounted Account');
     const { scope } = lifetime;
     const lead = createSessionFixture({ id: leadId, serverId, accessLevel: 'edit' });
-    storage.setState({ sessions: leadState === 'present' ? { [leadId]: lead } : {} });
+    const successor = createSessionFixture({ id: successorId, serverId, accessLevel: 'owner' });
+    const successorDetail: SessionReadBatchDetailV1 = { status: 200, body: createPlainSessionByIdResponseFixture(successor) };
+    storage.setState({ sessions: { ...(leadState === 'present' ? { [leadId]: lead } : {}), [successorId]: successor } });
+    homes.answer(serverId, 'GET /v2/sessions/successor', successorDetail);
     const missing: SessionReadBatchDetailV1 = { status: 404, body: V2SessionByIdNotFoundSchema.parse({ error: 'Session not found' }) };
     const detail: SessionReadBatchDetailV1 = leadState === 'present'
         ? { status: 200, body: createPlainSessionByIdResponseFixture(lead) }
@@ -98,8 +107,8 @@ async function open({
         const demand = SessionReadBatchRequestV1Schema.parse(input);
         return { body: SessionReadBatchResponseV1Schema.parse({ results: demand.sessionIds.map(sessionId => ({
             sessionId,
-            ...(demand.includeSnapshot ? { detail: sessionId === leadId ? detail : missing } : {}),
-            ...(demand.includeSnapshot && demand.includeTurns && sessionId === leadId && detail.status === 200
+            ...(demand.includeSnapshot ? { detail: sessionId === leadId ? detail : sessionId === successorId ? successorDetail : missing } : {}),
+            ...(demand.includeSnapshot && demand.includeTurns && (sessionId === successorId || (sessionId === leadId && detail.status === 200))
                 ? { turns: { status: 200, body: { v: 1, sessionId, updatedAt: 1, turns: [] } } } : {}),
         })) }) };
     } });
@@ -109,6 +118,7 @@ async function open({
         const { localId, requestedAction } = input as { localId: string; requestedAction: unknown };
         return { body: { requestedAction, pending: { localId }, didWrite: true } };
     } });
+    const successorMessages: unknown[] = [];
     homes.answer(serverId, `POST ${messagesPath}`, { select: input => {
         const { localId } = input as { localId: string };
         return { body: { didWrite: true, message: { id: 'notice', localId, seq: 1, createdAt: 1 } } };
@@ -139,9 +149,24 @@ async function open({
         const row = TaskResourceV1Schema.parse({ ownerAccountId: accountId, taskId, access: 'owner', encryptionMode: 'plain',
             encryptedDataKey: null, version: 1, content: { t: 'plain', v: {
                 id: taskId, title, done: false, group: true, createdAt: 1, updatedAt: 1, ...(alreadyFree || pause ? {} : { hold }),
+                ...(leadState === 'none' ? {} : { createdBy: accountId, assignee: { kind: 'session', sessionId: leadId },
+                    planOrigin: { sessionId: leadId, source: { kind: 'message', id: 'plan' }, digest: 'saved-plan' } }),
             } } });
-        homes.answer(serverId, `GET ${path}`, { select: () => ({ body: row }) });
         const key = `todo.${taskId}`;
+        const readTask = () => {
+            const saved = rows.get(key);
+            if (!saved?.value) throw new Error('Expected the saved Task');
+            return TaskResourceV1Schema.parse({ ...row, version: saved.version,
+                content: JSON.parse(Buffer.from(saved.value, 'base64').toString('utf8')) });
+        };
+        homes.answer(serverId, `GET ${path}`, { select: () => ({ body: readTask() }) });
+        homes.answer(serverId, `PUT ${path}`, { select: input => {
+            const mutation = TaskResourceMutateRequestV1Schema.parse(input);
+            const current = readTask();
+            if (mutation.expectedVersion !== current.version) return { status: 409, body: { error: 'version_conflict' } };
+            rows.set(key, { key, version: current.version + 1, value: Buffer.from(JSON.stringify(mutation.content)).toString('base64') });
+            return { body: readTask() };
+        } });
         rows.set(key, { key, version: 1, value: Buffer.from(JSON.stringify(row.content)).toString('base64') });
         homes.answer(serverId, `GET /v1/kv/${key}`, { select: answerKv });
         if (index >= count - refused) refusedKeys.add(key);
@@ -168,12 +193,30 @@ async function open({
         writes: () => homes.requestsFor('/v1/kv').filter(({ method }) => method === 'POST'),
         pause: () => screen.pressByTestIdAsync('pause'),
         permitNotice: () => { mayWriteToLead = true; },
+        handOver: async () => {
+            const { machine } = await answerExternalActionAccountForHome(homes, serverId, {
+                machineId: 'machine-1', actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1, tokenEpoch: 0,
+                sessionId: successorId,
+                execute(input) {
+                    const { localId } = input as { localId: string };
+                    successorMessages.push(input);
+                    return mayWriteToLead ? { status: 'accepted', localId }
+                        : { status: 'rejected', code: 'session_input_unauthorized' };
+                },
+            });
+            homes.answer(serverId, '/v1/machines', { body: [machine] });
+            return createFrontDoorActionExecute()(INTERNAL_TASK_EDIT_ACTION_ID_V1, {
+                ownerAccountId: accountId, taskId: 'job-0', expectedVersion: 1, expectedLeadSessionId: leadId,
+                fields: { assignee: { kind: 'session', sessionId: successorId } },
+            }, { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, serverId: scope.serverId, expectedAccountId: scope.accountId });
+        },
         savedHold: () => {
             const row = rows.get('todo.job-0');
             if (!row?.value) throw new Error('Expected the saved Task');
             return (JSON.parse(Buffer.from(row.value, 'base64').toString('utf8')) as { v: { hold?: unknown } }).v.hold;
         },
         pending: () => homes.requestsFor(pendingPath).filter(({ method }) => method === 'POST').map(({ input }) => input),
+        successorMessages: () => successorMessages,
         notices: () => homes.requestsFor(messagesPath).filter(({ method }) => method === 'POST').map(({ input }) => input),
         reflectAllowed: async () => {
             sources = { ...sources, taskItems: { ...taskItems, items: { ...taskItems.items,
@@ -217,21 +260,23 @@ it('sends one ordinary input to the lead for the 18 cleared jobs and keeps the T
 });
 
 it('keeps the Task allowed on a chat refusal and retries only the same addressed input', async () => {
-    const work = await open({ failNotice: true });
+    const work = await open({ failNotice: true, handover: true });
+    expect(await work.handOver()).toMatchObject({ ok: true, result: { status: 'applied', todo: { savedLeadSessionId: successorId } } });
     await work.allow();
     await settleNote();
     const [note] = noteActions.mock.calls[0] ?? [];
-    expect(note).toBeDefined();
+    expect(note).toMatchObject({ sessionId: successorId });
     expect(work.savedHold()).toBeUndefined();
-    expect(work.pending(), noteDeliveryDiagnostic()).toEqual([expect.objectContaining({ localId: note.localId })]);
+    expect(work.successorMessages(), noteDeliveryDiagnostic()).toEqual([expect.objectContaining({ localId: note.localId })]);
     await work.reflectAllowed();
     expect(work.screen.getTextContent()).toContain('stayInCharge.allowNoticeFailed');
-    expect(work.screen.getTextContent()).toContain('session.pendingMessages.admissionRejected.steerAccessRequired');
+    expect(work.screen.getTextContent()).toContain('session.pendingMessages.admissionRejected.unauthorized');
     work.permitNotice();
     await work.screen.pressByTestIdAsync(retryId);
     await settleNote(2);
     expect(noteActions.mock.calls).toEqual([[note], [note]]);
-    expect(work.pending(), noteDeliveryDiagnostic()).toEqual([expect.objectContaining({ localId: note.localId }), expect.objectContaining({ localId: note.localId })]);
+    expect(work.successorMessages(), noteDeliveryDiagnostic()).toEqual([expect.objectContaining({ localId: note.localId }), expect.objectContaining({ localId: note.localId })]);
+    expect(work.pending()).toEqual([]);
     expect(work.writes()).toHaveLength(1);
     expect(work.screen.findByTestId(retryId)).toBeNull();
 });
@@ -284,4 +329,17 @@ it('does not publish a notice or refusal after the Account changes during the ed
     expect(noteActions).not.toHaveBeenCalled();
     expect(work.screen.getTextContent()).not.toContain(conflict);
     expect(work.screen.findByTestId(retryId)).toBeNull();
+});
+
+it('tells the saved lead once after allowing work from the previous lead’s page', async () => {
+    const work = await open({ handover: true });
+    expect(await work.handOver()).toMatchObject({ ok: true, result: { status: 'applied', todo: { savedLeadSessionId: successorId } } });
+    expect(work.savedHold()).toBeDefined();
+
+    await work.allow();
+    await settleNote();
+    expect(work.savedHold()).toBeUndefined();
+    expect(noteActions.mock.calls, noteDeliveryDiagnostic()).toEqual([[expect.objectContaining({ sessionId: successorId })]]);
+    expect(work.successorMessages(), noteDeliveryDiagnostic()).toEqual([expect.objectContaining({ sessionId: successorId, message: 'stayInCharge.allowNotice(names=Job 0)' })]);
+    expect(work.pending()).toEqual([]);
 });

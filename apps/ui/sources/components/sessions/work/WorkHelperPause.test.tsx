@@ -27,7 +27,7 @@ beforeEach(() => {
     line.mockReset().mockResolvedValue(undefined);
     execute.mockReset().mockImplementation(async (action, { fields, localId }) => ({
         ok: true, result: action === 'session.message.send' ? { status: 'accepted', localId }
-            : { status: 'applied', ...(fields.hold === null ? { clearedHold: { at: 1, ...mine } } : {}) },
+            : { status: 'applied', todo: {}, ...(fields.hold === null ? { clearedHold: { at: 1, ...mine } } : {}) },
     }));
 });
 afterEach(async () => { await standardCleanup(); });

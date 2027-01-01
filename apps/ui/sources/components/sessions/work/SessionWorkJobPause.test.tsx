@@ -56,7 +56,7 @@ beforeEach(async () => {
         const clearedHold = input.fields.hold === null ? hold : null;
         hold = input.fields.hold && { at: 1, by: { kind: 'person', accountId: 'nora' }, ...input.fields.hold };
         changed();
-        return { ok: true, result: { status: 'applied', ...(clearedHold ? { clearedHold } : {}) } };
+        return { ok: true, result: { status: 'applied', todo: { savedLeadSessionId: 'lead' }, ...(clearedHold ? { clearedHold } : {}) } };
     });
     connection = await restoreServerAccountForTest({
         serverUrl: 'https://work-job-pause.test', serverIdentityId: 'srv_work_job_pause', accountId: 'nora',
