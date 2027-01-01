@@ -65,6 +65,26 @@ it('writes what happened with a helper into the chat with its lead, and the same
     expect(JSON.stringify(first.data)).not.toContain('Physical');
 });
 
+it('writes a line of its own for a question asked again, and for another helper, under the same number', async () => {
+    hold();
+    const held = storage.getState().sessions;
+    storage.setState({ sessions: { ...held, search: { ...held.checkout!, id: 'search' } } });
+    recordHelperWorkEvent({ kind: 'answered', sessionId: 'checkout', serverId: 'home', requestId: 'ask', requestCreatedAt: 1 });
+    recordHelperWorkEvent({ kind: 'answered', sessionId: 'checkout', serverId: 'home', requestId: 'ask', requestCreatedAt: 5 });
+    recordHelperWorkEvent({ kind: 'answered', sessionId: 'search', serverId: 'home', requestId: 'ask', requestCreatedAt: 1 });
+    await flushHookEffects();
+    expect(new Set(boundary.persist.mock.calls.map(([call]) => call.localId)).size).toBe(3);
+});
+
+it('does not say the answer to a question asked again later under the same number', async () => {
+    const again = question() as unknown as { completedRequests: { ask: Record<string, unknown> } };
+    Object.assign(again.completedRequests.ask, { createdAt: 1_700_000_060_000, completedAt: 1_700_000_070_000 });
+    hold({ agentState: again as unknown as Session['agentState'] });
+    const screen = await show({ kind: 'answered', accountId: 'sam', helpers: checkout, requestId: 'ask' });
+    expect(screen.getTextContent()).toContain('answered Checkout');
+    expect(screen.getTextContent()).not.toContain('Physical');
+});
+
 it('writes nothing for a Session without a lead', async () => {
     hold();
     recordHelperWorkEvent({ kind: 'wrote', sessionId: 'lead', serverId: 'home' });

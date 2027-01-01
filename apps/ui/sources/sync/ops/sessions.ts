@@ -1348,7 +1348,7 @@ export async function sessionRespondToUserAction(
     if (lifetime && !('disposition' in params)) {
         const kind = params.approved ? 'answered' : 'dismissed';
         fireAndForget(import('./sessions/sessionWorkEvents').then(({ recordHelperWorkEvent }) =>
-            recordHelperWorkEvent({ lifetime, kind, sessionId, requestId: params.id })), { tag: 'sessionUserAction.workEvent' });
+            recordHelperWorkEvent({ lifetime, kind, sessionId, requestId: params.id, requestCreatedAt: params.requestCreatedAt })), { tag: 'sessionUserAction.workEvent' });
     }
     const retained = readRetainedSessionAnswer(result);
     if (retained && !('disposition' in request.payload
