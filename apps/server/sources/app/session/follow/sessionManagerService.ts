@@ -35,15 +35,20 @@ export async function isSessionManagerPathSetByAnotherPersonInTx(tx: Tx, workerS
     return false;
 }
 
-/** Uses the committed Session presence verdict for the current reports-to receiver. */
-export async function readSessionManagerFinishedReceiverInTx(tx: Tx, sessionId: string) {
+async function readFinishedSessionManagerInTx(tx: Tx, sessionId: string) {
     const edge = await tx.sessionFollowEdge.findUnique({
         where: { managerSourceSessionId: sessionId, relation: 'manager' },
-        select: { destinationSession: { select: { active: true, archivedAt: true } } },
+        select: { destinationSession: { select: { id: true, active: true, archivedAt: true } } },
     });
     const manager = edge?.destinationSession;
     if (!manager) return undefined;
-    return manager.active && manager.archivedAt === null ? 'assigned' : 'offline';
+    const state = manager.active && manager.archivedAt === null ? 'assigned' : 'offline';
+    return { id: manager.id, state } as const;
+}
+
+/** Uses the committed Session presence verdict for the current reports-to receiver. */
+export async function readSessionManagerFinishedReceiverInTx(tx: Tx, sessionId: string) {
+    return (await readFinishedSessionManagerInTx(tx, sessionId))?.state;
 }
 
 /**
@@ -52,16 +57,16 @@ export async function readSessionManagerFinishedReceiverInTx(tx: Tx, sessionId: 
  * doesn't say which, so its person is told as if it were offline.
  */
 export async function readSessionManagerFinishedPersonRouteInTx(tx: Tx, sessionId: string) {
-    const receiver = await readSessionManagerFinishedReceiverInTx(tx, sessionId);
-    if (receiver !== 'assigned') return receiver;
-    const manager = await tx.session.findFirst({
-        where: { followDestinationEdges: { some: { managerSourceSessionId: sessionId, relation: 'manager' } } },
+    const receiver = await readFinishedSessionManagerInTx(tx, sessionId);
+    if (receiver?.state !== 'assigned') return receiver?.state;
+    const manager = await tx.session.findUnique({
+        where: { id: receiver.id },
         select: { id: true, accountId: true, runtimeMachineTarget: true },
     });
     const placement = manager && readRetainedSessionMachineBinding(manager);
-    if (!placement) return receiver;
+    if (!placement) return receiver.state;
     const machine = await tx.machine.findUnique({ where: { id: placement.machineId }, select: { accountId: true } });
-    return machine?.accountId === manager.accountId ? receiver : 'offline';
+    return machine?.accountId === manager.accountId ? receiver.state : 'offline';
 }
 
 export interface SessionManagerSetInput {

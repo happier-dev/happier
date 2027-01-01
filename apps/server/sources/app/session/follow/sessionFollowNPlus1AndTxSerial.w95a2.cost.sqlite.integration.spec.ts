@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { DatabaseSync } from 'node:sqlite';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { decodeBase64 } from 'privacy-kit';
 import {
     ARTIFACT_PLAIN_DATA_KEY_MARKER,
@@ -16,6 +17,7 @@ import { inTx } from '@/storage/inTx';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { readPendingFollowReceivers } from './pendingFollowReceivers';
+import { readSessionManagerFinishedPersonRouteInTx } from './sessionManagerService';
 import {
     admitSessionFollowRelationsForInputInTx,
     authorizeSessionFollowSourceKeyPreparer,
@@ -179,6 +181,58 @@ describe('W95A-2 Session Follow N+1 elimination, duplicate-read removal & tx ser
             },
         });
     }
+
+    it('resolves a finished worker through its manager edge without scanning other Sessions', async () => {
+        const owner = await createAccount();
+        const someoneElse = await createAccount();
+        const worker = await createSession(owner.id);
+        const manager = await createSession(owner.id, { active: true });
+        const readRoute = () => inTx(tx => readSessionManagerFinishedPersonRouteInTx(tx, worker.id));
+        await expect(readRoute()).resolves.toBeUndefined();
+        await db.sessionFollowEdge.create({
+            data: {
+                sourceSessionId: worker.id,
+                sourceKey: sourceKeyForSessionFollowSourceV1({ kind: 'session', sessionId: worker.id }),
+                destinationSessionId: manager.id,
+                managerSourceSessionId: worker.id,
+                relation: 'manager',
+                policyJson: '{"preset":"important"}',
+            },
+        });
+
+        const prepare = vi.spyOn(DatabaseSync.prototype, 'prepare');
+        let statements: string[];
+        try {
+            await expect(readRoute()).resolves.toBe('assigned');
+            statements = prepare.mock.calls.map(([sql]) => sql).filter(sql => /^\s*SELECT\b/i.test(sql));
+        } finally {
+            prepare.mockRestore();
+        }
+
+        const machine = await db.machine.create({ data: {
+            id: randomUUID(), accountId: someoneElse.id, installationId: randomUUID(),
+            metadata: encodePlainMachineStoredContent({}), dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
+        } });
+        await db.session.update({ where: { id: manager.id }, data: { runtimeMachineTarget: {
+            homeId: await getOrCreateServerIdentityId(), accountId: owner.id, sessionId: manager.id,
+            machineId: machine.id, installationId: machine.installationId!,
+        } } });
+        await expect(readRoute()).resolves.toBe('offline');
+        await db.machine.update({ where: { id: machine.id }, data: { accountId: owner.id } });
+        await expect(readRoute()).resolves.toBe('assigned');
+        await db.session.update({ where: { id: manager.id }, data: { archivedAt: new Date() } });
+        await expect(readRoute()).resolves.toBe('offline');
+
+        const connection = new DatabaseSync(harness.dbPath, { readOnly: true });
+        try {
+            const plan = statements.flatMap(sql => connection.prepare(`EXPLAIN QUERY PLAN ${sql}`)
+                .all(...Array.from(sql.matchAll(/\?/g), () => null)).map(row => String(row.detail)));
+            expect(plan.join('\n')).toMatch(/SEARCH .*Session.*\(id=\?\)/i);
+            expect(plan.join('\n')).not.toMatch(/\bSCAN\s+(?:main\.)?Session\b/i);
+        } finally {
+            connection.close();
+        }
+    });
 
     it('batches workflow_run audience admission in O(1) serial SQL across N=10 viewers and preserves fail-closed cross-account/non-workflow/revoked refusal', async () => {
         const owner = await createAccount();
