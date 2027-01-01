@@ -23,6 +23,7 @@ import { decodeExecutionRunResultObservation } from '@happier-dev/protocol/execu
 import { DurableWorkflowCoordinatorStore, createProductionWorkflowRunCoordinator } from './production';
 import { createActionExecutor, type ActionExecutorDeps } from '@happier-dev/protocol/actions';
 import { WorkflowActionOutputSchemasV1 } from '@happier-dev/protocol/workflows/actionsV1';
+import type { WorkflowStep } from '@happier-dev/protocol/workflows/workflowV1';
 import { classifyWorkflowAbort, workflowInvocationKey } from './coordinator';
 import { executeClaimedRun } from '../automation/automationRunExecutor';
 import { createEncryptedWorkflowRunKeyCensusFixture, createPlainWorkflowRunKeyCensusFixture, createWorkflowRunStorageTestkit } from './workflowRunStorage.testkit';
@@ -717,8 +718,8 @@ describe('durable review coordinator', () => {
   it.each(['final', 'failure', 'stop', 'restart', 'race'] as const)(
     'publishes a running result through the Account actions and settles it through the durable store (%s)', async scenario => {
       const first = { ...step, pauseForReview: false, showProvisionalResult: true, onFailure: { then: 'continue' as const } };
-      const next = { ...step, id: 'next', pauseForReview: false, input: [
-        { kind: 'result' as const, producer: { blockId: first.id, scope: { kind: 'current' as const } }, path: [], optional: true },
+      const next: WorkflowStep = { ...step, id: 'next', pauseForReview: false, input: [
+        { kind: 'result', producer: { blockId: first.id, scope: { kind: 'current' } }, path: [], optional: true },
       ] };
       const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: { agentTarget: generationAgentTarget },
         blocks: [first, next] };

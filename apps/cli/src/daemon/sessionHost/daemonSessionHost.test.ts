@@ -3601,7 +3601,7 @@ describe.skipIf(process.platform === 'win32')('daemon session host placement', (
         archivedAt: sessionId === 'session-a' ? 1 : null,
       }),
       stopReattachedSession: async (sessionId: string, tracked: TrackedSession, stoppedByPerson?: boolean) => {
-        const result = await stop(sessionId, { stoppedByPerson, expectedTrackedRunner: {
+        const result = await stop(sessionId, { ...(stoppedByPerson ? { stoppedByPerson: true } : {}), expectedTrackedRunner: {
           tracked, sessionRunnerPid: tracked.sessionRunnerPid,
           processStartTimeMs: tracked.processStartTimeMs, processCommandHash: tracked.processCommandHash,
         } });

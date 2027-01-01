@@ -15,12 +15,13 @@ const CODE = /[a-z]+_[a-z]+/u;
 describe('what a Goal says when it stays open', () => {
   const head = 'c'.repeat(40), comparisonId = 'a'.repeat(64);
   const capture = { target: { kind: 'machine', machineId: 'machine' }, input: { cwd: '/repo', comparisonId,
-    source: { kind: 'pullRequest', locator: { providerId: 'github', repository: 'acme/repo', number: 7 } } } };
-  const read = (facts: object) => (async address => ({ address, admitted: true,
-    record: { reviewId: round.reviewId, rounds: [{ ordinal: 1, state: 'completed', startedAt: 1, finishedAt: 2, reviewerIds: [], runs: [], reviewedHead: head, comparisonId, comparisonCapture: capture }] },
+    source: { kind: 'pullRequest', locator: { providerId: 'github', repository: 'acme/repo', number: 7 } } } } as const;
+  type ReviewFacts = NonNullable<Extract<Awaited<ReturnType<ReadGoalReviewRound>>, { admitted: true }>['facts']>;
+  const read = (facts: Partial<ReviewFacts>): ReadGoalReviewRound => async address => ({ address, admitted: true,
+    record: { reviewId: round.reviewId, rounds: [{ ordinal: 1, state: 'completed', reviewedHead: head, comparisonId, comparisonCapture: capture }] },
     facts: { roundOrdinal: 1, requiredRepliesSettled: true, changesRequested: false, hasOpenFinding: false, ...facts },
     subject: { source: { kind: 'pullRequest', locator: { ...capture.input.source.locator, headOid: head } } },
-  })) as unknown as ReadGoalReviewRound;
+  });
   const unread = (reason: string): ReadGoalReviewRound => async address => ({ address, admitted: false, reason });
 
   it.each([

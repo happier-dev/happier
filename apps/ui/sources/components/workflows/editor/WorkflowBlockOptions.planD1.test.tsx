@@ -118,9 +118,10 @@ describe('WorkflowBlockOptions & StepIoOutputPane Plan D/D.1 parity (group, code
             await screen.unmount();
             return shown;
         };
-        const each = (execution: 'parallel' | 'sequential', body: WorkflowBlock[]) => ({
-            kind: 'loop', id: 'each', body, repetition: { kind: 'items', execution, items: { kind: 'literal', value: [1, 2] } },
-        }) as Extract<WorkflowBlock, { kind: 'loop' }>;
+        const each = (execution: 'parallel' | 'sequential', body: WorkflowBlock[]): Extract<WorkflowBlock, { kind: 'loop' }> => ({
+            kind: 'loop', id: 'each', body,
+            repetition: { kind: 'items', execution, failurePolicy: 'fail_stop', items: { kind: 'literal', value: [1, 2] } },
+        });
         const step = stepBlock('measure');
         const command = { kind: 'action', id: 'command', actionId: 'machines.command.run', input: {} } satisfies Extract<WorkflowBlock, { kind: 'action' }>;
         const workflow = { kind: 'workflow', id: 'child', workflowRef: { kind: 'builtin', id: 'builtin:keep-going' }, input: {} } as unknown as Extract<WorkflowBlock, { kind: 'workflow' }>;
@@ -131,7 +132,7 @@ describe('WorkflowBlockOptions & StepIoOutputPane Plan D/D.1 parity (group, code
         }
         expect(await shows([command], command)).toBe(false);
         // Where it is on and does nothing, it can still be switched off.
-        const on = { ...step, oneAtATime: true };
+        const on: WorkflowStep = { ...step, oneAtATime: true };
         expect(await shows([on], on)).toBe(true);
     });
 

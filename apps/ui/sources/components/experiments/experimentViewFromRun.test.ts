@@ -200,8 +200,8 @@ function improve({
         const build = { idea: `Change ${round + 1}`, change: 'Updated checkout', lesson: 'Watch payment success', ...(report === undefined ? {} : { report }) };
         run.row('build', scope, observations ? { blockKind: 'step', result: build } : { reason: { code: 'build_failed' } }, observations ? 'completed' : 'failed');
         const measurements = await run.measurements('measure', scope, revisions[round + 1]!, observations ?? [], 'repeat-measure');
-        const result = await run.execute({ phase: 'evaluate', rule, round, baseline: await baseline, retained: await retainedMeasurements, measurements,
-            ...(observations ? { build } : {}) });
+        const result = await run.execute(WorkflowExperimentInputV1Schema.parse({ phase: 'evaluate', rule, round, baseline: await baseline, retained: await retainedMeasurements, measurements,
+            ...(observations ? { build } : {}) }));
         run.row('evaluate', scope, { result: json(result) });
         if (!result || !('outcome' in result) || !('recentLessons' in result) || !result.recentLessons || result.olderLessons === undefined) {
             throw new Error('Expected the experiment to evaluate a try');
@@ -349,8 +349,8 @@ describe('experiment Run page evidence', () => {
         const baseline = await run.measurements('baseline', [], revisions[0]!, samples(speed, 4), 'baseline-repeats');
         const scope = [at('trials', 0)];
         run.row('trials', scope, { blockKind: 'loop', frame: { ownerBlockId: 'trials', source: { kind: 'iteration', index: '0' } }, container: { kind: 'body', nextBlockOrdinal: '0' } }, 'running');
-        const rule = json(await run.execute({ phase: 'rule', ...recipe(speed, [], 1), boldness: 'big_steps', versionLimit, round: 0, misses: 0, strikes: 3 }));
-        run.row('what-counts-now', scope, { result: rule });
+        const rule = await run.execute({ phase: 'rule', ...recipe(speed, [], 1), boldness: 'big_steps', versionLimit, round: 0, misses: 0, strikes: 3 });
+        run.row('what-counts-now', scope, { result: json(rule) });
         return { ...run, scope, baseline, rule };
     }
     const idea = (name: string, group = 'Send less') => ({ name, group, reason: `Why ${name}` });
@@ -387,12 +387,13 @@ describe('experiment Run page evidence', () => {
         const { loop } = workflowExperimentCandidateBlocks;
         for (const index of [0, 1, 2]) run.row(loop, [...run.scope, at(loop, index)], { blockKind: 'loop', frame: { ownerBlockId: loop, source: { kind: 'item', index: String(index) } }, container: { kind: 'body', nextBlockOrdinal: '0' } });
         run.row(loop, run.scope, { blockKind: 'loop' });
-        const evaluated = json(await run.execute({ phase: 'evaluate', round: 0, rule, baseline: run.baseline, rankedIdeas: five,
+        const evaluated = await run.execute(WorkflowExperimentInputV1Schema.parse({ phase: 'evaluate', round: 0, rule, baseline: run.baseline, rankedIdeas: five,
             plannedVersions: five.slice(0, 3).map((item) => ({ idea: item.name })), candidates: [] }));
-        run.row('evaluate', run.scope, { result: evaluated });
+        run.row('evaluate', run.scope, { result: json(evaluated) });
         const later = [at('trials', 1)];
         run.row('trials', later, { blockKind: 'loop', frame: { ownerBlockId: 'trials', source: { kind: 'iteration', index: '1' } }, container: { kind: 'body', nextBlockOrdinal: '0' } }, 'running');
-        const followUp = json(await run.execute({ phase: 'rule', ...recipe(speed, [], 1), boldness: 'big_steps', versionLimit: 4, round: 1, misses: 0, strikes: 3, previous: evaluated }));
+        const followUp = json(await run.execute(WorkflowExperimentInputV1Schema.parse({ phase: 'rule', ...recipe(speed, [], 1),
+            boldness: 'big_steps', versionLimit: 4, round: 1, misses: 0, strikes: 3, previous: evaluated })));
         expect(followUp).toMatchObject({ versionCount: 1, collectIdeas: false });
         run.row('what-counts-now', later, { result: followUp });
         run.row('rank-ideas', later, { blockKind: 'step' }, 'skipped');

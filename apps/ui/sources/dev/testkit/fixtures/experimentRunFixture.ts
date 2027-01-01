@@ -17,7 +17,7 @@ export async function createFallenExperimentRows(runId: string, again = 2.4) {
     const opened = (row: WorkflowInvocationBindingRowV1 | undefined) => row && { row, readRun: async () => { throw new Error('Nobody asked for this Run'); } };
     const execute = async (input: unknown) => json(await executeWorkflowExperimentV1(WorkflowExperimentInputV1Schema.parse(input),
         async (address) => opened(rows.find(({ index }) => index.id === address.invocationRecordId)),
-        async (blockId) => opened(rows.findLast(({ progress }) => progress.invocationPath.blockId === blockId))) ?? null);
+        async (blockId) => opened([...rows].reverse().find(({ progress }) => progress.invocationPath.blockId === blockId))) ?? null);
     const row = (blockId: string, scope: readonly object[], { input, ...progress }: Record<string, unknown>, lifecycle: WorkflowInvocationLifecycleV1 = 'completed') => {
         const id = `${blockId}-${rows.length}`;
         const index = createWorkflowInvocationIndexFixture({ id, runId, sequence: String(rows.length), lifecycle });

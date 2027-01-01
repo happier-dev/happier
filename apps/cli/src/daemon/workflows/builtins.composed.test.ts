@@ -486,7 +486,7 @@ type Fixtures = {
   observeSessionInput?: typeof observeWorkflowSessionInputResult;
   originSessionInput?: Parameters<typeof createWorkflowSessionStepExecutor>[0]['originSessionInput'];
   onFreshSessionStart?: (launch: unknown) => void;
-  onFreshSessionCreated?: (sessionId: string, creationKey: string) => void;
+  onFreshSessionCreated?: (sessionId: string, creationKey: string, modelId: string | undefined) => void;
   machineAdmission?: ActionExecutorContext['machineAdmission'];
   workflowRunAccess?: (runId: string) => 'owner' | 'view';
   useWorkflowActionIngress?: true;
@@ -1160,7 +1160,7 @@ function harness(fixtures: Fixtures = {}) {
         expect(selection.permissionMode).toBe('read-only');
       }
       const sessionId = typeof fixtures.freshSessionId === 'function' ? fixtures.freshSessionId() : fixtures.freshSessionId!;
-      fixtures.onFreshSessionCreated?.(sessionId, creationKey);
+      fixtures.onFreshSessionCreated?.(sessionId, creationKey, selection.modelSelection?.ref.modelId);
       return { sessionId, ...selectedWorkspace };
     },
     resolveSharedRunConversation: async () => null, resolveProducerConversation: async () => null,
@@ -4124,7 +4124,11 @@ describe('built-ins through accepted materialization and native leaf adapters', 
       bypassCommandApprovals: true,
       freshSessionId: () => `careful-session-${++sessionNumber}`,
       onFreshSessionStart: () => {},
-      onFreshSessionCreated: (sessionId, creationKey) => sessionBirths.set(sessionId, { runId: activeRunId, creationKey }),
+      // The Session starts with its model; the first input doesn't repeat it.
+      onFreshSessionCreated: (sessionId, creationKey, startedModelId) => {
+        expect(startedModelId).toBe(modelId);
+        sessionBirths.set(sessionId, { runId: activeRunId, creationKey });
+      },
       onInvocationCommitted: row => {
         if (row.blockId === 'evaluate' && row.lifecycle === 'completed' && ++evaluations === 2 && restart) interruption.abort();
         if (row.blockId === 'build' && row.lifecycle === 'completed'
@@ -4149,7 +4153,6 @@ describe('built-ins through accepted materialization and native leaf adapters', 
           readSteps: async (): Promise<readonly WorkflowCoordinatorInvocation[]> => h.store.list() },
       }),
       sessionInputEnqueue: async request => {
-        expect(request.incomingResumeOptions?.modelSelection?.ref.modelId).toBe(modelId);
         prompts.set(request.sessionId, request.text);
         return { status: 'accepted', localId: `careful-input-${request.sessionId}` };
       },

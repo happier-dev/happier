@@ -997,7 +997,7 @@ describe('runSessionLoopLifecycle daemon exact-turn custody', () => {
     const stopStarted = createDeferred<void>();
     const releaseAgent = createDeferred<void>();
     let commandEnded = false;
-    let stopTurn: (() => void | Promise<void>) | undefined;
+    const controls: { stopTurn: Parameters<SessionLoopLifecycleParams['setAbortRequestedCallback']>[0] } = { stopTurn: null };
     let endSession: NonNullable<TrackedSession['hostedSession']>['end'] | undefined;
     let emit: RuntimeTurnMessageHandler | undefined;
     const runtime = base.runtime as unknown as Record<'cancelTurn' | 'subscribeRuntimeEvents', Mock>;
@@ -1023,7 +1023,7 @@ describe('runSessionLoopLifecycle daemon exact-turn custody', () => {
     const tracked: TrackedSessionMap = new Map();
     const run = () => runSessionLoopLifecycle({
       ...base, opts: { ...base.opts, startedBy: terminal ? 'terminal' : undefined },
-      setAbortRequestedCallback: callback => { stopTurn = callback; },
+      setAbortRequestedCallback: callback => { controls.stopTurn = callback; },
       deps: {
         ...base.deps,
         registerRunnerTerminationHandlersFn: options => registerRunnerTerminationHandlers({
@@ -1064,7 +1064,8 @@ describe('runSessionLoopLifecycle daemon exact-turn custody', () => {
       tracked.set(key, {
         trackingKey: key, pid, startedBy: 'daemon', happySessionId: 'session-1',
         hostedSession: {
-          hostPid: pid, end: endSession!, ended: ended.promise,
+          end: endSession!,
+          observesCommandEnd: () => true,
           observed: ended.promise.then(() => undefined),
           readReportedExit: () => undefined,
           hasReportedCommandEnd: () => commandEnded, reportHostMissing: () => {},
@@ -1082,7 +1083,7 @@ describe('runSessionLoopLifecycle daemon exact-turn custody', () => {
         requestShutdown: () => {}, onHappySessionWebhook: () => {}, controlToken: 'test-token',
       });
       onTestFinished(() => app.close());
-      const stoppingTurn = scenario === 'turn Stop just before daemon drain' ? stopTurn?.() : undefined;
+      const stoppingTurn = scenario === 'turn Stop just before daemon drain' ? controls.stopTurn?.() : undefined;
       if (stoppingTurn) await stopStarted.promise;
       if (scenario === 'credential deletion') {
         await settleConnectedServiceCredentialDeletion({
@@ -1777,12 +1778,12 @@ describe('runSessionLoopLifecycle daemon exact-turn custody', () => {
 
   // Claude and Codex say only that their turn was cancelled, never by whom.
   it.each([
-    ["a person's Stop from the Processes page, in a shared host", { stoppedByPerson: true }, false, 'user'],
-    ["a person's Stop from the Processes page, in a process of its own", {}, true, 'user'],
-    ['a restart or a cleanup', {}, false, 'providerCancelled'],
+    ["a person's Stop from the Processes page, in a shared host", { stoppedByPerson: true }, false, 'user', undefined, undefined],
+    ["a person's Stop from the Processes page, in a process of its own", {}, true, 'user', undefined, undefined],
+    ['a restart or a cleanup', {}, false, 'providerCancelled', undefined, undefined],
     ["a managing Agent's Stop of its helper", {}, false, 'providerCancelled', 'providerCancelled', 'lead-session'],
-    ['the provider says user during computer retirement', {}, false, 'providerCancelled', 'user'],
-    ["the Session's own Stop", null, false, 'user'],
+    ['the provider says user during computer retirement', {}, false, 'providerCancelled', 'user', undefined],
+    ["the Session's own Stop", null, false, 'user', undefined, undefined],
   ] as const)('records who stopped the answer: %s', async (_label, signal, toldBefore, cause, providerCause = 'providerCancelled', managerSessionId) => {
     const base = createLifecycleParams({ policyAgentId: 'codex' });
     Object.assign(base.session, { wasStoppedByPerson: () => toldBefore });

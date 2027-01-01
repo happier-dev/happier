@@ -119,7 +119,7 @@ function visitorRun(winner: Winner = 'person', environmentName = 'Shop, live') {
         const walk = outcome === 'walk' || outcome === 'clear-loss' ? compareVersions({
             partition: 'shop', testId, round, allocationRevision, readAt: nowMs, state: 'running', mode: 'concurrent',
             enrollmentStartsAt: nowMs - 3 * DAY, enrollmentEndsAt: nowMs - 2 * DAY, evidenceEndsAt: nowMs - DAY,
-            ...comparison, versions: [baseline, ...shown].map((version, index) => ({ version, share: shares[index]! * 100 })), gaps: [],
+            ...comparison, versions: [baseline, ...shown].map((version, index) => ({ version, share: shares[index]! * 100, needed: null })), gaps: [],
         }, [baseline, ...shown].map((version, index) => {
             const [assigned, sum] = walkCounts[index]!;
             return { at: nowMs - 3 * DAY, version, assigned, displayed: assigned, couldntShow: 0, waiting: 0, measures: [{ n: assigned, sum, squares: sum, missing: 0 }] };
@@ -191,7 +191,7 @@ describe('an experiment read from the rows its visitors’ rounds leave behind',
     it('keeps the versions shown before Stop even if no visitor results were counted', async () => {
         const run = visitorRun();
         const { planned } = await run.first();
-        const ids = planned.versions.map(({ id }) => id);
+        const ids: string[] = planned.versions.map(({ id }: { id: string }) => id);
         expect(ids).toHaveLength(2);
         expect(drawn(run.look().experiment).tries).toEqual([]);
 

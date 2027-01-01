@@ -10,6 +10,7 @@ import { HostedWorkerSecretPinV1Schema } from '@happier-dev/protocol/account/set
 import { ACP_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { ANALYTICS_VIEW_ACTION_IDS, ANALYTICS_VIEWS_PLUGIN_ID } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
 import { WORKFLOW_ANOMALY_BACKTEST_ACTION_ID_V1, WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { AutomationSourceSelectorIdV1Schema } from '@happier-dev/protocol/automations/automationEventJsonBoundsV1';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import type { AutomationSharedChartCheckV1 } from '@happier-dev/protocol/automations/automationApiV3';
 import { HEALTH_CHECK_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
@@ -716,8 +717,8 @@ it('tells about an event of a connected service or an MCP server, and opens that
 
     // The source is gone: the saved check still opens, says so and can be removed.
     const saved = automations.rows.get(automationId)!;
-    automations.rows.set(automationId, { ...saved, triggers: saved.triggers.map(trigger => trigger.kind !== 'pluginEvent' ? trigger : { ...trigger,
-        sourceStatus: { automationId: saved.id, triggerId: trigger.id, triggerRevision: trigger.revision, eventRef: trigger.eventRef, sourceSelectorId: trigger.sourceSelectorId,
+    automations.rows.set(automationId, { ...saved, triggers: saved.triggers.map((trigger): (typeof saved.triggers)[number] => trigger.kind !== 'pluginEvent' ? trigger : { ...trigger,
+        sourceStatus: { automationId: saved.id, triggerId: trigger.id, triggerRevision: trigger.revision, eventRef: trigger.eventRef, sourceSelectorId: AutomationSourceSelectorIdV1Schema.parse(trigger.sourceSelectorId),
             reporterMaterializationRef: watcher, reporterSourceCustody: { kind: 'development', registeredRootId: 'root' }, state: 'attention', code: 'mcp_event_source_unavailable',
             lastObservedAt: 1, lastDispositionAt: 1, nextRetryAt: null, observedCount: 1, admittedCount: 1, skippedCount: 0, revision: 1 } }) });
     await act(async () => openMonitoringMetricCheck(await readRow(), lifetime));

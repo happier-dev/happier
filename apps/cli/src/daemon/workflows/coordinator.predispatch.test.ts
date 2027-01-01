@@ -375,7 +375,7 @@ const settledRestoreRefusal = {
   },
 } satisfies ActionExecuteFailure;
 
-it.each([
+it.each<[label: string, failure: Error | ActionExecuteFailure, lifecycle?: 'outcome_uncertain' | 'failed']>([
   ['the connection closes before the reply', new Error('Connection closed before the Deploy reply')],
   ['missing effectAttempted', { ok: false, errorCode: 'native_failed', error: 'rate limited' } satisfies ActionExecuteFailure],
   ['effectAttempted true', { ok: false, errorCode: 'native_failed', error: 'rate limited', effectAttempted: true } satisfies ActionExecuteFailure],
@@ -384,7 +384,7 @@ it.each([
   ['settled missing-folder restore', settledRestoreRefusal, 'failed'],
   ['restore with no settled receipt', { ok: false, errorCode: settledRestoreRefusal.errorCode,
     error: settledRestoreRefusal.error } satisfies ActionExecuteFailure],
-] as const)('classifies the Deploy Workflow step for %s and never replays', async (_label, failure, lifecycle = 'outcome_uncertain') => {
+])('classifies the Deploy Workflow step for %s and never replays', async (_label, failure, lifecycle = 'outcome_uncertain') => {
   const machineId = 'deploy-machine';
   const input = DeploymentDeployInputV1Schema.parse({
     serverId: 'home',

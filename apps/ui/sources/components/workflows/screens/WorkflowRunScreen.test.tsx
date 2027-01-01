@@ -2872,7 +2872,11 @@ describe('WorkflowRunScreen', () => {
             expect(readContentProps()?.selectedTitle).toBe(t('tools.names.question'));
             // A phone's tray lies over the page that asks as well; a wide page asks beside its steps alone.
             await vi.waitFor(() => expect(screen.findAllByType(ExperimentQuestion)).toHaveLength(width === 390 ? 2 : 1));
-            await act(async () => { screen.findByTestId('experiment-question-step')!.findByType(ExperimentQuestion).props.onAnswer('continue'); });
+            await act(async () => {
+                const { onAnswer } = screen.findByTestId('experiment-question-step')!.findByType(ExperimentQuestion).props;
+                if (!onAnswer) throw new Error('Expected the selected question to accept an answer');
+                onAnswer('continue');
+            });
             expect(answer).toHaveBeenLastCalledWith(expect.objectContaining({ invocation: { recordId: 'ask-me-row' }, value: 'continue' }));
         } finally {
             answer.mockRestore();
