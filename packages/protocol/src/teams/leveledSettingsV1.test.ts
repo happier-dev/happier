@@ -210,11 +210,14 @@ describe('a work setting on several levels', () => {
       .toMatchObject({ value: { afterMinutes: null }, source: 'project' });
   });
 
-  it('keeps a refused Project read unknown only when that level could supply the choice', async () => {
+  it('keeps a refused Project read unknown only when that level could supply the choice of a known Team', async () => {
     const failure = { ok: false as const, effectAttempted: false, errorCode: 'permission_denied', error: 'Project read refused' };
     const { context } = await loadManagedSessionDefaultsContextV1({
-      sourceRef: { serverId: 'home', sourceId: 'source' }, memberDefaults: quiet(6),
-    }, { readSource: async () => failure });
+      sourceRef: { serverId: 'home', sourceId: 'source' }, primaryTeamId: 'team-a', memberDefaults: quiet(6),
+    }, {
+      readSource: async () => failure,
+      readTeam: async teamId => ({ id: teamId, policy: { managedDefaults: { team: quiet(9), groups: {} } } }),
+    });
     expect(resolveLeveledSettingV1({ ...context, id })).toMatchObject({
       status: 'unavailable', source: 'project', failure,
     });
