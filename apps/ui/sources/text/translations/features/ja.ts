@@ -27818,6 +27818,7 @@ const ja = translated(workflowValueReferenceTranslations.ja, {
         stoppedCountWithItems: ({ completed, total, itemsCompleted, itemsTotal }: { completed: number; total: number; itemsCompleted: number; itemsTotal: number }) => `${total} ステップ中 ${completed} 件、${itemsTotal} 項目中 ${itemsCompleted} 件が完了。`,
         notAnswered: '未回答',
         waitContinued: '続行しました',
+        messageHandedOver: 'メッセージをセッションに渡しました。回答があったかどうかは、そのセッションを開いて確認してください。',
         answeredBy: ({ name }) => `${name}が回答`,
         answeredByYou: 'あなたが回答',
         answeredByPerson: '他のユーザーが回答',

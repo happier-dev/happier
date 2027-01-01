@@ -27821,6 +27821,7 @@ const es = translated(workflowValueReferenceTranslations.es, {
         stoppedCountWithItems: ({ completed, total, itemsCompleted, itemsTotal }: { completed: number; total: number; itemsCompleted: number; itemsTotal: number }) => `${completed} de ${total} pasos y ${itemsCompleted} de ${itemsTotal} elementos terminados.`,
         notAnswered: 'Sin respuesta',
         waitContinued: 'Continuado',
+        messageHandedOver: 'El mensaje se pasó a la sesión. Abre esa sesión para ver si se respondió.',
         answeredBy: ({ name }) => `Respondido por ${name}`,
         answeredByYou: 'Respondido por ti',
         answeredByPerson: 'Respondido por otra persona',

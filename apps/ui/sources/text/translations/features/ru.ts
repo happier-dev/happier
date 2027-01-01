@@ -27921,6 +27921,7 @@ const ru = translated(workflowValueReferenceTranslations.ru, {
         setupInstallStep: ({ name, count }) => (count === 1 ? `Установить ${name}` : `Установить пакеты: ${count}`),
         notAnswered: 'Без ответа',
         waitContinued: 'Продолжено',
+        messageHandedOver: 'Сообщение передано в сеанс. Откройте этот сеанс, чтобы узнать, есть ли ответ.',
         answeredBy: ({ name }) => `Ответ от ${name}`,
         answeredByYou: 'Ваш ответ',
         answeredByPerson: 'Ответ от другого человека',

@@ -1266,6 +1266,7 @@ export const en = {
         stoppedCountWithItems: ({ completed, total, itemsCompleted, itemsTotal }: { completed: number; total: number; itemsCompleted: number; itemsTotal: number }) => `${completed} of ${total} ${total === 1 ? 'step' : 'steps'} and ${itemsCompleted} of ${itemsTotal} ${itemsTotal === 1 ? 'item' : 'items'} finished.`,
         notAnswered: 'Not answered',
         waitContinued: 'Continued',
+        messageHandedOver: 'The message was handed to the Session. Open that Session to see whether it was answered.',
         answeredBy: ({ name }: { name: string }) => `Answered by ${name}`,
         answeredByYou: 'Answered by you',
         answeredByPerson: 'Answered by another person',

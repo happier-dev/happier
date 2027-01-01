@@ -18,6 +18,12 @@ function readCheck(expect: JsonValue, check: JsonValue, locator?: JsonValue) {
   });
 }
 
+/** One message a step sent to a Session, with the receipt its Run saved. */
+function readSentMessage(reply: 'none' | 'wait', result: JsonValue) {
+  return readWorkflowActionStep({ execution: { kind: 'action', actionId: 'session.message.send', localInputId: 'send-input', actionRequestId: 'request-5',
+    input: { sessionId: 'session-1', message: 'Check the release', reply } }, result });
+}
+
 describe('what a built-in Action step was given and what came of it', () => {
   it('says what a check expected and what the page showed, and keeps everything else technical', () => {
     const reading = readCheck({ kind: 'text', match: 'equals', value: 'Paid' }, { met: false, expected: 'text equals Paid', observed: 'Pending' }, '#total');
@@ -54,6 +60,27 @@ describe('what a built-in Action step was given and what came of it', () => {
     expect(read(() => 'shop')?.inputRows.find(row => row.key === 'workspace')?.text).toBe('shop');
     expect(read()?.inputRows.find(row => row.key === 'workspace')?.text).toBe('/repo');
     expect(read()?.technicalLines.some(line => line.value === 'machine')).toBe(true);
+  });
+
+  it.each([
+    ['waits after a person’s Stop', 'none', { status: 'held', localId: 'sent-1', code: 'session_input_target_unavailable',
+      failureCause: { phase: 'session.message.send', errorClass: 'Error', errorCode: 'held_by_person', httpStatus: null } }, () => t('errors.sessionHeldByPerson')],
+    ['waits after its managing Session’s Stop', 'none', { status: 'held', localId: 'sent-1', code: 'session_input_target_unavailable',
+      failureCause: { phase: 'session.message.send', errorClass: 'Error', errorCode: 'held_by_manager', httpStatus: null } }, () => t('errors.sessionHeldByManager')],
+    ['was handed over', 'none', { status: 'accepted', localId: 'sent-1' }, () => t('workflows.run.messageHandedOver')],
+    ['was handed over while its computer was off', 'none', { status: 'accepted', localId: 'sent-1',
+      startFailure: { kind: 'launch_error', code: 'machine_offline', message: 'Machine offline' } }, () => t('workflows.run.messageHandedOver')],
+  ] as const)('says that the message a step sent %s, and keeps the receipt technical', (_case, reply, result, words) => {
+    const reading = readSentMessage(reply, result);
+    expect(reading?.result).toBe(words());
+    expect(reading?.inputRows.find(row => row.key === 'message')?.text).toBe('Check the release');
+    expect(reading?.technicalLines.some(line => line.value === 'sent-1')).toBe(true);
+    expect(reading?.technicalLines.some(line => line.value === result.status)).toBe(true);
+  });
+
+  it('keeps the reply a step waited for as its result', () => {
+    const outcome = { kind: 'answer', text: 'All green' };
+    expect(readSentMessage('wait', { status: 'replied', localId: 'sent-1', outcome })?.result).toMatchObject({ status: 'replied', outcome });
   });
 
   it('leaves a plugin Action to its own contract', () => {

@@ -27758,6 +27758,7 @@ const zhHans = translated(workflowValueReferenceTranslations.zh, {
         stoppedCountWithItems: ({ completed, total, itemsCompleted, itemsTotal }: { completed: number; total: number; itemsCompleted: number; itemsTotal: number }) => `已完成 ${completed}/${total} 个步骤和 ${itemsCompleted}/${itemsTotal} 项。`,
         notAnswered: '未回答',
         waitContinued: '已继续',
+        messageHandedOver: '消息已交给会话。打开该会话，查看是否已有回复。',
         answeredBy: ({ name }) => `由${name}回答`,
         answeredByYou: '由你回答',
         answeredByPerson: '由其他人回答',

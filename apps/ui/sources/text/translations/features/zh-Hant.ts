@@ -27779,6 +27779,7 @@ const zhHant = translated(workflowValueReferenceTranslations['zh-Hant'], {
         stoppedCountWithItems: ({ completed, total, itemsCompleted, itemsTotal }: { completed: number; total: number; itemsCompleted: number; itemsTotal: number }) => `已完成 ${completed}/${total} 個步驟和 ${itemsCompleted}/${itemsTotal} 項。`,
         notAnswered: '未回答',
         waitContinued: '已繼續',
+        messageHandedOver: '訊息已交給工作階段。開啟該工作階段，查看是否已有回覆。',
         answeredBy: ({ name }) => `由${name}回答`,
         answeredByYou: '由你回答',
         answeredByPerson: '由其他人回答',

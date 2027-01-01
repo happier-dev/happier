@@ -27910,6 +27910,7 @@ const pl = translated(workflowValueReferenceTranslations.pl, {
         setupInstallStep: ({ name, count }) => (count === 1 ? `Zainstaluj ${name}` : `Zainstaluj pakiety (${count})`),
         notAnswered: 'Bez odpowiedzi',
         waitContinued: 'Kontynuowano',
+        messageHandedOver: 'Wiadomość przekazano do sesji. Otwórz tę sesję, aby sprawdzić, czy jest odpowiedź.',
         answeredBy: ({ name }) => `Odpowiedź od: ${name}`,
         answeredByYou: 'Twoja odpowiedź',
         answeredByPerson: 'Odpowiedź innej osoby',

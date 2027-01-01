@@ -27899,6 +27899,7 @@ const ca = translated(workflowValueReferenceTranslations.ca, {
         stoppedCountWithItems: ({ completed, total, itemsCompleted, itemsTotal }: { completed: number; total: number; itemsCompleted: number; itemsTotal: number }) => `${completed} de ${total} passos i ${itemsCompleted} de ${itemsTotal} elements acabats.`,
         notAnswered: 'Sense resposta',
         waitContinued: 'Continuat',
+        messageHandedOver: 'El missatge s’ha passat a la sessió. Obre aquella sessió per veure si s’ha respost.',
         answeredBy: ({ name }) => `Respost per ${name}`,
         answeredByYou: 'Respost per tu',
         answeredByPerson: 'Respost per una altra persona',
