@@ -1,6 +1,7 @@
 import {
   MEMORY_ARCHIVE_TOPIC_TITLE_V1,
   isMemoryFactRenewableV1,
+  MEMORY_DOC_ARTIFACT_KIND_V1,
   type MemoryFactV1,
 } from '@happier-dev/protocol/prompts/library/memoryDocV1';
 import { HAPPIER_COLLECTION_RAIL_WIDTH_PX } from '@happier-dev/plugin-ui/advanced';
@@ -234,7 +235,7 @@ export const MemoryDocumentScreen = React.memo(function MemoryDocumentScreen(
       anchor: resolvePressTriggerAnchor(event),
       artifactId: props.artifactId,
       scope: documentCustody.scope,
-      kind: null,
+      kind: MEMORY_DOC_ARTIFACT_KIND_V1,
       name: view.title,
       ...(project ? { subtitle: t('memoryContext.memory.projectScope', { project: project.name }) } : {}),
     });

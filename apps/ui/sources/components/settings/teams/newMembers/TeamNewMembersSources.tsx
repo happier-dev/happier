@@ -279,7 +279,7 @@ function FirstTaskRows(props: Readonly<{
     // Attaching grants nothing: a private prompt is offered for sharing, or new members could not read it.
     const pending = shareOffers.beginAttach(ref);
     void write(target.source, { ...ref, kind: 'doc' }).then((ok) => ok && pending
-      ? pending.afterApplied({ title, kind: 'prompt_doc.v2' }) : undefined);
+      ? pending.afterApplied(title) : undefined);
   }, [picking, rows, shareOffers.beginAttach, write]);
   const issue = refusal ? presentProjectSourceIssue(refusal, props.homeName) : null;
   const chooser = onSetSuggestedTask && candidates.length > 0 ? (

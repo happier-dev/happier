@@ -2,6 +2,9 @@ import * as React from 'react';
 import { StyleSheet } from 'react-native';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { deriveArtifactPublicPageIdentityV1 } from '@happier-dev/protocol/actions/executor/workflowPublicLinkCopy';
+import { PUBLIC_PAGE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
 import type { MemoryScopeTargetV1 } from '@happier-dev/protocol/actions/executor/types';
 import {
   MEMORY_ARCHIVE_TOPIC_TITLE_V1,
@@ -52,6 +55,7 @@ import {
   waitForHomeGovernance,
 } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { ACCOUNT_TOKEN_FOR_TESTS_EXPIRES_AT_SECONDS, createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createPlainProjectAccountRowListFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 import { createSessionMetadataHttpBoundary } from '@/dev/testkit/harness/sessionMetadataHttpBoundary';
@@ -109,7 +113,7 @@ vi.mock('@/components/ui/popover', async original => {
 vi.mock('@/modal', async () => {
   const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
   // The forget/Undo cases explicitly accept the canonical destructive-action dialog.
-  return createModalModuleMock({ confirmResult: true }).module;
+  return createModalModuleMock({ confirmResult: true, renderCustomModals: true }).module;
 });
 
 vi.mock('socket.io-client', async (importOriginal) =>
@@ -154,7 +158,8 @@ const { SessionContextSection } =
 const { readSessionOwnerMetadataView } = await import('@/sync/domains/session/readSessionOwnerMetadataView');
 const { useSessionContextLayers } =
   await import('@/components/sessions/work/context/useSessionContextLayers');
-const { Modal } = await import('@/modal');
+const { Modal, ModalProvider } = await import('@/modal');
+const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
 const baseline = storage.getState();
 let serverId: string;
 let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | null =
@@ -521,6 +526,55 @@ async function readMemory(ref: PromptDocArtifactRefV1, topic?: string) {
   if (!result.ok) throw new Error(result.error);
   return MemoryDocReadResultV1Schema.parse(result.result);
 }
+
+it.each([false, true])('shows the saved public Memory copy in Share (expired: %s)', async (expired) => {
+  const ref = await seedDocument({ v: 1, index: [fact('one', 'A saved fact.')], topics: [] });
+  const { artifactId: copyId } = deriveArtifactPublicPageIdentityV1('account-a', ref.artifactId);
+  const boundary = homes.artifacts(serverId);
+  const sourceRow = boundary.read(ref.artifactId);
+  if (!sourceRow) throw new Error('Expected the saved Memory document');
+  boundary.replaceStoredRow({
+    ...sourceRow,
+    id: copyId,
+    kind: 'other',
+    kindHint: PUBLIC_PAGE_ARTIFACT_KIND_V1,
+    header: encodePlainArtifactStoredContent({ kind: PUBLIC_PAGE_ARTIFACT_KIND_V1, v: 1, title: 'Account memory' }),
+  });
+  const now = Date.now();
+  homes.answer(serverId, '/v1/public-shares?' + new URLSearchParams({ subjectKind: 'artifact', subjectId: copyId }), {
+    body: { publicShares: [{
+      id: 'memory-public-link', subject: { kind: 'artifact', id: copyId },
+      expiresAt: expired ? now - 1 : null, maxUses: null, useCount: 0,
+      isConsentRequired: false, networkOff: false, createdAt: now - 100, updatedAt: now - 100,
+      keyDerivation: 'fragment_v1',
+    }] },
+  });
+  const features = createRootLayoutFeaturesResponse();
+  expect(tryWriteServerEnabledBitInPlace(features, 'sharing.public', true)).toBe(true);
+  primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
+
+  if (!connection) throw new Error('Expected the Memory Home connection fixture');
+  const screen = await renderScreen(
+    <InjectedAuthProvider credentials={connection.credentials}>
+      <MemoryDocumentScreen artifactId={ref.artifactId} serverId={serverId} />
+      <ModalProvider />
+    </InjectedAuthProvider>,
+  );
+  try {
+    await settled(() => expect(screen.findByTestId('memory-document.share')).not.toBeNull());
+    await screen.pressByTestIdAsync('memory-document.share');
+    await settled(() => expect(screen.findByTestId('document-share-public-link')).not.toBeNull());
+    if (expired) {
+      await settled(() => expect(screen.getTextContent()).toContain('approvals.status.expired'));
+    } else {
+      await screen.pressByTestIdAsync('document-share-public-link');
+      await settled(() => expect(screen.findByTestId('document-share-public-link-refresh-workflow')).not.toBeNull());
+      expect(screen.getTextContent()).not.toContain('shareSheet.publicLink.latestOnOpen');
+    }
+  } finally {
+    await screen.unmount();
+  }
+});
 
 it('restores the Memory rail width beside an admitted fact', async () => {
   if (!connection)

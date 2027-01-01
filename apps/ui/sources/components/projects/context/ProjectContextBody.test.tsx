@@ -701,9 +701,14 @@ describe('ProjectContextBody', () => {
             expect(screen.findByTestId('project-context.shareOffer')).toBeNull();
         });
 
-        it('offers sharing for a confirmed private owned Doc whose picker catalog had only its header', async () => {
+        it('opens Share for a newly attached private Doc using its loaded kind', async () => {
             const { screen } = await attachOwnedDocument({ headerOnly: true });
-            await settled(() => expect(screen.findByTestId('project-context.shareOffer')).toBeTruthy());
+            const { Modal } = await import('@/modal');
+            await settled(() => expect(screen.findByTestId('project-context.shareOffer.action')).toBeTruthy());
+            await screen.pressByTestIdAsync('project-context.shareOffer.action');
+            expect(Modal.show).toHaveBeenLastCalledWith(expect.objectContaining({
+                props: expect.objectContaining({ artifactId: 'audience-doc', kind: 'prompt_doc.v2' }),
+            }));
         });
 
         it('takes a readable document out at once and Undo puts it back where it was, while an unreadable one is asked about', async () => {

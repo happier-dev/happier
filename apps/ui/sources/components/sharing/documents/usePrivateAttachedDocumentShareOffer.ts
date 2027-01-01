@@ -2,6 +2,7 @@ import * as React from 'react';
 import type { PromptArtifactRefV1 } from '@happier-dev/protocol/prompts/library/promptArtifactRefsV1';
 
 import { createArtifactActionsClient } from '@/components/artifacts/artifactActionsClient';
+import { promptStackArtifactPresentation } from '@/components/settings/prompts/stacks/promptStackDocumentChoices';
 import { showDocumentShareSheet } from '@/components/sharing/documents/showDocumentShareSheet';
 import type { ShareSheetAnchor } from '@/components/sharing/presentShareSheet';
 import { readArtifactAudience } from '@/sync/domains/artifacts/artifactAudience';
@@ -29,9 +30,7 @@ type HeldOffer = PrivateDocumentShareOffer &
 /** One attach about to run: captured before the writer, so the audience read belongs to the same Account. */
 export type PrivateDocumentAttach = Readonly<{
   /** Call once the host's own writer applied the attachment. */
-  afterApplied: (
-    document: Readonly<{ title: string; kind: string | null }>,
-  ) => Promise<void>;
+  afterApplied: (title: string) => Promise<void>;
 }>;
 
 /**
@@ -88,7 +87,7 @@ export function usePrivateAttachedDocumentShareOffer(
           : null;
       if (!lifetime || !client) return null;
       return {
-        afterApplied: async (document) => {
+        afterApplied: async (title) => {
           if (!lifetime.isCurrent()) return;
           const artifact = getStorage().getState().artifacts[ref.artifactId];
           if (
@@ -118,8 +117,8 @@ export function usePrivateAttachedDocumentShareOffer(
           if (isCurrent() && audience?.shared === false) {
             setHeld({
               artifactId: ref.artifactId,
-              kind: document.kind,
-              title: document.title,
+              kind: promptStackArtifactPresentation(artifact.rawHeader ?? artifact.header).headerKind,
+              title,
               serverId,
               hostKey,
               isCurrent,

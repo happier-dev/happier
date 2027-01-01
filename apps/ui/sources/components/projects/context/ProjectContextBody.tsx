@@ -138,12 +138,12 @@ export const ProjectContextBody = React.memo(function ProjectContextBody(
           .then(async (outcome) => {
             if (outcome === 'conflict' || outcome === 'refused') setRefusal(outcome);
             if (outcome !== 'applied' || !teamName || !pending) return;
-            await pending.afterApplied({ title, kind: presentations(entry).headerKind });
+            await pending.afterApplied(title);
           }),
         { tag: 'ProjectContext.attachShared' },
       );
     },
-    [presentations, personal, settle, shareOffers.beginAttach, shared, teamName],
+    [personal, settle, shareOffers.beginAttach, shared, teamName],
   );
 
   const openShare = shareOffers.open;
