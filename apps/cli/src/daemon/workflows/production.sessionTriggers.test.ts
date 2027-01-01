@@ -1396,7 +1396,8 @@ describe('scoped workflow claim admission', () => {
       });
     });
     const adapter = createGithubRestAdapter({ fetcher, resolveToken: async () => ({ kind: 'available', token: 'fixture' }) });
-    const admittedSha = state === 'merged fork' ? mergeCommitSha : state === 'checks fork' ? checks?.headSha : undefined;
+    const admittedSha = state === 'merged fork' ? mergeCommitSha
+      : state === 'checks fork' || state === 'checks unavailable' ? checks?.headSha : undefined;
     const workspace = vi.fn<typeof prepareWorkflowAcceptedWorkspaceTarget>(async () => admittedSha
       ? { ok: true, workspaceTarget: { project } } : { ok: false, code: 'workspace_unavailable' });
     const toProvider = (repository: { deployment: string; repository: string }) => ScmHostingProviderRefSchema.parse({
