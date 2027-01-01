@@ -341,6 +341,29 @@ it('gives a native Details the whole page beside a vacant rail', async () => {
     expect(parseFloat(column.style.width || getComputedStyle(column).width)).toBe(680);
 });
 
+it('fills the pane beside another list with the open item alone, without a second list, card or rail', async () => {
+    const { container, root } = mountRoot();
+    const { HappierListDetailLayout } = await import('@happier-dev/plugin-ui/presentation');
+    await act(async () => root.render(
+        <HappierListDetailLayout testID="inbox" list={<div />} detail={
+            <PaneColumnsHost testID="item-page" main={<div data-testid="page-list" />} destinationOwnsDetails detailsHostPluginNavigation
+                detailsPane={<input data-testid="item" />} actionRail={<button data-testid="page-rail" />} />
+        } />,
+    ));
+    const layOut = async (id: string, width: number) => {
+        const host = container.querySelector(`[data-testid="${id}"]`) as HTMLElement & {
+            __reactLayoutHandler: (event: { nativeEvent: { layout: { width: number; height: number } } }) => void;
+        };
+        await act(async () => host.__reactLayoutHandler({ nativeEvent: { layout: { width, height: viewport.height } } }));
+    };
+    await layOut('inbox', 1112);
+    await layOut('item-page', 440);
+    const column = container.querySelector('[data-testid="item"]')!.closest<HTMLElement>('[data-testid^="multi-pane-details-"]')!;
+    expect(column.dataset.testid).toBe('multi-pane-details-docked');
+    expect(parseFloat(column.style.width || getComputedStyle(column).width)).toBe(440);
+    expect(container.querySelector('[data-testid="page-rail"]')).toBeNull();
+});
+
 // Owner 2026-11-11 (desktop #25a): the right rail stands on the chrome coat like the app rail, never on a content plate.
 it('backs an in-page action rail with the chrome coat, not a content plate', async () => {
     const { root } = mountRoot();
