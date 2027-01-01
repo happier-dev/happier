@@ -339,6 +339,24 @@ it.each([['running', 'app-map:making'], ['failed', 'app-map:proposal']] as const
     await screen.unmount();
 }, 30_000);
 
+it('shows a feature the tester never reached as its picture in the project’s map', async () => {
+    const reviewId = 'chosen-features';
+    const { artifacts, render, scope } = await home(reviewId);
+    filesystem.files.set('invite.md', writeAppFeaturePageV1({ ...INVITE, picture: { file: 'invite.png', date: '2026-12-31' } }));
+    const round = roundOf('completed');
+    const tryIt = { ...report, steps: report.steps.filter(step => step.scenarioId === 'sale'),
+        scenarios: [SALE, INVITE].map(({ name, title }) => ({ scenarioId: name, title, reason: 'Uses the changed list' })) };
+    const artifact = { id: reviewId, sourceServerId: scope.serverId, title: 'Ledger', isDecrypted: true, header: { kind: 'review.v1' as const, v: 1 as const, reviewId, title: 'Ledger' },
+        body: JSON.stringify({ v: 1, rounds: [{ ...round, reviewerOutcomes: [{ reviewerId: 'qa', outcome: 'completed', tryIt }] }] }), ownerAccountId: 'alice', access: 'owner' as const, storageMode: 'plain' as const, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
+    artifacts.replaceStoredRow(createPlainArtifactHttpFixture(artifact as never, 'alice'));
+    const screen = await render(<ReviewDetailHost artifact={artifact as never} bodyState="ready" onRetry={() => {}} />);
+    await vi.waitFor(() => expect(screen.findHostByTestId('review-detail:tab:qa'), screen.getTextContent()).not.toBeNull(), { timeout: 10_000 });
+    await screen.pressByTestIdAsync('review-detail:tab:qa');
+    await vi.waitFor(() => expect(screen.findHostByTestId('review-try-it:feature:invite')?.findAll(node => node.props?.source?.uri === 'project:.happier/app/invite.png').length, screen.getTextContent())
+        .toBeGreaterThan(0), { timeout: 10_000 });
+    await screen.unmount();
+}, 30_000);
+
 type MachineRpc = NonNullable<NonNullable<Parameters<typeof createSessionFilesViewFixture>[0]>['rpc']>;
 const MAIN = 'b'.repeat(40);
 const MADE = 'c'.repeat(40);

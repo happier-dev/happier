@@ -10,6 +10,7 @@ import { readReviewAppMap, type ReviewAppFeaturePage } from './readReviewAppMap'
 import { readReviewStartDetachedProject, type ReviewStartProjectSubject } from './useReviewCreationAudience';
 import { readReviewComparisonNames, type ReviewStartComparison } from './readReviewComparisonNames';
 import { suggestReviewFeatures, type ReviewStartChosenFeature } from './suggestReviewFeatures';
+import { readTryItFeaturePageFace, type TryItFeatureFace } from '../tryIt/ReviewTryItFeatures';
 
 export type ReviewStartFeatures = Readonly<{
     pages: readonly ReviewAppFeaturePage[];
@@ -17,6 +18,8 @@ export type ReviewStartFeatures = Readonly<{
     add(name: string): void;
     remove(name: string): void;
     suggesting: boolean;
+    /** What stands for a page of the map: its own picture, or when it works. */
+    faceOf(name: string): TryItFeatureFace | null;
 }>;
 
 type Checkout = Readonly<{ account: ServerAccountScopeLifetime; workspaceId: string; machineId: string; rootPath: string }>;
@@ -132,6 +135,9 @@ export function useReviewStartFeatures({
         return () => { controller.abort(); stopWatching(); retirement.dispose(); };
     }, [comparison, current, presentation, sessionId, visible]);
 
+    const faces = React.useMemo(() => new Map(current?.pages.map(page => [page.name, readTryItFeaturePageFace(page,
+        { serverId: current.account.scope.serverId, machineId: current.machineId, rootPath: current.rootPath })])), [current]);
+    const faceOf = React.useCallback((name: string) => faces.get(name) ?? null, [faces]);
     const displayed = visible && suggestion?.map === current && suggestion?.comparison === comparison ? suggestion : undefined;
     const held = current && selection && isSameCheckout(selection.checkout, current) ? selection.chosen : undefined;
     const chosen = React.useMemo(() => (held ?? displayed?.chosen ?? EMPTY_CHOSEN).flatMap(feature => {
@@ -163,5 +169,5 @@ export function useReviewStartFeatures({
     const remove = (name: string) => changeSelection(features => features.some(feature => feature.name === name)
         ? features.filter(feature => feature.name !== name)
         : features);
-    return { pages, chosen, add, remove, finish, suggesting: held === undefined && displayed !== undefined && displayed.chosen === undefined };
+    return { pages, chosen, add, remove, finish, faceOf, suggesting: held === undefined && displayed !== undefined && displayed.chosen === undefined };
 }

@@ -192,6 +192,7 @@ const SPECIMEN_FEATURE_PAGES = [
   { name: 'budget', title: 'Set a budget', worksWhen: 'The category says how much is left of the new amount.' },
   { name: 'signin', title: 'Sign in', worksWhen: 'You type your email and password, and your payments open.' },
 ].map(page => ({ ...page, way: [], tests: [] }));
+const specimenFeatureFace = (name: string) => FEATURE_PAGES.get(name) ?? SPECIMEN_FEATURE_PAGES.find(page => page.name === name) ?? null;
 const SPECIMEN_SUGGESTED = [
   { name: 'filter', title: 'Keep a filter', reason: 'This change is about it' },
   { name: 'find', title: 'Find a payment', reason: 'Uses the same list' },
@@ -464,8 +465,8 @@ function SpecimenSheet(props: CustomModalInjectedProps & Readonly<{ scene: strin
               const { signIn: _previous, ...tryIt } = value.tryIt;
               return { ...value, tryIt: profileId ? { ...tryIt, signIn: { profileId } } : tryIt };
             })} />
-            {FEATURE_SCENES.includes(scene) ? <ReviewStartFeaturePicker testID="review-start-features" pictures={FEATURE_PAGES} features={{
-              pages: SPECIMEN_FEATURE_PAGES, chosen, suggesting: scene === 'qa-map-change-suggesting' && chosen.length === 0,
+            {FEATURE_SCENES.includes(scene) ? <ReviewStartFeaturePicker testID="review-start-features" features={{
+              pages: SPECIMEN_FEATURE_PAGES, chosen, faceOf: specimenFeatureFace, suggesting: scene === 'qa-map-change-suggesting' && chosen.length === 0,
               add: name => setChosen(before => [...before, { name, title: SPECIMEN_FEATURE_PAGES.find(page => page.name === name)!.title, reason: 'added_by_person' }]),
               remove: name => setChosen(before => before.filter(feature => feature.name !== name)) }} /> : null}</> : undefined}
           transcriptAvailable

@@ -2,9 +2,12 @@ import * as React from 'react';
 import { Image, View, type LayoutChangeEvent } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
+import { APP_FEATURE_PAGE_FOLDER } from '@happier-dev/protocol/qa/appFeaturePageV1';
 
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
+import { useFilePreviewSource, type FilePreviewSource } from '@/components/ui/media/useFilePreviewSource';
 import { Text } from '@/components/ui/text/Text';
+import type { WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
 import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { asSentence } from '@/utils/text/asSentence';
@@ -19,9 +22,18 @@ const NARROW_WIDTH = 560;
 const ROW_PADDING = 8;
 
 /** How a feature looks: what the tester saw of it, else its page in the app's map; `worksWhen` stands where there is no picture. */
-export type TryItFeatureFace = Readonly<{ uri?: string; worksWhen?: string }>;
+export type TryItFeatureFace = Readonly<{ uri?: string; source?: FilePreviewSource; worksWhen?: string }>;
 /** What the app's map has of the chosen features, by their id. */
 export type TryItFeaturePages = ReadonlyMap<string, TryItFeatureFace>;
+
+/** A page of the app's map as its own picture in the project; one without a picture says when it works. */
+export function readTryItFeaturePageFace(page: Readonly<{ picture?: Readonly<{ file: string }>; worksWhen?: string }>, project: WorkspaceScopeBase | null): TryItFeatureFace | null {
+  const source: FilePreviewSource | undefined = page.picture && project
+    ? { kind: 'workspace', scope: project, filePath: `${APP_FEATURE_PAGE_FOLDER}/${page.picture.file}` } : undefined;
+  return source || page.worksWhen ? { ...(source ? { source } : {}), ...(page.worksWhen ? { worksWhen: page.worksWhen } : {}) } : null;
+}
+
+const NO_SOURCE: FilePreviewSource = { kind: 'uri', uri: '' };
 
 export type TryItFeatureCard = Readonly<{
   id: string;
@@ -99,13 +111,17 @@ const FeatureCard = React.memo(function FeatureCard(props: Readonly<{
 
 /** Lab `qm-p`, `qm-wd`. The name beside it says what it shows. */
 export function FeaturePicture(props: Readonly<{ face: TryItFeatureFace | null; width: number | null; small: boolean; dimmed: boolean;
-  /** Words of the small size in a frame of the large shape. */ words?: 'small' }>) {
+  /** Words of the small size in a frame of the large shape, and how many lines of them fit under what lies over it. */ words?: 'small'; lines?: number }>) {
   const { face, small, width } = props;
+  const preview = useFilePreviewSource({ enabled: face?.source !== undefined, source: face?.source ?? NO_SOURCE });
+  const uri = face?.uri ?? (face?.source && preview.status === 'loaded' ? preview.uri : null);
+  // Its words don't stand in for a picture that is still on its way.
+  const worksWhen = face?.source && preview.status !== 'error' ? undefined : face?.worksWhen;
   const smallWords = small || props.words === 'small';
   return <View style={[styles.picture, small ? styles.pictureSmall : null, width === null ? null : { width, flexShrink: 0 }, props.dimmed ? styles.dimmed : null]}>
     <View style={[StyleSheet.absoluteFill, styles.wash]} />
-    {face?.uri ? <Image source={{ uri: face.uri }} style={StyleSheet.absoluteFill} resizeMode="cover" accessible={false} />
-      : face?.worksWhen ? <View style={styles.worksWhenFrame}><Text variant={smallWords ? 'meta' : 'title'} emphasis="medium" numberOfLines={smallWords ? 3 : 5} style={[styles.worksWhen, smallWords ? styles.worksWhenSmall : null]}>{face.worksWhen}</Text></View> : null}
+    {uri ? <Image source={{ uri }} style={StyleSheet.absoluteFill} resizeMode="cover" accessible={false} />
+      : worksWhen ? <View style={styles.worksWhenFrame}><Text variant={smallWords ? 'meta' : 'title'} emphasis="medium" numberOfLines={props.lines ?? (smallWords ? 3 : 5)} style={[styles.worksWhen, smallWords ? styles.worksWhenSmall : null]}>{worksWhen}</Text></View> : null}
     <View style={[StyleSheet.absoluteFill, styles.edge, small ? styles.pictureSmall : null]} />
   </View>;
 }

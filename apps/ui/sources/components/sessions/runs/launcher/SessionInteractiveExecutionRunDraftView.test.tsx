@@ -5660,7 +5660,8 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
     });
     async function featureSuggestionFixture(empty = false) {
         const { ReviewStartBody } = await import('./ReviewStartBody');
-        const pages = ['basket', 'receipt', 'export', 'search'].map(name => ({ name, title: name.toUpperCase(), way: [], tests: [] }));
+        const pages = ['basket', 'receipt', 'export', 'search'].map(name => ({ name, title: name.toUpperCase(), way: [], tests: [],
+            ...(name === 'basket' ? { picture: { file: 'basket.png' } } : {}) }));
         const inputs: unknown[] = [];
         const stopped: unknown[] = [];
         let changedFile = 'src/basket.ts';
@@ -5751,6 +5752,10 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
                 input: { pages: fixture.pages.map(({ name, title }) => ({ name, title })), changedFiles: ['src/basket.ts'] } }),
         })]);
         expect(fixture.inputs[0]).not.toHaveProperty('backendTarget');
+        // The page's own picture is read from the chosen project; a page without one has nothing of the kind.
+        expect(fixture.selection().faceOf('basket')).toEqual({ source: { kind: 'workspace', filePath: '.happier/app/basket.png',
+            scope: { serverId, machineId: 'machine_1', rootPath: '/repo' } } });
+        expect(fixture.selection().faceOf('receipt')).toBeNull();
         await fixture.close();
         await fixture.open();
         await waitFor(() => expect(fixture.selection().chosen.map(feature => feature.name)).toEqual(['basket', 'receipt', 'export']));

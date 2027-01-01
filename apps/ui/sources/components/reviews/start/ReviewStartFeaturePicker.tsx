@@ -4,7 +4,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierPressable, type HappierFocusable } from '@happier-dev/plugin-ui/presentation';
 import { HAPPIER_POINTER_MINIMUM_INTERACTIVE_TARGET_SIZE } from '@happier-dev/plugin-ui/environment';
 
-import { FeaturePicture, describeTryItFeatureReason, type TryItFeaturePages } from '@/components/reviews/tryIt/ReviewTryItFeatures';
+import { FeaturePicture, describeTryItFeatureReason } from '@/components/reviews/tryIt/ReviewTryItFeatures';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
@@ -14,7 +14,6 @@ import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
 
 import { ReviewLabel } from '../ReviewLabel';
-import type { ReviewAppFeaturePage } from './readReviewAppMap';
 import type { ReviewStartFeatures } from './useReviewStartFeatures';
 
 const REMOVE_SIZE = 24;
@@ -27,12 +26,10 @@ const REMOVE_INSET = 6;
 export const ReviewStartFeaturePicker = React.memo(function ReviewStartFeaturePicker(props: Readonly<{
   testID: string;
   features: ReviewStartFeatures;
-  /** The pages' own pictures, by page name; a page without one says when it works. */
-  pictures?: TryItFeaturePages;
   disabled?: boolean;
 }>) {
-  const { disabled, features, pictures, testID } = props;
-  const { add, chosen, pages, remove, suggesting } = features;
+  const { disabled, features, testID } = props;
+  const { add, chosen, faceOf, pages, remove, suggesting } = features;
   const { theme } = useUnistyles();
   const phone = useDeviceType() === 'phone';
   const [adding, setAdding] = React.useState(false);
@@ -54,8 +51,6 @@ export const ReviewStartFeaturePicker = React.memo(function ReviewStartFeaturePi
   if (pages.length === 0) return null;
 
   const left = pages.filter(page => !chosen.some(feature => feature.name === page.name));
-  const faceOf = (page: ReviewAppFeaturePage | undefined) => page
-    ? pictures?.get(page.name) ?? (page.worksWhen ? { worksWhen: page.worksWhen } : null) : null;
   const focusRing = (focused: boolean) => focusRingStyle({ focused, color: theme.colors.border.focus });
   const cell = phone ? styles.half : styles.quarter;
   return <View testID={testID} style={styles.section}>
@@ -67,7 +62,7 @@ export const ReviewStartFeaturePicker = React.memo(function ReviewStartFeaturePi
     <View style={[styles.grid, phone ? styles.gridPhone : null]}>
       {chosen.map((feature, index) => <View key={feature.name} testID={`${testID}:chosen:${feature.name}`} style={[styles.cell, cell]}>
         <View>
-          <FeaturePicture face={faceOf(pages.find(page => page.name === feature.name))} width={null} small={false} words="small" dimmed={false} />
+          <FeaturePicture face={faceOf(feature.name)} width={null} small={false} words="small" lines={phone ? undefined : 2} dimmed={false} />
           <HappierPressable testID={`${testID}:remove:${feature.name}`} accessibilityRole="button" disabled={disabled}
             accessibilityLabel={t('reviewWalkthrough.start.tryIt.leaveOutFeature', { title: feature.title })}
             controlRef={index === 0 ? node => { firstRemove.current = node; } : undefined}
@@ -98,7 +93,7 @@ export const ReviewStartFeaturePicker = React.memo(function ReviewStartFeaturePi
             accessibilityLabel={t('reviewWalkthrough.start.tryIt.addFeature', { title: page.title })}
             onPress={() => { focusAfter.current = 'add'; setAdding(false); add(page.name); }}
             style={state => [styles.restItem, state.pressed ? styles.pressed : null, focusRing(state.focused)]}>
-            <FeaturePicture face={faceOf(page)} width={null} small={false} words="small" dimmed={false} />
+            <FeaturePicture face={faceOf(page.name)} width={null} small={false} words="small" dimmed={false} />
             <Text variant="meta" emphasis="medium" style={styles.restTitle}>{page.title}</Text>
           </HappierPressable>
         </View>)}

@@ -175,6 +175,7 @@ import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server
 import { readReviewNextCode } from './useReviewCheckout';
 import { ReviewTryItShortcuts } from '../tryIt/ReviewTryItShortcuts';
 import { readFindingTryItSteps, saysWhatWasTried, useReviewTryIt } from '../tryIt/useReviewTryIt';
+import { useTryItFeaturePages } from '../tryIt/useTryItFeaturePages';
 import { ReviewTryItAdded } from '../tryIt/ReviewTryItAdded';
 import { ReviewTryItChosen } from '../tryIt/ReviewTryItChosen';
 import { useAddedTryItExpectations, type RunningTester } from '../tryIt/useAddedTryItExpectations';
@@ -1125,6 +1126,8 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   if (props.oneByOne && !isDocumentReview && openedWalk !== selectionKey && comments.status === 'loaded' && !comments.cursor) setOpenedWalk(selectionKey);
   const findingById = React.useMemo(() => new Map(findings.rows.map(row => [row.rowId, row])), [findings.rows]);
   const tryIt = useReviewTryIt({ outcomes: round?.reviewerOutcomes, reviewers: selectedRoundProjection?.reviewers, rows: findings.rows, commentById });
+  const featurePages = useTryItFeaturePages({ lifetime: binding,
+    sessionId: presented && activeTab === 'qa' && tryIt.features.length > 0 ? tryIt.testers.find(({ report }) => report.sourceTurn)?.report.sourceTurn?.sessionId ?? null : null });
   const findingChecks = countedRounds.find(item => item.ordinal === round?.ordinal)?.findingChecks;
   // A read that changes one finding leaves the other rows' checks, and so those rows, as they were.
   const previousChecks = React.useRef<ReadonlyMap<string, ReviewFindingCheckView | null>>(new Map());
@@ -2098,7 +2101,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
         onOpenApproval={() => router.push(`/inbox/approvals/${encodeURIComponent(compareApprovalId)}?serverId=${encodeURIComponent(scope.serverId)}`)} /> : null}
       {activeTab === 'qa' ? <ReviewTryItAdded key={`added:${selectedRound}`} added={addedTryIt} /> : null}
       {activeTab === 'qa' && hasTester && round ? <React.Suspense fallback={<ReviewFindingsLoading />}>
-        <ReviewTryItReport key={round.ordinal} title={record.title || t('detailsSurface.review.title')} testers={tryIt.testers} features={tryIt.features} findings={tryIt.findings}
+        <ReviewTryItReport key={round.ordinal} title={record.title || t('detailsSurface.review.title')} testers={tryIt.testers} features={tryIt.features} featurePages={featurePages} findings={tryIt.findings}
           focus={focusedStep?.roundOrdinal === round.ordinal ? focusedStep : null} isActive={presented} lifetime={binding} code={tryItCode} rounds={tryItRounds} again={tryItAgain} compare={tryItCompare} opensCompare={props.comparing} linkTo={linkToTryItStep}
           onDecide={findings.onDecide} onOpenFinding={openTryItFinding} onClose={closeTryIt}
           onKeepTest={binding ? keepTest : undefined} onKeepAll={binding ? keepAllTests : undefined} howToTry={howToTry} />

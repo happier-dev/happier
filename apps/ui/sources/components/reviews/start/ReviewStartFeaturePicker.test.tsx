@@ -15,12 +15,13 @@ vi.mock('react-native', async () =>
 const PAGES = [['filter', 'Keep a filter'], ['find', 'Find a payment'], ['export', 'Take a month as a file']]
   .map(([name, title]) => ({ name: name!, title: title!, way: [], tests: [] }));
 
-function Harness(props: Readonly<{ initial: ReviewStartFeatures['chosen']; pages?: ReviewStartFeatures['pages']; suggesting?: boolean }>) {
+function Harness(props: Readonly<{ initial: ReviewStartFeatures['chosen']; pages?: ReviewStartFeatures['pages']; suggesting?: boolean; faceOf?: ReviewStartFeatures['faceOf'] }>) {
   const [chosen, setChosen] = React.useState(props.initial);
   const pages = props.pages ?? PAGES;
   return <ReviewStartFeaturePicker testID="features" features={{ pages, chosen, suggesting: props.suggesting ?? false,
     add: name => setChosen(before => [...before, { name, title: pages.find(page => page.name === name)!.title, reason: 'added_by_person' }]),
-    remove: name => setChosen(before => before.filter(feature => feature.name !== name)) }} />;
+    remove: name => setChosen(before => before.filter(feature => feature.name !== name)),
+    faceOf: props.faceOf ?? (() => null) }} />;
 }
 
 it('leaves one out and takes another from the rest of the map, each control named after its feature', async () => {
@@ -43,6 +44,17 @@ it('leaves one out and takes another from the rest of the map, each control name
   expect(screen.findByTestId('features:chosen:filter')).toBeNull();
   await screen.pressByTestIdAsync('features:more');
   expect(screen.findByTestId('features:add:filter')).not.toBeNull();
+});
+
+it('shows a feature as its own picture, and says when it works only where there is none', async () => {
+  const uri = 'data:image/png;base64,iVBORw0KGgo=';
+  const screen = await renderScreen(<Harness initial={PAGES.slice(0, 2).map(({ name, title }) => ({ name, title, reason: 'Uses the same list' }))}
+    faceOf={name => name === 'filter' ? { source: { kind: 'uri', uri }, worksWhen: 'The filter is still there' } : { worksWhen: 'The payment is in the list' }} />);
+  const pictures = (testID: string) => screen.findByTestId(testID)!.findAll(node => node.props?.source?.uri === uri);
+  await vi.waitFor(() => expect(pictures('features:chosen:filter')).not.toHaveLength(0));
+  expect(pictures('features:chosen:find')).toHaveLength(0);
+  expect(screen.getTextContent()).toContain('The payment is in the list');
+  expect(screen.getTextContent()).not.toContain('The filter is still there');
 });
 
 it('offers nothing more once every feature is chosen', async () => {

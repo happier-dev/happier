@@ -6,7 +6,8 @@ import { readSessionTranscriptForAction } from '@/sync/api/session/sessionTransc
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useSessionSelector } from '@/sync/store/hooks';
 
-import { ReviewTryItFeatures, type TryItFeaturePages } from './ReviewTryItFeatures';
+import { ReviewTryItFeatures } from './ReviewTryItFeatures';
+import { useTryItFeaturePages } from './useTryItFeaturePages';
 
 type ChosenProps = Readonly<{
   lifetime: ServerAccountScopeLifetime;
@@ -14,13 +15,13 @@ type ChosenProps = Readonly<{
   sessionId: string;
   /** What it said before this round began isn't about this one. */
   startedAt: number;
-  pages?: TryItFeaturePages;
 }>;
 
 /** Under a tester at work: the features it chose for itself, once it has written them down. */
 export function ReviewTryItChosen(props: ChosenProps) {
   const chosen = useChosenTryItFeatures(props);
-  const features = React.useMemo(() => chosen?.map(({ name, reason, title }) => ({ id: name, title, reason, face: props.pages?.get(name) })) ?? [], [chosen, props.pages]);
+  const pages = useTryItFeaturePages({ sessionId: chosen?.length ? props.sessionId : null, lifetime: props.lifetime });
+  const features = React.useMemo(() => chosen?.map(({ name, reason, title }) => ({ id: name, title, reason, face: pages?.get(name) })) ?? [], [chosen, pages]);
   return features.length === 0 ? null : <ReviewTryItFeatures features={features} size="big" />;
 }
 
