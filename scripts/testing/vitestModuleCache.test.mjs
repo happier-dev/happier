@@ -132,3 +132,42 @@ test('value', () => { expect(1).toBe(1); });
     assert.match(`${stdout}${stderr}`, /Tests +1 passed/);
   }
 });
+
+test('a removed disk transform is recreated before it is served again', t => {
+  const folder = realpathSync(mkdtempSync(join(tmpdir(), 'vitest-module-cache-')));
+  t.after(() => rmSync(folder, { recursive: true, force: true }));
+  symlinkSync(packages, join(folder, 'node_modules'));
+  writeFileSync(join(folder, 'value.ts'), 'export const value: number = 42;');
+  writeFileSync(join(folder, 'vitest.config.mjs'), 'export default {};');
+  const entry = join(folder, 'recover.mjs');
+  writeFileSync(entry, `
+import assert from 'node:assert/strict';
+import { unlinkSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { createVitest } from 'vitest/node';
+
+async function withTransform(run) {
+  const vitest = await createVitest('test', {
+    root: process.cwd(), config: 'vitest.config.mjs', watch: false,
+    fsModuleCache: true, fsModuleCachePath: resolve('cache'),
+  });
+  try {
+    const [project] = vitest.projects;
+    await run(() => project._transformService.transform(resolve('value.ts'), project.vite.environments.ssr));
+  } finally {
+    await vitest.close();
+  }
+}
+
+await withTransform(async transform => assert.match((await transform()).code, /42/));
+await withTransform(async transform => {
+  const cached = await transform();
+  unlinkSync(cached.__vitestTmp);
+  assert.match((await transform()).code, /42/);
+});
+`);
+  const { status, stdout, stderr } = spawnSync(process.execPath, [entry], {
+    cwd: folder, env: ownEnvironment(), encoding: 'utf8',
+  });
+  assert.equal(status, 0, stdout + stderr);
+});
