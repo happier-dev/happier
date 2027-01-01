@@ -2,7 +2,7 @@ import type { JsonValue, PluginInvocationContext } from '@happier-dev/plugin-sdk
 import type { PluginActionDeclaration } from '@happier-dev/plugin-sdk/actions';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { encodeBase64, type PluginJsonSchema } from '@happier-dev/plugin-sdk/protocol';
-import { APP_FEATURE_PAGE_FOLDER, parseAppFeaturePageV1 } from '@happier-dev/plugin-sdk/resources';
+import { APP_FEATURE_PAGE_FOLDER, AppFeaturePageV1Schema, parseAppFeaturePageV1 } from '@happier-dev/plugin-sdk/resources';
 import { z } from 'zod';
 
 import { APP_MAP_ACTION_IDS } from './appMapActionIds.js';
@@ -23,12 +23,23 @@ async function readAppMap(
         if (!checkout) return { state: 'unavailable', reason: 'no_checkout' };
         const entries = await checkout.listDirectory(APP_FEATURE_PAGE_FOLDER) ?? [];
         const files = new Set(entries.filter(entry => entry.kind === 'file').map(entry => entry.name));
+        if (pictures) {
+            // Use the same regular-file listing as the catalog. In particular, a
+            // caller-supplied name must never turn a symlink into a picture read.
+            const names = [...new Set(pictures)].filter(name =>
+                files.has(`${name}.md`) && files.has(`${name}.png`) && z.safeParse(AppFeaturePageV1Schema.shape.name, name).success);
+            const contents = names.length ? await checkout.readFiles(names.map(name => `${APP_FEATURE_PAGE_FOLDER}/${name}.png`)) : [];
+            return {
+                state: 'ready', pages: [], unreadable: 0,
+                pictures: names.flatMap((name, index) => {
+                    const bytes = contents[index];
+                    return bytes ? [{ name, pngBase64: encodeBase64(bytes) }] : [];
+                }),
+            };
+        }
+
         const pageNames = [...files].filter(file => file.endsWith('.md') && file.length > 3).map(file => file.slice(0, -3));
-        const knownNames = new Set(pageNames);
-        const pictureNames = [...new Set(pictures)].filter(name => knownNames.has(name) && files.has(`${name}.png`));
-        const paths = [...pageNames.map(name => `${name}.md`), ...pictureNames.map(name => `${name}.png`)]
-            .map(file => `${APP_FEATURE_PAGE_FOLDER}/${file}`);
-        const contents = paths.length ? await checkout.readFiles(paths) : [];
+        const contents = pageNames.length ? await checkout.readFiles(pageNames.map(name => `${APP_FEATURE_PAGE_FOLDER}/${name}.md`)) : [];
         const decoder = new TextDecoder('utf-8', { fatal: true });
         const pages = pageNames.flatMap((name, index) => {
             const bytes = contents[index];
@@ -38,14 +49,7 @@ async function readAppMap(
             const page = parseAppFeaturePageV1(name, text);
             return page ? [page] : [];
         });
-        const pagesWithPicture = new Set(pages.filter(page => page.picture).map(page => page.name));
-        return {
-            state: 'ready', pages, unreadable: pageNames.length - pages.length,
-            ...(pictures ? { pictures: pictureNames.flatMap((name, index) => {
-                const bytes = contents[pageNames.length + index];
-                return bytes && pagesWithPicture.has(name) ? [{ name, pngBase64: encodeBase64(bytes) }] : [];
-            }) } : {}),
-        };
+        return { state: 'ready', pages, unreadable: pageNames.length - pages.length };
     } catch (error) {
         context.signal.throwIfAborted();
         // Preserve host authorization refusals. Filesystem failures make this checkout unreadable.

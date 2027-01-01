@@ -46,7 +46,7 @@ const LEDGER: QaHostFixture = {
 };
 
 /** The page as the App mounts it. Only the host answers for somebody else: Home, and the computer with the checkout. */
-async function open(answer: (input: { workspaceId: string; pictures?: string[] }) => AppMapReadResult, subPath = '') {
+async function open(answer: (input: { workspaceId: string; pictures?: string[] }) => AppMapReadResult | Promise<AppMapReadResult>, subPath = '') {
     const host = { fixture: LEDGER, answer };
     const reads: { workspaceId: string; pictures?: string[] }[] = [];
     const openNewSession = vi.fn(() => ({ opened: true }));
@@ -141,6 +141,30 @@ it.each([2, 20])('needs one read for the pages and one for the pictures in view 
     await openMap();
     await vi.waitFor(() => expect(byId(`qa.map.picture.f${count - 1}`)).not.toBeNull());
     expect(reads.map(({ pictures }) => pictures?.length)).toEqual([undefined, count]);
+});
+
+it('shows catalog text while a picture is pending and ignores that picture after switching checkouts', async () => {
+    let finishLedgerPicture!: (result: AppMapReadResult) => void;
+    const ledgerPicture = new Promise<AppMapReadResult>(resolve => { finishLedgerPicture = resolve; });
+    const storefront = { ...FILTER, title: 'Storefront filter' };
+    const { fixture, reads } = await open(input => {
+        if (input.workspaceId === 'ref-storefront') return answerWith([storefront])(input);
+        return input.pictures ? ledgerPicture : answerWith([FILTER])(input);
+    });
+    const picture = () => byId('qa.map.picture.filter')?.querySelector('img')?.getAttribute('src');
+
+    await openMap();
+    await vi.waitFor(() => expect(reads).toContainEqual(expect.objectContaining({ workspaceId: 'ref-ledger', pictures: ['filter'] })));
+    expect(byId('qa.map.filter')?.textContent).toContain(FILTER.title);
+    expect(picture()).toBeUndefined();
+
+    await act(async () => { await fixture.updatePageLocation('app/storefront'); });
+    await vi.waitFor(() => expect(picture()).toBe('data:image/png;base64,iVBORw=='));
+    expect(byId('qa.map.filter')?.textContent).toContain(storefront.title);
+    await act(async () => finishLedgerPicture({
+        state: 'ready', pages: [FILTER], unreadable: 0, pictures: [{ name: 'filter', pngBase64: 'aW1hZ2U=' }],
+    }));
+    expect(picture()).toBe('data:image/png;base64,iVBORw==');
 });
 
 it('starts a Session in the feature’s Project with the words of its page', async () => {
