@@ -63,6 +63,10 @@ it('shows the Session of every agent the reader may open, and only a lock for th
         <TaskWorkerScreens workers={WORKERS} scope={{ serverId, accountId: 'sam' }} /></PaneHeaderScrollScope></InjectedAuthProvider>);
     await act(async () => screen.findByTestId('task-worker-screens')!.props.onLayout({ nativeEvent: { layout: { width: 1064 } } }));
     await vi.waitFor(() => expect(screen.findAllByTestId('session-content')).toHaveLength(1));
+    // Nothing in the small picture takes a press or the keyboard: the whole window opens the Task.
+    let around = screen.findByTestId('session-content')!.parent;
+    while (around !== null && around.props.inert !== true) around = around.parent;
+    expect(around).not.toBeNull();
     expect(screen.getTextContent()).toContain('Agree on the texts');
     expect(screen.getTextContent()).toContain('Build the cart');
 

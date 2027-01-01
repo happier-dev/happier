@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { View } from 'react-native';
+import { Platform, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { TaskWorkerScreensProps } from '@happier-dev/plugin-ui/components';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
@@ -38,7 +38,8 @@ function WorkerScreen({ worker: { title, sessionId, onOpen }, scope, width }: Re
     const height = Math.round(width * SHAPE), scale = width / (SESSION_WIDTH - SCROLLBAR);
     return <HappierPressable testID={`task-worker-screen:${sessionId}`} accessibilityRole="link" onPress={onOpen} style={{ width }}
         accessibilityLabel={`${title}, ${t('sessionWork.cameBack.person.agentOnIt')}`}>
-        <View style={[styles.window, { height }]} pointerEvents="none" aria-hidden>
+        {/* A picture: on the web "none" alone lets a message that takes presses itself, and the Tab key, still reach inside. */}
+        <View style={[styles.window, { height }]} pointerEvents="none" aria-hidden {...(Platform.OS === 'web' ? { inert: true } : {})}>
             <View style={styles.bar}><View style={styles.dot} /><View style={styles.dot} /><View style={styles.dot} /></View>
             {worker.kind === 'open' ? <View style={[styles.session, { width: SESSION_WIDTH, height: (height - BAR) / scale, transform: [{ scale }] }]}>
                 <TaskSessionContent session={worker.session} transcriptViewport="livePreview" />
