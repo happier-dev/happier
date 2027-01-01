@@ -858,8 +858,6 @@ export const autoApprovedNames: readonly string[] = Object.freeze([
   "widgets_area_layout_list",
   "widgets_area_layout_select",
   "widgets_catalog_list",
-  "widgets_definition_create",
-  "widgets_definition_duplicate",
   "widgets_definition_get",
   "widgets_definition_list",
   "widgets_fragment_create",

@@ -3249,6 +3249,7 @@
 | `./protocol` | `HAPPIER_CLOUD_TERMS_VERSION` | value | any |
 | `./protocol` | `HostedDataViewDeliveryBindingV1ProtocolSchema` | value | any |
 | `./protocol` | `HostedDataViewPublishInputV1ProtocolSchema` | value | any |
+| `./protocol` | `INTERNAL_TASK_CREATE_ACTION_ID_V1` | value | any |
 | `./protocol` | `INTERNAL_TASK_SOURCE_V1` | value | any |
 | `./protocol` | `InternalTaskBaseUnavailableV1` | type | any |
 | `./protocol` | `InternalTaskBaseUnavailableV1ProtocolSchema` | value | any |
@@ -3432,6 +3433,7 @@
 | `./protocol` | `TriageSourceInstanceIdV1` | type | any |
 | `./protocol` | `TriageSourceInstanceIdV1Schema` | value | any |
 | `./protocol` | `UNATTENDED_FIX_DEFAULT_CHECKOUT_V1` | value | any |
+| `./protocol` | `WORKFLOW_DEFINITION_CREATE_ACTION_ID_V1` | value | any |
 | `./protocol` | `WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1` | value | any |
 | `./protocol` | `WorkerKeptArtifactAddressV1ProtocolSchema` | value | any |
 | `./protocol` | `WorkflowMetricPeriodV1ProtocolSchema` | value | any |
@@ -3509,6 +3511,7 @@
 | `./protocol` | `readAccountLocalCheckoutChoiceV1` | value | any |
 | `./protocol` | `readArtifactBodyEditionFactsV1` | value | any |
 | `./protocol` | `readArtifactOpenableContentBodyVersion` | value | any |
+| `./protocol` | `readBundledPlanAgentKindV1` | value | any |
 | `./protocol` | `readDeploymentArtifactJsonBodyV1` | value | any |
 | `./protocol` | `readDeploymentDomainArtifactV1` | value | any |
 | `./protocol` | `readDeploymentDomainServingUrlV1` | value | any |
