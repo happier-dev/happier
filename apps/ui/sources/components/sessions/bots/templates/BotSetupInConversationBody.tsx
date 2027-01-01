@@ -32,7 +32,7 @@ export default function BotSetupInConversationBody(props: BotSetupProps) {
     return session ? <BotTemplateFinishSetup session={session} serverId={props.serverId} renderSetup={state => <BotSetupView {...props} state={state} />} /> : null;
 }
 
-function BotSetupView({ state, working, asked, onAsked, sessionId, serverId }: BotSetupProps & Readonly<{ state: BotFinishSetupState }>) {
+export function BotSetupView({ state, working, asked, onAsked, sessionId, serverId }: BotSetupProps & Readonly<{ state: BotFinishSetupState }>) {
     const router = useRouter();
     const columnStyle = useLayoutMaxWidthStyle();
     const [takenUp, setTakenUp] = React.useState<string | null>(null);
@@ -96,12 +96,13 @@ const firstTime = (step: Starter) => {
 
 function SetupCard({ step, sessionId, serverId, onPutBack }: Readonly<{ step: BotSetupStep; sessionId: string; serverId: string; onPutBack: () => void }>) {
     const [busy, setBusy] = React.useState<'later' | 'on' | null>(null);
-    const [failure, setFailure] = React.useState<string | null>(null);
+    const [failure, setFailure] = React.useState<Readonly<{ kind: 'later' | 'on'; cause: string }> | null>(null);
     const turnOn = step.kind === 'starterAutomation' ? step.turnOn : undefined;
     const run = (kind: 'later' | 'on', act: () => Promise<string | null>) => {
         setBusy(kind);
-        setFailure(null);
-        void act().then(setFailure, () => setFailure(t('inbox.work.history.didNotGetThrough'))).finally(() => setBusy(null));
+        // What went wrong stays readable until the next answer, so the card keeps its height while it tries again.
+        void act().catch(() => t('inbox.work.history.didNotGetThrough'))
+            .then(cause => setFailure(cause ? { kind, cause } : null)).finally(() => setBusy(null));
     };
     // Taken up again it is already on the list: Later only puts the card away.
     const later = step.deferred ? onPutBack : step.later ? () => run('later', async () => { await step.later!(); return null; }) : undefined;
@@ -116,7 +117,10 @@ function SetupCard({ step, sessionId, serverId, onPutBack }: Readonly<{ step: Bo
             <QuestionCard>
                 <View testID={`bot-setup-card:${setupStepKey(step)}`} style={styles.card}>
                     {step.kind === 'starterAutomation' ? <StarterBody step={step} sessionId={sessionId} serverId={serverId} /> : <ConnectionBody step={step} />}
-                    {failure ? <Text testID="bot-setup-failure" accessibilityLiveRegion="polite" style={styles.failure}>{failure}</Text> : null}
+                    {failure ? <Text testID="bot-setup-failure" accessibilityLiveRegion="polite" style={styles.failure}>
+                        {failure.kind === 'on' ? <><QuestionLineLead>{t('botTemplates.setupPartlyOn')}</QuestionLineLead>{'\n'}</> : null}
+                        {failure.cause}
+                    </Text> : null}
                     <View style={styles.foot}>
                         {later ? <RoundButton testID="bot-setup-later" size="normal" display="ghost" title={t('tools.askUserQuestion.later')}
                             disabled={busy !== null} onPress={later} /> : null}

@@ -140,10 +140,10 @@ describe('a new Bot asks for what it needs', () => {
         await inHead.unmount();
     });
 
-    it('says why the morning work could not be turned on, and folds once it is on', async () => {
+    it('says it is partly on and why when the morning work is refused, retries only that, and folds once it is on', async () => {
         const bot = await openBot();
         bot.put([['account', 'github'], ['account', 'codex']]);
-        const screen = await bot.conversation();
+        let screen = await bot.conversation();
         await vi.waitFor(() => expect(screen.findByTestId(starterCard(bot.starterKey))).not.toBeNull());
         // It says which computer has to be on; a cloud computer is woken for the work, so nobody has to.
         const runOn = (managedMachineRef: Machine['managedMachineRef']) => act(async () => {
@@ -155,15 +155,33 @@ describe('a new Bot asks for what it needs', () => {
         await runOn({ homeId: bot.serverId, managedId: 'cloud' });
         expect(screen.findByTestId('bot-setup-only-while')).toBeNull();
 
-        bot.automations.respondWith(method => method === 'PUT'
-            ? Response.json({ error: 'automation_stored_content_unavailable' }, { status: 409 }) : undefined);
+        const writes: string[] = [];
+        let refuse = true;
+        bot.automations.respondWith(method => {
+            writes.push(method);
+            return method === 'PUT' && refuse ? Response.json({ error: 'automation_stored_content_unavailable' }, { status: 409 }) : undefined;
+        });
+        const failure = () => { const row = screen.findByTestId('bot-setup-failure'); return row ? screen.getTextContent(row) : ''; };
+        expect(screen.getTextContent()).not.toContain('botTemplates.setupPartlyOn');
         await screen.pressByTestIdAsync('bot-setup-do');
-        await vi.waitFor(() => expect(screen.findByTestId('bot-setup-failure')).not.toBeNull());
+        await vi.waitFor(() => expect(failure()).toMatch(/^botTemplates\.setupPartlyOn\s*\S+/));
+        expect(failure()).not.toContain('automation_stored_content_unavailable');
         expect(bot.automations.rows.get(automationId)?.triggers[0]?.enabled).toBe(false);
 
-        bot.automations.respondWith(() => undefined);
+        // Opened again, the refusal is gone, but the card still says what the trigger says: it's off.
+        await screen.unmount();
+        screen = await bot.conversation();
+        await vi.waitFor(() => expect(screen.findByTestId(starterCard(bot.starterKey))).not.toBeNull());
+        expect(screen.getTextContent()).toContain('botTemplates.setupOffUntilOn');
+        await screen.pressByTestIdAsync('bot-setup-do');
+        await vi.waitFor(() => expect(failure()).toContain('botTemplates.setupPartlyOn'));
+
+        refuse = false;
+        writes.length = 0;
         await screen.pressByTestIdAsync('bot-setup-do');
         await vi.waitFor(() => expect(screen.findByTestId(`bot-setup-done:starterAutomation:${bot.starterKey}`)).not.toBeNull());
+        expect(writes).toEqual(['PUT']);
+        expect(screen.getTextContent()).not.toContain('botTemplates.setupPartlyOn');
         expect(bot.automations.rows.get(automationId)?.triggers[0]?.enabled).toBe(true);
 
         await screen.unmount();

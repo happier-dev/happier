@@ -13,6 +13,10 @@ import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/use
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import type { BotTemplateTryModel } from '@/components/sessions/bots/draft/botTemplateDraftModel';
 import { OwnWordsBotDetail } from '@/components/sessions/bots/newBot/OwnWordsBotDetail';
+import { listBundledBotTemplates, readBundledBotTemplate } from '@happier-dev/plugins-bot-templates/catalog';
+import { BotSetupView } from '@/components/sessions/bots/templates/BotSetupInConversationBody';
+import type { BotFinishSetupState } from '@/components/sessions/bots/templates/BotTemplateFinishSetup';
+import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { BotTemplateDraftCard } from '@/components/sessions/bots/templates/BotTemplateDraftCard';
 import { BotTemplateEditorBody } from '@/components/sessions/bots/templates/BotTemplateEditor';
 import { openSpecimenBotDraft } from '@/components/dev/sessions/openSpecimenBotDraft';
@@ -48,7 +52,7 @@ const DRAFT_TOOL: ToolCall = {
 
 /**
  * Dev-only: the Bot template surfaces through their real components on the round-2 lab's content,
- * for side-by-side lab comparison without an Agent turn. `?frame=card|pane|page|preview|preview-pet|page-pet|pet-offer|refused-not_found|refused-no_access|refused-plain_account|info|update|update-conflict|update-done|saved-skill|own-words|own-words-failed|own-words-interrupted|own-words-nobody`.
+ * for side-by-side lab comparison without an Agent turn. `?frame=card|pane|page|preview|preview-pet|page-pet|pet-offer|refused-not_found|refused-no_access|refused-plain_account|info|update|update-conflict|update-done|saved-skill|own-words|own-words-failed|own-words-interrupted|own-words-nobody|setup-partly-on`.
  * Never linked from product surfaces; nothing here writes.
  */
 export function BotTemplatesSpecimen(
@@ -59,6 +63,7 @@ export function BotTemplatesSpecimen(
   if (frame === 'pane' || frame === 'page')
     return <EditorFrame serverId={serverId} presentation={frame} />;
   if (frame.startsWith('own-words')) return <OwnWordsFrame key={frame} frame={frame} />;
+  if (frame === 'setup-partly-on') return <SetupPartlyOnFrame serverId={serverId} />;
   if (frame === 'preview') return <PreviewFrame serverId={serverId} />;
   // PET-SHARE: a template carrying Milo as a bundled package (its Copy shows "Pet: Milo"), and a shared Bot's offer.
   if (frame === 'preview-pet') return <PetPreviewFrame serverId={serverId} />;
@@ -139,6 +144,38 @@ function OwnWordsFrame({ frame }: Readonly<{ frame: string }>) {
   }, [asked, frame]);
   return <OwnWordsBotDetail words={words} name="Customer questions" face={{ seed: 'own-words' }} onMake={openSpecimenBotDraft}
     {...(frame === 'own-words-nobody' ? {} : { tryIt: { agentName: 'Claude', state, ask: question => setState({ kind: 'asking', question }) } })} />;
+}
+
+/** A kept Bot whose schedule is refused on the first **Turn on** (Partly on) and is on after the second. */
+function SetupPartlyOnFrame({ serverId }: Readonly<{ serverId: string }>) {
+  const [on, setOn] = React.useState(false);
+  const [asked, setAsked] = React.useState<readonly string[]>([]);
+  const onAsked = React.useCallback((key: string) => setAsked([key]), []);
+  const refused = React.useRef(false);
+  const need = React.useMemo(() => {
+    const { source } = listBundledBotTemplates().find(entry => entry.source.contributionId === 'morning-summary')!;
+    return readBundledBotTemplate(source)!.release.content.pausedWorkflows!.find(workflow => workflow.kind === 'inline')!;
+  }, []);
+  if (need.kind !== 'inline' || need.trigger.kind !== 'schedule') return null;
+  const address = { serverId, sessionId: 'specimen-morning-summary' };
+  const step: BotFinishSetupState['steps'][number] = {
+    kind: 'starterAutomation', key: need.key, need, templateId: 'morning-summary', schedule: need.trigger.schedule,
+    status: on ? 'complete' : 'open', open: () => {}, later: async () => {},
+    turnOn: async () => {
+      if (!refused.current) {
+        refused.current = true;
+        return { kind: 'refused', failure: new WorkflowActionError({ message: '', rawCode: 'target_unavailable' }) };
+      }
+      setOn(true);
+      return { kind: 'written', result: {} as never };
+    },
+  };
+  return (
+    <ScrollView contentContainerStyle={styles.transcript}>
+      <BotSetupView {...address} working={false} asked={asked} onAsked={onAsked}
+        state={{ address, template: { status: 'ready' }, nativeRequests: { status: 'ready' }, steps: [step], open: on ? [] : [step] }} />
+    </ScrollView>
+  );
 }
 
 function UpdateFrame({ frame }: Readonly<{ frame: string }>) {
