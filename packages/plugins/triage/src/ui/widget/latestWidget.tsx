@@ -47,7 +47,7 @@ import { useTriageListSessionActivityV1 } from '../list/useListSessionActivity.j
 import { useTriageListSessionActivitySourcesV1 } from '../list/useListSessionActivitySources.js';
 import { readTriageIssueWorkLabelV1, planTriageListItemsV1, triageReviewGroupAxis, type TriageListItemV1 } from '../list/sections.js';
 import { planTriageTaskViewInventoryV1 } from '../list/viewInventory.js';
-import { readTriageHostOutageV1, readTriageListFailureNotice, resolveTriageListShellState } from '../shell/windowState.js';
+import { readTriageHostMachineReadinessV1, readTriageListFailureNotice, resolveTriageListShellState } from '../shell/windowState.js';
 import { readTriageListEmptyScene, readTriageListEmptyState, readTriageListEmptyStateKeys } from '../shell/emptyState.js';
 import { TRIAGE_DISPLAY_NAME } from '../../displayName.js';
 import { isHostCancellation } from '../../hostCancellation.js';
@@ -153,11 +153,10 @@ export function TriageLatestWidget({ tasksOnly = false, launchInput }: Readonly<
   // The page's one rule (`ui/shell/windowState.ts`): an old list that read cleanly stays quiet; only a failed or
   // unreachable read says the rows are the last known ones.
   const shellState = resolveTriageListShellState(snapshot, { tasks: tasksOnly, readSourceDescriptor });
-  // While the host's band speaks for its Machine's outage, that is the widget's one notice (the page's rule).
-  const hostOutage = readTriageHostOutageV1(surfaceContext);
+  const hostMachineReadiness = readTriageHostMachineReadinessV1(surfaceContext);
   // While a source is still being read, a warning without a named failure is not settled: the rows are new, not the last known.
   const readWarning = shellState.kind === 'window' && shellState.showReadWarning && !(shellState.readingSources && shellState.failure === null);
-  const degraded = shellState.kind === 'window' && !hostOutage.speaks
+  const degraded = shellState.kind === 'window' && !shellState.sourceMachineUnavailable
     && (readWarning || tasksOnly && snapshot.window?.coverage === 'partial');
   // Tasks retains its Item layout and its existing degraded row budget.
   const presentation = useWidgetPresentation();
@@ -294,7 +293,7 @@ export function TriageLatestWidget({ tasksOnly = false, launchInput }: Readonly<
   // that failed when there is one; its words stay quiet and only the dot carries the warning (owner tone ruling
   // 2026-10-31). Unfinished coverage is said only on My tasks, whose "most pressing first" it would falsify; the
   // newest entries read so far are still the newest.
-  const degradedLine = shellState.kind !== 'window' || hostOutage.speaks ? null : readWarning
+  const degradedLine = shellState.kind !== 'window' || shellState.sourceMachineUnavailable ? null : readWarning
     ? <Status testID="triage-latest-widget.degraded" tone="warning" presentation="inline" label={shellState.failure === null
       ? text('plugins.triage.surface.lastKnown', 'Showing the last known list')
       : readTriageListFailureNotice(shellState.failure, text).title} />
@@ -306,10 +305,10 @@ export function TriageLatestWidget({ tasksOnly = false, launchInput }: Readonly<
   const offlineNothingCached = <ErrorState testID="triage-latest-widget.offline" kind="unavailable"
     titleKey="plugins.triage.widget.error" title="The latest entries could not be read" />;
 
-  if (hostOutage.settled && shellState.kind === 'unavailable' && rows?.length === 0) return <>{header}{offlineNothingCached}</>;
+  if (hostMachineReadiness.settled && shellState.kind === 'unavailable' && rows?.length === 0) return <>{header}{offlineNothingCached}</>;
 
-  // While the host is still connecting to its Machine an empty answer is not one yet: neither a failure nor a first step.
-  const connecting = hostOutage.speaks && !hostOutage.settled && !tasksOnly && !rows?.length;
+  const connecting = hostMachineReadiness.unready && !hostMachineReadiness.settled && !tasksOnly
+    && (shellState.kind === 'initial' || shellState.kind === 'configureSources');
   // A window that holds no row while a source is still being read has not answered yet.
   if (rows === undefined || connecting || shellState.kind === 'initial') {
     if (snapshot.error !== undefined && !connecting) {
@@ -334,7 +333,7 @@ export function TriageLatestWidget({ tasksOnly = false, launchInput }: Readonly<
     }
     // Under the host's outage nothing will load until its Machine answers: loading rows would promise rows that
     // cannot come, so the card is the one offline line.
-    if (hostOutage.settled) return <>{header}{offlineNothingCached}</>;
+    if (hostMachineReadiness.settled) return <>{header}{offlineNothingCached}</>;
     return (
       <>{header}<LoadingState
         testID="triage-latest-widget.loading"
@@ -357,7 +356,7 @@ export function TriageLatestWidget({ tasksOnly = false, launchInput }: Readonly<
       action={<Button title={text('plugins.triage.tasks.new', 'New task')} onPress={createTask} />} />{degradedLine}</>;
     // First run under the host's outage (a fresh Account with no Machine): the host's line is the first step, so the
     // card is that one line, not a second first step beneath it (owner 2026-11-11).
-    if (shellState.kind === 'configureSources' && hostOutage.speaks) return <>{header}{offlineNothingCached}</>;
+    if (shellState.kind === 'configureSources' && hostMachineReadiness.unready) return <>{header}{offlineNothingCached}</>;
     // First run: what this card will hold, and the one way to fill it, which opens the page's own source tiles.
     if (shellState.kind === 'configureSources') return (<>{header}
       <EmptyState
@@ -371,13 +370,12 @@ export function TriageLatestWidget({ tasksOnly = false, launchInput }: Readonly<
     // What an empty list may claim is the page's one decision (`ui/shell/emptyState.ts`): "nothing new" only when
     // every source answered; a failed or unfinished read says so instead, in the same words the page uses.
     const empty = readTriageListEmptyState(shellState, 0, { narrowing: NOT_NARROWED, text });
-    // The host's outage band already says why nothing could be read: the frame keeps its room under that one notice.
-    if (empty !== null && empty.kind !== 'healthy' && hostOutage.speaks) return <>{header}{offlineNothingCached}</>;
     if (empty !== null && empty.kind !== 'healthy') {
       const keys = readTriageListEmptyStateKeys(empty.kind);
       return (<>{header}
         <EmptyState
           testID="triage-latest-widget.empty"
+          layout={empty.kind === 'sourceFailure' ? 'line' : undefined}
           title={keys.title === '' ? empty.title : text(keys.title, empty.title)}
           description={keys.description === '' ? empty.description : text(keys.description, empty.description)}
         /></>

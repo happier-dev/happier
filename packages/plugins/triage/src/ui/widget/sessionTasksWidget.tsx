@@ -27,7 +27,7 @@ import { readTriageListEmptyState, readTriageListEmptyStateKeys } from '../shell
 import { TRIAGE_BOARD_CARD_MIN_WIDTH_V1, TRIAGE_SPLIT_LIST_RATIO_PREFERENCE_V1 } from '../shell/layout.js';
 import { useTriagePaneMinimumWidthsV1 } from '../shell/usePaneMinimumWidths.js';
 import {
-  readTriageHostOutageV1,
+  readTriageHostMachineReadinessV1,
   readTriageListFailureNotice,
   readTriageListReadFailureNotice,
   resolveTriageListShellState,
@@ -54,7 +54,7 @@ function SessionTasksWidget(): React.ReactElement {
     projectTriageSourceDescriptorsV1(targetedContributions, text), [targetedContributions, text]);
   const state = React.useMemo(() => resolveTriageListShellState(window.snapshot, { tasks: true, readSourceDescriptor }),
     [window.snapshot, readSourceDescriptor]);
-  const outage = readTriageHostOutageV1(surfaceContext);
+  const outage = readTriageHostMachineReadinessV1(surfaceContext);
   const readWarning = state.kind === 'window' && state.showReadWarning
     && !(state.readingSources && state.failure === null);
   const stale = readWarning || outage.settled;
@@ -119,10 +119,12 @@ function SessionTasksWidget(): React.ReactElement {
   const minimumWidths = useTriagePaneMinimumWidthsV1();
   const model = useHappierCollection({ items: shown, keyOf: taskKey, groups, openKey: null, onOpenChange: open });
 
-  if (state.kind === 'initial' || (state.kind === 'window' && state.readingSources && items.length === 0)) {
-    if (!outage.settled) return <LoadingState titleKey="plugins.triage.widget.loading" title="Loading the latest entries" rows={3} />;
+  const waitingForRead = state.kind === 'initial'
+    || (state.kind === 'window' && state.readingSources && state.failure === null && items.length === 0);
+  if (waitingForRead && !outage.settled) {
+    return <LoadingState titleKey="plugins.triage.widget.loading" title="Loading the latest entries" rows={3} />;
   }
-  if (state.kind === 'unavailable' || (outage.settled && items.length === 0)) {
+  if (state.kind === 'unavailable' || waitingForRead) {
     return <ErrorState kind="unavailable" titleKey="plugins.triage.widget.error" title="The latest entries could not be read" />;
   }
   if (state.kind === 'readFailed' || state.kind === 'sourcesUnreachable') {
@@ -160,12 +162,13 @@ function SessionTasksWidget(): React.ReactElement {
       </> : undefined}
     />
     {empty && emptyKeys ? <EmptyState
+      layout={empty.kind === 'sourceFailure' ? 'line' : undefined}
       title={emptyKeys.title === '' ? empty.title : text(emptyKeys.title, empty.title)}
       description={empty.kind === 'noTasks' ? undefined
         : emptyKeys.description === '' ? empty.description : text(emptyKeys.description, empty.description)} />
       : shown.length === 0 ? <EmptyState title={text('plugins.triage.tasks.empty.title', 'No tasks here')} />
       : <>
-        {readWarning && !outage.speaks && state.kind === 'window' ? <Status tone="warning" presentation="inline"
+        {readWarning && state.kind === 'window' && !state.sourceMachineUnavailable ? <Status tone="warning" presentation="inline"
           label={state.failure === null ? text('plugins.triage.surface.lastKnown', 'Showing the last known list')
             : readTriageListFailureNotice(state.failure, text).title} /> : null}
         <Collection model={model} anatomy={anatomy} presentation={view} boardLayout="columns" detail="none"

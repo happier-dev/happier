@@ -57,7 +57,7 @@ import {
 } from '@happier-dev/plugin-ui';
 
 import { TRIAGE_DISPLAY_NAME } from '../../displayName.js';
-import { TriageFailureLineAction, readTriageSourceAttention } from './sourceFailure.js';
+import { TriageFailureLineAction, readTriageSourceAttention, readTriageSourceAttentionCopy } from './sourceFailure.js';
 import { TriageSourceMark } from '../list/sourceMark.js';
 import { PullRequestFailureDetails } from '../../sessions/pullRequestGlance/PullRequestReadFailure.js';
 import { sameTriageSourceIdentity } from '../../corpus/identity/components.js';
@@ -226,7 +226,7 @@ import {
 import { useTriagePaneMinimumWidthsV1 } from './usePaneMinimumWidths.js';
 import { readTriageWindowLensV1 } from './lens.js';
 import {
-  readTriageHostOutageV1,
+  readTriageHostMachineReadinessV1,
   readTriageListReadFailureNotice,
   readTriageMachineUnreachableNoticeV1,
   readTriageListFailureLine,
@@ -559,9 +559,8 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
   const text = usePluginTranslation();
   // One word for one action: the host's retry (its offline band says Retry), from the shared copy, not Triage's own.
   const retryLabel = text('happier.plugin-ui.state.retry', 'Retry');
-  // While the host says its Run on Machine cannot answer (its offline band or Connecting line), that one voice is the
-  // outage's: the list's own failure line, Refreshing and source-failure places step aside instead of repeating it.
-  const hostSpeaksForOutage = readTriageHostOutageV1(surfaceContext).speaks;
+  // During a host Machine outage, retained rows keep their read age and named source failures.
+  const hostMachineUnready = readTriageHostMachineReadinessV1(surfaceContext).unready;
   const listPublication = React.useMemo(createTriageListPublicationV1, []);
   // A New task's destination crumb, published by the open draft into the pane band it leads (polish-1130 §4).
   const draftCrumbSlot = React.useMemo(() => createTriageTaskDraftCrumbSlotV1(props.draftPage), [props.draftPage]);
@@ -665,7 +664,10 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
   );
   // The row-bearing facts of the state, by identity. The state wrapper is rebuilt whenever any snapshot member
   // moves (pending, freshness, pacing); the rows only when the window does, so row work keys on these.
-  const listedWindow = state.kind === 'window' ? state.window : null;
+  const listWindow = state.kind === 'window' ? state : null;
+  const listedWindow = listWindow?.window ?? null;
+  const selectedFailureCount = listWindow?.failure?.sources.length ?? 0;
+  const sourceMachineUnavailable = listWindow?.sourceMachineUnavailable === true;
   const listedStale = state.kind === 'window' && state.stale;
   const listsItems = state.kind === 'window' || state.kind === 'sourcesUnreachable' || state.kind === 'readFailed' || state.kind === 'configureSources';
   const listedEntryRefs = React.useMemo(
@@ -788,9 +790,9 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
   // The toolbar's resting line states the read's age (lab "Updated just now") from the freshness owner's one
   // completion time. It is shown, and so wakes the clock each minute, only while no other line speaks: not while
   // refreshing, and not while "Showing the last known list" (or the body's own failure) says the window is behind.
-  // While the host's band names a Machine outage those lines step aside, and the age is what that band leaves unsaid.
+  // An unready Machine keeps the age of retained rows visible.
   const readAgeAtMs = state.kind === 'window'
-    && (hostSpeaksForOutage ? state.window.rows.length > 0 : (!state.refreshing && !(state.showReadWarning && state.failure == null)))
+    && (hostMachineUnready ? state.window.rows.length > 0 : (!state.refreshing && !(state.showReadWarning && state.failure == null)))
     ? window.snapshot.completedAtMs
     : undefined;
   // Only refresh-pacing refusal deadlines wake TriageShellRoot; the 60s read-age
@@ -948,11 +950,18 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
         case 'needsYou': return { ...group, description: groupDescription(group.key, text('plugins.triage.surface.group.needsYou.description', 'You act next')) };
         case 'withAgent': return { ...group, description: groupDescription(group.key, text('plugins.triage.surface.group.withAgent.description', 'A linked session is working')) };
         case 'inReview': return { ...group, description: groupDescription(group.key, text('plugins.triage.surface.group.inReview.description', 'Waiting on someone else')) };
-        case 'everythingElse': return { ...group, description: groupDescription(group.key, text('plugins.triage.surface.group.everythingElse.description', 'Nobody is waiting on you')) };
+        case 'everythingElse': {
+          if (selectedFailureCount > 0) {
+            const { label } = readTriageSourceAttentionCopy({ count: selectedFailureCount, text, locale: surfaceContext.locale });
+            return { ...group, description: groupDescription(group.key, label) };
+          }
+          if (sourceMachineUnavailable) return group;
+          return { ...group, description: groupDescription(group.key, text('plugins.triage.surface.group.everythingElse.description', 'Nobody is waiting on you')) };
+        }
       }
     }),
     groupOf,
-  }), [groupDescription, groupOf, taskGroupItems, taskAudience, text]);
+  }), [groupDescription, groupOf, selectedFailureCount, sourceMachineUnavailable, surfaceContext.locale, taskGroupItems, taskAudience, text]);
 
   /**
    * Every listed entry by its key and the group it is filed under (the reducer's section identity), in the
@@ -2012,7 +2021,6 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     )),
     [configureOffers, surfaceContext.locale],
   );
-  const listWindow = state.kind === 'window' ? state : null;
   const configuredActionsRef = React.useRef(configuredActions.actions);
   configuredActionsRef.current = configuredActions.actions;
   const selectedBulkWorkflowSubjectsRef = React.useRef(selectedBulkWorkflowSubjects);
@@ -2637,12 +2645,10 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
   // the window ages, while "Updated 5 minutes ago" stays true and sits beside the Refresh that renews it.
   // Muted: healthy is quiet, so on a phone it folds under Refresh in ⋯ (lab `merged-list-phone` shows no age).
   const readAge = readAgeAtMs === undefined ? null : ('readAge' as const);
-  // While the host's band names the outage, retained rows keep their age in its usual place (QB-25(a)): the band says
-  // why the list is read-only, the age says how old it is, and nothing above the rows comes or goes.
-  const sourceFailure = (hostSpeaksForOutage && rowCount > 0) || listWindow?.sourceMachineUnavailable || listWindow?.failure == null
+  const sourceFailure = listWindow?.sourceMachineUnavailable || listWindow?.failure == null
     ? null : readTriageListFailureLine(listWindow.failure, text, surfaceContext.locale);
   const freshness = state.kind !== 'window' ? null
-    : hostSpeaksForOutage ? (rowCount === 0 ? null : readAge)
+    : hostMachineUnready ? (rowCount === 0 ? null : readAge)
     : state.sourceMachineUnavailable
     ? rowCount === 0 ? null
       : { tone: 'warning' as const, pulsing: false, indicator: true,
@@ -3186,23 +3192,15 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     text,
   });
 
-  // Retained rows can yield to the host's outage notice. Without rows, the list's own
-  // settled failure and recovery must remain visible: execution readiness is not a body state.
   const outsideSourcesAttention = listWindow?.outsideSourcesAttention ?? null;
-  // Reachability state 5 under the host's band (QB-25(b)): this mount has read nothing and its Run on Machine cannot
-  // answer, so the list's place says that no machine can be reached, the same words as a failed list read, rather than
-  // naming each connection as unread. The band holds the outage's Retry; the toolbar's Refresh stays.
-  const coldMachineOutage = hostSpeaksForOutage && state.kind === 'window' && window.snapshot.completedAtMs === undefined
-    && emptyAnswer?.kind === 'sourceFailure';
-  const machineUnreachable = coldMachineOutage ? readTriageMachineUnreachableNoticeV1(text) : null;
-  const coldSourceReadFailure = hostSpeaksForOutage && rowCount === 0 && state.kind === 'sourcesUnreachable';
+  const coldSourceReadFailure = rowCount === 0 && (state.kind === 'sourcesUnreachable' || state.kind === 'readFailed');
   let listReadFailure: React.ReactNode = null;
   if (state.kind === 'sourcesUnreachable' || state.kind === 'readFailed') {
     const { title, description } = readTriageListReadFailureNotice(state, text);
     listReadFailure = (
       <ContentInset><Stack gap="xsmall" align="flex-start">
         <Status tone="warning" label={title} value={description}
-          action={coldSourceReadFailure ? undefined : state.retryable ? (
+          action={state.retryable ? (
             <TriageFailureLineAction label={retryLabel}
               busy={refreshState.kind === 'running'} disabled={refreshState.kind === 'blocked'} onPress={requestRefresh} />
           ) : <TriageFailureLineAction label={text('plugins.triage.surface.sources.manage', 'Manage sources')}
@@ -3216,25 +3214,21 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     );
   }
   // The view-health projection partitions the sources. A single toolbar control covers both partitions.
-  const selectedFailureCount = sourceFailure === null || coldMachineOutage ? 0 : listWindow?.failure?.sources.length ?? 0;
   const attentionCount = selectedFailureCount + (outsideSourcesAttention?.count ?? 0);
   const sourceAttention = editingSources || attentionCount === 0 ? undefined : readTriageSourceAttention({
     count: attentionCount,
     onReview: () => executeMountedOperation({ kind: 'setSourceManagementOpen', open: true }),
     text, locale: surfaceContext.locale,
   });
-  const machineFailureStatus = editingSources || (hostSpeaksForOutage && rowCount > 0) || listWindow?.sourceMachineUnavailable !== true
+  const machineFailureStatus = editingSources || (hostMachineUnready && rowCount > 0) || listWindow?.sourceMachineUnavailable !== true
     ? null
     : <TriageMachineUnreachableReadAgeStatus label={readTriageMachineUnreachableNoticeV1(text).title}
       readAgeAtMs={readAgeAtMs} active={surfaceActivity.active} locale={surfaceContext.locale} text={text} />;
   // With no results, name the read failure in the list's own place and keep the way out of the reader's narrowing.
   const renderEmptySourceFailure = (failure: { title: string; description: string }) => {
-    const notice = machineUnreachable ?? failure;
-    const canRetry = !editingSources && outsideSourcesAttention === null && machineUnreachable === null
-      && sourceFailure?.recovery === 'retry' && refreshState.kind === 'available';
-    const line = machineUnreachable === null && machineFailureStatus !== null ? machineFailureStatus
-      : <Status tone="warning" label={notice.title} value={notice.description}
-        action={canRetry ? <TriageFailureLineAction label={retryLabel} onPress={requestRefresh} /> : undefined} />;
+    const canRetry = !editingSources && sourceFailure?.recovery === 'retry' && refreshState.kind === 'available';
+    const line = <Status tone="warning" label={failure.title} value={failure.description}
+      action={canRetry ? <TriageFailureLineAction label={retryLabel} onPress={requestRefresh} /> : undefined} />;
     return <ContentInset>{primaryNext === undefined ? line
       : <Stack gap="small" align="flex-start">{line}{primaryNext}</Stack>}</ContentInset>;
   };
