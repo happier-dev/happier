@@ -11542,10 +11542,10 @@ describe('startDaemonSessionControlRuntime', () => {
             recipientEnvelopeReadiness: { status: 'available' },
         };
         const metadata = createTestMetadata({ machineId, path: '/workspace' });
-        fetchSessionByIdMock.mockResolvedValue(createSessionRecordFixture({
-            id: sessionId, active: true, machineId, metadataVersion: 1, encryptionMode: 'e2ee',
+        fetchSessionByIdMock.mockResolvedValue({ ...createSessionRecordFixture({
+            id: sessionId, active: true, machineId, metadataVersion: 1,
             metadata: encodeBase64(encrypt(secret, 'legacy', metadata)), dataEncryptionKey: null,
-        }));
+        }), encryptionMode: 'e2ee' });
         const homeIdentity = vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
             const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url);
             if (url.pathname === '/v1/features' || url.pathname === '/v1/features/authenticated') {
@@ -30893,7 +30893,7 @@ describe('startDaemonSessionControlRuntime', () => {
             replay = after.recovery.wake({ sessionId, reason: 'timer' });
             await Promise.race([readTurns.promise, replay]);
             const delivered: string[] = [];
-            drain = after.recovery.drainPendingVisibleEvents(async (delivery) => {
+            drain = after.recovery.drainPendingVisibleEvents!(async (delivery) => {
                 delivered.push(delivery.sessionId);
             });
             releaseTurns.resolve();
