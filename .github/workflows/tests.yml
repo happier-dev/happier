@@ -2001,18 +2001,17 @@ jobs:
       - name: Prepare Chromium for real UI geometry unit tests
         uses: ./.github/actions/install-ci-chromium
 
-      - name: Run UI Node script tests
-        id: ui-script-tests
-        if: matrix.part <= 2
-        continue-on-error: true
-        run: |
-          node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs apps/ui/scripts/prepareUiBrowserBundles.mjs --test-assets
-          node apps/ui/scripts/runNodeScriptTests.mjs --test-shard="${HAPPIER_UI_VITEST_PART}/2"
-
       - name: Run unit tests
         id: unit-tests
         continue-on-error: true
         run: pnpm --filter @happier-dev/app run test:unit
+
+      - name: Run UI Node script tests
+        id: ui-script-tests
+        if: matrix.part <= 2
+        continue-on-error: true
+        # The unit tests before it have generated the App files that these tests read.
+        run: node apps/ui/scripts/runNodeScriptTests.mjs --test-shard="${HAPPIER_UI_VITEST_PART}/2"
 
       - name: Require all UI unit test lanes
         if: always()
