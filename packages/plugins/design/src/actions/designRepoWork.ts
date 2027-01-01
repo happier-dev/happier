@@ -527,7 +527,7 @@ export async function updateDesignRepoPages(checkout: DesignRepoCheckout, input:
 }
 
 export function saveDesignRepoWork(checkout: DesignRepoCheckout, input: SaveInput): Promise<DesignRepoSaveResult> {
-    return writeDesignRepoWork(checkout, { ...input, observeSceneAssets: true });
+    return writeDesignRepoWork(checkout, { ...input, observeSceneAssets: true, confirmDisplacedMarkup: true });
 }
 
 function removedWorkTokenNames(previous: readonly DesignTokenModeV1[], next: readonly DesignTokenModeV1[]) {
@@ -540,7 +540,7 @@ function removedWorkTokenNames(previous: readonly DesignTokenModeV1[], next: rea
 }
 
 async function writeDesignRepoWork(checkout: DesignRepoCheckout,
-    input: SaveInput & { observeSceneAssets?: true },
+    input: SaveInput & { observeSceneAssets?: true; confirmDisplacedMarkup?: true },
     observed?: ObservedManifest, source?: Awaited<ReturnType<typeof openDesignRepoManifest>>): Promise<DesignRepoSaveResult> {
     const { ref, repoSaveBasis, before, work, media } = input;
     const write = writer(checkout);
@@ -642,11 +642,35 @@ async function writeDesignRepoWork(checkout: DesignRepoCheckout,
         }
         return { next, old, entry, html, css, meta, assetIds };
     });
-    for (const entry of Object.values(previous.frames)) {
-        if (!Object.hasOwn(work.frames, entry.id)) for (const file of frameFiles(entry)) guard(file);
+    const removed = Object.values(previous.frames).filter(entry => !Object.hasOwn(work.frames, entry.id));
+    for (const entry of removed) for (const file of frameFiles(entry)) guard(file);
+    const displaced = input.confirmDisplacedMarkup ? removed : [];
+    const raw = operands?.files ?? await readOperands(checkout, ref, [
+        ...change.flatMap(({ entry, html, css }) => entry && (html || css) ? frameFiles(entry) : []),
+        ...displaced.flatMap(frameFiles),
+    ]);
+    const decodeGuardedFrame = (entry: FrameEntry, preserveAuthoredText?: boolean) => {
+        const guardedBytes = (file: string) => {
+            const bytes = raw.get(file);
+            const hash = operands?.hashes.get(file) ?? (bytes && computeSha256HexDigest(bytes));
+            if (!bytes || pathsToGuard[folder + file] !== hash) conflict(file);
+            return bytes;
+        };
+        return decodeDesignRepoFrame(entry, guardedBytes(entry.file),
+            entry.stylesheetFile ? guardedBytes(entry.stylesheetFile) : undefined, preserveAuthoredText);
+    };
+    const requireMarkupConfirmation = (diagnostics: ReturnType<typeof decodeDesignRepoFrame>['diagnostics'], affectedFiles: readonly string[]) => {
+        const confirmation = input.confirmUnsupportedMarkup;
+        if (confirmation === true) return;
+        const unconfirmed = diagnostics.filter(({ file }) =>
+            affectedFiles.includes(file) && !(Array.isArray(confirmation) && confirmation.includes(file)));
+        if (unconfirmed.length) {
+            fail('design_repo_markup_confirmation_required', 'Confirm the stripped preview before editing this Design frame.', { diagnostics: unconfirmed });
+        }
+    };
+    for (const entry of displaced) {
+        requireMarkupConfirmation(decodeGuardedFrame(entry).diagnostics, frameFiles(entry));
     }
-    const raw = operands?.files ?? await readOperands(checkout, ref,
-        change.flatMap(({ entry, html, css }) => entry && (html || css) ? frameFiles(entry) : []));
     const frames: DesignRepoManifest['frames'] = {};
     const frameRevisions: Record<string, number> = {};
     const writes: Array<{ frame: FrameEntry; field: 'file' | 'stylesheetFile'; bytes: Uint8Array; replace: boolean }> = [];
@@ -663,14 +687,13 @@ async function writeDesignRepoWork(checkout: DesignRepoCheckout,
         frames[next.frameId] = frame;
         frameRevisions[next.frameId] = old?.frameRevision ?? next.frameRevision;
         if (entry && !html && !css) continue;
-        if (entry) {
-            for (const file of frameFiles(entry)) {
-                const bytes = raw.get(file);
-                const hash = operands?.hashes.get(file) ?? (bytes && computeSha256HexDigest(bytes));
-                if (!bytes || pathsToGuard[folder + file] !== hash) conflict(file);
-            }
+        const decoded = entry ? decodeGuardedFrame(entry, html) : undefined;
+        if (entry && decoded) {
+            requireMarkupConfirmation(decoded.diagnostics, [
+                ...(html ? [entry.file] : []),
+                ...(css && entry.stylesheetFile ? [entry.stylesheetFile] : []),
+            ]);
         }
-        const decoded = entry && oldHtml ? decodeDesignRepoFrame(entry, oldHtml, oldCss, html) : undefined;
         const encoded = encodeDesignRepoFrame(next, decoded?.eol ?? { html: eol, css: eol }, decoded?.layout);
         if (html && !sameBytes(oldHtml, encoded.html)) {
             writes.push({ frame, field: 'file', bytes: encoded.html, replace: entry !== undefined });
@@ -681,13 +704,6 @@ async function writeDesignRepoWork(checkout: DesignRepoCheckout,
                 frame.stylesheetFile ??= immutablePath('frames/frame.css');
                 writes.push({ frame, field: 'stylesheetFile', bytes: encoded.css, replace: entry?.stylesheetFile !== undefined });
             }
-        }
-        const confirmation = input.confirmUnsupportedMarkup;
-        const diagnostics = decoded?.diagnostics.filter(diagnostic => (html && diagnostic.file === entry?.file
-            || css && diagnostic.file === entry?.stylesheetFile)
-            && confirmation !== true && !(Array.isArray(confirmation) && confirmation.includes(diagnostic.file)));
-        if (diagnostics?.length) {
-            return fail('design_repo_markup_confirmation_required', 'Confirm the stripped preview before editing this Design frame.', { diagnostics });
         }
         frameRevisions[next.frameId] = computeRepoFrameRevision(html ? encoded.html : oldHtml!, css ? encoded.css : oldCss);
     }

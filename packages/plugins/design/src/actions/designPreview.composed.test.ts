@@ -673,6 +673,68 @@ it('round-trips an independent Account Work with its media and saves an agent ed
                 .rejects.toMatchObject({ code: 'version_mismatch', details: { file: repoManifest.assets[image.assetId]!.file } });
             expect(created.get(existingPreviewRef.artifactId)).toBe(beforeRefusal);
             expect(created.size).toBe(beforePublish + 1);
+
+            await writeFile(mediaPath(image.assetId), image.bytes);
+            await writeFile(mediaPath(unusedImage.assetId), unusedImage.bytes);
+            const readDraft = async () => DesignRepoWorkReadResultSchema.parse(await kit.invokeAction(
+                DESIGN_ACTION_IDS.read, { ref: repoRef, includeAssets: true }, agent));
+            const restore = async (basis: Awaited<ReturnType<typeof readDraft>>, draft: typeof basis.work,
+                confirmUnsupportedMarkup?: string[]) => kit.invokeAction(DESIGN_ACTION_IDS.restore, {
+                ref: repoRef, repoSaveBasis: basis.repoSaveBasis, draft,
+                ...(confirmUnsupportedMarkup ? { confirmUnsupportedMarkup } : {}),
+            }, agent);
+            const current = await readDraft();
+            const withDetails = (work: typeof current.work) => ({
+                ...work, roots: [...work.roots, 'Details'],
+                nodes: { ...work.nodes, Details: { ...work.nodes.frame!, title: 'Details' } },
+                frames: { ...work.frames, Details: { ...work.frames.frame!, frameId: 'Details', layerTree: { roots: [], nodes: {} } } },
+            });
+            await restore(current, withDetails(current.work));
+            const { value: twoFrames } = decodeDesignRepoManifest(await readFile(workPath));
+            const heroFile = twoFrames.frames.frame!.file;
+            const detailsFile = twoFrames.frames.Details!.file;
+            const framePath = (file: string) => join(dirname(workPath), file);
+            for (const [file, comment] of [[heroFile, 'Hero note'], [detailsFile, 'Details note']] as const) {
+                await writeFile(framePath(file), (await readFile(framePath(file), 'utf8')) + `<!-- ${comment} -->`);
+            }
+            const diagnosed = await readDraft();
+            expect(diagnosed.diagnostics.map(({ file }) => file)).toEqual(expect.arrayContaining([heroFile, detailsFile]));
+            const { frame: heroNode, ...nodes } = diagnosed.work.nodes;
+            const { frame: hero, ...frames } = diagnosed.work.frames;
+            const draft = { ...diagnosed.work, roots: ['NewHero', 'Details'],
+                nodes: { ...nodes, NewHero: heroNode! }, frames: { ...frames, NewHero: { ...hero!, frameId: 'NewHero' } } };
+            const refusal = { code: 'design_repo_markup_confirmation_required',
+                details: { diagnostics: [expect.objectContaining({ file: heroFile })] } };
+            await expect(restore(diagnosed, draft)).rejects.toMatchObject(refusal);
+            let active = await readDraft();
+            expect(active.repoSaveBasis.manifestHash).toBe(diagnosed.repoSaveBasis.manifestHash);
+            expect(active.work.roots).toEqual(['frame', 'Details']);
+            await expect(restore(active, draft, [detailsFile])).rejects.toMatchObject(refusal);
+            active = await readDraft();
+            expect(active.repoSaveBasis.manifestHash).toBe(diagnosed.repoSaveBasis.manifestHash);
+            expect(active.work.roots).toEqual(['frame', 'Details']);
+
+            await restore(active, draft, [heroFile]);
+            const renamed = await readDraft();
+            expect(renamed.work.roots).toEqual(['NewHero', 'Details']);
+            expect(renamed.work.frames.NewHero!.layerTree).toEqual(hero!.layerTree);
+            expect(renamed.diagnostics.map(({ file }) => file)).toEqual([detailsFile]);
+            expect(await readFile(framePath(heroFile), 'utf8')).toContain('<!-- Hero note -->');
+
+            // A new copy leaves the diagnosed Details operand active.
+            await restore(renamed, { ...renamed.work, roots: ['NewHero', 'Details', 'Copy'],
+                nodes: { ...renamed.work.nodes, Copy: renamed.work.nodes.Details! },
+                frames: { ...renamed.work.frames, Copy: { ...renamed.work.frames.Details!, frameId: 'Copy' } } });
+            const copied = await readDraft();
+            expect(copied.work.roots).toEqual(['NewHero', 'Details', 'Copy']);
+            expect(copied.diagnostics.map(({ file }) => file)).toEqual([detailsFile]);
+
+            // An explicit deletion goes through the pages Action.
+            await kit.invokeAction(DESIGN_ACTION_IDS.pages, {
+                ref: repoRef, repoSaveBasis: copied.repoSaveBasis, roots: ['NewHero', 'Copy'],
+                nodes: { NewHero: copied.work.nodes.NewHero!, Copy: copied.work.nodes.Copy! },
+            }, agent);
+            expect((await readDraft()).work.roots).toEqual(['NewHero', 'Copy']);
         } finally {
             try { await daemon?.dispose(); } finally { await kit.dispose(); }
         }
