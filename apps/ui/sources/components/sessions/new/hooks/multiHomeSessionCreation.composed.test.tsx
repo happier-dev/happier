@@ -610,6 +610,11 @@ describe('multi-Home Session creation composition', () => {
         return { profiles, homeA, homeAScopeId, homeAToken, credentials };
     }
 
+    async function waitForReceivedAccountSettings() {
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        await vi.waitFor(() => expect(storage.getState().accountSettingsSyncStatus.state).toBe('synced'));
+    }
+
     async function createDraftSurfaceCoreHttpBoundary() {
         const { profileDefaults } = await import('@/sync/domains/profiles/profile');
         const { createPlainProjectAccountRowListFixture } = await import('@/dev/testkit/fixtures/projectAccountRows');
@@ -2685,10 +2690,32 @@ describe('multi-Home Session creation composition', () => {
         const { sealSessionOwnerMetadataEnvelopeV1 } = await import('@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1');
         const { PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE } = await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
         const { encodeBase64 } = await import('@/encryption/base64');
+        const { sealAccountScopedBlobCiphertext } = await import('@happier-dev/protocol/crypto/accountScopedCipher');
+        const { AsyncLocalStorage } = await import('node:async_hooks');
+        const sendAttempt = new AsyncLocalStorage<number>();
+        const settingsGets: number[] = [];
+        const settingsOpens: number[] = [];
+        const originalOpen = Encryption.prototype.openFetchedAccountSettings;
+        const spy = vi.spyOn(Encryption.prototype, 'openFetchedAccountSettings').mockImplementation(function (this: InstanceType<typeof Encryption>, ciphertext) {
+            const attempt = sendAttempt.getStore();
+            if (ciphertext === (content.t === 'encrypted' ? content.c : null) && attempt !== undefined && born.length <= attempt) settingsOpens.push(attempt);
+            return originalOpen.call(this, ciphertext);
+        });
+        onTestFinished(() => { spy.mockRestore(); });
+        const fixtureSettings = { useEnhancedSessionWizard: true, newSessionWizardColumnsEnabled: false };
+        const content = secret ? { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+            kind: 'account_settings', material: { type: 'legacy', secret }, payload: fixtureSettings,
+            writePolicy: PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE, randomBytes: length => new Uint8Array(length).fill(17),
+        }) } : { t: 'plain', v: fixtureSettings };
         const sessions = new Map<string, ReturnType<typeof createPlainSessionCurrentProjectionRecordFixture>>();
         let paired: Awaited<ReturnType<typeof createSessionCreationActionHttpBoundary>> | undefined;
         sessionHttpBoundary = async (url, init) => {
             const path = new URL(url).pathname;
+            if (path === '/v2/account/settings' && (!init?.method || init.method === 'GET')) {
+                const attempt = sendAttempt.getStore();
+                if (attempt !== undefined && born.length <= attempt) settingsGets.push(attempt);
+                return Response.json({ content, version: 44 });
+            }
             if (path === purposes.path) return purposes.handle(url, init);
             if (path.startsWith('/v2/sessions/alpha-start-')) {
                 const session = sessions.get(path.slice('/v2/sessions/'.length));
@@ -2784,6 +2811,9 @@ describe('multi-Home Session creation composition', () => {
             }] }),
             headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
         }]);
+        const { readRetainedAccountSettingsRawSnapshot } = await import('@/sync/engine/settings/accountSettingsRawSnapshot');
+        await vi.waitFor(() => expect(readRetainedAccountSettingsRawSnapshot({ serverId: homeAScopeId, accountId: 'account-a' }))
+            .toMatchObject({ version: 44, raw: fixtureSettings }));
         for (const [index, prompt] of ['First prompt from Home', 'Second prompt after the first Session'].entries()) {
             const screen = await mountHome();
             try {
@@ -2810,7 +2840,7 @@ describe('multi-Home Session creation composition', () => {
                     await vi.waitFor(() => expect(screen.findByTestId(row)).not.toBeNull());
                     await screen.pressByTestIdAsync(row);
                 }
-                screen.pressByTestId('new-session-composer-send');
+                sendAttempt.run(index, () => screen.pressByTestId('new-session-composer-send'));
                 if (index === 0) {
                     // Which Agent this computer can run is still open: the Send is held until it answered.
                     await act(async () => { await Promise.resolve(); });
@@ -2822,6 +2852,8 @@ describe('multi-Home Session creation composition', () => {
                 }, { timeout: 5000 });
                 expect(modalBoundary.confirm, 'An unanswered inventory check must not ask to install the Agent').not.toHaveBeenCalled();
                 expect(born).toHaveLength(index + 1);
+                expect(settingsGets).toEqual([]);
+                expect(settingsOpens).toEqual([]);
                 if (index === 0) {
                     expect(born.at(-1)).toMatchObject({ initialInput: {
                         text: expect.stringMatching(/^First prompt from Home\s*$/u),
@@ -3428,18 +3460,30 @@ describe('multi-Home Session creation composition', () => {
         const scope = { serverId: homeAScopeId, accountId: 'account-a' };
         await storage.getState().activateSettingsScope(scope);
         storage.getState().applySettingsLocal({ newSessionDraftEntryMode: 'resumePrevious' });
+        const { saveAuthoringMemoryProjection } = await import('@/sync/domains/state/authoringMemoryPersistence');
+        const targetKey = 'agent:happier.agent.codex/codex';
+        const remembered = { v: 1 as const, updatedAt: 1, ref: { agentTargetKey: targetKey,
+            providerConnectionId: null, modelId: 'gpt-5.2-codex' } };
+        saveAuthoringMemoryProjection({ serverId: homeBScopeId, accountId: 'account-b' }, {
+            recentMachinePaths: [], lastUsedProfile: null,
+            lastEngineSelectionsByScopeV1: { [`${homeBScopeId}:${targetKey}`]: {
+                v: 1, modelSelection: remembered, updatedAt: 1,
+            } },
+        });
         const account = await captureLazyActionAccountContext(homeBScopeId);
         onTestFinished(account.dispose);
         const machine = createMachineFixture({ id: 'machine-b', activeAt: Date.now(), metadata: { host: 'home-b-machine', platform: 'linux',
             happyCliVersion: '0.0.0-test', happyHomeDir: '/workspace/.happy', homeDir: '/workspace' } });
         const starts: string[] = [];
+        const borrowerModelAtStart: (string | null)[] = [];
         const boundary = await createSessionCreationActionHttpBoundary({
             account, machineId: machine.id, machine, tokenEpoch: 1,
             prepareSessionSpawnNewInput: createPrepareSessionSpawnInput({ token: homeBToken, sessionId: '', mode: 'plain', ctx: null },
                 { serverId: homeB.serverIdentityId!, serverHttpBaseUrl: homeB.serverUrl }, {
                     spawnConnectedServicesList: (input, context) => listSpawnConnectedServicesForActions({ ...input, signal: context?.signal }),
                 }),
-            sessionSpawnNew: async ({ context }) => {
+            sessionSpawnNew: async ({ context, admittedInput }) => {
+                borrowerModelAtStart.push(admittedInput.modelSelection?.ref.modelId ?? null);
                 const requestId = context?.actionRequestId;
                 if (!requestId) throw new Error('Expected the Send to name its request');
                 starts.push(requestId);
@@ -3467,6 +3511,8 @@ describe('multi-Home Session creation composition', () => {
         const address = { kind: 'newSession' as const, draftId };
         writeNewSessionDraft({ scope, draftId, materializationIntent: 'userEdit', patch: { text: 'Fix the build' } });
         writeNewSessionDraftToRepository({ scope, draftId, draft: { ...readNewSessionDraftFromRepository({ scope, draftId })!,
+            agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+            agentType: 'codex',
             targetServerId: homeBScopeId, selectedMachineId: machine.id, selectedPath: '/workspace/project',
             executionTarget: { kind: 'machine', target: { serverId: homeBScopeId, machineId: machine.id } } } });
         await flushSessionDraftLocally({ scope, address });
@@ -3490,8 +3536,12 @@ describe('multi-Home Session creation composition', () => {
                 expect(composerText(composer)).toBe('Fix the build');
                 expect(screen.findHostByTestId('new-session-composer-send')?.props.accessibilityState?.disabled, composer.props.connectionStatus?.text).toBe(false);
             }, { timeout: 5000 });
+            const shown = screen.root.findByType(AgentInput).props;
+            expect(shown.modelMode).toBe('default');
+            expect(storage.getState().settingsScope).toMatchObject({ serverId: homeAScopeId, accountId: 'account-a' });
             screen.pressByTestId('new-session-composer-send');
             await vi.waitFor(() => expect(starts, screen.root.findByType(AgentInput).props.connectionStatus?.text).toHaveLength(1), { timeout: 5000 });
+            expect(borrowerModelAtStart).toEqual([null]);
             // The start's own follow-up, such as its attachments, still belongs to the Send: nothing else opens the chat first.
             await settle();
             expect(opened()).toHaveLength(0);
@@ -4022,6 +4072,123 @@ describe('multi-Home Session creation composition', () => {
             ]);
             expect(readNewSessionDraftFromRepository({ scope, draftId })?.modelSelection).toEqual(selection);
         } finally { await reopened.unmount(); }
+    });
+
+    it.each(['native-model', 'device-agent'] as const)('keeps the displayed Agent with a loaded Automatic pool (%s)', async (scenario) => {
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        const { AgentInput } = await import('@/components/sessions/agentInput');
+        const { ACP_CATALOG_ROWS_ROUTE_V1 } = await import('@happier-dev/protocol/acp/catalog/catalogRowsV1');
+        const { AcpBackendDefinitionV1Schema } = await import('@happier-dev/protocol/acp/catalog/settingsV1');
+        const { refreshAcpCatalog } = await import('@/sync/engine/settings/acpCatalogEngine');
+        const { rememberLastUsedBackendSelection } = await import('@/sync/domains/state/newSessionTargetUiState');
+        const definition = AcpBackendDefinitionV1Schema.parse({ id: 'row-review', name: 'row-review', title: 'Row review',
+            launch: { kind: 'command', command: 'review', args: [] }, createdAt: 1, updatedAt: 1 });
+        const configuredTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.custom-acp', localId: 'custom-acp' },
+            definitionId: definition.id } as const;
+        const nativeModel = { v: 1 as const, updatedAt: 1, ref: {
+            agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: null, modelId: 'gpt-5.2-codex',
+        } };
+        const { NewSessionScreen } = await import('../NewSessionScreen');
+        const { writeNewSessionDraftToRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
+        const { SESSION_DRAFT_V2_ROUTE_LIST, SESSION_DRAFT_V2_ROUTE_MUTATE, SESSION_DRAFT_V2_ROUTE_READ,
+            SessionDraftMutateRequestV2Schema, SessionDraftReadRequestV2Schema } = await import('@happier-dev/protocol/drafts/sessionDraftsV2');
+        const { MultiProviderPoolV1Schema } = await import('@happier-dev/protocol/connect/multiProviderPoolV1');
+        const { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } = await import('@happier-dev/protocol/profiles/v2/schema');
+        const { PROFILE_ROWS_ROUTE_V1, PROFILE_RECORD_READ_ROUTE_V1, ProfileRowsListResponseV1Schema } = await import('@happier-dev/protocol/profiles/profileRecordV1');
+        const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
+        const { refreshProfileCatalog } = await import('@/sync/engine/settings/profileCatalogEngine');
+        const { createProfileCatalogHttpResponse } = await import('./newSessionScreenModelTestHelpers');
+        const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } as const;
+        const preset = LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'my-pool-preset',
+            name: 'Pooled review', createdAt: 1, updatedAt: 23 });
+        const pool = MultiProviderPoolV1Schema.parse({
+            id: 'work', label: 'Work', models: [],
+            legs: [
+                { group: { service: { pluginId: 'happier.provider.openai', localId: 'openai' }, groupId: 'one' },
+                    fallback: { agentTarget, modelId: 'gpt-5.2-codex' } },
+                { group: { service: { pluginId: 'happier.provider.openai', localId: 'openai' }, groupId: 'two' } },
+            ],
+        });
+        const features = createRootLayoutFeaturesResponse({ features: { sessions: { drafts: { enabled: true } } } });
+        const coreHttp = await createDraftSurfaceCoreHttpBoundary();
+        const rows = (path: string) => createProfileCatalogHttpResponse(path, { profiles: [preset], profileEnabledById: {} });
+        const draftId = crypto.randomUUID();
+        const address = { kind: 'newSession' as const, draftId };
+        let savedDraft: import('@happier-dev/protocol/drafts/sessionDraftsV2').SessionDraftRecordV2 | undefined;
+        sessionHttpBoundary = async (url, init) => {
+            const { pathname } = new URL(url);
+            if (pathname === ACP_CATALOG_ROWS_ROUTE_V1 && scenario === 'device-agent') return Response.json({
+                status: 'present', revision: 3, content: { t: 'plain', v: { v: 1, definitions: [definition] } },
+            });
+            if (pathname === '/v1/features' || pathname === '/v1/features/authenticated') return Response.json({ ...features,
+                capabilities: { ...features.capabilities, serverIdentity: { serverIdentityId: profiles.getActiveServerSnapshot().serverId } } });
+            if (pathname === SESSION_DRAFT_V2_ROUTE_LIST) return Response.json({ items: savedDraft?.content ? [savedDraft] : [] });
+            if (pathname === SESSION_DRAFT_V2_ROUTE_READ) {
+                const { address: readAddress } = SessionDraftReadRequestV2Schema.parse(JSON.parse(String(init?.body)));
+                const record = readAddress.kind === 'newSession' && readAddress.draftId === draftId ? savedDraft : undefined;
+                return Response.json(record ? { status: record.content ? 'present' : 'deleted', record } : { status: 'absent' });
+            }
+            if (pathname === SESSION_DRAFT_V2_ROUTE_MUTATE) {
+                const mutation = SessionDraftMutateRequestV2Schema.parse(JSON.parse(String(init?.body)));
+                expect(mutation.address).toEqual(address);
+                if (mutation.expectedRevision !== (savedDraft?.revision ?? 'absent')) {
+                    return Response.json({ status: 'conflict', current: savedDraft ?? { status: 'absent' } });
+                }
+                savedDraft = { address, content: mutation.content, revision: (savedDraft?.revision ?? 0) + 1,
+                    createdAt: 1, updatedAt: Date.now() };
+                return Response.json({ status: 'updated', record: savedDraft });
+            }
+            if (pathname !== PROFILE_RECORD_READ_ROUTE_V1) return rows(pathname) ?? coreHttp(pathname);
+            const listed = ProfileRowsListResponseV1Schema.parse(await rows(PROFILE_ROWS_ROUTE_V1)!.json());
+            return Response.json({ row: { status: 'present', revision: 17, content: listed.rows[0]!.content }, transferControl: listed.transferControl });
+        };
+        accountHttpSettings = { useEnhancedSessionWizard: true, multiProviderPoolsV1: [pool], defaultMultiProviderPoolIdV1: pool.id };
+        ({ homeA, homeAScopeId, homeAToken } = await arrangeFocusedHomeA(`send43-${scenario}`, { applyConnectionManager: true }));
+        await arrangeProductionCreateBoundary({
+            activeServerId: homeAScopeId, targetServerId: homeAScopeId,
+            operationProtocolCapabilities: { sessionStartProvenance: { protocolVersions: [1, 2] } },
+        });
+        const scope = { serverId: homeAScopeId, accountId: 'account-a' };
+        if (scenario === 'device-agent') await act(async () => refreshAcpCatalog(scope));
+        rememberLastUsedBackendSelection(scope, { lastUsedAgent: scenario === 'native-model' ? 'codex' : 'customAcp',
+            lastUsedBackendTarget: scenario === 'native-model' ? agentTarget : configuredTarget });
+        await vi.waitFor(() => expect(storage.getState().settings.defaultMultiProviderPoolIdV1).toBe(pool.id));
+        routeBoundary.params = { draftId, machineId: 'machine-b', directory: '/workspace/project', spawnServerId: scope.serverId,
+            draftServerId: scope.serverId, draftAccountId: scope.accountId };
+        writeNewSessionDraftToRepository({ scope, draftId, materializationIntent: 'userEdit', draft: {
+            input: 'Start a pooled review', selectedMachineId: 'machine-b', selectedPath: '/workspace/project',
+            targetServerId: scope.serverId, selectedProfileId: preset.id, agentTarget: null,
+            ...(scenario === 'native-model' ? { modelSelection: nativeModel } : {}),
+            selectedSecretId: null, agentType: 'codex', permissionMode: 'default', acpSessionModeId: null,
+            updatedAt: 1, entryIntent: 'session',
+        } });
+        await saveForegroundDraft(scope, address);
+        await act(async () => refreshProfileCatalog(scope));
+        socketBoundary.result = {
+            type: 'success', disposition: 'created', sessionId: 'pool-preset-session',
+            executionTarget: { serverId: scope.serverId, machineId: 'machine-b' },
+            organizationPlacement: { folderId: null, tagIds: [] }, initialInput: { status: 'notRequested' },
+        };
+        const screen = await renderScreen(<InjectedAuthProvider credentials={{ token: homeAToken }}>
+            <NewSessionScreen presentation="screen" />
+        </InjectedAuthProvider>);
+        try {
+            const send = 'new-session-composer-send';
+            await vi.waitFor(() => expect(screen.findHostByTestId(send)?.props.accessibilityState?.disabled).toBe(false));
+            const composer = screen.root.findByType(AgentInput);
+            if (scenario === 'native-model') await act(async () => composer.props.onModelModeChange('gpt-5.2-codex'));
+            const setup = screen.root.findAll(node => typeof node.props.profiles?.readStartSetup === 'function')[0]?.props.profiles.readStartSetup();
+            const chip = composer.props.extraActionChips?.find((item: {key:string}) => item.key.includes('pool'));
+            expect(chip?.collapsedOptionsPopover?.rootStep?.sections[0]?.options[0]?.subtitle).toBe(pool.label);
+            if (scenario === 'device-agent') expect(setup).toMatchObject({ agent: 'Row review' });
+            else expect(setup).toMatchObject({ model: 'gpt-5.2-codex' });
+            await screen.pressByTestIdAsync(send);
+            await vi.waitFor(() => expect(sessionSpawnCalls()).toHaveLength(1));
+            const receiver = sessionCreationHttpBoundaries.get(new URL(homeA.serverUrl).origin);
+            const remote = receiver?.requests[0]?.remote;
+            const poolAtStart = remote?.invocation?.sessionCreationDefaults?.multiProviderPool?.id ?? null;
+            expect(poolAtStart).toBeNull();
+        } finally { await screen.unmount(); }
     });
 
     it('opens the compact Wizard folder picker on demand and keeps the existing draft after selection', async () => {
@@ -4610,7 +4777,8 @@ describe('multi-Home Session creation composition', () => {
     });
 
     it('keeps a refused Bot start on the draft with its first message and files', async () => {
-        ({ homeA, homeAScopeId, homeAToken } = await arrangeFocusedHomeA());
+        ({ homeA, homeAScopeId, homeAToken } = await arrangeFocusedHomeA('', { applyConnectionManager: true }));
+        await waitForReceivedAccountSettings();
         const scope = { serverId: homeAScopeId, accountId: 'account-a' };
         const draftId = crypto.randomUUID();
         const { seedAndOpenNewSession } = await import('../newSessionSeedComposer');
@@ -5115,7 +5283,8 @@ describe('multi-Home Session creation composition', () => {
     });
 
     it('refuses captured Bot Instructions Send after the Account changes during ordinary launch custody', async () => {
-        ({ homeA, homeAScopeId, homeAToken } = await arrangeFocusedHomeA());
+        ({ homeA, homeAScopeId, homeAToken } = await arrangeFocusedHomeA('', { applyConnectionManager: true }));
+        await waitForReceivedAccountSettings();
         routeBoundary.params = { machineId: 'machine-b', directory: '/workspace/project', spawnServerId: homeAScopeId };
         const scope = { serverId: homeAScopeId, accountId: 'account-a' };
         const draftId = crypto.randomUUID();
@@ -5176,14 +5345,16 @@ describe('multi-Home Session creation composition', () => {
         } });
         routeBoundary.params = { draftServerId: homeAScopeId, draftAccountId: scope.accountId,
             machineId: 'machine-b', directory: '/workspace/project', spawnServerId: homeBScopeId };
-        const { publishAppliedActiveServerSnapshot } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
         if (sourceState === 'other_home_focused') {
+            const { syncSwitchServer } = await import('@/sync/sync');
+            const { restoreConnectionToActiveServer } = await import('@/sync/runtime/orchestration/connectionManager');
             await act(async () => {
                 await profiles.setActiveServerId(homeBScopeId, { scope: 'device' });
                 await profiles.setActiveServerId(homeBScopeId, { scope: 'tab' });
-                await sync!.switchServer({ token: homeBToken });
-                publishAppliedActiveServerSnapshot(profiles.getActiveServerSnapshot());
+                await syncSwitchServer(null);
+                await restoreConnectionToActiveServer({ token: homeBToken });
             });
+            await waitForReceivedAccountSettings();
         }
         const hook = await renderProductionCreateCaller({
             activeServerId: sourceState === 'other_home_focused' ? homeBScopeId : homeAScopeId,
@@ -7321,7 +7492,13 @@ describe('multi-Home Session creation composition', () => {
         } finally { await hook.unmount(); }
     });
 
-    it('keeps the opened Preset version when New Session starts from an Account provider pool', async () => {
+    it.each([
+        'named', 'omitted', 'stale', 'failure', 'pending', 'explicit',
+    ] as const)('keeps the opened Preset version when New Session starts from an Account provider pool after opening Settings (%s)', async (choice) => {
+        const { AgentInput } = await import('@/components/sessions/agentInput');
+        const { NewSessionSimplePanel } = await import('@/components/sessions/new/components/NewSessionSimplePanel');
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        const { savePendingAccountSettings } = await import('@/sync/domains/state/accountSettingsPersistence');
         const { NewSessionScreen } = await import('../NewSessionScreen');
         const { writeNewSessionDraftToRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
         const { SESSION_DRAFT_V2_ROUTE_LIST, SESSION_DRAFT_V2_ROUTE_MUTATE, SESSION_DRAFT_V2_ROUTE_READ,
@@ -7343,6 +7520,35 @@ describe('multi-Home Session creation composition', () => {
                 { group: { service: { pluginId: 'happier.provider.openai', localId: 'openai' }, groupId: 'two' } },
             ],
         });
+        const oldPool = { ...pool, id: 'old-work' };
+        const targetKey = 'agent:happier.agent.codex/codex';
+        const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
+        const serviceKey = 'happier.agent.codex/openai-codex';
+        const chosenAccount = { source: 'connected' as const, selection: 'profile' as const, profileId: 'chosen' };
+        const chosenModel = { v: 1 as const, updatedAt: 1, ref: {
+            agentTargetKey: targetKey, providerConnectionId: null, modelId: 'gpt-6-luna',
+        } };
+        const { AccountProfileSchema } = await import('@happier-dev/protocol/account/profile');
+        const { createConnectedPurposeCatalogHttpBoundary } = await import('@/dev/testkit/harness/connectedAccountCatalogBoundary');
+        const purposes = createConnectedPurposeCatalogHttpBoundary({ initialValue: {
+            v: 1, bindings: [{ purpose: { consumer: agentTarget.identity, purpose: 'primary' },
+                target: { kind: 'account', account: { service, accountId: 'inherited' } } }],
+        } });
+        const credentialProfile = AccountProfileSchema.parse({ id: 'account-a',
+            connectedAccountsV4: ['chosen', 'inherited'].map(accountId => ({
+                ref: { service, accountId }, revisionSemantics: 'revisioned', credentialRevision: `csr_${'a'.repeat(22)}`,
+                status: 'connected', kind: 'oauth', authenticationModeId: 'oauth',
+                configurationReady: true, configurationRevision: null, displayName: accountId, providerIdentity: {}, expiresAt: null,
+            })),
+        });
+        const releaseSettings = createDeferred<void>();
+        const releaseRetry = createDeferred<void>();
+        let firstAttemptOpen = true;
+        const settingsRequested = createDeferred<void>();
+        const { AsyncLocalStorage } = await import('node:async_hooks');
+        const sendAttempt = new AsyncLocalStorage<boolean>();
+        let sendSettingsReads = 0;
+        onTestFinished(() => { releaseSettings.resolve(); releaseRetry.resolve(); });
         const features = createRootLayoutFeaturesResponse({ features: { sessions: { drafts: { enabled: true } } } });
         const coreHttp = await createDraftSurfaceCoreHttpBoundary();
         const rows = (path: string) => createProfileCatalogHttpResponse(path, { profiles: [preset], profileEnabledById: {} });
@@ -7351,6 +7557,32 @@ describe('multi-Home Session creation composition', () => {
         let savedDraft: import('@happier-dev/protocol/drafts/sessionDraftsV2').SessionDraftRecordV2 | undefined;
         sessionHttpBoundary = async (url, init) => {
             const { pathname } = new URL(url);
+            if (pathname === '/v2/account/settings' && (!init?.method || init.method === 'GET')) {
+                if (sendAttempt.getStore() && choice !== 'failure') sendSettingsReads += 1;
+                settingsRequested.resolve();
+                await releaseSettings.promise;
+                if (choice === 'failure') {
+                    if (firstAttemptOpen) return new Response(null, { status: 503 });
+                    await releaseRetry.promise;
+                }
+                return Response.json({ content: { t: 'plain', v: {
+                    useEnhancedSessionWizard: false, multiProviderPoolsV1: [pool, oldPool], defaultMultiProviderPoolIdV1: pool.id,
+                    ...(choice === 'explicit' ? {
+                        providerDefaultModelSelectionsByAgentTargetKeyV1: {
+                            [targetKey]: { ...chosenModel, ref: { ...chosenModel.ref, modelId: 'gpt-5.2-codex' } },
+                        },
+                        sessionDefaultPermissionModeByTargetKey: { [targetKey]: 'default' },
+                    } : {}),
+                } }, version: 3 });
+            }
+            if (pathname === '/v2/account/settings' && init?.method === 'POST' && choice === 'pending') {
+                return Response.json({ success: true, version: 4 });
+            }
+            if (choice === 'explicit') {
+                if (pathname === '/v1/account/profile') return Response.json(credentialProfile);
+                const purposeResponse = await purposes.handle(url, init);
+                if (purposeResponse) return purposeResponse;
+            }
             if (pathname === '/v1/features' || pathname === '/v1/features/authenticated') return Response.json({ ...features,
                 capabilities: { ...features.capabilities, serverIdentity: { serverIdentityId: profiles.getActiveServerSnapshot().serverId } } });
             if (pathname === SESSION_DRAFT_V2_ROUTE_LIST) return Response.json({ items: savedDraft?.content ? [savedDraft] : [] });
@@ -7373,19 +7605,38 @@ describe('multi-Home Session creation composition', () => {
             const listed = ProfileRowsListResponseV1Schema.parse(await rows(PROFILE_ROWS_ROUTE_V1)!.json());
             return Response.json({ row: { status: 'present', revision: 17, content: listed.rows[0]!.content }, transferControl: listed.transferControl });
         };
-        accountHttpSettings = { useEnhancedSessionWizard: false, multiProviderPoolsV1: [pool] };
-        ({ homeA, homeAScopeId, homeAToken } = await arrangeFocusedHomeA('versioned-pool-preset', { applyConnectionManager: true }));
+        ({ homeA, homeAScopeId, homeAToken } = await arrangeFocusedHomeA(`versioned-pool-preset-${choice}`, {
+            applyConnectionManager: true,
+            beforeActivateHome: async (home) => {
+                if (choice !== 'pending') return;
+                savePendingAccountSettings({ serverId: profiles.resolveServerProfileScopeId(home), accountId: 'account-a' }, {
+                    multiProviderPoolsV1: [pool, oldPool], defaultMultiProviderPoolIdV1: oldPool.id,
+                });
+            },
+        }));
         await arrangeProductionCreateBoundary({
             activeServerId: homeAScopeId, targetServerId: homeAScopeId,
             operationProtocolCapabilities: { sessionStartProvenance: { protocolVersions: [1, 2] } },
         });
         const scope = { serverId: homeAScopeId, accountId: 'account-a' };
+        storage.getState().applySettings({
+            ...storage.getState().settings, useEnhancedSessionWizard: false,
+            ...(choice === 'stale' ? { multiProviderPoolsV1: [oldPool], defaultMultiProviderPoolIdV1: oldPool.id } : {}),
+        }, 2);
         routeBoundary.params = { draftId, machineId: 'machine-b', directory: '/workspace/project', spawnServerId: scope.serverId,
             draftServerId: scope.serverId, draftAccountId: scope.accountId };
         writeNewSessionDraftToRepository({ scope, draftId, materializationIntent: 'userEdit', draft: {
             input: 'Start a pooled review', selectedMachineId: 'machine-b', selectedPath: '/workspace/project',
-            targetServerId: scope.serverId, selectedProfileId: preset.id, multiProviderPoolId: pool.id,
-            selectedSecretId: null, agentType: 'codex', permissionMode: 'default', acpSessionModeId: null,
+            targetServerId: scope.serverId, selectedProfileId: preset.id,
+            ...(choice === 'named' ? { multiProviderPoolId: pool.id } : {}),
+            selectedSecretId: null, agentType: 'codex', acpSessionModeId: null,
+            ...(choice === 'explicit' ? {
+                agentTarget, permissionMode: 'read-only' as const, permissionModeExplicit: true,
+                modelSelection: chosenModel,
+                backendNewSessionOptionStateByTargetKey: { [targetKey]: {
+                    connectedServicesBindingsByServiceId: { [serviceKey]: chosenAccount },
+                } },
+            } : { agentTarget: null, permissionMode: 'default' as const, permissionModeExplicit: false }),
             updatedAt: 1, entryIntent: 'session',
         } });
         await saveForegroundDraft(scope, address);
@@ -7401,14 +7652,52 @@ describe('multi-Home Session creation composition', () => {
         try {
             const send = 'new-session-composer-send';
             await vi.waitFor(() => expect(screen.findHostByTestId(send)?.props.accessibilityState?.disabled).toBe(false));
-            await screen.pressByTestIdAsync(send);
-            await vi.waitFor(() => expect(sessionSpawnCalls()).toHaveLength(1));
-            const receiver = sessionCreationHttpBoundaries.get(new URL(homeA.serverUrl).origin);
-            expect(receiver?.requests[0]?.remote.invocation?.sessionCreationDefaults).toMatchObject({
-                multiProviderPool: pool,
-                startProvenance: { profileId: preset.id, profileRevision: { record: 17 }, target: 'account' },
+            await settingsRequested.promise;
+            expect(storage.getState().settingsVersion).toBe(2);
+            expect(storage.getState().accountSettingsSyncStatus.lastSyncedAt).toBeNull();
+            if (choice === 'stale') expect(storage.getState().settings.defaultMultiProviderPoolIdV1).toBe(oldPool.id);
+            const panel = () => screen.findByType(NewSessionSimplePanel).props;
+            await vi.waitFor(() => {
+                expect(panel().canCreate).toBe(true);
+                expect(panel().agentPending).toBe(false);
             });
-        } finally { await screen.unmount(); }
+            await act(async () => {
+                sendAttempt.run(true, () => panel().handleCreateSession());
+                if (choice === 'omitted') panel().handleCreateSession();
+            });
+            expect(sessionSpawnCalls()).toHaveLength(0);
+            releaseSettings.resolve();
+            if (choice === 'failure') {
+                await vi.waitFor(() => expect(screen.findHostByTestId('new-session-start-failure-details')).toBeTruthy());
+                expect(composerText(screen.findByType(AgentInput))).toBe('Start a pooled review');
+                expect(sessionSpawnCalls()).toHaveLength(0);
+                await screen.pressByTestIdAsync('new-session-start-failure-details');
+                expect(modalBoundary.alert).toHaveBeenCalledWith('approvals.technicalDetails',
+                    expect.stringContaining('account_settings_unavailable'));
+                firstAttemptOpen = false;
+                await act(async () => { screen.pressByTestId(send); });
+                releaseRetry.resolve();
+            }
+            await vi.waitFor(() => expect(sessionSpawnCalls()).toHaveLength(1));
+            expect(sendSettingsReads).toBe(0);
+            const receiver = sessionCreationHttpBoundaries.get(new URL(homeA.serverUrl).origin);
+            if (choice === 'explicit') {
+                expect(sessionSpawnCalls()[0]?.input).toMatchObject({
+                    modelSelection: { ref: { modelId: chosenModel.ref.modelId } },
+                    permissionMode: 'read-only',
+                    connectedServices: { v: 2, bindingsByServiceId: { [serviceKey]: chosenAccount } },
+                });
+            } else {
+                expect(receiver?.requests[0]?.remote.invocation?.sessionCreationDefaults).toMatchObject({
+                    multiProviderPool: choice === 'pending' ? oldPool : pool,
+                    startProvenance: { profileId: preset.id, profileRevision: { record: 17 }, target: 'account' },
+                });
+            }
+        } finally {
+            releaseSettings.resolve();
+            releaseRetry.resolve();
+            await screen.unmount();
+        }
     });
 
     it('shows the missing program from your Preset at the failed Send and opens that Preset', async () => {
@@ -7492,7 +7781,7 @@ describe('multi-Home Session creation composition', () => {
         const directory = '/workspace/project';
         const otherWorktree = '/workspace/project/.dev/worktree/other';
         async function openWorktreeComposer(options: Readonly<{ git: boolean | 'unknown' | 'no commit'; presetCheckout?: 'create_worktree' | 'reuse_workspace';
-            accountDefault?: boolean; checkoutCreationDraft?: SessionAuthoringCheckoutCreationDraftV1 | null; listUnread?: true; useProjectCheckout?: true }>) {
+            accountDefault?: boolean; openingSettings?: true; checkoutCreationDraft?: SessionAuthoringCheckoutCreationDraftV1 | null; listUnread?: true; useProjectCheckout?: true }>) {
             const { writeNewSessionDraftToRepository, readNewSessionDraftFromRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
             const { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } = await import('@happier-dev/protocol/profiles/v2/schema');
             const { SessionSpawnNewInputV2Schema } = await import('@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2');
@@ -7505,8 +7794,18 @@ describe('multi-Home Session creation composition', () => {
             const preset = options.presetCheckout && LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: options.listUnread ? 'unread-preset' : 'own-preset', name: 'Own Preset',
                 createdAt: 1, updatedAt: 1, checkout: options.presetCheckout });
             const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
+            const settingsRequested = createDeferred<void>();
+            const releaseSettings = createDeferred<void>();
+            onTestFinished(() => releaseSettings.resolve());
             sessionHttpBoundary = async (url, init) => {
                 const parsed = new URL(url);
+                if (options.openingSettings && parsed.pathname === '/v2/account/settings' && (!init?.method || init.method === 'GET')) {
+                    settingsRequested.resolve();
+                    await releaseSettings.promise;
+                    return Response.json({ content: { t: 'plain', v: {
+                        newSessionDefaultCheckoutModeV1: 'git_worktree',
+                    } }, version: 3 });
+                }
                 if (!preset || parsed.origin !== 'https://home-a-worktree-choice.example.test') return coreHttp(parsed.pathname);
                 if (parsed.pathname.startsWith('/v1/artifacts')) return artifacts.handle(`${parsed.pathname}${parsed.search}`, init);
                 const rows = (path: string) => createProfileCatalogHttpResponse(path, { profiles: [preset], profileEnabledById: {} });
@@ -7552,7 +7851,16 @@ describe('multi-Home Session creation composition', () => {
                     initialInput: { status: 'accepted', localId: 'original-composer-input' } };
                 const submit = options.useProjectCheckout ? from.getCurrent().checkoutSubmission?.submit : readProductionCreateAction(from.getCurrent());
                 if (!submit) throw new Error('Expected the composer to admit Send in the Project checkout');
-                await act(async () => { await submit({}); });
+                if (options.openingSettings) {
+                    await settingsRequested.promise;
+                    await act(async () => { void submit({}); });
+                    const startsBeforeSettings = sessionSpawnCalls().length;
+                    await act(async () => { releaseSettings.resolve(); });
+                    await vi.waitFor(() => expect(sessionSpawnCalls()).toHaveLength(priorStarts + 1));
+                    expect(startsBeforeSettings).toBe(priorStarts);
+                } else {
+                    await act(async () => { await submit({}); });
+                }
                 await vi.waitFor(() => expect(sessionSpawnCalls()).toHaveLength(priorStarts + 1));
                 const calls = sessionSpawnCalls();
                 return SessionSpawnNewInputV2Schema.parse(calls.at(-1)?.input);
@@ -7578,6 +7886,28 @@ describe('multi-Home Session creation composition', () => {
                 if (expected === 'folder') expect(draft).toBeNull();
                 else expect(draft).toMatchObject({ kind: 'git_worktree', baseRef: null, branchMode: 'new' });
                 expect(draft?.automatic).toBe(expected === 'automatic' ? true : undefined);
+            } finally { await composer.hook.unmount(); }
+        });
+
+        it.each([false, true] as const)('uses the rendered checkout after opening Settings (exact Project computer: %s)', async (project) => {
+            const composer = await openWorktreeComposer(project
+                ? { git: true, openingSettings: true, useProjectCheckout: true }
+                : { git: true, openingSettings: true });
+            try {
+                const renderedCheckout = () => {
+                    const model = composer.hook.getCurrent();
+                    if (model.variant !== 'simple') throw new Error('Expected the simple composer');
+                    return model.simpleProps.checkoutCreationDraft;
+                };
+                expect(renderedCheckout() ?? null).toBeNull();
+                const input = await composer.start(composer.hook);
+                if (project) {
+                    expect(input.executionTarget).toMatchObject({ machineId: 'machine-b' });
+                    expect(input.checkoutCreationDraft ?? null).toBeNull();
+                } else {
+                    expect(renderedCheckout()).toMatchObject({ kind: 'git_worktree', automatic: true });
+                    expect(input.checkoutCreationDraft).toEqual(renderedCheckout());
+                }
             } finally { await composer.hook.unmount(); }
         });
 
@@ -7978,7 +8308,8 @@ describe('multi-Home Session creation composition', () => {
     });
 
     it('keeps the draft after its first action is declined', async () => {
-        ({ homeA, homeAScopeId, homeAToken } = await arrangeFocusedHomeA());
+        ({ homeA, homeAScopeId, homeAToken } = await arrangeFocusedHomeA('', { applyConnectionManager: true }));
+        await waitForReceivedAccountSettings();
         const scope = { serverId: homeAScopeId, accountId: 'account-a' };
         const draftId = crypto.randomUUID();
         const sessionId = 'created-for-review';
@@ -9300,7 +9631,8 @@ describe('multi-Home Session creation composition', () => {
     });
 
     it('keeps Home removal and push cleanup scoped, then fails the retired explicit B target closed', async () => {
-        ({ homeA, homeAScopeId, homeAToken } = await arrangeFocusedHomeA());
+        ({ homeA, homeAScopeId, homeAToken } = await arrangeFocusedHomeA('', { applyConnectionManager: true }));
+        await waitForReceivedAccountSettings();
         await arrangeHomeB();
         await expect(TokenStorage.setCredentialsForServerUrl(
             homeB.serverUrl,

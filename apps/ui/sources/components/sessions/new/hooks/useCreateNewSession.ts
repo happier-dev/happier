@@ -34,7 +34,7 @@ import { actionOperationStore } from '@/sync/domains/actionOperations/actionOper
 import { readAccountSettingsForScope } from '@/sync/domains/state/accountSettingsPersistence';
 import { useAccountSettingsScope, useApplyAuthoringMemoryDelta } from '@/sync/store/settingsWriters';
 import { rememberLastUsedBackendSelection } from '@/sync/domains/state/newSessionTargetUiState';
-import { storage, useSetting } from '@/sync/domains/state/storage';
+import { storage, useSetting, useStorage } from '@/sync/domains/state/storage';
 import { resolveTerminalSpawnOptions, TERMINAL_HOST_DISPLAY_NAMES } from '@/sync/domains/settings/terminalSettings';
 import { areServerProfileIdentifiersEquivalent, getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { resolveNewSessionServerTarget } from '@/sync/domains/server/selection/serverSelectionResolver';
@@ -1015,6 +1015,20 @@ export function useCreateNewSession(params: Readonly<{
     // a stale snapshot in the window between rerender and effect flush.
     latestParamsRef.current = params;
 
+    const openingSettingsCommit = React.useRef<((committed: boolean) => void) | null>(null);
+    const settingsReceived = useStorage(state => state.accountSettingsSyncStatus.lastSyncedAt != null,
+        { accountSettingsSyncStatus: ['lastSyncedAt'] });
+    // The Settings response can settle before React commits the composer that reads it.
+    React.useLayoutEffect(() => {
+        if (settingsReceived) openingSettingsCommit.current?.(true);
+    }, [settingsReceived]);
+    React.useLayoutEffect(() => () => openingSettingsCommit.current?.(false), [
+        params.draftId, params.draftScope?.serverId, params.draftScope?.accountId,
+        params.targetServerId,
+        params.targetAccountScope?.serverId ?? params.draftScope?.serverId,
+        params.targetAccountScope?.accountId ?? params.draftScope?.accountId,
+    ]);
+
     const publishLaunchAttempt = React.useCallback((attempt: NewSessionLaunchAttempt | null) => {
         launchAttemptRef.current = attempt;
         if (mountedRef.current) {
@@ -1053,6 +1067,47 @@ export function useCreateNewSession(params: Readonly<{
         const createsMachineOnly = opts?.managedMachineOnly === true && !!current.managedMachineSelection;
         const deletesManagedMachine = opts?.managedMachineSetupRecovery === 'delete' && !!current.managedMachineSelection;
         const launchesSession = !createsMachineOnly && !deletesManagedMachine;
+        const openingScope = storage.getState().settingsScope;
+        const requestedScope = current.targetAccountScope ?? current.draftScope;
+        const openingSettings = launchesSession && !hostSpawnExecutorRef.current && openingScope
+            && (!requestedScope || requestedScope.accountId === openingScope.accountId)
+            && areServerProfileIdentifiersEquivalent(openingScope.serverId, resolveNewSessionLaunchTargetServerId(current))
+            ? sync?.waitForOpeningAccountSettings(openingScope) : undefined;
+        if (openingSettings) {
+            const originalDraft = current;
+            createInFlightRef.current = true;
+            const committed = new Promise<boolean>(resolve => { openingSettingsCommit.current = resolve; });
+            try {
+                const ready = await Promise.race([committed, openingSettings.then(
+                    () => storage.getState().accountSettingsSyncStatus.lastSyncedAt == null ? false : committed,
+                    () => false,
+                )]);
+                current = latestParamsRef.current;
+                if (!mountedRef.current || current.draftId !== originalDraft.draftId
+                    || !areServerAccountScopesEqual(current.draftScope ?? openingScope, originalDraft.draftScope ?? openingScope)
+                    || !areServerAccountScopesEqual(openingScope, storage.getState().settingsScope)
+                    || current.targetServerId !== originalDraft.targetServerId
+                    || !areServerAccountScopesEqual(
+                        current.targetAccountScope ?? current.draftScope ?? openingScope,
+                        originalDraft.targetAccountScope ?? originalDraft.draftScope ?? openingScope,
+                    )) {
+                    reportAfterCreatedSettlement({ status: 'rejected' });
+                    return;
+                }
+                if (!ready) {
+                    const code = 'account_settings_unavailable';
+                    const reason = resolveSessionSpawnNewActionFailureMessage({ ok: false, errorCode: code, error: code, effectAttempted: false });
+                    lastCreateOptionsRef.current = opts;
+                    setLaunchFailure({ kind: 'start', failure: readableActionFailure({ code, reason }), retryable: true, setting: null,
+                        scopeKey: buildLaunchErrorScopeKey(current, undefined, 'start') });
+                    reportAfterCreatedSettlement({ status: 'rejected', errorCode: code });
+                    return;
+                }
+            } finally {
+                openingSettingsCommit.current = null;
+                createInFlightRef.current = false;
+            }
+        }
         if (launchesSession && current.reviewHandover && current.managedMachineSelection) {
             reportAfterCreatedSettlement({ status: 'rejected' });
             Modal.alert(t('common.error'), resolveSessionSpawnNewActionFailureMessage({

@@ -1664,7 +1664,7 @@ class Sync {
     private sessionListSnapshotGeneration = 0;
     /** Full Session list reads started and not yet settled; a generation bump retires them. */
     private sessionListSnapshotReadsInFlight = 0;
-    private bootstrapForegroundReady: Readonly<{ route: Promise<void>; base: Promise<void> }> | null = null;
+    private bootstrapForegroundReady: { route: Promise<void>; base: Promise<void>; settings?: Promise<void> } | null = null;
     private readonly accountInventoryReaders = new Map<AccountInventory, number>();
     private readonly accountInventoryDemands = new Map<AccountInventory, { demanded: Promise<void>; admit: () => void }>();
     private readonly initialChangesCursor = new InitialChangesCursor();
@@ -2090,11 +2090,6 @@ class Sync {
         const readPendingServerSettingsKeys = () => Object
             .keys(stripLocalOnlyAccountSettings(this.pendingSettings))
             .sort();
-        const onSettingsSuccess = () => {
-            const now = Date.now();
-            storage.getState().clearSyncError();
-            storage.getState().setAccountSettingsSyncStatus(createAccountSettingsSyncedStatus(now));
-        };
         const onSettingsError = (e: any) => {
             onError(e);
             storage.getState().setAccountSettingsSyncStatus(createAccountSettingsFailedStatus({
@@ -2147,7 +2142,7 @@ class Sync {
             }, { onError, onSuccess, onRetry, pause, backoff, shouldRetry });
             this.settingsSync = new InvalidateSync(this.syncSettings, {
                 onError: onSettingsError,
-                onSuccess: onSettingsSuccess,
+                onSuccess,
                 onRetryFailure: onSettingsRetryFailure,
                 onRetry,
                 pause,
@@ -10574,9 +10569,11 @@ class Sync {
           // organization rows before Sessions reads its pinned hydration snapshot.
           // A failed attempt exposes the shell/error immediately; its queue keeps
           // recovering. Sessions still waits for applied Settings after a failure.
-          const settingsReady = initialBaseReady.then(() => {
-              if (isCurrent()) return this.settingsSync.invalidateAndAwait({ settleOnFirstAttempt: true });
-          });
+          const settingsSignal = this.settingsLifetime.signal;
+          const settingsReady: Promise<void> = initialBaseReady.then(() => {
+              if (!isCurrent()) throw new SupersededOperationError();
+              return this.settingsSync.invalidateAndAwait({ settleOnFirstAttempt: true, signal: settingsSignal });
+          }).finally(() => { delete foregroundReady.settings; });
           // Settings owns the client encryption requirement. Once it has
           // applied, start the demanded route through the existing coalesced
           // exact reader while Profile/root admission can still be pending.
@@ -10595,7 +10592,7 @@ class Sync {
           });
           // Bootstrap, mounted list queries, viewport demand and reconnect
           // recovery share one phase. Profile/core readiness stays independent.
-          const foregroundReady = { route: routeReady, base: initialBaseReady };
+          const foregroundReady: NonNullable<Sync['bootstrapForegroundReady']> = { route: routeReady, base: initialBaseReady, settings: settingsReady };
           this.bootstrapForegroundReady = foregroundReady;
           if (!embedScope && this.changesCursor !== null) {
               // A saved cursor predates this subscription. Resume through the shared
@@ -12961,7 +12958,11 @@ class Sync {
                 }
             },
         };
-        const sent = syncSettingsEngine(settingsSyncParams).catch(async (error: unknown) => {
+        const sent = syncSettingsEngine(settingsSyncParams).then(() => {
+            if (!signal.aborted) {
+                storage.getState().setAccountSettingsSyncStatus(createAccountSettingsSyncedStatus(Date.now()));
+            }
+        }).catch(async (error: unknown) => {
             if (!isAccountSettingsDocumentRefused(error)) throw error;
             // Loaded with the refusal: its copy owner reaches far more than a start-up needs.
             const { presentSettingWriteFailure } = await import('@/components/settings/shell/writeFailure');
@@ -12978,6 +12979,22 @@ class Sync {
         if (this.settingsUpgradeOpening.state === 'ready' || this.settingsUpgradeOpening.state === 'deferred') {
             for (const start of this.machineContentRootDeliveriesAwaitingUpgrade.splice(0)) start();
         }
+    }
+
+    /** The composer joins this Account's opening Settings attempt, including a user-initiated retry. */
+    public waitForOpeningAccountSettings(scope: AccountSettingsScope): Promise<void> | undefined {
+        const { accountSettingsSyncStatus, settingsScope } = storage.getState();
+        if (!areAccountSettingsScopesEqual(scope, this.pendingSettingsScope)
+            || !areAccountSettingsScopesEqual(scope, settingsScope) || accountSettingsSyncStatus.lastSyncedAt != null) return;
+        const opening = this.bootstrapForegroundReady?.settings;
+        if (opening) return opening;
+        const retrying = accountSettingsSyncStatus.state === 'failed' || accountSettingsSyncStatus.state === 'retrying';
+        if (!retrying && !this.settingsSync.hasPendingWork()) return;
+        const attempt = this.settingsSync.invalidateAndAwait({
+            coalesce: true, settleOnFirstAttempt: true, signal: this.settingsLifetime.signal,
+        });
+        if (retrying) this.settingsSync.cutBackoff();
+        return attempt;
     }
 
     public prepareAccountSettingsForDaemonSpawn = async (): Promise<PreparedAccountSettingsForDaemonSpawn> => {

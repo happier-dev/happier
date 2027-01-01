@@ -5,6 +5,7 @@ import type { ApiSocketStatus } from '@/sync/api/session/apiSocket';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import {
   createAccountSettingsIdleStatus,
+  isAccountSettingsSyncAttentionStatus,
   type AccountSettingsSyncStatus,
 } from '@/sync/domains/settings/accountSettingsSyncStatus';
 
@@ -174,8 +175,12 @@ export function createRealtimeDomain<S extends RealtimeDomain>({
       }),
     setSyncError,
     clearSyncError: () => setSyncError(null),
-    setAccountSettingsSyncStatus: (status) => set((state) => sameStrictJsonValue(state.accountSettingsSyncStatus, status)
-      ? state : { ...state, accountSettingsSyncStatus: status }),
+    setAccountSettingsSyncStatus: (status) => set((state) => {
+      const lastSyncedAt = state.accountSettingsSyncStatus.lastSyncedAt;
+      const next = lastSyncedAt != null && isAccountSettingsSyncAttentionStatus(status)
+        ? { ...status, lastSyncedAt } : status;
+      return sameStrictJsonValue(state.accountSettingsSyncStatus, next) ? state : { ...state, accountSettingsSyncStatus: next };
+    }),
     resetAccountSettingsSyncStatus: () => set((state) => state.accountSettingsSyncStatus.state === 'idle'
       && state.accountSettingsSyncStatus.lastSyncedAt === null ? state
       : { ...state, accountSettingsSyncStatus: createAccountSettingsIdleStatus() }),
