@@ -80,7 +80,7 @@ describe('Session-specific field intersection', () => {
             targets: [{ ...target(), facts }] });
         expect(switches).toMatchObject({ kind: 'options', options: [
             { id: options[0]!.id },
-            { id: options[1]!.id, disabled: true, subtitle: 'workflows.input.unavailable' },
+            { id: options[1]!.id, disabled: true, subtitle: 'common.unavailable' },
         ] });
         if (switches.kind !== 'options') throw new Error('Expected engine options');
         expect(switches.options[0]?.disabled).toBeUndefined();

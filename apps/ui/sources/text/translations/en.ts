@@ -9335,6 +9335,7 @@ const enErrors = {
   sessionNotSelected: 'Choose a Session first.',
   sessionNotRunning: 'This Session isn’t running. Resume it to continue.',
   sessionRunnerUnavailable: 'This Session isn’t ready right now, so nothing was changed. Try again in a moment.',
+  sessionReplySourceUnavailable: 'The message wasn’t sent because Happier couldn’t open the Session that would wait for the reply.',
   unreadableReply: 'Happier couldn’t read the reply it got back. Try again.',
   workspaceUnavailableOnMachine: 'The project’s folder isn’t available on that Machine. Check that the folder is still there, then try again.',
   serverError: "The Home couldn’t do this just now. Try again in a moment.",

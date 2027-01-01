@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { refuseStartAgentV1 } from '../sessions/creation/restrictedStartAgentV1.js';
 import { createDeepWorkflowDefinition } from './workflowDefinition.testkit.js';
 import { z } from 'zod/mini';
 import Ajv from 'ajv';
@@ -189,6 +190,15 @@ describe('workflow Action contracts', () => {
     expect(WorkflowActionOutputSchemasV1['workflow.definition.edit'].safeParse(withoutMetadata).success).toBe(false);
     expect(WorkflowActionOutputSchemasV1['workflow.definition.edit'].safeParse({ ...result, metadata: { ...result.metadata, unexpected: true } }).success).toBe(false);
   });
+  it('accepts the own Agent refusal without admitting diagnostic text or fields', () => {
+    const refusal = refuseStartAgentV1('deleted-agent');
+    expect(WorkflowActionFailureV1Schema.parse(refusal)).toEqual(refusal);
+    expect(WorkflowActionFailureV1Schema.safeParse({ ...refusal, error: 'PRIVATE' }).success).toBe(false);
+    expect(WorkflowActionFailureV1Schema.safeParse({
+      ...refusal, details: { ...refusal.details, diagnostic: 'PRIVATE' },
+    }).success).toBe(false);
+  });
+
   it('requires the exact Run recovery handle on self-wait failures only', () => {
     expect(WorkflowActionFailureV1Schema.safeParse({
       ok: false,

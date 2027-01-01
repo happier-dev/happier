@@ -39,6 +39,7 @@ import { SessionMessageReplyOutcomeV1Schema } from '../sessions/messages/session
 import { z } from '../zodRuntimePolicy.js';
 import { LeveledSettingDecisionSourceV1Schema } from '../teams/leveledSettingChoicesV1.js';
 import { ActionCompletionStateV1Schema, readActionCompletionPendingObservationCodeV1 } from '../actions/actionCompletion.js';
+import { StartAgentUnavailableFailureFieldsV1Schema, StartAgentUnavailableReasonV1Schema } from '../sessions/creation/restrictedStartAgentV1.js';
 import { ActionApprovalRequestCreatedResultSchema, ActionCurrentSessionScopeFailureDetailsV1Schema, ActionExecuteFailureSchema, ActionFailureCauseV1Schema, RequesterAccountMaterialUnavailableDetailsV1Schema, SAVED_CONTENT_AUTHORSHIP_REQUIRED, SavedContentAuthorshipDetailsV1Schema } from '../actions/actionExecutionResult.js';
 import { ReviewHumanErrorV1Schema } from '../reviews/reviewHumanV1.js';
 import { ActionOperationSnapshotV1Schema, type ActionOperationSnapshotV1 } from '../actions/operations/v1.js';
@@ -876,10 +877,7 @@ export type WorkflowConversationUnavailableDetailsV1 = z.infer<typeof WorkflowCo
 export const WorkflowReasonDetailsV1Schema = lazyZodSchema(() => z.union([
   AutomaticCheckStartRefusalV1Schema,
   WorkflowConversationUnavailableDetailsV1Schema,
-  z.strictObject({
-    code: z.literal('ACP_CATALOG_UNAVAILABLE'),
-    definitionId: z.string().check(z.minLength(1)),
-  }),
+  StartAgentUnavailableReasonV1Schema,
   z.strictObject({
     code: z.literal('provider_secret_missing'),
     missingPresetSecret: MissingPresetSecretV1Schema,
@@ -1876,6 +1874,7 @@ export const WorkflowActionFailureV1Schema = lazyZodSchema(() => {
   // remain closed by the owning variant below.
   const envelope = z.omit(ActionExecuteFailureSchema, { errorCode: true, details: true });
   return z.discriminatedUnion('errorCode', [
+  z.extend(envelope, StartAgentUnavailableFailureFieldsV1Schema.shape),
   z.extend(envelope, {
     errorCode: WorkflowCheckNowRefusalCodeV1Schema,
     effectAttempted: z.literal(false),

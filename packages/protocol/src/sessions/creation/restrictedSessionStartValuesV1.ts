@@ -42,7 +42,7 @@ import type { PreparedStartProjectV1 } from '../../projects/projectRequestRowsV1
 import { PROJECT_SETUP_REVIEW_UNAVAILABLE_V1 } from '../../projects/projectSetupV1.js';
 import { prepareRestrictedStartPromptsV1, RestrictedStartPromptsV1Schema, type RestrictedStartPromptPortsV1, type RestrictedStartPromptsV1 } from './restrictedStartPromptsV1.js';
 import type { AdmittedAgentAccountSettingsV1 } from './sessionStartProvenanceV1.js';
-import { readStartAgentSecretsV1, RestrictedStartAgentV1Schema, splitStartAgentSecretsV1, type RunOwnAgentV1 } from './restrictedStartAgentV1.js';
+import { readStartAgentSecretsV1, refuseStartAgentV1, RestrictedStartAgentV1Schema, splitStartAgentSecretsV1, type RunOwnAgentV1 } from './restrictedStartAgentV1.js';
 import { listStartToolKeysV1, prepareRestrictedStartToolServersV1, RestrictedStartToolServersV1Schema, type RestrictedStartToolServersInputV1 } from './restrictedStartToolServersV1.js';
 import type { SessionTeamCredentialBindingIntentListV1 } from '../../teams/credentials/sessionBindingIntentV1.js';
 import type { QualifiedConnectedAccountRef } from '../../connect/qualifiedConnectedAccountPersistence.js';
@@ -500,7 +500,7 @@ export function refuseSavedSecret(name: string, reason: 'not_shareable' | 'belon
   return refuse('saved_secret_unavailable', errors[reason], { name, reason: reason === 'belongs_to_somebody_else' ? 'not_shareable' : reason });
 }
 
-export const refuseStartAgentV1 = (definitionId: string) => refuse('ACP_CATALOG_UNAVAILABLE', 'The selected custom Agent is unavailable.', { definitionId });
+export { refuseStartAgentV1 };
 
 /**
  * This person's own Agents among those a Run uses, as they go along with it. A background Run names one Agent, which must exist.

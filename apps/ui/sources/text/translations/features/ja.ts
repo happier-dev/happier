@@ -27286,7 +27286,7 @@ const ja = translated(workflowValueReferenceTranslations.ja, {
         workflowInput: ({ name }) => `ワークフロー入力 · ${name}`,
         currentItem: '現在の項目',
         iteration: 'このラウンド',
-        unavailable: 'このソースは利用できなくなりました',
+        unavailable: 'このエージェントは利用できなくなりました',
         itemField: {
             value: '項目の値',
             index: '項目のインデックス（0 から）',
@@ -27877,7 +27877,7 @@ const ja = translated(workflowValueReferenceTranslations.ja, {
             notOpened: ({ address }: { address: string | null }) => address ? `ブラウザーは ${address} のページを開けませんでした。` : 'ブラウザーはページを開けませんでした。',
         },
         answerCameTooLate: 'この回答は遅れて届いたためスキップされました。対象の質問はすでに受付を終えていました。新しい質問に置き換わっている場合、その質問はまだ回答待ちです。',
-        ownAgentUnavailable: ({ agent }: { agent: string }) => `カスタムエージェント「${agent}」をこのステップで使用できませんでした。別のエージェントを選んで、ワークフローをもう一度開始してください。`,
+        ownAgentUnavailable: ({ agent }: { agent: string }) => `カスタムエージェント「${agent}」は利用できません。削除された可能性があります。このエージェントを使うステップに別のエージェントを選んで、ワークフローをもう一度開始してください。`,
         stepAnswerWrongFormat: 'エージェントの回答が、このステップで求められている形式と異なっていました。',
         stepResultWrongForm: '結果が、このステップに設定された形式と一致しませんでした。',
         selfTarget: 'このワークフローは、起動元のセッションを続行すると、自分自身を再び起動する可能性があります。',

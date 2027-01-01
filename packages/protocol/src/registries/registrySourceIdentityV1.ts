@@ -22,6 +22,11 @@ export function deriveAcpRegistryDefinitionId(sourceUrl: string, itemId: string)
   return `${deriveAcpRegistryDefinitionPrefix(sourceUrl)}${itemId}`;
 }
 
+/** The readable part of an Agent's definition id: a registry's own id for it, or the whole id of one made by hand. */
+export function readAcpDefinitionDisplayIdV1(definitionId: string): string {
+  return definitionId.replace(/^registry-[0-9a-f]{12}-(?=.)/, '');
+}
+
 export function readBuiltInAcpRegistryDefinitionIdV1(itemId: string): string {
   return `${builtInAcpRegistryDefinitionPrefix}${itemId}`;
 }

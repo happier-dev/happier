@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { SUBAGENTS_DELEGATE_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { SESSION_MESSAGE_SEND_ACTION_ID_V1, SUBAGENTS_DELEGATE_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { t } from '@/text';
 import type { ToolCall } from '@happier-dev/session-core/messages';
 
@@ -125,6 +125,15 @@ describe('resolveToolActionFailure', () => {
         expect(resolveToolActionFailure(tool)).toMatchObject({ outcome: 'failed', code,
             summary: t(`session.startFailure.cause.${code}`) });
         expect(resolveToolErrorSummary(tool)).toBe(t('toolView.actionOutcome.failed'));
+    });
+
+    it('explains why a Session could not wait for a reply in the tool row', () => {
+        const code = 'session_reply_source_unavailable';
+        const tool = actionCall(SESSION_MESSAGE_SEND_ACTION_ID_V1, { ok: false, errorCode: code, error: 'PRIVATE' });
+        const failure = resolveToolActionFailure(tool);
+        expect(failure).toMatchObject({ outcome: 'failed', code, summary: expect.any(String) });
+        expect(failure?.summary).toMatch(/session.+wait.+reply/i);
+        expect(failure?.summary).not.toContain('PRIVATE');
     });
 
     it('leaves unknown failures without a cause line', () => {

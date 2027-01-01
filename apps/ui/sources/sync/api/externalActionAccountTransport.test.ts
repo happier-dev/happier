@@ -9701,8 +9701,7 @@ it.each(['custodian', 'unrelated Account', 'encrypted occurrence replay', 'expli
         }] } });
     }
 
-    const result = await executeOriginalAccountActionTransport({ account: captured, accountMode: 'e2ee',
-        binding: root, authority: 'present_user', input: { runId, ...(presetSource || customAgent ? { executionTarget: { kind: 'session' } } : {}),
+    const start = { runId, ...(presetSource || customAgent ? { executionTarget: { kind: 'session' as const } } : {}),
             ...(answersDiscussion ? { origin: { kind: 'discussion',
             discussion: { serverId: homeId, discussionId }, addressingMessageId: 'question' },
             inputs: { reviewRound: { reviewId: 'signed-review', roundOrdinal: 1 } } } : {}), source: presetSource ?? { kind: 'inline',
@@ -9730,10 +9729,32 @@ it.each(['custodian', 'unrelated Account', 'encrypted occurrence replay', 'expli
                 } } : deletedAgent ? { execution: { conversation: { kind: 'fresh' },
                     agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.custom-acp', localId: 'custom-acp' }, definitionId: 'deleted-agent' },
                 } } : {}) }],
-        } } },
+        } } };
+    const dispatch = (input: unknown) => executeOriginalAccountActionTransport({ account: captured, accountMode: 'e2ee',
+        binding: root, authority: 'present_user', input,
         machineCustody: { accountMode: 'e2ee', installationId, installationPublicKey: installedEd.publicKey, custodian,
             accessClass: 'restricted', sessionStart: 'scoped' },
     });
+    let result: Awaited<ReturnType<typeof dispatch>>;
+    if (deletedCustomAgent) {
+        const definitionId = 'ead993c2-d4ee-4ee9-8938-d4619c526ee0';
+        const revision = { headerVersion: 2, bodyVersion: 3 };
+        if (start.source.kind !== 'inline') throw new Error('Expected the authored Workflow fixture');
+        const savedArtifact = {
+            artifactId: definitionId, revision, header: { kind: 'workflow-definition.v1' },
+            body: JSON.stringify({ kind: 'workflow-definition.v1', definition: start.source.definition }),
+            access: 'owner' as const, storageMode: 'e2ee' as const,
+        };
+        vi.spyOn(captured.workflowArtifacts, 'read').mockImplementation(async id => id === definitionId ? savedArtifact : null);
+        const executor = createUiActionExecutorBoundary(createActionExecutorBoundaryFixture({
+            workflowAction: async ({ input }) => await dispatch(input) as Awaited<ReturnType<WorkflowActionExecute>>,
+        }), captured.accountId);
+        result = await executor.executeConfirmed(actionId, {
+            ...start, source: { kind: 'saved', definitionId, revision },
+        }, { surface: 'ui' });
+    } else {
+        result = await dispatch(start);
+    }
 
     expect(homes.requestsFor(mintPath), JSON.stringify(result)).toHaveLength(1);
     const { workflowRequesterConfirmation: named } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(homes.requestsFor(mintPath)[0]?.input);
@@ -9749,6 +9770,15 @@ it.each(['custodian', 'unrelated Account', 'encrypted occurrence replay', 'expli
         expect(result).toMatchObject({ ok: false, errorCode: 'ACP_CATALOG_UNAVAILABLE', effectAttempted: false,
             details: { definitionId: 'gone' } });
         expect(homes.requestsFor(actionPath)).toHaveLength(0);
+        if (result.ok) throw new Error('Expected Own Agent refusal');
+        const { WorkflowActionError } = await import('@/sync/domains/workflows/workflowActionError');
+        const { resolveWorkflowProblemPresentation } = await import('@/components/workflows/presentation/workflowProblemPresentation');
+        const { preloadTranslations } = await import('@/text');
+        await preloadTranslations('en');
+        const presented = resolveWorkflowProblemPresentation(new WorkflowActionError({
+            message: result.error, rawCode: result.errorCode, rawDetails: result.details, actionFailure: result,
+        }), 'start');
+        expect(presented.message).toBe(t('workflows.recovery.ownAgentUnavailable', { agent: 'gone' }));
         return;
     }
     expect(named?.reviewId).toBe(answersDiscussion ? 'signed-review' : undefined);

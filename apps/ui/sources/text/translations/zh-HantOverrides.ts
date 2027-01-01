@@ -7880,6 +7880,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         sessionNotSelected: '請先選擇一個工作階段。',
         sessionNotRunning: '此工作階段未執行。請繼續工作階段後再試。',
         sessionRunnerUnavailable: '此對話目前尚未就緒，因此未做任何變更。請稍後再試。',
+        sessionReplySourceUnavailable: '訊息未傳送，因為 Happier 無法開啟要等待回覆的對話。',
         workspaceUnavailableOnMachine: '那台機器上沒有可用的專案資料夾。請確認資料夾仍然存在，然後再試。',
         serverError: "Home 暫時無法完成此操作。請稍後重試。",
         unknownError: '發生未知錯誤',

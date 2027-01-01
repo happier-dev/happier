@@ -9336,6 +9336,7 @@ localTailscale: {
     sessionNotSelected: '先にセッションを選んでください。',
     sessionNotRunning: 'このセッションは実行されていません。再開して続けてください。',
     sessionRunnerUnavailable: 'このセッションは現在準備ができていないため、何も変更されていません。しばらくしてからもう一度お試しください。',
+    sessionReplySourceUnavailable: '返信を待つセッションを Happier が開けなかったため、メッセージは送信されませんでした。',
     unreadableReply: 'Happier は受け取った応答を読み取れませんでした。もう一度お試しください。',
     workspaceUnavailableOnMachine: 'そのマシンではプロジェクトのフォルダを利用できません。フォルダがまだあるか確認してから、もう一度お試しください。',
     serverError: "Homeは今この操作を実行できませんでした。少し待ってからもう一度お試しください。",

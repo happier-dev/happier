@@ -752,7 +752,7 @@ export const en = {
         workflowInput: ({ name }: { name: string }) => `Workflow input · ${name}`,
         currentItem: 'The current item',
         iteration: 'This round',
-        unavailable: 'This source is no longer available',
+        unavailable: 'This agent is no longer available',
         itemField: {
             value: 'Item value',
             index: 'Item index, from 0',
@@ -1326,7 +1326,7 @@ export const en = {
             notOpened: ({ address }: { address: string | null }) => address ? `The browser couldn’t open the page at ${address}.` : 'The browser couldn’t open the page.',
         },
         answerCameTooLate: 'This answer came too late and was skipped: its question was no longer open. If a new question replaced it, that one is still waiting for an answer.',
-        ownAgentUnavailable: ({ agent }: { agent: string }) => `Your custom agent “${agent}” couldn’t be used for this step. Choose another agent for it, then start the workflow again.`,
+        ownAgentUnavailable: ({ agent }: { agent: string }) => `Your custom agent “${agent}” isn’t available. It may have been deleted. Choose another agent for the steps that use it, then start the workflow again.`,
         stepAnswerWrongFormat: 'The Agent’s answer wasn’t in the format this step asks for.',
         stepResultWrongForm: 'The result didn’t have the form set for this step.',
         selfTarget: 'This Workflow would continue the Session that started it, so it could start itself again.',

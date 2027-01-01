@@ -418,6 +418,7 @@ function readFailureMessage(value: unknown, options?: FailureMessageOptions): st
     const providerError = ProviderErrorV1Schema.safeParse(record.details);
     const unreadableKey = providerError.success ? describeOwnUnreadableKey(providerError.data) : null;
     if (unreadableKey) return unreadableKey;
+    if (code === 'session_reply_source_unavailable') return t('errors.sessionReplySourceUnavailable');
     if (code === 'session_crew_unavailable') return t('crews.sessionEditUnavailable');
     if (code === SESSION_ROLE_NOT_SAVED_V1) return t('crews.roleNotSaved');
     if (code === SESSION_MODEL_NOT_SAVED_V1) return t('session.modelTransitionFailure.notSaved');

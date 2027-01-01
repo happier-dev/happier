@@ -27427,7 +27427,7 @@ const fr = translated(workflowValueReferenceTranslations.fr, {
         workflowInput: ({ name }) => `Entrée du flux de travail · ${name}`,
         currentItem: 'L’élément en cours',
         iteration: 'Ce tour',
-        unavailable: 'Cette source n’est plus disponible',
+        unavailable: 'Cet agent n’est plus disponible',
         itemField: {
             value: 'Valeur de l’élément',
             index: 'Index de l’élément, à partir de 0',
@@ -28018,7 +28018,7 @@ const fr = translated(workflowValueReferenceTranslations.fr, {
             notOpened: ({ address }: { address: string | null }) => address ? `Le navigateur n’a pas pu ouvrir la page à l’adresse ${address}.` : 'Le navigateur n’a pas pu ouvrir la page.',
         },
         answerCameTooLate: 'Cette réponse est arrivée trop tard et a été ignorée : sa question n’était plus ouverte. Si une nouvelle question l’a remplacée, celle-ci attend toujours une réponse.',
-        ownAgentUnavailable: ({ agent }: { agent: string }) => `Votre agent personnalisé « ${agent} » n’a pas pu être utilisé pour cette étape. Choisissez-en un autre, puis relancez le workflow.`,
+        ownAgentUnavailable: ({ agent }: { agent: string }) => `Votre agent personnalisé « ${agent} » n’est pas disponible. Il a peut-être été supprimé. Choisissez un autre agent pour les étapes qui l’utilisent, puis relancez le workflow.`,
         stepAnswerWrongFormat: 'La réponse de l’agent n’était pas dans le format attendu pour cette étape.',
         stepResultWrongForm: 'Le résultat n’avait pas la forme définie pour cette étape.',
         selfTarget: 'Ce workflow continuerait la session qui l’a lancé et pourrait ainsi se relancer tout seul.',

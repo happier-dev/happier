@@ -8744,6 +8744,7 @@ export const zhHans: TranslationStructure = {
     sessionNotSelected: '请先选择一个会话。',
     sessionNotRunning: '此会话未运行。请恢复会话后继续。',
     sessionRunnerUnavailable: '此会话目前尚未就绪，因此未做任何更改。请稍后重试。',
+    sessionReplySourceUnavailable: '消息未发送，因为 Happier 无法打开要等待回复的会话。',
     unreadableReply: 'Happier 无法读取收到的回复。请重试。',
     workspaceUnavailableOnMachine: '那台机器上没有可用的项目文件夹。请确认文件夹仍然存在，然后再试。',
     serverError: "Home 暂时无法完成此操作。请稍后重试。",

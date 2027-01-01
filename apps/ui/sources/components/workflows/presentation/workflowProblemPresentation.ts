@@ -60,6 +60,7 @@ import { ExecutionRunStartFailureDetailsV1Schema } from '@happier-dev/protocol/e
 import { describeManagedAcquisitionRefusal } from '@/sync/ops/actions/managedAcquisitionFailureCopy';
 import { presentMissingPresetSecret, presentSavedCheckoutRefusal } from '@/sync/ops/actions/sessionSpawnFailurePresentation';
 import { ReviewReviewerOutcomeV1Schema } from '@happier-dev/protocol/reviews/reviewPublicationEvidence';
+import { readAcpDefinitionDisplayIdV1 } from '@happier-dev/protocol/registries/registrySourcesV1';
 import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 import { SESSION_HOST_LOST_TURN_ISSUE_CODE } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 import { presentSessionStartupFailureCause } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
@@ -701,7 +702,7 @@ function resolveWorkflowProblemCopy(
     const ownAgentId = workflowError?.rawCode === 'ACP_CATALOG_UNAVAILABLE'
         ? (workflowError.rawDetails as { definitionId?: unknown } | undefined)?.definitionId : undefined;
     if (typeof ownAgentId === 'string') {
-        return { ...present(code, { ...GENERIC_SHAPE, repair: 'none' }), message: t('workflows.recovery.ownAgentUnavailable', { agent: ownAgentId }) };
+        return { ...present(code, { ...GENERIC_SHAPE, repair: 'none' }), message: t('workflows.recovery.ownAgentUnavailable', { agent: readAcpDefinitionDisplayIdV1(ownAgentId) }) };
     }
     if (failure?.errorCode === 'workflow_conversation_unavailable' && failure.details) {
         return { ...present(code, workflowProblemShape('workflow_conversation_unavailable')),
@@ -1112,7 +1113,7 @@ export function formatWorkflowReasonDetails(details: WorkflowReasonDetailsV1): s
     if ('kind' in details) return t('workflows.triggers.checks.startRefused', {
         workflow: details.name ?? t('workflows.triggers.checks.aCheckLead'),
     });
-    if (details.code === 'ACP_CATALOG_UNAVAILABLE') return t('workflows.recovery.ownAgentUnavailable', { agent: details.definitionId });
+    if (details.code === 'ACP_CATALOG_UNAVAILABLE') return t('workflows.recovery.ownAgentUnavailable', { agent: readAcpDefinitionDisplayIdV1(details.definitionId) });
     return details.code === 'provider_secret_missing'
         ? presentMissingPresetSecret(details.missingPresetSecret)
         : t(`workflows.problem.conversationChecks.${details.reason}`);

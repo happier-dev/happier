@@ -27350,7 +27350,7 @@ const it = translated(workflowValueReferenceTranslations.it, {
         workflowInput: ({ name }) => `Ingresso del flusso di lavoro · ${name}`,
         currentItem: 'L’elemento corrente',
         iteration: 'Questo giro',
-        unavailable: 'Questa sorgente non è più disponibile',
+        unavailable: 'Questo agente non è più disponibile',
         itemField: {
             value: 'Valore dell’elemento',
             index: 'Indice dell’elemento, da 0',
@@ -27941,7 +27941,7 @@ const it = translated(workflowValueReferenceTranslations.it, {
             notOpened: ({ address }: { address: string | null }) => address ? `Il browser non è riuscito ad aprire la pagina all’indirizzo ${address}.` : 'Il browser non è riuscito ad aprire la pagina.',
         },
         answerCameTooLate: 'Questa risposta è arrivata troppo tardi ed è stata saltata: la sua domanda non era più aperta. Se una nuova domanda l’ha sostituita, quella attende ancora una risposta.',
-        ownAgentUnavailable: ({ agent }: { agent: string }) => `Il tuo agente personalizzato «${agent}» non è stato utilizzabile per questo passaggio. Scegline un altro e avvia di nuovo il workflow.`,
+        ownAgentUnavailable: ({ agent }: { agent: string }) => `Il tuo agente personalizzato «${agent}» non è disponibile. Potrebbe essere stato eliminato. Scegli un altro agente per i passaggi che lo usano e avvia di nuovo il workflow.`,
         stepAnswerWrongFormat: 'La risposta dell’agente non era nel formato richiesto da questo passaggio.',
         stepResultWrongForm: 'Il risultato non aveva la forma definita per questo passaggio.',
         selfTarget: 'Questo flusso di lavoro continuerebbe la sessione che lo ha avviato e potrebbe quindi riavviarsi da solo.',

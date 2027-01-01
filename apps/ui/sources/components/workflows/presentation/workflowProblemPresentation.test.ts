@@ -9,6 +9,7 @@ import { WorkflowActionFailureV1Schema } from '@happier-dev/protocol/workflows/w
 import { actionStartTargetUnavailableV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
 import { readMissingProfileUpgradeRefusalV1 } from '@happier-dev/protocol/profiles/read';
 import { createPqAccountForeignMachineFailure } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
+import { deriveAcpRegistryDefinitionId } from '@happier-dev/protocol/registries/registrySourcesV1';
 import { AutomationApiError } from '@/sync/api/automations/apiAutomationHttp';
 import { ExternalActionHttpErrorSchema, projectExternalActionHttpFailureV1 } from '@happier-dev/protocol/actions/externalActionHttpError';
 import { createActionExecuteFailureError, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -27,6 +28,7 @@ vi.mock('@/text', async () => {
     return createTextModuleMock({ translate: (key: string, params?: Record<string, unknown>) => (
         key === 'machineAgents.blockNotInstalled' ? `${params?.agent} is not installed on ${params?.machine}`
             : key === 'workflows.problem.preExecution.settingUnreadable' ? `${key}: ${params?.place}`
+            : key === 'workflows.recovery.ownAgentUnavailable' ? `${key}: ${params?.agent}`
             : key === 'workflows.start.accountOnlyStep' ? `Localized remedy for ${params?.step}` : key) });
 });
 
@@ -642,7 +644,10 @@ describe('workflowProblemPresentation', () => {
         const refusal = (rawDetails?: unknown) => new WorkflowActionError({ rawCode: 'ACP_CATALOG_UNAVAILABLE', message: 'private diagnostics', rawDetails });
         expect(resolveWorkflowProblemPresentation(refusal({ definitionId: 'my-reviewer' })).message).toContain('workflows.recovery.ownAgentUnavailable');
         expect(resolveWorkflowProblemPresentation(refusal()).message).toBe('settings.acpCatalogUnavailable');
-        expect(formatWorkflowReasonDetails({ code: 'ACP_CATALOG_UNAVAILABLE', definitionId: 'my-reviewer' })).toContain('workflows.recovery.ownAgentUnavailable');
+        expect(formatWorkflowReasonDetails({ code: 'ACP_CATALOG_UNAVAILABLE', definitionId: 'my-reviewer' })).toBe('workflows.recovery.ownAgentUnavailable: my-reviewer');
+        const fromRegistry = deriveAcpRegistryDefinitionId('https://registry.example.test/agents.json', 'goose');
+        expect(resolveWorkflowProblemPresentation(refusal({ definitionId: fromRegistry })).message).toBe('workflows.recovery.ownAgentUnavailable: goose');
+        expect(formatWorkflowReasonDetails({ code: 'ACP_CATALOG_UNAVAILABLE', definitionId: fromRegistry })).toBe('workflows.recovery.ownAgentUnavailable: goose');
     });
     it('presents the exact-machine Agent probe repair rather than an opaque target refusal', () => {
         const error = new WorkflowActionError({ rawCode: 'target_unavailable', message: 'private diagnostics',

@@ -8760,6 +8760,7 @@ export const ru: TranslationStructure = {
     sessionNotSelected: 'Сначала выберите сессию.',
     sessionNotRunning: 'Этот сеанс не запущен. Возобновите его, чтобы продолжить.',
     sessionRunnerUnavailable: 'Этот сеанс сейчас не готов, поэтому ничего не изменено. Повторите попытку чуть позже.',
+    sessionReplySourceUnavailable: 'Сообщение не отправлено: Happier не смог открыть сеанс, который должен был ждать ответа.',
     unreadableReply: 'Happier не смог прочитать полученный ответ. Повторите попытку.',
     workspaceUnavailableOnMachine: 'Папка проекта недоступна на этой машине. Проверьте, что папка всё ещё на месте, и повторите попытку.',
     serverError: "Home сейчас не смог это выполнить. Попробуйте ещё раз чуть позже.",
