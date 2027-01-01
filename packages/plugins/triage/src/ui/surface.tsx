@@ -195,6 +195,10 @@ function TriageSurface(context: RenderContext): React.ReactElement {
       : parseTriageRouteSubPathV1(admitTriagePageSubPathV1(context.subPath, context.surface.accountScope?.accountId)).selection;
   }, [context.launchInput, context.subPath, context.surface.accountScope?.accountId, tasksPage]);
   const ownDelete = useTriageOwnTaskDeleteArrival(context, target);
+  if (mount.kind === 'embedded' && mount.role === 'workflowMissedEntry') {
+    const launch = parseTriageEntryDetailLaunchInput(context.launchInput);
+    return launch.status === 'valid' ? <TriageEntryDetail key={JSON.stringify([launch.input.entryRef, launch.input.sourceInstance])} launch={launch.input} onlyFix /> : <></>;
+  }
   if (tasksPage) return <TriageTasksSurface {...context} ownDelete={ownDelete} />;
   const review = readReviewDetailInput(context.launchInput);
   return review === null ? <TriageListSurface {...context} /> : <ReviewDetail context={context} input={review} />;

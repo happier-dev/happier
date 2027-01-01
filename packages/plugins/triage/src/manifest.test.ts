@@ -128,6 +128,15 @@ describe('Triage plugin manifest', () => {
     expect(new Set(artifacts).size).toBe(1);
   });
 
+  it('offers the missed issue Fix from the ordinary Triage renderer', () => {
+    const { views } = PLUGIN_MANIFEST.contributes.ui;
+    const history = views.find(view => view.id === 'missed-entry-fix');
+    const page = views.find(view => view.id === TRIAGE_APP_PAGE_LOCAL_ID_V1);
+    expect(page).toBeDefined();
+    expect(history).toMatchObject({ container: 'workflowMissedEntry', target: { kind: 'app' },
+      renderer: page?.renderer });
+  });
+
   it('owns retained Zen links as aliases of its Tasks page', () => {
     const page = PLUGIN_MANIFEST.contributes.ui.views.find(view => view.id === 'tasks');
     if (page?.container !== 'appPage' || page.target.kind !== 'app') throw new Error('Missing Tasks app page');

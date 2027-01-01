@@ -173,6 +173,8 @@ export function useTriageEntryActionHeadTaken(place: TriageEntryActionHeadPlaceV
 const NO_HEAD_PLACE = () => () => undefined;
 
 export type TriageEntryActionControlsPropsV1 = Readonly<{
+  onlyFix?: boolean;
+  onRetryCatalog?: () => void;
   /** Error detail supplies its exact reference; the existing task draft owns Where and creation. */
   taskDraft?: TriageTaskDraftV1;
   /** The opening draft can hand this exact Task's primary Start a worker once. */
@@ -419,7 +421,7 @@ export function TriageEntryActionControls(
   // The press that is starting keeps its own button until it has settled, though its Task is already taken by then.
   const worked = props.starting === true ? undefined : props.worked;
   const isWorked = worked !== undefined;
-  const leadInstead = worked === undefined ? props.leadInstead
+  const leadInstead = worked === undefined ? (props.onlyFix ? undefined : props.leadInstead)
     : <Button title={worked.title} variant="secondary" {...(props.compact === true ? {} : { size: 'small' as const })} busy={worked.busy} onPress={worked.open} />;
   const text = usePluginTranslation();
   const [moreOpen, setMoreOpen] = React.useState(false);
@@ -439,9 +441,10 @@ export function TriageEntryActionControls(
   const fixAvailable = reviewWork !== 'unresolved' && reviewWork !== 'nothingToFix';
   const offered = React.useMemo(() => {
     const planned = planTriageOfferedActionsV1(actions, workflowSubject);
-    return planned.filter(action => (!props.hideStart || readLaunchDisabledReason(action, props.startDisabledReason) === undefined)
+    return planned.filter(action => (!props.onlyFix || readTriageActionIntentV1(action) === 'fix')
+      && (!props.hideStart || readLaunchDisabledReason(action, props.startDisabledReason) === undefined)
       && ((fixAvailable && !isWorked) || readTriageActionIntentV1(action) !== 'fix'));
-  }, [actions, workflowSubject, fixAvailable, isWorked, props.hideStart, props.startDisabledReason]);
+  }, [actions, workflowSubject, fixAvailable, isWorked, props.hideStart, props.onlyFix, props.startDisabledReason]);
   const [refusal, setRefusal] = React.useState<TriageEntryActionRefusalV1 | null>(null);
   const catalogRecovered = refusal?.kind === 'catalogUnavailable' && props.accountCatalogReadable === true;
   if (catalogRecovered) setRefusal(null);
@@ -661,7 +664,7 @@ export function TriageEntryActionControls(
       action={action}
       entryRef={entryRef}
       sourceInstanceId={sourceInstanceId}
-      blocked={isTriageActionBlockedV1(action, reviewPreparation)}
+      blocked={isTriageActionBlockedV1(action, reviewPreparation) || (props.onlyFix === true && startChoices.defaultTarget.status === 'loading')}
       disabledReason={readLaunchDisabledReason(action, startDisabledReason)}
       primary={action.actionId === primaryActionId && !decisionFirst}
       withoutRepository={props.withoutRepository === true}
@@ -920,6 +923,38 @@ export function TriageEntryActionControls(
     </>
   );
 
+  const refusalNotice = visibleRefusal === null ? null : visibleRefusal.kind === 'severalTasks' ? (
+    <TriageTaskChoicesNotice tasks={visibleRefusal.tasks} />
+  ) : visibleRefusal.kind === 'missing' ? (
+    <Status
+      tone="warning"
+      labelKey="plugins.triage.surface.actions.noLongerAvailable"
+      label="That action is no longer available for this entry."
+    />
+  ) : (
+    <Stack gap="small">
+      <Status
+        tone="warning"
+        labelKey="plugins.triage.surface.actions.startUnavailable"
+        label="Happier cannot reach your account right now, so this action cannot start. Try again in a moment."
+      />
+      {visibleRefusal.failure === undefined ? null : (
+        <ActionFailureDetails code={visibleRefusal.failure.code} details={visibleRefusal.failure.data}
+          requestId={readPluginErrorRequestIdV1(visibleRefusal.failure)} showReason={false} />
+      )}
+      {props.onRetryCatalog === undefined ? null : (
+        <Button title={retryLabel} variant="plain" size="small" onPress={props.onRetryCatalog} />
+      )}
+    </Stack>
+  );
+  if (props.onlyFix) {
+    return <Stack gap="small">
+      <Row>{isWorked ? leadInstead : primary === null || props.startWithheld ? null : button(primary, pressButton, startWithLabel)}</Row>
+      {refusalNotice}
+      {blockedInRow ? preparationReason : null}
+    </Stack>;
+  }
+
   // Facts first, the verbs at the far end of the eye's path (polish-1130 §2): Ask, the primary, then "…" on the trailing
   // edge at the same x on every page.
   const verbs = (
@@ -960,27 +995,7 @@ export function TriageEntryActionControls(
           <TriageFailedCheckFixLine control={checkFix} startDisabledReason={startDisabledReason} />
         </Row>
       )}
-      {visibleRefusal === null ? null : visibleRefusal.kind === 'severalTasks' ? (
-        <TriageTaskChoicesNotice tasks={visibleRefusal.tasks} />
-      ) : visibleRefusal.kind === 'missing' ? (
-        <Status
-          tone="warning"
-          labelKey="plugins.triage.surface.actions.noLongerAvailable"
-          label="That action is no longer available for this entry."
-        />
-      ) : (
-        <Stack gap="small">
-          <Status
-            tone="warning"
-            labelKey="plugins.triage.surface.actions.startUnavailable"
-            label="Happier cannot reach your account right now, so this action cannot start. Try again in a moment."
-          />
-          {visibleRefusal.failure === undefined ? null : (
-            <ActionFailureDetails code={visibleRefusal.failure.code} details={visibleRefusal.failure.data}
-              requestId={readPluginErrorRequestIdV1(visibleRefusal.failure)} showReason={false} />
-          )}
-        </Stack>
-      )}
+      {refusalNotice}
       {blockedInRow ? preparationReason : null}
       {/* Why the source's write cannot run, said quietly beside the disabled control's row, never a dead button. The
           readiness line that explains it elsewhere lives behind this row's ⋯ here, so only a native state line (a

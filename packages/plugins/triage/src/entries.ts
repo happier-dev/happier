@@ -6,3 +6,4 @@ export {
     TriageStartEntrySessionActionResultV1Schema,
     type TriageStartEntrySessionAuthoredInputV1,
 } from './actions/entrySessionProtocol.js';
+export { buildTriageEntryDetailLaunchInput } from './composer/entryDetailLaunchInput.js';

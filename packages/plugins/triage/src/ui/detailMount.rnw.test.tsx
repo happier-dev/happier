@@ -6085,7 +6085,9 @@ ${pullRequestUrl}`);
         }
     });
 
-    it('keeps launch offers on an open GitHub issue', async () => {
+    it.each(['issue page', 'missed assignment'] as const)('shows the right launch controls for an open GitHub issue on the %s', async placement => {
+        const launches = vi.fn<NonNullable<PluginUiTestkitHostHandlers['openNewSession']>>();
+        launches.mockRejectedValueOnce(new PluginError({ code: 'unavailable', retryable: true }));
         const repository = GITHUB_OTHER_REPOSITORY_RESPONSE;
         const transport = createStubGithubTransport({ respond(request) {
             switch (new URL(request.url).pathname) {
@@ -6106,7 +6108,10 @@ ${pullRequestUrl}`);
             configuration: { v: 1, token: encodeGithubTriageConfiguration({ v: 1, scope: { kind: 'account' } }) },
         });
         const page = await mountShell({
-            subPath: buildTriageRouteSubPathV1({ ...TRIAGE_ROUTE_DEFAULT_LENS_V1, selection: entryRef }),
+            detailHost: { openNewSession: launches },
+            ...(placement === 'missed assignment'
+                ? { detailTab: { kind: 'embedded' as const, role: 'workflowMissedEntry', presentation: 'content' as const } }
+                : { subPath: buildTriageRouteSubPathV1({ ...TRIAGE_ROUTE_DEFAULT_LENS_V1, selection: entryRef }) }),
             activeSurface: true, accountData: true, noScannedEntries: true, automaticDemandOnly: true,
             launchInput: buildTriageEntryDetailLaunchInput({
                 entryRef, sourceInstance: instance.instance,
@@ -6119,6 +6124,28 @@ ${pullRequestUrl}`);
                 },
             },
         });
+        if (placement === 'missed assignment') {
+            await expect(page.findByRole('button', { name: 'Fix' })).resolves.toBeDefined();
+            expect(launches).not.toHaveBeenCalled();
+            await expect(page.queryByRole('button', { name: 'Ask' })).resolves.toBeUndefined();
+            await expect(page.queryByRole('button', { name: 'More actions' })).resolves.toBeUndefined();
+            expect(currentHarness?.exactReads).toEqual(expect.arrayContaining([
+                expect.objectContaining({ entryRef, sourceInstanceId: INSTANCE }),
+            ]));
+            const fix = await vi.waitFor(async () => {
+                const button = await page.getByRole('button', { name: 'Fix' });
+                expect(button.state?.disabled).not.toBe(true);
+                return button;
+            });
+            await act(async () => { await page.press(fix); });
+            await vi.waitFor(() => expect(launches).toHaveBeenCalledOnce());
+            expect(launches.mock.calls[0]?.[0].request).toMatchObject({
+                postCreateAction: { input: { entryRef, sourceInstanceId: INSTANCE, take: { kind: 'outside' } } },
+            });
+            await pressGraphButton(page, 'Fix');
+            await vi.waitFor(() => expect(launches).toHaveBeenCalledTimes(2));
+            return;
+        }
         await expect(page.findByRole('button', { name: 'Ask' })).resolves.toBeDefined();
         await expect(page.findByRole('button', { name: 'Fix options' })).resolves.toBeDefined();
         await pressGraphButton(page, 'More actions');

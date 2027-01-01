@@ -235,6 +235,7 @@ type PublicationLaunch = Pick<NonNullable<TriageDetailPanelNavigationV1['publica
   'open' | 'initialReviewId' | 'initialCommentIds' | 'initialRoundOrdinal' | 'initialVerdict'>;
 
 export type TriageDetailRegionProps = Readonly<{
+  onlyFix?: boolean;
   returnedTask?: TriageEntryRefV1;
   takeReturnedReview?: () => boolean;
   takeCreatedTaskStart?: TriageEntryActionControlsPropsV1['takeCreatedTaskStart'];
@@ -490,6 +491,7 @@ type TriageDetailFixBlock =
   | Readonly<{ reason: 'task_choices'; tasks: readonly Pick<IssueTaskWork, 'address' | 'title' | 'facts'>[] }>;
 
 function TriageEntryScopedActionRegion(props: Readonly<{
+  onlyFix?: boolean;
   owningTask?: ReviewStartInput['owningTask'];
   takeReturnedReview?: () => boolean;
   takeCreatedTaskStart?: TriageEntryActionControlsPropsV1['takeCreatedTaskStart'];
@@ -1039,12 +1041,12 @@ function TriageEntryScopedActionRegion(props: Readonly<{
     && controller.configuredResult?.handoff.kind === 'uncertain'
     ? describeTriageEntrySessionPhaseV1({ kind: 'handoffSettled', result: controller.configuredResult }, { sessionName }) : null;
 
-  const controls = (
-    <Stack gap="small">
-      {props.workflowSubject === null ? null : <TriageEntryActionControls
+  const entryActions = props.workflowSubject === null ? null : <TriageEntryActionControls
+        onlyFix={props.onlyFix === true}
         target={props.target}
         actions={props.canStartWork ? props.actions.actions : NO_ENTRY_ACTIONS}
         accountCatalogReadable={props.actions.read.kind !== 'unreadable'}
+        {...(!props.onlyFix || props.actions.unavailableReason === null ? {} : { onRetryCatalog: props.actions.retry })}
         retrySameStartNotice={notice?.retrySameStart === true || retainedNotice?.retrySameStart === true}
         workflowSubject={props.workflowSubject}
         viewerIsAuthor={props.viewerIsAuthor}
@@ -1137,7 +1139,15 @@ function TriageEntryScopedActionRegion(props: Readonly<{
         ]}
         {...(props.onAgentEntry === undefined ? {} : { onAgentEntry: props.onAgentEntry })}
         {...(props.onReviewEntry === undefined ? {} : { onReviewEntry: props.onReviewEntry })}
-      />}
+      />;
+  const controls = props.onlyFix ? <Stack gap="small">
+    {entryActions}
+    {renderEntrySessionNotice(notice, text, sessionFailure, signIn => { void host.openConnectedAccounts(signIn); })}
+    {renderEntrySessionNotice(retainedNotice, text)}
+    {controller.phase.kind === 'waitingForApproval' ? <PendingApprovalLine /> : null}
+  </Stack> : (
+    <Stack gap="small">
+      {entryActions}
       {automateSessionLinks === undefined || !viewerScope ? null : <TriagePrSessionAutomations
         links={automateSessionLinks} serverId={viewerScope.serverId} label={automateLabel}
         close={() => setAutomateSessionLinks(undefined)} />}
@@ -2651,6 +2661,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
   };
   const renderDetail = (actionRegion: React.ReactElement | null, task: TriageEditTaskPlacementV1, detailBody: React.ReactElement, top: TriageTaskTopV1,
     pinned: boolean, headActionEnabled: boolean) => {
+  if (props.onlyFix) return <>{actionRegion}</>;
   // One open task takes the story's place: the task editor, or the source's own changes opened from the action row's ⋯
   // (publishing or changing at the source is one task, not a form stacked over the PR's tabs). A task's own story
   // holds its editor in the Notes chapter instead.
@@ -2763,6 +2774,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
   );
   };
   if (trackerUnavailable) {
+    if (props.onlyFix) return <></>;
     const recovery = { sourceFailure: readFailure, retry: completePostMutation, manageSources: props.manageSources };
     return <TriageIssueWorkWithoutTracker entryRef={row.entryRef} onClose={props.onClose} narrow={props.pushed === true}
       fallback={<TriageDetailReadFailure {...recovery} />} recovery={<TriageDetailReadFailure {...recovery} brief />} />;
@@ -2834,6 +2846,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
       return inJobStart(
         <TriageEntryScopedActionRegion
           key={actionKey}
+          onlyFix={props.onlyFix === true}
           takeCreatedTaskStart={detail?.kind === 'ready' ? props.takeCreatedTaskStart : undefined}
           {...(workflowSubject !== 'pullRequest' || !returnedOwner ? {} : {
             owningTask: { taskId: returnedOwner.taskId, ownerAccountId: returnedOwner.ownerAccountId },
@@ -2876,7 +2889,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
           archivedTake={archivedTake}
           fixIssue={props.fixIssue}
           onOpenTask={taskLinks.openTask}
-          {...(worked === undefined ? {} : { worked })}
+          {...(worked === undefined || (props.onlyFix && workedSessionId === null) ? {} : { worked })}
           {...(handover === undefined || task.edit === null || task.edit.disabled ? {} : { handover })}
           hideStart={waitingToStart}
           startDisabledReason={startDisabledReason}

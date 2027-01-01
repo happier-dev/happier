@@ -67,6 +67,41 @@ function reviewResource(total: number, needsYou = false) {
 }
 
 describe('the mounted configured entry action controls', () => {
+  it('offers only the exact configured Fix in History, or the already-taken Session', async () => {
+    const entryRef = testkitEntryRef({ kindId: 'issue', entryId: 'missed-issue' });
+    const target = { kind: 'entry' as const, sectionId: 'open', entryRef, sourceInstanceId: '11111111-1111-4111-8111-111111111111' };
+    const presses = vi.fn().mockResolvedValueOnce({ kind: 'unavailable' });
+    const open = vi.fn();
+    let settleTake: (() => void) | undefined;
+    function HistoryFix() {
+      const [taken, setTaken] = React.useState(false);
+      settleTake = () => setTaken(true);
+      return <TriageEntryActionControls onlyFix target={target} actions={TRIAGE_DEFAULT_ACTIONS_V1}
+        workflowSubject="issue" viewerIsAuthor={false} reviewPreparation="ready" onAction={presses}
+        {...(taken ? { worked: { title: 'Open Session', open, busy: false } } : {})} />;
+    }
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'history-fix', mountNonce: 'one' },
+      authorPlugin: { id: 'happier.triage', version: '0.0.0' },
+      surface: defineUiSurface(() => <HistoryFix />),
+      surfaceContext: createSurfaceContextFixture(),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
+    });
+    mounted.push(fixture);
+    expect(presses).not.toHaveBeenCalled();
+    await expect(fixture.queryByRole('button', { name: 'Ask' })).resolves.toBeUndefined();
+    await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Fix' })); });
+    expect(presses).toHaveBeenCalledWith(expect.objectContaining({ entryRef, sourceInstanceId: target.sourceInstanceId,
+      action: expect.objectContaining({ actionId: TRIAGE_DEFAULT_FIX_ACTION_ID_V1 }) }));
+    await expect(fixture.getByText('Happier cannot reach your account right now, so this action cannot start. Try again in a moment.')).resolves.toBeDefined();
+    await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Fix' })); });
+    expect(presses).toHaveBeenCalledTimes(2);
+    await act(async () => { settleTake?.(); });
+    await expect(fixture.queryByRole('button', { name: 'Fix' })).resolves.toBeUndefined();
+    await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Open Session' })); });
+    expect(open).toHaveBeenCalledOnce();
+  });
+
   it('keeps the Tasks page usable after closing its selected Task', async () => {
     const task = {
       sectionId: 'open',
