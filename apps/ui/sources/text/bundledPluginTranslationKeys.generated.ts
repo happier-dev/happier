@@ -11160,7 +11160,9 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.sourceFailure.collectionUpdateRequired'
     | 'plugins.triage.sourceFailure.connectedAccounts'
     | 'plugins.triage.sourceFailure.effectAttempted'
+    | 'plugins.triage.sourceFailure.github_not_found'
     | 'plugins.triage.sourceFailure.github_review_own_pull_request'
+    | 'plugins.triage.sourceFailure.github_server_error'
     | 'plugins.triage.sourceFailure.phase'
     | 'plugins.triage.sourceFailure.posthog/not-found'
     | 'plugins.triage.sourceFailure.reason'
@@ -11933,6 +11935,8 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.surface.readingList'
     | 'plugins.triage.surface.refresh'
     | 'plugins.triage.surface.refreshing'
+    | 'plugins.triage.surface.reviewChooser.checkoutBehind'
+    | 'plugins.triage.surface.reviewChooser.checkoutHasChanges'
     | 'plugins.triage.surface.reviewChooser.empty'
     | 'plugins.triage.surface.reviewChooser.engines'
     | 'plugins.triage.surface.reviewChooser.findingsOnly'
@@ -11946,6 +11950,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.surface.reviewChooser.partial'
     | 'plugins.triage.surface.reviewChooser.preparing'
     | 'plugins.triage.surface.reviewChooser.refused'
+    | 'plugins.triage.surface.reviewChooser.refusedBeforeStart'
     | 'plugins.triage.surface.reviewChooser.required'
     | 'plugins.triage.surface.reviewChooser.starting'
     | 'plugins.triage.surface.reviewChooser.unknown'
@@ -24107,7 +24112,9 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.sourceFailure.collectionUpdateRequired",
   "plugins.triage.sourceFailure.connectedAccounts",
   "plugins.triage.sourceFailure.effectAttempted",
+  "plugins.triage.sourceFailure.github_not_found",
   "plugins.triage.sourceFailure.github_review_own_pull_request",
+  "plugins.triage.sourceFailure.github_server_error",
   "plugins.triage.sourceFailure.phase",
   "plugins.triage.sourceFailure.posthog/not-found",
   "plugins.triage.sourceFailure.reason",
@@ -24880,6 +24887,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.surface.readingList",
   "plugins.triage.surface.refresh",
   "plugins.triage.surface.refreshing",
+  "plugins.triage.surface.reviewChooser.checkoutBehind",
+  "plugins.triage.surface.reviewChooser.checkoutHasChanges",
   "plugins.triage.surface.reviewChooser.empty",
   "plugins.triage.surface.reviewChooser.engines",
   "plugins.triage.surface.reviewChooser.findingsOnly",
@@ -24893,6 +24902,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.surface.reviewChooser.partial",
   "plugins.triage.surface.reviewChooser.preparing",
   "plugins.triage.surface.reviewChooser.refused",
+  "plugins.triage.surface.reviewChooser.refusedBeforeStart",
   "plugins.triage.surface.reviewChooser.required",
   "plugins.triage.surface.reviewChooser.starting",
   "plugins.triage.surface.reviewChooser.unknown",

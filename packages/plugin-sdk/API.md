@@ -4260,6 +4260,7 @@
 | `./sessions` | `NativePermissionChoicesV1` | type | daemon |
 | `./sessions` | `PluginSessionInputAttachmentsV1ProtocolSchema` | value | any |
 | `./sessions` | `PluginSessionInputIdempotencyKeyV1Schema` | value | any |
+| `./sessions` | `PortableComposerAttachmentV1Schema` | value | any |
 | `./sessions` | `ProjectKeyV1` | type | daemon |
 | `./sessions` | `ProjectKeyV1Schema` | value | daemon |
 | `./sessions` | `RunnerDaemonPluginServicesPreparationCauseV1Schema` | value | daemon |
@@ -4395,6 +4396,7 @@
 | `./sessions` | `StructuredQuestionAnswersV1` | type | daemon |
 | `./sessions` | `StructuredQuestionAnswersV1Schema` | value | daemon |
 | `./sessions` | `VendorPluginMentionV1` | type | daemon |
+| `./sessions` | `bindPlanWithAPanelSubjectsV1` | value | any |
 | `./sessions` | `buildSessionInputForgeEvidenceAttachmentValueV1` | value | any |
 | `./sessions` | `buildUsageLimitIssueFingerprint` | value | daemon |
 | `./sessions` | `completeSessionInputLifecycleV1` | value | any |
