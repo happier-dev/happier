@@ -16,7 +16,8 @@ const { account, native } = defineGithubAccountHttpActions({
   },
 }, 'inheritPurpose');
 
-const admit = async (declared: unknown, id: string, surface: string, invocationSurface: string, savedAsk?: boolean) => {
+const admit = async (declared: unknown, id: string, surface: string, invocationSurface: string, savedAsk?: boolean,
+  invocationAuthority?: 'present_user' | 'account_automation') => {
   const { run: _run, observeRead: _observeRead, ...declaration } = declared as Record<string, unknown>;
   const action = PluginActionContributionV2Schema.parse({ ...declaration, id, execution: { target: 'daemon' } });
   return await createPluginActionPresentUserGate({ resolve: () => ({ status: 'resolved' as const, action, policy: {
@@ -25,7 +26,7 @@ const admit = async (declared: unknown, id: string, surface: string, invocationS
     ...(action.confirmationWhen === undefined ? {} : { confirmationWhen: action.confirmationWhen }),
     ...(savedAsk === undefined ? {} : { approvalRequiredByActionSettings: savedAsk }),
     authorization: { generation: { targetGeneration: '1', desiredGeneration: '1', appliedGeneration: '1' }, resourceSelections: [], scopedGrants: [], serviceAvailability: [], operatingSystemAuthorization: [] },
-  } }) }).admit({ surface, invocationSurface, input: {} });
+  } }) }).admit({ surface, invocationSurface, input: {}, ...(invocationAuthority ? { invocationAuthority } : {}) });
 };
 const asks = { status: 'unavailable', code: 'plugin_action_current_intent_unavailable' };
 
@@ -38,6 +39,21 @@ it('asks once from the command line: at the Account Action, not again at its nat
   expect(await admit(native[step], step, 'cli', 'cli')).toMatchObject({ status: 'unavailable' });
   expect(await admit(native[step], step, 'plugin', 'cli', true)).toMatchObject(asks);
   for (const origin of ['agent', 'mcp']) expect(await admit(native[step], step, 'plugin', origin)).toMatchObject(asks);
+});
+
+it('asks once in the App: a merge or review the person just confirmed is not asked again at its native step', async () => {
+  // Like Merge and Submit review: a question of its own, and no exemption for the person's press.
+  const id = 'github/pull-request/example';
+  const step = `${id}-native` as const;
+  const confirmed = defineGithubAccountHttpActions({ [id]: {
+    title: 'Example', scopes: ['global'], surfaces: ['ui', 'plugin'], placementBindings: [], dangerLevel: 'externalSideEffect',
+    confirmation: { title: 'Merge this pull request?' }, run: async () => null,
+  } }, 'explicitSource');
+  expect(await admit(confirmed.account[id], id, 'ui', 'ui', undefined, 'present_user')).toMatchObject(asks);
+  expect(await admit(confirmed.native[step], step, 'plugin', 'ui', undefined, 'present_user')).toMatchObject({ status: 'admitted' });
+  // Without the person's press, or with a saved Ask for the step, it still asks.
+  expect(await admit(confirmed.native[step], step, 'plugin', 'ui', undefined, 'account_automation')).toMatchObject(asks);
+  expect(await admit(confirmed.native[step], step, 'plugin', 'ui', true, 'present_user')).toMatchObject(asks);
 });
 
 const own = 'github-connected-account';
