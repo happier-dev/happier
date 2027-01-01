@@ -10420,6 +10420,144 @@ it.each([
 });
 
 
+it.each(['capable', 'encrypted', 'encrypted, another receiving key', '0.2 source', 'Full computer', 'Full computer on 0.2'] as const)(
+    'seals the one folder of a Session Copy once for the guest\'s own computer (%s)', async compatibility => {
+        if (!account) throw new Error('Expected captured Account');
+        const { openSessionStartCopySourceV1 } = await import('@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1');
+        const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+        const homeId = binding.serverIdentityId;
+        const mode = compatibility.startsWith('encrypted') ? 'e2ee' as const : 'plain' as const;
+        const secret = new Uint8Array(32).fill(54);
+        const captured = mode === 'e2ee' ? await captureEncryptedActionHome(secret) : account;
+        if (mode === 'e2ee') {
+            const { sealAccountScopedBlobCiphertext } = await import('@happier-dev/protocol/crypto/accountScopedCipher');
+            homes.answer(serverId, '/v2/account/settings', { body: { version: 7, content: { t: 'encrypted',
+                c: sealAccountScopedBlobCiphertext({ kind: 'account_settings', payload: {}, randomBytes: getRandomBytes,
+                    writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: null }), material: { type: 'legacy', secret } }) } } });
+        }
+        const full = compatibility.startsWith('Full');
+        const accessClass = full ? 'full' as const : 'restricted' as const;
+        const seals = mode === 'e2ee' || compatibility === 'capable' || compatibility === 'Full computer';
+        const requestId = 'restricted-session-copy';
+        const source = { machineId: 'guest-copy-source', installationId: 'copy-source-installation' };
+        const target = { machineId: 'guest-copy-target', installationId: 'copy-target-installation' };
+        const sourceKeys = installationKeyPairFixture(new Uint8Array(32).fill(71));
+        const ownRow = mode === 'e2ee' ? await createOwnMachineRowFixture({ homeId, accountId: captured.accountId,
+            contentRoot: deriveAccountContentRootV2(secret), machineId: source.machineId, fill: 71 })
+            : { ...createPlainMachineRowFixture({ id: source.machineId, accountId: captured.accountId }),
+                installationId: source.installationId, ...machineRowKeysFixture(sourceKeys, source.installationId) };
+        source.installationId = ownRow.installationId;
+        const sourceXWing = mode === 'plain' ? installationXWingFixture(sourceKeys.secretKey)
+            : { recipient: await createXWingDraft11Recipient(new Uint8Array(32).fill(71)), kem: await loadXWingDraft11() };
+        const targetKeys = installationKeyPairFixture(new Uint8Array(32).fill(72));
+        const recipient = installationRecipientAnswerFixture(targetKeys, target.installationId);
+        const custodian = { accountId: 'copy-target-owner', displayName: 'Copy target owner' };
+        // An encrypted start only goes to a computer its owner has signed for.
+        const signed = mode === 'plain' ? {} : await (async () => {
+            const { signMachineInstallationBindingV1 } = await import('@happier-dev/protocol/machines/identity/machineInstallationBindingV1');
+            const { deriveAccountSigningSeedV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
+            const { deriveAccountMlDsa65PublicKey } = await import('@happier-dev/protocol/crypto/accountMlDsa65');
+            const { makeSignedAccountResourceRecipient } = await import('@/dev/testkit/harness/accountResourceRecipient');
+            const recoverySecret = new Uint8Array(32).fill(73);
+            const pqSigningSeed = deriveAccountSigningSeedV2(recoverySecret);
+            const { projection: custodianRecipient } = await makeSignedAccountResourceRecipient({
+                homeId, accountId: custodian.accountId, recoverySecret, incumbentSigningSeed: recoverySecret, pqSigningSeed,
+            });
+            const installationBinding = await signMachineInstallationBindingV1({ recoverySecret, randomBytes: getRandomBytes,
+                accountMlDsa65Pk: encodeBase64(await deriveAccountMlDsa65PublicKey(pqSigningSeed), 'base64url'),
+                payload: { v: 1, homeId, accountId: custodian.accountId, ...target,
+                    installationMlDsa65Pk: recipient.installationMlDsa65PublicKey, installationXWingPk: recipient.installationXWingPublicKey } });
+            if (!installationBinding) throw new Error('Expected the signed installation');
+            return { installationBinding, custodianRecipient };
+        })();
+        if (mode === 'e2ee') {
+            // The key this person already knows from the shared computer's own encrypted record.
+            const known = compatibility === 'encrypted' ? targetKeys : installationKeyPairFixture(new Uint8Array(32).fill(74));
+            const priorStorage = storage.getState();
+            onTestFinished(() => storage.setState(priorStorage, true));
+            storage.setState({ profileScope: captured.accountLifetime.scope });
+            storage.getState().applyMachines([createMachineFixture({ id: target.machineId, installationId: target.installationId, storageMode: 'e2ee',
+                metadata: createMachineMetadataFixture(machineMetadataKeysFixture(known.publicKey)) })]);
+        }
+        const features = createRootLayoutFeaturesResponse({ features: { machines: { enabled: true } },
+            capabilities: { serverIdentity: { serverIdentityId: homeId } } });
+        primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
+        homes.answer(serverId, '/v1/features', { body: features });
+        homes.answer(serverId, '/v1/features/authenticated', { body: features });
+        const sourceRow = { ...ownRow, access: { ...ownRow.access, resourceMode: mode },
+            ...(compatibility === '0.2 source' ? {} : { operationProtocolCapabilities: {} }) };
+        const targetRow = { ...createPlainMachineRowFixture({ id: target.machineId, accountId: custodian.accountId }),
+            ...recipient, accessClass, ...(compatibility === 'Full computer' ? { operationProtocolCapabilities: {} } : {}),
+            access: { custodian, role: 'use', resourceMode: mode, accessState: 'ready', ...(full ? {} : { sessionStart: 'scoped' }) } };
+        homes.answer(serverId, 'POST /v1/machines/read-batch', { select: async body => ({
+            body: await createMachineReadBatchResponseFixture(body, id => id === source.machineId ? sourceRow
+                : id === target.machineId ? targetRow : null).json(),
+        }) });
+        const actionId = 'session.spawn_new';
+        const actionPath = `/v1/actions/${actionId}`;
+        homes.answer(serverId, `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`, { body: { status: 'listed', rows: [], coverage: 'complete' } });
+        homes.answer(serverId, `${actionPath}/execution-authorization`, { select: body => {
+            const { envelope, restrictedSpawnBeforeActionSelection } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+            expect(envelope.v).toBe(mode === 'e2ee' ? 2 : 1);
+            expect(JSON.stringify(envelope).includes('/guest/source')).toBe(mode === 'plain');
+            const projected = envelope.workspaceSyncAdmission;
+            if (seals) expect(projected).toMatchObject({ sourceMachineId: source.machineId });
+            else expect(projected).toBeUndefined();
+            return { body: { v: 1, token: 'home-session-copy',
+                binding: { ...binding, ...target, actionId, requestId, target: envelope.target,
+                    custodianAccountId: custodian.accountId, admittedMachineRole: 'use', accountEncryptionMode: mode,
+                    ...(full ? {} : { restrictedTarget: true as const }), requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+                    ...(mode === 'e2ee' ? { restrictedSessionSpawnCodec: true as const, restrictedSpawnBeforeActionSelection } : {}),
+                    ...(envelope.v === 2 && envelope.machineRuntimeDemand ? { machineRuntimeDemand: envelope.machineRuntimeDemand } : {}),
+                    ...(projected ? { workspaceSyncAdmission: { relationshipId: deriveWorkspaceSyncRelationshipId(requestId),
+                        sourceWorkspaceRefId: projected.sourceWorkspaceRefId, source: { ...source, actorAccountId: captured.accountId,
+                            custodianAccountId: captured.accountId, role: 'manage', encryptionMode: mode } } } : {}) },
+                installationRecipient: { ...recipient, ...signed, accessClass } } };
+        } });
+        homes.answer(serverId, actionPath, { select: body => {
+            const { envelope, executionAuthorization } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+            const seal = executionAuthorization?.sessionProjectFilesSource;
+            if (seals) {
+                if (!executionAuthorization || !seal) throw new Error('Expected a sealed Session copy');
+                const opened = openSessionStartCopySourceV1({ ...source, serverIdentityId: homeId,
+                    authorization: executionAuthorization, seal, originalEnvelope: envelope,
+                    installationXWing: sourceXWing,
+                    receivingInstallation: { ...target,
+                        installationMlDsa65PublicKey: recipient.installationMlDsa65PublicKey,
+                        installationXWingPublicKey: recipient.installationXWingPublicKey } });
+                expect(opened).toMatchObject({ accountId: captured.accountId, requestId,
+                    scope: { creationKey: requestId, source: { machineId: source.machineId, rootPath: '/guest/source' },
+                        target: { serverId: homeId, machineId: target.machineId } } });
+                expect(JSON.stringify(opened?.scope)).not.toContain('/owner/folder');
+            } else expect(seal).toBeUndefined();
+            const execution = { ok: false as const, errorCode: 'test_dispatch_observed', error: 'test_dispatch_observed' };
+            if (envelope.v === 1) return { body: { v: 1, actionId, requestId, execution } };
+            const material = executionAuthorization && openManagedControllerActionCodecV1({ ...target, authorization: executionAuthorization,
+                serverIdentityId: homeId, installationXWing: installationXWingFixture(targetKeys.secretKey) });
+            if (!material) throw new Error('Expected the invocation key sealed to the receiving computer');
+            return { body: prepareExternalActionResponseV2({ request: envelope, executedMachineId: target.machineId, material, randomBytes: getRandomBytes,
+                binding: projectExternalActionEncryptionBindingV2(executionAuthorization.binding), execution }).response };
+        } });
+        const destination = { serverId, machineId: target.machineId };
+        const sessionInput = projectSessionSpawnNewActionInputV2(SessionSpawnNewInputV2Schema.parse({
+            creationKey: requestId, executionTarget: destination, directory: { kind: 'managed' },
+            permissionMode: 'default', agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+            sessionPlacement: { kind: 'machine', target: destination, projectFiles: { kind: 'copy_once' },
+                projectFilesSource: { target: { serverId, machineId: source.machineId }, directory: '/guest/source' } },
+        }));
+        const answer = await executeOriginalAccountMachineAction({ account: captured, actionId, requestId, input: sessionInput, machineId: target.machineId,
+            authority: 'present_user', invocation: { caller: { kind: 'host' }, surface: 'ui', authority: 'present_user' } });
+        if (compatibility === 'encrypted, another receiving key') {
+            expect(answer).toMatchObject({ ok: false, errorCode: 'installation_key_mismatch', effectAttempted: false });
+            expect(homes.requestsFor(actionPath)).toHaveLength(0);
+            return;
+        }
+        expect(answer).toMatchObject({ ok: false, errorCode: 'test_dispatch_observed' });
+        expect(homes.requestsFor(actionPath)).toHaveLength(1);
+        // A start on a Full computer brings its usual sign-in, with or without a copy.
+        expect(homes.requestsFor(ACCOUNT_SIGN_INS_OTHER_COMPUTER_HTTP_PATH_V1)).toHaveLength(full ? 1 : 0);
+    });
+
 it.each([
     'proved', 'another installation key', 'another Run', 'missing receipt',
     'scheduled on own encrypted computer', 'scheduled with a substituted own key', 'own plain', 'guest plain',

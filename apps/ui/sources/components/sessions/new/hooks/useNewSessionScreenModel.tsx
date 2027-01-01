@@ -295,6 +295,7 @@ import { useAgentScopedPluginSettingsSnapshot } from '@/agents/registry/useAgent
 import { resolveNewSessionOperationalBackendTarget } from '@/components/sessions/new/modules/newSessionCapabilityProbeContext';
 import { buildNewSessionLaunchStatus, describeNewSessionStart } from '@/components/sessions/new/hooks/screenModel/newSessionLaunchStatusBadges';
 import { resolveNewSessionAgentSettingsRequirement, resolveNewSessionAttachmentsRequirement, resolveNewSessionCreateAdmission, resolveNewSessionCredentialDefaultsRequirement, resolveNewSessionInitialAccessRequirement, resolveNewSessionProjectFilesRequirement, resolveNewSessionTargetRequirement } from '@/components/sessions/new/hooks/screenModel/newSessionCreateAdmission';
+import { describeProjectFilesCopy, useSessionProjectFilesSource } from '@/components/sessions/new/hooks/screenModel/useSessionProjectFilesSource';
 import { useMachineMissing } from '@/sync/store/machineListing';
 import { resolveAgentLaunchBlockedReasonForNewSession } from '@/components/sessions/new/modules/newSessionAgentSelection';
 import { describeTemporaryComputerLaunchBlock, describeTemporaryComputerUnavailability } from '@/components/sessions/new/hooks/temporaryComputerCopy';
@@ -4019,15 +4020,12 @@ export function useNewSessionScreenModel(input?: Readonly<{
         copyOnAnotherMachine ? selectedMachineSentenceName : null,
     );
     const filesSource = sessionPlacement?.kind === 'machine' ? sessionPlacement.projectFilesSource : undefined;
-    const filesSourceTarget = filesSource && ('workspace' in filesSource
-        ? { serverId: filesSource.workspace.serverId, machineId: filesSource.workspace.controller.machineId } : filesSource.target);
-    const filesSourceCustodian = useServerScopedMachine(filesSourceTarget?.serverId, filesSourceTarget?.machineId,
-        machine => machine === null ? null : machine.access?.custodian.accountId);
+    const { target: filesSourceTarget, sourceCustodianAccountId, sealedCopySourceMode } = useSessionProjectFilesSource(sessionPlacement);
     const filesSourceLabel = useServerScopedMachineLabel(filesSourceTarget?.serverId, filesSourceTarget?.machineId);
     // The name the "Copies … from …" line gives a server's folder, else the computer's own.
     const filesSourceName = (filesSource && 'workspace' in filesSource ? remoteWorkspacePlacement.outcome?.workspaceName : null) ?? filesSourceLabel;
     const projectFilesRequirement = resolveNewSessionProjectFilesRequirement({
-        placement: sessionPlacement, target: selectedMachine, sourceCustodianAccountId: filesSourceCustodian,
+        placement: sessionPlacement, target: selectedMachine, sourceCustodianAccountId, sealedCopySourceMode,
         accountId: targetAccountScopeResolution.kind === 'bound' ? targetAccountScopeResolution.scope.accountId : undefined,
         reason: filesSourceName ? t('newSession.remoteWorkspaceWhere.sharedComputerCannotCopy', { source: filesSourceName }) : null,
     });
@@ -6186,12 +6184,14 @@ export function useNewSessionScreenModel(input?: Readonly<{
         || (managedMachineCreationProgress.kind === 'enrollment_pending' && managedMachineAcquisition !== null
             && persistedDraft?.launchUserAttemptId === managedMachineAcquisition.requestId);
     const startingText = describeNewSessionStart(selectedMachineStartsOnSend ? composerMachineName : null);
+    const filesCopyNote = !projectFilesRequirement.copiesToOwner || !canCreate ? null : describeProjectFilesCopy(requesterDisclosure?.owner);
     const launchStatus = React.useMemo(
         () => buildNewSessionLaunchStatus({ isCreating: isCreating || heldSubmission !== null || temporaryComputerLaunchActive, launchPresentation,
             stopping: managedCreationStopping,
             disabledReason: createAdmission.disabledReason
                 ?? (launchPreparationFailure === 'target_changed' ? t('newSession.startTargetChanged') : null),
             disabledReasonWraps: createAdmission.wrapText,
+            note: filesCopyNote,
             startingText,
             agentStartBlock: agentLaunchRefusal && selectedMachineId
                 ? { text: describeInlineMachineAgentStartRefusal({
@@ -6204,7 +6204,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
                 }), wrapText: true }
                 : startFailureLine ?? teamModelBlockLine ?? credentialDefaultsBlockLine ?? (teamCredentialModelRequirement.ready && !awaitsDefaultAgent ? agentStartBlock : null),
             requesterDisclosure }),
-        [isCreating, heldSubmission, awaitsDefaultAgent, temporaryComputerLaunchActive, launchPresentation, startingText, managedCreationStopping, createAdmission.disabledReason, createAdmission.wrapText, launchPreparationFailure,
+        [isCreating, heldSubmission, awaitsDefaultAgent, temporaryComputerLaunchActive, launchPresentation, startingText, managedCreationStopping, createAdmission.disabledReason, createAdmission.wrapText, filesCopyNote, launchPreparationFailure,
             agentLaunchRefusal, startFailureLine, selectedMachineId, composerMachineName, agentStartBlock, credentialDefaultsBlockLine,
             teamCredentialModelRequirement.ready, teamCredentialModelRequirement.providerErrorCode, agentLabel, requestComposerPicker, requesterDisclosure],
     );
@@ -6244,7 +6244,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         committedLaunch?.serverId, committedLaunch?.sessionId ?? '', committedLaunch?.href ?? null,
         embeddedHost?.onOpenStartedSession,
     );
-    const composerConnectionStatus = React.useMemo(() => {
+    const launchConnectionStatus = React.useMemo(() => {
         const status = botDraftOffline && connectionStatus?.recovery === 'machine' ? undefined : connectionStatus;
         if (launchWaitingStatus) return launchWaitingStatus;
         if (cloudAccountMissing && cloudUi && cloudAccountPickerKey) return {
@@ -6276,6 +6276,10 @@ export function useNewSessionScreenModel(input?: Readonly<{
                 dotColor: theme.colors.status.connecting, isPulsing: true };
     }, [actionStartFailureLine, agentLaunchRefusal, botDraftOffline, startFailureLine, changeManagedMachine, cloudAccountMissing, cloudAccountPickerKey, cloudAuthoring.ready, cloudAuthoring.reason, cloudSelected, cloudUi, configuredModelMissing, connectionStatus, crewFolderNotice,
         launchStatus.line, launchWaitingStatus, openCloudAccountPicker, requestComposerPicker, selectedPoolOverfull, theme, translateCloud]);
+    const composerConnectionStatus = React.useMemo(() => !launchStatus.note ? launchConnectionStatus
+        : launchConnectionStatus ? { ...launchConnectionStatus, reason: launchStatus.note, wrapText: true, wrapAction: true }
+            : { text: launchStatus.note, wrapText: true, wrapAction: true, isPulsing: false, color: theme.colors.text.secondary, dotColor: theme.colors.text.secondary },
+    [launchConnectionStatus, launchStatus.note, theme]);
     const crewStatusBadge = useNewSessionCrewStatusBadge({ crew: previewCrew, crewId: previewCrewId, serverId: targetServerId,
         accountLifetime: roleAccountLifetime, keepRunningAsBot: selectedCrewId !== null && keepRunningAsBot === true });
     const showHomeCloudPlainBadge = cloudUsesHome && homeCloudConsentNotice === null;

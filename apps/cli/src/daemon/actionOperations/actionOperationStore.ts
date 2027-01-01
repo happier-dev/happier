@@ -2,6 +2,7 @@ import { PROJECT_STARTER_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/actio
 import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ProjectStarterCreateInputV1Schema, ProjectStarterCreateOutputV1Schema, type ProjectStarterReceiptRetryV1 } from '@happier-dev/protocol/projects/starters/createV1';
 import { isSetupUserServiceRestartAction } from './projectOpenReceiptPersistence';
+import { SESSION_PROJECT_FILES_COPY_SOURCE_ACTION_ID } from './sessionProjectFilesCopySourceActionIds';
 import type { BackupOutcomeEventV1 } from '@happier-dev/protocol/plugins/events/machineServiceObservationV1';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { canAdvanceActionOperationSnapshotV1, canResumeDeploymentTeardownOperationV1, readCommittedServiceAdoptionContinuationV1, ActionOperationFailureV1ReadSchema,
@@ -433,6 +434,11 @@ export function createActionOperationStore(options?: Readonly<{
     const transientProgressOnly = !isTerminal(snapshot) && (metadata?.setupRunId !== undefined
       ? !recordSetupRunBinding : previous !== undefined && (isDeploymentBackupEvidenceActionIdV1(snapshot.actionId)
         || retainsReturnedRecoveryResult(snapshot.actionId) && isDeepStrictEqual(snapshot.result, previous.result)));
+    if (snapshot.actionId === SESSION_PROJECT_FILES_COPY_SOURCE_ACTION_ID && projectOpenReceiptPersistence === undefined) {
+      const effectAttempted = snapshot.state !== 'accepted' && previous?.state !== 'accepted';
+      if (!effectAttempted) removeSnapshot(snapshot.operationId);
+      throw new ProjectOpenReceiptPersistenceError('open', effectAttempted);
+    }
     let persistenceError: ProjectOpenReceiptPersistenceError | undefined;
     if (!transientProgressOnly && metadata && projectOpenReceiptPersistence !== undefined
       && resolveActionOperationReceiptKind(snapshot.actionId, metadata)) {
@@ -486,7 +492,8 @@ export function createActionOperationStore(options?: Readonly<{
   // Native creation identity and backup recovery evidence cannot be reconstructed
   // from activity history after expiry: retain them across history pruning.
   const retainsRecoveryEvidence = (snapshot: ActionOperationSnapshotV1): boolean =>
-    (snapshot.state === 'succeeded' && isDeploymentBackupEvidenceActionIdV1(snapshot.actionId)
+    snapshot.actionId === SESSION_PROJECT_FILES_COPY_SOURCE_ACTION_ID
+    || (snapshot.state === 'succeeded' && isDeploymentBackupEvidenceActionIdV1(snapshot.actionId)
       && invocationMetadata.get(snapshot.operationId)?.backupInput !== undefined)
     || (isDeploymentTargetLinkActionIdV1(snapshot.actionId) && snapshot.domainRef?.kind === 'deploymentTargetLink'
       && snapshot.domainRef.purpose === 'create'

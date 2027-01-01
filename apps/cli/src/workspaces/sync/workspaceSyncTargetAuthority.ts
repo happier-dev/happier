@@ -19,6 +19,7 @@ import type { createWorkspaceSyncEntryExport } from './workspaceSyncEntryTransfe
 import type { discoverNativeConfinedWorkspaceSyncRecovery } from './workspaceSyncNativeConfinedFileSystem';
 import type { recoverWorkspaceSyncEntryReplacementAtRoot } from './workspaceSyncConflicts';
 import { isProjectWorkspaceSyncOpenActionV1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
+import type { ExternalActionExecutionAuthorizationBindingV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import type { ResolvedHomeTarget } from '@happier-dev/cli-common/homeTarget';
 import type { ScmBackendRegistry } from '@/scm/registry';
 import { realpathWithAbsentSuffix } from '@/utils/path/physicalAncestorPath';
@@ -1049,6 +1050,12 @@ function retainedAuthorityKey(input: Readonly<{
     : ['copy_once', input.operationId, input.endpointRole, input.targetWorkspaceRefId]);
 }
 
+
+/** A Project Open, or a Session start that brings a folder. Sync workers don't load the admission reader without one. */
+async function opensOrCopiesProject(binding: ExternalActionExecutionAuthorizationBindingV1): Promise<boolean> {
+  return binding.actionId === 'projects.open' || binding.workspaceSyncAdmission !== undefined
+    && (await import('@happier-dev/protocol/workspaces/workspaceSyncAdmissionV1')).readSessionCopyAdmissionV1(binding) !== undefined;
+}
 
 export function createWorkspaceSyncTargetAuthority(
   dependencies: WorkspaceSyncTargetAuthorityDependencies,
@@ -3329,7 +3336,7 @@ export function createWorkspaceSyncTargetAuthority(
         }, context));
       }
       let targetWorkspace: WorkspaceRefV1 | undefined;
-      if (context?.callerInputAuthorization?.binding.actionId === 'projects.open'
+      if (context?.callerInputAuthorization && await opensOrCopiesProject(context.callerInputAuthorization.binding)
         && context.workspaceSyncSourceExecution && context.workspaceSyncSourceWriterTargetRouting) {
         const writerTarget = (await import('@happier-dev/protocol/socketRpc')).WorkspaceSyncSourceWriterTargetRoutingV1Schema.parse(context.workspaceSyncSourceWriterTargetRouting);
         const jointRouting = context.workspaceSyncTargetRouting
@@ -3797,7 +3804,7 @@ export function createWorkspaceSyncTargetAuthority(
         const rootBinding = context?.callerInputAuthorization?.binding;
         // This TARGET qualifies its own row for the Open it was signed for, or for the handoff Home admitted
         // to it (the root's signed TARGET Machine and installation; ruling 2026-11-24 23:56Z (3)).
-        const ownTargetInstallationId = rootBinding?.actionId === 'projects.open' && context?.workspaceSyncSourceExecution
+        const ownTargetInstallationId = rootBinding && context?.workspaceSyncSourceExecution && await opensOrCopiesProject(rootBinding)
           ? rootBinding.installationId
           : rootBinding?.actionId === 'session.handoff' && rootBinding.handoffAdmission?.targetMachineId === localMachineId
             ? rootBinding.handoffAdmission.targetInstallationId : undefined;

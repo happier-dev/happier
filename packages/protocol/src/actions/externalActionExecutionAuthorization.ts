@@ -25,7 +25,7 @@ import { DEPLOYMENT_RECEIPT_OBSERVE_ACTION_ID_V1 } from '../deployments/deployme
 export type { DeploymentChildExecutionProofV1 } from '../deployments/deploymentChildExecutionProofV1.js';
 import type { ApprovalRequesterConfirmationV1 } from '../approvals/approvalRequestV1.js';
 import { ManagedCredentialInstallInputV1Schema } from '../machines/managed/credentialDeliveryV1.js';
-import { projectWorkspaceSyncAdmissionInputV1, deriveWorkspaceSyncRelationshipId } from '../workspaces/workspaceSyncAdmissionV1.js';
+import { projectWorkspaceSyncAdmissionInputV1, projectSessionStartCopyAdmissionInputV1, deriveWorkspaceSyncRelationshipId } from '../workspaces/workspaceSyncAdmissionV1.js';
 import { readDeploymentReferenceServiceListEnvironmentIdV1 } from './specs/deploymentPreparationScope.js';
 
 export type ExternalActionMachineRpcEventV1 = typeof SOCKET_RPC_EVENTS.CALL
@@ -95,8 +95,14 @@ export function isExternalActionAuthorizationBoundToEnvelope(binding: ExternalAc
     if (terminalSession && projectExternalActionTerminalSessionEnvelopeIdV1(input) !== terminalSession.terminalId) return false;
     const nativeAdmission = projectExternalActionDeploymentNativeEnvelopeAdmissionV1(input);
     const metadataEnvironmentId = projectExternalActionDeploymentMetadataEnvelopeEnvironmentIdV1(input);
-    const sync = input.envelope.v === 1 ? projectWorkspaceSyncAdmissionInputV1(input.actionId, input.envelope.input)
-      : input.envelope.workspaceSyncAdmission;
+    const { envelope } = input;
+    const sync = envelope.v === 1
+      ? projectWorkspaceSyncAdmissionInputV1(input.actionId, envelope.input)
+        ?? (envelope.workspaceSyncAdmission && envelope.requestId
+          ? projectSessionStartCopyAdmissionInputV1(input.actionId, envelope.input, envelope.requestId) : undefined)
+      : envelope.workspaceSyncAdmission;
+    if (envelope.v === 1 && envelope.workspaceSyncAdmission
+      && !sameStrictJsonValue(sync, envelope.workspaceSyncAdmission)) return false;
     const boundSync = binding.workspaceSyncAdmission;
     if (sync ? !boundSync || boundSync.source.machineId !== sync.sourceMachineId
       || boundSync.sourceWorkspaceRefId !== sync.sourceWorkspaceRefId
@@ -365,7 +371,11 @@ export function encodeExternalActionMachineRpcRequestV1(request: ExternalActionM
     throw new TypeError('Unsupported external Action Machine carrier');
   }
   if (request.workspaceSyncSeedRouting !== undefined && (event !== SOCKET_RPC_EVENTS.CALL
-    || !readWorkspaceSyncSeedProofKindV1(request.effectActionId)
+    || !(readWorkspaceSyncSeedProofKindV1(request.effectActionId)
+      || request.effectActionId === SESSION_SPAWN_NEW_ACTION_ID_V1
+        && request.workspaceSyncSeedRouting.sourceWriterTarget.source.operationId
+          === request.workspaceSyncSeedRouting.target.operationId
+        && request.workspaceSyncSeedRouting.target.phase === 'prepare')
     || !request.method.endsWith(`:${RPC_METHODS.DAEMON_DIRECT_TRANSFER_EXPORT_PREPARE}`)
     || request.workspaceSyncSourceRouting !== undefined || request.workspaceSyncSourceWriterTargetRouting !== undefined)) {
     throw new TypeError('Seed routing requires the exact admitted workspace export preparation carrier');

@@ -1,3 +1,5 @@
+import { readSessionCopyAdmissionV1 } from '@happier-dev/protocol/workspaces/workspaceSyncAdmissionV1';
+import { readSessionStartCopySourceV1 } from '@happier-dev/protocol/sessions/creation/sessionProjectFilesOpenV1';
 import { SessionCreationHomeRefusalError } from '@/api/session/sessionCreationTerminalSpawnErrorDetail';
 import { qualifiedPurposeKey } from '@happier-dev/protocol/connect/connected-account-purpose-bindings';
 import { presetNamesAgentProgram, readAiLaunchProfileEnabledV1 } from '@happier-dev/protocol/profiles/read';
@@ -1507,9 +1509,17 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
         const isolation = isolationDecision.value;
         const sandboxChoice = isolation?.choice.kind === 'sandbox' ? isolation.choice : undefined;
         const presetAcquisition = context?.sessionCreationDefaults?.managedPresetAcquisition;
+        const sealedCopy = readSessionCopyAdmissionV1(startAuthorization?.binding);
+        const copyScope = sealedCopy && startAuthorization
+          ? readSessionStartCopySourceV1(input.admittedInput, startAuthorization.binding.requestId) : null;
+        const openSessionCopy = params.machineActionDirectTargetTransport?.openSessionCopy;
+        if (sealedCopy && (!copyScope || !openSessionCopy || !context || !prepareProjectFiles || sandboxChoice || presetAcquisition)) {
+          throw createActionExecuteFailureError({ ok: false, errorCode: 'credential_scope_denied', error: 'credential_scope_denied' });
+        }
         const projectFiles = !sandboxChoice && !presetAcquisition && prepareProjectFiles
           ? await prepareEnrolledSessionProjectFiles({ placement: sessionPlacement,
             projectFiles: effectiveProjectFiles, executionTarget,
+            ...(copyScope && openSessionCopy && context ? { sessionCopy: { scope: copyScope, open: request => openSessionCopy(request, context, copyScope) } } : {}),
             targetDirectory: normalizedDirectory, invokeReviewedChild: context?.hostReviewedChild?.invoke, signal }) : undefined;
         if (projectFiles && !projectFiles.ok) throw projectFiles;
         const resolveNativeSandbox = (sandboxTypeSupportsNativeSandbox?: boolean) => {

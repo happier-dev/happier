@@ -1,6 +1,6 @@
 import type { AgentPluginSettingsReadiness } from '@/agents/registry/registryUiBehavior';
 import type { NewSessionAttachmentReadiness } from './useNewSessionComposerDocument';
-import { needsEnrolledSessionProjectFilesOpenV1 } from '@happier-dev/protocol/sessions/creation/sessionProjectFilesOpenV1';
+import { needsEnrolledSessionProjectFilesOpenV1, readSessionStartCopyPlacementAttachmentV1 } from '@happier-dev/protocol/sessions/creation/sessionProjectFilesOpenV1';
 import type { SessionPlacementSelectionV1 } from '@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1';
 import type { SessionInitialAccessDraftV1 } from '@happier-dev/protocol/sessions/access/sessionInitialAccessDraftV1';
 import { canCreateSessionWithInitialAccess, type SessionCollaborationAvailabilityState } from '@/hooks/session/useSessionCollaborationAvailability';
@@ -80,23 +80,37 @@ export function resolveNewSessionTargetRequirement(input: Readonly<{
 }
 
 /**
- * Temporary, until a start can bring files across Accounts: somebody else's computer opens the Project with its owner's
- * sign-in, so it can only read a source computer of that same owner. Every way of bringing the folder opens it there.
+ * How the content of a computer is kept that can seal its own person's folder for one copy to a shared computer, or null
+ * where it can't. 0.2 publishes no operation capabilities and cannot open the sealed copy.
  */
+export function readSealedCopySourceMode(source: Pick<Machine, 'access' | 'operationProtocolCapabilities' | 'managedMachineRef'> | null) {
+    return source?.operationProtocolCapabilities && !source.managedMachineRef && source.access?.role === 'manage'
+        ? source.access.resourceMode : null;
+}
+
+/** Cross-Account starts need a supported sealed copy to bring their own folder. */
 export function resolveNewSessionProjectFilesRequirement(input: Readonly<{
     placement: SessionPlacementSelectionV1 | undefined;
-    target: Pick<Machine, 'access'> | null;
+    target: Pick<Machine, 'access' | 'accessClass' | 'operationProtocolCapabilities' | 'managedMachineRef'> | null;
     /** Null while the source computer is unknown, undefined when it has no custodian projection. */
     sourceCustodianAccountId: string | null | undefined;
+    sealedCopySourceMode: ReturnType<typeof readSealedCopySourceMode>;
     accountId: string | undefined;
     reason: string | null;
-}>): NewSessionCreateRequirement {
-    const { placement, target, sourceCustodianAccountId, accountId } = input;
-    const refused = placement?.kind === 'machine' && placement.projectFilesSource !== undefined && sourceCustodianAccountId !== null
+}>): NewSessionCreateRequirement & Readonly<{ /** This start copies the person's own folder to somebody else's computer. */ copiesToOwner?: true }> {
+    const { placement, target, sourceCustodianAccountId, sealedCopySourceMode, accountId } = input;
+    const crossesAccounts = placement?.kind === 'machine' && placement.projectFilesSource !== undefined
         && readForeignMachineRole(target, accountId) !== undefined
         && sourceCustodianAccountId !== target?.access?.custodian.accountId
         && needsEnrolledSessionProjectFilesOpenV1({ placement, executionTarget: placement.target });
-    return refused ? { ready: false, reason: input.reason, wrapText: true } : { ready: true, reason: null };
+    const sealedCopy = (target?.accessClass === 'restricted' || target?.accessClass === 'full' && !!target.operationProtocolCapabilities) && !target.managedMachineRef
+        && sealedCopySourceMode !== null && sourceCustodianAccountId === accountId
+        // An encrypted guest's folder only goes to a computer whose own encrypted record names its keys.
+        && (sealedCopySourceMode !== 'e2ee' || target.access?.resourceMode === 'e2ee')
+        && readSessionStartCopyPlacementAttachmentV1(placement) !== null;
+    if (!crossesAccounts) return { ready: true, reason: null };
+    // The start itself reads a source computer this App doesn't know; the files still end up with the target's owner.
+    return sealedCopy || sourceCustodianAccountId === null ? { ready: true, reason: null, copiesToOwner: true } : { ready: false, reason: input.reason, wrapText: true };
 }
 
 /** The Account's credential defaults: still arriving is not a problem to report, only a settled failure is. */

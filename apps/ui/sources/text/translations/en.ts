@@ -9888,6 +9888,9 @@ const enNewSession = {
     workspaceFallbackName: "Workspace",
     sharedComputerCannotCopy: ({ source }: { source: string }) =>
       `This computer can start your session, but it can’t copy this Project from ${source}. Choose your own computer or start without a copy.`,
+    copiesToOwner: ({ owner }: { owner: string }) =>
+      `Your files will be copied to ${owner}’s computer, where ${owner} can read them.`,
+    copiesToOwnerUnnamed: "Your files will be copied to someone else’s computer, where its owner can read them.",
     sessionHeaderOnController: ({ workspace, machine }: { workspace: string; machine: string }) => `Agent on ${machine} · working in ${workspace}`,
     outcomeCopyOnce: ({ path, workspace, machine }: { path: string; workspace: string; machine: string }) =>
       `Copies ${path} from ${workspace} to a copy on ${machine}; you review what comes back`,

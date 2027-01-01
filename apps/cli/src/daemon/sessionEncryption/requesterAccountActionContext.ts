@@ -1,3 +1,4 @@
+import { WorkspaceRefV2WriteSchema, type WorkspaceAddressV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import type { RequestPluginCollectionQueryV1 } from '@happier-dev/protocol/plugins/data/requestPluginDataV1';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { RequestedSecretAnswerV1, RestrictedReviewBirthV1, ReviewRunKeyV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
@@ -137,6 +138,15 @@ export function readRequesterReviewRoles(authorization?: ExternalActionExecution
   return readRequesterReviewKey(authorization)?.reviewRoles ?? readRequesterAccountActionContext(authorization)?.reviewRoles;
 }
 
+export type SessionCopySourcePermit = NonNullable<ReturnType<typeof import('@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1').openSessionStartCopySourceV1>>;
+const sessionCopySourcePermits = new WeakMap<ExternalActionExecutionAuthorizationV1, SessionCopySourcePermit>();
+export function retainSessionCopySourcePermit(authorization: ExternalActionExecutionAuthorizationV1, permit: SessionCopySourcePermit): void {
+  sessionCopySourcePermits.set(authorization, permit);
+}
+export function readSessionCopySourcePermit(authorization?: ExternalActionExecutionAuthorizationV1): SessionCopySourcePermit | undefined {
+  return authorization && sessionCopySourcePermits.get(authorization);
+}
+
 type RestrictedCopySourceRecipient = NonNullable<ReturnType<typeof import('@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1').openRestrictedProjectCopySourceV1>>['receivingInstallation'];
 type RestrictedCopySourceSeal = NonNullable<ExternalActionExecutionAuthorizationV1['requesterAccountContext']>;
 type RestrictedCopyProjectRows = NonNullable<ExternalActionRequesterAccountProjectionV1['projectRequestRows']>;
@@ -158,9 +168,20 @@ export function retainRequesterWorkspaceSyncRows(authorization: ExternalActionEx
 export function readRestrictedProjectCopySourceSeal(authorization?: ExternalActionExecutionAuthorizationV1): RestrictedCopySourceSeal | undefined {
   return authorization && codecWorkspaceSyncRows.get(authorization)?.sourceSeal;
 }
+export function projectSessionCopySourceWorkspace(scope: WorkspaceAddressV2) {
+  const { workspaceId, ...workspace } = scope;
+  return WorkspaceRefV2WriteSchema.parse({ ...workspace, id: workspaceId, createdAtMs: Date.now() });
+}
+
+const sessionCopyDestinationRows = new WeakMap<ExternalActionExecutionAuthorizationV1, RestrictedCopyProjectRows>();
+export function retainSessionCopyDestinationRows(authorization: ExternalActionExecutionAuthorizationV1, scope: WorkspaceAddressV2): void {
+  const source = projectSessionCopySourceWorkspace(scope);
+  sessionCopyDestinationRows.set(authorization, { sent: { workspaceRefs: [source] }, current: [source] });
+}
+
 export function readRestrictedProjectCopyRequestRows(authorization?: ExternalActionExecutionAuthorizationV1):
   RestrictedCopyProjectRows | undefined {
-  return authorization && codecWorkspaceSyncRows.get(authorization)?.projectRows;
+  return authorization && (codecWorkspaceSyncRows.get(authorization)?.projectRows ?? sessionCopyDestinationRows.get(authorization));
 }
 export function retainRestrictedProjectCopySourceRecipient(authorization: ExternalActionExecutionAuthorizationV1,
   receivingInstallation: RestrictedCopySourceRecipient): void {

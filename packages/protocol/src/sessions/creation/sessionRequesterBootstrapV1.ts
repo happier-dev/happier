@@ -34,7 +34,7 @@ import { StrictJsonValueSchema } from '../../json/strictJsonValue.js';
 import { readSessionStopChildTargetV1 } from '../../actions/sessionFolderArchive.js';
 import { SessionSpawnNewInputV2Schema } from './sessionSpawnNewInputV2.js';
 import { isSessionProjectFilesSourceOpenChildRecipientOperandV1, projectManagedWorkflowGuestProjectV1,
-  readManagedWorkflowProjectFilesPlacementV1 } from './sessionProjectFilesOpenV1.js';
+  readManagedWorkflowProjectFilesPlacementV1, readSessionStartCopySourceV1, SessionStartCopySourceV1Schema, type SessionStartCopySourceV1 } from './sessionProjectFilesOpenV1.js';
 import { decodeBase64, encodeBase64 } from '../../crypto/base64.js';
 import { sealOwnResourceDataKeyEnvelopeV1 } from '../../crypto/encryptedDataKeyEnvelopeV1.js';
 import { deriveAccountXWingDraft11PublicKey } from '../../crypto/xWingDraft11.js';
@@ -50,6 +50,8 @@ import { ExternalActionExecutionAuthorizationV1Schema, ExternalActionManagedCont
   isExternalActionRequestVersionAllowedForAccountModeV1, externalActionTargetsEqualV1, isForeignProviderDescribeBindingV1, isRestrictedWorkflowStartBindingV1, isScopedDetachedRunBindingV1, startsEncryptedForeignRunV1,
   type ExternalActionExecutionAuthorizationV1, type ExternalActionManagedAdmissionV1, type ReviewedActionChildHttpProofV1,
   type ExternalActionRequestEnvelope, type ExternalActionRequestEnvelopeV2 } from '../../actions/externalActionApi.js';
+import { deriveWorkspaceSyncRelationshipId, readSessionCopyAdmissionV1 } from '../../workspaces/workspaceSyncAdmissionV1.js';
+import { resolveWorkspaceSyncExecutionMachineIdV1 } from '../../workspaces/workspaceSyncTopology.js';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '../../actions/externalActionExecutionAuthorization.js';
 import { isOriginalSessionInputAccountActionCustody, readSessionTargetForInstalledControllerCodecV1, readExternalActionBindingAuthority } from '../../actions/externalActionBindingAuthority.js';
 import { MANAGED_MACHINE_CREATION_CHILD_ACTION_IDS_V1 } from '../../machines/managed/enrollmentIdentityV1.js';
@@ -929,9 +931,18 @@ const RestrictedCopySourcePlaintextV1Schema: z.ZodMiniType<RestrictedCopySourceP
     accountKeyProof: z.optional(RequesterAccountKeyProofV1Schema),
   }),
 }));
+const SessionStartCopySourcePlaintextV1Schema = lazyZodSchema(() => z.strictObject({
+  ...installationContextRootShape(),
+  purpose: z.strictObject({ kind: z.literal('session_start_copy_source') }),
+  scope: SessionStartCopySourceV1Schema,
+  receivingInstallation: RestrictedCopyReceiverInstallationV1Schema,
+  accountKeyProof: z.optional(RequesterAccountKeyProofV1Schema),
+}));
+
 const InstallationContextPlaintextV1Schema = lazyZodSchema(() => z.union([
   RequesterAccountContextPlaintextV1Schema, ManagedControllerCodecPlaintextV1Schema, ManagedCreationCodecPlaintextV1Schema,
   RetainedCheckoutTeardownPlaintextV1Schema, RestrictedCopyReceiverPlaintextV1Schema, RestrictedCopySourcePlaintextV1Schema,
+  SessionStartCopySourcePlaintextV1Schema,
 ]));
 
 /** The recipient's keys are for the sender alone; the receiver gets the authorization without them. */
@@ -1691,6 +1702,89 @@ export function hasRestrictedProjectCopySourceV1(binding: ExternalActionExecutio
     && admission.source.actorAccountId === binding.accountId && admission.source.custodianAccountId === binding.accountId;
 }
 
+function matchesSessionStartCopyScope(binding: ExternalActionExecutionAuthorizationV1['binding'],
+  scope: SessionStartCopySourceV1, receiver: RestrictedCopyReceiverInstallationV1) {
+  const admission = readSessionCopyAdmissionV1(binding);
+  return admission && admission.relationshipId === deriveWorkspaceSyncRelationshipId(binding.requestId)
+    && admission.source.machineId === resolveWorkspaceSyncExecutionMachineIdV1(scope.source)
+    && admission.sourceWorkspaceRefId === scope.source.workspaceId && scope.source.serverId === binding.serverIdentityId
+    && (scope.source.kind !== 'managed' || scope.source.controller.installationId === admission.source.installationId)
+    && scope.target.serverId === binding.serverIdentityId && scope.target.machineId === binding.machineId
+    && receiver.machineId === binding.machineId && receiver.installationId === binding.installationId ? admission.source : undefined;
+}
+
+function sessionStartCopyProofRequest(binding: ExternalActionExecutionAuthorizationV1['binding'],
+  scope: SessionStartCopySourceV1, receivingInstallation: RestrictedCopyReceiverInstallationV1) {
+  return { kind: 'session_start_copy_source', binding, scope, receivingInstallation } as const;
+}
+
+export function sealSessionStartCopySourceV1(input: Pick<CredentialRequesterAccountContextInput,
+    'authorization' | 'accountProofKeys' | 'randomBytes'> & Readonly<{
+  scope: SessionStartCopySourceV1;
+  receivingInstallation: RestrictedCopyReceiverInstallationV1;
+  receiver: InstallationRecipientV1 & { executorKeyPin?: InstallationKeyPinV1 | null };
+  source: RestrictedCopySealInput['restrictedProjectCopy']['source'];
+}>): z.infer<typeof SessionRequesterInstallationSealedBootstrapV1Schema> {
+  const authorization = parseSentAuthorization(input.authorization);
+  const { binding } = authorization;
+  const { source, scope, receivingInstallation, receiver } = input;
+  const admitted = matchesSessionStartCopyScope(binding, scope, receivingInstallation);
+  if (!admitted || admitted.machineId !== source.machineId || admitted.installationId !== source.installationId
+    || receivingInstallation.installationMlDsa65PublicKey !== encodeBase64(receiver.installationMlDsa65PublicKey, 'base64url')
+    || receivingInstallation.installationXWingPublicKey !== encodeBase64(receiver.installationXWing.publicKey, 'base64url')) {
+    throw new Error('requester_account_prepare_root_mismatch');
+  }
+  const encrypted = binding.accountEncryptionMode === 'e2ee';
+  if (encrypted && (!input.accountProofKeys || !receiver.executorKeyPin || !source.executorKeyPin)) {
+    throw createActionExecuteFailureError({ ok: false, errorCode: 'requester_account_material_unavailable',
+      error: 'requester_account_material_unavailable', effectAttempted: false });
+  }
+  if (encrypted) assertExecutorKeyPinnedV1({ ...receiver, machineId: binding.machineId,
+    installationId: binding.installationId, randomBytes: input.randomBytes });
+  const accountKeyProof = encrypted && input.accountProofKeys
+    ? createRequesterAccountKeyProofV1(sessionStartCopyProofRequest(binding, scope, receivingInstallation), input.accountProofKeys) : undefined;
+  const plaintext = SessionStartCopySourcePlaintextV1Schema.parse({ v: 1,
+    authorization: { v: authorization.v, token: authorization.token, binding },
+    purpose: { kind: 'session_start_copy_source' }, scope, receivingInstallation, ...(accountKeyProof ? { accountKeyProof } : {}) });
+  return sealInstallationContext({ ...source, randomBytes: input.randomBytes, plaintext,
+    context: authorizationBoxContextV1(authorization), accountEncryptionMode: binding.accountEncryptionMode });
+}
+
+export function openSessionStartCopySourceV1(input: Omit<OpenManagedControllerActionCodecInput, 'authorization'> & Readonly<{
+  authorization: ExternalActionExecutionAuthorizationV1;
+  seal: z.infer<typeof SessionRequesterInstallationSealedBootstrapV1Schema>;
+  /** Current recipient identity obtained through authenticated Home admission. */
+  receivingInstallation: RestrictedCopyReceiverInstallationV1;
+  originalEnvelope?: ExternalActionRequestEnvelope;
+}>): Readonly<{
+  accountId: string; requestId: string; scope: SessionStartCopySourceV1;
+  receivingInstallation: RestrictedCopyReceiverInstallationV1;
+  provenRequest: Readonly<{ request: ReturnType<typeof sessionStartCopyProofRequest>; proof?: RequesterAccountKeyProofV1 }>;
+}> | null {
+  try {
+    const { authorization } = input;
+    if (input.seal.installationId !== input.installationId || authorization.binding.serverIdentityId !== input.serverIdentityId) return null;
+    const opened = openInstallationSealedContext(input.seal, authorizationBoxContextV1(authorization), input.installationXWing);
+    if (!opened || !('scope' in opened) || opened.purpose.kind !== 'session_start_copy_source'
+      || !sameStrictJsonValue(opened.authorization, { v: authorization.v, token: authorization.token, binding: authorization.binding })) return null;
+    const { binding } = opened.authorization;
+    const { scope, receivingInstallation, accountKeyProof } = opened;
+    const admitted = matchesSessionStartCopyScope(binding, scope, receivingInstallation);
+    if (!admitted || admitted.machineId !== input.machineId || admitted.installationId !== input.installationId
+      || !sameStrictJsonValue(receivingInstallation, input.receivingInstallation)) return null;
+    if (binding.accountEncryptionMode === 'plain') {
+      const envelope = input.originalEnvelope;
+      if (accountKeyProof || envelope?.v !== 1 || computeExternalActionRequestEnvelopeDigestV1(envelope) !== binding.requestEnvelopeDigest
+        || !sameStrictJsonValue(scope, readSessionStartCopySourceV1(envelope.input, binding.requestId))) return null;
+    } else if (binding.accountEncryptionMode !== 'e2ee' || !accountKeyProof) return null;
+    return { accountId: binding.accountId, requestId: binding.requestId, scope, receivingInstallation,
+      provenRequest: { request: sessionStartCopyProofRequest(binding, scope, receivingInstallation),
+        ...(accountKeyProof ? { proof: accountKeyProof } : {}) } };
+  } catch {
+    return null;
+  }
+}
+
 function sealRestrictedProjectCopy(input: InstallationRecipientV1 & RestrictedCopySealInput, authorization: ExternalActionExecutionAuthorizationV1) {
   const { binding } = authorization;
   const { request, rows, receivingInstallation, source } = input.restrictedProjectCopy;
@@ -2162,6 +2256,15 @@ export function isWorkspaceSyncPreparationRoot(authorization: ExternalActionExec
   const binding = authorization.binding;
   if (binding.target.kind !== 'machine' || binding.target.machineId !== binding.machineId) return false;
   if (isProjectWorkspaceSyncPreparationActionV1(binding.actionId)) return WorkspaceSyncPrepareBetweenRequestV1Schema.safeParse(request).success;
+  const sessionCopy = readSessionCopyAdmissionV1(binding);
+  if (sessionCopy) {
+    const action = readWorkspaceSyncProjectOpenV1(request);
+    return authorization.sessionProjectFilesSource !== undefined && action?.kind === 'copy_once'
+      && !action.targetManaged && action.targetMachineId === binding.machineId
+      && action.sourceWorkspaceRefId === sessionCopy.sourceWorkspaceRefId
+      && (!controller || sessionCopy.source.machineId === controller.machineId
+        && sessionCopy.source.installationId === controller.installationId);
+  }
   const action = isProjectWorkspaceSyncOpenActionV1(binding.actionId) ? readWorkspaceSyncProjectOpenV1(request) : null;
   const source = binding.workspaceSyncAdmission;
   const restrictedCopy = hasRestrictedProjectCopySourceV1(binding);

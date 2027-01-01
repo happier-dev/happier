@@ -8,7 +8,7 @@ import { isServiceDatabaseFindingStartActionIdV1 } from '../local/services/actio
 import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, LOCAL_SERVICE_DATABASE_FINDING_REPLACE_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from './actionIds.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { projectExternalActionBrowserSessionIdV1 } from './executor/browser.js';
-import { projectWorkspaceSyncAdmissionInputV1 } from '../workspaces/workspaceSyncAdmissionV1.js';
+import { projectWorkspaceSyncAdmissionInputV1, projectSessionStartCopyAdmissionInputV1 } from '../workspaces/workspaceSyncAdmissionV1.js';
 import { MachineServiceLogsResourceContinuationV1Schema, MachineServiceLogsGenerationV1Schema } from '../daemon/machineServiceLogsResource.js';
 import { z } from '../zodRuntimePolicy.js';
 
@@ -344,6 +344,7 @@ export function sealExternalActionRequestV2(params: RequestSealOptions & Readonl
   invocationKeys?: ExternalActionRequestEnvelopeV2['invocationKeys'];
   /** Sender knows the target Machine is another Account's: only then can a terminal session root exist. */
   terminalSession?: true;
+  sessionStartCopy?: true;
 }>): ExternalActionRequestEnvelopeV2 {
   const operands = { ...(params.workflowPreparation ? { workflowPreparation: params.workflowPreparation } : {}),
     ...(params.resourceContinuation ? { resourceContinuation: params.resourceContinuation } : {}),
@@ -373,7 +374,8 @@ export function sealExternalActionRequestV2(params: RequestSealOptions & Readonl
   // Every encrypted producer needs the same Home-readable compute projection.
   // Agent instructions remain exclusively inside the sealed Action input.
   const managedAdmission = projectExternalActionManagedAdmissionV1(payload.actionId, payload.input);
-  const workspaceSyncAdmission = projectWorkspaceSyncAdmissionInputV1(payload.actionId, payload.input);
+  const workspaceSyncAdmission = projectWorkspaceSyncAdmissionInputV1(payload.actionId, payload.input)
+    ?? (params.sessionStartCopy ? projectSessionStartCopyAdmissionInputV1(payload.actionId, payload.input, payload.requestId) : undefined);
   const deploymentReadAdmission = projectDeploymentReadAdmissionV1(payload.actionId, payload.input);
   const deploymentLinkEnvironmentId = projectExternalActionDeploymentLinkEnvironmentIdV1(payload.actionId, payload.input);
   const deploymentLinkReplacement = projectExternalActionDeploymentLinkReplacementV1(payload.actionId, payload.input);
@@ -550,8 +552,10 @@ export function openExternalActionRequestV2(params: Readonly<{
     phase = 'session_batch_admission';
     if (!sameStrictJsonValue(projectExternalActionSessionBatchOperandsV1(decoded.data.actionId, decoded.data.input),
       projectExternalActionSessionBatchEnvelopeOperandsV1({ actionId: decoded.data.actionId, envelope }))) return refused();
-    if (!sameStrictJsonValue(projectWorkspaceSyncAdmissionInputV1(decoded.data.actionId, decoded.data.input),
-      envelope.workspaceSyncAdmission)) return refused();
+    const syncAdmission = projectWorkspaceSyncAdmissionInputV1(decoded.data.actionId, decoded.data.input)
+      ?? (envelope.workspaceSyncAdmission ? projectSessionStartCopyAdmissionInputV1(decoded.data.actionId,
+        decoded.data.input, decoded.data.requestId) : undefined);
+    if (!sameStrictJsonValue(syncAdmission, envelope.workspaceSyncAdmission)) return refused();
     phase = 'managed_admission';
     const managedAdmission = projectExternalActionManagedAdmissionV1(decoded.data.actionId, decoded.data.input);
     if ((managedAdmission && managedAdmission.actionId !== 'machines.managed.acquire'

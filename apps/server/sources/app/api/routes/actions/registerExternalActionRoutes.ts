@@ -8,6 +8,7 @@ import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/act
 import { readDirectModelGrantRequirementInTx } from '@/app/session/secretGrants/directModelChange';
 import { isSessionShellTargetV1 } from '@happier-dev/protocol/actions/specs/machineTerminalActionIdsV1';
 import { readExternalActionHandoffControllerV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { projectSessionStartCopyAdmissionInputV1 } from '@happier-dev/protocol/workspaces/workspaceSyncAdmissionV1';
 import { hasRestrictedProjectCopySourceV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { readSessionTargetForInstalledControllerCodecV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import { isOwnSessionReviewCountActionV1 } from '@happier-dev/protocol/actions/contributedActionMachineAdmissionV1';
@@ -1616,6 +1617,12 @@ export function registerExternalActionRoutes(
                     && admission.requesterStart?.placement === 'scoped' && (restrictedWorkflowStart
                         || actionId.data === REVIEW_START_ACTION_ID_V1
                         || scopedDetachedRun && actionId.data === EXECUTION_RUN_START_ACTION_ID_V1);
+                const { envelope } = body.data;
+                if (envelope.v === 1 && envelope.workspaceSyncAdmission
+                    && (!envelope.requestId || !sameStrictJsonValue(envelope.workspaceSyncAdmission,
+                        projectSessionStartCopyAdmissionInputV1(actionId.data, envelope.input, envelope.requestId)))) {
+                    return reply.code(400).send({ error: 'invalid-params' });
+                }
                 const restrictedSessionSpawnCodec = scopedStartCodec && actionId.data === SESSION_SPAWN_NEW_ACTION_ID_V1;
                 if (sealsStartKey && machine && !machine.installationXWingPublicKey) {
                     // Only an updated Happier registers the key this start is sealed to.
@@ -1846,7 +1853,7 @@ export function registerExternalActionRoutes(
                     deploymentReview: body.data.deploymentReview,
                     deploymentLinkEnvironmentId,
                     ...(deploymentLinkReplacement ? { deploymentLinkReplacement } : {}),
-                    workspaceSyncAdmission: body.data.envelope.v === 2 ? body.data.envelope.workspaceSyncAdmission : undefined,
+                    workspaceSyncAdmission: envelope.workspaceSyncAdmission,
                     sessionSpawnInputKind: body.data.envelope.v === 1 ? 'public_api' : 'canonical_admission',
                     resolveCurrentSessionMachine: app.resolveCurrentSessionMachine });
                 if (selection.success) {

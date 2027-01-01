@@ -9396,6 +9396,9 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
       workspaceFallbackName: "Przestrzeń robocza",
       sharedComputerCannotCopy: ({ source }: { source: string }) =>
         `Ten komputer może rozpocząć Twoją sesję, ale nie może skopiować tego projektu z ${source}. Wybierz własny komputer albo rozpocznij bez kopii.`,
+      copiesToOwner: ({ owner }: { owner: string }) =>
+        `Twoje pliki zostaną skopiowane na komputer, którego właścicielem jest ${owner}. Właściciel może je tam odczytać.`,
+      copiesToOwnerUnnamed: "Twoje pliki zostaną skopiowane na komputer innej osoby. Właściciel może je tam odczytać.",
       sessionHeaderOnController: ({ workspace, machine }: { workspace: string; machine: string }) => `Agent na ${machine} · pracuje w ${workspace}`,
       outcomeCopyOnce: ({ path, workspace, machine }: { path: string; workspace: string; machine: string }) =>
         `Kopiuje ${path} z ${workspace} do kopii na ${machine}; Ty sprawdzasz, co wraca`,

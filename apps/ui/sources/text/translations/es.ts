@@ -9544,6 +9544,9 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
       workspaceFallbackName: "Espacio de trabajo",
       sharedComputerCannotCopy: ({ source }: { source: string }) =>
         `Este ordenador puede iniciar tu sesión, pero no puede copiar este proyecto desde ${source}. Elige tu propio ordenador o inicia sin copia.`,
+      copiesToOwner: ({ owner }: { owner: string }) =>
+        `Tus archivos se copiarán al ordenador de ${owner}, que podrá leerlos allí.`,
+      copiesToOwnerUnnamed: "Tus archivos se copiarán al ordenador de otra persona, que podrá leerlos allí.",
       sessionHeaderOnController: ({ workspace, machine }: { workspace: string; machine: string }) => `Agente en ${machine} · trabajando en ${workspace}`,
       outcomeCopyOnce: ({ path, workspace, machine }: { path: string; workspace: string; machine: string }) =>
         `Copia ${path} desde ${workspace} a una copia en ${machine}; revisas lo que vuelve`,

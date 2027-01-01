@@ -2,7 +2,7 @@ import { bindManagedRunStartV1, ManagedAcquireRunStartV1Schema } from '../../mac
 import { describe, expect, it } from 'vitest';
 import { doesExternalActionConsumeRequesterAccountContentV1 } from '../../actions/actionSpecs.js';
 import { SessionSpawnNewInputV2Schema } from './sessionSpawnNewInputV2.js';
-import { captureManagedWorkflowProjectFilesSourceV1, needsEnrolledSessionProjectFilesOpenV1, projectManagedWorkflowGuestProjectV1, readSessionProjectFilesCopySourceOperandV1, sessionProjectFilesOpenChildrenV1 } from './sessionProjectFilesOpenV1.js';
+import { captureManagedWorkflowProjectFilesSourceV1, needsEnrolledSessionProjectFilesOpenV1, projectManagedWorkflowGuestProjectV1, readSessionProjectFilesCopySourceOperandV1, readSessionStartCopySourceV1, sessionProjectFilesOpenChildrenV1 } from './sessionProjectFilesOpenV1.js';
 import type { SessionProjectFilesV1 } from './sessionPlacementSelectionV1.js';
 
 const source = { target: { serverId: 'home', machineId: 'original' }, directory: '/chosen/project' };
@@ -14,6 +14,34 @@ const input = SessionSpawnNewInputV2Schema.parse({
 });
 
 describe('Session Project files source admission', () => {
+  it('projects only the explicitly selected cross-Machine copy, without the receiving folder', () => {
+    const placement = { ...input.sessionPlacement, projectFiles: { kind: 'copy_once' } };
+    const start = { ...input, sessionPlacement: placement };
+    const scope = readSessionStartCopySourceV1(start, 'copy');
+    expect(scope).toMatchObject({
+      creationKey: 'action-request:copy',
+      source: { rootPath: '/chosen/project', machineId: 'original', serverId: 'home' },
+      target: input.executionTarget,
+    });
+    expect(readSessionStartCopySourceV1({ ...start, directory: { kind: 'path', path: '/different' } }, 'copy')).toEqual(scope);
+    expect(readSessionStartCopySourceV1(start, 'other')?.source.workspaceId).not.toEqual(scope?.source.workspaceId);
+    expect(readSessionStartCopySourceV1({ ...start, sessionPlacement: { ...placement, projectFiles: { kind: 'sync', mode: 'keep_synced' } } }, 'copy')).toBeNull();
+    expect(readSessionStartCopySourceV1({ ...start, sessionPlacement: { ...placement, projectFilesSource: {
+      ...source, target: input.executionTarget,
+    } } }, 'copy')).toBeNull();
+  });
+
+  it('keeps the original SSH workspace and installation in the sealed source scope', () => {
+    const workspace = { v: 2, kind: 'managed', workspaceId: 'workspace', managedId: 'ssh-guest', rootPath: '/guest/project',
+      serverId: 'home', controller: { machineId: 'original', installationId: 'ssh-controller' } };
+    expect(readSessionStartCopySourceV1({ ...input, sessionPlacement: { ...input.sessionPlacement,
+      projectFiles: { kind: 'copy_once' }, projectFilesSource: { kind: 'managed', workspace },
+    } }, 'copy')).toMatchObject({ source: workspace });
+    expect(readSessionStartCopySourceV1({ ...input, sessionPlacement: { kind: 'preset', homeId: 'home', presetId: 'pool',
+      projectFiles: { kind: 'copy_once' }, projectFilesSource: { kind: 'managed', workspace },
+    } }, 'copy')).toBeNull();
+  });
+
   it('reads the exact plain copy-once source operand with its inherited preset choice', () => {
     const placement = { kind: 'preset' as const, homeId: 'home', presetId: 'cloud', projectFilesSource: source };
     expect(readSessionProjectFilesCopySourceOperandV1({ placement, projectFiles: { kind: 'copy_once' } })).toEqual({

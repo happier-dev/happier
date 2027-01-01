@@ -1212,8 +1212,10 @@ describe('multi-Home Session creation composition', () => {
         } finally { await hook.unmount(); }
     });
 
-    it.each(['its own computer', 'another own computer', 'a shared computer'] as const)('chooses an SSH Project copy on %s in Where', async (place) => {
-        const sharedDestination = place === 'a shared computer';
+    it.each(['its own computer', 'another own computer', 'a shared computer', 'a shared computer that takes copies', 'a nameless owner’s computer that takes copies'] as const)('chooses an SSH Project copy on %s in Where', async (place) => {
+        const takesCopies = place.endsWith('takes copies');
+        const ownerName = place.startsWith('a nameless') ? '' : 'Owner';
+        const sharedDestination = takesCopies || place === 'a shared computer';
         const otherDestination = place !== 'its own computer';
         const coreHttp = await createDraftSurfaceCoreHttpBoundary();
         sessionHttpBoundary = url => coreHttp(new URL(url).pathname);
@@ -1223,11 +1225,13 @@ describe('multi-Home Session creation composition', () => {
         const { seedNewSessionDraftV1 } = await import('../newSessionDraftSeed');
         const { readNewSessionDraftFromRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
         const scope = { serverId: homeAScopeId, accountId: 'account-a' };
-        const controller = createMachineFixture({ id: 'controller', activeAt: Date.now() });
+        const controller = createMachineFixture({ id: 'controller', activeAt: Date.now(), ...(takesCopies ? { operationProtocolCapabilities: {},
+            access: { custodian: { accountId: scope.accountId, displayName: 'Me' }, role: 'manage' as const, resourceMode: 'plain' as const, accessState: 'ready' as const } } : {}) });
         const target = { serverId: homeAScopeId, machineId: controller.id };
         const otherMachine = createMachineFixture({
             id: 'other-copy-destination', activeAt: Date.now(), isShared: sharedDestination,
-            access: { custodian: sharedDestination ? { accountId: 'owner-account', displayName: 'Owner' }
+            ...(takesCopies ? { accessClass: 'restricted' as const, operationProtocolCapabilities: {} } : {}),
+            access: { custodian: sharedDestination ? { accountId: 'owner-account', displayName: ownerName }
                 : { accountId: scope.accountId, displayName: 'Me' },
                 role: sharedDestination ? 'use' : 'manage', resourceMode: 'plain', accessState: 'ready' },
         });
@@ -1275,7 +1279,19 @@ describe('multi-Home Session creation composition', () => {
                 if (otherDestination) expect(current.simpleProps).toMatchObject({ selectedMachineId: otherMachine.id, selectedPath: '' });
                 // Somebody else's computer can't read this person's folder, so the start says so instead of failing.
                 const refusal = expect.stringContaining('sharedComputerCannotCopy');
-                if (sharedDestination) {
+                if (takesCopies) {
+                    const note = ownerName ? 'copiesToOwner' : 'copiesToOwnerUnnamed';
+                    const readSaid = () => {
+                        const now = hook.getCurrent();
+                        if (now.variant !== 'simple') throw new Error('Expected the simple composer');
+                        const { text, reason } = now.simpleProps.connectionStatus ?? {};
+                        return [text, reason].filter(Boolean).join('\n');
+                    };
+                    await vi.waitFor(() => expect(readSaid()).toMatch(new RegExp(`\\.${note}\\b`)));
+                    expect(readSaid()).not.toContain('sharedComputerCannotCopy');
+                    await act(async () => { current.simpleProps.sessionIsolation?.onProjectFilesChange?.({ kind: 'none' }); });
+                    await vi.waitFor(() => expect(readSaid()).not.toContain('copiesToOwner'));
+                } else if (sharedDestination) {
                     expect(current.simpleProps.connectionStatus).toMatchObject({ text: refusal, wrapText: true });
                     expect(current.simpleProps.canCreate).toBe(false);
                     expect(current.simpleProps.sessionIsolation?.remoteWorkspace).toBeNull();

@@ -1,3 +1,5 @@
+import { readSessionCopySourcePermit } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { readSessionCopyAdmissionV1 } from '@happier-dev/protocol/workspaces/workspaceSyncAdmissionV1';
 import type { RpcHandlerRegistrar, RpcHandlerContext } from '@/api/rpc/types';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { OpenProjectInputV1Schema, OpenProjectResultV1Schema, ProjectOpenSyncMaterializationResultV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
@@ -15,6 +17,7 @@ export function registerProjectOpenRpcHandlers(registrar: RpcHandlerRegistrar, i
   machineId: string;
   runtime?: ProjectOpenRuntime;
   observeExecution?: HostActionOperationRuntime['observeExecution'];
+  observeSessionCopySource?: HostActionOperationRuntime['observeSessionCopySource'];
 }> & RequesterPorts): void {
   async function withRequesterContext<T>(context: RpcHandlerContext | undefined,
     run: (context: RpcHandlerContext | undefined, signing?: ProjectOpenRuntime['requesterMachineRpcSigning']) => Promise<T>): Promise<T> {
@@ -83,7 +86,7 @@ export function registerProjectOpenRpcHandlers(registrar: RpcHandlerRegistrar, i
       if (acceptance?.actionId === 'projects.open') {
         return openProject(parsed.data, runtime, admitted, acceptance);
       }
-      if (!input.observeExecution || !admitted || admitted.sessionProjectOpenRows) {
+      if (!input.observeExecution || !admitted || admitted.sessionProjectOpenRows || admitted.sessionCopyScope) {
         return openProject(parsed.data, runtime, admitted);
       }
       const observed = await input.observeExecution({ actionId: 'projects.open', input: parsed.data,
@@ -108,6 +111,15 @@ export function registerProjectOpenRpcHandlers(registrar: RpcHandlerRegistrar, i
     if (!input.runtime) {
       const code = await isServerProfileHomeIdentity(input.serverId, parsed.data.serverId) ? 'project_open_unavailable' : 'target_mismatch';
       logger.warnLocalFile('[Project Open Sync RPC] Runtime unavailable', { code }); return { kind: 'refused', code };
+    }
+    const authorization = context?.callerInputAuthorization;
+    if (context && authorization && readSessionCopyAdmissionV1(authorization.binding)) {
+      const permit = readSessionCopySourcePermit(authorization);
+      if (!permit || !input.observeSessionCopySource || parsed.data.materialization.kind !== 'sync') {
+        return { kind: 'refused', code: 'machine_admission_unavailable' };
+      }
+      return await input.observeSessionCopySource({ permit, targetPath: parsed.data.materialization.targetPath,
+        signal: context.signal, execute: signal => materializeProjectSyncOnSource(parsed.data, input.runtime!, { ...context, signal }) });
     }
     const result = ProjectOpenSyncMaterializationResultV1Schema.safeParse(await withRequesterContext(context, (admitted, signing) => materializeProjectSyncOnSource(parsed.data,
       { ...input.runtime!, ...(signing ? { requesterMachineRpcSigning: signing } : {}) }, admitted)));

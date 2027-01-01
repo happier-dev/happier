@@ -1,6 +1,13 @@
 import { SessionSpawnNewMachineActionInputV2Schema, type SessionSpawnNewInputV2 } from './sessionSpawnNewInputV2.js';
 import { readSessionPlacementProjectFilesV1, type SessionPlacementSelectionV1, type SessionProjectFilesV1 } from './sessionPlacementSelectionV1.js';
-import type { SessionExecutionTargetV1 } from './sessionExecutionTargetV1.js';
+import { SessionExecutionTargetV1Schema, type SessionExecutionTargetV1 } from './sessionExecutionTargetV1.js';
+import { SessionCreationKeyV1Schema, resolveSessionSpawnCreationKeyV1 } from './sessionCreationIdentityV1.js';
+import { WorkspaceAddressV2Schema } from '../../workspaces/workspaceRefV1.js';
+import { resolveWorkspaceSyncExecutionMachineIdV1 } from '../../workspaces/workspaceSyncTopology.js';
+import { WorkspaceContentPolicyV1Schema, createDefaultWorkspaceContentPolicyV1 } from '../control/handoff/workspaceSyncSchemas.js';
+import { computeCanonicalDomainSeparatedDigest } from '../../crypto/canonicalDigest.js';
+import { lazyZodSchema } from '../../lazyZodSchema.js';
+import { z } from '../../zodRuntimePolicy.js';
 import type { HostReviewedChildrenPlanV1 } from '../../actions/executor/types.js';
 import type { ExternalActionExecutionAuthorizationV1, ReviewedActionChildHttpProofV1 } from '../../actions/externalActionApi.js';
 import { computeActionInputApprovalDigestV1 } from '../../actions/actionInputApprovalDigestV1.js';
@@ -119,6 +126,39 @@ export function readSessionProjectFilesCopySourceOperandV1(input: Readonly<{
   return source?.source.kind === 'folder' && source.materialization.kind === 'attach' && source.cloneSource === undefined
     ? { input: source, projectFiles }
     : null;
+}
+
+export function readSessionStartCopyPlacementAttachmentV1(placement?: SessionPlacementSelectionV1): OpenProjectInputV1 | null {
+  if (placement?.kind !== 'machine' || placement.configuredSandbox || placement.projectFiles?.kind !== 'copy_once') return null;
+  const attachment = buildSessionProjectFilesSourceOpenInputV1(placement);
+  return attachment && attachment.serverId === placement.target.serverId && attachment.machineId !== placement.target.machineId
+    ? attachment : null;
+}
+
+export const SessionStartCopySourceV1Schema = lazyZodSchema(() => z.strictObject({
+  creationKey: SessionCreationKeyV1Schema, source: WorkspaceAddressV2Schema,
+  target: SessionExecutionTargetV1Schema, contentPolicy: WorkspaceContentPolicyV1Schema,
+}));
+export type SessionStartCopySourceV1 = z.infer<typeof SessionStartCopySourceV1Schema>;
+
+/** The source projection omits every receiving path, including any directory on the Start input. */
+export function readSessionStartCopySourceV1(input: unknown, requestId: string): SessionStartCopySourceV1 | null {
+  const parsed = SessionSpawnNewMachineActionInputV2Schema.safeParse(input);
+  if (!parsed.success) return null;
+  const { sessionPlacement, managedTargetPlacement, executionTarget } = parsed.data;
+  if (managedTargetPlacement || !executionTarget || !sameStrictJsonValue(executionTarget, sessionPlacement?.kind === 'machine'
+    ? sessionPlacement.target : undefined)) return null;
+  const attachment = readSessionStartCopyPlacementAttachmentV1(sessionPlacement);
+  const creationKey = resolveSessionSpawnCreationKeyV1(parsed.data.creationKey, requestId);
+  if (!attachment || !creationKey || sessionPlacement?.kind !== 'machine' || sessionPlacement.projectFiles?.kind !== 'copy_once') return null;
+  const source = attachment.source.kind === 'workspace' ? attachment.source.checkout
+    : attachment.source.kind === 'folder' ? {
+      serverId: attachment.serverId, machineId: attachment.machineId, rootPath: attachment.source.path,
+      workspaceId: computeCanonicalDomainSeparatedDigest('happier.session-copy-source.v1', [requestId]),
+    } : undefined;
+  if (!source || resolveWorkspaceSyncExecutionMachineIdV1(source) !== attachment.machineId) return null;
+  return { creationKey, source, target: executionTarget,
+    contentPolicy: sessionPlacement.projectFiles.contentPolicy ?? createDefaultWorkspaceContentPolicyV1() };
 }
 
 /** Source attachment has its own Machine admission; destination spawn grants no source reads.

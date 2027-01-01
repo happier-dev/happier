@@ -186,6 +186,8 @@ export type RpcHandlerContext = Readonly<{
     callerInputConstraints?: CallerInputConstraintsV1;
     /** Home transport proof bound before decryption; signed token is verified by downstream admission. */
     callerInputAuthorization?: ExternalActionExecutionAuthorizationV1;
+    /** Local, admitted Session Copy once projection. Never read from an RPC argument. */
+    sessionCopyScope?: import('@happier-dev/protocol/sessions/creation/sessionProjectFilesOpenV1').SessionStartCopySourceV1;
     /** Strict exact Project envelope, retained only after current Root admission. */
     originalActionEnvelope?: import('@happier-dev/protocol/actions/externalActionApi').ExternalActionRequestEnvelope;
     /** Home-retained original installed chosen-child packet for closed Project SOURCE. */

@@ -1,3 +1,5 @@
+import { projectSessionCopySourceWorkspace, readSessionCopySourcePermit } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { readSessionCopyAdmissionV1, readWorkspaceSyncAdmissionSeedProofKindV1 } from '@happier-dev/protocol/workspaces/workspaceSyncAdmissionV1';
 import { readWorkspaceTransferUnsupportedMessage } from '@/scm/workspace/workspaceTransferErrors';
 import { ActionFailureCauseV1Schema, isActionOutcomeUnknownErrorCodeV1, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readWorkspaceSyncRuntimeErrorCode } from '@/workspaces/sync/workspaceSyncSidecarLifecycle';
@@ -22,7 +24,7 @@ import { readMachineActionRpcResult } from '@happier-dev/protocol/actions/execut
 import { type ExternalActionExecutionAuthorizationV1, ExternalActionExecutionAuthorizationV1Schema, readExternalActionHandoffControllerV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import * as z from 'zod/mini';
 import { isProjectWorkspaceSyncPreparationActionV1, isProjectWorkspaceSyncOpenActionV1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
-import { isWorkspaceSyncRelationshipWriteActionId, readWorkspaceSyncSeedProofKindV1 } from '@happier-dev/protocol/actions/actionIds';
+import { isWorkspaceSyncRelationshipWriteActionId } from '@happier-dev/protocol/actions/actionIds';
 import { admitCliReportedAccountMode } from '@/api/client/accountModeAdmission';
 import { buildRequesterTargetPhaseContext, buildSignedCopyTargetPhaseContext, projectRequesterStandingAdmission } from './requesterTargetPhaseContext';
 import { MACHINE_OWNER_SHARE_REQUIRED } from '@happier-dev/protocol/machines/machineAccessV1';
@@ -188,7 +190,7 @@ import {
   stopRetainedWorkspaceSyncNativeProcesses,
 } from './workspaceSyncNativeProcessLaunchers';
 import { readRequesterAccountActionContext, readRequesterAccountActionTransportContext, readRequesterWorkspaceSyncRows,
-  readRestrictedProjectCopySourceRecipient, readRestrictedProjectCopySourceSeal } from "@/daemon/sessionEncryption/requesterAccountActionContext";
+  readRestrictedProjectCopySourceRecipient, readRestrictedProjectCopyRequestRows } from "@/daemon/sessionEncryption/requesterAccountActionContext";
 import { admitRequesterAccountActionContext, readOriginalRequesterSessionCustodyId } from "@/daemon/sessionEncryption/requesterAccountActionProjection";
 import { PROJECT_ACTION_INPUT_SCHEMAS_V1 } from '@happier-dev/protocol/actions/projectActionFamily';
 import { ProjectServiceRelocateInputV1Schema } from '@happier-dev/protocol/workspaces/projectServiceRelocationV1';
@@ -942,15 +944,15 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
         targetMachineId,
         seedRequestKey,
         contentPolicy,
-      }, async (sourcePath) => {
+      }, async (sourcePath, managedSource) => {
         // A member's own folder is read only by that member's Sync process: the daemon serves
         // the seed it built and forwards blob reads, never opening a path there itself.
-        const member = await privateNativeForRoot(sourcePath);
+        const member = managedSource?.reader ?? await privateNativeForRoot(sourcePath);
         if (member) {
           return createMemberWorkspaceSyncSeedExport({ operationId,
             envelope: await member.prepareSourceSeedExport({ operationId, sourcePath, contentPolicy, ...(exclusionCandidates ? { exclusionCandidates } : {}) }),
             readBlob: request => member.readSourceSeedBlob({ operationId, ...request }),
-            dispose: () => member.releaseSourceSeedExport({ operationId }) });
+            dispose: async () => { await member.releaseSourceSeedExport?.({ operationId }); } });
         }
         return await factories.prepareSourceSeedExport({
           operationId,
@@ -1103,8 +1105,7 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
           contentPolicy: request.contentPolicy,
           ...(request.exclusionCandidates ? { exclusionCandidates: request.exclusionCandidates } : {}),
         };
-        const seedActionId = request.context?.callerInputAuthorization?.binding.actionId;
-        const seedContext = readWorkspaceSyncSeedProofKindV1(seedActionId) !== undefined
+        const seedContext = readWorkspaceSyncAdmissionSeedProofKindV1(request.context?.callerInputAuthorization?.binding) !== undefined
           && request.context?.workspaceSyncSourceWriterTargetRouting !== undefined ? request.context : undefined;
         if (!seedContext) {
           const callerAccountId = request.context?.machineAdmission?.actorAccountId
@@ -1855,6 +1856,22 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
       // daemon owns only its native-bound source root, not the Actor's Project
       // rows or independently chosen target namespace.
       const candidate = context?.callerInputAuthorization?.binding;
+      const sessionCopy = readSessionCopyAdmissionV1(candidate);
+      if (sessionCopy) {
+        const permit = readSessionCopySourcePermit(context?.callerInputAuthorization);
+        const source = permit && projectSessionCopySourceWorkspace(permit.scope.source);
+        if (!candidate || !permit || !source || !isDeepStrictEqual(sessionCopy.source, physicalSourceAuthority.machineAdmission)
+          || resolveWorkspaceSyncExecutionMachineIdV1(source) !== input.localMachineId
+          || request.action.kind !== 'copy_once' || request.operationId !== candidate.requestId) {
+          throw compositionError('workspace_sync_source_admission_unavailable', 'The admitted Session copy source is unavailable');
+        }
+        const snapshot = admitWorkspaceSyncDeviceSnapshot({ workspaceRefs: [source] }, {
+          accountId: permit.accountId, serverId, localMachineId: input.localMachineId, accountMode: candidate.accountEncryptionMode,
+        });
+        return { snapshot, childMachines: [], input: { ...request, sourceMachineId: input.localMachineId,
+          sourceWorkspaceRefId: source.id, sourceRootPath: source.rootPath,
+          ...(isManagedWorkspaceRefV2(source) ? { managedCopySource: source } : {}) } };
+      }
       const binding = candidate && (isProjectWorkspaceSyncOpenActionV1(candidate.actionId)
         || isProjectWorkspaceSyncPreparationActionV1(candidate.actionId)) ? candidate : undefined;
       const routing = context?.workspaceSyncSourceRouting;
@@ -2216,7 +2233,8 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
     let targetPreflight: HandoffTargetReplacementPreflightResultV1 | undefined;
     let executionInput = accepted.input;
     if (authority && request.action.kind === 'copy_once' && !request.targetWorkspaceRefId
-      && context?.callerInputAuthorization?.binding.actionId === 'projects.open'
+      && context && (context.callerInputAuthorization?.binding.actionId === 'projects.open'
+        || readSessionCopySourcePermit(context.callerInputAuthorization))
       && context.workspaceSyncSourceRouting && context.workspaceSyncSourceExecution) {
       // A Project Root names D's namespace, not a Workspace row in P1's Account.
       // Only the reached target owner can qualify its existing physical row.
@@ -2623,7 +2641,7 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
     },
     preparePrivateExecution: async request => {
       const credentials = request.credentials;
-      if (!credentials && (!readRestrictedProjectCopySourceSeal(request.context?.callerInputAuthorization)
+      if (!credentials && (!readRestrictedProjectCopyRequestRows(request.context?.callerInputAuthorization)
         || request.executionIdentity?.kind !== 'isolated' || request.input.action.kind !== 'copy_once')) {
         throw compositionError('project_requester_authority_unavailable', 'Requester Sync custody is unavailable');
       }
@@ -2986,7 +3004,8 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
           const openTarget = input.openManagedWorkspaceTarget;
           const requesterAccountId = context?.machineAdmission?.actorAccountId;
           if (!accepted || !openTarget || requesterAccountId !== installedAccountId || !requesterAccountId
-            || bootstrapInput.targetMachineId !== input.localMachineId || bootstrapInput.targetManaged
+            || bootstrapInput.targetMachineId !== input.localMachineId && !readSessionCopySourcePermit(context?.callerInputAuthorization)
+            || bootstrapInput.targetManaged
             || !isDeepStrictEqual(workspaceAddressFromRefV2(accepted), workspaceAddressFromRefV2(sourceRef))) {
             throw compositionError('peer_unavailable', 'The exact managed copy source was not admitted');
           }

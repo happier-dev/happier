@@ -124,7 +124,9 @@ import { HandoffTargetReplacementPreflightV1Schema, WorkspaceContentPolicyV1Sche
     computeWorkspaceSyncPolicyDigest } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { signAccountContentKeyBindingV1 } from '@happier-dev/protocol';
 import { createMachineDataEncryptionKeyV1, decodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
-import { SessionSpawnNewInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { SessionSpawnNewInputV2Schema, projectSessionSpawnNewActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { readSessionStartCopySourceV1 } from '@happier-dev/protocol/sessions/creation/sessionProjectFilesOpenV1';
+import { projectSessionStartCopyAdmissionInputV1 } from '@happier-dev/protocol/workspaces/workspaceSyncAdmissionV1';
 import { projectSessionSpawnNewActionResultV1, SessionSpawnNewResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { projectApiTokenSessionSpawnAdmissionV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { AUTH_TOKEN_KIND_AUTHORITIES } from '@happier-dev/protocol/auth/authToken';
@@ -259,7 +261,7 @@ import { getAccountSessionSocketRoom, getMachineInstallationSocketRoom, getMachi
 import { registerSocketRpcHandlers } from '@/app/api/socket/rpc/registerSocketRpcHandlers';
 import { forwardRpcCall } from '@/app/api/socket/rpc/forwardRpcCall';
 import type { SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
-import { openExternalActionRequesterAccountContextV1, sealExternalActionRequesterAccountContextV1,
+import { openExternalActionRequesterAccountContextV1, sealExternalActionRequesterAccountContextV1, sealSessionStartCopySourceV1,
     type ExternalActionRequesterAccountContextPurposeV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
@@ -20820,6 +20822,80 @@ describe("external Action execution authorization", () => {
             const denied = await mint(nextEnvelope());
             expect(denied.statusCode, denied.body).toBe(409);
             expect(denied.json()).toMatchObject({ code: 'target_unavailable' });
+        } finally { await app.close(); }
+    });
+
+    it.each(['restricted', 'full'] as const)('admits a guest Session copy as the guest and relays its sealed source (%s)', async accessClass => {
+        const fixture = await createFixture({ qualifiedPat: false });
+        const source = fixture.machine;
+        if (!source.installationId) throw new Error('Expected the guest SOURCE installation');
+        const custodian = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const ownerMachine = async (shared: 'restricted' | 'full') => {
+            const keys = installationKeyPairFixture();
+            const installationId = crypto.randomUUID();
+            const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: custodian.id, active: true,
+                metadata: source.metadata, dataEncryptionKey: source.dataEncryptionKey, ...machineOperationSupportForTest(),
+                installationId, installationMlDsa65PublicKey: new Uint8Array(keys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(keys.publicKey) } });
+            await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: custodian.id, machineId: machine.id,
+                principal: { kind: 'account', accountId: fixture.account.id }, level: 'view', accessClass: shared }));
+            return { id: machine.id, installationId, keys };
+        };
+        const target = await ownerMachine(accessClass);
+        const ownersOther = await ownerMachine('full');
+        const homeId = await getOrCreateServerIdentityId();
+        const actionId = 'session.spawn_new';
+        const executionTarget = { serverId: homeId, machineId: target.id };
+        const nextEnvelope = (sourceMachineId: string, copies = true) => {
+            const requestId = crypto.randomUUID();
+            const input = projectSessionSpawnNewActionInputV2(SessionSpawnNewInputV2Schema.parse({ creationKey: requestId, executionTarget,
+                directory: { kind: 'managed' }, permissionMode: 'default',
+                agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+                sessionPlacement: { kind: 'machine', target: executionTarget, projectFiles: { kind: 'copy_once' },
+                    projectFilesSource: { target: { serverId: homeId, machineId: sourceMachineId }, directory: '/guest-project' } } }));
+            return ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId, target: { kind: 'machine', machineId: target.id }, input,
+                ...(copies ? { workspaceSyncAdmission: projectSessionStartCopyAdmissionInputV1(actionId, input, requestId) } : {}) });
+        };
+        const dispatches: Parameters<ExternalActionDaemonDispatcher>[0][] = [];
+        const { app } = await createApp(fixture.team.id, false, undefined, async request => {
+            dispatches.push(request);
+            return { kind: 'response', prepared: prepareExternalActionResponseEnvelopeV1({ v: 1, actionId,
+                requestId: request.envelope.requestId, execution: { ok: false, errorCode: 'dispatch_observed', error: 'dispatch_observed' } }) };
+        });
+        try {
+            const token = await auth.createToken(fixture.account.id, undefined, { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+            const headers = { authorization: `Bearer ${token}` };
+            const mint = (envelope: ReturnType<typeof nextEnvelope>) => app.inject({ method: 'POST',
+                url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId), headers, payload: { v: 1, machineId: target.id, envelope } });
+            const envelope = nextEnvelope(source.id);
+            const issued = await mint(envelope);
+            expect(issued.statusCode, issued.body).toBe(200);
+            const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(issued.json());
+            expect(authorization.binding).toMatchObject({ accountId: fixture.account.id, custodianAccountId: custodian.id,
+                workspaceSyncAdmission: { source: { actorAccountId: fixture.account.id, custodianAccountId: fixture.account.id, role: 'manage',
+                    machineId: source.id, installationId: source.installationId } } });
+
+            expect(authorization.binding.restrictedTarget).toBe(accessClass === 'restricted' ? true : undefined);
+            const scope = readSessionStartCopySourceV1(envelope.input, envelope.requestId!);
+            if (!scope) throw new Error('Expected the chosen folder');
+            const executionAuthorization = { ...authorization, sessionProjectFilesSource: sealSessionStartCopySourceV1({ authorization, scope,
+                receivingInstallation: { machineId: target.id, ...installationRecipientAnswerFixture(target.keys, target.installationId) },
+                receiver: installationRecipientFixture(target.keys, target.installationId),
+                source: { machineId: source.id, installationId: source.installationId, ...installationRecipientFixture(fixture.keyPair, source.installationId) },
+                randomBytes: tweetnacl.randomBytes }) };
+            const relayed = await app.inject({ method: 'POST', url: `/v1/actions/${actionId}`, headers,
+                payload: { v: 1, machineId: target.id, envelope, executionAuthorization } });
+            expect(relayed.statusCode, relayed.body).toBe(200);
+            expect(dispatches).toMatchObject([{ admittedMachine: { machineId: target.id },
+                executionAuthorization: { sessionProjectFilesSource: executionAuthorization.sessionProjectFilesSource } }]);
+
+            // Only the guest's own computer can be named, and only the one the start itself chose.
+            const foreignSource = await mint(nextEnvelope(ownersOther.id));
+            expect(foreignSource.statusCode, foreignSource.body).not.toBe(200);
+            const substituted = await mint({ ...nextEnvelope(source.id), workspaceSyncAdmission: nextEnvelope(source.id).workspaceSyncAdmission });
+            expect(substituted.statusCode, substituted.body).toBe(400);
+            const withoutCopy = await mint(nextEnvelope(source.id, false));
+            expect(withoutCopy.statusCode, withoutCopy.body).toBe(200);
+            expect(withoutCopy.json().binding.workspaceSyncAdmission).toBeUndefined();
         } finally { await app.close(); }
     });
 

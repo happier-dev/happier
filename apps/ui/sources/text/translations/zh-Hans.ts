@@ -9264,6 +9264,9 @@ export const zhHans: TranslationStructure = {
       workspaceFallbackName: "工作区",
       sharedComputerCannotCopy: ({ source }: { source: string }) =>
         `这台电脑可以启动你的会话，但无法从 ${source} 复制此项目。请选择你自己的电脑，或不带副本启动。`,
+      copiesToOwner: ({ owner }: { owner: string }) =>
+        `你的文件将复制到 ${owner} 的电脑，${owner} 可以在那里读取它们。`,
+      copiesToOwnerUnnamed: "你的文件将复制到他人的电脑，其所有者可以在那里读取它们。",
       sessionHeaderOnController: ({ workspace, machine }: { workspace: string; machine: string }) => `代理在 ${machine} · 在 ${workspace} 中工作`,
       outcomeCopyOnce: ({ path, workspace, machine }: { path: string; workspace: string; machine: string }) =>
         `将 ${workspace} 中的 ${path} 复制到 ${machine} 的副本；由你审核回传的更改`,

@@ -1,3 +1,4 @@
+import { readSessionCopyAdmissionV1 } from '@happier-dev/protocol/workspaces/workspaceSyncAdmissionV1';
 import { projectRequestOriginForLog } from '@happier-dev/protocol/telemetryRequestOrigin';
 import { decodeMachineStoredContent } from '@/storage/sessionMachineStoredContent';
 import { createHash, randomUUID } from "node:crypto";
@@ -1726,7 +1727,8 @@ export function registerSocketRpcHandlers(params: Readonly<{
                 && readMachineScopedSocketMachineId(params.socket) === workspaceSyncTargetRouting.targetMachineId
                 && readVerifiedMachineSocketInstallationIdFromSocketData(readSocketData(params.socket))
                     === workspaceSyncTargetRouting.targetContext.machineAdmission.installationId);
-            const verifiedProjectSourceWriterSender = Boolean(verifiedExternalAction?.binding.actionId === 'projects.open'
+            const verifiedProjectSourceWriterSender = Boolean((verifiedExternalAction?.binding.actionId === 'projects.open'
+                || readSessionCopyAdmissionV1(verifiedExternalAction?.binding))
                 && workspaceSyncSourceWriterTargetRouting && retainedProjectSourceExecution && !workspaceSyncTargetRouting
                 && params.userId === workspaceSyncSourceWriterTargetRouting.source.sourceContext.machineAdmission.custodianAccountId
                 && readMachineScopedSocketMachineId(params.socket) === workspaceSyncSourceWriterTargetRouting.sourceWriter.machineId

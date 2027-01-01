@@ -14347,7 +14347,7 @@ export async function startDaemonSessionControlRuntime(
           resolveAccountPluginExecutionSelection: async (pluginId, signal) =>
             await params.getApiMachineForSessions()?.resolveAccountPluginExecutionSelection(pluginId, signal)
               ?? { kind: 'unavailable', code: 'plugin_account_execution_unavailable' },
-          prepareRequesterAccountContext: async ({ authorization, purpose, ownExternalSessionCloudRead, approvedAskReplay, signal, verifyWorkspaceSyncPrepareCurrent, verifyServiceMoveChildCurrent, deploymentChildExecution, receivingAdmission }) => {
+          prepareRequesterAccountContext: async ({ authorization, purpose, ownExternalSessionCloudRead, approvedAskReplay, signal, verifyWorkspaceSyncPrepareCurrent, verifyServiceMoveChildCurrent, deploymentChildExecution, receivingAdmission, originalCopyEnvelope }) => {
             const privatePurpose = purpose ?? { kind: 'external_action' as const };
             // Installed custody follows this control runtime, not its socket publication. While a fresh daemon
             // takes over, the owner of each effect decides: a Session start waits there and names its refusal.
@@ -14396,6 +14396,7 @@ export async function startDaemonSessionControlRuntime(
               ...(verifyServiceMoveChildCurrent ? { verifyServiceMoveChildCurrent } : {}),
               ...(deploymentChildExecution ? { deploymentChildExecution } : {}),
               ...(receivingAdmission ? { receivingAdmission } : {}),
+              ...(originalCopyEnvelope ? { originalCopyEnvelope } : {}),
               ...(approvedAskReplay ? { approvedAskReplay } : {}),
               requesterSessionCustodyServerId: params.requesterSessionCustodyServerId ?? params.serverId,
               machineId: params.machineId,

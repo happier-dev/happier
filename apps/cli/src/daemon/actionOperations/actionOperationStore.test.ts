@@ -16,6 +16,51 @@ import { prepareProjectOpenReceiptPersistence } from './projectOpenReceiptPersis
 const ACCOUNT_SCOPE = { accountId: 'account-1', machineId: 'machine-1' } as const;
 
 describe('action operation store', () => {
+  it.each([
+    { count: 50, hours: 0, settlement: 'success' },
+    { count: 0, hours: 25, settlement: 'success' },
+    { count: 0, hours: 25, settlement: 'failure' },
+    { count: 0, hours: 25, settlement: 'cancelled' },
+  ] as const)('replays a sealed Session copy ($settlement) after $count operations and $hours hours', async ({ count, hours, settlement }) => {
+    const directory = await mkdtemp(join(tmpdir(), 'session-copy-receipt-'));
+    try {
+      const open = () => prepareProjectOpenReceiptPersistence({
+        directory: join(directory, 'receipts'), keyPath: join(directory, 'key.json'),
+        accountId: ACCOUNT_SCOPE.accountId, machineId: ACCOUNT_SCOPE.machineId,
+      });
+      let tick = 1_000;
+      const now = () => tick;
+      const spec = getActionSpec('projects.open');
+      const actionId = 'session.project_files.copy_source';
+      const runner = (store: ReturnType<typeof createActionOperationStore>) =>
+        createActionOperationRunner({ store, resolveAction: () => ({ actionId, title: spec.title, operation: spec.operation }) });
+      let reads = 0;
+      const request = {
+        actionId, scope: ACCOUNT_SCOPE, requestId: 'original-source-request', input: { source: '/source' },
+        execute: async () => {
+          reads += 1;
+          return settlement === 'success' ? { ok: true as const, result: { kind: 'materialized' } }
+            : { ok: false as const, error: settlement, errorCode: settlement, effectAttempted: true };
+        },
+      };
+      const first = createActionOperationStore({ now, projectOpenReceiptPersistence: await open() });
+      const original = await runner(first).observe(request);
+      expect(reads).toBe(1);
+
+      tick += 1;
+      for (let index = 0; index < count; index += 1) {
+        const operationId = `other-${index}`;
+        first.create({ actionId: spec.id, scope: ACCOUNT_SCOPE, operationId, requestId: operationId,
+          title: spec.title, inputIdentity: '{}', cancellation: 'unsupported' });
+        first.succeed(operationId, { kind: 'materialized' });
+      }
+      tick += hours * 60 * 60 * 1000;
+      const reopened = createActionOperationStore({ now, projectOpenReceiptPersistence: await open() });
+      expect(await runner(reopened).observe(request)).toMatchObject({ ok: original.ok });
+      expect(reads).toBe(1);
+    } finally { await rm(directory, { recursive: true, force: true }); }
+  });
+
   it('retains the interrupted standalone Project Setup and its workspace after a daemon restart', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'project-setup-receipt-'));
     try {

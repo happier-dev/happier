@@ -1,6 +1,7 @@
 import { WorkspaceSyncAdmissionV1Schema, deriveWorkspaceSyncRelationshipId,
     type WorkspaceSyncAdmissionInputV1, type ExternalActionExecutionAuthorizationBindingV1,
     type WorkspaceSyncAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { isSessionCopyRootV1, readSessionCopyAdmissionV1 } from '@happier-dev/protocol/workspaces/workspaceSyncAdmissionV1';
 import type { ActionRequiredAuthority } from '@happier-dev/protocol/actions/metadata';
 import { isProjectWorkspaceSyncOpenActionV1, isProjectWorkspaceSyncPreparationActionV1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import { isApiTokenGrantTargetMemberV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
@@ -16,7 +17,11 @@ export async function readWorkspaceSyncAdmissionInTx(tx: Tx, input: Readonly<{
     callerAuthority: ActionRequiredAuthority;
 }>): Promise<WorkspaceSyncAdmissionV1 | null> {
     const { binding, request } = input;
-    if (!isProjectWorkspaceSyncOpenActionV1(binding.actionId) && !isProjectWorkspaceSyncPreparationActionV1(binding.actionId)) return null;
+    const sessionCopy = isSessionCopyRootV1(binding);
+    if (!sessionCopy && !isProjectWorkspaceSyncOpenActionV1(binding.actionId)
+        && !isProjectWorkspaceSyncPreparationActionV1(binding.actionId)) return null;
+    if (sessionCopy && (input.callerAuthority !== 'present_user' || request.relationshipId !== undefined
+        || request.sourceMachineId === binding.machineId)) return null;
     if ('grant' in binding && !isApiTokenGrantTargetMemberV1(binding.grant,
         { kind: 'machine', machineId: request.sourceMachineId })) return null;
     const operation = { actorAccountId: binding.accountId, callerAuthority: input.callerAuthority,
@@ -24,10 +29,17 @@ export async function readWorkspaceSyncAdmissionInTx(tx: Tx, input: Readonly<{
         rpcMethod: RPC_METHODS.DAEMON_WORKSPACE_SYNC_HANDOFF_SOURCE_PHASE };
     const admitted = await resolveMachineAdmissionInTx(tx, { actorAccountId: binding.accountId,
         callerAuthority: input.callerAuthority, sessionActionOrigin: binding.sessionActionOrigin, machineId: request.sourceMachineId,
-        operationRpcMethod: operation.rpcMethod, requiredRole: 'use' });
+        operationRpcMethod: operation.rpcMethod, requiredRole: sessionCopy ? 'manage' : 'use' });
     if (admitted.kind !== 'admitted') return null;
     const { kind: _kind, ...source } = admitted;
     const projection = await readMachineDevcontainerChildInTx(tx, source.machineId);
+    if (sessionCopy) {
+        if (projection) return null;
+        return readSessionCopyAdmissionV1({ ...binding, workspaceSyncAdmission: {
+            relationshipId: deriveWorkspaceSyncRelationshipId(binding.requestId), sourceWorkspaceRefId: request.sourceWorkspaceRefId,
+            source,
+        } }) ?? null;
+    }
     const endpoint = await readMachineDevcontainerWorkspaceSyncEndpointInTx(tx, {
         accountServerId: binding.serverIdentityId, machineId: source.machineId,
         rootPath: projection?.observation.workspaceFolder ?? '', operation });

@@ -1,3 +1,6 @@
+import { readSessionCopySourcePermit, retainSessionCopyDestinationRows } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { matchesSessionCopyMaterializationV1, readSessionCopyAdmissionV1 } from '@happier-dev/protocol/workspaces/workspaceSyncAdmissionV1';
+import { resolveWorkspaceSyncExecutionMachineIdV1 } from '@happier-dev/protocol/workspaces/workspaceSyncTopology';
 import { signCliMachineInstallationMessage } from '@/api/encryption/native25519';
 import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
@@ -3545,7 +3548,7 @@ export class ApiMachineClient {
                             return credentials?.token === this.token ? credentials : null;
                         },
                         callWorkspaceSource: async request => {
-                            if (readRestrictedProjectCopySourceSeal(request.context.callerInputAuthorization)) {
+                            if (request.context.sessionCopyScope || readRestrictedProjectCopySourceSeal(request.context.callerInputAuthorization)) {
                                 return this.callWorkspaceSyncProjectSource(request);
                             }
                             const credentials = await readStoredCredentialsForServerId(executionRunServerId).catch(() => null);
@@ -3585,6 +3588,7 @@ export class ApiMachineClient {
                     attachOwner: this.actionOperationRuntime.attachOwner,
                     handlers: this.actionOperationRuntime.handlers,
                     observeExecution: this.actionOperationRuntime.observeExecution,
+                    observeSessionCopySource: this.actionOperationRuntime.observeSessionCopySource,
                     decideSetupReview: this.actionOperationRuntime.decideSetupReview,
                     waitForProjectTerminalAttachment: this.actionOperationRuntime.waitForProjectTerminalAttachment,
                     retireProjectFiniteOperations: this.actionOperationRuntime.retireProjectFiniteOperations,
@@ -5968,8 +5972,9 @@ export class ApiMachineClient {
         const envelope = ExternalActionRequestEnvelopeSchema.safeParse(input.context.originalActionEnvelope);
         const preparation = input.method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_PREPARE_BETWEEN;
         const serverId = input.sourceWorkspace.serverId;
+        const sessionCopy = authorization && input.context.sessionCopyScope && readSessionCopyAdmissionV1(authorization.binding);
         if (!authorization || !envelope.success || !input.context.machineAdmission
-            || (preparation ? !isProjectWorkspaceSyncPreparationActionV1(authorization.binding.actionId) : !isProjectWorkspaceSyncOpenActionV1(authorization.binding.actionId))
+            || (!sessionCopy && (preparation ? !isProjectWorkspaceSyncPreparationActionV1(authorization.binding.actionId) : !isProjectWorkspaceSyncOpenActionV1(authorization.binding.actionId)))
             || input.context.machineAdmission.machineId !== this.machine.id
             || !isExternalActionAuthorizationBoundToEnvelope(authorization.binding,
                 { actionId: authorization.binding.actionId, machineId: this.machine.id, envelope: envelope.data })) {
@@ -5978,7 +5983,7 @@ export class ApiMachineClient {
         }
         const syncAction = 'materialization' in input.request && input.request.materialization.kind === 'sync'
             ? input.request.materialization.workspaceAction : undefined;
-        const sourceMachineId = input.sourceWorkspace.machineId;
+        const sourceMachineId = sessionCopy ? resolveWorkspaceSyncExecutionMachineIdV1(input.sourceWorkspace) : input.sourceWorkspace.machineId;
         const admitted = sourceMachineId === undefined ? null : readWorkspaceSyncSourceAdmissionV1(authorization.binding, { serverId,
             relationshipId: preparation ? authorization.binding.workspaceSyncAdmission?.relationshipId ?? ''
                 : syncAction?.kind === 'relationship' ? syncAction.relationshipId
@@ -5990,15 +5995,16 @@ export class ApiMachineClient {
         }
         const source = admitted.source;
         const restrictedSourceSeal = readRestrictedProjectCopySourceSeal(authorization);
-        const facts = preparation || restrictedSourceSeal ? undefined : await readWorkspaceSyncChildMachineFacts({ serverId,
+        const closedSource = sessionCopy ? authorization.sessionProjectFilesSource : restrictedSourceSeal;
+        const facts = preparation || closedSource ? undefined : await readWorkspaceSyncChildMachineFacts({ serverId,
             serverHttpBaseUrl: this.machineRuntimeServerHttpBaseUrl, machineIds: [source.machineId], purpose: 'admitted_mapping',
             relationshipId: admitted.relationshipId,
             authorization, effectActionId: authorization.binding.actionId, signal: input.context.signal })
             .catch(error => { throw markRpcRequestDisposition(error, 'notSent'); });
         const address = facts ? resolveWorkspaceSyncTransportAddress({ namespace: input.sourceWorkspace, childMachines: facts }) : undefined;
-        if (restrictedSourceSeal ? preparation || admitted.child || source.machineId !== input.machineId
+        if (sessionCopy && !closedSource || (closedSource ? preparation || admitted.child || source.machineId !== input.machineId
             || !isWorkspaceSyncPreparationRoot(authorization, input.request, source)
-            : !input.credentials || !preparation && (!address?.ok || address.address.machineId !== input.machineId)) {
+            : !input.credentials || !preparation && (!address?.ok || address.address.machineId !== input.machineId))) {
             throw markRpcRequestDisposition(Object.assign(new Error('Original Project SOURCE controller is unavailable'),
                 { code: 'peer_unavailable' }), 'notSent');
         }
@@ -6014,7 +6020,7 @@ export class ApiMachineClient {
             ? readRequesterAccountActionTransportContext(authorization)?.resolveEncryption
             : undefined;
         const copyTarget = !preparation && syncAction?.kind === 'copy_once' && 'copyTarget' in input ? input.copyTarget : undefined;
-        if (restrictedSourceSeal && !copyTarget) {
+        if (closedSource && !copyTarget) {
             throw markRpcRequestDisposition(Object.assign(new Error('Project copy target is unavailable'), { code: 'peer_unavailable' }), 'notSent');
         }
         let activeRequest: ActiveProjectSourceRequest | undefined;
@@ -6024,7 +6030,7 @@ export class ApiMachineClient {
                 existing.refCount += 1;
                 activeRequest = existing;
             } else if (!existing) {
-                activeRequest = { binding: authorization.binding, resolveEncryption: requesterResolveEncryption, copyTarget, restrictedSourceSeal, refCount: 1 };
+                activeRequest = { binding: authorization.binding, resolveEncryption: requesterResolveEncryption, copyTarget, restrictedSourceSeal: closedSource, refCount: 1 };
                 this.activeProjectSourceRequests.set(authorization.token, activeRequest);
             }
         }
@@ -6033,7 +6039,7 @@ export class ApiMachineClient {
                 machineId: input.machineId, context, credentials: input.credentials, request: input.request,
                 originalMachineId: this.machine.id, accountServerId: serverId, requireCurrentAdmission: true,
                 signedEffectActionId: authorization.binding.actionId, method: input.method ?? RPC_METHODS.DAEMON_WORKSPACE_SYNC_MATERIALIZE_FOR_OPEN,
-                physicalEndpointInstallationId: restrictedSourceSeal ? source.installationId
+                physicalEndpointInstallationId: closedSource ? source.installationId
                     : !preparation && address?.ok ? address.address.installationId : undefined,
                 routing: { workspaceSyncSourceRouting }, signal: input.context.signal,
             });
@@ -6227,6 +6233,7 @@ export class ApiMachineClient {
         input: OpenProjectInputV1;
         context: RpcActionExecutorContext;
         rpcContext: import('@/api/rpc/types').RpcHandlerContext;
+        sessionCopy?: RpcHandlerContext['sessionCopyScope'];
     }>): Promise<OpenProjectResultV1> {
         const request = OpenProjectInputV1Schema.parse(input.input);
         const context = input.context;
@@ -6253,11 +6260,15 @@ export class ApiMachineClient {
         const isSessionProjectFilesOpen = reviewedAuthorization !== undefined && authorization !== undefined
             && reviewedAuthorization.token === authorization.token
             && isDeepStrictEqual(reviewedAuthorization.binding, authorization.binding);
-        const rootActionId = isSessionProjectFilesOpen ? authorization.binding.actionId : 'projects.open';
+        const sessionCopy = authorization && input.sessionCopy && authorization.sessionProjectFilesSource
+            && readSessionCopyAdmissionV1(authorization.binding)
+            && matchesSessionCopyMaterializationV1(input.sessionCopy, request) ? input.sessionCopy : undefined;
+        if (input.sessionCopy && !sessionCopy) return unavailable('session.project_files.copy');
+        const rootActionId = sessionCopy || isSessionProjectFilesOpen ? authorization!.binding.actionId : 'projects.open';
         const restrictedCopy = requesterAuthorization === authorization && readRestrictedProjectCopySourceSeal(authorization);
         if (!socket?.connected || !installation || !authorization || !requesterAuthorization || !admission || !envelope
             || requesterAuthorization.token !== authorization.token || !isDeepStrictEqual(requesterAuthorization.binding, authorization.binding)
-            || (!restrictedCopy && (!requesterAuthorization.requesterAccountProjection || !requesterAuthorization.requesterHttpProjection))
+            || (!restrictedCopy && !sessionCopy && (!requesterAuthorization.requesterAccountProjection || !requesterAuthorization.requesterHttpProjection))
             || request.machineId !== this.machine.id || authorization.binding.actionId !== rootActionId
             || authorization.binding.machineId !== this.machine.id
             || authorization.binding.installationId !== installation.installationId
@@ -6267,7 +6278,7 @@ export class ApiMachineClient {
             || configuration.activeServerId !== this.machineRuntimeServerId
             || !isExternalActionAuthorizationBoundToEnvelope(authorization.binding,
                 { actionId: rootActionId, machineId: this.machine.id, envelope })
-            || !isSessionProjectFilesOpen && envelope.v === 1 && !sameStrictJsonValue(envelope.input, request)) return unavailable('projects.open.admission');
+            || !sessionCopy && !isSessionProjectFilesOpen && envelope.v === 1 && !sameStrictJsonValue(envelope.input, request)) return unavailable('projects.open.admission');
         const sessionAccount = isSessionProjectFilesOpen ? readRequesterAccountActionTransportContext(authorization) : null;
         if (isSessionProjectFilesOpen && !sessionAccount) return unavailable('projects.open.requester_custody');
         if (!context.verifyMachineAdmissionCurrent || !await context.verifyMachineAdmissionCurrent()) {
@@ -6282,10 +6293,12 @@ export class ApiMachineClient {
             || configuration.activeServerId !== this.machineRuntimeServerId) {
             return unavailable('projects.open.target_currentness');
         }
+        if (sessionCopy) retainSessionCopyDestinationRows(requesterAuthorization, sessionCopy.source);
         return OpenProjectResultV1Schema.parse(await this.rpcHandlerManager.invokeLocal(RPC_METHODS.PROJECTS_OPEN, request, {
             ...(context.signal ? { signal: context.signal } : {}), localActionContext: context,
             admissionResult: { ok: true },
             rpcContext: { ...input.rpcContext, originalActionEnvelope: envelope,
+                ...(sessionCopy ? { sessionCopyScope: sessionCopy } : {}),
                 ...(sessionAccount ? { sessionProjectOpenRows: {
                     credentials: sessionAccount.credentials, serverId: request.serverId,
                     sessionCustody: { serverId: this.machineRuntimeServerId, accountId: admission.actorAccountId,
@@ -6436,8 +6449,12 @@ export class ApiMachineClient {
             && isDeepStrictEqual(input.context.callerInputAuthorization?.binding, signedAuthorization.binding)
             && doesWorkspaceSyncSourceRootMatchRouting(signedAuthorization, originalSourceRouting);
         const restrictedSourceSeal = admittedSourceRoot ? readRestrictedProjectCopySourceSeal(signedAuthorization) : undefined;
+        const sessionCopyAdmission = readSessionCopyAdmissionV1(signedAuthorization?.binding);
+        const sessionCopyBox = admittedSourceRoot && sessionCopyAdmission
+            ? signedAuthorization?.sessionProjectFilesSource : undefined;
         const restrictedSeed = seedRouting !== undefined && this.hasActiveRestrictedProjectCopy(signedAuthorization);
-        const restrictedWriterRecipient = writerTarget ? readRestrictedProjectCopySourceRecipient(signedAuthorization) : undefined;
+        const restrictedWriterRecipient = writerTarget ? readSessionCopySourcePermit(signedAuthorization)?.receivingInstallation
+            ?? readRestrictedProjectCopySourceRecipient(signedAuthorization) : undefined;
         const credentials = input.credentials;
         const retainedWriterRelease = !forwardWork && writerTarget !== undefined && !targetRouting && writerTarget.target.phase === 'release'
             && input.method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_RELEASE && input.physicalEndpoint !== undefined
@@ -6502,9 +6519,10 @@ export class ApiMachineClient {
         if (!socket?.connected || !admission || !installation || !custodianAccountId
             || forwardWork && input.context.callerInputAuthorization && !writerTarget && !seedRouting && !admittedSourceRoot
             || admittedSourceRoot && signedBinding && hasRestrictedProjectCopySourceV1(signedBinding) && !restrictedSourceSeal
-            || seedRouting && signedBinding && hasRestrictedProjectCopySourceV1(signedBinding) && !restrictedSeed
+            || admittedSourceRoot && sessionCopyAdmission && !sessionCopyBox
+            || seedRouting && signedBinding && (sessionCopyAdmission || hasRestrictedProjectCopySourceV1(signedBinding)) && !restrictedSeed
             || forwardWork && writerTarget && !jointTarget && signedBinding
-                && isProjectWorkspaceSyncOpenActionV1(signedBinding.actionId) && !sourceAlreadyAdmitted
+                && (sessionCopyAdmission || isProjectWorkspaceSyncOpenActionV1(signedBinding.actionId)) && !sourceAlreadyAdmitted
             || seedRouting && (!forwardWork || input.method !== RPC_METHODS.DAEMON_DIRECT_TRANSFER_EXPORT_PREPARE
                 || !signedAuthorization
                 || !isDeepStrictEqual(admission, seedRouting.target.targetContext.machineAdmission)
@@ -6528,7 +6546,7 @@ export class ApiMachineClient {
             || !writerTarget && !seedRouting && (admission.machineId !== this.machine.id || input.originalMachineId !== this.machine.id
                 || admission.installationId !== installation.installationId)
             || !seedRouting && admission.custodianAccountId !== custodianAccountId
-            || (credentials ? readAccountIdFromToken(credentials.token) !== custodianAccountId : !restrictedSourceSeal && !restrictedSeed)
+            || (credentials ? readAccountIdFromToken(credentials.token) !== custodianAccountId : !restrictedSourceSeal && !sessionCopyBox && !restrictedSeed)
             || configuration.activeServerId !== this.machineRuntimeServerId
             || forwardWork && !sourceAlreadyAdmitted
                 && (!input.context.verifyMachineAdmissionCurrent || !await input.context.verifyMachineAdmissionCurrent())) {
@@ -6609,7 +6627,10 @@ export class ApiMachineClient {
                 : isWorkspaceSyncPreparationRoot(signedAuthorization, input.request)
                     && (isOwnWorkspaceSyncProjectOpenV1(signedAuthorization.binding) || readRequesterWorkspaceSyncRows(signedAuthorization))
                     ? OpenProjectInputV1Schema.parse(input.request) : undefined;
-            const forwardedAuthorization = restrictedSourceSeal
+            const forwardedAuthorization = sessionCopyBox
+                ? { v: signedAuthorization.v, token: signedAuthorization.token, binding: signedAuthorization.binding,
+                    sessionProjectFilesSource: sessionCopyBox }
+                : restrictedSourceSeal
                 ? { v: signedAuthorization.v, token: signedAuthorization.token, binding: signedAuthorization.binding,
                     requesterAccountContext: restrictedSourceSeal,
                     ...(signedAuthorization.invocationTransportKey ? { invocationTransportKey: signedAuthorization.invocationTransportKey } : {}) }
@@ -6638,9 +6659,10 @@ export class ApiMachineClient {
         }
         if (writerTarget) {
             if (forwardWork && signedAuthorization
-                && hasRestrictedProjectCopySourceV1(signedAuthorization.binding) && !restrictedWriterRecipient) throw unavailable();
+                && (hasRestrictedProjectCopySourceV1(signedAuthorization.binding) || readSessionCopyAdmissionV1(signedAuthorization.binding)) && !restrictedWriterRecipient) throw unavailable();
             const requiresProjectSourceExecution = forwardWork
-                && isProjectWorkspaceSyncOpenActionV1(signedAuthorization?.binding.actionId);
+                && (isProjectWorkspaceSyncOpenActionV1(signedAuthorization?.binding.actionId)
+                    || readSessionCopyAdmissionV1(signedAuthorization?.binding) !== undefined);
             const projectSourceExecution = requiresProjectSourceExecution ? input.context.workspaceSyncSourceExecution : undefined;
             if (requiresProjectSourceExecution && !projectSourceExecution) throw unavailable();
             // Key discovery is an effectful first-hop purpose. Cleanup already
@@ -6676,7 +6698,8 @@ export class ApiMachineClient {
                 || !retainedWriterRelease && !retainedWriterCopyPhase && !signedCopyPhase && input.machineId === writerTarget.target.targetMachineId
                     && !isWorkspaceSyncRelationshipWriteActionId(signedAuthorization?.binding.actionId)
                     && destination.installationId !== (signedAuthorization?.binding.actionId === 'projects.open'
-                        ? signedAuthorization.binding.installationId : signedAuthorization?.binding.handoffAdmission?.targetInstallationId)
+                        || readSessionCopyAdmissionV1(signedAuthorization?.binding)
+                        ? signedAuthorization?.binding.installationId : signedAuthorization?.binding.handoffAdmission?.targetInstallationId)
                 || configuration.activeServerId !== this.machineRuntimeServerId || this.socket !== socket || !socket.connected
                 || this.projectionSchedulingClosed) {
                 throw unavailable('notSent', { stage: 'destination_binding', reason: 'verified_destination_unavailable' });

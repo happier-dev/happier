@@ -9513,6 +9513,9 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
         workspaceFallbackName: "Arbeitsbereich",
         sharedComputerCannotCopy: ({ source }: { source: string }) =>
           `Dieser Rechner kann deine Session starten, aber dieses Projekt nicht von ${source} kopieren. Wähle deinen eigenen Rechner oder starte ohne Kopie.`,
+        copiesToOwner: ({ owner }: { owner: string }) =>
+          `Deine Dateien werden auf den Rechner von ${owner} kopiert, und ${owner} kann sie dort lesen.`,
+        copiesToOwnerUnnamed: "Deine Dateien werden auf den Rechner einer anderen Person kopiert, und der Besitzer kann sie dort lesen.",
         sessionHeaderOnController: ({ workspace, machine }: { workspace: string; machine: string }) => `Agent auf ${machine} · arbeitet in ${workspace}`,
         outcomeCopyOnce: ({ path, workspace, machine }: { path: string; workspace: string; machine: string }) =>
           `Kopiert ${path} aus ${workspace} in eine Kopie auf ${machine}; du prüfst, was zurückkommt`,

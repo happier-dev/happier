@@ -1,5 +1,5 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { readWorkspaceSyncSeedProofKindV1 } from '../../actions/actionIds.js';
+import { readWorkspaceSyncAdmissionSeedProofKindV1 } from '../../workspaces/workspaceSyncAdmissionV1.js';
 import { ActionOperationIdentifierV1Schema } from '../../actions/operations/identifierV1.js';
 import { z } from '../../zodRuntimePolicy.js';
 
@@ -228,7 +228,7 @@ export const MachineInstallationProofPayloadV1Schema: z.ZodMiniType<MachineInsta
             && !admission.workspaceSyncSourceWriterTargetRouting && !admission.workspaceSyncSeedRouting) {
             ctx.addIssue({ code: 'custom', message: 'Retained source execution requires an exact source workspace purpose' });
         }
-        const seedProof = readWorkspaceSyncSeedProofKindV1(admission.callerInputAuthorization?.binding.actionId);
+        const seedProof = readWorkspaceSyncAdmissionSeedProofKindV1(admission.callerInputAuthorization?.binding);
         if (admission.workspaceSyncSeedRouting && (!admission.method?.endsWith(`:${RPC_METHODS.DAEMON_DIRECT_TRANSFER_EXPORT_PREPARE}`)
             || !seedProof || (seedProof === 'project_source') !== (admission.workspaceSyncSourceExecution !== undefined)
             || admission.workspaceSyncSourceRouting || admission.workspaceSyncTargetRouting || admission.workspaceSyncSourceWriterTargetRouting

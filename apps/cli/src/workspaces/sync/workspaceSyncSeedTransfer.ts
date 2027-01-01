@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from 'node:util';
+import { readSessionCopyAdmissionV1 } from '@happier-dev/protocol/workspaces/workspaceSyncAdmissionV1';
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import type { WorkspaceSyncSeedCarrierV1 } from '@happier-dev/protocol/socketRpc';
 import { WorkspaceSyncTargetRoutingV1Schema } from '@happier-dev/protocol/rpc/socketWorkspaceSyncRoutingV1';
@@ -64,18 +66,19 @@ const WORKSPACE_SYNC_SEED_MATERIALIZATION_NAMING = {
   stagingIdPrefix: 'workspace-sync-seed',
 } as const;
 
-/** A copy from a shared Project source uses the seed admitted by that Open. */
+/** A sealed copy uses the seed admitted by its Project Open or Session start. */
 export function isSharedProjectSourceSeed(
   selection: WorkspaceContentPolicyV1['selection'],
   context: RpcHandlerContext | undefined,
 ): boolean {
-  if (selection !== 'all_files') return false;
   const binding = context?.callerInputAuthorization?.binding;
   const source = context?.workspaceSyncSourceWriterTargetRouting?.source ?? context?.workspaceSyncSourceRouting;
   const admission = source?.sourceContext?.machineAdmission;
-  return binding?.actionId === 'projects.open' && source?.phase === 'prepare'
-    && source.sourceMachineId !== binding.machineId
-    && admission !== undefined && admission.actorAccountId !== admission.custodianAccountId;
+  if (!binding || source?.phase !== 'prepare' || source.sourceMachineId === binding.machineId || !admission) return false;
+  const sessionCopy = readSessionCopyAdmissionV1(binding);
+  if (sessionCopy) return source.operationId === binding.requestId
+    && source.sourceMachineId === sessionCopy.source.machineId && isDeepStrictEqual(admission, sessionCopy.source);
+  return selection === 'all_files' && binding.actionId === 'projects.open' && admission.actorAccountId !== admission.custodianAccountId;
 }
 
 /** One content-policy projection for enrolled copy_once and managed Session seeds. */

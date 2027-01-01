@@ -1,10 +1,10 @@
 import type { ActionExecuteFailure, HostReviewedChildPortV1 } from '@happier-dev/protocol/actions/executor/types';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { OpenProjectInputV1Schema,
-  type OpenProjectInputV1 } from '@happier-dev/protocol/projects/openProjectV1';
+  projectOpenProjectRefusalV1, type OpenProjectResultV1, type OpenProjectInputV1 } from '@happier-dev/protocol/projects/openProjectV1';
 import { invokeReviewedProjectOpen } from '@/workspaces/activation/invokeReviewedProjectOpen';
 import { buildSessionProjectFilesSourceOpenInputV1, needsEnrolledSessionProjectFilesOpenV1,
-  SESSION_PROJECT_FILES_OPEN_CHILDREN_V1 } from '@happier-dev/protocol/sessions/creation/sessionProjectFilesOpenV1';
+  SESSION_PROJECT_FILES_OPEN_CHILDREN_V1, type SessionStartCopySourceV1 } from '@happier-dev/protocol/sessions/creation/sessionProjectFilesOpenV1';
 import type { SessionExecutionTargetV1 } from '@happier-dev/protocol/sessions/creation/sessionExecutionTargetV1';
 import { readSessionPlacementProjectFilesV1, type SessionManagedTargetPlacementV1, type SessionPlacementSelectionV1, type SessionProjectFilesV1 } from '@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1';
 import { createDefaultWorkspaceContentPolicyV1, createWorkspaceContentPolicyForTransfer } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
@@ -118,18 +118,26 @@ export async function prepareSessionProjectFilesTarget(input: Readonly<{
   targetDirectory: string;
   projectFiles?: CopiedProjectFiles;
   targetManaged?: Pick<ManagedWorkspaceRefV2, 'managedId' | 'controller'>;
+  openSessionCopy?: (request: OpenProjectInputV1) => Promise<OpenProjectResultV1>;
   invokeReviewedChild?: HostReviewedChildPortV1['invoke'];
   signal?: AbortSignal;
 }>): ReturnType<typeof invokeReviewedProjectOpen> {
   const choice = prepareCopiedProjectFiles(input.projectFiles ?? { kind: 'copy_once' }, input.sourceNoRepository);
   const contentPolicy = choice.contentPolicy ?? createDefaultWorkspaceContentPolicyV1();
-  return invokeReviewedProjectOpen({ request: buildWorkspaceSyncMaterializationOpenInputV1({
+  const request = buildWorkspaceSyncMaterializationOpenInputV1({
     serverId: input.executionTarget.serverId, source: input.sourceWorkspace,
     targetMachineId: input.executionTarget.machineId, targetPath: input.targetDirectory,
     ...(input.targetManaged ? { targetManaged: input.targetManaged } : {}),
     workspaceAction: choice.kind === 'copy_once' ? { kind: 'copy_once', contentPolicy }
       : { kind: 'create_relationship', mode: choice.mode, contentPolicy, flushBeforeCommit: true },
-  }), role: SESSION_PROJECT_FILES_OPEN_CHILDREN_V1.target.role,
+  });
+  if (input.openSessionCopy) {
+    const result = await input.openSessionCopy(request);
+    if (result.kind === 'opened') return { ok: true, opened: result };
+    if (result.kind === 'refused') return projectOpenProjectRefusalV1(result);
+    return { ok: false, errorCode: 'outcome_unknown', error: 'outcome_unknown', details: result };
+  }
+  return invokeReviewedProjectOpen({ request, role: SESSION_PROJECT_FILES_OPEN_CHILDREN_V1.target.role,
     invokeReviewedChild: input.invokeReviewedChild, signal: input.signal });
 }
 
@@ -153,11 +161,20 @@ export async function prepareEnrolledSessionProjectFiles(input: Readonly<{
   placement?: SessionPlacementSelectionV1;
   projectFiles?: SessionProjectFilesV1;
   executionTarget: SessionExecutionTargetV1;
+  sessionCopy?: { scope: SessionStartCopySourceV1; open(request: OpenProjectInputV1): Promise<OpenProjectResultV1> };
   /** Allocated by the destination daemon's existing managed-directory preparation. */
   targetDirectory: string;
   invokeReviewedChild?: HostReviewedChildPortV1['invoke'];
   signal?: AbortSignal;
 }>): Promise<EnrolledSessionProjectFiles> {
+  if (input.sessionCopy) {
+    const { scope, open } = input.sessionCopy;
+    const projectFiles = { kind: 'copy_once' as const, contentPolicy: scope.contentPolicy };
+    const target = await prepareSessionProjectFilesTarget({ sourceWorkspace: scope.source, executionTarget: input.executionTarget,
+      targetDirectory: input.targetDirectory, projectFiles, openSessionCopy: open, signal: input.signal });
+    return target.ok ? { ok: true, directory: target.opened.directory, workspace: target.opened.workspace, projectFiles,
+      sourceWorkspace: scope.source, projectFilesOrigin: { sourceWorkspace: scope.source, targetWorkspace: target.opened.workspace } } : target;
+  }
   if (!needsEnrolledSessionProjectFilesOpenV1(input)) return { ok: true, directory: input.targetDirectory };
   if (!input.invokeReviewedChild) return { ok: false, errorCode: 'credential_scope_denied', error: 'credential_scope_denied' };
   const open = (request: OpenProjectInputV1, role: string) => invokeReviewedProjectOpen({ request, role,

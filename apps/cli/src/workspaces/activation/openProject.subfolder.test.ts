@@ -14,7 +14,8 @@ import { createStubGitlabTransport, GITLAB_TEST_ACCOUNT, gitlabTestConfiguredIns
 import { createConnectedAccountPurposeBindingOwner } from '@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
 import { createHostScmHostingProviderRuntimeServices } from '@/scm/hostingProviders/runtimeServices';
 import tweetnacl from 'tweetnacl';
-import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { projectSessionStartCopyAdmissionInputV1 } from '@happier-dev/protocol/workspaces/workspaceSyncAdmissionV1';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
 import type { ProjectAccountRowV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
@@ -22,8 +23,10 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { createRpcCallError } from '@happier-dev/protocol/rpcErrors';
 import { computeWorkspaceSyncPolicyDigest } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { prepareWorkspaceSyncRequestV1 } from '@happier-dev/protocol/workspaces/workspaceSyncRequestRowsV1';
-import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
-import { retainRequesterWorkspaceSyncRows } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import type { MachineWorkspaceRefV1, WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import { retainRequesterWorkspaceSyncRows, retainSessionCopyDestinationRows } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { readSessionStartCopySourceV1 } from '@happier-dev/protocol/sessions/creation/sessionProjectFilesOpenV1';
+import { SessionSpawnNewInputV2Schema, projectSessionSpawnNewActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { WorkspaceSyncSourceExecutionV1Schema, WorkspaceSyncSourceRoutingV1Schema, WorkspaceSyncSourceWriterTargetRoutingV1Schema } from '@happier-dev/protocol/socketRpc';
 import { access, copyFile, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -69,7 +72,7 @@ import { createWorkspaceSyncHandoffAdapter } from '@/workspaces/sync/workspaceSy
 import { createWorkspaceSyncMutagenAdapter } from '@/workspaces/sync/workspaceSyncMutagenAdapter';
 import { deriveWorkspaceSyncRelationshipId } from '@/workspaces/sync/workspaceSyncRelationshipIdentity';
 import { createWorkspaceRootOwnershipManager } from '@/workspaces/sync/workspaceSyncRootOwnership';
-import { resolveWorkspaceSyncSeedTransfer } from '@/workspaces/sync/workspaceSyncSeedTransfer';
+import { materializeLocalWorkspaceSyncSeed, resolveWorkspaceSyncSeedTransfer } from '@/workspaces/sync/workspaceSyncSeedTransfer';
 import { createWorkspaceSyncTargetAuthority } from '@/workspaces/sync/workspaceSyncTargetAuthority';
 import { createPlainProjectAccountRefRow, createProjectAccountRowsHttpBoundary } from '@/workspaces/projectAccountRows.testkit';
 import { resolveProjectSetupAcceptedWorkspace } from '@/workspaces/projectSetup/projectSetupAcceptedWorkspace';
@@ -358,6 +361,117 @@ describe('openProject with a subfolder the repository lacks', () => {
       }
       expect(publishedBeforeDispatch).toBe(true);
     });
+
+  /** A guest's Session start that brings a folder from the guest's own computer to a shared one. */
+  async function sessionCopyFixture(restricted: boolean) {
+    const fixture = await realpath(await mkdtemp(join(tmpdir(), 'happier-session-copy-')));
+    temporaryRoots.push(fixture);
+    const [sourceRoot, targetRoot] = [join(fixture, 'source'), join(fixture, 'target')];
+    await mkdir(sourceRoot);
+    await writeFile(join(sourceRoot, 'payload.txt'), 'guest bytes');
+    const serverId = 'srv_test_home';
+    const requestId = 'guest-start';
+    const executionTarget = { serverId, machineId: 'target' };
+    const spawnInput = projectSessionSpawnNewActionInputV2(SessionSpawnNewInputV2Schema.parse({ creationKey: requestId, executionTarget,
+      directory: { kind: 'managed' }, permissionMode: 'default', agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+      sessionPlacement: { kind: 'machine', target: executionTarget, projectFiles: { kind: 'copy_once' },
+        projectFilesSource: { target: { serverId, machineId: 'source' }, directory: sourceRoot } } }));
+    const scope = readSessionStartCopySourceV1(spawnInput, requestId);
+    if (!scope) throw new Error('Expected the chosen folder');
+    const envelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId, target: { kind: 'machine', machineId: 'target' }, input: spawnInput,
+      workspaceSyncAdmission: projectSessionStartCopyAdmissionInputV1('session.spawn_new', spawnInput, requestId) });
+    const admission = (machineId: string) => ({ machineId, installationId: `${machineId}-installation`, actorAccountId: 'guest',
+      custodianAccountId: machineId === 'target' ? 'owner' : 'guest', role: machineId === 'target' ? 'use' as const : 'manage' as const, encryptionMode: 'plain' as const });
+    const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: requestId, binding: {
+      accountId: 'guest', authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'plain', serverIdentityId: serverId,
+      actionId: 'session.spawn_new', machineId: 'target', installationId: 'target-installation', custodianAccountId: 'owner', requestId,
+      requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope), target: envelope.target,
+      ...(restricted ? { restrictedTarget: true } : {}), workspaceSyncAdmission: {
+        relationshipId: deriveWorkspaceSyncRelationshipId(requestId), sourceWorkspaceRefId: scope.source.workspaceId, source: admission('source') },
+    } });
+    retainSessionCopyDestinationRows(authorization, scope.source);
+    const request = OpenProjectInputV1Schema.parse({ ...executionTarget,
+      source: { kind: 'workspace', workspaceId: scope.source.workspaceId, checkout: scope.source },
+      materialization: { kind: 'sync', targetPath: targetRoot, workspaceAction: { kind: 'copy_once', contentPolicy: scope.contentPolicy } } });
+    vi.spyOn(axios, 'post').mockImplementation(createProjectAccountRowsHttpBoundary([]));
+    vi.spyOn(axios, 'get').mockImplementation(plainAccountRead);
+    const ownerRows = await readProjectAccountRows({ serverId, selection: { kinds: ['workspace-ref', 'relationship-graph'] },
+      credentials: { token: `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`, encryption: null } });
+    const rootOwnershipManager = createWorkspaceRootOwnershipManager({ lockDirectory: join(fixture, 'locks') });
+    const target = createWorkspaceSyncTargetAuthority({ localServerId: serverId, localMachineId: 'target', localAccountId: 'owner',
+      getProjectSnapshot: () => ownerRows, refreshProjectSnapshot: async () => ownerRows,
+      callMachineRpc: async () => { throw new Error('Unexpected nested Machine RPC'); },
+      bootstrap: { rootOwnershipManager, materializationDirectory: join(fixture, 'materialization'),
+        // The transfer process is the boundary here; its bytes go through the real folder replacement.
+        materializeRemoteSeed: async ({ operationId, canonicalRoot, materializationReceiptPath, targetFence }) =>
+          await materializeLocalWorkspaceSyncSeed({ operationId, activeServerDir: fixture, sourcePath: sourceRoot, targetPath: canonicalRoot,
+            materializationReceiptPath, targetFence, workspaceTransfer: { includeIgnoredMode: 'include_selected', ignoredIncludeGlobs: [] },
+            registry: createScmBackendRegistry([]) }) } });
+    onTestFinished(() => target.releaseAllRetainedBootstraps());
+    const context = { signal: new AbortController().signal, callerAuthority: 'present_user' as const, machineAdmission: admission('target'),
+      verifyMachineAdmissionCurrent: async () => true, callerInputAuthorization: authorization, originalActionEnvelope: envelope, sessionCopyScope: scope };
+    const sourceRouting = WorkspaceSyncSourceRoutingV1Schema.parse({ v: 1, phase: 'prepare', operationId: requestId, accountServerId: serverId,
+      sourceMachineId: 'source', sourceRootPath: sourceRoot, originalActionEnvelope: envelope,
+      sourceContext: { machineAdmission: admission('source'), callerAuthority: 'present_user', workspaceWrites: 'allow' } });
+    const routing = (phase: 'preflight' | 'prepare' | 'release') => WorkspaceSyncSourceWriterTargetRoutingV1Schema.parse({ v: 1, source: sourceRouting,
+      sourceWriter: { machineId: 'source', installationId: 'source-installation' },
+      target: { v: 1, phase, operationId: requestId, accountServerId: serverId, targetMachineId: 'target', targetRootPath: targetRoot } });
+    const method = `source:${RPC_METHODS.DAEMON_WORKSPACE_SYNC_MATERIALIZE_FOR_OPEN}`;
+    const workspaceSyncSourceExecution = WorkspaceSyncSourceExecutionV1Schema.parse({ method, requestId: 'copy-call', params: request,
+      externalActionExecution: createExternalActionMachineRpcExecution({ context: { externalActionExecutionAuthorization: authorization,
+        externalActionTarget: envelope.target }, effectActionId: 'session.spawn_new', installationId: 'target-installation', method,
+        requestId: 'copy-call', params: request, workspaceSyncSourceRouting: sourceRouting, privateKey: tweetnacl.sign.keyPair().secretKey }) });
+    /** What the shared computer hands its target owner for one call from the guest's computer. */
+    const called = (copyTarget: MachineWorkspaceRefV1, phase: 'preflight' | 'prepare') => ({ ...context, workspaceSyncSourceExecution,
+      projectOpenCopyTarget: copyTarget, workspaceSyncSourceWriterTargetRouting: routing(phase) });
+    const preflight = (copyTarget: MachineWorkspaceRefV1) => target.preflightHandoffTargetReplacementHere({ v: 1, serverId, machineId: 'target',
+      operationId: requestId, targetPath: targetRoot, destinationIntent: 'materialize_from_source_workspace' }, context.signal, called(copyTarget, 'preflight'));
+    return { sourceRoot, targetRoot, serverId, requestId, scope, request, context, target, rootOwnershipManager, routing, admission, called, preflight };
+  }
+
+  it('tells the guest\'s computer which folder the Session start chose', async () => {
+    const copy = await sessionCopyFixture(true);
+    const chosen = { id: 'chosen', serverId: copy.serverId, machineId: 'target', rootPath: copy.targetRoot, createdAtMs: 1 };
+    expect((await copy.preflight(chosen)).targetWorkspace).toEqual(chosen);
+  });
+
+  it.each(['Full', 'Full with one shared Agent user', 'Restricted'] as const)('puts a guest Session\'s copied folder where that Session runs (%s)', async shared => {
+    const { targetRoot, serverId, requestId, scope, request, context, target, rootOwnershipManager, routing, admission, called,
+      preflight } = await sessionCopyFixture(shared === 'Restricted');
+    const sync = new WorkspaceSyncController({ localServerId: serverId, localMachineId: 'target', rootOwnershipManager,
+      resolveWorkspaceRef: async () => null, adapter: createWorkspaceSyncMutagenAdapter({ resolveWorkspaceRef: async () => null,
+        send: async () => { throw new Error('A remote finite Copy must not start local Mutagen'); } }),
+      lifecycle: { start: async () => undefined, stop: async () => undefined } });
+    onTestFinished(() => sync.shutdown());
+    const asked: string[] = [];
+    const opened = await openProject(request, { serverId, machineId: 'target', serverHttpBaseUrl: 'https://home.example', accountId: 'owner',
+      registry: createScmBackendRegistry([]), readCredentials: async () => null,
+      readAgentIsolation: () => ({ enabled: shared === 'Full with one shared Agent user' }),
+      workspaceSyncAdapter: createWorkspaceSyncHandoffAdapter({ sync, bootstrap: async () => { throw new Error('The guest\'s computer prepares this copy'); } }),
+      callWorkspaceSource: async ({ operationId, copyTarget }) => {
+        asked.push(operationId);
+        if (!copyTarget) throw new Error('The start did not name its folder');
+        expect((await preflight(copyTarget)).targetWorkspace).toEqual(copyTarget);
+        await target.prepareBootstrapHere({ v: 1, bootstrapOperationId: operationId, targetWorkspaceRefId: copyTarget.id, endpointRole: 'beta',
+          policyDigest: scope.contentPolicy.policyDigest, createIfMissing: true, seedRequestKey: 'a'.repeat(64), targetBootstrap: 'materialize_from_source_workspace',
+          owner: { kind: 'copy_once', operation: { v: 1, operationId, controllerMachineId: 'source', alphaWorkspaceRefId: scope.source.workspaceId,
+            betaWorkspaceRefId: copyTarget.id, contentPolicy: scope.contentPolicy } } }, context.signal,
+          called(copyTarget, 'prepare'));
+        await target.releaseBootstrapHere({ v: 1, bootstrapOperationId: operationId, targetWorkspaceRefId: copyTarget.id, reason: 'copy_committed' },
+          context.signal, { signal: context.signal, callerAuthority: 'present_user', machineAdmission: admission('source'),
+            verifyMachineAdmissionCurrent: async () => true, workspaceSyncSourceWriterTargetRouting: routing('release') });
+        return { kind: 'materialized' };
+      } }, context);
+    if (shared === 'Full') {
+      expect(opened, JSON.stringify(opened)).toMatchObject({ kind: 'opened', directory: targetRoot });
+      expect(await readFile(join(targetRoot, 'payload.txt'), 'utf8')).toBe('guest bytes');
+      expect(asked).toEqual([requestId]);
+    } else {
+      expect(opened, JSON.stringify(opened)).toMatchObject({ kind: 'refused', code: 'agent_isolation_unavailable', effectAttempted: false });
+      expect(asked).toEqual([]);
+      await expect(access(targetRoot)).rejects.toMatchObject({ code: 'ENOENT' });
+    }
+  });
 
   it('returns copied and refused paths to the Agent calling Project Open while preserving the previous strict reader', async () => {
     const directory = await realpath(await mkdtemp(join(tmpdir(), 'happier-open-worktree-summary-')));

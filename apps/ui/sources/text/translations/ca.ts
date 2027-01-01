@@ -9007,6 +9007,9 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
       workspaceFallbackName: "Espai de treball",
       sharedComputerCannotCopy: ({ source }: { source: string }) =>
         `Aquest ordinador pot iniciar la teva sessió, però no pot copiar aquest projecte des de ${source}. Tria el teu propi ordinador o inicia-la sense còpia.`,
+      copiesToOwner: ({ owner }: { owner: string }) =>
+        `Els teus fitxers es copiaran a l’ordinador de ${owner}, que els hi podrà llegir.`,
+      copiesToOwnerUnnamed: "Els teus fitxers es copiaran a l’ordinador d’una altra persona, que els hi podrà llegir.",
       sessionHeaderOnController: ({ workspace, machine }: { workspace: string; machine: string }) => `Agent a ${machine} · treballant a ${workspace}`,
       outcomeCopyOnce: ({ path, workspace, machine }: { path: string; workspace: string; machine: string }) =>
         `Copia ${path} de ${workspace} a una còpia a ${machine}; tu revises què torna`,

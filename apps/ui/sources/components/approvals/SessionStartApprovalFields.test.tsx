@@ -5,8 +5,10 @@ import { buildApprovalExecutionOriginV1 } from '@happier-dev/protocol/actions/ac
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
+import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { expandDisclosureAsync, renderScreen } from '@/dev/testkit/render/renderScreen';
+import { storage } from '@/sync/domains/state/storage';
 import { t } from '@/text';
 
 import { ActionApprovalFieldsCard } from './ActionApprovalFieldsCard';
@@ -68,6 +70,35 @@ describe('a Session start waiting for its answer', () => {
             {presentation => { shown.push(...presentation.rows); return null; }}</SessionStartApprovalFields>);
         expect(shown).toContainEqual(expect.objectContaining({ path: 'startSettings', lead: true }));
         await screen.unmount();
+    });
+
+    it.each(['Alice', '', 'a computer this App doesn’t know', 'no files'] as const)('says before the answer whose computer gets a copy of the person’s folder (%s)', async where => {
+        const known = where === 'Alice' || where === '' || where === 'no files';
+        const custodian = { accountId: 'alice', displayName: where === '' ? '' : 'Alice' };
+        const access = { resourceMode: 'plain', accessState: 'ready' } as const;
+        const before = storage.getState();
+        storage.getState().applyMachines([
+            createMachineFixture({ id: 'mine', operationProtocolCapabilities: {},
+                access: { ...access, custodian: { accountId: 'me', displayName: 'Me' }, role: 'manage' } }),
+            ...(known ? [createMachineFixture({ id: 'machine', isShared: true, accessClass: 'restricted', operationProtocolCapabilities: {},
+                access: { ...access, custodian, role: 'use' } })] : []),
+        ], true, { sourceServerId: 'home' });
+        const target = { serverId: 'home', machineId: 'machine' };
+        const request = { actionId, status: 'open' as const,
+            preview: { requesterCredentialDisclosure: { accountId: 'me', custodian, effectiveAccessClass: 'restricted' } },
+            actionArgs: getActionSpec(actionId).inputSchema.parse({ executionTarget: target, directory: { kind: 'managed' },
+                agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+                sessionPlacement: { kind: 'machine', target, projectFiles: { kind: where === 'no files' ? 'none' : 'copy_once' },
+                    ...(where === 'no files' ? {} : { projectFilesSource: { target: { ...target, machineId: 'mine' }, directory: '/mine/project' } }) } }) };
+        try {
+            const screen = await renderScreen(<ActionApprovalFieldsCard collapsed serverId="home" request={request}
+                presentation={describeApprovalActionFields(request)} />);
+            const text = screen.getTextContent();
+            const named = t('newSession.remoteWorkspaceWhere.copiesToOwner', { owner: 'Alice' });
+            const unnamed = t('newSession.remoteWorkspaceWhere.copiesToOwnerUnnamed');
+            expect([named, unnamed].filter(sentence => text.includes(sentence))).toEqual(where === 'no files' ? [] : [where === '' ? unnamed : named]);
+            await screen.unmount();
+        } finally { storage.setState(before, true); }
     });
 
     it('says when no account goes along, and says nothing when the request left that choice open', async () => {

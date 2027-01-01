@@ -190,6 +190,9 @@ export type MachineActionDirectTargetTransport = Readonly<{
   prepareRequesterCredentials?: Parameters<typeof import('@/scm/accountScope').runWithScmRequesterCredentials>[0]['prepare'];
   /** Only the installed registered owner consumes an already Home-admitted Project root. */
   openProject?: NonNullable<ActionExecutorDeps['projectsOpen']>;
+  openSessionCopy?: (input: import('@happier-dev/protocol/projects/openProjectV1').OpenProjectInputV1,
+    context: ActionExecutorContext, scope: import('@happier-dev/protocol/sessions/creation/sessionProjectFilesOpenV1').SessionStartCopySourceV1) =>
+    Promise<import('@happier-dev/protocol/projects/openProjectV1').OpenProjectResultV1>;
   workspaceSyncPreflightTarget?: NonNullable<import('@/api/machine/rpcHandlers.workspaceSync').MachineWorkspaceSyncRpcService['preflightRelationshipTarget']>;
   /** Exact installed service owner; never re-enter its receiving Machine RPC dispatcher. */
   machineServiceAction?: (request: MachineServiceActionDirectTargetInvocation) => ReturnType<NonNullable<ActionExecutorDeps['machineServiceAction']>>;

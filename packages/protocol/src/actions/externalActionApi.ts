@@ -64,7 +64,7 @@ import { WorkflowRunStartRequestV1Schema, readWorkflowFullReplayRequestV1 } from
 import { WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID } from './workflowTriggerActionIds.js';
 export { MachineNpmProfileAdmissionResponseV1Schema as ExternalActionMachineNpmProfileAdmissionResponseV1Schema } from '../machines/machineAccessV1.js';
 import { ManagedMachineRefReadV1Schema } from '../machines/managed/managedMachineV1.js';
-import { WorkspaceSyncAdmissionInputV1Schema, WorkspaceSyncAdmissionV1Schema } from '../workspaces/workspaceSyncAdmissionV1.js';
+import { WorkspaceSyncAdmissionInputV1Schema, WorkspaceSyncAdmissionV1Schema, readSessionCopyAdmissionV1 } from '../workspaces/workspaceSyncAdmissionV1.js';
 import { isProjectWorkspaceSyncOpenActionV1, isProjectWorkspaceSyncPreparationActionV1 } from './projectActionIdsV1.js';
 export { WorkspaceSyncAdmissionV1Schema, projectWorkspaceSyncAdmissionInputV1, deriveWorkspaceSyncRelationshipId,
   readWorkspaceSyncSourceAdmissionV1,
@@ -1011,6 +1011,7 @@ export const ExternalActionRequestEnvelopeV1Schema: z.ZodMiniObject<{
     brokerPress: z.ZodMiniOptional<typeof SignedBrokerPressV1Schema>;
     apiKeyPress: z.ZodMiniOptional<typeof SignedBrokerApiKeyPressV1Schema>;
     v: z.ZodMiniLiteral<1>;
+    workspaceSyncAdmission: z.ZodMiniOptional<typeof WorkspaceSyncAdmissionInputV1Schema>;
     surface: z.ZodMiniOptional<typeof ExternalActionPatSurfaceV1Schema>;
     requestId: z.ZodMiniOptional<typeof ExternalActionRequestIdV1Schema>;
     idempotencyKey: z.ZodMiniOptional<typeof AutomationManualIdempotencyKeyV1Schema>;
@@ -1034,6 +1035,7 @@ export const ExternalActionRequestEnvelopeV1Schema: z.ZodMiniObject<{
     handoffAdmission: z.ZodMiniOptional<typeof ExternalActionHandoffAdmissionV1Schema>;
 }, z.core.$strict> = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
+  workspaceSyncAdmission: z.optional(WorkspaceSyncAdmissionInputV1Schema),
   surface: z.optional(ExternalActionPatSurfaceV1Schema),
   requestId: z.optional(ExternalActionRequestIdV1Schema),
   idempotencyKey: z.optional(AutomationManualIdempotencyKeyV1Schema),
@@ -2464,7 +2466,7 @@ export const ExternalActionExecutionAuthorizationBindingV1Schema = lazyZodSchema
     && value.actionId !== SESSION_SPAWN_NEW_ACTION_ID_V1) {
     context.addIssue({ code: 'custom', path: ['gitHubAppCloneSelection'], message: 'Only Project Open and Session birth can bind an App clone.' });
   }
-  if (value.workspaceSyncAdmission && (!isProjectWorkspaceSyncOpenActionV1(value.actionId) && !isProjectWorkspaceSyncPreparationActionV1(value.actionId)
+  if (value.workspaceSyncAdmission && (!isProjectWorkspaceSyncOpenActionV1(value.actionId) && !isProjectWorkspaceSyncPreparationActionV1(value.actionId) && !readSessionCopyAdmissionV1(value)
     || value.workspaceSyncAdmission.source.actorAccountId !== value.accountId)) {
     context.addIssue({ code: 'custom', path: ['workspaceSyncAdmission'], message: 'Sync source facts belong to their admitted requester.' });
   }
@@ -2826,6 +2828,7 @@ export const ExternalActionExecutionAuthorizationV1Schema: z.ZodMiniObject<{
         signature: z.ZodMiniString<string>;
     }, z.core.$strict>>;
     requesterAccountContext: z.ZodMiniOptional<typeof SessionRequesterInstallationSealedBootstrapV1Schema>;
+    sessionProjectFilesSource: z.ZodMiniOptional<typeof SessionRequesterInstallationSealedBootstrapV1Schema>;
     providerDescribeCodec: z.ZodMiniOptional<z.ZodMiniLiteral<true>>;
     invocationTransportKey: z.ZodMiniOptional<typeof SessionRequesterInstallationSealedBootstrapV1Schema>;
     installationRecipient: z.ZodMiniOptional<typeof ExternalActionInstallationRecipientV1Schema>;
@@ -2847,6 +2850,8 @@ export const ExternalActionExecutionAuthorizationV1Schema: z.ZodMiniObject<{
   })),
   /** Private installed-key custody on this same carrier; never principal authority. */
   requesterAccountContext: z.optional(SessionRequesterInstallationSealedBootstrapV1Schema),
+  /** Opaque to the Start installation. Only the Home-admitted source can open it. */
+  sessionProjectFilesSource: z.optional(SessionRequesterInstallationSealedBootstrapV1Schema),
   /** This exact Describe uses the existing installation codec and carries no Account custody. */
   providerDescribeCodec: z.optional(z.literal(true)),
   /** Credential-free key for reopening this exact envelope on its signed installation. */
@@ -2865,6 +2870,10 @@ export const ExternalActionExecutionAuthorizationV1Schema: z.ZodMiniObject<{
 }).check(z.superRefine((value, context) => {
   if (value.installationRecipient && value.installationRecipient.installationId !== value.binding.installationId) {
     context.addIssue({ code: 'custom', path: ['installationRecipient'], message: 'Expected the admitted installation' });
+  }
+  if (value.sessionProjectFilesSource && value.sessionProjectFilesSource.installationId
+    !== readSessionCopyAdmissionV1(value.binding)?.source.installationId) {
+    context.addIssue({ code: 'custom', path: ['sessionProjectFilesSource'], message: 'Expected the admitted source installation' });
   }
   if (value.providerDescribeCodec && (!isForeignProviderDescribeBindingV1(value.binding)
     || value.requesterAccountContext?.installationId !== value.binding.installationId || value.invocationTransportKey)) {

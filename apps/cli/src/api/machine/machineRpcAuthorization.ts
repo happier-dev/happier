@@ -1,5 +1,8 @@
+import { readWorkspaceSyncAdmissionSeedProofKindV1 } from '@happier-dev/protocol/workspaces/workspaceSyncAdmissionV1';
 import { signCliMachineInstallationMessage } from '@/api/encryption/native25519';
 import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
+import { readSessionStartCopySourceV1 } from '@happier-dev/protocol/sessions/creation/sessionProjectFilesOpenV1';
+import { matchesSessionCopyMaterializationV1, readSessionCopyAdmissionV1 } from '@happier-dev/protocol/workspaces/workspaceSyncAdmissionV1';
 import { hasRestrictedProjectCopySourceV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { isRequesterOperationActionIdV1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
 import { isManagedCreatorLifecycleInvocationV1, MANAGED_ACQUIRE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
@@ -18,7 +21,7 @@ import { ExternalActionHttpErrorSchema, projectExternalActionHttpFailureV1 } fro
 import { TargetedActionRpcRequestV1Schema, listActionSpecRpcRegistrations } from '@happier-dev/protocol/actions/actionRpcTransport';
 import { WORKSPACE_SYNC_RELATIONSHIP_WRITE_ACTION_INPUT_SCHEMAS_V1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { isProjectWorkspaceSyncOpenActionV1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
-import { isWorkspaceSyncConflictResolveActionIdV1, isWorkspaceSyncRelationshipWriteActionId, readWorkspaceSyncSeedProofKindV1, SESSION_HANDOFF_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { isWorkspaceSyncConflictResolveActionIdV1, isWorkspaceSyncRelationshipWriteActionId, SESSION_HANDOFF_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import {
   RPC_ERROR_CODES,
   RPC_ERROR_MESSAGES,
@@ -28,6 +31,7 @@ import {
   resolveMachineRpcExternalActionEffectV1,
 } from '@happier-dev/protocol/machines/peer/mediation/rpc/routePolicyV1';
 import {
+  allowsGuestCheckoutOnDaemon,
   canExecuteRequesterWorkspaceOnDaemonForHost,
   canPreviewInstalledMachineEnvironmentForHost,
   isHostRequesterUnrestrictedOwner,
@@ -325,6 +329,16 @@ export function doesWorkspaceSyncSourceRootMatchRouting(
   const binding = authorization.binding;
   const context = source.sourceContext;
   const handoff = binding.handoffAdmission;
+  const sessionCopy = readSessionCopyAdmissionV1(binding);
+  if (sessionCopy) {
+    const envelope = source.originalActionEnvelope;
+    return envelope !== undefined && context?.callerAuthority === 'present_user'
+      && sameStrictJsonValue(context.machineAdmission, sessionCopy.source)
+      && !context.sessionActionOrigin && !context.callerInputConstraints
+      && source.phase === 'prepare' && source.operationId === binding.requestId && source.sourceSessionId === undefined
+      && source.accountServerId === binding.serverIdentityId && source.sourceMachineId === sessionCopy.source.machineId
+      && isExternalActionAuthorizationBoundToEnvelope(binding, { actionId: binding.actionId, machineId: binding.machineId, envelope });
+  }
   if (isWorkspaceSyncRelationshipWriteActionId(binding.actionId)) {
     const envelope = source.originalActionEnvelope;
     const constraints = 'grant' in binding
@@ -492,6 +506,25 @@ export function doesWorkspaceSyncProjectSourceRequestMatchRouting(
   source: WorkspaceSyncSourceRoutingV1,
 ): boolean {
   const input = OpenProjectInputV1Schema.safeParse(params);
+  const binding = authorization.binding;
+  const sessionCopy = readSessionCopyAdmissionV1(binding);
+  if (sessionCopy) {
+    if (!input.success || !doesWorkspaceSyncSourceRootMatchRouting(authorization, source)) return false;
+    const { machineId, serverId, materialization, source: selection } = input.data;
+    const checkout = selection.kind === 'workspace' ? selection.checkout : undefined;
+    if (machineId !== binding.machineId || serverId !== source.accountServerId || selection.kind !== 'workspace'
+      || selection.workspaceId !== sessionCopy.sourceWorkspaceRefId || !checkout || checkout.serverId !== serverId
+      || checkout.workspaceId !== selection.workspaceId || checkout.rootPath !== source.sourceRootPath
+      || (checkout.kind === 'managed'
+        ? checkout.controller.machineId !== source.sourceMachineId || checkout.controller.installationId !== sessionCopy.source.installationId
+        : checkout.machineId !== source.sourceMachineId)
+      || materialization.kind !== 'sync' || materialization.targetManaged
+      || materialization.workspaceAction.kind !== 'copy_once') return false;
+    const envelope = source.originalActionEnvelope!;
+    if (envelope.v === 2) return true; // The source opens the Account proof against this transfer before reading files.
+    const scope = readSessionStartCopySourceV1(envelope.input, binding.requestId);
+    return scope !== null && matchesSessionCopyMaterializationV1(scope, input.data);
+  }
   if (
     !isProjectWorkspaceSyncOpenActionV1(authorization.binding.actionId) ||
     !input.success ||
@@ -559,7 +592,12 @@ export function doesWorkspaceSyncSourceWriterTargetRootMatchRouting(
       && (!admission || admission.machineId === routing.target.targetMachineId
         && admission.actorAccountId === authorization.binding.accountId);
   }
-  if (isProjectWorkspaceSyncOpenActionV1(authorization.binding.actionId)) {
+  const sessionCopy = readSessionCopyAdmissionV1(authorization.binding);
+  if (sessionCopy && ((routing.target.phase !== 'preflight' && routing.target.phase !== 'prepare'
+      && routing.target.phase !== 'release') || routing.target.operationId !== routing.source.operationId
+      || routing.sourceWriter.machineId !== sessionCopy.source.machineId
+      || routing.sourceWriter.installationId !== sessionCopy.source.installationId)) return false;
+  if (sessionCopy || isProjectWorkspaceSyncOpenActionV1(authorization.binding.actionId)) {
     return (
       doesWorkspaceSyncSourceRootMatchRouting(authorization, routing.source) &&
       routing.target.targetMachineId === authorization.binding.machineId &&
@@ -644,7 +682,7 @@ export function doesWorkspaceSyncSeedRootMatchRouting(
       seed.target,
       seed.sourceWriterTarget,
     )) return false;
-  const seedProof = readWorkspaceSyncSeedProofKindV1(authorization.binding.actionId);
+  const seedProof = readWorkspaceSyncAdmissionSeedProofKindV1(authorization.binding);
   if (!seedProof) return false;
   const sourceOperationId = seed.sourceWriterTarget.source.operationId;
   if (operationId !== undefined && operationId !== sourceOperationId) {
@@ -661,10 +699,11 @@ export function doesWorkspaceSyncSeedRootMatchRouting(
   }
   if (seedProof === 'writer_target') return execution === undefined;
   return (
-    isProjectWorkspaceSyncOpenActionV1(authorization.binding.actionId) && !!execution &&
+    (isProjectWorkspaceSyncOpenActionV1(authorization.binding.actionId)
+      || readSessionCopyAdmissionV1(authorization.binding) !== undefined) && !!execution &&
     execution.method ===
       `${seed.sourceWriterTarget.sourceWriter.machineId}:${RPC_METHODS.DAEMON_WORKSPACE_SYNC_MATERIALIZE_FOR_OPEN}` &&
-    isProjectWorkspaceSyncOpenActionV1(execution.externalActionExecution.effectActionId) &&
+    execution.externalActionExecution.effectActionId === authorization.binding.actionId &&
     doesWorkspaceSyncProjectSourceExecutionMatchRoot(execution, authorization)
   );
 }
@@ -1038,7 +1077,8 @@ export async function readMachineRpcAdmissionCurrentOrThrow(
     )
       return null;
     const projectSource =
-      isProjectWorkspaceSyncOpenActionV1(originalRoot?.binding.actionId) &&
+      (isProjectWorkspaceSyncOpenActionV1(originalRoot?.binding.actionId)
+        || readSessionCopyAdmissionV1(originalRoot?.binding)) &&
       sourceRouting !== undefined;
     const finiteSource =
       sourceRouting !== undefined &&
@@ -1079,7 +1119,8 @@ export async function readMachineRpcAdmissionCurrentOrThrow(
         seed ||
         projectSource ||
         finiteSource ||
-        (writerTarget && isProjectWorkspaceSyncOpenActionV1(originalRoot?.binding.actionId))
+        (writerTarget && (isProjectWorkspaceSyncOpenActionV1(originalRoot?.binding.actionId)
+          || readSessionCopyAdmissionV1(originalRoot?.binding)))
       ) ||
         sourceReceiver?.destinationMachineId !== undefined)
     )
@@ -2291,7 +2332,8 @@ async function authorizeMachineRpcRoute(
             isProjectSource ||
             isFiniteSource ||
             (writerTargetRouting &&
-              isProjectWorkspaceSyncOpenActionV1(request.callerInputAuthorization?.binding.actionId))) &&
+              (isProjectWorkspaceSyncOpenActionV1(request.callerInputAuthorization?.binding.actionId)
+                || readSessionCopyAdmissionV1(request.callerInputAuthorization?.binding)))) &&
           request.workspaceSyncSourceExecution
             ? {
                 workspaceSyncSourceExecution:
@@ -2472,9 +2514,10 @@ async function authorizeMachineRpcRoute(
             targetWorkspaceRefId: privateRecovery.data.targetWorkspaceRefId,
           }) ?? null : null;
       const privateSyncExecution = privateSyncLookup?.kind === 'matched' ? privateSyncLookup.capture : null;
-      const restrictedProjectCopy = workspaceTargetPhase && writerTargetRouting !== undefined
-        && request.callerInputAuthorization !== undefined
-        && hasRestrictedProjectCopySourceV1(request.callerInputAuthorization.binding);
+      const copyBinding = workspaceTargetPhase && writerTargetRouting !== undefined ? request.callerInputAuthorization?.binding : undefined;
+      const sessionCopy = readSessionCopyAdmissionV1(copyBinding) !== undefined;
+      const restrictedProjectCopy = copyBinding !== undefined && (hasRestrictedProjectCopySourceV1(copyBinding)
+        || sessionCopy && copyBinding.restrictedTarget === true);
       if (privateRecovery?.success && privateSyncLookup?.kind === 'native_admitted') return authorized;
       if (privateSyncLookup?.kind === 'private_unavailable'
         || restrictedProjectCopy && !privateSyncExecution
@@ -2486,7 +2529,14 @@ async function authorizeMachineRpcRoute(
       if ((writerTargetRouting
         && !isWorkspaceSyncSourceWriterCleanupPhaseV1(writerTargetRouting.target.phase)
         || handoffRootTargetBootstrap)
-        && requiresRequesterWorkspaceCapture(context)) return requesterWorkspaceCaptureRequired();
+        && requiresRequesterWorkspaceCapture(context)) {
+        if (!sessionCopy) return requesterWorkspaceCaptureRequired();
+        // The signed start of this guest's own Session brings its one copy; the running start alone names the folder.
+        // Where guests run as their own user, only that user's private folder above may take it.
+        if (!allowsGuestCheckoutOnDaemon(machine.readAgentIsolation?.())) {
+          return { ok: false, errorCode: 'agent_isolation_unavailable', error: 'Private workspace Sync execution is unavailable' };
+        }
+      }
       if (
         !nativeManagedBindPhase &&
         (!nativeEffectOwner || nativeSyncRequester) &&

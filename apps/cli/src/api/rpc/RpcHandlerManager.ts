@@ -1,3 +1,4 @@
+import { readSessionCopyAdmissionV1 } from '@happier-dev/protocol/workspaces/workspaceSyncAdmissionV1';
 import { BACKUP_RECEIVER_SETUP_CHILDREN_V1, MACHINE_SETUP_APPLY_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { DATABASE_DESCRIBE_ACTION_ID_V1, TELEMETRY_EXCEPTION_ISSUE_TRANSITION_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
@@ -738,8 +739,10 @@ export class RpcHandlerManager {
         }
         const parsedInputAuthorization = request.callerInputAuthorization === undefined
             ? null : ExternalActionExecutionAuthorizationV1Schema.safeParse(request.callerInputAuthorization);
+        const signedSessionCopy = parsedInputAuthorization?.success
+            && readSessionCopyAdmissionV1(parsedInputAuthorization.data.binding);
         const restrictedProjectCopy = parsedInputAuthorization?.success
-            && hasRestrictedProjectCopySourceV1(parsedInputAuthorization.data.binding);
+            && (hasRestrictedProjectCopySourceV1(parsedInputAuthorization.data.binding) || !!signedSessionCopy);
         const archiveRouting = archiveProof?.externalActionExecution.deploymentChildRouting;
         // The parsed archive proof already binds the allowed phase and candidate.
         const deploymentArchiveChild = Boolean(parsedInputAuthorization?.success && archiveExecution && archiveProof?.archiveOrigin && archiveRouting
@@ -785,7 +788,7 @@ export class RpcHandlerManager {
                 || request.callerAuthority === resolveExternalActionRootInvocationAuthority(parsedInputAuthorization.data))
             && isDeepStrictEqual(request.sessionActionOrigin, parsedInputAuthorization.data.binding.sessionActionOrigin));
         const projectWriterTarget = workspaceSyncSourceWriterTargetRouting?.success
-            && parsedInputAuthorization?.success && parsedInputAuthorization.data.binding.actionId === 'projects.open';
+            && parsedInputAuthorization?.success && (parsedInputAuthorization.data.binding.actionId === 'projects.open' || !!signedSessionCopy);
         const seedInputAuthorizationMatchesRequest = !!(workspaceSyncSeedRouting?.success && parsedInputAuthorization?.success
             && (!workspaceSyncSourceExecution || workspaceSyncSourceExecution.success) && machineAdmission?.success && this.authorizeRequest
             && doesWorkspaceSyncSeedRootMatchRouting(parsedInputAuthorization.data, workspaceSyncSeedRouting.data,
@@ -1469,6 +1472,8 @@ export class RpcHandlerManager {
                         || serviceMoveChild && childFamily === 'backup_receiver_setup' && targetMethod === BACKUP_RECEIVER_SETUP_CHILDREN_V1.apply.action)
                         ? { deploymentChildExecution: workspaceSyncSourceExecution.data } : {}),
                     ...(sourcePreparation ? { verifyWorkspaceSyncPrepareCurrent: async () => !controller.signal.aborted } : {}),
+                    ...(signedSessionCopy && isProjectSource && workspaceSyncSourceRouting?.success
+                        ? { originalCopyEnvelope: workspaceSyncSourceRouting.data.originalActionEnvelope } : {}),
                     ...(machineAdmission?.success ? { receivingAdmission: machineAdmission.data } : {}),
                     signal: controller.signal }));
                 nextPhase('input_binding');
@@ -1900,7 +1905,7 @@ export class RpcHandlerManager {
             | 'callerAuthority' | 'callerInputConstraints' | 'sessionActionOrigin' | 'originalActionEnvelope'
             | 'followHostResource' | 'requesterSessionBootstrap' | 'localActionContext' | 'workspaceSyncSourceWriterTargetRouting'
             | 'retainedCheckoutTeardown' | 'sessionProjectOpenRows' | 'verifiedLocalPeer' | 'reviewedChildActionContext'
-            | 'readAnswerConsentProposal' | 'readPlanTrackerDestination'>;
+            | 'readAnswerConsentProposal' | 'readPlanTrackerDestination' | 'sessionCopyScope'>;
     }>): Promise<unknown> {
         return await this.invokeLocalHandler(method, params, this.handlers.get(this.getPrefixedMethod(method)), options);
     }
@@ -2008,6 +2013,7 @@ export class RpcHandlerManager {
                         readAnswerConsentProposal: options.rpcContext.readAnswerConsentProposal,
                         readPlanTrackerDestination: options.rpcContext.readPlanTrackerDestination,
                         originalActionEnvelope: options.rpcContext.originalActionEnvelope,
+                        sessionCopyScope: options.rpcContext.sessionCopyScope,
                         followHostResource: options.rpcContext.followHostResource,
                         requesterSessionBootstrap: options.rpcContext.requesterSessionBootstrap,
                         ...(options.rpcContext.reviewedChildActionContext ? {

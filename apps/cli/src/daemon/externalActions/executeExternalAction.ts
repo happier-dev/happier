@@ -216,6 +216,7 @@ export type PrepareExternalActionRequesterAccountContext = (input: Readonly<{
   ownExternalSessionCloudRead?: true;
   /** Private SOURCE admission rechecks the installed controller without impersonating the finite worker. */
   verifyWorkspaceSyncPrepareCurrent?: () => Promise<boolean>;
+  originalCopyEnvelope?: import('@happier-dev/protocol/actions/externalActionApi').ExternalActionRequestEnvelope;
   verifyServiceMoveChildCurrent?: () => Promise<boolean>;
   /** Already Home-admitted original child packet; a private continuation, never Action input. */
   deploymentChildExecution?: import('@happier-dev/protocol/socketRpc').WorkspaceSyncSourceExecutionV1;
@@ -2045,6 +2046,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
             || isProjectWorkerCopyInspectActionIdV1(actionId.data) || isProjectWorkerCopyRetireActionIdV1(actionId.data)
             || executionAuthorization.data.binding.deploymentChildRoot === true
             || actionId.data === 'deployments.teardown'
+            || executionAuthorization.data.sessionProjectFilesSource !== undefined
             || executionAuthorization.data.binding.workflowActionOrigin?.sessionStartLeaf !== undefined
             || isFleetVitalsSummaryChildRootV1(executionAuthorization.data.binding)
             || isReviewedMachineSetupChildRootV1(executionAuthorization.data.binding)

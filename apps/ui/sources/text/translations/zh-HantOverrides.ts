@@ -8237,6 +8237,9 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
       workspaceFallbackName: "工作區",
       sharedComputerCannotCopy: ({ source }: { source: string }) =>
         `這台電腦可以啟動你的工作階段，但無法從 ${source} 複製此專案。請選擇你自己的電腦，或不帶副本啟動。`,
+      copiesToOwner: ({ owner }: { owner: string }) =>
+        `你的檔案將複製到 ${owner} 的電腦，${owner} 可以在那裡讀取它們。`,
+      copiesToOwnerUnnamed: "你的檔案將複製到他人的電腦，其擁有者可以在那裡讀取它們。",
       sessionHeaderOnController: ({ workspace, machine }: { workspace: string; machine: string }) => `代理在 ${machine} · 在 ${workspace} 中工作`,
       outcomeCopyOnce: ({ path, workspace, machine }: { path: string; workspace: string; machine: string }) =>
         `將 ${workspace} 中的 ${path} 複製到 ${machine} 的副本；由你審核回傳的變更`,

@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import axios, { AxiosHeaders } from 'axios';
 import tweetnacl from 'tweetnacl';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { getActionSpec, listActionSpecs } from '@happier-dev/protocol/actions/actionSpecs';
@@ -57,12 +57,87 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { SessionSpawnNewActionResultV1Schema as preObservationSpawnResult } from '../../../../../packages/protocol/src/sessions/creation/testFixtures/sessionSpawnResultBeforeCommitObservation';
 import { ActionOperationGetV1ResponseSchema as predecessorOperationGet } from './testFixtures/predecessorActionOperationV1';
 import { prepareProjectOpenReceiptPersistence } from './projectOpenReceiptPersistence';
+import { readSessionStartCopySourceV1 } from '@happier-dev/protocol/sessions/creation/sessionProjectFilesOpenV1';
+import type { SessionCopySourcePermit } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 
 // Looking for an installed Agent CLI is an operating-system boundary. An unregistered probe leaves the launch to decide.
 const codexProbeNotRegistered = async () => ({ items: [],
   unavailable: [{ agentId: 'codex', reason: 'probe_failed' as const, errorCode: 'unknown-capability' }] });
 
 describe('finite host operation custody', () => {
+  it('replays a cancelled Session copy after restart without opening the source again', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'session-copy-receipt-'));
+    const layout = { directory: join(directory, 'receipts'), keyPath: join(directory, 'key'),
+      accountId: 'guest', machineId: 'source' };
+    const startRuntime = async () => createHostActionOperationRuntime({
+      serverId: 'home', machineId: 'source', resolveAccountId: async () => 'guest',
+      projectOpenReceiptPersistence: await prepareProjectOpenReceiptPersistence(layout),
+    });
+    try {
+      const target = { serverId: 'home', machineId: 'receiver' };
+      const sourcePath = join(directory, 'source.txt');
+      const scope = readSessionStartCopySourceV1({
+        executionTarget: target, directory: { kind: 'managed' }, creationKey: 'copy-created',
+        agentTarget: { kind: 'agent', identity: { pluginId: 'acme.agent', localId: 'coding' } },
+        sessionPlacement: { kind: 'machine', target, projectFiles: { kind: 'copy_once' },
+          projectFilesSource: { target: { serverId: 'home', machineId: 'source' }, directory: sourcePath } },
+      }, 'copy-request');
+      if (!scope) throw new Error('Expected the signed source scope');
+      const receivingInstallation = { machineId: 'receiver', installationId: 'destination-installation',
+        installationMlDsa65PublicKey: 'destination-verifier', installationXWingPublicKey: 'destination-seal' };
+      const { binding } = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-signed', binding: {
+        machineId: receivingInstallation.machineId, installationId: receivingInstallation.installationId,
+        target: { kind: 'machine', machineId: 'receiver' }, serverIdentityId: 'home',
+        accountId: 'guest', custodianAccountId: 'owner', authentication: { kind: 'account', tokenEpoch: 1 },
+        accountEncryptionMode: 'plain', actionId: 'session.spawn_new', requestId: 'copy-request',
+        requestEnvelopeDigest: 'a'.repeat(43), restrictedTarget: true, admittedMachineRole: 'use',
+      } });
+      // The protocol tests cover opening the seal. The operation owner consumes the resulting permit.
+      const permit = {
+        accountId: 'guest', requestId: 'copy-request', scope, receivingInstallation,
+        provenRequest: { request: { kind: 'session_start_copy_source', binding, scope, receivingInstallation } },
+      } satisfies SessionCopySourcePermit;
+      const abort = new AbortController();
+      const entered = createDeferred<void>();
+      let reads = 0;
+      const execute = async (signal: AbortSignal) => {
+        reads++;
+        await readFile(sourcePath);
+        const cancelled = new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
+        entered.resolve();
+        await cancelled;
+        return { kind: 'refused' as const, code: 'cancelled' };
+      };
+      await writeFile(sourcePath, 'first version');
+      const runtime = await startRuntime();
+      const copy = { permit, targetPath: join(directory, 'target'), signal: abort.signal, execute };
+      const pending = runtime.observeSessionCopySource(copy);
+      // A failure before admission must finish the test instead of waiting for a source read.
+      await Promise.race([entered.promise, pending]);
+      abort.abort();
+      expect(await pending).toMatchObject({ kind: 'refused', code: 'cancelled' });
+      await writeFile(sourcePath, 'second version');
+      const restarted = await startRuntime();
+      expect(await restarted.observeSessionCopySource({
+        ...copy, signal: new AbortController().signal,
+        execute: async () => { reads++; return { kind: 'materialized' }; },
+      })).toMatchObject({ kind: 'refused', code: 'cancelled' });
+      expect(reads).toBe(1);
+
+      // The computer stopped while it was reading: nobody knows what arrived, so the repeat doesn't say refused.
+      const halfway = createDeferred<void>();
+      const half = { ...copy, permit: { ...permit, requestId: 'copy-half' }, signal: new AbortController().signal };
+      void restarted.observeSessionCopySource({ ...half,
+        execute: async () => { reads++; halfway.resolve(); return await new Promise(() => {}); } });
+      await halfway.promise;
+      expect(await (await startRuntime()).observeSessionCopySource({ ...half,
+        execute: async () => { reads++; return { kind: 'materialized' }; } })).toMatchObject({ kind: 'outcomeUnknown' });
+      expect(reads).toBe(2);
+    } finally {
+      await rm(directory, { force: true, recursive: true });
+    }
+  });
+
   it.each(['agent', 'mcp'] as const)('returns the typed Spawn settlement to the %s caller', async surface => {
     const runtime = createHostActionOperationRuntime({
       serverId: 'home', machineId: 'guest', resolveAccountId: async () => 'requester',

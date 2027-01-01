@@ -1,3 +1,4 @@
+import { projectSessionCopySourceWorkspace, readSessionCopySourcePermit } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { readWorkspaceTransferUnsupportedMessage } from '@/scm/workspace/workspaceTransferErrors';
 import { readProjectCloneSource } from './readProjectCloneSource';
 import { runWithWorkspaceSource } from '@/workspaces/source/workspaceSource';
@@ -161,8 +162,8 @@ async function resolveProjectRequester(runtime: ProjectOpenRuntime, context: Rpc
   };
   const admission = context.machineAdmission!;
   const signedAuthorization = context.callerInputAuthorization;
-  if (signedAuthorization && readRestrictedProjectCopySourceSeal(signedAuthorization)) {
-    return { rows: { authorization: signedAuthorization, effectActionId: 'projects.open',
+  if (signedAuthorization && (context.sessionCopyScope || readRestrictedProjectCopySourceSeal(signedAuthorization))) {
+    return { rows: { authorization: signedAuthorization, effectActionId: signedAuthorization.binding.actionId,
       serverId: signedAuthorization.binding.serverIdentityId, signal: context.signal },
       credentials: null, restrictedCopy: true };
   }
@@ -301,7 +302,8 @@ export async function openProject(input: OpenProjectInputV1, runtime: ProjectOpe
   try {
     context.signal.throwIfAborted();
     if (!await context.verifyMachineAdmissionCurrent()) return refused('machine_access_denied');
-    const restrictedCopy = Boolean(readRestrictedProjectCopySourceSeal(context.callerInputAuthorization));
+    const sessionCopy = context.sessionCopyScope;
+    const restrictedCopy = Boolean(sessionCopy || readRestrictedProjectCopySourceSeal(context.callerInputAuthorization));
     if (restrictedCopy && (input.source.kind !== 'workspace' || input.materialization.kind !== 'sync'
       || input.materialization.workspaceAction.kind !== 'copy_once' || input.materialization.targetManaged)) return refused('invalid_materialization');
     if (input.materialization.kind === 'sync' && input.materialization.targetManaged) {
@@ -400,6 +402,10 @@ export async function openProject(input: OpenProjectInputV1, runtime: ProjectOpe
     if (admittedIdentity.kind === 'unknown') return refused(admittedIdentity.reason);
     const agentCheckout = await resolveAgentCheckout(input, runtime, admittedIdentity, context.signal);
     const agentCheckoutIdentity = agentCheckout?.identity;
+    // A Restricted guest's files always go to that guest's own user. On a Full computer they follow the user the Session runs as.
+    const daemonSessionCopy = sessionCopy !== undefined && !agentCheckout;
+    if (daemonSessionCopy && (context.callerInputAuthorization?.binding.restrictedTarget
+      || !isRequesterOwnWorkPlacedOnDaemonForHost(admittedIdentity, runtime.readAgentIsolation))) return refused('agent_isolation_unavailable');
     if (agentCheckout) input = agentCheckout.input;
     const executionIdentity = agentCheckoutIdentity ?? admittedIdentity;
     // Placement decides where a checkout runs; SCM custody decides whose Git sign-in it uses.
@@ -409,9 +415,9 @@ export async function openProject(input: OpenProjectInputV1, runtime: ProjectOpe
     // Where the owner turned isolation off, a guest's own Project opens on the daemon like their Agent runs.
     const ownWorkOnDaemon = !agentCheckoutIdentity
       && isRequesterOwnWorkPlacedOnDaemonForHost(executionIdentity, runtime.readAgentIsolation);
-    const daemonCopyRoot = requester.restrictedCopy && ownWorkOnDaemon
+    const daemonCopyRoot = requester.restrictedCopy && !daemonSessionCopy && ownWorkOnDaemon
       ? normalize(projectCheckoutParentPath(resolveMachineRpcWorkingDirectory())) : undefined;
-    const usesOwnerRoot = !requester.restrictedCopy && !agentCheckoutIdentity && (isHostRequesterUnrestrictedOwner(executionIdentity)
+    const usesOwnerRoot = (!requester.restrictedCopy || daemonSessionCopy) && !agentCheckoutIdentity && (isHostRequesterUnrestrictedOwner(executionIdentity)
       || ownWorkOnDaemon
       || selectedFolder !== undefined && input.materialization.kind === 'attach'
         && executionIdentity.requester.accountId === admission.custodianAccountId);
@@ -435,9 +441,11 @@ export async function openProject(input: OpenProjectInputV1, runtime: ProjectOpe
         selector = admitted.selector; ref = admitted.ref; subdir = admitted.subdir;
         sourceProvenance = { sourceId: input.source.id, revision: admitted.sourceRevision };
       }
-      const deviceSnapshot = readWorkspaceSyncOpenDeviceSnapshot(input, requester.rows.authorization, runtime.serverId);
+      const deviceSnapshot = sessionCopy ? undefined
+        : readWorkspaceSyncOpenDeviceSnapshot(input, requester.rows.authorization, runtime.serverId);
       let snapshot = deviceSnapshot ?? await readProjectAccountRows({ ...requester.rows,
-        selection: { kinds: input.materialization.kind === 'sync' ? ['workspace-ref', 'relationship-graph'] : ['workspace-ref'] } });
+        selection: { kinds: input.materialization.kind === 'sync' && !sessionCopy
+          ? ['workspace-ref', 'relationship-graph'] : ['workspace-ref'] } });
       let sourceDirectory: string | undefined;
       let sourceRootPath: string | undefined;
       let sourceMachineId = runtime.machineId;
@@ -464,7 +472,7 @@ export async function openProject(input: OpenProjectInputV1, runtime: ProjectOpe
         if (source.kind !== 'resolved') return refused('workspace_unavailable');
         if (isManagedWorkspaceRefV2(source.ref)) {
           if (input.materialization.kind !== 'sync' || !['copy_once', 'create_relationship'].includes(input.materialization.workspaceAction.kind)
-            || privateSync || source.ref.controller.machineId !== runtime.machineId) {
+            || !sessionCopy && (privateSync || source.ref.controller.machineId !== runtime.machineId)) {
             return refused('workspace_managed_target_required');
           }
           managedCopySource = source.ref;
@@ -572,6 +580,7 @@ export async function openProject(input: OpenProjectInputV1, runtime: ProjectOpe
         let syncSourceWorkspaceRefId = sourceWorkspaceRefId;
         let syncSourceRootPath = sourceRootPath;
         let syncTarget = target;
+        if (sessionCopy && managedCopySource) admittedSyncSource = managedCopySource;
         if (!managedCopySource && (action.kind === 'copy_once' || action.kind === 'create_relationship')) {
           const mappingPurpose = requester.rows.authorization ? 'admitted_mapping' as const : 'physical_sync' as const;
           // Reuse the already-read receiving Machine facts; only fetch a distinct remote source under admitted mapping.
@@ -780,7 +789,7 @@ export async function openProject(input: OpenProjectInputV1, runtime: ProjectOpe
         const sourceMaterialization = await (requester.rows.authorization
           ? runtime.callWorkspaceSource!({ machineId: remoteSyncSource, operationId: sync!.request.operationId,
             sourceWorkspace: admittedSyncSource!, request: input,
-            ...(copy && deviceSnapshot && (requester.restrictedCopy || requester.rows.authorization.requesterAccountProjection?.projectRequestRows)
+            ...(copy && (sessionCopy || deviceSnapshot && (requester.restrictedCopy || requester.rows.authorization.requesterAccountProjection?.projectRequestRows))
               ? { copyTarget: publishedPreDispatch } : {}),
             context: { ...context, callerInputAuthorization: requester.rows.authorization } })
           : callExactMachineRpc({
@@ -1036,7 +1045,8 @@ export async function materializeProjectSyncOnSource(input: OpenProjectInputV1, 
   const admission = context?.machineAdmission;
   const routing = context?.workspaceSyncSourceRouting;
   const originalRoot = context?.callerInputAuthorization;
-  if (routing && originalRoot?.binding.actionId === 'projects.open') {
+  const sessionCopyPermit = readSessionCopySourcePermit(originalRoot);
+  if (routing && originalRoot && (originalRoot.binding.actionId === 'projects.open' || sessionCopyPermit)) {
     // Home has admitted the installed chosen child's original packet. This
     // physical writer owns only its qualified source root; the chosen target
     // retains its own namespace and authority through the existing adapter.
@@ -1051,10 +1061,12 @@ export async function materializeProjectSyncOnSource(input: OpenProjectInputV1, 
     try {
       context.signal.throwIfAborted();
       const selected = input.source.checkout;
+      const sessionSource = sessionCopyPermit && projectSessionCopySourceWorkspace(sessionCopyPermit.scope.source);
       const copyFacts = await materializeWorkspaceSyncForOpen(runtime.workspaceSyncAdapter, { operationId: routing.operationId,
         accountServerId: runtime.serverId, action: input.materialization.workspaceAction,
         sourceMachineId: routing.sourceMachineId, sourceRootPath: routing.sourceRootPath,
         ...(selected ? { sourceWorkspaceRefId: selected.workspaceId } : {}), targetMachineId: input.machineId,
+        ...(sessionSource && isManagedWorkspaceRefV2(sessionSource) ? { managedCopySource: sessionSource } : {}),
         ...(input.materialization.targetManaged ? { targetManaged: input.materialization.targetManaged } : {}),
         targetRootPath: input.materialization.targetPath, signal: context.signal,
         onEffectsIssued: () => { issued = true; },

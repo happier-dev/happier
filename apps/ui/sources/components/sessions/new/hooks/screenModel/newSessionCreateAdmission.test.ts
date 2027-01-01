@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 
-import { resolveNewSessionAgentSettingsRequirement, resolveNewSessionAttachmentsRequirement, resolveNewSessionCreateAdmission, resolveNewSessionCredentialDefaultsRequirement, resolveNewSessionInitialAccessRequirement, resolveNewSessionProjectFilesRequirement, resolveNewSessionTargetRequirement } from './newSessionCreateAdmission';
+import { resolveNewSessionAgentSettingsRequirement, resolveNewSessionAttachmentsRequirement, resolveNewSessionCreateAdmission, resolveNewSessionCredentialDefaultsRequirement, resolveNewSessionInitialAccessRequirement, resolveNewSessionProjectFilesRequirement, resolveNewSessionTargetRequirement, readSealedCopySourceMode } from './newSessionCreateAdmission';
 
 describe('resolveNewSessionCreateAdmission', () => {
     it('explains the first blocking requirement and advances the reason as it becomes ready', () => {
@@ -28,10 +28,14 @@ describe('resolveNewSessionProjectFilesRequirement', () => {
         ? { access: { custodian: { accountId, displayName: accountId }, role: 'use' as const, resourceMode: 'plain' as const, accessState: 'ready' as const } } : {}) });
     const laptop = machine('laptop');
     const studio = machine('studio', 'owner');
+    const restricted = { ...studio, accessClass: 'restricted' as const };
+    const sealing = { ...laptop, operationProtocolCapabilities: {}, access: { custodian: { accountId: 'member', displayName: 'member' },
+        role: 'manage' as const, resourceMode: 'plain' as const, accessState: 'ready' as const } };
     const from = (source: string) => ({ target: { serverId: 'home', machineId: source }, directory: '/work/app' });
     const copyOnce = { kind: 'copy_once' as const };
     const refusal = { ready: false, reason, wrapText: true };
     const ready = { ready: true, reason: null };
+    const copies = { ...ready, copiesToOwner: true };
 
     it.each([
         ['a member copies from their own computer to a shared one', 'member', studio, laptop, { projectFiles: copyOnce, projectFilesSource: from('laptop') }, refusal],
@@ -41,11 +45,27 @@ describe('resolveNewSessionProjectFilesRequirement', () => {
         ['a member copies between two of their own computers', 'member', machine('desktop', 'member'), laptop, { projectFiles: copyOnce, projectFilesSource: from('laptop') }, ready],
         ['both computers belong to the same other person', 'member', studio, machine('rack', 'owner'), { projectFiles: copyOnce, projectFilesSource: from('rack') }, ready],
         ['a member starts in a folder of the shared computer', 'member', studio, studio, { projectFiles: copyOnce, projectFilesSource: from('studio') }, ready],
-        ['the source computer has not arrived yet', 'member', studio, null, { projectFiles: copyOnce, projectFilesSource: from('laptop') }, ready],
+        ['the source computer is not in the list, so the start names who can read the files', 'member', studio, null, { projectFiles: copyOnce, projectFilesSource: from('laptop') }, copies],
+        ['the owner copies from a computer that is not in the list', 'owner', studio, null, { projectFiles: copyOnce, projectFilesSource: from('laptop') }, ready],
         ['a member starts without a copy', 'member', studio, null, {}, ready],
+        ['a member copies once to a shared computer that keeps guests apart', 'member', restricted, sealing, { projectFiles: copyOnce, projectFilesSource: from('laptop') }, copies],
+        ['a member copies once to a shared Full computer', 'member', { ...studio, accessClass: 'full' as const, operationProtocolCapabilities: {} }, sealing,
+            { projectFiles: copyOnce, projectFilesSource: from('laptop') }, copies],
+        ['a member copies once to a shared Full computer that still runs 0.2', 'member', { ...studio, accessClass: 'full' as const }, sealing,
+            { projectFiles: copyOnce, projectFilesSource: from('laptop') }, refusal],
+        ['an encrypted member copies once to a shared encrypted computer', 'member',
+            { ...restricted, access: { ...restricted.access!, resourceMode: 'e2ee' as const } }, { ...sealing, access: { ...sealing.access, resourceMode: 'e2ee' as const } },
+            { projectFiles: copyOnce, projectFilesSource: from('laptop') }, copies],
+        ['an encrypted member copies once to a shared computer that is not encrypted', 'member', restricted,
+            { ...sealing, access: { ...sealing.access, resourceMode: 'e2ee' as const } }, { projectFiles: copyOnce, projectFilesSource: from('laptop') }, refusal],
+        ['a member keeps that copy in sync', 'member', restricted, sealing,
+            { projectFiles: { kind: 'sync' as const, mode: 'keep_synced' as const }, projectFilesSource: from('laptop') }, refusal],
+        ['a member copies there from a computer that still runs 0.2', 'member', restricted, { ...sealing, operationProtocolCapabilities: null },
+            { projectFiles: copyOnce, projectFilesSource: from('laptop') }, refusal],
         ['a member chose no folder', 'member', studio, laptop, { projectFiles: { kind: 'none' as const }, projectFilesSource: from('laptop') }, ready],
     ])('%s', (_case, accountId, target, source, files, expected) => {
-        expect(resolveNewSessionProjectFilesRequirement({ accountId, target, sourceCustodianAccountId: source === null ? null : source.access?.custodian.accountId, reason,
+        expect(resolveNewSessionProjectFilesRequirement({ accountId, target, reason,
+            sourceCustodianAccountId: source === null ? null : source.access?.custodian.accountId, sealedCopySourceMode: readSealedCopySourceMode(source),
             placement: { kind: 'machine', target: { serverId: 'home', machineId: target.id }, ...files } })).toEqual(expected);
     });
 });

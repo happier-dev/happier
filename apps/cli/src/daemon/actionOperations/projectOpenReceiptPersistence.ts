@@ -20,6 +20,7 @@ import { ensureProtectedLocalStateDirectorySync, ensureProtectedLocalStateFileSy
 import { writeJsonAtomicSync } from '@/utils/fs/writeJsonAtomicSync';
 import { logger } from '@/ui/logger';
 import { DeploymentTokenOperationOriginSchema } from './actionOperationTypes';
+import { SESSION_PROJECT_FILES_COPY_SOURCE_ACTION_ID } from './sessionProjectFilesCopySourceActionIds';
 
 const ReceiptSchema = z.strictObject({
     version: z.literal(1), snapshot: ActionOperationSnapshotV1Schema, inputIdentity: z.string(),
@@ -35,7 +36,7 @@ const ReceiptSchema = z.strictObject({
 const ReceiptReadSchema = createStoredReadSchema(ReceiptSchema);
 const EnvelopeReadSchema = createStoredReadSchema(z.strictObject({ version: z.literal(1), ciphertext: z.string() }));
 export type RetainedProjectOpenReceipt = Readonly<z.infer<typeof ReceiptSchema>>;
-type ActionOperationReceiptKind = 'ordinary' | 'setup-restart' | 'combined-setup' | 'project-starter';
+type ActionOperationReceiptKind = 'ordinary' | 'setup-restart' | 'combined-setup' | 'project-starter' | 'session-copy-source';
 
 /** Only the operation store decides lifecycle and retention; this is its disk adapter.
  * The historical module name and encryption purpose preserve existing Open receipts. */
@@ -78,11 +79,12 @@ export function resolveActionOperationReceiptKind(actionId: string | undefined,
     }
     if (metadata?.setupRestartResult) return isSetupUserServiceRestartAction(actionId) ? 'setup-restart' : undefined;
     if (actionId === PROJECT_STARTER_CREATE_ACTION_ID_V1) return 'project-starter';
+    if (actionId === SESSION_PROJECT_FILES_COPY_SOURCE_ACTION_ID) return 'session-copy-source';
     return requiresActionOperationReceiptPersistence(actionId) ? 'ordinary' : undefined;
 }
 
 export function requiresActionOperationReceiptPersistence(actionId: string | undefined): boolean {
-    return actionId === PROJECT_STARTER_CREATE_ACTION_ID_V1 || actionId === PROJECT_PREPARE_ACTION_ID_V1
+    return actionId === SESSION_PROJECT_FILES_COPY_SOURCE_ACTION_ID || actionId === PROJECT_STARTER_CREATE_ACTION_ID_V1 || actionId === PROJECT_PREPARE_ACTION_ID_V1
         || actionId === SESSION_HANDOFF_ACTION_ID_V1
         || isProjectWorkspaceSyncOpenActionV1(actionId)
         || actionId === MACHINE_REACHABILITY_CONFIGURE_ACTION_ID_V1
@@ -97,7 +99,7 @@ export async function prepareProjectOpenReceiptPersistence(input: Readonly<{
     ensureProtectedLocalStateDirectorySync(input.directory, { authority: 'owned' });
     const directory = join(input.directory, partition);
     ensureProtectedLocalStateDirectorySync(directory, { authority: 'owned' });
-    const retained = readdirSync(directory).filter(name => /^(?:(?:setup-restart|combined-setup|project-starter)-)?[a-f0-9]{64}\.json$/.test(name)).map(name => {
+    const retained = readdirSync(directory).filter(name => /^(?:(?:setup-restart|combined-setup|project-starter|session-copy-source)-)?[a-f0-9]{64}\.json$/.test(name)).map(name => {
         const envelope = EnvelopeReadSchema.parse(JSON.parse(readProtectedLocalStateFileSync(join(directory, name))));
         const receipt = ReceiptReadSchema.parse(storage.openJson({ purpose: 'project_open_receipt', ciphertext: envelope.ciphertext }));
         // The partition belongs to the installed custodian. A shared Machine's

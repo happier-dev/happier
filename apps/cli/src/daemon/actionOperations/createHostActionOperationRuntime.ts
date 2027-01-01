@@ -1,3 +1,8 @@
+import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
+import { createHash } from 'node:crypto';
+import { SESSION_PROJECT_FILES_COPY_SOURCE_ACTION_ID } from './sessionProjectFilesCopySourceActionIds';
+import type { SessionCopySourcePermit } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { ProjectOpenSyncMaterializationResultV1Schema, type ProjectOpenSyncMaterializationResultV1 } from '@happier-dev/protocol/projects/openProjectV1';
 import { BROWSER_VIEW_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
 import { ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema, isProjectCheckoutRemovalActionIdV1, isSessionSpawnNewActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { PROJECT_STARTER_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/projectStartersActionIdsV1';
@@ -186,6 +191,12 @@ export type HostActionOperationRuntime = Readonly<{
   runner: ActionOperationRunner;
   handlers: ActionOperationRpcHandlers;
   observeExecution: (request: HostActionExecutionRequest) => Promise<ActionExecuteResult>;
+  observeSessionCopySource(input: Readonly<{
+    permit: SessionCopySourcePermit;
+    targetPath: string;
+    signal: AbortSignal;
+    execute(signal: AbortSignal): Promise<ProjectOpenSyncMaterializationResultV1>;
+  }>): Promise<ProjectOpenSyncMaterializationResultV1>;
   observeSignedSessionStart(binding: ExternalActionExecutionAuthorizationBindingV1, signal?: AbortSignal): Promise<ActionExecuteResult | null>;
   runActionOperation: (request: HostActionOperationRequest) => Promise<ActionExecuteResult>;
   observePluginExecution: (request: HostPluginActionExecutionRequest) => Promise<ActionExecuteResult>;
@@ -639,6 +650,36 @@ export function createHostActionOperationRuntime(deps: Readonly<{
     };
   };
 
+  const observeSessionCopySource: HostActionOperationRuntime['observeSessionCopySource'] = async ({ permit, targetPath, signal, execute }) => {
+    const actionId = SESSION_PROJECT_FILES_COPY_SOURCE_ACTION_ID;
+    const scope = { accountId: permit.accountId, machineId: deps.machineId };
+    const observed = await runner.observe({
+      actionId, scope, requestId: permit.requestId,
+      input: createHash('sha256').update(createCanonicalJsonSigningInput([permit.provenRequest.request, targetPath])).digest('base64url'),
+      response: 'terminal',
+      action: { actionId, title: 'Copy once', operation: {
+        version: 1, visibility: 'activity', progress: 'indeterminate', presentation: { onStart: 'activity' },
+      } },
+      execute: async operation => {
+        const lifetime = AbortSignal.any([operation.signal, signal]);
+        if (lifetime.aborted) return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
+        const result = await execute(lifetime);
+        if (lifetime.aborted && result.kind !== 'materialized') return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
+        if (result.kind === 'materialized') return { ok: true, result: { kind: 'materialized' as const,
+          ...(result.copyCleanupFailure ? { copyCleanupFailure: result.copyCleanupFailure } : {}) } };
+        return { ok: false, errorCode: result.kind === 'refused' ? result.code : 'indeterminate',
+          error: result.kind === 'refused' ? result.message ?? result.code : 'indeterminate',
+          ...(result.failureCause ? { failureCause: result.failureCause } : {}) };
+      },
+    });
+    if (observed.ok) return ProjectOpenSyncMaterializationResultV1Schema.parse(observed.result);
+    if (observed.errorCode === 'indeterminate' || observed.errorCode === 'action_outcome_unknown') return { kind: 'outcomeUnknown',
+      ...(observed.failureCause ? { failureCause: observed.failureCause } : {}) };
+    return { kind: 'refused', code: observed.errorCode ?? 'project_open_unavailable',
+      ...(observed.error === undefined ? {} : { message: observed.error }),
+      ...(observed.failureCause ? { failureCause: observed.failureCause } : {}) };
+  };
+
   const observePluginExecution = async (request: HostPluginActionExecutionRequest): Promise<ActionExecuteResult> => {
     const scope = await resolveObservedScope(request.rpcContext, request.sessionId);
     if (!scope) {
@@ -722,7 +763,7 @@ export function createHostActionOperationRuntime(deps: Readonly<{
     return await runner.decideSetupReview(scope, id, workspace, phase, decision);
   };
   const activity: LiveWorkProducerV1 = Object.freeze({ read: store.readLiveWork, subscribe: store.subscribe });
-  return Object.freeze({ store, runner, handlers, observeExecution, runActionOperation, observePluginExecution, attachOwner, activity,
+  return Object.freeze({ store, runner, handlers, observeExecution, observeSessionCopySource, runActionOperation, observePluginExecution, attachOwner, activity,
     preparePendingDeploymentObservation,
     async observeSignedSessionStart(binding: ExternalActionExecutionAuthorizationBindingV1, signal?: AbortSignal) {
       if (!isSessionSpawnNewActionIdV1(binding.actionId) || binding.machineId !== deps.machineId) return null;

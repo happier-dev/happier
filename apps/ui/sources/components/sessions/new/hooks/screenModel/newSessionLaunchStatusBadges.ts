@@ -14,6 +14,8 @@ type NewSessionLaunchStatusParams = Readonly<{
     stopping?: boolean;
     disabledReason?: string | null;
     disabledReasonWraps?: boolean;
+    /** What this start does that the person should know before it; it never holds the start up. */
+    note?: string | null;
     /** The chosen agent cannot start on the chosen machine: that cause leads the line, with its own actions. */
     agentStartBlock?: (AgentSessionStartBlockLine & { wrapText?: boolean }) | null;
     requesterDisclosure?: RequesterDisclosureModel;
@@ -36,6 +38,8 @@ export type NewSessionLaunchStatusLine = Readonly<{
 
 export type NewSessionLaunchStatus = Readonly<{
     line: NewSessionLaunchStatusLine | null;
+    /** Said before Start: quiet on a line of its own, or under what the line already says. */
+    note?: string;
     /** Right-aligned badges keep only facts with their own detail (the requester disclosure). */
     badges: ReadonlyArray<AgentInputStatusBadge>;
 }>;
@@ -52,8 +56,9 @@ export function buildNewSessionLaunchStatus(params: NewSessionLaunchStatusParams
         return { line: params.stopping || params.launchPresentation && params.launchPresentation !== 'none'
             ? null : { kind: 'starting', text: params.startingText }, badges };
     }
+    const note = params.note ? { note: params.note } : {};
     // One cause, one line: the agent's own start block (with its actions) says why the launch is disabled.
-    if (params.agentStartBlock) return { line: { kind: 'blocked', ...params.agentStartBlock }, badges };
+    if (params.agentStartBlock) return { line: { kind: 'blocked', ...params.agentStartBlock }, badges, ...note };
     return { line: params.disabledReason ? { kind: 'blocked', text: params.disabledReason,
-        ...(params.disabledReasonWraps ? { wrapText: true } : {}) } : null, badges };
+        ...(params.disabledReasonWraps ? { wrapText: true } : {}) } : null, badges, ...note };
 }

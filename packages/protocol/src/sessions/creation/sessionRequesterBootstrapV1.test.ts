@@ -24,6 +24,8 @@ import type { ActionsSettingsV1 } from '../../actions/actionSettings.js';
 import { admitPresentUserConfirmationV1, recordPresentUserApprovalV1 } from '../../actions/executor/approvalReview.js';
 import { createHostReviewedChildPortV1 } from '../../actions/executor/deploymentRoleChild.js';
 import { SessionPlacementSelectionV1Schema } from './sessionPlacementSelectionV1.js';
+import { readSessionStartCopySourceV1 } from './sessionProjectFilesOpenV1.js';
+import { deriveWorkspaceSyncRelationshipId } from '../../workspaces/workspaceSyncRelationshipIdentity.js';
 import { deriveSessionCreationTagV1, SessionCreationKeyV1Schema } from './sessionCreationIdentityV1.js';
 import { WorkspaceSyncSourceWriterTargetRoutingV1Schema } from '../../rpc/socket.js';
 import { WorkspaceSyncCommittedCopyTargetV1Schema } from '../control/handoff/workspaceSyncCommittedCopyV1.js';
@@ -324,6 +326,61 @@ describe('requester bootstrap installation confidentiality', () => {
     } else {
       expect(opened.provenRequest.proof).toBeUndefined();
     }
+  });
+
+  it.each(['plain', 'e2ee'] as const)('opens a Session copy only at its source (%s)', mode => {
+    const source = installationKeyPairFixture();
+    const receiver = installationKeyPairFixture();
+    const target = { serverId: 'home', machineId: 'receiver' };
+    const sourceRoute = { machineId: 'source', installationId: 'source-installation' };
+    const receivingInstallation = { machineId: target.machineId, ...installationRecipientAnswerFixture(receiver, 'receiver-installation') };
+    const start = { ...request.input, executionTarget: target, directory: { kind: 'path', path: '/owner/path' },
+      sessionPlacement: { kind: 'machine', target, projectFiles: { kind: 'copy_once' },
+        projectFilesSource: { target: { serverId: target.serverId, machineId: sourceRoute.machineId }, directory: '/guest/source' } } };
+    const scope = readSessionStartCopySourceV1(start, 'copy');
+    if (!scope) throw new Error('Expected the authored source scope');
+    const originalEnvelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: 'copy',
+      target: { kind: 'machine', machineId: target.machineId }, input: start,
+      workspaceSyncAdmission: { sourceMachineId: sourceRoute.machineId, sourceWorkspaceRefId: scope.source.workspaceId } });
+    const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-signed', binding: {
+      accountId: 'guest', custodianAccountId: 'owner', authentication: { kind: 'account', tokenEpoch: 1 },
+      serverIdentityId: target.serverId, machineId: target.machineId, installationId: receivingInstallation.installationId,
+      accountEncryptionMode: mode, actionId: 'session.spawn_new', requestId: 'copy', restrictedTarget: true,
+      requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(originalEnvelope), target: originalEnvelope.target,
+      workspaceSyncAdmission: { relationshipId: deriveWorkspaceSyncRelationshipId('copy'), sourceWorkspaceRefId: scope.source.workspaceId,
+        source: { ...sourceRoute, actorAccountId: 'guest', custodianAccountId: 'guest', role: 'manage', encryptionMode: mode } },
+    } });
+    const contentRoot = tweetnacl.randomBytes(32);
+    const seal = bootstrap.sealSessionStartCopySourceV1({ authorization, scope, receivingInstallation,
+      receiver: { ...installationRecipientFixture(receiver, receivingInstallation.installationId),
+        executorKeyPin: { machineId: target.machineId, ...installationKeyFingerprintsFixture(receiver.publicKey) } },
+      source: { ...sourceRoute, ...installationRecipientFixture(source, sourceRoute.installationId),
+        executorKeyPin: { machineId: sourceRoute.machineId, ...installationKeyFingerprintsFixture(source.publicKey) } },
+      randomBytes: tweetnacl.randomBytes, ...(mode === 'e2ee' ? { accountProofKeys: { contentRoot } } : {}) });
+    const open = { ...sourceRoute, serverIdentityId: target.serverId, authorization, seal,
+      installationXWing: installationXWingFixture(source.secretKey), receivingInstallation,
+      ...(mode === 'plain' ? { originalEnvelope } : {}) };
+    const opened = bootstrap.openSessionStartCopySourceV1(open);
+    expect(opened).toMatchObject({ accountId: 'guest', requestId: 'copy', scope, receivingInstallation });
+    if (!opened) throw new Error('Expected the sealed copier');
+    expect(JSON.stringify(opened)).not.toContain('/owner/path');
+    if (mode === 'e2ee') {
+      expect(verifyRequesterAccountKeyProofV1({ ...opened.provenRequest, accepts: { contentRoot } })).toBe(true);
+    } else {
+      expect(opened.provenRequest.proof).toBeUndefined();
+      expect(bootstrap.openSessionStartCopySourceV1({ ...open, originalEnvelope: { ...originalEnvelope,
+        input: { ...start, sessionPlacement: { ...start.sessionPlacement, projectFilesSource: {
+          ...start.sessionPlacement.projectFilesSource, directory: '/guest/another-folder',
+        } } },
+      } })).toBeNull();
+    }
+    expect(bootstrap.openSessionStartCopySourceV1({ ...open, authorization: { ...authorization, binding: {
+      ...authorization.binding, requestId: 'other-start',
+    } } })).toBeNull();
+    expect(bootstrap.openSessionStartCopySourceV1({ ...open, receivingInstallation: { ...receivingInstallation,
+      ...installationRecipientAnswerFixture(installationKeyPairFixture(), receivingInstallation.installationId),
+    } })).toBeNull();
+    expect(bootstrap.openSessionStartCopySourceV1({ ...open, installationXWing: installationXWingFixture(receiver.secretKey) })).toBeNull();
   });
 
   it('opens teardown data only for the signed retained copy and recipient installation', () => {

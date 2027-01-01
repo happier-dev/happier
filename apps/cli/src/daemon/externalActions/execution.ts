@@ -1960,6 +1960,15 @@ resolveServerFeaturesSnapshot?: () =>
                     ...(ingress?.machineAdmission ? { machineAdmission: ingress.machineAdmission,
                       verifyMachineAdmissionCurrent: ingress.verifyMachineAdmissionCurrent } : {}) } });
                 },
+                openSessionCopy: async (input, context, scope) => {
+                  const ingress = resolveRequesterIngress(context);
+                  if (!ingress?.machineAdmission || !ingress.verifyMachineAdmissionCurrent)
+                    return { kind: 'refused', code: 'machine_admission_required' };
+                  return apiMachineForSessions.callProjectOpen({ input, sessionCopy: scope,
+                    rpcContext: { ...ingress, callerInputAuthorization: context.externalActionExecutionAuthorization },
+                    context: { ...context, machineAdmission: ingress.machineAdmission,
+                      verifyMachineAdmissionCurrent: ingress.verifyMachineAdmissionCurrent } });
+                },
                 openProject: async (input, context) => {
                   const ingress = resolveRequesterIngress(context);
                   if (!ingress?.machineAdmission || !ingress.verifyMachineAdmissionCurrent) {

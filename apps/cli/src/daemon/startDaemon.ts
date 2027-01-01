@@ -1,3 +1,4 @@
+import { readSessionCopyAdmissionV1 } from '@happier-dev/protocol/workspaces/workspaceSyncAdmissionV1';
 import { createDaemonRuntimeActionExecutor } from '@/daemon/runtimeActionExecutor';
 import { readOwnAccountXWingPublicKey } from '@/api/encryption/resourceDataKey';
 import { projectSessionHostHomeFeatures } from '@/features/sessionHostHomeFeatures';
@@ -5103,7 +5104,8 @@ export async function startDaemon(
               callWorkspaceSeedExport: async (descriptor, ingress) => {
                 const client = apiMachineForSessions;
                 const binding = ingress.callerInputAuthorization?.binding;
-                const restrictedCopy = binding !== undefined && hasRestrictedProjectCopySourceV1(binding);
+                const restrictedCopy = binding !== undefined && (hasRestrictedProjectCopySourceV1(binding)
+                  || readSessionCopyAdmissionV1(binding) !== undefined);
                 if (restrictedCopy && !client?.hasActiveRestrictedProjectCopy(ingress.callerInputAuthorization)) {
                   throw Object.assign(new Error('Workspace seed authority is unavailable'), { code: 'peer_unavailable' });
                 }

@@ -330,6 +330,7 @@ export type MachineRpcHandlerDeps = Readonly<{
     attachOwner?: import('@/daemon/actionOperations/createHostActionOperationRuntime').HostActionOperationRuntime['attachOwner'];
     handlers: ActionOperationRpcHandlers;
     observeExecution: HostActionOperationRuntime['observeExecution'];
+    observeSessionCopySource?: HostActionOperationRuntime['observeSessionCopySource'];
     decideSetupReview: HostActionOperationRuntime['decideSetupReview'];
     waitForProjectTerminalAttachment?: HostActionOperationRuntime['waitForProjectTerminalAttachment'];
     retireProjectFiniteOperations?: HostActionOperationRuntime['retireProjectFiniteOperations'];
@@ -585,6 +586,7 @@ function registerMachineRpcHandlersOnce(params: Readonly<{
     serverId: params.deps?.currentServerId ?? configuration.activeServerId,
     machineId: params.deps?.currentMachineId ?? '',
     ...(params.deps?.actionOperations ? { observeExecution: params.deps.actionOperations.observeExecution } : {}),
+    ...(params.deps?.actionOperations ? { observeSessionCopySource: params.deps.actionOperations.observeSessionCopySource } : {}),
     ...(params.deps?.projectOpen ? { runtime: params.deps.projectOpen } : {}),
     ...(params.deps?.requesterSessionRuntime ? { requesterSessionRuntime: params.deps.requesterSessionRuntime } : {}),
     ...(params.deps?.requesterBootstrapBoundary ? { requesterBootstrapBoundary: params.deps.requesterBootstrapBoundary } : {}),

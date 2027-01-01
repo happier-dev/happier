@@ -2,6 +2,9 @@ import { computeMachineInstallationKeyFingerprintsV1 } from '@happier-dev/protoc
 import { BROWSER_AUTOMATION_SECRET_FILL_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
 import { isInstallationKeyPinnedV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import type { RunBrowserSecretFillRequestV1 } from '@happier-dev/protocol/browser/automation/v1';
+import { readSessionStartCopySourceV1 } from '@happier-dev/protocol/sessions/creation/sessionProjectFilesOpenV1';
+import { projectSessionStartCopyAdmissionInputV1, readSessionCopyAdmissionV1 } from '@happier-dev/protocol/workspaces/workspaceSyncAdmissionV1';
+import { sealSessionStartCopySourceV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import type { DatabaseWorktreeTargetV1 } from '@happier-dev/protocol/databases/databaseTargetIdentityV1';
 import { LocalServiceActionRequestV1Schema, LocalServiceActionResultV1Schema } from '@happier-dev/protocol/local/services/actions/v1';
 import { readSessionSpawnConfigurationSource } from '@happier-dev/protocol/actions/executor/sessionSpawn';
@@ -2696,6 +2699,19 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
     try {
     if (sealedParticipantLaunch && !material) return failure('discussion_participant_launch_unavailable');
     if (custody && !codecMaterial && !plainDeploymentRead && (custody.accountMode === 'e2ee') !== Boolean(material)) return failure('content_unavailable');
+    const copyScope = binding.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && foreignGuest && custody?.accessClass !== undefined
+        && params.authority !== 'account_automation' && !params.movesSession && !params.copiesSession
+        && !params.reviewedChild && !params.managedContinuation && !params.pluginInvocation
+        ? readSessionStartCopySourceV1(input, binding.requestId) : null;
+    const sourceMachineId = copyScope && resolveWorkspaceSyncExecutionMachineIdV1(copyScope.source);
+    const copySource = sourceMachineId ? await readPublishedMachineAtHome(account, sourceMachineId, params.signal) : undefined;
+    const copyTarget = copySource && receivingMachineId && custody?.accessClass === 'full'
+        ? await readPublishedMachineAtHome(account, receivingMachineId, params.signal) : undefined;
+    // 0.2 publishes no operation capabilities and cannot carry or open the sealed copy. A Restricted computer is never 0.2.
+    const sessionStartCopy = copyScope && (custody?.accessClass === 'restricted' || copyTarget?.operationProtocolCapabilities)
+        && copySource?.operationProtocolCapabilities && !copySource.managedMachineRef
+        && copySource.access?.role === 'manage' && copySource.access.custodian.accountId === account.accountId
+        ? copyScope : undefined;
     const publicOperands = { ...operands, ...(sessionSpawnAdmission ? { sessionSpawnAdmission } : {}),
         ...(params.pluginInvocation ? { pluginInvocation: params.pluginInvocation } : {}) };
     const sessionSpawnFirstInputCreationTag = spawnInput && account.credentialAuthorityKind === 'account'
@@ -2807,7 +2823,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 }
             }
             sealed = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
-                binding, material, writePolicy: accountCrypto?.writePolicy ?? 'invocation', randomBytes: getRandomBytes, input,
+                binding, material, ...(sessionStartCopy ? { sessionStartCopy: true as const } : {}), writePolicy: accountCrypto?.writePolicy ?? 'invocation', randomBytes: getRandomBytes, input,
                 ...publicOperands, ...(sessionSpawnFirstInputCreationTag ? { sessionSpawnFirstInputCreationTag } : {}),
                 ...(invocationContent ? { invocationContent } : {}),
                 ...(sealedParticipantLaunch ? { reservedDiscussionParticipantLaunch: sealedParticipantLaunch } : {}),
@@ -2817,6 +2833,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             throw error;
         }
     } else sealed = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: binding.requestId, target: binding.target, input, ...publicOperands,
+        ...(sessionStartCopy ? { workspaceSyncAdmission: projectSessionStartCopyAdmissionInputV1(binding.actionId, input, binding.requestId)! } : {}),
         ...(!encryptedRestrictedSpawn && (restrictedStartValues || helperLoans) ? { startValues: { ...restrictedStartValues,
             ...(helperLoans ? { ...helperLoans.startValues, accountMode: 'plain' as const } : {}) } } : {}),
         ...(custody?.accountMode === 'plain' && (runManagedDefaults ?? plainWorkflowSignIns?.managedDefaults)
@@ -3977,6 +3994,28 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             );
             if (wakeDisclosure && wake?.target.controller) {
                 tellRequesterMachineUseOnce(account, binding.serverIdentityId, wake.target.controller.machineId);
+            }
+        }
+        if (sessionStartCopy && copySource) {
+            const admitted = readSessionCopyAdmissionV1(root);
+            if (!admitted || admitted.source.machineId !== sourceMachineId) return failure('admission_unavailable');
+            try {
+                const receiver = await readRecipient();
+                const source = await loadMachineRowRecipientV1(copySource);
+                if (!receiver || !source || source.installationId !== admitted.source.installationId) return failure('admission_unavailable');
+                const encrypted = root.accountEncryptionMode === 'e2ee';
+                const sourcePin = encrypted ? await readOwnSignInExecutorKeyPin(account, admitted.source.machineId, params.signal, copySource) : undefined;
+                const seal = sealSessionStartCopySourceV1({ authorization: executionAuthorization, scope: sessionStartCopy,
+                    receivingInstallation: { machineId: root.machineId, installationId: root.installationId,
+                        installationMlDsa65PublicKey: encodeBase64(receiver.installationMlDsa65PublicKey, 'base64url'),
+                        installationXWingPublicKey: encodeBase64(receiver.installationXWing.publicKey, 'base64url') },
+                    receiver: { ...receiver, executorKeyPin: encrypted ? readOpenedExecutorKeyPin(account, root.machineId) : undefined },
+                    source: { ...source, ...admitted.source, executorKeyPin: sourcePin },
+                    ...(encrypted ? { accountProofKeys: resolveAccountProofKeys(account.credentials) } : {}), randomBytes: getRandomBytes });
+                executionAuthorization = { ...executionAuthorization, sessionProjectFilesSource: seal };
+            } catch (error) {
+                if (params.signal?.aborted || isActionAccountScopeChangedError(error)) throw error;
+                return parseActionExecuteFailure(error) ?? failure('requester_account_material_unavailable');
             }
         }
         // Relay only the admitted envelope and authorization. Mint-only operands have already

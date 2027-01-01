@@ -1,3 +1,6 @@
+import { readPublishedMachineRow } from '@/api/machine/readPublishedMachineRow';
+import { readSessionCopyAdmissionV1, matchesSessionCopyMaterializationV1 } from '@happier-dev/protocol/workspaces/workspaceSyncAdmissionV1';
+import { retainSessionCopySourcePermit } from './requesterAccountActionContext';
 import { SESSION_MODEL_SET_ACTION_ID_V1, SESSION_PERMISSION_MODE_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { WorkspaceSyncRequestRowsV1 } from '@happier-dev/protocol/workspaces/workspaceSyncRequestRowsV1';
@@ -74,7 +77,7 @@ import { admitAccountWritePolicy, type AccountScopedCryptoMaterial,
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { readReviewedMachineRpcChildFamilyV1 } from '@happier-dev/protocol/machines/peer/mediation/rpc/reviewedChildFamilyV1';
 import { hasRestrictedProjectCopySourceV1, isOwnWorkspaceSyncProjectOpenV1, isReviewedChildRecipientPurposeV1, isWorkspaceSyncPreparationRoot,
-  openRestrictedProjectCopySourceV1, readTelemetryEnvironmentContentV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+  openRestrictedProjectCopySourceV1, openSessionStartCopySourceV1, readTelemetryEnvironmentContentV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { isProjectWorkspaceSyncOpenActionV1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import { readRequesterWorkspaceSyncRows, retainRequesterWorkspaceSyncRows, retainRestrictedProjectCopySourceRecipient, settleRequesterActionCleanup } from './requesterAccountActionContext';
 import { isPlainDeploymentReadInvocationTransportV1, isReviewedMachineSetupCodecV1, readRequesterAccountContextTargetOwnerAccountIdV1, sealExternalActionRequesterAccountContextV1,
@@ -1899,6 +1902,7 @@ type PrepareRequesterAccountActionContextInput = Readonly<{
   authorization: ExternalActionExecutionAuthorizationV1;
   deploymentChildExecution?: import('@happier-dev/protocol/socketRpc').WorkspaceSyncSourceExecutionV1;
   receivingAdmission?: ReceivingMachineAdmission;
+  originalCopyEnvelope?: import('@happier-dev/protocol/actions/externalActionApi').ExternalActionRequestEnvelope;
   requesterSessionCustodyServerId?: string;
   approvedAskReplay?: true;
   purpose: ExternalActionRequesterAccountContextPurposeV1;
@@ -2005,6 +2009,36 @@ async function prepareRequesterAccountActionContextWithCustody(
       ? 'requester_preparation_custody' : 'requester_preparation_currentness');
     if (sessionRequester && !await sessionRequester.isCurrent()) return refused('requester_session_currentness');
     const binding = root.data.binding;
+    if (preparation && readSessionCopyAdmissionV1(binding)) {
+      const { ownCredentials } = input;
+      const seal = root.data.sessionProjectFilesSource;
+      if (!seal || !receivingAdmission || !requesterIsOwner || !ownCredentials) return refused('requester_workspace_preparation_root');
+      const receiver = await runWithServerHttpBaseUrl(input.serverHttpBaseUrl,
+        () => readPublishedMachineRow(binding.machineId, ownCredentials, { signal: input.signal }));
+      const { installationId, installationMlDsa65PublicKey, installationXWingPublicKey } = receiver ?? {};
+      if (!installationId || !installationMlDsa65PublicKey || !installationXWingPublicKey) {
+        return refused('requester_workspace_preparation_recipient');
+      }
+      const opened = await withInstallationXWing(input, installationXWing => openSessionStartCopySourceV1({
+        ...input, authorization: root.data, seal, installationXWing, originalEnvelope: input.originalCopyEnvelope,
+        receivingInstallation: { machineId: binding.machineId, installationId, installationMlDsa65PublicKey, installationXWingPublicKey },
+      }));
+      if (!opened || !matchesSessionCopyMaterializationV1(opened.scope, preparation.request)) {
+        return refused('requester_workspace_preparation_root');
+      }
+      if (binding.accountEncryptionMode === 'e2ee') await requireProjectOpenSourceAccountKeyProof(input, opened.provenRequest);
+      else if (binding.accountEncryptionMode === 'plain') await admitCliReportedAccountMode('plain', ownCredentials);
+      else return refused('requester_workspace_preparation_root');
+      if (input.isCustodyCurrent && !await input.isCurrent()) return refused('requester_preparation_currentness');
+      const { requesterAccountContext: _targetBox, ...authorization } = root.data;
+      retainSessionCopySourcePermit(authorization, opened);
+      return {
+        authorization,
+        executor: { execute: async () => ({ ok: false, errorCode: 'target_unavailable', error: 'target_unavailable', effectAttempted: false }) },
+        ...(binding.accountEncryptionMode === 'e2ee' ? { accountKeyProofChecked: true } : {}),
+        dispose: async () => {},
+      };
+    }
     if (preparation && hasRestrictedProjectCopySourceV1(binding)) {
       const { ownCredentials } = input;
       if (!receivingAdmission || !requesterIsOwner || !ownCredentials) return refused('requester_workspace_preparation_root');

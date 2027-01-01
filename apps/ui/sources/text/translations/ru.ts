@@ -9283,6 +9283,9 @@ export const ru: TranslationStructure = {
       workspaceFallbackName: "Рабочая среда",
       sharedComputerCannotCopy: ({ source }: { source: string }) =>
         `Этот компьютер может запустить вашу сессию, но не может скопировать этот проект с ${source}. Выберите свой компьютер или начните без копии.`,
+      copiesToOwner: ({ owner }: { owner: string }) =>
+        `Ваши файлы будут скопированы на компьютер, владелец которого — ${owner}. Владелец сможет их там прочитать.`,
+      copiesToOwnerUnnamed: "Ваши файлы будут скопированы на чужой компьютер. Владелец сможет их там прочитать.",
       sessionHeaderOnController: ({ workspace, machine }: { workspace: string; machine: string }) => `Агент на ${machine} · работает в ${workspace}`,
       outcomeCopyOnce: ({ path, workspace, machine }: { path: string; workspace: string; machine: string }) =>
         `Копирует ${path} из ${workspace} в копию на ${machine}; вы проверяете, что вернуть`,
