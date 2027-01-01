@@ -6,6 +6,7 @@ import {
 import { WorkspaceProvider } from './WorkspaceProvider';
 import { WorkspaceLocalChromeContext, WorkspaceShellWillHostRoutesContext } from './WorkspaceRouteHostingContext';
 import { useWorkspacePresentation } from './useWorkspaceShellEnabled';
+import { isLinkQuestionRoute } from './workspacePageOverlayRoutes';
 import { useOptionalWorkspaceNavigation, type WorkspaceNavigationContextValue } from './WorkspaceNavigationContext';
 import { useStorage, useActiveServerAccountScope, useActiveServerAccountScopeLifetime, useIsDataReady } from '@/sync/domains/state/storage';
 import { resolveDesktopWindowContext } from '@/desktop/window/isDesktopAuxiliaryWindowContext';
@@ -39,7 +40,7 @@ export function WorkspaceAppShellProvider(props: Readonly<{ children: React.Reac
     const [hadWorkspace, setHadWorkspace] = React.useState(hasWorkspace);
     // Give the live public route its credential-publication layout before the workspace
     // takes its place. The route can then capture the outgoing workflow at its own commit.
-    const presentation = hadWorkspace || requestedPresentation === 'entry' ? requestedPresentation : null;
+    const committedPresentation = hadWorkspace || requestedPresentation === 'entry' ? requestedPresentation : null;
     React.useLayoutEffect(() => { setHadWorkspace(hasWorkspace); }, [hasWorkspace]);
     const accountScope = useActiveServerAccountScope();
     const dataReady = useIsDataReady();
@@ -49,6 +50,11 @@ export function WorkspaceAppShellProvider(props: Readonly<{ children: React.Reac
     const prepaintedAccount = React.useRef<(Pick<NonNullable<ReturnType<typeof readLocalAccountPresentation>>, 'target' | 'profileScope'>
         & Readonly<{ catalog: readonly CompactAppDestination[] }>) | null>(null);
     const pathname = useCurrentRoutePathname();
+    const accountWithdrawn = (accountLifetime !== null && !accountLifetime.isCurrent())
+        || (!ready && admittedLifetime.current !== undefined && admittedLifetime.current !== accountLifetime);
+    // A link's question isn't the withdrawn Account's content: it stays, on its own, until the next catalog is admitted.
+    const presentation = accountWithdrawn && committedPresentation !== null && isLinkQuestionRoute({ pathname, platformOs: Platform.OS })
+        ? 'entry' : committedPresentation;
     const routeSegments = useCurrentRouteSegments();
     const requestedHome = useActiveServerSnapshot();
     const localPresentation = React.useSyncExternalStore(
@@ -195,8 +201,7 @@ export function WorkspaceAppShellProvider(props: Readonly<{ children: React.Reac
     // The saved view waits for its Account; a public page is the live one and its links work.
     const shownScope = publicPage ? null : displayScope;
     const inputPending = shownScope !== null || refused;
-    if (!restoring && !inputPending && !publicPage && (presentation !== 'entry' && ((accountLifetime && !accountLifetime.isCurrent())
-        || (!ready && admittedLifetime.current !== undefined && admittedLifetime.current !== accountLifetime)))) return null;
+    if (!restoring && !inputPending && !publicPage && presentation !== 'entry' && accountWithdrawn) return null;
     if (!restoring && resolveDesktopWindowContext().role === 'secondary') {
         return <AppWindowWorkspace catalog={catalog} browserRecord={props.browserWindow}>{props.children}</AppWindowWorkspace>;
     }

@@ -212,6 +212,12 @@ it('keeps a link’s question mounted while Home opens under it and while anothe
             expect(storage.getState().profileScope?.accountId).toBe('link-second-home');
             expect(overHome()).toBe(true);
         });
+        // Signing in on the page itself refreshes the open Home: its Account goes before its data does.
+        await act(async () => { publishAppliedActiveServerRuntimeAvailability(false); });
+        expect(storage.getState().isDataReady).toBe(true);
+        expect(overHome()).toBe(false);
+        await act(async () => { publishAppliedActiveServerRuntimeAvailability(true); });
+        await vi.waitFor(() => expect(overHome()).toBe(true));
         expect(events).toEqual(['asked']);
     } finally {
         await screen.unmount();

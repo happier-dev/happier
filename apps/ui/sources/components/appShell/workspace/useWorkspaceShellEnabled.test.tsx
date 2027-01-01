@@ -1,3 +1,4 @@
+import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { renderHook, standardCleanup } from '@/dev/testkit';
 
@@ -19,6 +20,14 @@ vi.mock('react-native', async () => {
 const { useWorkspacePresentation, useWorkspaceShellEnabled } = await import('./useWorkspaceShellEnabled');
 const { storage } = await import('@/sync/domains/state/storage');
 const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
+const { publishAppliedActiveServerRuntimeAvailability, publishAppliedActiveServerSnapshot } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
+
+function openHome() {
+    const snapshot = getActiveServerSnapshot();
+    storage.getState().activateProfileScope({ serverId: snapshot.serverId, accountId: 'link-account' });
+    publishAppliedActiveServerSnapshot(snapshot);
+    storage.setState({ isDataReady: true });
+}
 
 afterEach(() => {
     standardCleanup();
@@ -65,8 +74,13 @@ describe('workspace route presentation owner', () => {
     it.each(['/join/invitation', '/share/public-link', '/terminal/connect'])(
         'opens the workspace under %s once its Home is ready', async pathname => {
             boundary.pathname = pathname;
-            storage.setState({ isDataReady: true });
+            openHome();
             const hook = await renderHook(useWorkspacePresentation);
+            expect(hook.getCurrent()).toBe('shell');
+
+            await act(async () => { publishAppliedActiveServerRuntimeAvailability(false); });
+            expect(hook.getCurrent()).toBe('entry');
+            await act(async () => { publishAppliedActiveServerRuntimeAvailability(true); });
             expect(hook.getCurrent()).toBe('shell');
 
             boundary.width = 390;
@@ -79,7 +93,7 @@ describe('workspace route presentation owner', () => {
         });
 
     it('keeps a link question on its own page when its Home did not open, and other public pages always', async () => {
-        storage.setState({ isDataReady: true });
+        openHome();
         boundary.pathname = '/restore/manual';
         const hook = await renderHook(useWorkspacePresentation);
         expect(hook.getCurrent()).toBe('entry');

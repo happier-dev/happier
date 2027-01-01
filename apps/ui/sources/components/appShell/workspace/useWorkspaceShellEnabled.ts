@@ -6,7 +6,7 @@ import { resolveDesktopWindowContext } from '@/desktop/window/isDesktopAuxiliary
 import { isTerminalConnectWebPathname } from '@/utils/path/terminalConnectUrl';
 import { isPublicRouteForUnauthenticated, readProtectedSignInDestinationParam } from '@/auth/routing/authRouting';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
-import { useIsDataReady, useStorage } from '@/sync/domains/state/storage';
+import { useActiveServerAccountScopeLifetime, useIsDataReady, useStorage } from '@/sync/domains/state/storage';
 import { selectHomeAdmission } from '@/sync/runtime/connectivity/homeAdmissionReadiness';
 import { matchWorkspaceDestinationRoute } from './workspaceRoutes';
 import { isLinkQuestionRoute } from './workspacePageOverlayRoutes';
@@ -21,7 +21,8 @@ export function useWorkspaceShellEnabled(): boolean {
  * the open-tab set while the phone's stack keeps navigation), or nowhere (signed out, the activity
  * overlay, this device's Homes page while its Home didn't open). Standalone authenticated public web pages retain only route entry, so their explicit
  * destination goes through the workspace before its chrome appears. A link's question is such a page only until its
- * Home is ready; from then on it stands over that Home.
+ * Home is ready; from then on it stands over that Home. While that Home's Account is replaced or refreshed, which a
+ * sign-in on the page itself does, it is a page of its own again, so the page and its running arrival stay mounted.
  */
 function selectWebWorkspaceBypass(pathname: string): boolean {
     return selectWebPublicPage(pathname) && !matchWorkspaceDestinationRoute(pathname);
@@ -58,6 +59,7 @@ export function useWorkspacePresentation(): 'shell' | 'destination' | 'phone' | 
     const publicPage = useCurrentRoutePathnameSelector(selectWebPublicPage);
     const linkQuestion = useCurrentRoutePathnameSelector(selectLinkQuestion);
     const dataReady = useIsDataReady();
+    const accountLifetime = useActiveServerAccountScopeLifetime();
     const requestedHome = useActiveServerSnapshot();
     // A Home that didn't open can't host this device's Homes page, where its connection is changed or it is removed.
     const homeDidNotOpen = useStorage(state => {
@@ -68,7 +70,7 @@ export function useWorkspacePresentation(): 'shell' | 'destination' | 'phone' | 
     const windowContext = resolveDesktopWindowContext();
     if (!auth.isAuthenticated || windowContext.role === 'presenter') return null;
     if (windowContext.role === 'secondary') return windowContext.chrome === 'destination' ? 'destination' : 'shell';
-    if (bypass && !(linkQuestion && dataReady && !homeDidNotOpen)) return 'entry';
+    if (bypass && !(linkQuestion && dataReady && accountLifetime?.isCurrent() && !homeDidNotOpen)) return 'entry';
     if (homeDidNotOpen) return null;
     return isTablet ? 'shell' : 'phone';
 }
