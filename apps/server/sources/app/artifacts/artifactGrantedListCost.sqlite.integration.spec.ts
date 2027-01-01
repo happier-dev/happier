@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { describe, expect, it, vi } from 'vitest';
 import * as privacyKit from 'privacy-kit';
 import type { Prisma } from '@prisma/client';
@@ -233,4 +234,81 @@ describe(`shared Artifact list page cost (${provider})`, () => {
             await harness.close();
         }
     }, 600_000);
+});
+
+
+describe('owned Artifact list page cost (SQLite)', () => {
+    it.skipIf(provider !== 'sqlite')('seeks to a middle cursor without sorting all eligible owned rows', async () => {
+        const harness = await createLightSqliteHarness({ tempDirPrefix: 'owned-artifact-list-cost-', initAuth: false });
+        const writer = new DatabaseSync(harness.dbPath);
+        const prepare = DatabaseSync.prototype.prepare;
+        const observed: Array<{ rows: number; steps: number; plan: string[] }> = [];
+        const spy = vi.spyOn(DatabaseSync.prototype, 'prepare').mockImplementation(function (this: DatabaseSync, sql) {
+            const statement = prepare.call(this, sql);
+            if (!/^SELECT\b/i.test(sql.trim()) || !sql.includes('`main`.`Artifact`') || !/ORDER BY/i.test(sql)) return statement;
+            const all = statement.all.bind(statement);
+            statement.all = (...args: SQLInputValue[] | [Record<string, SQLInputValue>, ...SQLInputValue[]]) => {
+                const rows = Reflect.apply(all, statement, args) as ReturnType<typeof statement.all>;
+                const stat: unknown = Reflect.get(statement, 'stat');
+                const steps: unknown = typeof stat === 'function' ? Reflect.apply(stat, statement, ['vmStep']) : 0;
+                const explain = prepare.call(writer, 'EXPLAIN QUERY PLAN ' + sql);
+                const plan = (Reflect.apply(explain.all, explain, args) as ReturnType<typeof explain.all>)
+                    .map(row => String(row.detail));
+                observed.push({ rows: rows.length, steps: typeof steps === 'number' ? steps : 0, plan });
+                return rows;
+            };
+            return statement;
+        });
+        try {
+            const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+            const insert = writer.prepare(`INSERT INTO Artifact
+                (id, accountId, kind, header, body, dataEncryptionKey, headerVersion, bodyVersion, createdAt, updatedAt)
+                VALUES (?, ?, ?, ?, ?, ?, 1, 1, ?, ?)`);
+            const kind = 'cost.owned.v1';
+            const header = bytes({ kind });
+            const body = bytes({ body: 'fixture' });
+            const key = privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER);
+            const put = (id: string, at: number) => insert.run(id, owner.id, kind, header, body, key, at, at);
+            const growAccount = (from: number, to: number) => {
+                writer.exec('BEGIN');
+                for (let i = from; i < to; i++) {
+                    put(`new-${i}`, 101_000 + i);
+                    put(`old-${i}`, 99_000 - i);
+                }
+                writer.exec('COMMIT');
+                writer.exec('ANALYZE');
+            };
+            put('same-time-z', 100_002);
+            put('same-time-m', 100_002);
+            put('same-time-a', 100_002);
+            put('older', 100_001);
+            const readPage = async () => {
+                observed.length = 0;
+                const page = await listArtifactHeaderPageForCaller({ actorAccountId: owner.id,
+                    cursor: { updatedAt: new Date(100_002), id: 'same-time-m' }, limit: 2 });
+                expect(page.items.map(row => row.id)).toEqual(['same-time-a', 'older']);
+                expect(observed.length).toBeGreaterThan(0);
+                return {
+                    rows: observed.reduce((total, statement) => total + statement.rows, 0),
+                    steps: observed.reduce((total, statement) => total + statement.steps, 0),
+                    plan: observed.flatMap(statement => statement.plan),
+                };
+            };
+            growAccount(0, 1298);
+            const small = await readPage();
+            growAccount(1298, 39_998);
+            const large = await readPage();
+            expect(large.rows).toBe(small.rows);
+            expect(large.steps).toBe(small.steps);
+            for (const page of [small, large]) {
+                expect(page.plan).toEqual(expect.arrayContaining([expect.stringMatching(/Artifact_accountId_updatedAt_idx.*accountId=\?.*updatedAt[<=>]/)]));
+                expect(page.plan).not.toContain('MULTI-INDEX OR');
+                expect(page.plan).not.toContain('USE TEMP B-TREE FOR ORDER BY');
+            }
+        } finally {
+            spy.mockRestore();
+            writer.close();
+            await harness.close();
+        }
+    });
 });

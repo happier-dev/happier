@@ -1449,7 +1449,7 @@ function artifactApprovalSelectionWhere(input: Readonly<{ approvalStates?: reado
 function artifactListFixedBindings(input: Parameters<typeof listArtifactHeadersForCallerInTx>[1]): number {
     // Access/lifecycle/recipient/keyset/LIMIT operands, at most one page of
     // merged received positions, then the optional selectors.
-    return 4 + 5 + 4 + 3 + 2 + input.limit + (input.ownerAccountId === undefined ? 0 : 1) + (input.audience === 'received' ? 1 : 0)
+    return 4 + 5 + 4 + 4 + 2 + input.limit + (input.ownerAccountId === undefined ? 0 : 1) + (input.audience === 'received' ? 1 : 0)
         + Number(input.sharedFolderId !== undefined) + (input.kind === undefined || input.kind === null ? 0 : 2)
         + (input.browserListed ? browserNonListedStoredKinds.length + browserNonListedNoticePrefixes.length : 0)
         + (input.approvalStates === undefined ? 0
@@ -1725,10 +1725,17 @@ async function listArtifactHeaderSelectionInTx(tx: Tx, input: Parameters<typeof 
             ...(input.ownerAccountId === undefined ? {} : { accountId: input.ownerAccountId }) };
         const conditions: Prisma.ArtifactWhereInput[] = [
             ...(input.audience === 'received' ? [receivedArtifactOwnerWhere(input.actorAccountId)] : []),
-            ...(input.unclassified ? [] : artifactApprovalSelectionWhere(input)), ...(cursor ? [{ OR: [
-                { updatedAt: { lt: cursor.updatedAt } },
-                { updatedAt: cursor.updatedAt, id: { lt: cursor.id } },
-            ] }] : [])];
+            ...(input.unclassified ? [] : artifactApprovalSelectionWhere(input)),
+            ...(cursor ? [{
+                // Give an ordered index scan a starting position. The disjunction
+                // still decides which IDs at the cursor timestamp are eligible.
+                updatedAt: { lte: cursor.updatedAt },
+                OR: [
+                    { updatedAt: { lt: cursor.updatedAt } },
+                    { updatedAt: cursor.updatedAt, id: { lt: cursor.id } },
+                ],
+            }] : []),
+        ];
         const scope = await readArtifactCandidatePageScopeInTx(tx, access, where, conditions, input.limit,
             positionSelection === undefined ? undefined : artifactPositionSelectionSql(input, cursor, positionSelection));
         if (scope === null) break;
