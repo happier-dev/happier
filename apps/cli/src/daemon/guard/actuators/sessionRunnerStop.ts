@@ -5,12 +5,15 @@ import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accou
 import { getActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { fetchSessionById } from '@/session/transport/http/sessionsHttp';
 import type { StoredCredentials } from '@/persistence';
-import type { AccountSettings } from '@happier-dev/protocol';
+import type { AccountSettings, ExactSessionTurnEndMutationV1 } from '@happier-dev/protocol';
 import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { logger } from '@/ui/logger';
 import { isCustodianTrackedSession } from '../../sessionEncryption/withTrackedSessionRpc';
+import { resolveTrackedSessionExitSettlementEvidence } from '../../sessions/resolveTrackedSessionExitSettlementEvidence';
+import { buildObservedExitTurnEnd } from '../../sessions/stageObservedExit';
 import type { createStopSession, StopSessionOptions } from '../../sessions/stopSession';
 import { isTerminalHostPhysicallyRetiredStopResult, type StopSessionResult } from '../../sessions/stopSessionContract';
+import { resolveTrackedSessionActiveTurn } from '../../sessions/trackedSessionActiveTurn';
 import type { TrackedSession } from '../../types';
 import type { createGuardSessionAccess } from '../sessionAccess';
 
@@ -68,9 +71,25 @@ export function createComputerSessionStop(input: Readonly<{
   withAccess: GuardSessionAccess['withAccess'];
   /** Settles once this daemon has read its Account's settings, or failed to. */
   ownSettingsRead?: Promise<unknown>;
+  settleRestartedTurn?: (mutation: ExactSessionTurnEndMutationV1) => Promise<void>;
 }>) {
+  const { settleRestartedTurn } = input;
   return async (sessionId: string, tracked: TrackedSession, options?: StopSessionOptions): Promise<StopSessionResult> => {
-    const result = await input.stopSession(sessionId, { ...options, keepsAutomaticRecovery: true });
+    const result = await input.stopSession(sessionId, {
+      ...options,
+      keepsAutomaticRecovery: true,
+      ...(settleRestartedTurn ? {
+        beforeSignalExactTrackedRunner: async (current, continuesAdmittedStop) => {
+          if (await options?.beforeSignalExactTrackedRunner?.(current, continuesAdmittedStop) === false) return false;
+          if (continuesAdmittedStop || !current.reattachedFromDiskMarker
+              || current.agentRuntimeRunnerRestartDisposition !== 'runner_authority_unavailable') return true;
+          const turn = resolveTrackedSessionActiveTurn(resolveTrackedSessionExitSettlementEvidence(current));
+          // Graceful shutdown of a released runner can publish completion for its partial answer.
+          if (turn) await settleRestartedTurn(buildObservedExitTurnEnd(turn, { hostLost: true, observedAt: Date.now() }));
+          return true;
+        },
+      } : {}),
+    });
     if (!isTerminalHostPhysicallyRetiredStopResult(result)) return result;
     // The stop stands either way; without this ask the message stays visibly queued.
     await input.withAccess(tracked, async access => {

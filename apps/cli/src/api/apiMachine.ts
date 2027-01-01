@@ -7897,11 +7897,14 @@ export class ApiMachineClient {
         }
     };
 
-    async enqueueDaemonTerminalExactTurnEnd(mutation: ExactSessionTurnEndMutationV1): Promise<void> {
+    async enqueueDaemonTerminalExactTurnEnd(
+        ...args: Parameters<DaemonSessionClientDurableMutationOutbox['enqueueExactTurnEnd']>
+    ): Promise<void> {
+        const [mutation] = args;
         const entry = this.getDaemonTerminalSessionMutationOutbox(mutation.sessionId);
         entry.pendingAdmissions += 1;
         try {
-            await entry.outbox.enqueueExactTurnEnd(mutation);
+            await entry.outbox.enqueueExactTurnEnd(...args);
         } finally {
             entry.pendingAdmissions -= 1;
             this.retireDaemonTerminalSessionMutationOutbox(mutation.sessionId);

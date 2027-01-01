@@ -1354,7 +1354,10 @@ export type ExactDaemonSessionTurnEndMutationV1 = ExactSessionTurnEndMutationV1;
 export type DaemonSessionClientDurableMutationOutbox = Readonly<{
     enqueueStopHold(mutation: DaemonSessionStopHoldMutation): Promise<void>;
     hasPendingStopHold(): boolean;
-    enqueueExactTurnEnd(mutation: ExactDaemonSessionTurnEndMutationV1): Promise<void>;
+    enqueueExactTurnEnd(
+        mutation: ExactDaemonSessionTurnEndMutationV1,
+        options?: Readonly<{ awaitDelivery?: true }>,
+    ): Promise<void>;
     enqueueUsageLimitRecovery(
         mutation: DaemonUsageLimitRecoveryFieldMutation,
         awaitDeliverySignal?: AbortSignal,
@@ -1445,7 +1448,7 @@ export function createDaemonSessionClientDurableMutationOutbox(params: Readonly<
     return {
         enqueueStopHold: (mutation) => journal.enqueueStopHold(mutation),
         hasPendingStopHold: () => journal.hasPendingStopHold(),
-        async enqueueExactTurnEnd(mutation) {
+        async enqueueExactTurnEnd(mutation, options) {
             const queued = createQueuedSessionTurnMutation(mutation as SessionTurnMutationV1);
             if (parseDaemonSessionClientDurableMutation(queued, params.sessionId).mutations.length !== 1) {
                 throw new Error('Daemon mutation custody accepts only an exact end for the expected session turn');
@@ -1456,7 +1459,7 @@ export function createDaemonSessionClientDurableMutationOutbox(params: Readonly<
                 activeServerDir: configuration.activeServerDir, sessionId: params.sessionId, turnId: mutation.turnId,
             });
             if (begin) await journal.enqueueSessionTurnMutation(begin);
-            await journal.enqueueSessionTurnMutation(mutation as SessionTurnMutationV1);
+            await journal.enqueueSessionTurnMutation(mutation as SessionTurnMutationV1, options);
         },
         async enqueueUsageLimitRecovery(mutation, awaitDeliverySignal) {
             const queued = createQueuedRegisteredSessionStateFieldMutation(mutation);

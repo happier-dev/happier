@@ -97,6 +97,7 @@ import { browserClose } from './guard/actuators/browserClose';
 import { serviceStop } from './guard/actuators/serviceStop';
 import { sessionStop as stopGuardSession } from './guard/actuators/sessionStop';
 import { createComputerSessionStop, createGuardSessionRunnerStop } from './guard/actuators/sessionRunnerStop';
+import { settleRestartedTurn } from './sessions/stageObservedExit';
 import { applySessionMemoryCeilingOverrideToMetadata, readSessionMemoryCeilingOverride } from '@happier-dev/protocol/machines/guard/sessionGuardStateV1';
 import { updateSessionMetadataForTarget } from '@/session/services/updateSessionMetadataForTarget';
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
@@ -3664,7 +3665,6 @@ export async function startDaemon(
     const computerStop: Parameters<typeof createComputerSessionStop>[0] = { stopSession: (id, options) => stopSession(id, options),
       withAccess: withGuardAccess, ownSettingsRead: accountCatalogWarmup.settingsReady };
     const stopGuardSessionRunner = createGuardSessionRunnerStop(computerStop);
-    const stopRestartedSession = createComputerSessionStop(computerStop);
     const readGuardEligibility = async (tracked: TrackedSession, signal?: AbortSignal) =>
       withGuardEligibilityAccess(tracked, access => readCurrentSessionEligibility({ access }), signal);
     const guardFacts = createReadGuardFacts({ ...guardSources,
@@ -5623,7 +5623,16 @@ export async function startDaemon(
         // The canonical stop lifecycle serializes this with public Stop/Resume. Home has to confirm each end
         // before a waiting message can start the next runner, so this needs the attached Machine client.
         const retireRestartedSessions = async (): Promise<void> => {
-          if (!machineSyncRuntime.apiMachine) return;
+          const sessionClient = machineSyncRuntime.apiMachineForSessions;
+          if (!sessionClient) return;
+          const stopRestartedSession = createComputerSessionStop({
+            ...computerStop,
+            settleRestartedTurn: mutation => settleRestartedTurn({
+              mutation,
+              enqueueExactTurnEnd: end => sessionClient.enqueueDaemonTerminalExactTurnEnd(end, { awaitDelivery: true }),
+              withFailureTranscript: sessionClient.withObservedExitFailureTranscript,
+            }),
+          });
           const restartRetirementResults =
             await reconcileAgentRuntimeRestartDisposition({
               trackedSessions: trackedSessionsByKey.values(),
