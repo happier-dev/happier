@@ -886,28 +886,27 @@ export function createWorkflowInvocationStructureProjector(context: Omit<Workflo
     }
 
     const childrenByParent = new Map<string, WorkflowRunInvocationIndexV1[]>();
-    let rootInvocation: WorkflowRunInvocationIndexV1 | null = null;
+    const rootInvocations = new Map<string, WorkflowRunInvocationIndexV1>();
     for (const invocation of params.invocations) {
         if (invocation.parentRecordId === null) {
-            // Exactly one root frame exists per Run; a merged attention page can
-            // repeat it but never introduce a second.
-            if (rootInvocation === null) rootInvocation = invocation;
+            // A Resume gives the Run a new root and leaves the earlier one with its
+            // members, so every attempt keeps its place. Other rows without a parent
+            // (the admission review, a Run revision) hold another slot.
+            if (invocation.memberOrdinal === '0') rootInvocations.set(invocation.id, invocation);
             continue;
         }
         const siblings = childrenByParent.get(invocation.parentRecordId);
         if (siblings === undefined) childrenByParent.set(invocation.parentRecordId, [invocation]);
         else siblings.push(invocation);
     }
-    if (rootInvocation === null) return entries;
+    if (rootInvocations.size === 0) return entries;
 
-    if (!entries.has(rootInvocation.id)) {
-        record(rootInvocation.id, { blockId: '$root', scope: [], isFrame: true });
+    const rootChildren: MemberContext = { kind: 'list', blocks: workflowDefinitionInvocationBlocksV1(definition), scope: [] };
+    const queue: Array<Readonly<{ invocationId: string; children: MemberContext | null }>> = [];
+    for (const id of rootInvocations.keys()) {
+        if (!entries.has(id)) record(id, { blockId: '$root', scope: [], isFrame: true });
+        queue.push({ invocationId: id, children: rootChildren });
     }
-
-    const queue: Array<Readonly<{ invocationId: string; children: MemberContext | null }>> = [{
-        invocationId: rootInvocation.id,
-        children: { kind: 'list', blocks: workflowDefinitionInvocationBlocksV1(definition), scope: [] },
-    }];
 
     // Breadth-first over loaded ancestry only: a row whose parent page is not
     // loaded stays absent rather than being attached to a plausible neighbour.
@@ -997,6 +996,15 @@ export function compareWorkflowOccurrences(
         leftIndex += 1;
         rightIndex += 1;
     }
+}
+
+/** Whether two rows are attempts of the same step, in the same item and round. */
+export function isSameWorkflowOccurrence(
+    left: WorkflowInvocationStructureEntry | undefined,
+    right: WorkflowInvocationStructureEntry | undefined,
+): boolean {
+    return left !== undefined && right !== undefined && left.nodeId !== null && left.nodeId === right.nodeId
+        && left.isFrame === right.isFrame && compareWorkflowOccurrences(left.occurrence, right.occurrence) === 0;
 }
 
 /** Which loop items an occurrence sits in, outermost first; loops are keyed by their Flow node. */

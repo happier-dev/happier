@@ -21,6 +21,7 @@ import { formatWorkflowInvocationElapsedLabel } from '@/components/workflows/pre
 import {
     describeWorkflowInvocationAttempt,
     describeWorkflowStatusBesideName,
+    resolveCurrentWorkflowAttempt,
     workflowLifecycleAwaitsDecision,
     type WorkflowInvocationLifecycleContext,
     type WorkflowRecordedStatus,
@@ -37,7 +38,7 @@ import { readWorkflowActionFieldRequests } from '@/components/workflows/presenta
 import { useActionFieldOptionsForMachine } from '@/components/sessions/actions/useSessionActionFieldOptions';
 
 import type { WorkflowInvocationStructureEntry } from './workflowInvocationStructure';
-import { indexWorkflowReusedFlowNodes, readWorkflowLoopOccurrenceItem, walkWorkflowInvocationAncestry } from './workflowInvocationStructure';
+import { indexWorkflowReusedFlowNodes, isSameWorkflowOccurrence, readWorkflowLoopOccurrenceItem, walkWorkflowInvocationAncestry } from './workflowInvocationStructure';
 import { workflowRunStyles as styles } from './workflowRunStyles';
 
 type StepOccurrenceFact = Readonly<{
@@ -166,8 +167,11 @@ export function WorkflowRunSteps(props: Readonly<{
     /** Accepted definition identity, distinct from this call site's occurrence path. */
     sourceKey?: string;
     workflowPath?: readonly string[];
-    /** Selected call that contains this document's invocation rows. */
-    callInvocationId?: string;
+    /**
+     * Every attempt of the selected call that contains this document's invocation rows: what an earlier
+     * attempt finished stays under it, and a Resume continues under the next one.
+     */
+    callInvocationIds?: readonly string[];
     invocations: readonly WorkflowRunInvocationIndexV1[];
     progressById?: ReadonlyMap<string, WorkflowProgressEnvelopeV1>;
     structure: ReadonlyMap<string, WorkflowInvocationStructureEntry>;
@@ -246,14 +250,14 @@ export function WorkflowRunSteps(props: Readonly<{
                 && entry.nodeId === resolveWorkflowFlowScopedNodeId(blockId, workflowPath);
             if (!isLocalOccurrence && localBlockId == null) continue;
             // Occurrence controls and row reuse consume facts from the same selected call.
-            if (props.callInvocationId !== undefined) {
+            if (props.callInvocationIds !== undefined) {
                 // A row stays while the history that names its call is still being read.
                 let parentId = invocation.parentRecordId;
                 for (const parent of walkWorkflowInvocationAncestry(parentId ?? '', invocationById)) {
-                    if (parentId === props.callInvocationId) break;
+                    if (parentId !== null && props.callInvocationIds.includes(parentId)) break;
                     parentId = parent.parentRecordId;
                 }
-                if (parentId === null || (parentId !== props.callInvocationId && invocationById.has(parentId))) continue;
+                if (parentId === null || (!props.callInvocationIds.includes(parentId) && invocationById.has(parentId))) continue;
             }
             if (isLocalOccurrence) {
                 const occurrences = byBlock.get(blockId) ?? [];
@@ -269,7 +273,7 @@ export function WorkflowRunSteps(props: Readonly<{
             }
         }
         return { byBlock, factsByBlock };
-    }, [ancestorsByBlock, invocationById, props.callInvocationId, props.invocations, props.occurrenceLabel, props.progressById, props.structure, scopeKey]);
+    }, [ancestorsByBlock, invocationById, props.callInvocationIds, props.invocations, props.occurrenceLabel, props.progressById, props.structure, scopeKey]);
     const nextPresentations = new Map<string, StepPresentation>();
     const renderStep = (blockId: string): WorkflowDocumentStepSlots => {
             const facts = factsByBlock.get(blockId) ?? NO_OCCURRENCE_FACTS;
@@ -281,7 +285,9 @@ export function WorkflowRunSteps(props: Readonly<{
             const selected = block?.kind === 'workflow' || ancestor?.id === props.selectedInvocationId
                 ? ancestor : undefined;
             const only = occurrences.length === 1 ? occurrences[0]! : null;
-            const displayedOccurrence = selected ?? only;
+            const sameOccurrence = (left: WorkflowRunInvocationIndexV1, right: WorkflowRunInvocationIndexV1) =>
+                isSameWorkflowOccurrence(props.structure.get(left.id), props.structure.get(right.id));
+            const displayedOccurrence = resolveCurrentWorkflowAttempt(occurrences, selected, sameOccurrence) ?? null;
             const displayedOccurrenceId = displayedOccurrence?.id ?? null;
             const blockNotTaken = notTaken?.has(nodeId) === true;
             const blockReused = reusedNodes.get(nodeId);
@@ -417,7 +423,8 @@ export function WorkflowRunSteps(props: Readonly<{
                     {openWork}
                     <WorkflowRunSteps
                         {...props} definition={child} sourceKey={block?.kind === 'workflow' ? block.workflowRef : sourceKey} workflowPath={[...workflowPath, blockId]}
-                        callInvocationId={selected?.id ?? props.callInvocationId}
+                        callInvocationIds={selected === undefined ? props.callInvocationIds
+                            : [selected.id, ...occurrences.filter(row => row.id !== selected.id && sameOccurrence(selected, row)).map(row => row.id)]}
                         stepEdits={undefined}
                         leftOutSteps={undefined}
                         inputs={progress?.container?.kind === 'body' ? progress.container.frameInputs : undefined}

@@ -752,6 +752,46 @@ describe('wide Run opening selection', () => {
         await vi.waitFor(() => expect(readContentProps()?.selectedInvocationId).toBe(final.id));
     });
 
+    it.each(['follow', 'row', 'closed'] as const)('moves the opening selection to the attempt a Resume started, never an explicit choice (%s)', async explicitChoice => {
+        Object.assign(platformViewport, { width: 1440, height: 900 });
+        const run = createWorkflowRunSummaryFixture({ state: 'waiting_for_review', revision: 2 });
+        const root = createWorkflowInvocationIndexFixture({ id: '33333333-3333-4333-8333-333333333333', lifecycle: 'running' });
+        const first = createWorkflowInvocationIndexFixture({ id: '44444444-4444-4444-8444-444444444444',
+            parentRecordId: root.id, sequence: '1', lifecycle: 'waiting_for_review' });
+        const detail = { index: first, parentRevision: 2, progress: WorkflowProgressEnvelopeV1Schema.parse({
+            kind: 'happier.workflow-progress.v1', blockKind: 'step', attempt: first.attempt,
+            logicalInvocationRecordId: first.id, invocationPath: { blockId: 'analyze', scope: [] },
+        }) };
+        detailActions.getInvocation.mockResolvedValue({ invocation: detail });
+        // The Resume replaced the whole chain: the next attempt stands under a new root.
+        const nextRoot = { ...root, id: '55555555-5555-4555-8555-555555555555', sequence: '2', attempt: '1' };
+        const next = { ...first, id: '66666666-6666-4666-8666-666666666666', parentRecordId: nextRoot.id, sequence: '3', attempt: '1', lifecycle: 'running' as const };
+        // A replacement names the attempt it follows and keeps the original's logical identity.
+        const replacement = (row: typeof next | typeof nextRoot, previousId: string, blockKind: 'root' | 'step', blockId: string) =>
+            [row.id, WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1', blockKind, attempt: row.attempt,
+                previousAttemptRecordId: previousId, logicalInvocationRecordId: previousId, invocationPath: { blockId, scope: [] } })] as const;
+        keyInvocationReads([root, first, nextRoot, next], new Map([
+            replacement(nextRoot, root.id, 'root', '$root'), replacement(next, first.id, 'step', 'analyze'),
+        ]));
+        await renderRunScreen({ run, invocations: [root, first], invocationDetails: [detail] });
+        await vi.waitFor(() => expect(readContentProps()?.selectedInvocationId).toBe(first.id));
+        if (explicitChoice === 'row') await act(async () => readContentProps()?.onSelectInvocation(first.id));
+        if (explicitChoice === 'closed') await act(async () => readContentProps()?.onDeselectInvocation?.());
+
+        const running = { ...run, state: 'running' as const, revision: 3 };
+        detailActions.listRuns.mockResolvedValue({ runs: [running], metadataByRunId: {} });
+        detailActions.getRun.mockResolvedValue({ run: running, callerAccess: { canEdit: true }, definition: DEFINITION,
+            authoredDefinition: DEFINITION, acceptedContext: ACCEPTED_CONTEXT, checkpoint: null });
+        const replaced = { lifecycle: 'superseded' as const, contentRevision: '3' };
+        detailActions.listInvocations.mockImplementation(async (input: Readonly<{ lifecycles?: readonly string[] }>) => ({
+            invocations: input.lifecycles === undefined ? [{ ...root, ...replaced }, { ...first, ...replaced }, nextRoot, next] : [], parentRevision: 3 }));
+        await act(async () => publishHomeAccountChange('server-a', [`workflow-run:${run.id}`]));
+        await vi.waitFor(() => expect(readContentProps()?.invocations.some(row => row.id === next.id)).toBe(true));
+        await act(async () => {});
+        expect(readContentProps()?.selectedInvocationId).toBe(explicitChoice === 'follow' ? next.id
+            : explicitChoice === 'row' ? first.id : null);
+    });
+
     it.each(['follow', 'row', 'closed'] as const)('selects a hold arriving after mount without replacing an explicit choice (%s)', async explicitChoice => {
         Object.assign(platformViewport, { width: 1440, height: 900 });
         const run = createWorkflowRunSummaryFixture({ state: 'running' });

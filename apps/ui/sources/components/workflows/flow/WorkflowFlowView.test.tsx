@@ -230,6 +230,35 @@ describe('WorkflowFlowView run map anatomy (lab run-A)', () => {
         }
     });
 
+    it('says why the newest attempt stands as it does without taking the earlier attempts away', async () => {
+        const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: {}, blocks: [step('gather')] };
+        const screen = await renderScreen(React.createElement(WorkflowFlowView, {
+            projection: projectWorkflowFlow(definition), selectedNodeId: null,
+            selectedInvocationId: null, onSelectOccurrence: vi.fn(), testIDPrefix: 'flow',
+            runStates: new Map([['gather', [
+                { nodeId: 'gather', invocationId: 'next', lifecycle: 'failed' as const, attempt: '10', statusPresentation: { label: 'Stopped', reason: 'The computer went away', variant: 'danger' as const, marker: { kind: 'icon' as const, icon: 'circle-dashed' as const }, named: true } },
+                { nodeId: 'gather', invocationId: 'first', lifecycle: 'superseded' as const, attempt: '9' },
+            ]]]),
+        }));
+        expect(screen.findByTestId('flow-node-gather-reason')?.props.children).toBe('The computer went away');
+        expect(screen.findByTestId('flow-node-gather-occurrence-first')).not.toBeNull();
+    });
+
+    it('names no one state for the items of a repeat, also when one of them was tried again', async () => {
+        const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: {}, blocks: [step('gather')] };
+        const item = (index: number) => [{ loopNodeId: 'files', index, label: `Item ${index + 1}` }];
+        const screen = await renderScreen(React.createElement(WorkflowFlowView, {
+            projection: projectWorkflowFlow(definition), selectedNodeId: null,
+            selectedInvocationId: null, onSelectOccurrence: vi.fn(), testIDPrefix: 'flow',
+            runStates: new Map([['gather', [
+                { nodeId: 'gather', invocationId: 'one', lifecycle: 'completed' as const, attempt: '0', repetitions: item(0) },
+                { nodeId: 'gather', invocationId: 'two-first', lifecycle: 'superseded' as const, attempt: '0', repetitions: item(1) },
+                { nodeId: 'gather', invocationId: 'two-next', lifecycle: 'running' as const, attempt: '1', repetitions: item(1) },
+            ]]]),
+        }));
+        expect(screen.findByTestId('flow-node-gather-state')).toBeNull();
+    });
+
     it('numbers each step, says what it returns, and keeps a finished step quiet', async () => {
         const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: {}, blocks: [
             step('gather'),

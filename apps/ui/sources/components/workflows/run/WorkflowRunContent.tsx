@@ -88,6 +88,7 @@ import {
     isWorkflowWaitForYouHold,
     isTerminalWorkflowRunState,
     isWorkflowRunStopPending,
+    resolveCurrentWorkflowAttempt,
     summarizeWorkflowInvocationCoverage,
     resolveWorkflowRunPrimaryAction,
     formatWorkflowFailureRemedyLabel,
@@ -1475,7 +1476,8 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
             word: sessionStarting, sentence: runningStepLabel ?? sessionStarting,
         });
     const pausedRoot = props.run.state === 'paused' && structureProgressById
-        ? props.invocations.find(invocation => invocation.parentRecordId === null)
+        ? resolveCurrentWorkflowAttempt(props.invocations.filter(invocation =>
+            invocation.parentRecordId === null && invocation.memberOrdinal === '0'), undefined, () => true)
         : undefined;
     const pausedRootReason = pausedRoot ? structureProgressById?.get(pausedRoot.id)?.reason : undefined;
     const resumeRefusal = pausedRootReason

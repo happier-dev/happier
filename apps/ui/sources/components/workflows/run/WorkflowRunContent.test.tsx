@@ -762,6 +762,22 @@ describe('WorkflowRunContent', () => {
     expect(calm).toBeDefined();
     expect(markColor(held)).toBe(calm);
   });
+  it('says why the latest Resume of a paused Run was refused, not an earlier one', async () => {
+    const earlier = createWorkflowInvocationIndexFixture({ id: 'earlier-root', lifecycle: 'superseded' });
+    const latest = createWorkflowInvocationIndexFixture({ id: 'latest-root', sequence: '1', attempt: '1', lifecycle: 'needs_attention' });
+    const rootProgress = (code: string, previous?: string) => WorkflowProgressEnvelopeV1Schema.parse({
+      kind: 'happier.workflow-progress.v1', blockKind: 'root', invocationPath: { blockId: '$root', scope: [] },
+      attempt: previous === undefined ? '0' : '1', logicalInvocationRecordId: earlier.id,
+      ...(previous === undefined ? {} : { previousAttemptRecordId: previous }), reason: { code },
+    });
+    const screen = await renderContent({
+      run: createWorkflowRunSummaryFixture({ state: 'paused' }), invocations: [earlier, latest], selectedInvocationId: null,
+      invocationProgressById: new Map([
+        [earlier.id, rootProgress('code_step_timeout')], [latest.id, rootProgress('broker_operation_unavailable', earlier.id)],
+      ]),
+    });
+    expect(screen.findByTestId('workflow-run-failure-reason')?.props.children).toContain('workflows.triggers.custody.refusals.savedKeyUnusable');
+  });
   it('shows why a paused Run is waiting for someone to resume its origin Session', async () => {
     const invocation = createWorkflowInvocationIndexFixture({
       id: 'origin-hold', parentRecordId: 'root', lifecycle: 'needs_attention',
@@ -7023,6 +7039,82 @@ describe('WorkflowRunContent', () => {
         'workflow-run-flow-node-analyze-occurrence-analyze-first',
       )?.props.accessibilityLabel,
     ).toContain(attemptOneNested);
+  });
+
+  describe('a step resumed with a next attempt', () => {
+    const lifecyclesIn = (screen: Awaited<ReturnType<typeof renderContent>>, testID: string) =>
+      screen.findByTestId(testID)?.findAllByType(WorkflowLifecycleStatus).map((status) => status.props.lifecycle);
+    // A Resume may replace the whole chain above the step: the next attempt stands under a new parent row.
+    const resumed = [
+      createWorkflowInvocationIndexFixture({ id: 'first-root', lifecycle: 'superseded' }),
+      createWorkflowInvocationIndexFixture({ id: 'first', parentRecordId: 'first-root', sequence: '1', lifecycle: 'superseded' }),
+      createWorkflowInvocationIndexFixture({ id: 'next-root', sequence: '2', attempt: '1', lifecycle: 'running' }),
+      createWorkflowInvocationIndexFixture({ id: 'next', parentRecordId: 'next-root', sequence: '3', attempt: '1', lifecycle: 'running' }),
+    ];
+
+    it.each([null, 'first', 'next'])('stands for the newest attempt in Steps and keeps the earlier one in the list (selected %s)', async (selectedInvocationId) => {
+      const onSelectInvocation = vi.fn();
+      const screen = await renderContent({ view: 'steps', invocations: resumed, selectedInvocationId, onSelectInvocation });
+      expect(lifecyclesIn(screen, 'workflow-run-steps-step-analyze-label-heading-actions')).toEqual(['running']);
+      await screen.pressByTestIdAsync('workflow-run-steps-analyze-select-occurrence');
+      await flushHookEffects({ frames: 1 });
+      await layoutPopoverContent(screen);
+      await screen.pressByTestIdAsync('workflow-run-steps-analyze-occurrence-first');
+      await flushHookEffects({ frames: 1 });
+      expect(onSelectInvocation).toHaveBeenLastCalledWith('first');
+    });
+
+    it.each([null, 'first', 'next'])('stands for the newest attempt on the map and keeps the earlier one in the list (selected %s)', async (selectedInvocationId) => {
+      const screen = await renderContent({ view: 'flow', invocations: resumed, selectedInvocationId });
+      const card = String(screen.findByTestId('workflow-run-flow-node-analyze')?.props.accessibilityLabel);
+      expect(card).toContain('workflows.invocationState.running');
+      expect(card).not.toContain('workflows.invocationState.superseded');
+      expect(String(screen.findByTestId('workflow-run-flow-node-analyze-occurrence-first')?.props.accessibilityLabel))
+        .toContain('workflows.invocationState.superseded');
+    });
+
+    it('keeps what an earlier attempt of a Workflow call finished beside what its next attempt runs', async () => {
+      const workflowRef = 'builtin:child-review';
+      const analyze = createWorkflowDefinitionFixture().blocks[0]!;
+      const row = (id: string, parentRecordId: string, attempt: string, lifecycle: 'completed' | 'superseded' | 'running', memberOrdinal = '0') =>
+        createWorkflowInvocationIndexFixture({ id, parentRecordId, attempt, lifecycle, memberOrdinal });
+      const invocations = [
+        createWorkflowInvocationIndexFixture({ id: 'root' }),
+        row('call-first', 'root', '0', 'superseded'), row('read', 'call-first', '0', 'completed'),
+        row('write-first', 'call-first', '0', 'superseded', '1'),
+        row('call-next', 'root', '1', 'running'), row('write-next', 'call-next', '1', 'running', '1'),
+      ];
+      const entry = (invocationId: string, blockId: string, nested: boolean) => [invocationId, {
+        invocationId, blockId, nodeId: nested ? resolveWorkflowFlowScopedNodeId(blockId, ['call']) : blockId,
+        occurrence: nested ? [{ kind: 'workflow' as const, blockId: 'call' }] : [], isFrame: false, coverageKind: 'executable' as const,
+      }] as const;
+      const screen = await renderContent({
+        view: 'steps', invocations, selectedInvocationId: 'write-next',
+        definition: createWorkflowDefinitionFixture({ blocks: [{ kind: 'workflow', id: 'call', workflowRef, input: {} }] }),
+        frozenChildren: { [workflowRef]: createWorkflowDefinitionFixture({ blocks: [{ ...analyze, id: 'read' }, { ...analyze, id: 'write' }] }) },
+        invocationStructure: new Map([entry('call-first', 'call', false), entry('call-next', 'call', false),
+          entry('read', 'read', true), entry('write-first', 'write', true), entry('write-next', 'write', true)]),
+      });
+      expect(lifecyclesIn(screen, 'workflow-run-steps-call-step-read-label-heading-actions')).toEqual(['completed']);
+      expect(lifecyclesIn(screen, 'workflow-run-steps-call-step-write-label-heading-actions')).toEqual(['running']);
+    });
+
+    it('says the state of a repeat that was resumed, with its attempts to choose from', async () => {
+      const analyze = createWorkflowDefinitionFixture().blocks[0]!;
+      const invocations = [
+        createWorkflowInvocationIndexFixture({ id: 'loop-first', parentRecordId: 'root', lifecycle: 'superseded' }),
+        createWorkflowInvocationIndexFixture({ id: 'loop-next', parentRecordId: 'root', attempt: '1', lifecycle: 'running' }),
+      ];
+      const screen = await renderContent({
+        view: 'steps', invocations,
+        definition: createWorkflowDefinitionFixture({ blocks: [{
+          kind: 'loop', id: 'rounds', repetition: { kind: 'count', count: { kind: 'literal', value: 2 } }, body: [analyze] }] }),
+        invocationStructure: new Map(invocations.map(({ id }) => [id, { invocationId: id, blockId: 'rounds', nodeId: 'rounds',
+          occurrence: [], isFrame: false, coverageKind: 'structural' as const }])),
+      });
+      expect(screen.findAllByType(WorkflowLifecycleStatus).map((status) => status.props.lifecycle)).toContain('running');
+      expect(screen.findByTestId('workflow-run-steps-rounds-select-occurrence')).not.toBeNull();
+    });
   });
 
   it('carries the Activity row lifecycle with a marker, not colour alone', async () => {

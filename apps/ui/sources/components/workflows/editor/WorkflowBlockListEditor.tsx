@@ -920,8 +920,11 @@ const WorkflowBlockListItem = React.memo(function WorkflowBlockListItem(
   const slots = row.slots;
   // What a Run says about a Repeat or a group stands where its steps say it: on a phone beneath the name, otherwise the
   // state at the line's end and who changed it beneath.
-  const containerState = slots?.occurrenceSelector ?? (stepsAsCards && slots?.cardFoot !== undefined ? undefined : slots?.state);
-  const containerFoot = slots?.cardFoot === undefined ? undefined : stepsAsCards ? slots.cardFoot : slots.footer;
+  // With several attempts the state still stands at the line's end, and the attempts to choose from beneath.
+  const endState = stepsAsCards && slots?.cardFoot !== undefined ? undefined : slots?.state;
+  const containerState = endState ?? slots?.occurrenceSelector;
+  const containerFoot = slots?.cardFoot === undefined ? (endState == null ? undefined : slots?.occurrenceSelector)
+    : stepsAsCards ? slots.cardFoot : slots.footer;
   // A Wait for you has no composer-owned issue line; the page reveals its first issue here.
   // A typed card marks each offending row (DESIGN-6 P3).
   const blockIssues =

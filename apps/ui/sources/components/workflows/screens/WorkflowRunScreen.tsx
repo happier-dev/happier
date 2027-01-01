@@ -47,7 +47,7 @@ import { ClipboardWriteResultSchema } from '@happier-dev/protocol/actions/clipbo
 import { WorkflowResultContractSchema, workflowDefinitionInvocationBlocksV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import { deriveWorkflowDestinationsV1, parseWorkflowDefinitionRefV1, preparePrivateWorkflowRunStartV1, prepareWorkflowRunStartV1, projectWorkflowRepeatedEffectsV1, resolveBuiltinWorkflowDefinitionV1, type PrivateWorkflowRunStartReviewV1 } from '@happier-dev/protocol/workflows';
 import { readWorkflowPlanResult } from '@/sync/domains/workflows/workflowPlanReview';
-import { canStartRunningWorkflowRunAgain, canStartWorkflowAnotherRound, resolveWorkflowRunReuseAvailability } from '@/components/workflows/presentation/workflowLifecyclePresentation';
+import { canStartRunningWorkflowRunAgain, canStartWorkflowAnotherRound, resolveCurrentWorkflowAttempt, resolveWorkflowRunReuseAvailability } from '@/components/workflows/presentation/workflowLifecyclePresentation';
 import { machinePageHref } from '@/components/machines/page/machinePageHref';
 import { canManageMachine } from '@/sync/domains/machines/canManageMachine';
 import { resolveTriggerEditorHref } from '../triggers/triggerEditorDestination';
@@ -126,7 +126,7 @@ import {
     type WorkflowRecoveryChoiceHandlers,
 } from '../run/workflowRunDetailPresentation';
 import { describeWorkflowRunState, isTerminalWorkflowRunState, isWorkflowRunStopPending } from '../presentation/workflowLifecyclePresentation';
-import { createWorkflowInvocationStructureProjector, projectUnconfirmedWorkflowWaitReview, projectWorkflowInvocationStructure, resolveWorkflowInvocationBlockContext } from '../run/workflowInvocationStructure';
+import { createWorkflowInvocationStructureProjector, isSameWorkflowOccurrence, projectUnconfirmedWorkflowWaitReview, projectWorkflowInvocationStructure, resolveWorkflowInvocationBlockContext } from '../run/workflowInvocationStructure';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { hasWorkflowInvocationRequest } from '../run/workflowPermissionRequests';
 import { useWorkflowRunPublicationRequests } from '../run/useWorkflowRunPublicationRequests';
@@ -1729,19 +1729,29 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
         }, () => { /* Unread, the page keeps saying that it ended early; its steps say why they can't be asked. */ });
         return () => { controller.abort(); retirement.dispose(); };
     }, [accountLifetime, activelyViewed, runId, runMachineId, runMachineReachable, summary?.revision, unreadExperimentStepId, workflowRunDetailActions]);
-    // The opening selection follows the Run (a hold, then its final output or last step) until the person
+    const currentAttemptOfSelectionId = React.useMemo(() => {
+        const selected = allInvocations.find(row => row.id === invocationSelection);
+        return selected === undefined ? null : resolveCurrentWorkflowAttempt(allInvocations, selected,
+            (left, right) => isSameWorkflowOccurrence(invocationStructure.get(left.id), invocationStructure.get(right.id)))?.id ?? null;
+    }, [allInvocations, invocationSelection, invocationStructure]);
+    // The opening selection follows the Run (a hold, a resumed step's next attempt, then its final output or last step) until the person
     // picks a row themselves; a deliberate choice, closing the pane included, is never moved.
     React.useEffect(() => {
         if (!activelyViewed || !detailsPaneAvailable) return;
         // The hold the page followed is over and its result is on the page: nothing stays open beside it.
         if (openingInvocationId === null) {
-            if (resultOnPage && invocationSelection != null && invocationSelection === followedOpeningIdRef.current) setSelectedInvocationId(undefined);
+            if (invocationSelection == null || invocationSelection !== followedOpeningIdRef.current) return;
+            if (resultOnPage) setSelectedInvocationId(undefined);
+            else if (currentAttemptOfSelectionId !== null && currentAttemptOfSelectionId !== invocationSelection) {
+                followedOpeningIdRef.current = currentAttemptOfSelectionId;
+                setSelectedInvocationId(currentAttemptOfSelectionId);
+            }
             return;
         }
         if (invocationSelection !== undefined && invocationSelection !== followedOpeningIdRef.current) return;
         followedOpeningIdRef.current = openingInvocationId;
         setSelectedInvocationId(openingInvocationId);
-    }, [activelyViewed, detailsPaneAvailable, openingInvocationId, invocationSelection, resultOnPage]);
+    }, [activelyViewed, detailsPaneAvailable, openingInvocationId, invocationSelection, currentAttemptOfSelectionId, resultOnPage]);
 
     const announcementState = React.useMemo(() => ({
         blockIds: announcementProjection?.nodes.map((node) => node.nodeId) ?? [],

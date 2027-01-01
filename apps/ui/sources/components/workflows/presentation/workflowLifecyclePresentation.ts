@@ -546,6 +546,35 @@ export function indexCurrentWorkflowInvocationSlots<T extends Pick<WorkflowRunIn
     return currentBySlot;
 }
 
+/**
+ * The attempt a step's card stands for: the newest one of the same occurrence. A Resume may give a step
+ * a new parent row, so an occurrence is recognised by where it stands, never by its parent. Without a
+ * selected row, several occurrences (the items of a loop) have no one attempt that speaks for them.
+ */
+export function resolveCurrentWorkflowAttempt<T extends Readonly<{ attempt?: string }>>(
+    rows: readonly T[],
+    selected: T | undefined,
+    sameOccurrence: (left: T, right: T) => boolean,
+): T | undefined {
+    const anchor = selected ?? rows[0];
+    if (anchor === undefined) return undefined;
+    let newest = anchor;
+    let ambiguous = false;
+    for (const row of rows) {
+        if (row === anchor) continue;
+        if (!sameOccurrence(anchor, row)) {
+            if (selected === undefined) return undefined;
+            continue;
+        }
+        const difference = compareDecimalAttempts(row.attempt ?? '0', newest.attempt ?? '0');
+        if (difference > 0) {
+            newest = row;
+            ambiguous = false;
+        } else if (difference === 0) ambiguous = true;
+    }
+    return ambiguous ? selected : newest;
+}
+
 export function summarizeWorkflowInvocationCoverage(
     invocations: readonly Pick<WorkflowRunInvocationIndexV1, 'id' | 'parentRecordId' | 'memberOrdinal' | 'attempt' | 'lifecycle'>[],
     evidence: Readonly<{

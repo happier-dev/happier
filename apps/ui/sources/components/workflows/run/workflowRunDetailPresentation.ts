@@ -52,6 +52,7 @@ import {
     describeWorkflowRoomWaitReason,
     type WorkflowRoomWaitMachines,
     describeWorkflowRunState,
+    indexCurrentWorkflowInvocationSlots,
     isTerminalWorkflowRunState,
     isWorkflowRunStopPending,
     type WorkflowRunCoverage,
@@ -779,11 +780,6 @@ export type WorkflowRunAttentionLead = Readonly<{
     reviewCount?: number;
 }>;
 
-function compareDecimalAttempts(left: string, right: string): number {
-    if (left.length !== right.length) return left.length - right.length;
-    return left < right ? -1 : left > right ? 1 : 0;
-}
-
 const definitionBlocksByIdCache = new WeakMap<WorkflowDefinitionV1, ReadonlyMap<string, WorkflowBlock>>();
 
 function indexWorkflowDefinitionBlocks(definition: WorkflowDefinitionV1): ReadonlyMap<string, WorkflowBlock> {
@@ -847,13 +843,7 @@ export function formatWorkflowRunConsequenceSentence(params: Readonly<{
         || (params.run.state !== 'running' && params.run.state !== 'claimed')) return null;
     // Select current physical attempts before looking at lane states. A prior held/failed attempt
     // is history, and cannot make a successfully retried lane appear blocked again.
-    const currentBySlot = new Map<string, WorkflowRunInvocationIndexV1>();
-    for (const row of params.invocations) {
-        const slot = `${row.parentRecordId}:${row.memberOrdinal}`;
-        const prior = currentBySlot.get(slot);
-        if (!prior || compareDecimalAttempts(row.attempt, prior.attempt) > 0) currentBySlot.set(slot, row);
-    }
-    const rows = [...currentBySlot.values()].filter(row => row.lifecycle !== 'superseded');
+    const rows = [...indexCurrentWorkflowInvocationSlots(params.invocations).values()].filter(row => row.lifecycle !== 'superseded');
     const children = new Map<string, WorkflowRunInvocationIndexV1[]>();
     for (const row of rows) {
         if (row.parentRecordId === null) continue;

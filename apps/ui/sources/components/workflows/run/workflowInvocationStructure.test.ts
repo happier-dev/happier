@@ -316,6 +316,23 @@ describe('projectWorkflowInvocationStructure', () => {
         expect(structure.get('b')).toMatchObject({ blockId: 'implement', nodeId: 'implement', isFrame: false });
     });
 
+    it.each(['recorded order', 'newest first'] as const)('names the step under every root a resumed Run has (%s)', (order) => {
+        const invocations = [
+            root,
+            child({ id: 'first', parentRecordId: 'root', memberOrdinal: '0', sequence: '1' }),
+            createWorkflowInvocationIndexFixture({ id: 'next-root', memberOrdinal: '0', attempt: '1', sequence: '2' }),
+            child({ id: 'next', parentRecordId: 'next-root', memberOrdinal: '0', attempt: '1', sequence: '3' }),
+        ];
+        const structure = projectWorkflowInvocationStructure({
+            definition: definitionOf([step('analyze')]),
+            // The Run's page lists rows that need someone before the rest of the history.
+            invocations: order === 'recorded order' ? invocations : [...invocations.slice(2), ...invocations.slice(0, 2)],
+        });
+
+        for (const id of ['root', 'next-root']) expect(structure.get(id)).toMatchObject({ blockId: '$root', isFrame: true });
+        for (const id of ['first', 'next']) expect(structure.get(id)).toMatchObject({ blockId: 'analyze', nodeId: 'analyze', isFrame: false });
+    });
+
     it('resolves parallel branch frames to their branch node and carries branch scope into the body', () => {
         const definition = definitionOf([{
             kind: 'parallel',

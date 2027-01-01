@@ -17,7 +17,7 @@ import { formatWorkflowAgentStatusLabel } from '@/components/workflows/presentat
 import { WorkflowLifecycleStatus } from '@/components/workflows/presentation/WorkflowLifecycleStatus';
 import { MeterBar } from '@/components/ui/lists/MeterBar';
 import { formatWorkflowInvocationElapsedLabel } from '@/components/workflows/presentation/workflowUsagePresentation';
-import { describeWorkflowInvocationAttempt, describeWorkflowInvocationLifecycle, describeWorkflowStatusBesideName, workflowLifecycleAwaitsDecision, type WorkflowInvocationLifecycleContext } from '@/components/workflows/presentation/workflowLifecyclePresentation';
+import { describeWorkflowInvocationAttempt, describeWorkflowInvocationLifecycle, describeWorkflowStatusBesideName, resolveCurrentWorkflowAttempt, workflowLifecycleAwaitsDecision, type WorkflowInvocationLifecycleContext } from '@/components/workflows/presentation/workflowLifecyclePresentation';
 import { retainDeep } from '@/sync/domains/state/structuralSharing';
 import { resolveWorkflowFlowOccurrenceStatus, type WorkflowFlowLoopItemFilter, type WorkflowFlowLoopView } from './workflowFlowLoopItems';
 import { WorkflowFlowLoopItemSelector } from './WorkflowFlowLoopItemSelector';
@@ -222,13 +222,21 @@ type FlowNodeInputs = Readonly<{
     renderMenu?: (node: WorkflowFlowNode, block: WorkflowBlock | undefined) => React.ReactNode;
 }>;
 
+/** Two rows of one node are attempts of the same step when they sit in the same items and rounds. */
+function standsInSameRepetitions(left: WorkflowFlowNodeRunState, right: WorkflowFlowNodeRunState): boolean {
+    const own = left.repetitions ?? [];
+    const other = right.repetitions ?? [];
+    return own.length === other.length && own.every((repetition, index) =>
+        repetition.loopNodeId === other[index]?.loopNodeId && repetition.index === other[index]?.index);
+}
+
 function createNodeSlots(props: FlowNodeInputs) {
     const { node, compact, selectsOccurrence, testIDPrefix, theme } = props;
     const quiet = compact || props.preview;
     const styles = workflowFlowStyles;
     const occurrences = props.occurrences;
-    const runState = occurrences.find(state => state.invocationId === props.selectedInvocationId)
-        ?? (occurrences.length === 1 ? occurrences[0] : undefined);
+    const runState = resolveCurrentWorkflowAttempt(occurrences,
+        occurrences.find(state => state.invocationId === props.selectedInvocationId), standsInSameRepetitions);
     // Managed and observed activity keep their existing lifecycle label owners.
     const stateLabel = runState === undefined
         ? (node.observedStatus === undefined ? null : formatWorkflowAgentStatusLabel(node.observedStatus))
@@ -408,12 +416,11 @@ function createNodeSlots(props: FlowNodeInputs) {
                     />
                 );
             }
-            if (runState?.statusPresentation?.reason !== undefined) {
-                return <Text testID={`${testIDPrefix}-node-${node.nodeId}-reason`} style={styles.meta}>{runState.statusPresentation.reason}</Text>;
-            }
-            if (!selectsOccurrence || occurrences.length <= 1) return null;
+            const reason = runState?.statusPresentation?.reason === undefined ? null
+                : <Text testID={`${testIDPrefix}-node-${node.nodeId}-reason`} style={styles.meta}>{runState.statusPresentation.reason}</Text>;
+            if (!selectsOccurrence || occurrences.length <= 1) return reason;
             const retried = occurrences.some((occurrence) => (occurrence.attempt ?? '0') !== '0');
-            return (
+            const list = (
                 <View
                     testID={`${testIDPrefix}-node-${node.nodeId}-occurrences`}
                     accessibilityRole="list"
@@ -475,6 +482,7 @@ function createNodeSlots(props: FlowNodeInputs) {
                     })}
                 </View>
             );
+            return reason === null ? list : <>{reason}{list}</>;
         })(),
     };
 }
