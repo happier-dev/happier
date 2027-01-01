@@ -8,7 +8,7 @@ import type { AdmittedComposerDraftItems, ComposerDraftAppendContent } from '@/c
 import type { NewSessionDraftBotTemplateV1, NewSessionTeamModelSeed } from './newSessionDraftSeed';
 
 type SeedAndOpenNewSessionInput = Parameters<typeof import('./newSessionSeedComposer').seedAndOpenNewSession>[0];
-export type SessionAuthoringPresentation = Pick<SeedAndOpenNewSessionInput, 'createDraftId' | 'instructionsDraft' | 'recordAssociation' | 'prefillPromptAsContext'> & Readonly<{
+export type SessionAuthoringPresentation = Pick<SeedAndOpenNewSessionInput, 'createDraftId' | 'instructionsDraft' | 'recordAssociation' | 'reviewHandover' | 'prefillPromptAsContext'> & Readonly<{
     /** How the surface opens the seeded draft; without it the ordinary New Session page opens. */
     navigateToNewSession?: SeedAndOpenNewSessionInput['navigateToNewSession'];
     /** The requesting surface can retire while Action admission waits. */
@@ -90,6 +90,7 @@ export async function openOrdinaryNewSessionSeed(params: Readonly<{
             ...(params.presentation?.createDraftId ? { createDraftId: params.presentation.createDraftId } : {}),
             ...(params.presentation?.botTemplate ? { botTemplate: params.presentation.botTemplate } : {}),
             ...(params.presentation?.workSuggestion ? { workSuggestion: params.presentation.workSuggestion } : {}),
+            ...(params.presentation?.reviewHandover ? { reviewHandover: params.presentation.reviewHandover } : {}),
             ...(params.presentation?.recordAssociation ? { recordAssociation: params.presentation.recordAssociation } : {}),
             ...(params.configurationDraft ? { configurationDraft: params.configurationDraft } : {}),
             ...(params.teamModelSeed ? { teamModelSeed: params.teamModelSeed } : {}),

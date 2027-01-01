@@ -1,3 +1,4 @@
+import { reviewHandoverRecord } from '@/components/reviews/handover/reviewHandover';
 import { useBotDraftComputerChoices } from '@/components/sessions/bots/draft/useBotDraftComputerChoices';
 import { useBotTemplateDraft } from '@/components/sessions/bots/templates/useBotTemplateDraft';
 import { crewHomeFolderNotice } from '@/components/sessions/new/startAs/crewHomeFolderNotice';
@@ -5451,8 +5452,11 @@ export function useNewSessionScreenModel(input?: Readonly<{
         },
         onStartAnother: input?.onStartAnother,
         authoringOrigin: persistedDraft?.authoringOrigin,
-        recordAssociation: recordAssociation?.draftId === draftId && areServerAccountScopesEqual(recordAssociation.scope, draftScope)
-            ? recordAssociation.record : undefined,
+        recordAssociation: scopedPersistedDraft?.reviewHandover
+            ? reviewHandoverRecord(scopedPersistedDraft.reviewHandover.reviewId, scopedPersistedDraft.reviewHandover.roundOrdinal)
+            : recordAssociation?.draftId === draftId && areServerAccountScopesEqual(recordAssociation.scope, draftScope)
+                ? recordAssociation.record : undefined,
+        reviewHandover: scopedPersistedDraft?.reviewHandover,
         spaceMembership: organizationPlacementState.spaceMembership,
         targetAccountScope: temporaryComputerTargetScope,
         flushComposerInput: newSessionComposerDocument.flushComposerInput,

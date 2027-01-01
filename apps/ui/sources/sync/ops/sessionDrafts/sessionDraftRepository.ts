@@ -2180,7 +2180,8 @@ export class SessionDraftRepository {
         const entryContext = !materialized && address.kind === 'newSession';
         if (entryContext && !existing && materializationIntent !== 'seededContext') return false;
         const meaningfulContent = hasMeaningfulContent(document, address, { localSupplement: existing?.localSupplement });
-        const shouldSync = !deviceLocal && !entryContext && this.canQueueHomeSave(scope);
+        const staysDeviceLocal = deviceLocal || (existing?.localSupplement.newSessionLocalState?.reviewHandover);
+        const shouldSync = !staysDeviceLocal && !entryContext && this.canQueueHomeSave(scope);
         this.writeReplica(scope, {
             address,
             baseRevision: existing?.baseRevision ?? 'absent',
@@ -2429,6 +2430,7 @@ export class SessionDraftRepository {
         draftId: string;
         patch: NewSessionDraftPatch;
         materializationIntent: SessionDraftMaterializationIntent;
+        deviceLocal?: true;
     }>): void {
         const writes: Array<{ path: DraftFieldPathV1; value: StrictJsonValue }> = [];
         if (params.patch.text !== undefined) writes.push({ path: { kind: 'composer', field: 'text' }, value: params.patch.text });
@@ -2438,7 +2440,7 @@ export class SessionDraftRepository {
         for (const [fieldId, value] of Object.entries(params.patch.authoring ?? {})) {
             if (value !== undefined) writes.push({ path: { kind: 'authoring', fieldId: fieldId as keyof SyncedSessionAuthoringValueV2 }, value: value as StrictJsonValue });
         }
-        this.applyWrites(params.scope, { kind: 'newSession', draftId: params.draftId }, writes, params.materializationIntent);
+        this.applyWrites(params.scope, { kind: 'newSession', draftId: params.draftId }, writes, params.materializationIntent, params.deviceLocal);
     }
 
     /** Open remains agent-free while sharing retained draft field conflicts and storage. */
@@ -3672,7 +3674,7 @@ export class SessionDraftRepository {
         // The Home keeps the saved draft as it was until the sent message is handed over or comes back.
         if (replica.localSupplement.submittedComposers) return { status: 'pending' };
         // Unauthored New Session context never reaches the Account; its first authored edit sends it all.
-        if (isUnauthoredNewSessionContext(replica)) return { status: 'local-only' };
+        if (replica.localSupplement.newSessionLocalState?.reviewHandover || isUnauthoredNewSessionContext(replica)) return { status: 'local-only' };
         if (replica.status === 'clean' && replica.pendingFieldMutations.length === 0 && !replica.deleteWhenEmpty) return { status: 'clean' };
         return undefined;
     }

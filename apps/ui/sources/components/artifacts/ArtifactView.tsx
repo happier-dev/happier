@@ -1,4 +1,6 @@
 import * as React from 'react';
+import type { TaskResourceAddressV1 } from '@happier-dev/protocol/todos/taskResourceAddressV1';
+
 import { DESIGN_PREVIEW_ARTIFACT_KIND_V1, isDesignArtifactKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { ARTIFACT_HTML_BUNDLE_MIME_V1, isArtifactHtmlHeaderV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
 import type { ArtifactRevisionAcceptanceV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
@@ -103,6 +105,7 @@ export function ArtifactView(props: Readonly<{
     pluginPageSelection?: PluginReviewPageSelection | null;
     /** Opened at exactly this version (`artifactViewRoute(…, { bodyVersion })`); without it, the newest. */
     bodyVersion?: number;
+    owningTask?: TaskResourceAddressV1;
     /** Shows another version of an opened one in the same place. A pane's own head carries the choice (`ArtifactVersionChoice`). */
     onChooseVersion?: (bodyVersion: number) => void;
     /** Told the entry as it stands now once it is read, for a head outside the view. */
@@ -328,7 +331,7 @@ function ArtifactDocumentView(props: React.ComponentProps<typeof ArtifactView> &
         if (body.state !== 'ready' || !artifact?.isDecrypted) return false;
         return readArtifactReviewTextV1({ header: artifact.rawHeader ?? artifact.header ?? null, body: artifact.body ?? null }).ok;
     }, [artifact, body.state]);
-    const review = useDocumentReview({ artifactId: props.artifactId, shownVersion: artifact?.bodyVersion, scope, enabled: canReviewText });
+    const review = useDocumentReview({ artifactId: props.artifactId, owningTask: props.owningTask, shownVersion: artifact?.bodyVersion, scope, enabled: canReviewText });
     const router = useRouter();
     const { onChooseVersion } = props;
     const openVersion = React.useCallback((bodyVersion: number) => {
@@ -360,7 +363,7 @@ function ArtifactDocumentView(props: React.ComponentProps<typeof ArtifactView> &
     // comments column stands beside it from the first frame, so nothing moves when threads arrive (lab K1-A/R).
     const docColumn = collaboration !== null;
     // Under the text who read it, at the page's foot what the person asks for (agents-at-work lab, story 6).
-    const steps = useDocumentReviewSteps({ review, artifact: canReviewText ? artifact : null, scope, lifetime: props.lifetime ?? (areServerAccountScopesEqual(scope, activeScope) ? activeLifetime : null),
+    const steps = useDocumentReviewSteps({ review, owningTask: props.owningTask, artifact: canReviewText ? artifact : null, scope, lifetime: props.lifetime ?? (areServerAccountScopesEqual(scope, activeScope) ? activeLifetime : null),
         canChange: operations.canEdit, canStart: areServerAccountScopesEqual(scope, activeScope), column: props.presentation === 'pane' ? null : docColumn ? 'wide' : 'reading', earlier: earlier !== null });
 
     const askForChange = useAskForChange({ artifactId: props.artifactId, title: artifact?.title || t('artifacts.untitled'), bodyVersion: artifact?.bodyVersion,

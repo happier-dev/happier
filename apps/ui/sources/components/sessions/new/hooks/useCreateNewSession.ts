@@ -1,3 +1,4 @@
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import type { SessionDirectoryIntentV1 } from '@happier-dev/protocol/sessions/creation/sessionDirectoryIntentV1';
 import type { PrepareManagedMachinePresetForFirstStart } from './newSessionScreenModelTypes';
 import { readWorkspacePathSpellingV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
@@ -225,6 +226,7 @@ import {
     resolveSessionSpawnNewInitialInputFailureMessage,
     type ManualSessionSpawnNewActionCustody,
     type SessionSpawnNewActionExecutor,
+    type StrictSessionSpawnNewInput,
     type SessionSpawnNewActionResult,
     type SessionSpawnNewCommittedReceipt,
 } from '@/sync/ops/actions/sessionSpawnNewAction';
@@ -627,6 +629,7 @@ export function useCreateNewSession(params: Readonly<{
     selectedMachineId: string | null;
     botDraftConfigurationKey?: string;
     recordAssociation?: SessionRecordRefV1;
+    reviewHandover?: StrictSessionSpawnNewInput['reviewHandover'];
     executeBotTemplateStart?: (leaveRequiredNeedsOpen?: true, personWillSendFirstInput?: true,
         preparedFirstInput?: SessionSpawnNewInitialInputV1) => SessionSpawnNewActionExecutor;
     /** The authored folder; with `directoryKind: 'managed'` it is only remembered, never launched in. */
@@ -1043,6 +1046,13 @@ export function useCreateNewSession(params: Readonly<{
         const createsMachineOnly = opts?.managedMachineOnly === true && !!current.managedMachineSelection;
         const deletesManagedMachine = opts?.managedMachineSetupRecovery === 'delete' && !!current.managedMachineSelection;
         const launchesSession = !createsMachineOnly && !deletesManagedMachine;
+        if (launchesSession && current.reviewHandover && current.managedMachineSelection) {
+            reportAfterCreatedSettlement({ status: 'rejected' });
+            Modal.alert(t('common.error'), resolveSessionSpawnNewActionFailureMessage({
+                ok: false, errorCode: 'unsupported_operation', error: 'unsupported_operation', effectAttempted: false,
+            }));
+            return;
+        }
         if (launchesSession && current.configuredTargetBlocksStart) {
             reportAfterCreatedSettlement({ status: 'rejected' });
             return;
@@ -2235,6 +2245,14 @@ export function useCreateNewSession(params: Readonly<{
             managedMachineSelection: current.managedMachineSelection,
             hostBoundMachineId: hostCreationProfileRef.current?.machineId,
         }) ? current.authoringDraft : null;
+        if (current.reviewHandover && (hostSpawnExecutorRef.current || current.executeBotTemplateStart
+            || beforeFirstMessage || (homeCloudDraft && opts?.homePictureDrafts?.length))) {
+            reportAfterCreatedSettlement({ status: 'rejected' });
+            Modal.alert(t('common.error'), resolveSessionSpawnNewActionFailureMessage({
+                ok: false, errorCode: 'unsupported_operation', error: 'unsupported_operation', effectAttempted: false,
+            }));
+            return;
+        }
         if (opts?.homePictureDrafts?.length && !homeCloudDraft) {
             reportAfterCreatedSettlement({ status: 'rejected' });
             Modal.alert(t('common.error'), t('files.transfers.uploadUnavailable'));
@@ -2471,6 +2489,13 @@ export function useCreateNewSession(params: Readonly<{
                 resolvedExecutionAccountScope = targetLaunchLifetime.scope;
             }
             const executionAccountScope = resolvedExecutionAccountScope;
+            if (current.reviewHandover && (!current.draftScope || !areServerAccountScopesEqual(current.draftScope, executionAccountScope))) {
+                reportAfterCreatedSettlement({ status: 'rejected' });
+                Modal.alert(t('common.error'), resolveSessionSpawnNewActionFailureMessage({
+                    ok: false, errorCode: 'server_scope_mismatch', error: 'server_scope_mismatch', effectAttempted: false,
+                }));
+                return;
+            }
             const launchScopeKey = buildNewSessionLaunchScopeKey({
                 machineId: selectedMachineId,
                 serverId: resolvedTargetServerId,
@@ -2507,6 +2532,18 @@ export function useCreateNewSession(params: Readonly<{
             const isLaunchScopeStillActive = (): boolean => (
                 (mountedRef.current || launchOutlivesSurfaceRef.current) && isLaunchScopeStillCurrent()
             );
+            const showHandoverFailure = (attempt: NewSessionLaunchAttempt, reason: string, code: string, retryable: boolean, sessionId?: string) => {
+                if (retryable) submittedLaunch.attempt(markNewSessionLaunchAttemptFailed(attempt, { phase: 'spawning', error: reason, retryable: true }));
+                else endLaunchAttempt(attempt.attemptId);
+                showStartFailure({ reason, code, startsSession: true, ...(sessionId ? { recovery: {
+                    label: t('runs.openSession'),
+                    onPress: () => {
+                        if (isLaunchScopeStillActive()) current.router.push(buildScopedSessionRouteHref({
+                            sessionId, serverId: resolvedTargetServerId,
+                        }));
+                    },
+                } } : {}) }, retryable);
+            };
             const settleStalePreparation = (): void => {
                 if (!mountedRef.current) return;
                 const latest = latestParamsRef.current;
@@ -2611,7 +2648,11 @@ export function useCreateNewSession(params: Readonly<{
                             }));
                             return;
                         }
-                        const startInput = input;
+                        const startInput = current.reviewHandover ? {
+                            ...input, reviewHandover: current.reviewHandover,
+                            ...(resolveRecordAssociationKey ? { recordAssociationKey: await resolveRecordAssociationKey(
+                                executionAccountScope, sourceDraftCancellation.signal) } : {}),
+                        } : input;
                         if (!retainedPictures?.taskStart) {
                             const prepared = await prepareComposerTaskStart(
                                 { kind: 'git_worktree', displayName: 'session', baseRef: null, automatic: true },
@@ -2698,6 +2739,13 @@ export function useCreateNewSession(params: Readonly<{
                         } : undefined);
                         if (!isLaunchScopeStillActive() || sourceDraftCancellation.signal.aborted) return;
                         if (!result.ok) {
+                            if (startInput.reviewHandover) {
+                                const details = readRecord(result.details);
+                                showHandoverFailure(attempt, resolveSessionSpawnNewActionFailureMessage(result), result.errorCode,
+                                    details.retryReviewHandover !== false && (attempt.status === 'failed_retryable' || result.effectAttempted !== false),
+                                    typeof details?.reviewHandoverSessionId === 'string' ? details.reviewHandoverSessionId : undefined);
+                                return;
+                            }
                             const keepAttempt = isActionOutcomeUnknownErrorCodeV1(result.errorCode)
                                 || ((priorPreparedStart || startTask.took) && !startTask.released);
                             if (keepAttempt) {
@@ -2724,6 +2772,11 @@ export function useCreateNewSession(params: Readonly<{
                             text: startInput.initialInput?.text,
                             expectedHomePictureUploadIds: expectedPictureIds,
                         }, result.result.initialInput);
+                        if (startInput.reviewHandover && (initialInput.status === 'rejected' || initialInput.status === 'outcomeUnknown')) {
+                            showHandoverFailure(attempt, resolveSessionSpawnNewInitialInputFailureMessage(initialInput,
+                                t('newSession.initialInputNotConfirmed')), initialInput.code, true, sessionId);
+                            return;
+                        }
                     }
                     const acceptedFirstTurn = initialInput.status === 'accepted' || initialInput.status === 'alreadyAccepted'
                         ? initialInput : null;
@@ -3316,7 +3369,7 @@ export function useCreateNewSession(params: Readonly<{
                 });
             }
             submittedLaunch.attempt(launchAttempt);
-            let createdSessionId = launchAttempt.createdSessionId;
+            let createdSessionId = current.reviewHandover ? null : launchAttempt.createdSessionId;
             let createdForThisSend = false;
             let manualActionCustody: ManualSessionSpawnNewActionCustody | null = null;
             let initialInputLocalId: string | null = null;
@@ -3439,6 +3492,7 @@ export function useCreateNewSession(params: Readonly<{
                     ...emptyStart,
                     ...(!beforeFirstMessage && initialInput ? { initialInput } : {}),
                     ...(birthOrigin ? { authoringOrigin: birthOrigin } : {}),
+                    ...(current.reviewHandover ? { reviewHandover: current.reviewHandover } : {}),
                     ...(opts?.useOwnAccountForPurpose ? { useOwnAccountForPurpose: opts.useOwnAccountForPurpose } : {}) };
                 if (submittedStart) {
                     admittedTaskStartForLaunch = retryableLaunchAttempt?.submittedTaskStart?.admission;
@@ -3475,7 +3529,7 @@ export function useCreateNewSession(params: Readonly<{
                 // is needed. A docked or background "Session started" receipt waits for terminal success.
                 const presentsAtCommit = !opts?.botTemplatePreparedFirstInput && !hostSpawnExecutorRef.current
                     && !opts?.afterCreated && !current.authoringOrigin && !managedCreation
-                    && !hasSeededPostCreateAction && resolvedInitialMessage?.kind !== 'action';
+                    && !hasSeededPostCreateAction && resolvedInitialMessage?.kind !== 'action' && !spawnInput.reviewHandover;
                 const canOpenCommittedSession = () => isLaunchScopeStillActive()
                     && !sourceDraftCancellation.signal.aborted
                     && !launchOutlivesSurfaceRef.current
@@ -3648,7 +3702,7 @@ export function useCreateNewSession(params: Readonly<{
                         submittedLaunch.attempt(launchAttempt);
                         return execution;
                     } catch (error) {
-                        if (adoptCanonicalActionOperationSettlement()) {
+                        if (!spawnInput.reviewHandover && adoptCanonicalActionOperationSettlement()) {
                             if (mountedRef.current) {
                                 current.setIsCreating(false);
                             }
@@ -3682,7 +3736,7 @@ export function useCreateNewSession(params: Readonly<{
                 if ((!isLaunchScopeStillActive() || sourceDraftCancellation.signal.aborted) && !canCompleteReceivedCreation && !lateLaunchFailure) {
                     // Retiring the local observer cannot reject an attempt the
                     // canonical daemon operation already owns.
-                    const canonicalSettlementAdopted = adoptCanonicalActionOperationSettlement();
+                    const canonicalSettlementAdopted = !spawnInput.reviewHandover && adoptCanonicalActionOperationSettlement();
                     if (!canonicalSettlementAdopted && mountedRef.current
                         && !actionResult.ok && actionResult.errorCode === 'action_account_scope_changed') {
                         // The custody owner refused dispatch, so there is no
@@ -3725,7 +3779,7 @@ export function useCreateNewSession(params: Readonly<{
                     return;
                 }
                 let observedCanonicalSettlement = false;
-                if (actionResult.ok && actionResult.result.type === 'pending' && actionResult.result.outcome === 'accepted') {
+                if (!spawnInput.reviewHandover && actionResult.ok && actionResult.result.type === 'pending' && actionResult.result.outcome === 'accepted') {
                     const operation = await awaitManualSessionSpawnOperation(
                         executionAccountScope, launchAttempt.attemptId, sourceDraftCancellation.signal, spawnInput.executionTarget.machineId,
                     );
@@ -4040,6 +4094,14 @@ export function useCreateNewSession(params: Readonly<{
                 }
 
                 if (!actionResult.ok) {
+                    if (spawnInput.reviewHandover) {
+                        const details = readRecord(actionResult.details);
+                        showHandoverFailure(launchAttempt, resolveSessionSpawnNewActionFailureMessage(actionResult, 'details'), actionResult.errorCode,
+                            details.retryReviewHandover !== false && (retryableLaunchAttempt !== null || actionResult.effectAttempted !== false),
+                            typeof details?.reviewHandoverSessionId === 'string' ? details.reviewHandoverSessionId : undefined);
+                        current.setIsCreating(false);
+                        return;
+                    }
                     if (isActionApprovalDeclinedErrorCode(actionResult.errorCode)
                         || (observedCanonicalSettlement && actionResult.errorCode === 'action_cancelled')) {
                         endLaunchAttempt(launchAttempt.attemptId);
@@ -4166,6 +4228,12 @@ export function useCreateNewSession(params: Readonly<{
                     }
                     initialInputResult = await confirmNewSessionFirstTurn({ sessionId: createdSessionId, authorScope: executionAccountScope,
                         text: spawnInput.initialInput?.text }, actionResult.result.initialInput);
+                    if (spawnInput.reviewHandover && (initialInputResult.status === 'rejected' || initialInputResult.status === 'outcomeUnknown')) {
+                        showHandoverFailure(launchAttempt, resolveSessionSpawnNewInitialInputFailureMessage(initialInputResult,
+                            t('newSession.initialInputNotConfirmed')), initialInputResult.code, true, createdSessionId);
+                        current.setIsCreating(false);
+                        return;
+                    }
                     initialInputLocalId = initialInputResult.status === 'accepted' || initialInputResult.status === 'alreadyAccepted'
                         ? initialInputResult.localId
                         : null;

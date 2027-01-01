@@ -1,3 +1,4 @@
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { readDirectModelGrantRequirementInTx } from '@/app/session/secretGrants/directModelChange';
 import { isSessionShellTargetV1 } from '@happier-dev/protocol/actions/specs/machineTerminalActionIdsV1';
@@ -82,7 +83,7 @@ import { projectExternalActionPendingResetStartEnvelopeAdmissionV1, projectExter
     projectExternalActionProjectSourceCheckoutEnvelopeIdV1,
     readExternalActionProjectSourceSetupEnvelopeV1, readExternalActionReviewDocumentSubjectEnvelopeV1,
     projectExternalActionGitHubAppCloneEnvelopeSelectionV1,
-    projectExternalActionDiscussionEnvelopeOperandsV1, projectExternalActionSessionBatchEnvelopeOperandsV1, isExternalActionWorkflowActionIdV1,
+    projectExternalActionDiscussionEnvelopeOperandsV1, readExternalActionReviewApplyEnvelopeReviewIdV1, projectExternalActionSessionBatchEnvelopeOperandsV1, isExternalActionWorkflowActionIdV1,
     projectExternalActionContributedActionEnvelopeV1, projectExternalActionTeamQuotaEnvelopeResourceIdV1, readExternalActionSessionDirectTeamModelV1,
     projectExternalActionTerminalSessionBindingV1 } from '@happier-dev/protocol/actions/externalActionApi';
 
@@ -134,7 +135,7 @@ import { verifyCurrentExternalActionPrincipal, verifyCurrentExternalActionPrinci
     hasCurrentExternalActionWorkflowOriginInTx,
     verifyWorkflowExternalActionRequesterAuthorization,
     projectExternalActionMachineAdmissionRefusalCause, refuseExternalActionExecutionRequest,
-    projectExternalActionMintInput, type WorkflowExternalActionAdmission } from '@/app/auth/externalActionExecutionAuthorization';
+    projectExternalActionMintInput, admitReviewApplyTask, type WorkflowExternalActionAdmission } from '@/app/auth/externalActionExecutionAuthorization';
 import { projectExternalActionHttpFailureV1, projectExternalActionMachineReachDeniedV1, type ExternalActionAuthorizationRefusalPhase } from '@happier-dev/protocol/actions/externalActionHttpError';
 import { HOME_AUTHORIZATION_FAILURE_PHASE_PREFIX_V1 } from '@happier-dev/protocol/actions/externalActionAuthorizationRefusalPhase';
 import { readExternalActionMachineReachTargetV1 } from '@happier-dev/protocol/actions/agentStartActions';
@@ -1215,6 +1216,7 @@ export function registerExternalActionRoutes(
             let projectSourceSetupRead: ExternalActionExecutionAuthorizationBindingV1['projectSourceSetupRead'];
             let reviewDocumentSubject: ExternalActionExecutionAuthorizationBindingV1['reviewDocumentSubject'];
             let gitHubAppCloneSelection: ExternalActionExecutionAuthorizationBindingV1['gitHubAppCloneSelection'];
+            let reviewApplyReviewId: string | undefined;
             let discussionOperands: ReturnType<typeof projectExternalActionDiscussionEnvelopeOperandsV1>;
             let sessionBatchOperands: ReturnType<typeof projectExternalActionSessionBatchEnvelopeOperandsV1> = {};
             let teamCredentialResourceId: string | undefined;
@@ -1250,6 +1252,7 @@ export function registerExternalActionRoutes(
                     actionId: actionId.data, envelope: body.data.envelope });
                 gitHubAppCloneSelection = projectExternalActionGitHubAppCloneEnvelopeSelectionV1({
                     actionId: actionId.data, envelope: body.data.envelope });
+                reviewApplyReviewId = readExternalActionReviewApplyEnvelopeReviewIdV1({ actionId: actionId.data, envelope: body.data.envelope });
                 discussionOperands = projectExternalActionDiscussionEnvelopeOperandsV1({
                     actionId: actionId.data, envelope: body.data.envelope });
                 sessionBatchOperands = projectExternalActionSessionBatchEnvelopeOperandsV1({
@@ -1719,6 +1722,7 @@ export function registerExternalActionRoutes(
                     requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(body.data.envelope),
                     ...(body.data.envelope.idempotencyKey === undefined ? {} : { idempotencyKey: body.data.envelope.idempotencyKey }),
                     ...discussionOperands,
+                    ...await admitReviewApplyTask(principal, reviewApplyReviewId),
                     ...sessionBatchOperands,
                     ...(teamCredentialResourceId === undefined ? {} : { teamCredentialResourceId }),
                     ...(sessionDirectTeamModel ? { sessionDirectTeamModel } : {}),
@@ -2305,6 +2309,10 @@ export function registerExternalActionRoutes(
             };
             const start = canUseHomeSession && actionId.data === SESSION_SPAWN_NEW_ACTION_ID_V1
                 ? SessionSpawnNewApiInputSchema.safeParse(envelope.input) : undefined;
+            if (start && !start.success && readRecord(readRecord(envelope.input).sessionPlacement).kind === 'home') {
+                return sendHomeRead({ ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters', effectAttempted: false },
+                    envelope.requestId);
+            }
             if (start?.success && isSessionSpawnNewHomeActionInputV2(start.data)
                 && resolveActionExecutionPlacementForInput(getActionSpec(SESSION_SPAWN_NEW_ACTION_ID_V1), start.data, undefined, 'api') === 'account') {
                 if (envelope.target && !signedSessionCarrier) {

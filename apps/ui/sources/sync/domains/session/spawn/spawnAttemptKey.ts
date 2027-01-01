@@ -36,12 +36,12 @@ function resolveSpawnAttemptDirectoryIntentIdentity(
 }
 
 export function createSpawnAttemptKeyForSessionSpawnNewInput(
-    input: SessionSpawnNewTargetedAuthoringInputV2 & Pick<SessionSpawnNewActionAuthoringInputV2, 'useOwnAccountForPurpose'>,
+    input: SessionSpawnNewTargetedAuthoringInputV2 & Pick<SessionSpawnNewActionAuthoringInputV2, 'useOwnAccountForPurpose' | 'reviewHandover'>,
     machineHomeDir: string,
 ): string {
     // Only immutable authored fields enter custody identity; raw launch
     // environment values remain outside the digest.
-    const { useOwnAccountForPurpose, ...targeted } = input;
+    const { useOwnAccountForPurpose, reviewHandover, ...targeted } = input;
     const parsed = SessionSpawnNewTargetedAuthoringInputV2Schema.parse(targeted);
     const authoredImmutableIntent = {
         executionTarget: parsed.executionTarget,
@@ -61,6 +61,7 @@ export function createSpawnAttemptKeyForSessionSpawnNewInput(
         configuration: parsed.configuration ?? null,
         connectedServices: parsed.connectedServices ?? null,
         ...(useOwnAccountForPurpose ? { useOwnAccountForPurpose } : {}),
+        ...(reviewHandover ? { reviewHandover } : {}),
         capabilitySelection: parsed.capabilitySelection ?? null,
         transcriptStorage: parsed.transcriptStorage ?? null,
         terminal: parsed.terminal ?? null,

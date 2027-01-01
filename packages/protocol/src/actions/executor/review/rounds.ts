@@ -33,6 +33,118 @@ import { deriveReviewContinuationRunIdV1 } from '../../../workflows/workflowInvo
 import { resolveSessionProjectKeyV1 } from '../../../workspaces/workspaceRefResolutionV1.js';
 import { resolveSessionProjectContextSourceV1, type ProjectContextSourceResolutionV1 } from '../../../projects/projectListProjectionV1.js';
 
+import { computeActionInputApprovalDigestV1 } from '../../actionInputApprovalDigestV1.js';
+import { InternalTaskReadOutputSchema, InternalTaskTransitionOutputSchema } from '../../internalTaskActions.js';
+import type { TaskResourceAddressV1 } from '../../../todos/taskResourceAddressV1.js';
+import { ReviewListItemV1Schema, type ReviewTaskLinkV1 } from '../../../reviews/reviewListV1.js';
+import { projectReviewHeadCurrentnessV1 } from '../../../reviews/reviewPublicationEvidence.js';
+import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '../../../tasks/entryRefV1.js';
+import { invalidActionOutputFailure, isDeferredApprovalResult } from '../resultProjection.js';
+import { hasResourceAccessLevelV1 } from '../../../teams/resourceGrantAccessV1.js';
+
+type ReviewTaskReturn = Readonly<{
+  owningTask: TaskResourceAddressV1;
+  reviewId: string;
+  ordinal: number;
+  document: boolean;
+  expectedVersion: number;
+  returned: NonNullable<Extract<ReturnType<typeof InternalTaskReadOutputSchema.parse>, { status: 'applied' }>['todo']['lastReturned']>;
+}>;
+
+type ExecuteChild = (id: ActionId, input: unknown, ctx: ActionExecutorContext) => Promise<ActionExecuteResult>;
+
+function refusal(reason: string) {
+  return { ok: false as const, errorCode: reason, error: reason, effectAttempted: false as const };
+}
+
+/** A linked Review uses the Task owner's current return, never a copy in Review state. */
+export async function readReviewTaskReturnV1(
+  binding: { reviewId: string; roundOrdinal?: number; task?: TaskResourceAddressV1 }, ctx: ActionExecutorContext,
+  deps: ActionExecutorDeps, execute: ExecuteChild,
+  summary?: ReviewTaskLinkV1 | null,
+): Promise<{ kind: 'linked'; task: ReviewTaskReturn } | { kind: 'blocked'; outcome: ActionExecuteResult } | null> {
+  const blocked = (outcome: ActionExecuteResult) => ({ kind: 'blocked' as const, outcome });
+  const { reviewId } = binding;
+  const fromGive = summary === undefined;
+  // Give has only the displayed address. Fix already has the admitted Review projection.
+  if (summary === undefined && deps.homeDomainAction) {
+    const result = await deps.homeDomainAction({ actionId: 'review.get', input: { reviewId }, context: ctx, ...(ctx.signal ? { signal: ctx.signal } : {}) });
+    const failure = readActionFailureEnvelope(result);
+    if (failure) return blocked(failure);
+    const review = ReviewListItemV1Schema.safeParse(readRecord(result).review);
+    if (!review.success) return blocked(invalidActionOutputFailure(review.error));
+    summary = review.data;
+  }
+  if (summary?.owningTaskRefusal) return blocked(refusal(summary.owningTaskRefusal));
+  const persisted = summary?.owningTask;
+  if (persisted && binding.task && (persisted.ownerAccountId !== binding.task.ownerAccountId || persisted.taskId !== binding.task.taskId)) {
+    return blocked(refusal('task_claim_lost'));
+  }
+  const owningTask = persisted ?? (fromGive ? binding.task : undefined);
+  if (!owningTask) return null;
+  const ordinal = binding.roundOrdinal ?? summary?.currentRoundOrdinal;
+  const reviewRecord = await deps.reviewRecords?.(ctx).read(reviewId, ctx.signal);
+  const round = reviewRecord?.rounds.find(candidate => candidate.ordinal === ordinal);
+  if (!round) return blocked(refusal('review_record_unavailable'));
+  const read = await execute('tasks.internal.read', owningTask, ctx);
+  if (!read.ok || isDeferredApprovalResult(read)) return blocked(read);
+  const task = InternalTaskReadOutputSchema.safeParse(read.result);
+  if (!task.success) return blocked(invalidActionOutputFailure(task.error));
+  if (task.data.status !== 'applied') {
+    return blocked(refusal('reason' in task.data ? task.data.reason : 'task_claim_lost'));
+  }
+  const { todo } = task.data;
+  if (todo.access !== undefined && !hasResourceAccessLevelV1(todo.access, 'edit')) {
+    return blocked(refusal('resource_permission_denied'));
+  }
+  if (todo.readiness?.ready === false && todo.readiness.reason === 'on_hold') {
+    return blocked(refusal(todo.readiness.reason));
+  }
+  const returned = todo.lastReturned;
+  if (!returned || todo.version === undefined) return blocked(refusal('task_claim_lost'));
+  const subject = round.subject;
+  const current = subject
+    ? todo.results?.some(result => result.artifactId === subject.artifactId && result.bodyVersion === subject.bodyVersion)
+    : projectReviewHeadCurrentnessV1(round.reviewedHead, todo.handoff?.prRef.headSha) === 'current';
+  if (!current) return blocked(refusal('task_claim_lost'));
+  return {
+    kind: 'linked', task: { owningTask, reviewId, ordinal: round.ordinal, document: subject !== undefined, expectedVersion: todo.version, returned },
+  };
+}
+
+export async function takeReviewTaskReturnV1(
+  task: ReviewTaskReturn, sessionId: string, ctx: ActionExecutorContext, execute: ExecuteChild,
+): Promise<ActionExecuteResult | null> {
+  const { owningTask, returned, expectedVersion, reviewId, ordinal } = task;
+  const takeKey = 'review-correction:' + computeActionInputApprovalDigestV1('tasks.internal.transition', {
+    ...owningTask, reviewId, ordinal, returnVersion: returned.version, sessionId,
+  });
+  const response = await execute('tasks.internal.transition', {
+    ...owningTask, expectedVersion, state: 'started',
+    claim: { kind: 'take', replaceAttempt: returned.by, attemptBinding: { sessionId }, takeKey, returnVersion: returned.version },
+  }, ctx);
+  if (!response.ok || isDeferredApprovalResult(response)) return response;
+  const taken = InternalTaskTransitionOutputSchema.safeParse(response.result);
+  if (!taken.success) return invalidActionOutputFailure(taken.error);
+  return taken.data.status === 'applied' ? null : refusal('reason' in taken.data ? taken.data.reason : 'task_claim_lost');
+}
+
+/** Use the same Task Discussion marker as Ask for a change, once per authored correction. */
+export async function saveReviewTaskCorrectionV1(
+  task: ReviewTaskReturn, text: string, ctx: ActionExecutorContext, execute: ExecuteChild,
+): Promise<ActionExecuteResult | null> {
+  if (!ctx.actionRequestId) return refusal('admission_unavailable');
+  const localId = 'review-correction-' + computeActionInputApprovalDigestV1('discussion.post', {
+    task: task.owningTask, press: ctx.actionRequestId,
+  });
+  const outcome = await execute('discussion.post', {
+    anchorTask: { source: INTERNAL_TASK_SOURCE_V1,
+      ...internalTaskLocalRefV1(task.owningTask.taskId, task.owningTask.ownerAccountId) },
+    localId, content: { v: 1, parts: [{ t: 'text', text: text.normalize('NFC') }], taskChangeRequest: true },
+  }, ctx);
+  return !outcome.ok || isDeferredApprovalResult(outcome) ? outcome : null;
+}
+
 /** Initial Review consumers share the Session's Machine and accepted Project snapshot. */
 export async function readReviewSessionStatusV1(ctx: ActionExecutorContext, sessionId: string,
   executeHostChild: RoundActionInvocation['executeHostChild'], includeAcceptedWorkspace = false,

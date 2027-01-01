@@ -49,6 +49,7 @@ import { ExternalActionRequestEnvelopeSchema, ExternalActionRequestIdV1Schema, E
   readExternalActionReviewDocumentSubjectEnvelopeV1,
   projectExternalActionGitHubAppCloneEnvelopeSelectionV1,
   projectExternalActionDiscussionEnvelopeOperandsV1,
+  readExternalActionReviewApplyEnvelopeReviewIdV1,
   projectExternalActionSessionBatchEnvelopeOperandsV1,
   projectExternalActionTeamQuotaEnvelopeResourceIdV1,
   projectExternalActionTerminalSessionEnvelopeIdV1,
@@ -127,6 +128,7 @@ export function isExternalActionAuthorizationBoundToEnvelope(binding: ExternalAc
       && externalActionTargetsEqualV1(ExternalActionTargetV1Schema.parse(binding.target), ExternalActionTargetV1Schema.parse(input.envelope.target))
       && (terminalSession !== undefined || binding.requestEnvelopeDigest === computeExternalActionRequestEnvelopeDigestV1(input.envelope))
       && binding.teamCredentialResourceId === projectExternalActionTeamQuotaEnvelopeResourceIdV1(input)
+      && binding.reviewApplyReviewId === readExternalActionReviewApplyEnvelopeReviewIdV1(input)
       && binding.discussionId === discussion.discussionId && sameStrictJsonValue(binding.discussionTask, discussion.discussionTask)
       && sameStrictJsonValue(binding.sessionIds, sessionBatch.sessionIds)
       && (input.actionId !== SESSION_ORGANIZATION_BATCH_OP_ACTION_IDS_V1.folder || binding.automationId === sessionBatch.automationId)

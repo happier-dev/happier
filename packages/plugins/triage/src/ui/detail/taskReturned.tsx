@@ -197,6 +197,7 @@ export function TriageTaskReturned(props: Readonly<{
   showResult?: boolean;
   mergeFailure?: ReturnedTaskMergeFailure | null;
   complete: TriageEditTaskPlacementV1['complete'];
+  reviewAction?: React.ReactNode;
   /** The Agent that brought it back, once its Session is read. */
   agentName?: string | undefined;
   /** The Agent the next change will go to, if the work has changed hands. */
@@ -273,18 +274,19 @@ export function TriageTaskReturned(props: Readonly<{
       <Stack gap="small">
         {notSent}
         <TaskCameBackCard narrow={props.narrow === true} agentName={props.agentName} agentMark={own.agentMark} earlier={earlier} said="" form={undefined}
-          actions={acceptedWords ?? pullRequestStep}>{result}{standing}</TaskCameBackCard>
+          actions={acceptedWords ?? <>{props.reviewAction}{pullRequestStep}</>}>{result}{standing}</TaskCameBackCard>
       </Stack>
     );
     // The link leads to the result; without one, this is the only place to read it.
     const shown = !hasEditions && accepted && changesUrl !== undefined ? null : result;
-    return shown === null && acceptedWords === null && standing === null && pullRequestStep === null && notSent === null ? null : (
+    return shown === null && acceptedWords === null && standing === null && pullRequestStep === null && notSent === null && props.reviewAction == null ? null : (
       <Stack gap="small" testID={TRIAGE_TASK_REVIEW_TEST_ID_V1}>
         {notSent}
         {returnedBy === undefined ? null : <Text variant="meta" tone="secondary" value={returnedBy} />}
         {acceptedWords}
         {shown}
         {standing}
+        {props.reviewAction}
         {pullRequestStep}
       </Stack>
     );
@@ -309,6 +311,7 @@ export function TriageTaskReturned(props: Readonly<{
   // An accepted Task ends with its merge. Where that merge doesn't count, the person ends it.
   const actions = accepted ? <>{acceptedWords}{merged === undefined ? null : completion}</> : complete === null ? null : <>
         {completion}
+        {props.reviewAction}
         {asking === null ? null : <TriageReturnedStep narrow={completion !== null && props.narrow}>
           <Button variant="secondary" title={text('plugins.triage.tasks.returned.askChange', 'Ask for a change')} disabled={complete.disabled}
             onPress={asking.start} />

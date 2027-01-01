@@ -99,7 +99,7 @@ import { dispatchMachineManaged } from './executor/machine/managed.js';
 import { dispatchAgentsSubagents1, dispatchAgentsSubagents2 } from './executor/agents/subagents.js';
 import { dispatchReviewDispatch1, dispatchReviewDispatch2, readOtherPersonReviewRefusal, reviewScopeForInput } from './executor/review/dispatch.js';
 import { prepareReviewEngineAdmissionV1 } from './executor/review/engineAdmission.js';
-import { readAcceptedReviewReplayScmTargetV1, readReviewDocumentEditionV1 } from './executor/review/rounds.js';
+import { readAcceptedReviewReplayScmTargetV1, readReviewDocumentEditionV1, readReviewTaskReturnV1, saveReviewTaskCorrectionV1, takeReviewTaskReturnV1 } from './executor/review/rounds.js';
 export { readAcceptedReviewReplayScmTargetV1 };
 import { dispatchRunsDispatch1, dispatchRunsDispatch2 } from './executor/runs/dispatch.js';
 import { dispatchAgentsAcp, projectAcpUpsertRefusal } from './executor/agents/acp.js';
@@ -218,7 +218,7 @@ import type { SessionMessagePinsInputSchema } from './sessionMessagePinActionSpe
 import { QualifiedConnectedAccountPurposeV1Schema } from '../connect/connectedAccountPurposeIdentity.js';
 import { QualifiedConnectedAccountPurposeTeamResourceSelectionV1Schema } from '../connect/connectedAccountPurposeBindings.js';
 import { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1, RawIngressStructuredInputV1Schema } from '../runtime/input/structuredInputV1.js';
-import { SessionSpawnNewMachineActionResultV1Schema, readSessionSpawnNewActionResultV1 } from '../sessions/creation/sessionSpawnNewResultV1.js';
+import { SessionSpawnNewHomeActionSuccessV1Schema, SessionSpawnNewMachineActionResultV1Schema, readSessionSpawnNewActionResultV1 } from '../sessions/creation/sessionSpawnNewResultV1.js';
 import { SessionArchiveResultSchema, SessionArchiveActionInputV1Schema, SessionArchiveActionResultV1Schema, type SessionArchiveReportOutcomeV1 } from '../sessions/control/contract.js';
 import { readSessionManagerSessionIdV1 } from '../sessions/follow/sessionManagerV1.js';
 import { SESSION_LIST_PAGE_MAX_LIMIT } from '../sessions/listing/query.js';
@@ -721,7 +721,7 @@ import {
   admitSessionSpawnNewTargetedAuthoringInputV2,
   SessionSpawnNewInputV2Schema,
   SessionSpawnNewMachineActionInputV2Schema,
-  SessionSpawnNewHomeActionInputV2Schema,
+  SessionSpawnNewHomeAuthoringInputV2Schema,
   SessionSpawnNewActionAgentAuthoringInputV2Schema,
   admitSessionSpawnNewActionInputV2,
   projectSessionSpawnNewActionInputV2,
@@ -4796,7 +4796,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     let preparedSessionStart: ActionExecutorContext['agentStartContext'];
     let sessionStartCaller: Extract<ReturnType<typeof resolveAgentEffectivePermission>, { ok: true }> | undefined;
     let freshSessionSelection: Extract<Awaited<ReturnType<typeof prepareSessionStart>>, { ok: true }>['freshSessionSelection'];
-    const homeSpawn = directSessionStart ? SessionSpawnNewHomeActionInputV2Schema.safeParse(parsed.data) : undefined;
+    const homeSpawn = directSessionStart ? SessionSpawnNewHomeAuthoringInputV2Schema.safeParse(parsed.data) : undefined;
     const carriedParticipantLaunch = ctx.reservedDiscussionParticipantLaunch;
     const participantReservation = directSessionStart && (hostInternal
       || readHostAdmittedReviewedChildRoleV1(ctx, actionId, parsed.data) !== null
@@ -7122,7 +7122,9 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           execute: (childInput, childContext, childActionId) => {
             if (starter) childContext = projectStarterChildContext(starter, childActionId, childInput, childContext);
             if (isReviewApplySessionMessageEffectV1(actionId, childActionId)) {
-              childContext = { ...childContext, retainReviewSessionMessageForRetry: true };
+              childContext = { ...childContext, retainReviewSessionMessageForRetry: true,
+                ...(readRecord(admittedInput).roundOrdinal !== undefined
+                  ? { reviewCorrectionMessageIdempotencyKey: childContext.actionRequestId ?? undefined } : {}) };
             }
             if (projectSetup && childActionId === PROJECT_SETUP_SET_CHILD_ACTION_IDS_V1.inspect) {
               childContext = { ...childContext, externalActionTarget: { kind: 'machine', machineId: projectSetup.workspace.machineId } };
@@ -10302,11 +10304,65 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         if (dispatchWorkspaceSyncResult !== null) return dispatchWorkspaceSyncResult;
 
         if (actionId === 'session.spawn_new') {
+          const finishReviewHandover = async (spawn: ActionExecuteResult, task: Parameters<typeof takeReviewTaskReturnV1>[0],
+            firstTurn: NonNullable<SessionSpawnNewInputV2['initialInput']>, creationKey: string | undefined) => {
+            if (!spawn.ok || isDeferredApprovalResult(spawn)) return spawn;
+            const birth = readRecord(spawn.result);
+            if (birth.type !== 'success' || typeof birth.sessionId !== 'string' || !firstTurn.text) return spawn;
+            const sessionId = birth.sessionId;
+            const idempotencyKey = creationKey ?? ctx.actionRequestId;
+            const handoverContext = { ...ctx, actionRequestId: idempotencyKey };
+            const afterBirth = (failure: Extract<ActionExecuteResult, { ok: false }>, retry: boolean) => ({
+              ...failure, effectAttempted: true as const,
+              details: { ...readRecord(failure.details), reviewHandoverSessionId: sessionId, retryReviewHandover: retry },
+            });
+            const take = await takeReviewTaskReturnV1(task, sessionId, handoverContext, executeHostChild);
+            if (take) return take.ok ? take : afterBirth(take, take.effectAttempted !== false);
+            const saved = await saveReviewTaskCorrectionV1(task, firstTurn.text, handoverContext, executeHostChild);
+            if (saved) return saved.ok ? saved : afterBirth(saved, true);
+            const delivered = await executeHostChild('session.message.send', {
+              sessionId, message: firstTurn.text,
+              ...(firstTurn.structuredInput ? { structuredInput: firstTurn.structuredInput } : {}),
+              ...(firstTurn.workStartPreferencesV1 ? { workStartPreferencesV1: firstTurn.workStartPreferencesV1 } : {}),
+              ...(idempotencyKey ? { idempotencyKey } : {}),
+            }, { ...handoverContext, retainReviewSessionMessageForRetry: true });
+            if (!delivered.ok) return afterBirth(delivered, true);
+            if (isDeferredApprovalResult(delivered)) return delivered;
+            const delivery = readRecord(delivered.result);
+            const initialInput = delivery.status === 'rejected' ? { status: delivery.status, code: delivery.code }
+              : delivery.status === 'outcomeUnknown' ? { status: delivery.status, localId: delivery.localId, code: delivery.code }
+                : { status: delivery.status, localId: delivery.localId };
+            return { ok: true as const, result: { ...birth, initialInput } };
+          };
           if (homeSpawn?.success) {
             if (!deps.sessionSpawnNewHome) return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
-            return await deps.sessionSpawnNewHome(admitSessionSpawnNewActionInputV2(homeSpawn.data), ctx);
+            const { reviewHandover, ...authored } = homeSpawn.data;
+            const admitted = admitSessionSpawnNewActionInputV2(authored);
+            if (!reviewHandover) return await deps.sessionSpawnNewHome(admitted, ctx);
+            const linked = await readReviewTaskReturnV1(reviewHandover, ctx, deps, executeHostChild);
+            if (linked?.kind === 'blocked') return linked.outcome;
+            if (!linked) return await deps.sessionSpawnNewHome(admitted, ctx);
+            const { initialInput, creationKey } = admitted;
+            if (!creationKey || !initialInput?.text || initialInput.attachments || initialInput.reviewComments
+              || admitted.brokerRetryOf || admitted.homePictureUploadIds) {
+              return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters', effectAttempted: false };
+            }
+            const spawned = await deps.sessionSpawnNewHome({ ...admitted, initialInput: undefined, deferInitialInput: true }, ctx);
+            const settled = await finishReviewHandover(spawned, linked.task, initialInput, creationKey);
+            if (!settled.ok || isDeferredApprovalResult(settled)) return settled;
+            return completeActionResult(SessionSpawnNewHomeActionSuccessV1Schema.parse(settled.result));
           }
-          const admittedSpawnInput = admitSessionSpawnNewActionInputV2(admittedInput as z.infer<typeof SessionSpawnNewMachineActionInputV2Schema>);
+          const authoredSpawn = admittedInput as z.infer<typeof SessionSpawnNewMachineActionInputV2Schema>;
+          const linked = authoredSpawn.reviewHandover
+            ? await readReviewTaskReturnV1(authoredSpawn.reviewHandover, ctx, deps, executeHostChild) : null;
+          if (linked?.kind === 'blocked') return linked.outcome;
+          const admitted = admitSessionSpawnNewActionInputV2(authoredSpawn);
+          const firstTurn = linked?.kind === 'linked' ? admitted.initialInput : undefined;
+          // The handover is a text correction. Keep unsupported composer input in its draft.
+          if (linked?.kind === 'linked' && (!firstTurn?.text || firstTurn.attachments || firstTurn.reviewComments)) {
+            return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters', effectAttempted: false };
+          }
+          const admittedSpawnInput = firstTurn ? { ...admitted, initialInput: undefined } : admitted;
           if (admittedSpawnInput.initialVoiceConversation
             && (ctx.authority !== 'present_user' || isAgentCaller(ctx))) {
             return { ok: false, errorCode: 'permission_denied', error: 'permission_denied' };
@@ -10326,7 +10382,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           if (!prepared.ok) return prepared;
           const approvedProfile = ctx.approvedLaunchProfile?.profileId === admittedSpawnInput.profileId
             ? ctx.approvedLaunchProfile : undefined;
-          const args = { ...prepared.args, admittedInput: approvedProfile
+          const args = { ...prepared.args, ...(firstTurn ? { settleBeforeFirstInput: true as const } : {}),
+            admittedInput: approvedProfile
             ? { ...admittedSpawnInput, profileRevision: approvedProfile.revision } : admittedSpawnInput,
             executeSessionIsolationAcquire: (childInput: import('../machines/managed/actionsV1.js').ManagedAcquireInputV1, childContext: ActionExecutorContext) =>
               executeHostChild(MANAGED_ACQUIRE_ACTION_ID_V1, childInput, childContext),
@@ -10351,7 +10408,9 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           const res = continuation
             ? await deps.sessionSpawnNew(args, continuation)
             : await deps.sessionSpawnNew(args);
-          return completeSpawnActionResult(res);
+          const spawned = completeSpawnActionResult(res);
+          if (linked?.kind !== 'linked' || !firstTurn) return spawned;
+          return finishReviewHandover(spawned, linked.task, firstTurn, authoredSpawn.creationKey);
         }
         const dispatchProjectsDispatch2Result = await dispatchProjectsDispatch2({ actionId, deps, data, ctx });
         if (dispatchProjectsDispatch2Result !== null) return dispatchProjectsDispatch2Result;

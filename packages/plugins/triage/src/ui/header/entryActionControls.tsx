@@ -176,6 +176,7 @@ export type TriageEntryActionControlsPropsV1 = Readonly<{
   /** Error detail supplies its exact reference; the existing task draft owns Where and creation. */
   taskDraft?: TriageTaskDraftV1;
   /** The opening draft can hand this exact Task's primary Start a worker once. */
+  takeReturnedReview?: () => boolean;
   takeCreatedTaskStart?: (entryRef: TriageEntryRefV1, sourceInstanceId: TriageSourceInstanceIdV1) => TriageCreatedTaskStart | undefined;
   /** The one aggregate action target; it reads `selection`, never `focus`. */
   target: TriageActionTargetV1;
@@ -361,7 +362,7 @@ const MAKE_TASK_ITEM_ID = 'triage-make-task';
 const INVESTIGATE_ITEM_ID = 'triage-investigate';
 const SOURCE_WRITE_ITEM_PREFIX = 'triage-source-write:';
 
-function TriageEntryActionButton(props: Readonly<{
+export function TriageEntryActionButton(props: Readonly<{
   action: TriageActionV1;
   entryRef: TriageEntryRefV1;
   sourceInstanceId: TriageSourceInstanceIdV1;
@@ -551,6 +552,11 @@ export function TriageEntryActionControls(
   const reviewHandle = React.useMemo(() => ({
     start: () => { const { request, press: run } = latestReview.current; if (request !== null) run(request); },
   }), []);
+  const takeReturnedReview = props.takeReturnedReview;
+  React.useEffect(() => {
+    const { request, press: start } = latestReview.current;
+    if (request !== null && takeReturnedReview?.()) start(request);
+  }, [reviewRequest?.action, reviewRequest?.entryRef, reviewRequest?.sourceInstanceId, takeReturnedReview]);
   const onReviewEntry = props.onReviewEntry;
   const reviewAvailable = reviewRequest !== null;
   React.useEffect(() => {

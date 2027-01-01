@@ -1,3 +1,4 @@
+import type { TaskResourceAddressV1 } from '@happier-dev/protocol/todos/taskResourceAddressV1';
 import type { ReviewDocumentSubjectV1 } from '@happier-dev/protocol/reviews/reviewStart';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -25,9 +26,9 @@ export function detachedReviewStartSeed(scope: ServerAccountScope): ExecutionRun
 }
 
 /** The same start for one saved version of a Document: its readers read only that, so nothing about code is asked. */
-export function detachedDocumentReviewStartSeed(scope: ServerAccountScope, subject: ReviewDocumentSubjectV1): ExecutionRunLauncherDraftSeed {
+export function detachedDocumentReviewStartSeed(scope: ServerAccountScope, subject: ReviewDocumentSubjectV1, owningTask?: TaskResourceAddressV1): ExecutionRunLauncherDraftSeed {
     return { scope, sessionId: null, actionId: 'review.start', input: buildExecutionRunActionDraftInputForUi({
-        actionId: 'review.start', sessionId: null, instructions: '', extra: { target: { kind: 'detached' }, subject, scope: 'document',
+        actionId: 'review.start', sessionId: null, instructions: '', extra: { target: { kind: 'detached' }, subject, ...(owningTask ? { owningTask } : {}), scope: 'document',
             changeType: 'uncommitted', base: { kind: 'none' }, outputs: [] } }) };
 }
 

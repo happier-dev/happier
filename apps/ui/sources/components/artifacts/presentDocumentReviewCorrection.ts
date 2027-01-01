@@ -1,5 +1,7 @@
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { SESSION_INPUT_HANDOFF_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { REVIEW_APPLY_ACTION_ID_V1, SESSION_INPUT_HANDOFF_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ReviewFindingsApplyResultV1Schema } from '@happier-dev/protocol/reviews/reviewApplyV1';
+import type { ReviewRoundBindingV1 } from '@happier-dev/protocol/reviews/reviewRoundAddressV1';
 import type { ActionSessionAddressV1 } from '@happier-dev/protocol/actions/sessionTargetV1';
 import { readSessionComposerMessageAdmission } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { SessionInputHandoffResultV1Schema, type SessionInputHandoffInputV1 } from '@happier-dev/protocol/sessions/messages/sessionInputHandoffV1';
@@ -12,6 +14,8 @@ import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { requireActionSuccess } from '@/sync/ops/actions/actionResult';
 import { SESSION_INPUT_PENDING_CODE } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedSessionSendMessage';
+import { openSessionAuthoringSeed } from '@/sync/ops/actions/openSessionAuthoringSeed';
+import { reviewHandoverRecord } from '@/components/reviews/handover/reviewHandover';
 import { getSessionName } from '@/utils/sessions/sessionUtils';
 import { storage } from '@/sync/domains/state/storage';
 import { t } from '@/text';
@@ -45,6 +49,7 @@ export async function presentDocumentReviewCorrection(input: Readonly<{
     lifetime: ServerAccountScopeLifetime;
     execute: ReturnType<typeof useMountedActionExecution>['execute'];
     signal?: AbortSignal;
+    review?: ReviewRoundBindingV1 & { commentIds: string[] };
     present: (request: DocumentCorrectionRequest) => Promise<boolean>;
 }>): Promise<Pick<DocumentCorrectionRequest, 'session'> | null> {
     const { artifact, lifetime, execute } = input;
@@ -97,6 +102,34 @@ export async function presentDocumentReviewCorrection(input: Readonly<{
             }
             if (authored?.text !== text) authored = { text, handoff: handoffOf(text) };
             const { handoff } = authored;
+            if (input.review) {
+                if (!session) {
+                    const opened = await openSessionAuthoringSeed({ seed: { prompt: handoff.input.text },
+                        scope: lifetime.scope, accountLifetime: lifetime, isCurrent: lifetime.isCurrent, signal,
+                        recordAssociation: reviewHandoverRecord(input.review.reviewId, input.review.roundOrdinal),
+                        reviewHandover: { reviewId: input.review.reviewId, roundOrdinal: input.review.roundOrdinal } });
+                    if (opened.kind === 'opened') return;
+                    const code = 'reason' in opened ? opened.reason : 'errorCode' in opened ? opened.errorCode : opened.kind;
+                    throw createActionExecuteFailureError({ ok: false, errorCode: code, error: code });
+                }
+                if (session.serverId !== serverId) {
+                    throw createActionExecuteFailureError({ ok: false, errorCode: 'server_scope_mismatch', error: 'server_scope_mismatch' });
+                }
+                const effect = await execute(REVIEW_APPLY_ACTION_ID_V1, { ...input.review, sessionId: session.sessionId, text: handoff.input.text ?? text }, {
+                    confirmed: true, actionRequestId: handoff.idempotencyKey, signal,
+                });
+                requireActionSuccess(effect);
+                const result = ReviewFindingsApplyResultV1Schema.parse(effect.result);
+                if (result.status === 'unchanged') return;
+                const admission = readSessionComposerMessageAdmission(result);
+                if (admission.kind === 'accepted') return;
+                if (admission.code === SESSION_INPUT_PENDING_CODE && admission.receipt?.status === 'outcomeUnknown') {
+                    pending = { sessionId: session.sessionId, localId: admission.receipt.localId };
+                }
+                throw createActionExecuteFailureError({
+                    ok: false, errorCode: admission.code, error: admission.code, details: admission.receipt,
+                });
+            }
             const effect = await execute(SESSION_INPUT_HANDOFF_ACTION_ID_V1, handoff, {
                 confirmed: true, actionRequestId: handoff.idempotencyKey, signal,
             });

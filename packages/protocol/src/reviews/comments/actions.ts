@@ -1,3 +1,4 @@
+import { ReviewTaskLinkV1Schema } from '../reviewListV1.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { ACTION_ID_FAMILIES_V1 } from '../../actions/actionIds.js';
@@ -167,6 +168,7 @@ export type ReviewCommentListRequestV1 = z.infer<typeof ReviewCommentListRequest
 /** Action orchestration may drain the existing paged transport; the wire request stays unchanged. */
 export const ReviewCommentListActionRequestV1Schema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(ReviewCommentListRequestV1Schema, {
   allPages: z.optional(z.literal(true)),
+  includeTaskLink: z.optional(z.literal(true)),
   checkerShare: z.optional(z.strictObject({
     index: z.number().check(z.int(), z.minimum(0)),
     count: z.number().check(z.int(), z.minimum(2)),
@@ -185,6 +187,7 @@ export type ReviewCommentGetRequestV1 = z.infer<typeof ReviewCommentGetRequestV1
 
 export const ReviewCommentListResponseV1Schema = lazyZodSchema(() => z.strictObject({
   items: z.array(ReviewCommentV1Schema),
+  taskLink: z.optional(ReviewTaskLinkV1Schema),
   cursor: z._default(z.nullable(z.string().check(z.minLength(1))), null),
 }));
 export type ReviewCommentListResponseV1 = z.infer<typeof ReviewCommentListResponseV1Schema>;

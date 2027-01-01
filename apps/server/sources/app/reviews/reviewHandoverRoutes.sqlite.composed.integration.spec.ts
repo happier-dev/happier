@@ -97,6 +97,14 @@ describe('Review handover Home routes', () => {
                 return response.json().review;
             };
 
+            const address = { ownerAccountId: owner.id, taskId };
+            expect(await detail(owner.id)).toMatchObject({ owningTask: address });
+            expect((await list(owner.id)).items[0]).toMatchObject({ owningTask: address });
+            for (const review of [await detail(recipient.id), (await list(recipient.id)).items[0]]) {
+                expect(review).not.toHaveProperty('owningTask');
+                expect(review).toHaveProperty('owningTaskRefusal', 'task_not_found');
+            }
+
             const taskOwned = await setHandover(owner.id, { recipientAccountId: recipient.id, roundOrdinal: 1, note: noteFor(recipient.id, 1, 'Please review this round') });
             expect(taskOwned.statusCode).toBe(409);
             expect(taskOwned.json()).toMatchObject({ error: 'review_handover_task_owned' });

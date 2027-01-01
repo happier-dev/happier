@@ -95,6 +95,10 @@ describe('SessionSpawnNewInputV2Schema', () => {
       initialInput: { text: 'Write a short README' },
     };
     expect(sessionSpawnInput.admitSessionSpawnNewActionInputV2(schema.parse(home))).toEqual(home);
+    const linked = { ...schema.parse(home),
+      reviewHandover: { reviewId: 'review', roundOrdinal: 1, task: { ownerAccountId: 'owner', taskId: 'task' } } };
+    expect(schema.parse(linked)).toEqual(linked);
+    expect(sessionSpawnInput.SessionSpawnNewHomeActionInputV2Schema.safeParse(linked).success).toBe(false);
     expect(schema.safeParse({ ...home, executionTarget: input.executionTarget }).success).toBe(false);
     expect(schema.safeParse({ ...home, configuration: cloudConfiguration }).success).toBe(false);
     expect(schema.safeParse({ ...home, directory: input.directory }).success).toBe(false);

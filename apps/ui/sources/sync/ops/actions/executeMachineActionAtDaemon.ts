@@ -43,7 +43,9 @@ export function isUiMachineOwnedAdmissionAction(actionId: string, input: unknown
     if (!parsed.success) return false;
     if (projectExternalSessionCloudActionScopeV1(parsed.data, input) || readCrewRunRowSelectorV1(parsed.data, input)) return true;
     if (isSessionSpawnNewActionIdV1(parsed.data)) {
-        return resolveActionExecutionPlacementForInput(getActionSpec(parsed.data), input, undefined, 'ui') === 'machine';
+        // The signed-in App reads the linked Review and takes its Task between Session birth and first input.
+        return readRecord(input).reviewHandover === undefined
+            && resolveActionExecutionPlacementForInput(getActionSpec(parsed.data), input, undefined, 'ui') === 'machine';
     }
     if (isDeploymentAccountMachineTransportActionIdV1(parsed.data)) return true;
     if (parsed.data === SESSION_RUNTIME_REFRESH_ACTION_ID_V1 || parsed.data === EXTERNAL_SESSION_MATERIALIZE_START_ACTION_ID) {

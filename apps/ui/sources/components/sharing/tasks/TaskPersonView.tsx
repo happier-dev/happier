@@ -1,4 +1,6 @@
 import * as React from 'react';
+import type { TaskResourceAddressV1 } from '@happier-dev/protocol/todos/taskResourceAddressV1';
+
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
@@ -35,6 +37,7 @@ export type TaskPersonViewProps = Readonly<{
     /** The Task's own title, which the person's computer shows as what is worked on. */
     title: string;
     serverId: string;
+    owningTask?: TaskResourceAddressV1;
     face: (size: number) => React.ReactNode;
     viewerFace: (size: number) => React.ReactNode;
     agents: readonly Readonly<{ agentId: string; name: string }>[];
@@ -74,7 +77,7 @@ export type TaskPersonViewProps = Readonly<{
 export function TaskPersonView(props: TaskPersonViewProps) {
     const { person, name } = props;
     if (person.kind === 'returned') {
-        const card = <ReturnedCard person={person} name={name} face={props.face(20)} serverId={props.serverId} completion={props.completion} />;
+        const card = <ReturnedCard person={person} name={name} face={props.face(20)} serverId={props.serverId} owningTask={props.owningTask} completion={props.completion} />;
         return props.former ? <View style={styles.stack}>{card}{props.former}</View> : card;
     }
     // On the closed screen it stands instead of "Only you see how you do it", which may be untrue then.
@@ -291,7 +294,7 @@ function NotTaken(props: Readonly<{ person: Extract<PersonOnTask, { kind: 'waiti
 }
 
 /** What they brought back leads the Task: their words, the version they chose, and the one step that ends it. */
-function ReturnedCard(props: Readonly<{ person: Extract<PersonOnTask, { kind: 'returned' }>; name: string; face: React.ReactNode; serverId: string; completion?: React.ReactNode }>) {
+function ReturnedCard(props: Readonly<{ person: Extract<PersonOnTask, { kind: 'returned' }>; name: string; face: React.ReactNode; serverId: string; owningTask?: TaskResourceAddressV1; completion?: React.ReactNode }>) {
     const { person, name } = props;
     return <View testID="task-person:returned" style={styles.returned}>
         <View style={styles.from}>{props.face}
@@ -300,7 +303,7 @@ function ReturnedCard(props: Readonly<{ person: Extract<PersonOnTask, { kind: 'r
         </View>
         {person.words ? <Text variant="title" selectable>{person.words}</Text> : null}
         <ReturnedEdition testID="task-person:edition" serverId={props.serverId} artifactId={person.edition.artifactId}
-            bodyVersion={person.edition.bodyVersion} title={person.edition.title} />
+            bodyVersion={person.edition.bodyVersion} owningTask={props.owningTask} title={person.edition.title} />
         {props.completion ? <View style={styles.completion}>{props.completion}</View> : null}
     </View>;
 }

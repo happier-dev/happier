@@ -74,6 +74,7 @@ export type TriageEntryDetailOpenRequestV1 = Readonly<{
      */
     originComposer?: ProtocolComposerRefV1;
     fixIssue?: TriageFixIssueRefV1;
+    returnedTask?: TriageEntryRefV1;
     detailsTab?: Readonly<{
         destination: Parameters<PluginUiHostApi['openSurface']>[0];
         instanceKey: string;
@@ -99,6 +100,7 @@ export async function openTriageEntryDetails(
         sourceInstance: request.sourceInstance,
         originComposer: request.originComposer,
         fixIssue: request.fixIssue,
+        returnedTask: request.returnedTask,
     }));
     if (parsed.status !== 'valid') return { kind: 'refused', reason: 'invalidSelection' };
 
@@ -106,7 +108,7 @@ export async function openTriageEntryDetails(
         // Resource opens carry no Composer address. Only an ordinary detail
         // open may use them; a Composer launch retains its strict input below.
         const resource = request.detailsTab === undefined && request.originComposer === undefined
-            && request.fixIssue === undefined && request.webUrl !== undefined
+            && request.fixIssue === undefined && request.returnedTask === undefined && request.webUrl !== undefined
             ? readTriageResourceIntent(request.webUrl)
             : undefined;
         if (resource !== undefined) {

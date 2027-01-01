@@ -970,7 +970,8 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
     const unfinished = reviewRoundUnfinishedReviewers(round, reviewers);
     return { reviewers, unfinished };
   }, [questionRuns.runs, liveRunByReviewer, reviewerSteps, roster, round]);
-  const findings = useReviewFindingsModel<ReviewFindingsMember>({ members: questionRuns.members, record: findingRound, openedReviewers,
+  const handoverTask = task ?? detail.data?.review.owningTask;
+  const findings = useReviewFindingsModel<ReviewFindingsMember>({ members: questionRuns.members, record: findingRound, openedReviewers, task: handoverTask,
     reviewerCount: round?.reviewerIds.length ?? 0, scope, accountLifetime: binding,
     serverId: scope?.serverId ?? null, sessionId: null, canAct: canEdit, pending: comments.pending,
     onDecideComment: decide, onUndoDecision: comments.undoDecision, onReplyComment: keepQuestion, onRefreshComments: comments.refresh,
@@ -1034,11 +1035,11 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   const changeStoppedEngine = newRound.changeEngine && stoppedEngines.length > 0 ? () => { void newRound.changeEngine?.(stoppedEngines); } : null;
   const firstRound = record?.rounds[0];
   const handOver = presented && !isDocumentReview && !embedded && canEdit && scope && binding && record && round && round.ordinal === lastOrdinal
-    && round.state !== 'running' && !improveRunRead.running
+    && round.state !== 'running' && !improveRunRead.running && !detail.data?.review.owningTaskRefusal
     ? { title: record.title, round, rounds: record.rounds,
       firstWorkflowRunId: firstRound ? reviewRoundWorkflowRunId(firstRound, detail.data?.review.workflowRunId) : null }
     : undefined;
-  const handoverHistory = useReviewHandoverHistory(handOver ? scope : null, record?.reviewId ?? null, handOver?.round.ordinal ?? null);
+  const handoverHistory = useReviewHandoverHistory(handOver ? scope : null, record?.reviewId ?? null, handOver?.round.ordinal ?? null, handoverTask, binding);
   const handoverAttempt = React.useRef<ReviewHandoverAttempt | null>(null);
   const handoverPresentation = React.useMemo(() => ({ selectionKey, presented }), [selectionKey, presented]);
   const handoverAuthority = React.useRef<Readonly<{
@@ -1056,20 +1057,28 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
     const current = handoverAuthority.current;
     return current?.presentation === handoverPresentation && binding?.isCurrent() === true ? current : null;
   };
-  const canGive = () => readHandover()?.canGive === true;
+  const retryingGive = () => Boolean(handoverTask && scope && record && handOver
+    && handoverAttempt.current?.recordAddress === JSON.stringify([scope.serverId, scope.accountId, record.reviewId, handOver.round.ordinal]));
+  const canGive = () => {
+    const current = readHandover();
+    return current !== null && (current.canGive || retryingGive());
+  };
   // Where the round ended with work left, the page says who has it now.
   const handedOver = handOver && scope && improve && reviewImproveLeftWork(improve)
     ? { scope, history: handoverHistory, round: handOver.round.ordinal, worker: workerName } : null;
   const handoverMenu = handOver && scope ? {
     id: 'hand-over', testID: 'review-detail:hand-over',
-    title: handoverHistory.sessionId ? t('runs.openSession')
+    title: retryingGive() ? t('common.retry') : handoverHistory.sessionId ? t('runs.openSession')
       : handoverHistory.failed ? t('common.retry') : t('reviewImprove.handOverInComposer'),
-    disabled: !handoverHistory.sessionId && (handoverHistory.loading || (!handoverHistory.failed && !canGiveNow)),
+    disabled: !retryingGive() && !handoverHistory.sessionId && (handoverHistory.loading || (!handoverHistory.failed && !canGiveNow)),
     loading: !handoverHistory.sessionId && handoverHistory.loading,
     onSelect: () => {
       const current = readHandover();
       if (!current) return;
       const { history } = current;
+      if (retryingGive()) {
+        return giveAway?.();
+      }
       if (history.sessionId) {
         router.push(buildScopedSessionRouteHref({ sessionId: history.sessionId, serverId: scope.serverId }) as never);
       } else if (history.failed) {
@@ -1083,7 +1092,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
     const { openReviewHandover } = await import('../handover/ReviewHandoverWindow');
     if (!canGive()) return;
     openReviewHandover({ lifetime, handover, reviewId: record.reviewId, roundOrdinal: handOver.round.ordinal, rounds: handOver.rounds,
-      workerAgentId, canGive, attempt: handoverAttempt });
+      workerAgentId, canGive, task: handoverTask, attempt: handoverAttempt });
   }) : undefined;
   const findingsError = presentReviewFindingsError(findings);
   const retryApply = isDocumentReview ? null : findings.implement.retryInSession;
@@ -1650,7 +1659,11 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
     return <>
       <ReviewOneByOne key={selectionKey} title={walkTitle} round={lastOrdinal > 1 ? t('reviewWalkthrough.detail.round', { round: selectedRound }) : undefined}
         rows={findings.rows} onShow={setOpenFinding} offline={homeUnreachable} notice={homeUnreachable || readFailure || findingsApprovalNotice ? <>{homeNotice}{findingsApprovalNotice}</> : null}
-        failure={unsavedChoices.length > 0 || commentsFailure || findingsErrorNotice ? <>{unsavedChoices}{commentsFailure}{findingsErrorNotice}</> : null}
+        failure={unsavedChoices.length > 0 || commentsFailure || findingsErrorNotice || findings.implement.openPendingSession ? <>
+          {unsavedChoices}{commentsFailure}{findingsErrorNotice}
+          {findings.implement.openPendingSession ? <TextLinkButton testID="review-fix.open-session" size="meta"
+            label={t('runs.openSession')} disabled={findings.implement.busy} onPress={findings.implement.openPendingSession} /> : null}
+        </> : null}
         onDecide={findings.onDecide} onDecideMany={findings.onDecideMany} onUndo={findings.onUndoDecision}
         onOpenFinding={openDuplicateFinding} onDone={leave}
         askable={rowId => { const row = findingById.get(rowId); const followUp = row ? conversationOf(row).followUp : null; return followUp === null ? null : true; }}

@@ -21,6 +21,8 @@ import {
 import { deriveAccountEncryptionCurrentnessFromRow } from "@/app/encryption/accountContentKeyAdmission";
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from "@/app/encryption/accountEncryptionMode";
 import { db } from "@/storage/db";
+import { inReadSnapshot } from "@/storage/inTx";
+import { readAdmittedReviewTaskLinksInTx } from "../reviewListService";
 import { ReviewCommentOperationError } from "./errors";
 import type { ReviewAccessCapability, ReviewCommentPrincipal } from "./permissions";
 import { createSqlReviewCommentStore } from "./store";
@@ -613,14 +615,21 @@ export function registerReviewCommentRoutes(app: Fastify, options: ReviewComment
     app.get("/v1/reviews/comments", { preHandler: app.authenticate }, async (request, reply) => {
         try {
             const decoded = parseReviewCommentRouteQuery(request.query ?? {}) as Record<string, unknown>;
-            const { stored, ...query } = decoded;
+            const { stored, includeTaskLink, ...query } = decoded;
             const input = parseReviewCommentRouteInput(ReviewCommentListRequestV1Schema, query, "review_comment_invalid_filter");
             const principal = await resolvePrincipal({
                 ...withPrincipalRouteBinding(request, "GET", "/v1/reviews/comments"),
                 query: input,
             });
             const list = stored === "true" || stored === true ? operations.listStored : operations.list;
-            return await list({ ...principal, input });
+            const listed = await list({ ...principal, input });
+            const access = principal.reviewAccess;
+            if ((includeTaskLink !== "true" && includeTaskLink !== true) || !access || !input.reviewId
+                || input.reviewId !== access.reviewId || !access.currentRoundOrdinal || !access.owningTask) return listed;
+            const taskLinks = await inReadSnapshot(tx => readAdmittedReviewTaskLinksInTx(tx, {
+                actorAccountId: request.userId, authentication: readSessionAccessAuthenticationFromRequest(request),
+            }, [{ reviewId: access.reviewId, owningTask: access.owningTask }]));
+            return { ...listed, taskLink: { currentRoundOrdinal: access.currentRoundOrdinal, ...taskLinks.get(access.reviewId) } };
         } catch (error) {
             return sendOperationError(reply, error);
         }

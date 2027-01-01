@@ -699,6 +699,13 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     && surface.selection.sourceInstanceId === props.launch.sourceInstance.sourceInstanceId) {
     adoptedLaunchRef.current = props.launch;
   }
+  const startedReturnedReview = React.useRef<TriageEntryDetailLaunchInputV1 | undefined>(undefined);
+  const takeReturnedReview = React.useCallback(() => {
+    const launch = adoptedLaunchRef.current;
+    if (launch?.returnedTask === undefined || startedReturnedReview.current === launch) return false;
+    startedReturnedReview.current = launch;
+    return true;
+  }, []);
   const hasPendingLaunch = props.launch !== undefined && adoptedLaunchRef.current !== props.launch;
   // A direct route qualifies its connection from the Account roster without pulling
   // the parent list window or list-level session links while the cold detail is open.
@@ -2992,6 +2999,10 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
       <TriagePublishedDetail
         publication={entryPublication}
         takeCreatedTaskStart={takeCreatedTaskStart}
+        {...(props.launch?.returnedTask === undefined || hasPendingLaunch || selectedKey !== triageEntryRowKey(props.launch.entryRef)
+          || surface.selection?.sourceInstanceId !== props.launch.sourceInstance.sourceInstanceId ? {} : {
+          returnedTask: props.launch.returnedTask, takeReturnedReview,
+        })}
         exactRead={exactRead}
         listedWork={listedWork}
         taskInventory={taskInventory}

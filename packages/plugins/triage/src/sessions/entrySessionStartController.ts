@@ -1,3 +1,4 @@
+import type { ReviewStartInput } from '@happier-dev/plugin-sdk/reviews';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { isPluginActionHandlerInvocationNotStartedAdvisory } from '@happier-dev/plugin-sdk/actions';
 import type { PluginActionExecution } from '@happier-dev/plugin-ui/actionSettlement';
@@ -134,6 +135,7 @@ type TriageSingleStartRecoveryV1 = Extract<TriageConfiguredStartRecoveryV1['stat
  */
 
 export type TriageEntrySessionStartRequestV1 = Readonly<{
+    owningTask?: ReviewStartInput['owningTask'];
     /** Localized confirmation copy captured by the mounted entry. */
     sendPresentation?: Readonly<{ actionLabel: string; untitledSession: string }>;
     /** Explicit host-shaped destinations use the incumbent draft projection. */
@@ -366,6 +368,7 @@ export type TriageEntrySessionStartControllerV1 = Readonly<{
 }>;
 
 export type TriagePendingPullRequestReviewV1 = Readonly<{
+    owningTask?: ReviewStartInput['owningTask'];
     actionId: TriageActionV1['actionId'];
     sessionId: Extract<TriageStartEntrySessionResultV1, Readonly<{ type: 'linked' }>>['sessionId'];
     review: NonNullable<Extract<
@@ -909,6 +912,7 @@ export function createTriageEntrySessionStartController(
                     sessionId: result.sessionId,
                     review: result.review,
                     instructions: reviewInstructions,
+                    ...(request.owningTask === undefined ? {} : { owningTask: request.owningTask }),
                     ...(request.comparisonSource === undefined ? {} : { comparisonSource: request.comparisonSource }),
                 }
                 : null;
@@ -923,7 +927,7 @@ export function createTriageEntrySessionStartController(
         releasePreparation?.();
         releasePreparation = undefined;
         preparedAction = null;
-        preparedComparison = undefined;
+        preparedReviewContext = {};
         configuredResult = null;
         configuredOutcomeUnknown = false;
     };
@@ -1557,7 +1561,7 @@ export function createTriageEntrySessionStartController(
     }) : Promise.resolve(snapshot);
 
     let preparedAction: TriageRunConfiguredActionInputV1 | null = null;
-    let preparedComparison: ScmComparisonSource | undefined;
+    let preparedReviewContext: Pick<TriagePendingPullRequestReviewV1, 'comparisonSource' | 'owningTask'> = {};
     let configuredResult: TriageRunConfiguredActionResultV1 | null = null;
     let configuredOutcomeUnknown = false;
     const configuredUnknownPhase = (): TriageEntrySessionStartPhaseV1 => configuredResult?.handoff.kind === 'uncertain'
@@ -1666,7 +1670,10 @@ export function createTriageEntrySessionStartController(
             preparedAction = TriageRunConfiguredActionInputV1Schema.parse({ v: 1, handoff,
                 ...(taskTake === undefined ? {} : { taskTake }),
                 ...(singleIntent === undefined ? {} : { singleIntent }), ...(resumeStart === undefined ? {} : { resumeStart }) });
-            preparedComparison = request.comparisonSource;
+            preparedReviewContext = {
+                ...(request.comparisonSource === undefined ? {} : { comparisonSource: request.comparisonSource }),
+                ...(request.owningTask === undefined ? {} : { owningTask: request.owningTask }),
+            };
             prepared = true;
             if (session === undefined) setPhase(STARTING);
             return { input: projectNativeJsonValueForTransport({
@@ -1709,7 +1716,7 @@ export function createTriageEntrySessionStartController(
         if (result.status === 'awaitingReview' && result.result?.type === 'linked' && result.result.review && result.reviewInstructions && preparedAction) {
             replaceReview({ actionId: preparedAction.handoff.configuredActionId, sessionId: result.result.sessionId,
                 review: result.result.review, instructions: result.reviewInstructions,
-                ...(preparedComparison === undefined ? {} : { comparisonSource: preparedComparison }) });
+                ...preparedReviewContext });
         }
         setPhase({ kind: 'handoffSettled', result });
     };

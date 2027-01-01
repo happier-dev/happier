@@ -129,7 +129,7 @@ type TodoBeforeTakeV1 = ReturnType<typeof TodoBeforeTakeV1ProtocolSchema.parse>;
 export const TodoClaimMutationV1ProtocolSchema = defineProtocolUnion([
   defineProtocolObject({ kind: defineProtocolLiteral('take'), attemptBinding: TodoClaimAttemptBindingV1ProtocolSchema.optional(),
     replaceAttempt: TodoClaimAttemptBindingV1ProtocolSchema.optional(), takeKey: taskIdentity.optional(),
-    requestChanges: defineProtocolLiteral(true).optional() }, { policy: 'closed' }),
+    requestChanges: defineProtocolLiteral(true).optional(), returnVersion: taskVersion.optional() }, { policy: 'closed' }),
   defineProtocolObject({ kind: defineProtocolLiteral('release'), attemptBinding: TodoClaimAttemptBindingV1ProtocolSchema.optional(),
     beforeTake: TodoBeforeTakeV1ProtocolSchema.optional() }, { policy: 'closed' }),
   taskReturnClaim,
@@ -607,6 +607,10 @@ export function transitionTodoClaimV1(todo: TodoItemV1, state: TodoStateV1,
     if (state !== 'started') return { ok: false, reason: 'invalid_input' };
     const attemptBinding = claim.attemptBinding ?? claimant;
     if (!attemptBinding) return { ok: false, reason: 'task_claim_lost' };
+    if (claim.returnVersion !== undefined
+      && !readAcceptableTodoReturnV1(todo, projectTodoLastReturnV1(todo.settledClaim), claim.returnVersion)) {
+      return { ok: false, reason: 'task_claim_lost' };
+    }
     const previousAttempt = todo.attemptBinding ?? todo.settledClaim?.attempt;
     if (claim.replaceAttempt && !sameTodoAttempt(claim.replaceAttempt, previousAttempt)) {
       return { ok: false, reason: 'task_claim_lost' };

@@ -1,3 +1,5 @@
+import { TaskResourceAddressV1Schema } from '../todos/taskResourceAddressV1.js';
+import { REVIEW_APPLY_ACTION_ID_V1 } from './actionIds.js';
 import { ARTIFACT_PUBLISH_FROM_FILE_ACTION_ID_V1 } from '../artifacts/artifactActionIdsV1.js';
 import { QualifiedConnectedAccountRefSchema } from '../connect/qualifiedConnectedAccountPersistence.js';
 import { RoleWorkspaceWritesV1Schema } from '../prompts/roles/roleWorkspaceWritesV1.js';
@@ -1185,6 +1187,7 @@ export const ExternalActionRequestEnvelopeV2Schema = lazyZodSchema(() => z.stric
   /** Exact non-content Discussion root needed by Home-owned recipient repair. */
   discussionId: z.optional(DiscussionIdSchema),
   discussionTask: z.optional(asProtocolZod(TriageEntryRefV1Schema)),
+  reviewApplyReviewId: z.optional(ExternalActionTargetIdV1Schema),
   /** Exact sorted Session set of a Session-list Action; the receiving Machine checks it against the sealed input. */
   sessionIds: z.optional(ExternalActionSessionBatchIdsV1Schema),
   /** Non-content terminal session operand of a terminal read; the receiving Machine checks it against the sealed input. */
@@ -1398,6 +1401,22 @@ export function projectExternalActionDiscussionEnvelopeOperandsV1(input: Readonl
     throw new TypeError('Unexpected Discussion admission');
   }
   return { ...(discussionId === undefined ? {} : { discussionId }), ...(discussionTask === undefined ? {} : { discussionTask }) };
+}
+
+export function projectExternalActionReviewApplyReviewIdV1(actionId: string, input: unknown): string | undefined {
+  if (actionId !== REVIEW_APPLY_ACTION_ID_V1 || input === null || typeof input !== 'object') return undefined;
+  const id = ExternalActionTargetIdV1Schema.safeParse(Reflect.get(input, 'reviewId'));
+  return id.success ? id.data : undefined;
+}
+
+export function readExternalActionReviewApplyEnvelopeReviewIdV1(input: Readonly<{
+  actionId: string; envelope: ExternalActionRequestEnvelope;
+}>): string | undefined {
+  if (input.envelope.v === 1) return projectExternalActionReviewApplyReviewIdV1(input.actionId, input.envelope.input);
+  if (input.envelope.reviewApplyReviewId !== undefined && input.actionId !== REVIEW_APPLY_ACTION_ID_V1) {
+    throw new TypeError('Unexpected Review Fix operand');
+  }
+  return input.envelope.reviewApplyReviewId;
 }
 
 /** Canonical (sorted, unique) Session set of a Session-list Action; the only form a proof binds. */
@@ -2123,6 +2142,8 @@ const externalActionExecutionAuthorizationRoutingShapeV1 = () => ({
     /** Exact sorted Session set admitted by a Session-list Action request; its one HTTP effect must name exactly this set. */
     sessionIds: z.optional(ExternalActionSessionBatchIdsV1Schema),
     discussionTask: z.optional(asProtocolZod(TriageEntryRefV1Schema)),
+    reviewApplyReviewId: z.optional(ExternalActionTargetIdV1Schema),
+    reviewApplyTask: z.optional(TaskResourceAddressV1Schema),
     /** Exact admitted Environment; no controller-wide Machine authority is implied. */
     environmentId: z.optional(DeploymentIdentifierV1Schema),
     idempotencyKey: z.optional(AutomationManualIdempotencyKeyV1Schema),

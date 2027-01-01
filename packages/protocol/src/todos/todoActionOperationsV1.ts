@@ -702,8 +702,9 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
       if (takeReplay && transition?.state === 'started') {
         if (matchesTodoTakeReplayV1({ ...takeReplay, todo, version })) return { todo, version };
         // Follow-up Session sends (including retries) use the active claim without changing its receipt.
-        if (outsideClaim !== undefined && takeReplay.attempt.runId === undefined
-          && matchesTodoActiveTakeV1({ ...takeReplay, todo })) return { todo, version };
+        if (takeReplay.attempt.runId === undefined && matchesTodoActiveTakeV1({ ...takeReplay, todo })
+          && (outsideClaim !== undefined || (takeClaim?.returnVersion !== undefined
+            && matchesTodoTakeIdentityV1({ ...takeReplay, todo })))) return { todo, version };
       }
       return null;
     };

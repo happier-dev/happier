@@ -1124,6 +1124,8 @@ export type ActionExecutorContext = Readonly<{
   reviewApplyRetrySelection?: string;
   /** Keep a Review Session input in device Pending when the Computer may have accepted it. */
   retainReviewSessionMessageForRetry?: true;
+  /** Stable delivery identity of a Review's authored correction. Host only. */
+  reviewCorrectionMessageIdempotencyKey?: string;
   /** Host-only walkthrough stop context for this Session message; never Action input. */
   sessionMessageScmWalkthroughQuestion?: ScmWalkthroughQuestionMetaV1;
   /** In-process observation for the caller's existing retry intent; never serialized or execution authority. */
@@ -2949,6 +2951,8 @@ export type ActionExecutorDeps = Readonly<{
   sessionSpawnNew?: (args: SessionSpawnNewInputV2 & SessionCreateOriginFieldsV1 & Readonly<{
     /** Exact admitted public intent for requester transport, before host launch expansion; never a wire field. */
     admittedInput?: SessionSpawnNewInputV2;
+    /** The caller owns a first turn that follows terminal Session birth. */
+    settleBeforeFirstInput?: true;
     /** Ordinary reviewed Actions, bound to this exact admitted Session and requester. */
     invokeAgentReadinessAction?: (actionId: SessionAgentReadinessActionIdV1, input: unknown) => Promise<ActionExecuteResult>;
     /** Host-only executor for this Session's reviewed local isolation acquisition. */

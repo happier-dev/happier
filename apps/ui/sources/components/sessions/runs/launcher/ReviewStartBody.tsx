@@ -256,7 +256,7 @@ export function ReviewStartBody(props: Props) {
             machineId={project.machineId} directory={project.directory} sessionId={props.consumerSessionId ?? null}
             onChange={tryIt.onServicesChange} /> : null}
         {document && accountScope ? <ReviewStartDocumentVersion scope={accountScope} subject={document} disabled={props.disabled}
-            onChange={bodyVersion => props.onChange(previous => ({ ...previous, subject: { ...document, bodyVersion } }))} /> : null}
+            onChange={bodyVersion => props.onChange(({ owningTask: _owningTask, ...previous }) => ({ ...previous, subject: { ...document, bodyVersion } }))} /> : null}
         {!document && props.subject && showSubject ? <ReviewStartSubject onlyTried={onlyTried}
             options={captured ? [] : props.subject.options} captured={captured}
             branch={!captured && branch ? { head: branch.head } : null} commit={!captured && commit !== null}

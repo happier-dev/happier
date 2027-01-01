@@ -3,7 +3,6 @@ import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierRadioChoiceList, type HappierRadioChoiceOption } from '@happier-dev/plugin-ui/presentation';
 import type { ReviewArtifactV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
-import { SessionCreationKeyV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { areSameAgentRoutingIdentity } from '@happier-dev/agents/runtime/identity/routing';
 
 import { resolveAgentExecutionTargetForBackendTarget } from '@/agents/backendCatalog/resolveAgentExecutionTargetForBackendTarget';
@@ -23,7 +22,6 @@ import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterA
 import { useFlowSheetGutterPx } from '@/modal/components/card/ModalCardFrame';
 import type { CustomModalInjectedProps } from '@/modal/types';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
-import { createUiSessionSpawnUserAttemptId } from '@/sync/domains/session/spawn/spawnSessionNonce';
 import { useMachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { classifyAccountStorageReadFailure } from '@/sync/encryption/accountStorageReadFailure';
 import { openSessionAuthoringSeed } from '@/sync/ops/actions/openSessionAuthoringSeed';
@@ -33,7 +31,7 @@ import { t } from '@/text';
 import { leafFolderName } from '@/utils/path/pathUtils';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { joinList } from '@/utils/text/joinList';
-import { countRoundsReviewedBy, readHandoverPlace, reviewHandoverRecord, startReviewHandover, type ReviewHandover, type ReviewHandoverAttempt } from './reviewHandover';
+import { countRoundsReviewedBy, newReviewStartAttempt, settleReviewStartAttempt, readHandoverPlace, reviewHandoverRecord, startReviewHandover, type ReviewHandover, type ReviewHandoverAttempt } from './reviewHandover';
 
 /** The few that stand in the window; everybody else is one press away. */
 const PICKS = 4;
@@ -53,6 +51,8 @@ export function ReviewHandoverDialog(props: Readonly<{
     busy?: boolean;
     failure?: string | null;
     giveInComposer?: boolean;
+    retrying?: boolean;
+    openSession?: () => void;
     onPick: (id: string) => void;
     onMessage: (message: string) => void;
     onSomebodyElse?: () => void;
@@ -61,7 +61,7 @@ export function ReviewHandoverDialog(props: Readonly<{
     const { theme } = useUnistyles();
     const pluginTheme = usePluginUiTheme(theme);
     const gutter = useFlowSheetGutterPx();
-    const { setChrome, onClose, onGive, openCount, place, placeIsFolder = false, busy = false, failure = null, giveInComposer = false } = props;
+    const { setChrome, onClose, onGive, openCount, place, placeIsFolder = false, busy = false, failure = null, giveInComposer = false, retrying = false } = props;
     const name = props.picks.find(pick => pick.id === props.picked)?.name ?? null;
     const options = React.useMemo<HappierRadioChoiceOption[]>(() => props.picks.map(pick =>
         ({ id: pick.id, title: pick.name, description: pick.line, leading: pick.mark })), [props.picks]);
@@ -70,20 +70,22 @@ export function ReviewHandoverDialog(props: Readonly<{
             footer: <ModalCardFooterActions phoneCancel cancel={{ onPress: onClose, disabled: busy }} status={failure} statusTone="danger" statusTestID="review-handover.failure"
                 lead={failure ? null : <PlaceNote place={place} folder={placeIsFolder} />}>
                 <RoundButton testID="review-handover.give"
-                    title={giveInComposer ? t('reviewImprove.handOverInComposer') : name === null ? t('reviewImprove.handOver') : t('reviewImprove.giveTo', { name })}
-                    disabled={busy || (name === null && !giveInComposer)} loading={busy} onPress={onGive} />
+                    title={retrying ? t('common.retry') : giveInComposer ? t('reviewImprove.handOverInComposer') : name === null ? t('reviewImprove.handOver') : t('reviewImprove.giveTo', { name })}
+                    disabled={busy || (name === null && !giveInComposer && !retrying)} loading={busy} onPress={onGive} />
             </ModalCardFooterActions> });
-    }, [busy, failure, giveInComposer, name, onClose, onGive, openCount, place, placeIsFolder, setChrome]);
+    }, [busy, failure, giveInComposer, retrying, name, onClose, onGive, openCount, place, placeIsFolder, setChrome]);
     return <View style={[styles.form, { paddingHorizontal: gutter }]}>
         <View style={styles.who}>
             {options.length > 0 || props.loading ? <HappierRadioChoiceList<string> presentation="open" theme={pluginTheme} testIDPrefix="review-handover.who"
-                accessibilityLabel={t('reviewImprove.giveTitle')} options={options} value={props.picked} disabled={busy}
+                accessibilityLabel={t('reviewImprove.giveTitle')} options={options} value={props.picked} disabled={busy || retrying}
                 loadingRows={{ count: 2, leading: true, testID: 'review-handover.loading' }} onChange={props.onPick} /> : null}
             {props.onSomebodyElse ? <TextLinkButton testID="review-handover.somebody-else" size="meta" label={t('askSomebody.somebodyElse')} disabled={busy}
                 onPress={props.onSomebodyElse} /> : null}
         </View>
-        <FieldTextInput testID="review-handover.message" value={props.message} editable={!busy} multiline minLines={4} growWithText
+        <FieldTextInput testID="review-handover.message" value={props.message} editable={!busy && !retrying} multiline minLines={4} growWithText
             accessibilityLabel={t('reviewImprove.giveMessageLabel')} onChangeText={props.onMessage} />
+        {props.openSession ? <TextLinkButton testID="review-handover.open-session" size="meta" label={t('runs.openSession')}
+            onPress={props.openSession} disabled={busy} /> : null}
     </View>;
 }
 
@@ -105,6 +107,7 @@ type HandoverRequest = Readonly<{
     handover: ReviewHandover;
     canGive: () => boolean;
     attempt: React.MutableRefObject<ReviewHandoverAttempt | null>;
+    task?: import('@happier-dev/protocol/todos/taskResourceAddressV1').TaskResourceAddressV1;
 }>;
 
 type HandoverPlacementRefusal = 'machine_offline' | 'agent_unavailable';
@@ -126,16 +129,18 @@ function associationReadFailureMessage(cause: unknown): string {
 }
 
 function ReviewHandoverWindow({ lifetime, reviewId, roundOrdinal, rounds, workerAgentId, handover,
-    canGive, attempt, setChrome, onClose }: HandoverRequest & CustomModalInjectedProps) {
+    canGive, attempt, task, setChrome, onClose }: HandoverRequest & CustomModalInjectedProps) {
     const { scope } = lifetime;
     const { serverId } = scope;
+    const recordAddress = JSON.stringify([serverId, scope.accountId, reviewId, roundOrdinal]);
+    const pending = task && attempt.current?.recordAddress === recordAddress ? attempt.current : null;
     const router = useRouter();
     const place = React.useMemo(() => readHandoverPlace(handover), [handover]);
     const machine = useMachinePresenceSummary(place?.serverId, place?.machineId, lifetime);
     const catalog = useRoleEngineCatalog(serverId, scope);
     const { entry: preferred, availableAgentTargetKeys } = useRoleEngineDefaults({ ...catalog, machineId: place?.machineId ?? null });
     const [chosen, setChosen] = React.useState<string | null>(null);
-    const [message, setMessage] = React.useState(() => [
+    const [message, setMessage] = React.useState(() => pending?.text ?? [
         t('reviewImprove.giveMessage', { count: handover.openTitles.length, titles: joinList(handover.openTitles) }),
         handover.originalRequest,
     ].filter(Boolean).join('\n\n'));
@@ -199,30 +204,37 @@ function ReviewHandoverWindow({ lifetime, reviewId, roundOrdinal, rounds, worker
         try {
             const text = [message.trim(), handover.seed.prompt].filter(Boolean).join('\n\n');
             const record = reviewHandoverRecord(reviewId, roundOrdinal);
-            if (!place || placementRefusal) {
+            if (!pending && (!place || placementRefusal || !pick)) {
                 const placement = place ? { kind: 'currentTarget' as const, directory: place.directory } : handover.seed.placement;
                 const opened = await openSessionAuthoringSeed({
                     seed: { ...handover.seed, placement, prompt: text, agentTarget: pick?.agentTarget },
-                    recordAssociation: record, scope, accountLifetime: lifetime, isCurrent: canGive,
+                    recordAssociation: record, ...(task ? { reviewHandover: { reviewId, roundOrdinal, task } } : {}), scope, accountLifetime: lifetime, isCurrent: canGive,
                 });
                 if (opened.kind === 'opened') onClose();
                 return;
             }
-            if (!pick) return;
-            const work = JSON.stringify([scope.serverId, scope.accountId, record.id, place.serverId, place.machineId,
-                place.directory, pick.agentTarget, text]);
-            const previous = attempt.current?.work === work ? attempt.current : null;
-            const submitted = previous ?? { work, creationKey: SessionCreationKeyV1Schema.parse(createUiSessionSpawnUserAttemptId()) };
+            const work = JSON.stringify([recordAddress, place, pick?.agentTarget, text]);
+            const previous = pending ?? (attempt.current?.work === work ? attempt.current : null);
+            const submitted = previous ?? (place && pick ? {
+                recordAddress, work, place, agentTarget: pick.agentTarget, text,
+                ...newReviewStartAttempt(),
+            } : null);
+            if (!submitted) return;
             attempt.current = submitted;
-            const started = await startReviewHandover({ lifetime, record, place, agentTarget: pick.agentTarget, text, creationKey: submitted.creationKey });
-            const refusedBeforeStart = started.kind === 'associationRefused' || started.kind === 'dismissed';
-            if (attempt.current === submitted && (refusedBeforeStart ? !previous : started.kind !== 'failed' || started.settled)) {
-                attempt.current = null;
+            const started = await startReviewHandover({
+                lifetime, record, place: submitted.place, agentTarget: submitted.agentTarget, text: submitted.text, creationKey: submitted.creationKey,
+                ...(task ? { reviewHandover: { reviewId, roundOrdinal, task } } : {}),
+            });
+            if (attempt.current === submitted) {
+                attempt.current = settleReviewStartAttempt(submitted, previous, started, Boolean(task));
             }
             if (!lifetime.isCurrent()) return;
             switch (started.kind) {
                 case 'associationRefused': setFailure(associationReadFailureMessage(started.cause)); return;
-                case 'machineOffline': setStartPlacementRefusal(started.code); return;
+                case 'machineOffline':
+                    setStartPlacementRefusal(started.code);
+                    if (previous && task) setFailure(t('reviewImprove.giveOffline'));
+                    return;
                 case 'failed': setFailure(started.reason); return;
                 case 'dismissed': return;
                 case 'given': onClose(); return;
@@ -236,15 +248,18 @@ function ReviewHandoverWindow({ lifetime, reviewId, roundOrdinal, rounds, worker
             submitting.current = false;
             setBusy(false);
         }
-    }, [attempt, canGive, handover.seed, lifetime, message, onClose, pick, place, placementRefusal, reviewId, roundOrdinal, router, scope, serverId]);
+    }, [attempt, canGive, handover.seed, lifetime, message, onClose, pick, place, placementRefusal, reviewId, roundOrdinal, router, scope, serverId, task, pending, recordAddress]);
 
+    const pendingSessionId = pending?.sessionId;
     return <ReviewHandoverDialog picks={picks} picked={pick?.id ?? null} loading={!catalog.ready && picks.length === 0} openCount={handover.openTitles.length}
         message={message} busy={busy} failure={failure ?? placementMessage} setChrome={setChrome} onClose={onClose}
-        giveInComposer={placementRefusal !== null || (!place && !pick)} placeIsFolder={!handover.branch}
+        retrying={pending !== null}
+        openSession={pendingSessionId ? () => router.push(buildScopedSessionRouteHref({ sessionId: pendingSessionId, serverId }) as never) : undefined}
+        giveInComposer={!pending && (placementRefusal !== null || !place || (!pick && catalog.ready))} placeIsFolder={!handover.branch}
         place={handover.branch ? t('reviewImprove.giveBranch', { branch: handover.branch, round: roundOrdinal })
             : t('reviewImprove.giveFolder', { folder: leafFolderName(handover.seed.placement?.directory), round: roundOrdinal })}
         onPick={id => { setChosen(id); setFailure(null); }} onMessage={setMessage}
-        onSomebodyElse={agents.length > picks.length ? somebodyElse : undefined} onGive={give} />;
+        onSomebodyElse={!pending && agents.length > picks.length ? somebodyElse : undefined} onGive={give} />;
 }
 
 export const REVIEW_HANDOVER_CHROME = { kind: 'card', header: 'question', phonePresentation: 'sheet', scrollHost: 'bounded', bodyScroll: 'auto',

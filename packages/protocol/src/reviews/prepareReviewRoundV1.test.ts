@@ -40,6 +40,19 @@ it('records the Run a detached comparison Review came from at creation', async (
   expect(result.updateHandle?.reviewMetadata).not.toHaveProperty('originRunId');
 });
 
+it('records the owning Task from a returned Document Review start', async () => {
+  const reviewRecords = createInMemoryReviewRecordPortV1();
+  const subject = { kind: 'document', artifactId: 'draft', bodyVersion: 4 } as const;
+  const owningTask = { ownerAccountId: 'owner', taskId: 'write-the-draft' };
+  const reviewInput = start({ scope: 'document', target: { kind: 'detached' }, subject, owningTask });
+  await prepareReviewRoundV1({ reviewInput,
+    reviewStart: { reviewId: 'document-review', subjectKind: 'document', subject, sourceKind: 'direct', reviewerIds: ['codex'] },
+  }, { reviewRecords, startedAt: 1, captureComparison: async () => { throw new Error('No comparison here'); } });
+
+  expect(reviewRecords.readMetadata('document-review')?.owningTask).toEqual(owningTask);
+  expect((await reviewRecords.read('document-review'))?.rounds[0]?.subject).toEqual(subject);
+});
+
 it('retains the captured PR head and size per round, including a person-only reround', async () => {
   const records = createInMemoryReviewRecordPortV1();
   const source = { kind: 'pullRequest', locator: { providerId: 'github', repository: 'owner/repo', number: 17 } } as const;

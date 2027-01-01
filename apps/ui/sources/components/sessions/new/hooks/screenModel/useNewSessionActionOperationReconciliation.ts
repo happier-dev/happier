@@ -204,8 +204,10 @@ export function useNewSessionLaunchRecovery(params: NewSessionRecoveryParams): b
         : draft?.targetServerId ?? params.draftScope?.serverId;
     const crossHome = Boolean(executionServerId && params.draftScope
         && !areServerProfileIdentifiersEquivalent(executionServerId, params.draftScope.serverId));
-    const acquisition = params.managedMachineAcquisition ?? null;
-    const attemptId = params.requestId ?? acquisition?.requestId ?? null;
+    // A linked Start settles only after the Task Take and first message. The birth operation cannot settle it.
+    const requestId = draft?.reviewHandover ? null : params.requestId;
+    const acquisition = draft?.reviewHandover ? null : params.managedMachineAcquisition ?? null;
+    const attemptId = requestId ?? acquisition?.requestId ?? null;
     const [targetAccount, setTargetAccount] = React.useState<LazyActionAccountContext | null>(null);
     React.useEffect(() => {
         if (!crossHome || !executionServerId || !attemptId || params.localCreationInFlight) { setTargetAccount(null); return; }
@@ -256,8 +258,8 @@ export function useNewSessionLaunchRecovery(params: NewSessionRecoveryParams): b
             retireManagedAcquisition: id => surfaceState.current.retireManagedAcquisition?.(id),
         };
     }, [crossHome, isDocked, runtime]);
-    const readOperation = () => executionScope && params.requestId
-        ? readManualSessionSpawnOperation(executionScope, params.requestId)
+    const readOperation = () => executionScope && requestId
+        ? readManualSessionSpawnOperation(executionScope, requestId)
         : null;
     const operation = React.useSyncExternalStore(actionOperationStore.subscribe, readOperation, readOperation);
     const handledTerminalOperationIdRef = React.useRef<string | null>(null);
@@ -287,7 +289,7 @@ export function useNewSessionLaunchRecovery(params: NewSessionRecoveryParams): b
     // A start on a computer that exists tells its outcome itself. Without that word, such as after a reload, the Home is asked.
     // A draft that still has a computer to make gave the one of this request up.
     const askedRequestId = acquisition ? makerIsDone ? acquisition.requestId : null
-        : operation || draft?.managedMachineSelection ? null : params.requestId;
+        : operation || draft?.managedMachineSelection ? null : requestId;
     const settlementRequestId = React.useRef<string | null>(null);
     const recoversTemplateFirstTurn = Boolean(draft?.botTemplate);
 
@@ -361,7 +363,7 @@ export function useNewSessionLaunchRecovery(params: NewSessionRecoveryParams): b
         params.localCreationInFlight, executionScope, targetAccount, crossHome, ownsRecovery, readSurface, runtime, recoversTemplateFirstTurn]);
 
     React.useLayoutEffect(() => {
-        const attempt = params.requestId ?? params.managedMachineAcquisition?.requestId;
+        const attempt = attemptId;
         if (runtime || !attempt || !params.draftScope || !executionScope) return;
         for (const requestId of [attempt, buildManualSessionCreationKey(attempt)]) {
             actionOperationPresentationCoordinator.register({
@@ -373,7 +375,7 @@ export function useNewSessionLaunchRecovery(params: NewSessionRecoveryParams): b
                 ...(params.recoveryRole === 'surface' ? { readNewSessionRecoverySurface: () => readSurface(executionScope, attempt) } : {}),
             });
         }
-    }, [params.draftId, params.draftScope, params.requestId, params.managedMachineAcquisition?.requestId, params.recoveryRole, executionScope, readSurface, runtime]);
+    }, [params.draftId, params.draftScope, attemptId, params.recoveryRole, executionScope, readSurface, runtime]);
 
     React.useEffect(() => {
         if (

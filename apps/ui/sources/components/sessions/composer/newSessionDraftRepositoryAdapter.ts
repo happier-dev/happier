@@ -1,3 +1,4 @@
+import { ReviewTaskHandoverBindingV1Schema } from '@happier-dev/protocol/reviews/reviewRoundAddressV1';
 import { readAuthoredSessionStartSettingsV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { sameStrictJsonValue, StrictJsonValueSchema, withStrictJsonInput } from '@happier-dev/protocol/json/strictJsonValue';
 import { ComposerAttachmentDraftV1Schema } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
@@ -167,6 +168,7 @@ export function readNewSessionDraftProjectionFromRepository(input: Readonly<{
     const memoryEnabled = Object.prototype.hasOwnProperty.call(fields, 'memoryEnabled') ? authoring.memoryEnabled : retainedAuthoring.memoryEnabled;
     const promptStack = Object.prototype.hasOwnProperty.call(fields, 'promptStack') ? authoring.promptStack : retainedAuthoring.promptStack;
     const instructionsDraft = readSessionInstructionsAuthoringDraft(localState?.instructionsDraft);
+    const reviewHandover = ReviewTaskHandoverBindingV1Schema.safeParse(localState?.reviewHandover);
     const authoringOrigin = StoredPluginUiNewSessionSeedOriginV1Schema.safeParse(localState?.authoringOrigin);
     const workSuggestion = localState?.workSuggestion === undefined
         ? undefined : WorkSuggestionDraftSourceSchema.safeParse(localState.workSuggestion);
@@ -203,6 +205,7 @@ export function readNewSessionDraftProjectionFromRepository(input: Readonly<{
         input: typeof snapshot.composer.text.value === 'string'
             ? snapshot.composer.text.value
             : '',
+        ...(reviewHandover.success ? { reviewHandover: reviewHandover.data } : {}),
         ...(authoringOrigin.success ? { authoringOrigin: authoringOrigin.data } : {}),
         ...(actionDefault.success ? { actionDefault: actionDefault.data } : {}),
         ...(creationReview.success ? { creationReview: creationReview.data } : {}),
@@ -365,6 +368,7 @@ export function writeNewSessionDraftToRepository(input: Readonly<{
             attachments: (draft.composerAttachments ?? []).map(strictJson),
             authoring: projectNewSessionDraftAuthoring(draft, input.scope.serverId),
         },
+        ...(draft.reviewHandover ? { deviceLocal: true } : {}),
         materializationIntent: input.materializationIntent ?? 'userEdit',
     });
     writeSessionDraftLocalSupplement({
@@ -415,6 +419,7 @@ export function writeNewSessionAuthoringDraftToRepository(input: Readonly<{
         // The post-create checkpoint consumes this seed field. Autosave cannot restore it.
         postCreateAction: live?.postCreateAction,
         workSuggestion: live?.workSuggestion,
+        reviewHandover: live?.reviewHandover,
         // Removing the automation clears the saved one; a draft that never had one writes no automation field.
         automationDraft: input.draft.automationDraft?.enabled || live?.automationDraft ? input.draft.automationDraft : null,
         ...(input.preserveLiveSessionName && live ? {

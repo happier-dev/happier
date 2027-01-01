@@ -8,7 +8,7 @@ import { artifactVisibleWhere } from '@/app/artifacts/artifactClassification';
 import { resourceGrantReceivedIdsSql } from '@/app/teams/resourceGrantAccess';
 import { resolveTeamArtifactScopeInTx } from '@/app/artifacts/artifactTeamResourceQuery';
 import { createArtifactResourceSpaceMembershipWhere } from '@/app/session/organization/organizationQueries';
-import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
+import { backgroundDeliveryAuthentication, type SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import type { Tx } from '@/storage/inTx';
 import { getDbProviderFromEnv, prismaRuntime } from '@/storage/prisma';
 import { artifactAccessSqlPredicate, artifactTeamOwnerMembershipSqlPredicate, readAccessibleArtifactIdsInTx } from '@/app/artifacts/artifactGrantStorageAdapter';
@@ -23,6 +23,8 @@ import { reviewRoundEvidenceKeyV1, type ReviewRoundEvidenceAddressV1, type Revie
     type ReviewSeenBeforeRequestV1, type ReviewSeenBeforeResponseV1, type ReviewListItemV1 } from '@happier-dev/protocol/reviews/reviewListV1';
 import { projectReviewHandoverFactV1 } from '@happier-dev/protocol/reviews/reviewHumanV1';
 import { TaskResourceAddressV1Schema } from '@happier-dev/protocol/todos/taskResourceV1';
+import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
+import { resolveTaskAnchorsInTx } from '@/app/todos/taskGrantStorageAdapter';
 
 type CountRow = { reviewId: string; findingSeverity: string | null; total: number | bigint; needsDecision: number | bigint };
 const VALID_FINDING_SEVERITIES: ReadonlySet<string> = new Set(ReviewFindingSeveritySchema.options);
@@ -108,6 +110,31 @@ type ReviewCandidateRow = {
 };
 
 type ReviewReader = Readonly<{ actorAccountId: string; authentication?: SessionAccessAuthentication }>;
+type AdmittedReviewTaskLink = Pick<ReviewListItemV1, 'owningTask' | 'owningTaskRefusal'>;
+
+/** Project the Task owner's read decision for an already admitted Review. */
+export async function readAdmittedReviewTaskLinksInTx(
+    tx: Tx, input: ReviewReader, reviews: readonly { reviewId: string; owningTask: unknown }[],
+): Promise<ReadonlyMap<string, AdmittedReviewTaskLink>> {
+    const linked = reviews.flatMap(({ reviewId, owningTask }) => {
+        const task = TaskResourceAddressV1Schema.safeParse(owningTask);
+        if (!task.success) return [];
+        const ref = { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(task.data.taskId, task.data.ownerAccountId) };
+        return [{ reviewId, ref }];
+    });
+    if (linked.length === 0) return new Map();
+    const admitted = await resolveTaskAnchorsInTx(tx, {
+        actorAccountId: input.actorAccountId, authentication: input.authentication ?? backgroundDeliveryAuthentication(),
+        refs: linked.map(({ ref }) => ref), includeKey: true,
+    });
+    return new Map<string, AdmittedReviewTaskLink>(linked.map(({ reviewId, ref }) => {
+        const read = admitted.get(ref);
+        if (!read?.ok) return [reviewId, { owningTaskRefusal: read?.error ?? 'task_not_found' }];
+        const key = read.value.key;
+        if (key?.kind === 'task' && !key.encryptedDataKey) return [reviewId, { owningTaskRefusal: 'task_content_unavailable' }];
+        return [reviewId, { owningTask: read.value.address }];
+    }));
+}
 
 /** Admit and filter each grant arm before the keyset page. */
 async function readReviewCandidatesInTx(tx: Tx, input: ReviewListRequestV1 & { actorAccountId: string }, before?: Readonly<{ id: string; updatedAt: Date }>): Promise<ReviewCandidateRow[]> {
@@ -350,6 +377,7 @@ export async function listReviewsInTx(tx: Tx, input: ReviewListRequestV1 & Revie
             pendingDecisionCount: byId.get(row.reviewId)?.needsDecision ?? 0,
             continuationRequested: row.openContinuationAccountId !== null }])),
     });
+    const taskLinks = await readAdmittedReviewTaskLinksInTx(tx, input, page);
     const last = page.at(-1);
     const items: ReviewListResponseV1['items'] = page.flatMap(row => {
         const rowNeedsYou = needsYou.get(row.reviewId);
@@ -357,13 +385,12 @@ export async function listReviewsInTx(tx: Tx, input: ReviewListRequestV1 & Revie
             handover: row.handover, readerAccountId: actorAccountId });
         if (!rowNeedsYou || (parsed.scope === 'needsYou' && !rowNeedsYou.needsYou)) return [];
         const currentRoundWorkflowRunId = laterRoundWorkflowRuns.get(row.reviewId);
-        const owningTask = TaskResourceAddressV1Schema.safeParse(row.owningTask);
         return [{
             projectSourceId: row.projectSourceId,
             workflowId: row.workflowId,
             workflowRunId: firstWorkflowRuns.get(row.reviewId) ?? null,
             ...(currentRoundWorkflowRunId === undefined ? {} : { currentRoundWorkflowRunId }),
-            ...(owningTask.success ? { owningTask: owningTask.data } : {}),
+            ...taskLinks.get(row.reviewId),
             sourceSessionId: row.sourceSessionId,
             sourceSessionSeq: row.sourceSessionSeq,
             subjectKind: row.subjectKind as ReviewListItemV1['subjectKind'],
@@ -413,16 +440,17 @@ export async function listReviewsInTx(tx: Tx, input: ReviewListRequestV1 & Revie
 }
 
 /** Project detail from this read snapshot's admitted Review and counts. */
-export function projectAdmittedReviewDetail({ reviewId, detail }: ReviewDetailAdmission, counts: ReviewCounts, readerAccountId?: string): ReviewListItemV1 {
+export function projectAdmittedReviewDetail(
+    { reviewId, detail }: ReviewDetailAdmission, counts: ReviewCounts, readerAccountId?: string, taskLink?: AdmittedReviewTaskLink,
+): ReviewListItemV1 {
     const { artifactId: _artifactId, ...metadata } = detail.metadata;
-    const owningTask = TaskResourceAddressV1Schema.safeParse(metadata.owningTask);
     const handover = projectReviewHandoverFactV1({ handoverRecipientAccountId: metadata.handoverRecipientAccountId,
         handover: metadata.handover, readerAccountId: readerAccountId ?? '' });
     return {
         projectSourceId: metadata.projectSourceId,
         workflowId: metadata.workflowId,
         workflowRunId: metadata.workflowRuns[0]?.runId ?? null,
-        ...(owningTask.success ? { owningTask: owningTask.data } : {}),
+        ...taskLink,
         sourceSessionId: metadata.sourceSessionId,
         sourceSessionSeq: metadata.sourceSessionSeq,
         subjectKind: metadata.subjectKind as ReviewListItemV1['subjectKind'],

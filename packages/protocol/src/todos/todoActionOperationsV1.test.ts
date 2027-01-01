@@ -1,5 +1,10 @@
 import { InternalTaskReadOutputSchema } from '../actions/internalTaskActions.js';
 import { InternalTaskStartAdmissionV1Schema } from './todoStartV1.js';
+import { ReviewCommentListActionRequestV1Schema } from '../reviews/comments/actions.js';
+import { deriveSessionRecordAssociationKeyV1 } from '../sessions/listing/recordHistory.js';
+import { createInMemoryReviewRecordPortV1 } from '../reviews/reviewArtifactV1.testkit.js';
+import { ReviewCommentV1Schema } from '../reviews/comments/v1.js';
+import { buildManagedSessionDefaultsContext } from '../teams/managedDefaults.js';
 import { ActionsSettingsV1Schema } from '../actions/actionSettings.js';
 import { createActionExecutor, type ActionExecutorDeps } from '../actions/actionExecutor.js';
 import { describe, expect, it, vi } from 'vitest';
@@ -805,6 +810,258 @@ describe('Internal Task Action revisions', () => {
     })).toMatchObject({ status: 'refused', reason: 'task_version_conflict' });
     expect(rows.get('todo.task')).toEqual(edited);
   });
+
+  it.each(['selected', 'empty', 'lost_reply', 'fresh_confirmation', 'moved_on', 'read_only', 'failed_start_then_retry', 'page_give', 'lost_take', 'failed_message', 'failed_retry_read', 'held_give', 'held_after_birth', 'new_fix_lost_take', 'standalone'] as const)(
+    'takes the returned Task through an actual Document Review correction: %s', async scenario => {
+      const handover = ['failed_start_then_retry', 'page_give', 'lost_take', 'failed_message', 'failed_retry_read', 'held_give', 'held_after_birth', 'new_fix_lost_take'].includes(scenario);
+      const fixture = planGraphFixture();
+      const scope = { serverId: 'home', accountId: 'account' };
+      const worker = { sessionId: 'worker' };
+      const task = (actionId: Parameters<typeof executeInternalTaskAction>[0]['actionId'], input: unknown, claimant?: typeof worker) =>
+        executeInternalTaskAction({ actionId, input, scope, claimant, port: fixture.port, createId: () => 'task', requireCurrent() {} });
+      const created = await task('tasks.internal.create', { fields: { title: 'Update the guide' } });
+      if (created.status !== 'applied' || !('todo' in created)) throw new Error('Task was not created');
+      const taskId = created.todo.id;
+      const returned = async (version: number, bodyVersion: number, replaceAttempt?: typeof worker) => {
+        const take = await task('tasks.internal.transition', { taskId, expectedVersion: version, state: 'started',
+          claim: { kind: 'take', attemptBinding: worker, ...(replaceAttempt ? { replaceAttempt } : {}), takeKey: 'work-' + bodyVersion } });
+        if (take.status !== 'applied' || !('todo' in take)) throw new Error('Task was not taken: ' + JSON.stringify(take));
+        const result = await task('tasks.internal.transition', { taskId, expectedVersion: take.todo.version, state: 'ready_for_review',
+          claim: { kind: 'result', results: [{ artifactId: 'guide', bodyVersion }] } }, worker);
+        if (result.status !== 'applied' || !('todo' in result)) throw new Error('Task was not returned');
+        return result.todo;
+      };
+      const firstReturn = await returned(created.todo.version, 1);
+      const subject = firstReturn.results?.[0];
+      if (!subject) throw new Error('Task did not return a Document');
+      const reviewId = 'guide-review';
+      const records = createInMemoryReviewRecordPortV1();
+      await records.start({ reviewId, title: 'Guide Review', subjectKind: 'document', sourceKind: 'direct',
+        subject: { kind: 'document', ...subject },
+        ...(scenario === 'page_give' || scenario === 'standalone' ? {} : { owningTask: { ownerAccountId: created.scope.accountId, taskId } }),
+        reviewerIds: ['reviewer'], startedAt: 1, initialState: 'completed' });
+      const metadata = records.readMetadata(reviewId);
+      if (!metadata) throw new Error('Review was not written');
+      const comments = Array.from({ length: 20 }, (_, index) => {
+        const id = 'finding-' + index;
+        return ReviewCommentV1Schema.parse({ v: 1, id, threadId: id, reviewId, accountId: scope.accountId,
+          runId: 'review-run', findingId: id, findingIdentity: (index + 1).toString(16).padStart(64, '0'),
+          body: 'Correct paragraph ' + index + '.', bodyVersion: 1, state: 'open', reviewTriageStatus: 'accept',
+          serverRevision: 1, createdAt: 1, updatedAt: 1, edits: [], flags: {}, dispositions: {}, transitions: [],
+          anchor: { kind: 'finding', runId: 'review-run', findingId: id }, snapshot: { kind: 'none', capturedAt: 1 },
+          author: { kind: 'user', userId: scope.accountId } });
+      });
+      const recordKey = deriveSessionRecordAssociationKeyV1({
+        accountId: scope.accountId, record: { kind: 'reviewHandover', id: `${reviewId}:${metadata.currentRoundOrdinal}` },
+      });
+      const deliveries = new Map<string, string>();
+      const history = new Set<string>();
+      let lostReply = scenario === 'lost_reply';
+      let starts = 0;
+      let loseTake = scenario === 'lost_take' || scenario === 'failed_retry_read' || scenario === 'new_fix_lost_take';
+      let failRead = false;
+      let failMessage = scenario === 'failed_message';
+      const handoverSession = 'next-worker';
+      const executionTarget = { serverId: scope.serverId, machineId: 'machine' };
+      if (scenario === 'held_give') {
+        expect(await task('tasks.internal.edit', { taskId, fields: { hold: {} } })).toMatchObject({ status: 'applied' });
+      }
+      let summaryReads = 0;
+      const executor = createActionExecutor({
+        readActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1 }),
+        prepareSessionSpawnNewInput: async input => ({
+          input: { ...input, agentTarget: input.agentTarget ?? {
+            kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' },
+          } },
+          defaults: { context: buildManagedSessionDefaultsContext({}), authoredChoices: {} },
+        }),
+        reviewRecords: () => records,
+        homeDomainAction: async () => {
+          summaryReads++;
+          return { review: { ...metadata, reviewId, createdAt: 1, updatedAt: 1,
+            counts: { total: comments.length, needsDecision: 0 } } };
+        },
+        reviewCommentAction: async ({ input }) => {
+          const { commentIds: selected, includeTaskLink } = ReviewCommentListActionRequestV1Schema.parse(input);
+          return { items: comments.filter(comment => !selected || selected.includes(comment.id)), cursor: null,
+            ...(includeTaskLink && metadata.owningTask
+              ? { taskLink: { currentRoundOrdinal: metadata.currentRoundOrdinal, owningTask: metadata.owningTask } } : {}) };
+        },
+        internalTaskAction: async ({ actionId, input, claimant, context }) => {
+          if (actionId === 'tasks.internal.transition' && context.runtimeAccountId !== scope.accountId) {
+            return { status: 'refused', reason: 'resource_permission_denied' };
+          }
+          if (actionId === 'tasks.internal.read' && failRead) {
+            failRead = false;
+            throw new Error('Task Home unavailable during retry');
+          }
+          const outcome = await task(actionId, input, claimant);
+          if (actionId === 'tasks.internal.transition' && loseTake && outcome.status === 'applied') {
+            loseTake = false;
+            throw new Error('Take committed before the connection dropped');
+          }
+          return outcome;
+        },
+        discussionAction: async ({ actionId, input }) => {
+          if (actionId !== 'discussion.post') throw new Error('Unexpected Discussion action');
+          const { localId, content } = input as { localId: string; content: unknown };
+          history.add(localId);
+          return { v: 1, serverId: scope.serverId, messageSeq: 1, message: {
+            id: localId, discussionId: 'correction', localId, seq: 1, authorAccountId: null, accountActor: null,
+            producerV1: null, createdAt: 1, mentionedAccountIds: [], content,
+            messageRef: { kind: 'discussion', discussion: { serverId: scope.serverId, discussionId: 'correction' }, messageId: localId },
+          } };
+        },
+        resolveSessionReference: async ({ sessionId }) => ({ kind: 'unique', address: { serverId: scope.serverId, sessionId: sessionId! } }),
+        sessionSpawnNew: async ({ initialInput, admittedInput }) => {
+          expect(initialInput).toBeUndefined();
+          if (scenario === 'new_fix_lost_take') {
+            expect(admittedInput?.creationKey).toBe('fix-one');
+          } else {
+            expect(admittedInput?.recordAssociationKey).toBe(recordKey);
+          }
+          starts++;
+          if (scenario === 'held_after_birth') {
+            expect(await task('tasks.internal.edit', { taskId, fields: { hold: {} } })).toMatchObject({ status: 'applied' });
+          }
+          if (starts === 1 && scenario === 'failed_start_then_retry') return { type: 'error', code: 'spawn_failed', retryable: false };
+          return { type: 'success', disposition: 'created', sessionId: handoverSession, executionTarget,
+            organizationPlacement: { folderId: null, tagIds: [] }, initialInput: { status: 'notRequested' } };
+        },
+        sessionSendMessage: async ({ sessionId, localId, message }) => {
+          const live = await task('tasks.internal.read', { taskId });
+          if (scenario !== 'standalone') expect(live).toMatchObject({ status: 'applied', todo: { state: 'started', attemptBinding: { sessionId } } });
+          if (failMessage) {
+            failMessage = false;
+            return { status: 'rejected', code: 'session_input_cancelled' };
+          }
+          deliveries.set(localId, message);
+          if (lostReply) {
+            lostReply = false;
+            throw new Error('Reply lost after accepting the message');
+          }
+          return { status: 'accepted', localId };
+        },
+      });
+      const selected = comments.slice(0, 2).map(comment => comment.id);
+      const press = (actionRequestId: string, commentIds = selected) => executor.execute('review.apply', {
+        reviewId, sessionId: worker.sessionId, commentIds,
+      }, { serverId: scope.serverId, runtimeAccountId: scenario === 'read_only' ? 'reader' : scope.accountId,
+        surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, actionRequestId });
+      if (scenario === 'new_fix_lost_take') {
+        const fix = (actionRequestId: string) => executor.execute('review.apply', {
+          reviewId, roundOrdinal: metadata.currentRoundOrdinal, task: metadata.owningTask,
+          destination: 'newSession', creationKey: 'fix-one', commentIds: selected, text: 'Correct the selected paragraphs.',
+          executionTarget, directory: '/repo',
+        }, { serverId: scope.serverId, runtimeAccountId: scope.accountId,
+          surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, actionRequestId });
+        const first = await fix('request-one');
+        expect(first, JSON.stringify(first)).toMatchObject({ ok: false,
+          details: { reviewHandoverSessionId: handoverSession, retryReviewHandover: true } });
+        expect(deliveries.size).toBe(0);
+        const retry = await fix('request-two');
+        expect(retry).toMatchObject({ ok: true, result: { status: 'spawned',
+          spawn: { sessionId: handoverSession, initialInput: { status: 'accepted' } } } });
+        expect(await task('tasks.internal.read', { taskId })).toMatchObject({ status: 'applied', todo: {
+          state: 'started', version: firstReturn.version + 1, attemptBinding: { sessionId: handoverSession },
+        } });
+        expect(deliveries.size).toBe(1);
+        return;
+      }
+      if (handover) {
+        const handOver = (creationKey: string) => executor.execute('session.spawn_new', {
+          creationKey, recordAssociationKey: recordKey, executionTarget, directory: { kind: 'path', path: '/repo' },
+          agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+          initialInput: { text: 'Continue the guide' },
+          reviewHandover: { reviewId, roundOrdinal: metadata.currentRoundOrdinal,
+            ...(scenario === 'page_give' ? { task: { ownerAccountId: created.scope.accountId, taskId } } : {}) },
+        }, { serverId: scope.serverId, runtimeAccountId: scope.accountId, surface: 'ui', authority: 'present_user',
+          actionCaller: { kind: 'host' }, actionRequestId: creationKey });
+        const first = await handOver('first-start');
+        if (scenario === 'held_give') {
+          expect(first).toMatchObject({ ok: false, errorCode: 'on_hold' });
+          expect(starts).toBe(0);
+          expect(deliveries.size).toBe(0);
+          return;
+        }
+        if (scenario === 'held_after_birth') {
+          expect(first, JSON.stringify(first)).toMatchObject({ ok: false, errorCode: 'task_version_conflict',
+            details: { reviewHandoverSessionId: handoverSession, retryReviewHandover: true } });
+          const remaining = await task('tasks.internal.read', { taskId });
+          expect(remaining).toMatchObject({ status: 'applied',
+            todo: { state: 'ready_for_review', lastReturned: firstReturn.lastReturned } });
+          expect(remaining).not.toHaveProperty('todo.attemptBinding');
+          expect(starts).toBe(1);
+          expect(deliveries.size).toBe(0);
+          return;
+        }
+        if (scenario !== 'page_give') {
+          expect(starts, JSON.stringify(first)).toBe(1);
+          if (scenario === 'failed_start_then_retry') {
+            expect(await task('tasks.internal.read', { taskId })).toMatchObject({ status: 'applied', todo: {
+              state: 'ready_for_review', version: firstReturn.version, results: [subject],
+            } });
+          } else {
+            expect(await task('tasks.internal.read', { taskId })).toMatchObject({ status: 'applied', todo: {
+              state: 'started', attemptBinding: { sessionId: handoverSession },
+            } });
+            expect(first, JSON.stringify(first)).toMatchObject(scenario === 'failed_message'
+              ? { ok: true, result: { sessionId: handoverSession, initialInput: { status: 'rejected', code: 'session_input_cancelled' } } }
+              : { ok: false, details: { reviewHandoverSessionId: handoverSession, retryReviewHandover: true } });
+          }
+          expect(deliveries.size).toBe(0);
+        }
+        if (scenario === 'failed_retry_read') {
+          failRead = true;
+          expect(await handOver('first-start')).toMatchObject({ ok: false });
+          expect(starts).toBe(1);
+        }
+        const retry = scenario === 'page_give' ? first
+          : await handOver(scenario === 'failed_start_then_retry' ? 'second-start' : 'first-start');
+        expect(retry, JSON.stringify(retry)).toMatchObject({ ok: true, result: { type: 'success',
+          sessionId: handoverSession, initialInput: { status: 'accepted' } } });
+        expect(await task('tasks.internal.read', { taskId })).toMatchObject({ status: 'applied', todo: {
+          state: 'started', version: firstReturn.version + 1, attemptBinding: { sessionId: handoverSession }, results: [subject],
+        } });
+        expect(deliveries.size).toBe(1);
+        return;
+      }
+      if (scenario === 'moved_on') await returned(firstReturn.version, 2, firstReturn.lastReturned?.by);
+      const outcome = await press('first-press', scenario === 'empty' ? [] : selected);
+      if (scenario === 'standalone') {
+        expect(outcome).toMatchObject({ ok: true });
+        expect(summaryReads).toBe(0);
+        expect(deliveries.size).toBe(1);
+        return;
+      }
+      if (scenario === 'empty' || scenario === 'moved_on' || scenario === 'read_only') {
+        expect(outcome).toMatchObject(scenario === 'empty' ? { ok: true, result: { status: 'unchanged' } }
+          : { ok: false, errorCode: scenario === 'moved_on' ? 'task_claim_lost' : 'resource_permission_denied' });
+        expect(deliveries.size).toBe(0);
+        expect(history.size).toBe(0);
+        expect(await task('tasks.internal.read', { taskId })).toMatchObject({ status: 'applied', todo: { state: 'ready_for_review' } });
+        return;
+      }
+      if (scenario === 'lost_reply') {
+        expect(outcome).toMatchObject({ ok: false });
+        expect(await press('first-press')).toMatchObject({ ok: true });
+      } else {
+        expect(outcome, JSON.stringify(outcome)).toMatchObject({ ok: true });
+      }
+      expect(deliveries.size).toBe(1);
+      expect(history.size).toBe(1);
+      const [message] = deliveries.values();
+      for (const [index, comment] of comments.entries()) {
+        if (index < 2) expect(message).toContain(comment.body);
+        else expect(message).not.toContain(comment.body);
+      }
+      if (scenario === 'fresh_confirmation') {
+        expect(await press('second-press', comments.slice(2).map(comment => comment.id))).toMatchObject({ ok: true });
+        expect(deliveries.size).toBe(2);
+        expect(history.size).toBe(2);
+      }
+      expect(await task('tasks.internal.read', { taskId })).toMatchObject({ status: 'applied', todo: { version: firstReturn.version + 1 } });
+    });
 
   it('creates, replaces and clears a Discussion link and keeps it across title-only edits', async () => {
     const { port } = planGraphFixture();

@@ -104,7 +104,7 @@ function AskedTaskTop(props: Props) {
     // Only an answered read says that somebody left; until then, or when it failed, their name isn't known.
     const actor = accounts.get(person.accountId);
     return <><TaskPersonView person={person} name={actor === undefined ? resolveUnknownAccountActorName('value') : resolveAccountActorName(actor, false)}
-        serverId={scope.serverId} face={size => face(person.accountId, size)} viewerFace={size => face(scope.accountId, size)}
+        serverId={scope.serverId} owningTask={{ ownerAccountId: task.taskRef.ownerAccountId, taskId: task.taskRef.taskId }} face={size => face(person.accountId, size)} viewerFace={size => face(scope.accountId, size)}
         agents={agents} agentId={agentId} onAnswer={answer} onWrite={write} onFoot={props.onFoot}
         title={props.title} open={openWork} followersOf={followersOf}
         work={{

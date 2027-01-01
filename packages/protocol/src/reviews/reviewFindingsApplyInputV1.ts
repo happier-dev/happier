@@ -35,6 +35,7 @@ export function groupReviewFindingSourcesV1<T extends Readonly<{ runId: string; 
 export function buildAcceptedReviewFindingsForVerifyV1(
   reviews: readonly Readonly<{ runId: string; findings: readonly ReviewFindingForVerifyV1[] }>[], comments: readonly ReviewCommentV1[],
   selectedCommentIds?: readonly string[],
+  includeUndecided?: true,
 ): ReviewFindingForVerifyV1[] {
   // A removed comment's finding still lies in its Run; neither its text nor its missing decision counts here.
   const groups = groupReviewFindingSourcesV1(reviews.flatMap(review => review.findings.map(finding => ({
@@ -45,8 +46,11 @@ export function buildAcceptedReviewFindingsForVerifyV1(
   return groups.flatMap(group => {
     const decided = group.filter(source => source.comment !== null);
     // Accepted and not yet fixed: a resolved finding's fix has landed, so Implement leaves it out.
-    if (decided.length === 0 || !decided.every(source => readReviewFindingDecisionV1(source.comment?.reviewTriageStatus, source.comment?.state) === 'accept'
-      && !isReviewFindingFixedV1(source.comment?.state))) return [];
+    if (decided.length === 0 || !decided.every(source => {
+      const decision = readReviewFindingDecisionV1(source.comment?.reviewTriageStatus, source.comment?.state);
+      return (decision === 'accept' || (includeUndecided && decision !== 'reject'))
+        && !isReviewFindingFixedV1(source.comment?.state);
+    })) return [];
     return group.flatMap(source => {
       const comment = source.comment;
       if (selected && (!comment || !selected.has(comment.id))) return [];

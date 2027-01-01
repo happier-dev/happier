@@ -67,6 +67,7 @@ export type TriageEntryDetailLaunchInputV1 = Readonly<{
     sourceInstance: TriageSourceInstanceRefV1;
     originComposer?: ProtocolComposerRefV1;
     fixIssue?: TriageFixIssueRefV1;
+    returnedTask?: TriageEntryRefV1;
 }>;
 
 /**
@@ -81,6 +82,7 @@ export const TriageEntryDetailLaunchInputV1Schema = defineProtocolObject({
     sourceInstance: TriageSourceInstanceRefV1Schema,
     originComposer: ProtocolComposerRefV1Schema.optional(),
     fixIssue: TriageFixIssueRefV1Schema.optional(),
+    returnedTask: TriageEntryRefV1Schema.optional(),
 }, { policy: 'closed' });
 
 export type TriageEntryDetailLaunchInputParseResultV1 =
@@ -101,6 +103,7 @@ export function buildTriageEntryDetailLaunchInput(input: Readonly<{
     /** Present only when a mounted Composer opened this detail. */
     originComposer?: ProtocolComposerRefV1;
     fixIssue?: TriageFixIssueRefV1;
+    returnedTask?: TriageEntryRefV1;
 }>): TriageEntryDetailLaunchInputV1 {
     return {
         v: 1,
@@ -109,6 +112,7 @@ export function buildTriageEntryDetailLaunchInput(input: Readonly<{
         sourceInstance: input.sourceInstance,
         ...(input.originComposer === undefined ? {} : { originComposer: input.originComposer }),
         ...(input.fixIssue === undefined ? {} : { fixIssue: input.fixIssue }),
+        ...(input.returnedTask === undefined ? {} : { returnedTask: input.returnedTask }),
     };
 }
 

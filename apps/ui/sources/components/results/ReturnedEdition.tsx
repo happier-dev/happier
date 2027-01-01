@@ -1,4 +1,6 @@
 import * as React from 'react';
+import type { TaskResourceAddressV1 } from '@happier-dev/protocol/todos/taskResourceAddressV1';
+
 
 import { artifactViewRoute } from '@/components/artifacts/artifactViewRoute';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
@@ -13,6 +15,7 @@ export function ReturnedEdition(props: Readonly<{
     testID: string; serverId: string; artifactId: string; bodyVersion: number; title: string | null; onOpen?: () => void;
     /** Posted by itself: nobody reported it for a Task. */
     posted?: boolean;
+    owningTask?: TaskResourceAddressV1;
 }>) {
     const router = useRouter();
     const { serverId, artifactId, bodyVersion } = props;
@@ -26,7 +29,7 @@ export function ReturnedEdition(props: Readonly<{
             version={withheld ? undefined : props.bodyVersion} fact={withheld ? t('sessionWork.cameBack.copyWithheld') : props.posted ? undefined : t('sessionWork.cameBack.toTask.reported')}
             open={withheld ? undefined : { label: t('sessionWork.cameBack.open.document'), onPress: () => {
                 props.onOpen?.();
-                router.push(artifactViewRoute(props.artifactId, { serverId: props.serverId, bodyVersion: props.bodyVersion }) as never);
+                router.push(artifactViewRoute(props.artifactId, { serverId: props.serverId, bodyVersion: props.bodyVersion, owningTask: props.owningTask }) as never);
             } }} />
     </ResultSheet>;
 }

@@ -75,6 +75,9 @@ export async function prepareTriagePullRequestReviewContinuationV1(
                 v: 1, sessionId: pending.sessionId, review: pending.review,
                 ...operand,
                 ...(options?.fixIssue === undefined ? {} : { fixIssue: options.fixIssue }),
+                ...(pending.owningTask !== undefined && operand.reviewInput && typeof operand.reviewInput === 'object'
+                    && !Array.isArray(operand.reviewInput)
+                    ? { reviewInput: { ...operand.reviewInput, owningTask: pending.owningTask } } : {}),
             }) };
     } catch (error) {
         if (!current()) return { kind: 'cancelled' };

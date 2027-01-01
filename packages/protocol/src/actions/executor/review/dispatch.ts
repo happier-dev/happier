@@ -5,6 +5,7 @@ import { isActionFamilyId } from '../actionFamilies.js';
 import { evaluateApiTokenGrantV1, isApiTokenGrantRestrictedV1 } from '../../../auth/apiTokenGrant.js';
 import { readApiTokenGrantDenialMessageV1 } from '../../../auth/apiTokenGrantDenialReasonV1.js';
 import { deriveActionRequestActorV1, readAccountChangeRefusalV1 } from '../../actionRequestAttributionV1.js';
+import type { ReviewTaskLinkV1 } from '../../../reviews/reviewListV1.js';
 import { ReviewCommentActionIdV1Schema, ReviewCommentListActionRequestV1Schema, ReviewCommentListResponseV1Schema, type ReviewCommentListActionRequestV1 } from '../../../reviews/comments/actions.js';
 import { createReviewCommentListPredicate, matchesReviewCommentCheckerShareV1 } from '../../../reviews/comments/queries.js';
 import type { WorkflowSessionScopeV1 } from '../../../workflows/workflowSessionScopeV1.js';
@@ -47,7 +48,7 @@ import { createLeveledSettingStartErrorV1, projectSessionDefaultsSharedTeamIdsV1
 import { createActionExecuteFailureError, projectActionFailureCauseV1 } from '../../actionExecutionResult.js';
 import { dispatchReviewBeforeAfterV1 } from './beforeAfter.js';
 import type { ReviewTryItComparisonAddressV1 } from '../../../reviews/reviewTryItV1.js';
-import { captureReviewComparisonV1, dispatchReviewRoundAction, readAdmittedImprovePlacementV1, readImproveCorrectionRoundV1, readReviewDocumentEditionV1, readReviewSessionStatusV1, resolveReviewComparisonTargetV1, resolveReviewProjectSourceV1 } from './rounds.js';
+import { captureReviewComparisonV1, dispatchReviewRoundAction, readReviewTaskReturnV1, saveReviewTaskCorrectionV1, takeReviewTaskReturnV1, readAdmittedImprovePlacementV1, readImproveCorrectionRoundV1, readReviewDocumentEditionV1, readReviewSessionStatusV1, resolveReviewComparisonTargetV1, resolveReviewProjectSourceV1 } from './rounds.js';
 import type { ScmComparison } from '../../../scm/comparison.js';
 import { isWorkspacePathWithinRootV1, normalizeWorkspaceRootPathV1 } from '../../../workspaces/workspaceRefResolutionV1.js';
 import { SCM_OPERATION_ERROR_CODES, ScmStatusSnapshotResponseSchema, hasAnyPendingScmChanges } from '../../../scm/index.js';
@@ -75,17 +76,19 @@ export async function readOtherPersonReviewRefusal(result: unknown, ctx: ActionE
 }
 
 type ReviewCommentReadPort = NonNullable<ActionExecutorDeps['reviewCommentAction']>;
-type ReviewCommentListScope = Pick<ReviewCommentListActionRequestV1, 'reviewId' | 'runId' | 'commentIds' | 'includeHistory'>
+type ReviewCommentListScope = Pick<ReviewCommentListActionRequestV1, 'reviewId' | 'runId' | 'commentIds' | 'includeHistory' | 'includeTaskLink'>
   & { sessionId?: SessionTargetV1 };
 
 async function readAllReviewComments(
   read: ReviewCommentReadPort,
   scope: ReviewCommentListScope,
-): Promise<Readonly<{ ok: true; comments: ReviewCommentV1[] }> | Extract<ActionExecuteResult, { ok: false }>> {
+): Promise<Readonly<{ ok: true; comments: ReviewCommentV1[]; taskLink?: ReviewTaskLinkV1 }> | Extract<ActionExecuteResult, { ok: false }>> {
   const result = await read({ actionId: 'reviews.comments.list',
     input: ReviewCommentListActionRequestV1Schema.parse({ ...scope, allPages: true }) });
   const failure = readActionFailureEnvelope(result);
-  return failure ?? { ok: true, comments: ReviewCommentListResponseV1Schema.parse(result).items };
+  if (failure) return failure;
+  const { items, taskLink } = ReviewCommentListResponseV1Schema.parse(result);
+  return { ok: true, comments: items, taskLink };
 }
 
 // Answer a turn another person asked for only from this Session's Reviews.
@@ -95,19 +98,25 @@ async function readOtherPersonReviewCommentRefusal(
   deps: ActionExecutorDeps,
   read: ReviewCommentReadPort,
   listsOwnScope: boolean,
+  onNamedReview?: (review: ReviewTaskLinkV1) => void,
 ) {
   const otherPerson = readAccountChangeRefusalV1(ctx);
   if (!otherPerson) return null;
-  const readReview = async (reviewId: string) => {
+  const readReview = async (reviewId: string, named = false) => {
     if (!deps.homeDomainAction) return otherPerson;
     const result = await deps.homeDomainAction({
       actionId: 'review.get', input: { reviewId }, context: ctx, reviewCommentScope: true,
       ...(ctx.signal ? { signal: ctx.signal } : {}),
     });
-    return readActionFailureEnvelope(result) ?? await readOtherPersonReviewRefusal(result, ctx, deps);
+    const refusal = readActionFailureEnvelope(result) ?? await readOtherPersonReviewRefusal(result, ctx, deps);
+    if (!refusal && named && onNamedReview) {
+      const review = ReviewGetResponseV1Schema.shape.review.safeParse(readRecord(result).review);
+      if (review.success) onNamedReview(review.data);
+    }
+    return refusal;
   };
   // Home restricts supplied comment targets to the named Review.
-  if (typeof input.reviewId === 'string') return readReview(input.reviewId);
+  if (typeof input.reviewId === 'string') return readReview(input.reviewId, true);
 
   const commentIds = [
     ...(Array.isArray(input.commentIds) ? input.commentIds : []),
@@ -307,8 +316,10 @@ export async function dispatchReviewDispatch1(inv: Pick<CoreInvocation, 'actionI
           ctx.signal?.throwIfAborted();
           return reviewCommentAction({ ...request, ...requestContext });
         };
+        let taskLink: ReviewTaskLinkV1 | undefined;
         const refusal = await readOtherPersonReviewCommentRefusal(data, ctx, deps, readComments,
-          actionId === 'reviews.comments.list' && ['agent', 'workflow'].includes(reviewCommentPrincipal?.actor.kind ?? ''));
+          actionId === 'reviews.comments.list' && ['agent', 'workflow'].includes(reviewCommentPrincipal?.actor.kind ?? ''),
+          actionId === 'review.apply' ? review => { taskLink = review; } : undefined);
         if (refusal) return refusal;
         if (actionId === 'review.apply') {
           const apply = parsed.data as AdmittedActionInputById[typeof actionId];
@@ -323,14 +334,17 @@ export async function dispatchReviewDispatch1(inv: Pick<CoreInvocation, 'actionI
           const comments: ReviewCommentV1[] = [];
           const scopes = 'reviewId' in apply ? [{ reviewId: apply.reviewId }]
             : [...new Set(apply.reviews.map(review => review.runId))].map(runId => ({ sessionId: apply.sessionId, runId }));
+          const includeTaskLink = 'reviewId' in apply && (!('destination' in apply) || 'text' in apply) && !taskLink;
           const listComments = (scope: Omit<ReviewCommentListScope, 'includeHistory'>) => readAllReviewComments(readComments, {
             ...scope, includeHistory: true,
+            ...(includeTaskLink ? { includeTaskLink: true as const } : {}),
             ...('reviewId' in apply && apply.commentIds !== undefined ? { commentIds: apply.commentIds } : {}),
           });
           const listedScopes = await Promise.all(scopes.map(listComments));
           for (const listed of listedScopes) {
             if (!listed.ok) return listed;
             comments.push(...listed.comments);
+            taskLink ??= listed.taskLink;
           }
           // A materialized finding can reuse an earlier round's canonical comment.
           const listedIds = new Set(comments.map(comment => comment.id));
@@ -368,7 +382,13 @@ export async function dispatchReviewDispatch1(inv: Pick<CoreInvocation, 'actionI
                 ...(comment.sessionId ? { sessionId: comment.sessionId } : {}),
                 ...(comment.runId ? { runId: comment.runId } : {}) },
             }] })) : apply.reviews;
-          let findings = buildAcceptedReviewFindingsForVerifyV1(reviews, comments, 'reviewId' in apply ? apply.commentIds : undefined);
+          // The Document's Fix press is itself its selection. Standalone Reviews still use saved triage.
+          const explicitSelection = 'text' in apply && apply.roundOrdinal !== undefined && apply.commentIds.length > 0
+            ? await readReviewTaskReturnV1(apply, ctx, deps, executeHostChild, taskLink ?? null) : undefined;
+          if (explicitSelection?.kind === 'blocked') return explicitSelection.outcome;
+          let findings = buildAcceptedReviewFindingsForVerifyV1(reviews, comments, 'reviewId' in apply ? apply.commentIds : undefined,
+            explicitSelection?.task.document ? true : undefined);
+          if ('text' in apply && apply.commentIds.length === 0) return { ok: true, result: { status: 'unchanged', commentIds: [] } };
           if ('text' in apply) {
             // Edited text can name every finding in the original draft. A partial selection cannot safely deliver it.
             const eligibleIds = new Set(findings.flatMap(finding => finding.comment ? [finding.comment.id] : []));
@@ -438,10 +458,30 @@ export async function dispatchReviewDispatch1(inv: Pick<CoreInvocation, 'actionI
             const refusal = readReviewFixWorkspaceWriteRefusalV1(policy.result);
             if (refusal) return { ok: false, errorCode: refusal.code, error: refusal.message, effectAttempted: false };
           }
+          const prepareCorrection = async (sessionId: SessionTargetV1, text: string) => {
+            if (!('reviewId' in apply)) return null;
+            const linked = explicitSelection === undefined
+              ? await readReviewTaskReturnV1(apply, ctx, deps, executeHostChild, taskLink ?? null) : explicitSelection;
+            if (linked?.kind !== 'linked') return linked;
+            if (typeof sessionId !== 'string') return { kind: 'blocked' as const,
+              outcome: { ok: false as const, errorCode: 'invalid_parameters', error: 'invalid_parameters' } };
+            const outcome = await takeReviewTaskReturnV1(linked.task, sessionId, ctx, executeHostChild)
+              ?? await saveReviewTaskCorrectionV1(linked.task, text, ctx, executeHostChild);
+            return outcome ? { kind: 'blocked' as const, outcome } : linked;
+          };
           if ('text' in apply) {
+            if (taskLink?.owningTaskRefusal) return { ok: false, errorCode: taskLink.owningTaskRefusal,
+              error: taskLink.owningTaskRefusal, effectAttempted: false };
+            if ('destination' in apply && apply.destination === 'newSession' && taskLink?.owningTask && apply.roundOrdinal === undefined) {
+              return { ok: false, errorCode: 'task_claim_lost', error: 'task_claim_lost', effectAttempted: false };
+            }
             const child = describeEditedReviewApplyChild(apply);
             if (!child || !ctx.hostReviewedChild) {
               return { ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable', effectAttempted: false };
+            }
+            if ('sessionId' in apply) {
+              const correction = await prepareCorrection(apply.sessionId, apply.text);
+              if (correction?.kind === 'blocked') return correction.outcome;
             }
             const result = await ctx.hostReviewedChild.invoke(child);
             return child.action !== SESSION_SPAWN_NEW_ACTION_ID_V1 || !result.ok || isDeferredApprovalResult(result)
@@ -483,7 +523,9 @@ export async function dispatchReviewDispatch1(inv: Pick<CoreInvocation, 'actionI
           }
           // Plugin delivery retains the existing host invocation identity; the message owner
           // still owns admission, local-id derivation and idempotency. Never mint a second id.
-          const idempotencyKey = ctx.actionCaller?.kind === 'plugin' ? normalizeId(ctx.actionRequestId) : null;
+          const correction = await prepareCorrection(apply.sessionId, prompt);
+          if (correction?.kind === 'blocked') return correction.outcome;
+          const idempotencyKey = correction || ctx.actionCaller?.kind === 'plugin' ? normalizeId(ctx.actionRequestId) : null;
           return await executeHostChild('session.message.send', { sessionId: apply.sessionId,
             ...(idempotencyKey ? { idempotencyKey } : {}),
             message: prompt }, { ...ctx,

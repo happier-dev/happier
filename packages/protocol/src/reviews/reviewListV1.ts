@@ -156,8 +156,16 @@ export const ReviewListHttpBodyV1Schema = z.strictObject({
   includeRoundEvidence: z.optional(z.array(ReviewRoundEvidenceAddressV1Schema).check(z.minLength(1))),
 });
 
+export const ReviewTaskLinkV1Schema = z.strictObject({
+  currentRoundOrdinal: ReviewMetadataV1Schema.shape.currentRoundOrdinal,
+  owningTask: ReviewMetadataV1Schema.shape.owningTask,
+  owningTaskRefusal: z.optional(z.enum(['task_not_found', 'task_content_unavailable', 'team_authentication_required'])),
+});
+export type ReviewTaskLinkV1 = z.infer<typeof ReviewTaskLinkV1Schema>;
+
 export const ReviewListItemV1Schema = z.strictObject({
   ...ReviewMetadataV1Schema.shape,
+  ...ReviewTaskLinkV1Schema.shape,
   handover: z.optional(ReviewHandoverFactV1Schema),
   reviewId: id,
   createdAt: timestamp,

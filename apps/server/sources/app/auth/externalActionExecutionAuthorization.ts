@@ -1,3 +1,10 @@
+import { REVIEW_APPLY_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { INTERNAL_TASK_READ_ACTION_ID_V1, INTERNAL_TASK_TRANSITION_ACTION_ID_V1 } from '@happier-dev/protocol/actions/internalTaskActionIdsV1';
+import { TaskResourceMutateRequestV1Schema } from '@happier-dev/protocol/todos/taskResourceV1';
+import { TODO_LABEL_CATALOG_KEY_V1 } from '@happier-dev/protocol/todos/todoLabelColoursV1';
+import { hasResourceAccessLevelV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
+import { resolveReviewAccessInTx } from '@/app/reviews/reviewAccess';
+import { readAdmittedReviewTaskLinksInTx } from '@/app/reviews/reviewListService';
 import { isRestrictedDeploymentReadCodecV1, readRestrictedDeploymentTeamPickerV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { ArtifactBodyEnvelopeV1StoredSchema } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { StoredTargetActionApprovalRequestV1Schema } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
@@ -370,7 +377,7 @@ import { isPublicProfilePreparationActionIdV1 } from '@happier-dev/protocol/acco
 import { PublicProfilePreparedRequestV1Schema } from '@happier-dev/protocol/account/publicProfilePublication';
 import { bindDiscussionActionHttpRequestV1, isDiscussionActionIdV1, discussionActionHttpWireInputSchemaV1 } from '@happier-dev/protocol/actions/discussionActionFamily';
 import { DISCUSSION_HTTP_PATHS_V1, DiscussionCreateRequestV1Schema, DiscussionListQueryV1Schema, DiscussionRouteDiscussionParamsV1Schema } from '@happier-dev/protocol/discussions/api';
-import { internalTaskAddressFromRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
+import { INTERNAL_TASK_SOURCE_V1, internalTaskAddressFromRefV1, internalTaskLocalRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
 import { bindTaskResourcePathV1 } from '@happier-dev/protocol/todos/taskResourceClientV1';
 import { readAdmittedTaskDiscussionIdForAnchorInTx } from '@/app/discussions/queries';
 import { DiscussionListInputV1Schema, DiscussionReadInputV1Schema } from '@happier-dev/protocol/discussions/actions';
@@ -2795,10 +2802,28 @@ function isReviewedProjectStarterSourceSave(
         && isAccountActionHttpOperation(actionId, proof);
 }
 
+/** Admit the exact stored Task for the Session requester. Review input contains no Task address. */
+export async function admitReviewApplyTask(principal: ExternalActionServerPrincipalV1, reviewApplyReviewId: string | undefined) {
+    if (!reviewApplyReviewId) return {};
+    if (!('sessionActionOrigin' in principal)) return { reviewApplyReviewId };
+    return inReadSnapshot(async tx => {
+        const reader = { actorAccountId: principal.accountId, authentication: {
+            env: process.env, authority: principal.authority, authenticationEvidence: principal.authentication.evidence,
+        } };
+        const review = await resolveReviewAccessInTx(tx, { ...reader, reviewId: reviewApplyReviewId });
+        if (!review || !hasResourceAccessLevelV1(review.level, 'edit') || !review.owningTask) return { reviewApplyReviewId };
+        const admitted = (await readAdmittedReviewTaskLinksInTx(tx, reader, [review])).get(reviewApplyReviewId);
+        return { reviewApplyReviewId, ...(admitted && 'owningTask' in admitted ? { reviewApplyTask: admitted.owningTask } : {}) };
+    });
+}
+
 /** One signed binding decides sibling eligibility and the credential ceiling together. */
 async function readSignedChildPurpose(binding: ExternalActionExecutionAuthorizationBindingV1,
     effectActionId: string, target: ExternalActionTargetV1, proof: ExternalActionExecutionRequestProof, signerAccountId: string,
     referenceReceiverMachineId?: string) {
+    const reviewTaskCorrection = binding.actionId === REVIEW_APPLY_ACTION_ID_V1 && binding.sessionActionOrigin
+        && (effectActionId === INTERNAL_TASK_READ_ACTION_ID_V1 || effectActionId === INTERNAL_TASK_TRANSITION_ACTION_ID_V1
+            || effectActionId === 'discussion.post') ? binding.reviewApplyTask : undefined;
     const machineGrantSetRead = binding.target.kind === 'machine' && target.kind === 'machine'
         && isMachineGrantSetAccessReadV1({ rootActionId: binding.actionId, effectActionId,
             serverId: binding.serverIdentityId, machineId: binding.target.machineId, request: proof });
@@ -2924,7 +2949,7 @@ async function readSignedChildPurpose(binding: ExternalActionExecutionAuthorizat
     const managedExecWake = readManagedExecWakePurpose(binding, effectActionId, proof);
     const klipyMediaPurpose = isInvokedKlipyHttpPurpose({ binding, effectActionId,
         reviewedChildAdmission: proof.reviewedChild }, proof);
-    const crossesEffectFamily = managedProvisionerCatalog || managedExecWake !== undefined || deploymentReferenceServices || configureBindings || telemetryBindings || databaseReadAccessBindings || telemetryFunnelEnvironmentUpdate || Boolean(rolloutRecoveryScope)
+    const crossesEffectFamily = reviewTaskCorrection !== undefined || managedProvisionerCatalog || managedExecWake !== undefined || deploymentReferenceServices || configureBindings || telemetryBindings || databaseReadAccessBindings || telemetryFunnelEnvironmentUpdate || Boolean(rolloutRecoveryScope)
         || setupPreparationRead || createPreparationEffect || movePreparationEffect || domainAlertsDefaults || Boolean(targetRetentionPurpose)
         || reviewedMachineSetupChild || reviewedSessionAgentReadinessChild || reviewedSetupRead || reviewedDomainEffect
         || teardownDomainContinuation || membershipDomainContinuation || prepareSession !== null || deploymentWorkspaceRead || reviewedManagedAcquirePurpose
@@ -2961,14 +2986,14 @@ async function readSignedChildPurpose(binding: ExternalActionExecutionAuthorizat
             && (isContributedActionRoot(binding.actionId)
                 || !('authentication' in binding) && binding.actionId === 'approval.request.create'
                 || Object.values(sibling).some(Boolean) || crossesEffectFamily || templateDeployEffect));
-    const usesRootCredential = klipyMediaPurpose === true || managedProvisionerCatalog || managedExecWake !== undefined || deploymentReferenceServices || databaseReadAccessBindings || telemetryFunnelEnvironmentUpdate || Boolean(rolloutRecoveryScope) || sibling.docDecision || templateDeployEffect || sibling.deploymentRead || sibling.projectSessionDefaults || sibling.quietReportHomeRead || movePreparationEffect || domainAlertsDefaults
+    const usesRootCredential = reviewTaskCorrection !== undefined || klipyMediaPurpose === true || managedProvisionerCatalog || managedExecWake !== undefined || deploymentReferenceServices || databaseReadAccessBindings || telemetryFunnelEnvironmentUpdate || Boolean(rolloutRecoveryScope) || sibling.docDecision || templateDeployEffect || sibling.deploymentRead || sibling.projectSessionDefaults || sibling.quietReportHomeRead || movePreparationEffect || domainAlertsDefaults
         || reviewedSetupRead || sibling.registryRead || sibling.secondOpinion || sibling.memory || sibling.memoryAttachment || reviewedManagedAcquirePurpose || sibling.machineSetupPlanRead
         || sibling.declaredEffect || sibling.environmentInventory || sibling.personalUsage || sibling.personalSavedSecret || sibling.connectedCredentialPromotion
         || sibling.publicProfile || sibling.artifactCurrentRead || sibling.reviewDocumentRead || prepareSession !== null || deploymentWorkspaceRead
         || sibling.sourceSetupRead || sibling.projectSetupSet || sibling.projectPrepareReview || sibling.reviewWorkflowAction || sibling.reviewScmPreparation || machineGrantSetRead;
     const analyticsWorkbenchRead = isAnalyticsWorkbenchHttpRead(binding, effectActionId, proof);
     const usesPublicRootCredential = sibling.teamUsage || sibling.docDiscussion || sibling.docRead || analyticsWorkbenchRead;
-    return { managedProvisionerCatalog, deploymentVersionWorkflowOrigin, workflowStep, workflowStepGrantFailure, effectFamilyAdmitted, usesRootCredential, klipyMediaPurpose, usesPublicRootCredential, machineGrantSetRead, databaseReadAccessBindings, managedExecWake, analyticsWorkbenchRead,
+    return { reviewTaskCorrection, managedProvisionerCatalog, deploymentVersionWorkflowOrigin, workflowStep, workflowStepGrantFailure, effectFamilyAdmitted, usesRootCredential, klipyMediaPurpose, usesPublicRootCredential, machineGrantSetRead, databaseReadAccessBindings, managedExecWake, analyticsWorkbenchRead,
         createPreparationEffect, domainAlertsDefaults, targetRetentionPurpose, reviewedMachineSetupChild, reviewedSessionAgentReadinessChild, reviewedManagedAcquirePurpose,
         reviewedSetupRead, candidatePublication, rolloutRecoveryScope, prepareSession, deploymentWorkspaceRead, deploymentReferenceRead, deploymentReferenceServices, sibling,
         nativeTransition: readDeploymentNativeTransition(binding, effectActionId, proof, rolloutRecoveryScope),
@@ -6254,6 +6279,26 @@ async function isAccountActionHttpPurpose(verified: VerifiedSignedChildRequest,
     if ('credentialId' in verified.binding && verified.binding.reviewCommentPublicationSelection && verified.effectActionId === root
         && isRequesterOwnMachineRequest(verified) && isAccountEncryptionCurrentnessHttpRead(proof)) {
         return !isTargetRestrictedTokenBinding(verified.binding) || refuseScopedTokenGrant(proof, 'target_not_granted');
+    }
+    if (root === REVIEW_APPLY_ACTION_ID_V1 && verified.effectActionId === root && verified.binding.reviewApplyTask
+        && verified.binding.reviewApplyReviewId) {
+        return isAccountEncryptionCurrentnessHttpRead(proof) || readArtifactGetHttpPurpose(proof) === verified.binding.reviewApplyReviewId;
+    }
+    const task = verified.signedChildPurpose.reviewTaskCorrection;
+    if (task) {
+        const effect = verified.effectActionId;
+        if (effect === 'discussion.post') {
+            return isTaskDiscussionActionHttpPurpose({ ...verified, binding: { ...verified.binding, actionId: effect,
+                discussionTask: { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(task.taskId, task.ownerAccountId) },
+            } }, proof);
+        }
+        if (isAccountEncryptionCurrentnessHttpRead(proof)) return true;
+        const method = proof.method.toUpperCase();
+        if (method === 'GET' && proof.body === undefined
+            && proof.path === `/v1/kv/${encodeURIComponent(TODO_LABEL_CATALOG_KEY_V1)}`) return true;
+        if (proof.path !== bindTaskResourcePathV1(task)) return false;
+        return method === 'GET' && proof.body === undefined || method === 'PUT' && effect === INTERNAL_TASK_TRANSITION_ACTION_ID_V1
+            && TaskResourceMutateRequestV1Schema.safeParse(proof.body).success;
     }
     if (verified.binding.discussionTask !== undefined) return isTaskDiscussionActionHttpPurpose(verified, proof);
     if (root === USAGE_HISTORY_ACTION_IDS.read) return isUsageHistoryHttpPurpose(verified, proof);

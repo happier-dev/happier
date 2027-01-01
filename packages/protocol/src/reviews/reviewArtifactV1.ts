@@ -285,14 +285,14 @@ export interface ReviewArtifactTransportV1 {
   /** One bounded read/transform/CAS operation reuses its admitted resource and Account mode. */
   withUpdate?<T>(artifactId: string, operation: (row: Opened | null, update: ReviewArtifactTransportV1['update']) => Promise<T>,
     options?: Readonly<{ signal?: AbortSignal }>): Promise<T>;
-  create(input: Readonly<{ artifactId: string; header: Readonly<Record<string, unknown>>; body: string; reviewMetadata: ReviewMetadataWriteV1; signal?: AbortSignal }>): Promise<Opened>;
+  create(input: Readonly<{ artifactId: string; header: Readonly<Record<string, unknown>>; body: string; reviewMetadata: ReviewCreateMetadataV1; signal?: AbortSignal }>): Promise<Opened>;
   /** Older Homes reject the metadata-only form before applying an effect. */
   linkWorkflowRun?(input: ReviewWorkflowLinkV1): Promise<ReviewWorkflowLinkResultV1>;
   update(input: Readonly<{ artifactId: string; expectedRevision: Revision; header: Readonly<Record<string, unknown>>; body: string; reviewMetadata?: ReviewMetadataWriteV1; signal?: AbortSignal }>): Promise<Readonly<
     { ok: true; revision: Revision } | { ok: false; errorCode: string; failureCause?: ActionExecuteFailure['failureCause'] }>>;
 }
 export type ReviewRoundStartV1 = Readonly<{ reviewId: string; title: string; subjectKind: ReviewSubjectKindV1;
-  requestedBy?: ActionActorV1; subject?: ReviewDocumentSubjectV1;
+  requestedBy?: ActionActorV1; subject?: ReviewDocumentSubjectV1; owningTask?: ReviewCreateMetadataV1['owningTask'];
   sourceKind: ReviewSourceKindV1; projectSourceId?: string; projectOwner?: ArtifactOwnerV1;
   workflowId?: string; workflowRunId?: string; comparisonId?: string;
   /** The composed round can run in a child of the source Workflow. */
@@ -579,7 +579,11 @@ export function createReviewRecordPortV1(transport: ReviewArtifactTransportV1) {
             const created = await transport.create({
               artifactId: input.reviewId,
               ...nextContent,
-              reviewMetadata: { ...reviewMetadata, ...(input.originRunId ? { originRunId: input.originRunId } : {}) },
+              reviewMetadata: {
+                ...reviewMetadata,
+                ...(input.originRunId ? { originRunId: input.originRunId } : {}),
+                ...(input.owningTask ? { owningTask: input.owningTask } : {}),
+              },
               signal: input.signal,
             });
             // Same-id creates may acknowledge an incumbent rather than our proposed content.

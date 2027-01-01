@@ -994,22 +994,37 @@ describe('multi-Home Session creation composition', () => {
         } finally { await hook.unmount(); }
     });
 
-    it('associates the Review round when a seeded composer sends after choosing a place', async () => {
+    it.each(['standalone', 'task-linked'] as const)('submits the %s Review handover from its seeded composer after choosing a place', async (kind) => {
         const coreHttp = await createDraftSurfaceCoreHttpBoundary();
-        sessionHttpBoundary = url => coreHttp(new URL(url).pathname);
-        ({ homeA, homeAScopeId, homeAToken } = await arrangeFocusedHomeA('review-handover', { applyConnectionManager: true }));
+        const reviewId = 'review-to-continue';
+        const { bindHomeDomainActionHttpRequestV1 } = await import('@happier-dev/protocol/actions/homeDomainActionFamily');
+        const readReview = bindHomeDomainActionHttpRequestV1('review.get', { reviewId });
+        const reviewReads: unknown[] = [];
+        sessionHttpBoundary = (url, init) => {
+            const path = new URL(url).pathname;
+            if (path === readReview.path && init?.method === readReview.method) {
+                reviewReads.push(JSON.parse(String(init.body)));
+                return Response.json({ error: 'review_not_found' }, { status: 404 });
+            }
+            return coreHttp(path);
+        };
+        ({ homeA, homeAScopeId, homeAToken } = await arrangeFocusedHomeA(`review-handover-${kind}`, { applyConnectionManager: true }));
         const { openSessionAuthoringSeed } = await import('@/sync/ops/actions/openSessionAuthoringSeed');
         const { reviewHandoverRecord } = await import('@/components/reviews/handover/reviewHandover');
         const { deriveSessionRecordAssociationKeyV1 } = await import('@happier-dev/protocol/sessions/listing/recordHistory');
         const { setNewSessionPickerReturnParams } = await import('../navigation/setNewSessionPickerReturnParams');
         const scope = { serverId: homeAScopeId, accountId: 'account-a' };
-        const record = reviewHandoverRecord('review-to-continue', 2);
+        const record = reviewHandoverRecord(reviewId, 2);
         const prompt = 'Follow up on the Review findings';
-        const open = { seed: { prompt }, recordAssociation: record, scope, isCurrent: () => true };
+        const task = { ownerAccountId: 'task-owner', taskId: 'task-that-returned-the-result' };
+        const reviewHandover = { reviewId, roundOrdinal: 2, task };
+        const open = { seed: { prompt }, recordAssociation: record, scope, isCurrent: () => true,
+            ...(kind === 'task-linked' ? { reviewHandover } : {}) };
         const opened = await openSessionAuthoringSeed(open);
         if (opened.kind !== 'opened') throw new Error(`The authoring Action did not open the draft: ${JSON.stringify(opened)}`);
         const route = routeBoundary.push.mock.calls.at(-1)?.[0] as { params: Record<string, string> };
-        routeBoundary.params = route.params;
+        const { dataId, ...reopenedDraftParams } = route.params;
+        routeBoundary.params = kind === 'task-linked' ? reopenedDraftParams : { ...reopenedDraftParams, dataId };
         const hook = await renderProductionCreateCaller({ activeServerId: homeAScopeId, targetServerId: homeAScopeId, draftId: opened.draftId });
         try {
             expect(sessionSpawnCalls()).toEqual([]);
@@ -1030,11 +1045,24 @@ describe('multi-Home Session creation composition', () => {
                     .toMatchObject({ selectedMachineId: target.machineId, selectedPath: directory });
             });
             await act(async () => { await readProductionCreateAction(hook.getCurrent())(); });
-            expect(sessionSpawnCalls()).toHaveLength(1);
-            expect(sessionSpawnCalls()[0]?.input).toMatchObject({
-                executionTarget: target, directory: { kind: 'path', path: directory }, initialInput: { text: prompt },
-                recordAssociationKey: deriveSessionRecordAssociationKeyV1({ accountId: scope.accountId, record }),
-            });
+            if (kind === 'task-linked') {
+                // A stale Review must refuse in the linked Start before the birth or first turn.
+                const failure = readStartFailure(hook.getCurrent());
+                [failure?.action, failure?.secondaryAction]
+                    .find(action => action?.label === 'approvals.technicalDetails')?.onPress();
+                expect(reviewReads).toEqual([readReview.body]);
+                expect(modalBoundary.alert).toHaveBeenCalledWith(
+                    'approvals.technicalDetails', expect.stringContaining('review_not_found'),
+                );
+                expect(sessionSpawnCalls()).toEqual([]);
+            } else {
+                expect(reviewReads).toEqual([]);
+                expect(sessionSpawnCalls()).toHaveLength(1);
+                expect(sessionSpawnCalls()[0]?.input).toMatchObject({
+                    executionTarget: target, directory: { kind: 'path', path: directory }, initialInput: { text: prompt },
+                    recordAssociationKey: deriveSessionRecordAssociationKeyV1({ accountId: scope.accountId, record }),
+                });
+            }
         } finally { await hook.unmount(); }
     });
 

@@ -22,7 +22,7 @@ import type { ReviewArtifactV1 } from '@happier-dev/protocol/reviews/reviewArtif
 import { decodeLegacyReviewStartInput, ReviewStartInputSchema } from '@happier-dev/protocol/reviews/reviewStart';
 import { WorkflowRunGetResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { formatCodeCommitShortOid } from '@/components/projects/files/code/codeEntryHistoryPresentation';
-import { describeReviewFixesSoFar, reviewHandoverRecord, type ReviewHandover } from '../handover/reviewHandover';
+import { describeReviewFixesSoFar, reviewHandoverRecord, newReviewStartAttempt, readReviewStartFailure, settleReviewStartAttempt, type ReviewHandover, type ReviewStartAttempt } from '../handover/reviewHandover';
 import { readSessionComposerMessageAdmission } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { SESSION_INPUT_PENDING_CODE } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedSessionSendMessage';
 import { isReviewFindingFoundAgainReplyV1, projectReviewFindingRoundStatusV1, readReviewFindingRevisedBodyV1, reviewFindingFoundAgainReasonV1,
@@ -219,6 +219,7 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
     sessionId: string | null;
     draftRunId?: string;
     reviewId?: string;
+    task?: import('@happier-dev/protocol/todos/taskResourceAddressV1').TaskResourceAddressV1;
     canAct: boolean;
     pending: Readonly<Record<string, ReviewTriageStatus>>;
     selectedRowIds?: readonly string[];
@@ -235,6 +236,8 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
     const { members, record, openedReviewers, reviewerCount, scope, accountLifetime, serverId, sessionId, draftRunId, canAct, pending, onDecideComment, onReplyComment } = params;
     const reviewId = params.reviewId ?? record?.round.reviewId;
     const recordReviewId = record?.round.reviewId;
+    const { task } = params;
+    const taskRoundOrdinal = task ? record?.round.roundOrdinal : undefined;
     const roundCapture = record?.round.comparisonCapture;
     const followUpExecution = useMountedActionExecution(scope);
     const canActRef = React.useRef(canAct);
@@ -655,6 +658,7 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
         }
     }, [accountLifetime, followUpExecution.isCurrent, implementationSelection, isApplying, recordFailure, retryApply]);
 
+    const fixStart = React.useRef<(ReviewStartAttempt & Readonly<{ work: string; lifetime: ServerAccountScopeLifetime; settled?: true }>) | null>(null);
     const retryFirstTurn = React.useCallback(async ({ sessionId, localId }: Readonly<{
         sessionId: string;
         localId: string;
@@ -679,6 +683,7 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
             }
             setPendingApply(current => current?.kind === 'firstTurn' && current.sessionId === sessionId
                 && current.localId === localId ? null : current);
+            if (fixStart.current?.sessionId === sessionId) fixStart.current = null;
             return sessionId;
         } catch (error) {
             if (followUpExecution.isCurrent()) recordFailure(error, t('session.reviewFindings.errors.applyAcceptedFailed'));
@@ -707,7 +712,7 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
             if (edited && reviewIds.length !== 1) return false;
             if (reviewIds.length > 0) {
                 results = await Promise.all(reviewIds.map(reviewId => followUpExecution.executeValue('review.apply',
-                    { sessionId, reviewId, ...(commentIds === undefined ? {} : { commentIds }), ...(edited ? { text: edited.text } : {}) }, operation)));
+                    { sessionId, reviewId, ...(taskRoundOrdinal ? { roundOrdinal: taskRoundOrdinal, task } : {}), ...(commentIds === undefined ? {} : { commentIds }), ...(edited ? { text: edited.text } : {}) }, operation)));
             } else {
                 // Legacy unbound runs have no Review resource yet; retain their admitted
                 // run-scoped input until the producer materializes a Review identity.
@@ -746,7 +751,7 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
         } finally {
             setIsApplying(false);
         }
-    }, [acceptedCount, accountLifetime, followUpExecution.executeValue, followUpExecution.isCurrent, hasPendingDecisions, implementationSelection, members, recordFailure, retryForSelection, reviewId, scope, commentIdsForRows]);
+    }, [acceptedCount, task, taskRoundOrdinal, accountLifetime, followUpExecution.executeValue, followUpExecution.isCurrent, hasPendingDecisions, implementationSelection, members, recordFailure, retryForSelection, reviewId, scope, commentIdsForRows]);
 
     /** The Review Action prepares one fresh prompt; each destination keeps its own admission and approval. */
     const withPreparedApply = React.useCallback(async <T>(
@@ -812,19 +817,35 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
         const pending = findPendingNewSessionFirstTurnBySource({ sourceKey, text, authorScope: lifetime.scope });
         if (pending) {
             const sessionId = await retryFirstTurn(pending);
-            if (sessionId) openStartedSession(sessionId);
+            if (sessionId) {
+                fixStart.current = null;
+                openStartedSession(sessionId);
+            }
             return sessionId !== null;
         }
+        const work = JSON.stringify([reviewId, taskRoundOrdinal, task, sourceKey, commentIds, text]);
+        const previous = fixStart.current?.work === work && fixStart.current.lifetime === lifetime && !fixStart.current.settled ? fixStart.current : null;
+        const submitted = taskRoundOrdinal ? previous ?? { ...newReviewStartAttempt(), work, lifetime } : null;
+        fixStart.current = submitted;
+        const settle = (outcome: Parameters<typeof settleReviewStartAttempt>[2]) => {
+            if (submitted && fixStart.current === submitted) {
+                fixStart.current = settleReviewStartAttempt(submitted, previous, outcome, true)
+                    ?? (outcome.kind === 'failed' && outcome.sessionId
+                        ? { ...submitted, settled: true, sessionId: outcome.sessionId } : null);
+            }
+        };
         setError(null);
         setIsApplying(true);
         try {
             const result = ReviewFindingsApplyResultV1Schema.parse(await followUpExecution.executeValue('review.apply', {
                 reviewId, commentIds, destination: 'newSession', text,
+                ...(submitted ? { creationKey: submitted.creationKey } : {}),
+                ...(taskRoundOrdinal ? { roundOrdinal: taskRoundOrdinal, task } : {}),
                 ...(executionTarget ? { executionTarget, directory: placement?.directory } : {}),
             }));
             if (result.status !== 'spawned' || !lifetime.isCurrent()) return false;
             let spawn = result.spawn;
-            if (spawn.type === 'pending' && spawn.operation) {
+            if (!taskRoundOrdinal && spawn.type === 'pending' && spawn.operation) {
                 const settled = await joinPendingSessionSpawn({
                     spawn, operation: spawn.operation,
                     executionTarget: executionTarget ?? { serverId: lifetime.scope.serverId, machineId: spawn.operation.machineId },
@@ -838,6 +859,7 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
             if (spawn.type !== 'success') {
                 const failure = spawn.type === 'error' ? projectSessionSpawnNewRefusalFailureV1(spawn)
                     : { ok: false, errorCode: 'action_outcome_unknown', error: 'action_outcome_unknown', details: spawn };
+                settle({ kind: 'failed', reason: failure.error, settled: spawn.type !== 'pending' });
                 recordFailure(failure, t('session.reviewFindings.errors.applyAcceptedFailed'));
                 return false;
             }
@@ -849,20 +871,26 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
                 setPendingApply({ kind: 'firstTurn', accountLifetime: lifetime, sessionId, localId: initialInput.localId });
             }
             if (initialInput.status === 'outcomeUnknown' || initialInput.status === 'rejected') {
+                settle({ kind: 'failed', reason: initialInput.code, settled: false, sessionId });
                 recordFailure({ ok: false, errorCode: initialInput.code, error: initialInput.code, details: initialInput },
                     t('session.reviewFindings.errors.applyAcceptedFailed'));
                 return false;
             }
             if (initialInput.status === 'notRequested') return false;
+            settle({ kind: 'given' });
             openStartedSession(sessionId);
             return true;
         } catch (error) {
-            if (followUpExecution.isCurrent()) recordFailure(error, t('session.reviewFindings.errors.applyAcceptedFailed'));
+            if (followUpExecution.isCurrent()) {
+                const failure = readActionFailureEnvelope(error) ?? readActionFailureEnvelope(error instanceof Error ? error.cause : null);
+                settle({ kind: 'failed', reason: failure?.error ?? 'action_outcome_unknown', ...readReviewStartFailure(failure, true) });
+                recordFailure(error, t('session.reviewFindings.errors.applyAcceptedFailed'));
+            }
             return false;
         } finally {
             setIsApplying(false);
         }
-    }, [accountLifetime, followUpExecution.executeForCaller, followUpExecution.executeValue, followUpExecution.getSignal,
+    }, [accountLifetime, task, taskRoundOrdinal, followUpExecution.executeForCaller, followUpExecution.executeValue, followUpExecution.getSignal,
         followUpExecution.isCurrent, hasPendingDecisions, implementationSelection, openStartedSession, prepareDraft, recordFailure, retryFirstTurn, reviewId]);
 
     const chooseDestination = React.useCallback(async <T>(open: () => Promise<T>): Promise<T | null> => {
@@ -901,6 +929,12 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
         (await withPreparedApply(destination === 'newSession' ? 'draft' : 'prompt', rowIds, async (result, lifetime, webWrite) => {
             if (destination === 'newSession') {
                 const { seed } = buildReviewApplyDraft(result, lifetime.scope, roundCapture);
+                if (reviewId && taskRoundOrdinal) {
+                    const opened = await openSessionAuthoringSeed({ seed, scope: lifetime.scope, accountLifetime: lifetime,
+                        isCurrent: followUpExecution.isCurrent, recordAssociation: reviewHandoverRecord(reviewId, taskRoundOrdinal),
+                        reviewHandover: { reviewId, roundOrdinal: taskRoundOrdinal, task } });
+                    return opened.kind === 'opened';
+                }
                 const opened = await openSessionAuthoringAction({ seed }, lifetime,
                     { executeAction: followUpExecution.execute, isCurrent: followUpExecution.isCurrent });
                 return opened.kind === 'opened';
@@ -909,7 +943,7 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
                 executorOptions: { writeReservedClipboardText: webWrite.write },
             } : undefined);
             return true;
-        })) ?? false, [followUpExecution.execute, followUpExecution.executeValue, followUpExecution.isCurrent, roundCapture, withPreparedApply]);
+        })) ?? false, [reviewId, task, taskRoundOrdinal, followUpExecution.execute, followUpExecution.executeValue, followUpExecution.isCurrent, roundCapture, withPreparedApply]);
 
     const openingHandover = React.useRef(false);
     const withHandover = React.useCallback(async ({ title, round, rounds, firstWorkflowRunId }: ReviewHandoverSubject, canGive: () => boolean,
@@ -985,9 +1019,10 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
             return openSessionAuthoringSeed({
                 seed: { ...seed, prompt }, scope: lifetime.scope, accountLifetime: lifetime, isCurrent: canGive,
                 recordAssociation: reviewHandoverRecord(reviewId, subject.round.ordinal),
+                ...(task ? { reviewHandover: { reviewId, roundOrdinal: subject.round.ordinal, task } } : {}),
             });
         });
-    }, [reviewId, withHandover]);
+    }, [task, reviewId, withHandover]);
 
     const questions = React.useMemo(() => members.flatMap(member => member.questions
         .filter(question => question.status !== 'superseded').map(question => ({ member, question }))), [members]);
@@ -1178,6 +1213,12 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
         askReviewers,
         setReplyToQuestion,
         implement: {
+            openPendingSession: fixStart.current?.lifetime === accountLifetime && fixStart.current?.sessionId
+                ? () => {
+                    const pending = fixStart.current;
+                    if (pending?.lifetime === accountLifetime && pending?.sessionId && pending.lifetime.isCurrent()) openStartedSession(pending.sessionId);
+                }
+                : null,
             count: acceptedCount,
             eligible: eligibleForImplementation,
             chooseDestination,

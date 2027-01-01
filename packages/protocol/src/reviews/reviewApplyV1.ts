@@ -6,12 +6,14 @@ import type { HostReviewedChildV1 } from '../actions/executor/deploymentRoleChil
 import { SessionTargetV1Schema } from '../actions/sessionTargetV1.js';
 import { SessionDirectoryPathIntentV1Schema } from '../sessions/creation/sessionDirectoryIntentV1.js';
 import { SessionExecutionTargetV1Schema } from '../sessions/creation/sessionExecutionTargetV1.js';
+import { SessionCreationKeyV1Schema } from '../sessions/creation/sessionCreationIdentityV1.js';
 import { SessionSpawnNewActionResultV1Schema } from '../sessions/creation/sessionSpawnNewResultV1.js';
 import { SessionMessageSendResultV1Schema } from '../sessions/messages/sessionInputAdmission.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { SessionInputForgeEvidenceV1Schema } from '../sessions/messages/sessionInputForgeEvidenceV1.js';
 import { ReviewCommentScopeV1Schema } from './comments/v1.js';
 import { ReviewFindingSchema } from './ReviewFinding.js';
+import { TaskResourceAddressV1Schema } from '../todos/taskResourceAddressV1.js';
 import { ReviewRoundBindingV1Schema } from './reviewRoundAddressV1.js';
 import { ReviewBoundVerificationScopeV1Schema } from './reviewRoundBindingV1.js';
 import type { WorkflowLoopOutcomeV1 } from '../workflows/workflowProgressV1.js';
@@ -52,21 +54,28 @@ export const ReviewFindingsApplyInputV1Schema = lazyZodSchema(() => z.union([z.s
   sessionId: SessionTargetV1Schema,
   reviewId: z.string().check(z.minLength(1)),
   commentIds: z.optional(SelectedReviewCommentIdsV1Schema),
+  roundOrdinal: z.optional(ReviewRoundBindingV1Schema.shape.roundOrdinal),
+  task: z.optional(TaskResourceAddressV1Schema),
   /** Finish an automatic Fix without asking when nothing is accepted. */
   skipIfNoAcceptedFindings: z.optional(z.literal(true)),
 }), z.strictObject({
   sessionId: SessionTargetV1Schema,
   reviewId: z.string().check(z.minLength(1)),
+  roundOrdinal: z.optional(ReviewRoundBindingV1Schema.shape.roundOrdinal),
+  task: z.optional(TaskResourceAddressV1Schema),
   commentIds: SelectedReviewCommentIdsV1Schema,
   text: EditedReviewApplyTextV1Schema,
 }), z.strictObject({
   reviewId: z.string().check(z.minLength(1)),
   destination: z.literal('newSession'),
+  creationKey: z.optional(SessionCreationKeyV1Schema),
+  roundOrdinal: z.optional(ReviewRoundBindingV1Schema.shape.roundOrdinal),
+  task: z.optional(TaskResourceAddressV1Schema),
   commentIds: SelectedReviewCommentIdsV1Schema,
   text: EditedReviewApplyTextV1Schema,
   executionTarget: z.optional(SessionExecutionTargetV1Schema),
   directory: z.optional(SessionDirectoryPathIntentV1Schema),
-}), z.strictObject({
+}).check(z.refine(input => input.task === undefined || input.roundOrdinal !== undefined, { path: ['roundOrdinal'] })), z.strictObject({
   reviewId: z.string().check(z.minLength(1)),
   /** Improve selects findings still eligible in the addressed Workflow round. */
   destination: z.enum(['prompt', 'draft', 'improve']),
@@ -95,9 +104,11 @@ export function describeEditedReviewApplyChild(apply: ReviewFindingsApplyInputV1
     action: SESSION_SPAWN_NEW_ACTION_ID_V1,
     role: SESSION_SPAWN_NEW_ACTION_ID_V1,
     input: {
+      ...(apply.creationKey ? { creationKey: apply.creationKey } : {}),
       ...(apply.executionTarget ? { executionTarget: apply.executionTarget } : {}),
       ...(apply.directory ? { directory: { kind: 'path', path: apply.directory } } : {}),
       initialInput: { text: apply.text },
+      ...(apply.roundOrdinal === undefined ? {} : { reviewHandover: { reviewId: apply.reviewId, roundOrdinal: apply.roundOrdinal, ...(apply.task ? { task: apply.task } : {}) } }),
     },
   };
 }

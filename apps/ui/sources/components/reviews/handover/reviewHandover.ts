@@ -1,10 +1,12 @@
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import type { SessionSpawnNewActionAuthoringInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import type { AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import type { ReviewCommentV1 } from '@happier-dev/protocol/reviews/comments/v1';
 import { projectReviewFindingRoundStatusV1 } from '@happier-dev/protocol/reviews/comments/findingIdentity';
 import type { PluginUiNewSessionSeedV1 } from '@happier-dev/protocol/plugins/ui';
 import type { ReviewArtifactV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
-import type { SessionCreationKeyV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
+import { SessionCreationKeyV1Schema, type SessionCreationKeyV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import type { SessionRecordRefV1 } from '@happier-dev/protocol/sessions/listing/recordHistory';
 import { areSameAgentRoutingIdentity } from '@happier-dev/agents/runtime/identity/routing';
 
@@ -13,6 +15,7 @@ import { executeWithInPlaceApprovalReview } from '@/components/approvals/execute
 import { preserveCreatedSessionDraftAfterUnacceptedFirstTurn } from '@/components/sessions/new/modules/newSessionDraftLifecycle';
 import { confirmNewSessionFirstTurn, getFirstTurnRefusalLabelKey } from '@/components/sessions/new/navigation/presentCreatedNewSession';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { createUiSessionSpawnUserAttemptId } from '@/sync/domains/session/spawn/spawnSessionNonce';
 import { resolveSessionRecordAssociationKey } from '@/sync/domains/session/listing/recordHistory';
 import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { readSessionSpawnNewFailure, resolveSessionSpawnNewActionFailureMessage,
@@ -99,7 +102,15 @@ export function readHandoverPlace(handover: ReviewHandover): Place | null {
 }
 
 /** Mounted Review state for a Start with an unconfirmed outcome. */
-export type ReviewHandoverAttempt = Readonly<{ work: string; creationKey: SessionCreationKeyV1 }>;
+export type ReviewHandoverAttempt = Readonly<{
+    recordAddress: string;
+    work: string;
+    creationKey: SessionCreationKeyV1;
+    place: Place;
+    agentTarget: AgentExecutionTargetV1;
+    text: string;
+    sessionId?: string;
+}>;
 
 export type ReviewHandoverStart =
     | Readonly<{ kind: 'given' }>
@@ -108,8 +119,29 @@ export type ReviewHandoverStart =
     | Readonly<{ kind: 'dismissed' }>
     | Readonly<{ kind: 'associationRefused'; cause: unknown }>
     | Readonly<{ kind: 'machineOffline'; code: 'machine_offline' }>
-    /** `settled`: nothing was created, so another try is a new start. */
-    | Readonly<{ kind: 'failed'; reason: string; settled: boolean }>;
+    /** `settled`: the failure gives a definite result for this start. */
+    | Readonly<{ kind: 'failed'; reason: string; settled: boolean; sessionId?: string }>;
+
+export type ReviewStartAttempt = Readonly<{ creationKey: SessionCreationKeyV1; sessionId?: string }>;
+
+export function newReviewStartAttempt(): ReviewStartAttempt {
+    return { creationKey: SessionCreationKeyV1Schema.parse(createUiSessionSpawnUserAttemptId()) };
+}
+
+export function settleReviewStartAttempt<T extends ReviewStartAttempt>(submitted: T, previous: T | null,
+    outcome: ReviewHandoverStart, linked: boolean): T | null {
+    if (outcome.kind === 'associationRefused' || outcome.kind === 'dismissed' || (linked && outcome.kind === 'machineOffline')) return previous;
+    if (outcome.kind !== 'failed' || (outcome.settled && (!linked || !previous || outcome.sessionId))) return null;
+    return outcome.sessionId ? { ...submitted, sessionId: outcome.sessionId } : submitted;
+}
+
+export function readReviewStartFailure(failure: Readonly<{ details?: unknown; effectAttempted?: boolean }> | null, linked: boolean) {
+    const details = readRecord(failure?.details);
+    return {
+        sessionId: typeof details.reviewHandoverSessionId === 'string' ? details.reviewHandoverSessionId : undefined,
+        settled: details.retryReviewHandover === false || (linked && failure?.effectAttempted === false),
+    };
+}
 
 /** Starts the Session that goes on, with the message and all that was tried. */
 export async function startReviewHandover(input: Readonly<{
@@ -119,6 +151,7 @@ export async function startReviewHandover(input: Readonly<{
     agentTarget: AgentExecutionTargetV1;
     text: string;
     creationKey: SessionCreationKeyV1;
+    reviewHandover?: SessionSpawnNewActionAuthoringInputV2['reviewHandover'];
 }>): Promise<ReviewHandoverStart> {
     const { scope } = input.lifetime;
     let recordAssociationKey: Awaited<ReturnType<typeof resolveSessionRecordAssociationKey>>;
@@ -137,16 +170,26 @@ export async function startReviewHandover(input: Readonly<{
                 executionTarget: { serverId: input.place.serverId, machineId: input.place.machineId },
                 directory: { kind: 'path', path: input.place.directory },
                 initialInput: { text: input.text },
+                ...(input.reviewHandover ? { reviewHandover: input.reviewHandover } : {}),
             }, { surface: 'ui', serverId: scope.serverId, expectedAccountId: scope.accountId, actionRequestId: input.creationKey, signal }, executor),
         });
         if (dismissed) return { kind: 'dismissed' };
         const refusal = readSessionSpawnNewFailure(result);
         if (refusal?.code === 'machine_offline') return { kind: 'machineOffline', code: refusal.code };
-        if (!result.ok) return { kind: 'failed', reason: resolveSessionSpawnNewActionFailureMessage(result), settled: refusal !== null };
+        if (!result.ok) {
+            const { sessionId, settled } = readReviewStartFailure(result, Boolean(input.reviewHandover));
+            return { kind: 'failed',
+                reason: input.reviewHandover
+                    ? resolveActionExecutionFailureMessage(result, t('common.requestFailed')) ?? t('common.requestFailed')
+                    : resolveSessionSpawnNewActionFailureMessage(result),
+                settled: settled || refusal !== null, sessionId };
+        }
         const spawn = result.result;
         if (spawn.type !== 'success') return { kind: 'failed', reason: resolveSessionSpawnNewResultFailureMessage(spawn), settled: spawn.type !== 'pending' };
         const message = await confirmNewSessionFirstTurn({ sessionId: spawn.sessionId, authorScope: scope, text: input.text }, spawn.initialInput);
         if (message.status === 'accepted' || message.status === 'alreadyAccepted') return { kind: 'given' };
+        if (input.reviewHandover) return { kind: 'failed',
+            reason: t(getFirstTurnRefusalLabelKey(message) ?? 'newSession.initialInputNotConfirmed'), settled: false, sessionId: spawn.sessionId };
         preserveCreatedSessionDraftAfterUnacceptedFirstTurn({ scope, sessionId: spawn.sessionId, draftText: input.text });
         return { kind: 'messageWaits', sessionId: spawn.sessionId, reason: t(getFirstTurnRefusalLabelKey(message) ?? 'newSession.initialInputNotConfirmed') };
     } catch (error) {

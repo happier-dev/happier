@@ -59,6 +59,7 @@ import {
   projectExternalActionTeamQuotaResourceIdV1,
   projectExternalActionSessionDirectTeamModelV1,
   projectExternalActionDiscussionOperandsV1,
+  projectExternalActionReviewApplyReviewIdV1,
   projectExternalActionRunNowAutomationIdV1,
   projectExternalActionSessionBatchEnvelopeOperandsV1,
   projectExternalActionSessionBatchOperandsV1,
@@ -382,6 +383,7 @@ export function sealExternalActionRequestV2(params: RequestSealOptions & Readonl
   const gitHubAppCloneSelection = projectExternalActionGitHubAppCloneSelectionV1(payload.actionId, payload.input);
   const teamCredentialResourceId = projectExternalActionTeamQuotaResourceIdV1(payload.actionId, payload.input);
   const sessionDirectTeamModel = projectExternalActionSessionDirectTeamModelV1(payload.actionId, payload.input);
+  const reviewApplyReviewId = projectExternalActionReviewApplyReviewIdV1(payload.actionId, payload.input);
   const discussionOperands = projectExternalActionDiscussionOperandsV1(payload.actionId, payload.input);
   const sessionBatchOperands = projectExternalActionSessionBatchOperandsV1(payload.actionId, payload.input);
   const contributedAction = projectExternalActionContributedActionV1(payload.actionId, payload.input);
@@ -404,6 +406,7 @@ export function sealExternalActionRequestV2(params: RequestSealOptions & Readonl
     ...(machineRuntimeDemand ? { machineRuntimeDemand } : {}),
     ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
     ...discussionOperands,
+    ...(reviewApplyReviewId === undefined ? {} : { reviewApplyReviewId }),
     ...sessionBatchOperands,
     ...(teamCredentialResourceId === undefined ? {} : { teamCredentialResourceId }),
     ...(sessionDirectTeamModel === undefined ? {} : { sessionDirectTeamModel }),
@@ -530,6 +533,8 @@ export function openExternalActionRequestV2(params: Readonly<{
     phase = 'discussion_admission';
     if (!sameStrictJsonValue(projectExternalActionDiscussionOperandsV1(decoded.data.actionId, decoded.data.input),
       projectExternalActionDiscussionEnvelopeOperandsV1({ actionId: decoded.data.actionId, envelope }))) return refused();
+    if (envelope.reviewApplyReviewId !== undefined && envelope.reviewApplyReviewId
+      !== projectExternalActionReviewApplyReviewIdV1(decoded.data.actionId, decoded.data.input)) return refused();
     phase = 'session_batch_admission';
     if (!sameStrictJsonValue(projectExternalActionSessionBatchOperandsV1(decoded.data.actionId, decoded.data.input),
       projectExternalActionSessionBatchEnvelopeOperandsV1({ actionId: decoded.data.actionId, envelope }))) return refused();

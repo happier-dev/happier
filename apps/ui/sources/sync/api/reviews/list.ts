@@ -112,6 +112,7 @@ type ReviewListResult<T> = Readonly<{ kind: 'completed'; value: T }>
     | Readonly<{ kind: 'failed'; failure: HomeActionFailure }>;
 export type ReviewListReadResult = ReviewListResult<OpenedReviewListPage>;
 export type DocumentReviewRound = ReviewRoundEvidenceAddressV1 & Readonly<{ bodyVersion: number;
+    owningTask?: import('@happier-dev/protocol/todos/taskResourceAddressV1').TaskResourceAddressV1;
     /** The opened round: who read, when, and how it ended. */
     round: ReviewArtifactV1['rounds'][number];
     openedArtifact: DecryptedArtifact;
@@ -161,7 +162,7 @@ async function readDocumentReviewList(scope: ServerAccountScope, documentArtifac
         }, signal, async response => {
             const records = await openListedReviewRecords(scope, response, signal);
             signal.throwIfAborted();
-            for (const { reviewId } of response.items) {
+            for (const { reviewId, owningTask } of response.items) {
                 const opened = records.get(reviewId);
                 if (!opened) {
                     complete = false;
@@ -171,7 +172,7 @@ async function readDocumentReviewList(scope: ServerAccountScope, documentArtifac
                     const { ordinal, subject } = round;
                     if (!subject) complete = false;
                     else if (subject.artifactId === documentArtifactId) {
-                        rounds.push({ reviewId, roundOrdinal: ordinal, bodyVersion: subject.bodyVersion, round, openedArtifact: opened.artifact });
+                        rounds.push({ reviewId, roundOrdinal: ordinal, bodyVersion: subject.bodyVersion, round, openedArtifact: opened.artifact, ...(owningTask ? { owningTask } : {}) });
                     }
                 }
             }

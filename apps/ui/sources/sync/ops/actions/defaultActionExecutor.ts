@@ -5230,7 +5230,11 @@ function deferActionPort<T>(create: () => T): () => T {
         return result;
       }
       // The admitted input is the canonical (folderId) shape; the forwarder consumes the Action shape.
-      return forwardSessionSpawnNew(projectSessionSpawnNewActionInputV2({ ...admittedInput, creationKey }), context ?? {});
+      const spawn = await forwardSessionSpawnNew(projectSessionSpawnNewActionInputV2({ ...admittedInput, creationKey }), context ?? {});
+      if (!args.settleBeforeFirstInput || !('type' in spawn) || spawn.type !== 'pending' || !spawn.operation) return spawn;
+      const settled = await joinPendingSessionSpawn({ spawn, operation: spawn.operation, executionTarget: admittedInput.executionTarget,
+        execute: executor.execute, context: { ...context, actionRequestId: undefined } });
+      return settled.ok ? settled.result : settled;
     },
 
     get presentUserActionConfirmation() { return readConfirmationPresenter(); },

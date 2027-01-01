@@ -7,6 +7,7 @@ import type { ActionExecutorDeps, ActionExecutorContext } from '@happier-dev/pro
 import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
 import type { ResourceDataKeyHistory } from '@/api/encryption/resourceDataKey';
 import { configuration } from '@/configuration';
+import { REVIEW_APPLY_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { readAdmittedActionRequesterAccountId } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { readRequesterTokenAccountKvCredentials, requireSignedRequesterAccountContentCredentials } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { createCliTaskResourceOptions, createCliTaskResourceClient } from '@/api/client/taskResourceTransport';
@@ -37,7 +38,14 @@ export function createCliTasksActionDeps(
       const credentials = tokenCreate ? readRequesterTokenAccountKvCredentials(tokenCreate)
         : custody?.ok ? custody.credentials : params.credentials;
       const accountId = tokenCreate ? tokenCreate.binding.accountId : requesterAccountId ?? homeAccountId;
-      const requesterHttp = tokenCreate?.requesterHttpProjection;
+      const reviewFix = authorization?.binding.actionId === REVIEW_APPLY_ACTION_ID_V1 && authorization.binding.sessionActionOrigin
+        ? authorization : undefined;
+      const requesterHttp = tokenCreate?.requesterHttpProjection ?? reviewFix?.requesterHttpProjection;
+      const authorize = async (request: Readonly<{ method: string; path: string; body?: unknown }>) => {
+        if (!requesterHttp) return resolveServerRequestHeaders(context, actionId, request);
+        if (!await requesterHttp.isCurrent()) return null;
+        return requesterHttp.createRequestHeaders({ ...request, effectActionId: actionId, ...(signal ? { signal } : {}) });
+      };
       if (!credentials || !accountId || tokenCreate && (!requesterHttp || requesterHttp.accountId !== accountId
         || requesterHttp.serverIdentityId !== actionHomeId
         || requesterHttp.serverHttpBaseUrl.replace(/\/+$/, '') !== todoHomeBaseUrl.replace(/\/+$/, ''))) {
@@ -65,14 +73,12 @@ export function createCliTasksActionDeps(
           },
         } : {}),
         ...(!tokenCreate ? { resources: createCliTaskResourceOptions({ credentials, accountId, serverBaseUrl: todoHomeBaseUrl,
-          requireCurrent, signal, readHistory, resolveAuthorizationHeaders: request => resolveServerRequestHeaders(context, actionId, request) }) } : {}),
+          requireCurrent, signal, readHistory, resolveAuthorizationHeaders: authorize }) } : {}),
         port: createCliAccountKvJsonCollectionTransport({ credentials, serverBaseUrl: todoHomeBaseUrl, signal, shouldContinue,
           readHistory: readHistory ?? null,
           resolveAuthorizationHeaders: async request => {
             requireCurrent();
-            if (!requesterHttp) return resolveServerRequestHeaders(context, actionId, request);
-            if (!await requesterHttp.isCurrent()) return null;
-            return requesterHttp.createRequestHeaders({ ...request, effectActionId: actionId, ...(signal ? { signal } : {}) });
+            return authorize(request);
           },
         }),
       });
@@ -80,7 +86,7 @@ export function createCliTasksActionDeps(
       if (tokenCreate) return run();
       return withCliReadRecoveryHistory({ credentials, serverBaseUrl: todoHomeBaseUrl, signal, shouldContinue,
         allowUnavailableHistory: actionId === 'tasks.internal.list',
-        resolveAuthorizationHeaders: () => resolveServerRequestHeaders(context, actionId, {
+        resolveAuthorizationHeaders: () => authorize({
           method: 'GET', path: ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1,
         }),
       }, run);

@@ -1,4 +1,6 @@
 import * as React from 'react';
+import type { TaskResourceAddressV1 } from '@happier-dev/protocol/todos/taskResourceAddressV1';
+
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { ReviewCommentV1 } from '@happier-dev/protocol/reviews/comments/v1';
@@ -57,14 +59,14 @@ export function useDocumentChangeRequest(input: Readonly<{ artifact: DecryptedAr
     const [asked, setAsked] = React.useState<Readonly<{ edition: CorrectionEdition; session: NonNullable<DocumentCorrectionRequest['session']> }> | null>(null);
     const running = React.useRef<AbortController | null>(null);
     React.useEffect(() => () => running.current?.abort(), [edition]);
-    const start = async (kind: 'fix' | 'ask', text: string) => {
+    const start = async (kind: 'fix' | 'ask', text: string, review?: Parameters<typeof presentDocumentReviewCorrection>[0]['review']) => {
         const version = artifact?.bodyVersion;
         if (!artifact || !lifetime || version === undefined || running.current) return;
         const controller = new AbortController();
         running.current = controller;
         setPreparing(kind);
         try {
-            const result = await presentDocumentReviewCorrection({ artifact, lifetime, execute, signal: controller.signal, present: async (request) => {
+            const result = await presentDocumentReviewCorrection({ artifact, lifetime, execute, review, signal: controller.signal, present: async (request) => {
                 let failure: string | null = null;
                 // The findings go as they are; only when they didn't get there the message opens, to send again or change.
                 if (kind === 'fix') {
@@ -110,7 +112,7 @@ export function useDocumentChangeRequest(input: Readonly<{ artifact: DecryptedAr
  */
 export function useDocumentReviewSteps(input: Omit<Parameters<typeof useDocumentReviewParts>[0], 'change' | 'approval'>) {
     const execution = useMountedActionExecution(input.lifetime?.scope);
-    const change = useDocumentChangeRequest({ artifact: input.earlier || !input.canChange ? null : input.artifact, lifetime: input.lifetime, execute: execution.execute });
+    const change = useDocumentChangeRequest({ artifact: (input.earlier && !input.review.owningTask) || !input.canChange ? null : input.artifact, lifetime: input.lifetime, execute: execution.execute });
     return useDocumentReviewParts({ ...input, change, approval: execution.approval });
 }
 
@@ -130,6 +132,7 @@ export function useDocumentReviewParts(input: Readonly<{
     lifetime: ServerAccountScopeLifetime | null;
     /** The start sheet belongs to the Home the app is on. */
     canStart: boolean;
+    owningTask?: TaskResourceAddressV1;
     canChange: boolean;
     earlier: boolean;
     /** The page's column; a pane keeps its own. */
@@ -148,15 +151,18 @@ export function useDocumentReviewParts(input: Readonly<{
 
     const { edition, reviewId, roundOrdinal, newRound, wanted } = review;
     const serverId = scope?.serverId;
+    const sameTask = input.owningTask === undefined || (input.owningTask.taskId === review.owningTask?.taskId
+        && input.owningTask.ownerAccountId === review.owningTask?.ownerAccountId);
+    const continueReview = sameTask && newRound.available;
     const have = () => {
         // The same readers go on inside their Review when there is one; else the person chooses who reads.
-        if (newRound.available) fireAndForget(newRound.open(), { tag: 'documentReview.newRound' });
-        else if (scope) fireAndForget(openStart(detachedDocumentReviewStartSeed(scope, { kind: 'document', artifactId: artifact.id, bodyVersion: version })), { tag: 'documentReview.start' });
+        if (continueReview) fireAndForget(newRound.open(), { tag: 'documentReview.newRound' });
+        else if (scope) fireAndForget(openStart(detachedDocumentReviewStartSeed(scope, { kind: 'document', artifactId: artifact.id, bodyVersion: version }, input.owningTask)), { tag: 'documentReview.start' });
     };
     const brokeOff = edition?.state === 'failed' || edition?.state === 'cancelled';
     const unread = edition === null || edition.version !== version || brokeOff;
-    const startable: ReviewedEditionAction | null = edition?.state !== 'running' && unread && !earlier && input.canChange
-        && !review.failure && !(edition === null && review.settling) && (newRound.available || input.canStart)
+    const startable: ReviewedEditionAction | null = (!sameTask || (edition?.state !== 'running' && unread)) && (input.owningTask !== undefined || (!earlier && input.canChange))
+        && !review.failure && !(edition === null && review.settling) && (continueReview || input.canStart)
         ? { label: t('documentReview.have'), testID: 'document-review:have', busy: newRound.starting, onPress: have } : null;
     const action: ReviewedEditionAction | null = edition?.state === 'running'
         ? stop && { label: t('common.stop'), testID: 'document-review:stop', quiet: true, busy: stop.loading, disabled: stop.disabled, onPress: () => { void stop.onPress(); } }
@@ -196,8 +202,9 @@ export function useDocumentReviewParts(input: Readonly<{
     const ask = <RoundButton testID="document-review:ask" display="secondary" title={t('sessionWork.allResults.askForChange')} loading={change.preparing === 'ask'} disabled={change.preparing !== null}
         style={full} onPress={onAsk} />;
     const fix = wanted.length > 0 ? <RoundButton testID="document-review:fix" title={t('documentReview.fix', { count: wanted.length })} loading={change.preparing === 'fix'} disabled={change.preparing !== null}
-        style={full} onPress={() => { void change.start('fix', documentChangeRequestText(artifact.title || t('artifacts.untitled'), wanted)); }} /> : null;
-    const foot = earlier || !input.canChange ? null : asking ? <>
+        style={full} onPress={() => { void change.start('fix', documentChangeRequestText(artifact.title || t('artifacts.untitled'), wanted),
+            review.owningTask && reviewId && roundOrdinal ? { reviewId, roundOrdinal, commentIds: wanted.map(comment => comment.id) } : undefined); }} /> : null;
+    const foot = (earlier && !review.owningTask) || !input.canChange ? null : asking ? <>
         <View style={styles.grow} />
         <RoundButton testID="document-ask:cancel" display="inverted" title={t('common.cancel')} disabled={asking.sending} onPress={() => asking.settle(false)} />
         <RoundButton testID="document-ask:send" title={asking.failure ? t('common.retry') : t('documentReview.askSend')} loading={asking.sending}
@@ -206,7 +213,7 @@ export function useDocumentReviewParts(input: Readonly<{
         <Text testID="document-ask:sent" variant="label" style={[styles.quiet, styles.grow]}>{t('documentReview.asked', { session: change.asked.name })}</Text>
         <RoundButton testID="document-ask:session" display="secondary" title={t('runs.openSession')}
             onPress={() => router.push(buildScopedSessionRouteHref({ sessionId: change.asked!.sessionId, serverId: change.asked!.serverId }) as never)} />
-    </> : offersSteps ? <View style={[styles.steps, stacked ? styles.stacked : null]}>{ask}{fix}</View> : null;
+    </> : offersSteps ? <View style={[styles.steps, stacked ? styles.stacked : null]}>{earlier ? null : ask}{fix}</View> : null;
     if (!foot) return { end, bar: null, steps: null, have: startable, asking: false };
     const row = <RoundButtonSizeScope size={phone ? 'large' : 'normal'} presentation="uniform"><View style={styles.foot}>{foot}</View></RoundButtonSizeScope>;
     const requested = asking !== null || change.asked !== null;

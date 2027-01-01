@@ -1,5 +1,13 @@
 import { TaskResourceAddressV1Schema, type TaskResourceAddressV1 } from '@happier-dev/protocol/todos/taskResourceV1';
 
+export function readArtifactTaskRouteParam(value: unknown): TaskResourceAddressV1 | undefined {
+    if (typeof value !== 'string') return undefined;
+    try {
+        const parsed = TaskResourceAddressV1Schema.safeParse(JSON.parse(value));
+        return parsed.success ? parsed.data : undefined;
+    } catch { return undefined; }
+}
+
 const DOC_VIEW_PREFIX = '/artifacts/';
 const REVIEW_VIEW_PREFIX = '/reviews/';
 
@@ -22,15 +30,16 @@ export function readArtifactBodyVersionRouteParam(value: unknown): number | unde
     return Number.isSafeInteger(version) ? version : undefined;
 }
 
-type ArtifactViewAnchor = Readonly<{ thread?: string; serverId?: string; bodyVersion?: number }>;
+type ArtifactViewAnchor = Readonly<{ thread?: string; serverId?: string; bodyVersion?: number; owningTask?: TaskResourceAddressV1 }>;
 
-type ReviewViewAnchor = Omit<ArtifactViewAnchor, 'bodyVersion'> & Readonly<{ roundOrdinal?: number; step?: string; compare?: boolean; oneByOne?: boolean; task?: TaskResourceAddressV1 }>;
+type ReviewViewAnchor = Omit<ArtifactViewAnchor, 'bodyVersion' | 'owningTask'> & Readonly<{ roundOrdinal?: number; step?: string; compare?: boolean; oneByOne?: boolean; task?: TaskResourceAddressV1 }>;
 
 function withAnchor<P extends string>(path: P, anchor: (ArtifactViewAnchor & ReviewViewAnchor) | undefined): P {
     const params = [
         anchor?.thread === undefined ? null : `thread=${encodeURIComponent(anchor.thread)}`,
         anchor?.serverId === undefined ? null : `serverId=${encodeURIComponent(anchor.serverId)}`,
         anchor?.bodyVersion === undefined ? null : `bodyVersion=${anchor.bodyVersion}`,
+        anchor?.owningTask === undefined ? null : `owningTask=${encodeURIComponent(JSON.stringify(anchor.owningTask))}`,
         anchor?.roundOrdinal === undefined ? null : `roundOrdinal=${anchor.roundOrdinal}`,
         anchor?.step === undefined ? null : `step=${encodeURIComponent(anchor.step)}`,
         anchor?.compare ? 'compare=1' : null,

@@ -1557,6 +1557,151 @@ describe('Review read Actions through authenticated HTTP', () => {
         expect(await reviewIdsFor(ownerToken, nextWorkflowRunId)).toEqual([reviewId]);
     });
 
+    it.each(['own', 'guest'] as const)('admits only the stored Task to an Agent fixing a Review (%s Machine)', async place => {
+        const installed = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const { kvRoutes } = await import('../api/routes/kv/kvRoutes');
+        const fixture = await createSignedDiscussionHttpFixture(undefined, [], false, place === 'guest' ? installed.id : undefined, {
+            taskResources: true, artifactReads: true, configureApp: kvRoutes,
+        });
+        onTestFinished(() => fixture.app.close());
+        const serverHttpBaseUrl = await fixture.app.listen({ host: '127.0.0.1', port: 0 });
+        const { account: requester, machine, keyPair } = fixture;
+        const { installationId } = machine;
+        if (!installationId) throw new Error('Expected the installed Machine identity');
+        expect(requester.id === machine.accountId).toBe(place === 'own');
+        const homeId = await getOrCreateServerIdentityId();
+        const session = await db.session.create({ data: { accountId: requester.id, tag: randomUUID(),
+            metadata: JSON.stringify({ t: 'plain', v: {} }), encryptionMode: 'plain' } });
+        await db.accessKey.create({ data: { accountId: requester.id, machineId: machine.id,
+            sessionId: session.id, data: 'opaque-session-key' } });
+        const token = await auth.createToken(requester.id, undefined, {
+            signIn: { none: 'readiness' }, kind: 'terminal', authority: 'account_automation',
+        });
+        const { bindTaskResourcePathV1 } = await import('@happier-dev/protocol/todos/taskResourceClientV1');
+        const { writeReviewRoundState } = await import('./reviewRecordService');
+        const taskId = randomUUID();
+        for (const accountId of [requester.id, installed.id]) {
+            await db.userKVStore.create({ data: { accountId, key: `todo.${taskId}`, version: 1,
+                value: Buffer.from(JSON.stringify({ t: 'plain', v: { id: taskId, title: accountId, done: false,
+                    createdAt: 1, updatedAt: 1 } })) } });
+        }
+        const owner = createCliActionDeps({ mode: 'plain', ctx: null, sessionId: session.id,
+            serverId: homeId, serverIdentityId: homeId, token, credentials: { token, encryption: null }, serverHttpBaseUrl,
+            externalActionMachineRequestPrivateKey: keyPair.secretKey, externalActionMachineInstallationId: installationId,
+        });
+        const ownerContext = { surface: 'ui' as const, authority: 'account_automation' as const, serverId: homeId };
+        const address = { ownerAccountId: requester.id, taskId };
+        const before = await owner.internalTaskAction!({ context: ownerContext, actionId: 'tasks.internal.read', input: address });
+        if (before.status !== 'applied') throw new Error(JSON.stringify(before));
+        const firstTake = await owner.internalTaskAction!({ context: ownerContext, actionId: 'tasks.internal.transition',
+            input: { ...address, expectedVersion: before.todo.version, state: 'started',
+                claim: { kind: 'take', takeKey: 'work', attemptBinding: { sessionId: session.id } } } });
+        if (firstTake.status !== 'applied' || !('todo' in firstTake)) throw new Error(JSON.stringify(firstTake));
+        const returned = await owner.internalTaskAction!({ context: ownerContext, actionId: 'tasks.internal.transition', claimant: { sessionId: session.id },
+            input: { ...address, expectedVersion: firstTake.todo.version, state: 'ready_for_review',
+                claim: { kind: 'result', results: [{ artifactId: 'guide', bodyVersion: 1 }] } } });
+        if (returned.status !== 'applied' || !('todo' in returned) || !returned.todo.lastReturned) throw new Error(JSON.stringify(returned));
+        const target = { kind: 'machine', machineId: machine.id } as const;
+        const prepare = async (ownerAccountId: string) => {
+            const review = await db.artifact.create({ data: {
+                id: randomUUID(), accountId: ownerAccountId, kind: 'v1:other:review.v1',
+                header: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ kind: 'review.v1' })),
+                body: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ body: '' })),
+                dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER),
+            } });
+            await inTx(tx => writeReviewRoundState(tx, { isCreate: true, reviewId: review.id, actorAccountId: ownerAccountId,
+                metadata: { projectSourceId: null, workflowId: null, subjectKind: 'comparison', sourceKind: 'direct',
+                    state: 'running', currentRoundOrdinal: 1, startedAt: 1, finishedAt: null, owningTask: { ownerAccountId, taskId } } }));
+            const requestId = randomUUID();
+            const sessionActionOrigin = SessionActionRpcOriginV1Schema.parse({ v: 1,
+                caller: { kind: 'session', sessionId: session.id, starterDepth: 0, turnDepth: 1 },
+                sourceTurnId: 'review-fix-turn', callerPermissionMode: 'default', requestId,
+                causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' } });
+            const prepared = await prepareExternalActionRequesterAccountAuthorizationResult({
+                actionId: 'review.apply', input: { reviewId: review.id, sessionId: session.id },
+                requestId, target, machineId: machine.id, sourceMachineId: machine.id, sessionActionOrigin,
+                accountId: requester.id, accountEncryptionMode: 'plain', tokenEpochHint: requester.tokenEpoch,
+                token, serverId: homeId, serverIdentityId: homeId, serverHttpBaseUrl, installationId, privateKey: keyPair.secretKey,
+            });
+            if (!('authorization' in prepared)) throw new Error(`Session Review Fix admission failed: ${JSON.stringify(prepared)}`);
+            const authorization = await projectExternalActionRequesterHttpAuthorization({ authorization: prepared.authorization,
+                serverId: homeId, serverIdentityId: homeId, serverHttpBaseUrl, target, installationId, privateKey: keyPair.secretKey });
+            if (!authorization?.requesterHttpProjection) throw new Error('Expected signed requester HTTP transport');
+            return { authorization, http: authorization.requesterHttpProjection, reviewId: review.id };
+        };
+        const read = async ({ http }: Awaited<ReturnType<typeof prepare>>, ownerAccountId: string) => {
+            const path = bindTaskResourcePathV1({ ownerAccountId, taskId });
+            const headers = await http.createRequestHeaders({ effectActionId: 'tasks.internal.read', method: 'GET', path });
+            if (!headers) throw new Error('Expected signed Task read headers');
+            return fixture.app.inject({ method: 'GET', url: path, headers });
+        };
+        // A guest's Agent stays refused on another person's Machine, with a Task as without one.
+        if (place === 'guest') {
+            await expect(prepare(requester.id)).rejects.toThrow('Session Review Fix admission failed');
+            return;
+        }
+        const own = await prepare(requester.id);
+        const opened = await read(own, requester.id);
+        expect(opened.statusCode, opened.body).toBe(200);
+        expect(opened.json()).toMatchObject({ ownerAccountId: requester.id, taskId, content: { t: 'plain', v: { title: requester.id } } });
+        expect((await read(own, installed.id)).statusCode).toBe(401);
+        const readArtifact = async (reviewId: string) => {
+            const path = `/v1/artifacts/${encodeURIComponent(reviewId)}`;
+            const headers = await own.http.createRequestHeaders({ effectActionId: 'review.apply', method: 'GET', path });
+            if (!headers) throw new Error('Expected signed Review read headers');
+            return fixture.app.inject({ method: 'GET', url: path, headers });
+        };
+        expect((await readArtifact(own.reviewId)).statusCode).toBe(200);
+        // Somebody else's Review names a Task too; it opens nothing of theirs.
+        const foreign = await prepare(installed.id);
+        for (const ownerAccountId of [installed.id, requester.id]) expect((await read(foreign, ownerAccountId)).statusCode).toBe(401);
+        const context = { surface: 'agent' as const, authority: 'account_automation' as const, serverId: homeId,
+            externalActionExecutionAuthorization: own.authorization, runtimeAccountId: requester.id };
+        const taskRead = await owner.internalTaskAction!({ actionId: 'tasks.internal.read', input: address, context });
+        if (taskRead.status !== 'applied' || !taskRead.todo.lastReturned) throw new Error(JSON.stringify(taskRead));
+        const returnedBy = taskRead.todo.lastReturned;
+        expect(returnedBy).toEqual(returned.todo.lastReturned);
+        const take = await owner.internalTaskAction!({ actionId: 'tasks.internal.transition', context, input: {
+            ...address, expectedVersion: taskRead.todo.version, state: 'started',
+            claim: { kind: 'take', attemptBinding: { sessionId: session.id }, replaceAttempt: returnedBy.by,
+                takeKey: 'review-correction', returnVersion: returnedBy.version },
+        } });
+        expect(take, JSON.stringify(take)).toMatchObject({ status: 'applied', todo: {
+            state: 'started', attemptBinding: { sessionId: session.id }, version: (taskRead.todo.version ?? 0) + 1,
+        } });
+        const { bindDiscussionActionHttpRequestV1 } = await import('@happier-dev/protocol/actions/discussionActionFamily');
+        const { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } = await import('@happier-dev/protocol/tasks/entryRefV1');
+        const listDiscussion = async (ownerAccountId: string) => {
+            const { path } = bindDiscussionActionHttpRequestV1('discussion.list', { anchorTask: {
+                source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(taskId, ownerAccountId),
+            } });
+            const headers = await own.http.createRequestHeaders({ effectActionId: 'discussion.post', method: 'GET', path });
+            if (!headers) throw new Error('Expected signed Task Discussion headers');
+            return fixture.app.inject({ method: 'GET', url: path, headers });
+        };
+        expect((await listDiscussion(requester.id)).statusCode).toBe(200);
+        expect((await listDiscussion(installed.id)).statusCode).toBe(401);
+        if (take.status !== 'applied' || !('todo' in take)) throw new Error(JSON.stringify(take));
+        const { buildDiscussionMutationRequestBodyV1, DISCUSSION_HTTP_PATHS_V1 } = await import('@happier-dev/protocol/discussions/api');
+        const content = { v: 1 as const, parts: [{ t: 'text' as const, text: 'Correct the returned guide.' }], taskChangeRequest: true as const };
+        const post = async (ownerAccountId: string) => {
+            const path = DISCUSSION_HTTP_PATHS_V1.collection;
+            const body = buildDiscussionMutationRequestBodyV1({
+                kind: 'create', creationLocalId: randomUUID(),
+                anchor: { kind: 'task', entry: { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(take.todo.id, ownerAccountId) } },
+                titleContent: { t: 'plain', v: { v: 1, title: 'Task discussion' } },
+                firstMessage: { localId: randomUUID(), content: { t: 'plain', v: content }, authoredContent: content, mentionedAccountIds: [] },
+            });
+            const headers = await own.http.createRequestHeaders({ effectActionId: 'discussion.post', method: 'POST', path, body });
+            if (!headers) throw new Error('Expected signed Task Discussion post headers');
+            return fixture.app.inject({ method: 'POST', url: path, headers, payload: body });
+        };
+        const posted = await post(requester.id);
+        expect(posted.statusCode, posted.body).toBe(200);
+        expect(posted.json()).toMatchObject({ firstMessage: { content: { t: 'plain', v: content } } });
+        expect((await post(installed.id)).statusCode).toBe(401);
+    });
+
     it('uses the Agent Session requester to admit a Review origin through signed Home storage', async () => {
         const installed = await db.account.create({ data: { encryptionMode: 'plain' } });
         const fixture = await createSignedDiscussionHttpFixture(undefined, [], false, installed.id, { artifactReads: true });

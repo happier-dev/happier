@@ -1,3 +1,4 @@
+import type { ReviewStartInput } from '@happier-dev/plugin-sdk/reviews';
 import * as React from 'react';
 import { ActionFailureDetails } from '../ActionFailureDetails.js';
 import { presentTriageMountedUiActionFailure } from '../mountedActions.js';
@@ -46,15 +47,16 @@ import {
   type PluginTranslate,
 } from '@happier-dev/plugin-ui';
 import type {
-  TriageEntryRefV1,
   TriageConfiguredSourceInstanceV1,
+  TriageEntryRefV1,
   TriageDetailSurfaceInputV1,
   TriageLinkedSessionProjectionV1,
   TriageSourceWorkflowSubjectV1,
   TriageSourceEntrySnapshotV1,
   TriageSourceFailureV1,
 } from '@happier-dev/triage-protocol/v1';
-import { createTriageConfigureSourceOfferV1, isInternalTaskReferenceV1, isTriageSourceConnectedAccountInstanceV1 } from '@happier-dev/triage-protocol/v1';
+import { createTriageConfigureSourceOfferV1, isInternalTaskReferenceV1, isTriageSourceConnectedAccountInstanceV1, readTriageResourceIntent } from '@happier-dev/triage-protocol/v1';
+import { TRIAGE_RESOLVE_RESOURCE_ACTION_LOCAL_ID_V1, TriageResolveResourceActionResultV1Schema } from '../../actions/resolveResourceProtocol.js';
 import { readInternalTaskDetailDataV1 } from '../../internalTasks/detailData.js';
 import { InternalTaskPageDetail } from '../../internalTasks/detail.js';
 import { readTriageTaskClaimReleaseV1 } from '../../internalTasks/claimRelease.js';
@@ -115,6 +117,7 @@ import {
 } from '../list/rows.js';
 import type { TriageListDisplayRowV1 } from '../marks/pinnedRows.js';
 import {
+  TriageEntryActionButton,
   TriageEntryActionControls,
   TriageEntryActionHeadSlot,
   readTriageActionIntentV1,
@@ -224,6 +227,8 @@ import type { TriageListWindowErrorV1 } from '../../projection/listWindowStore.j
  */
 
 export type TriageDetailRegionProps = Readonly<{
+  returnedTask?: TriageEntryRefV1;
+  takeReturnedReview?: () => boolean;
   takeCreatedTaskStart?: TriageEntryActionControlsPropsV1['takeCreatedTaskStart'];
   /** Head slot supplied only by an ordinary launch detail. */
   headActionPlace?: TriageEntryActionHeadPlaceV1;
@@ -472,6 +477,8 @@ function TriagePrSessionAutomations({ links, serverId, label, close }: Readonly<
 }
 
 function TriageEntryScopedActionRegion(props: Readonly<{
+  owningTask?: ReviewStartInput['owningTask'];
+  takeReturnedReview?: () => boolean;
   takeCreatedTaskStart?: TriageEntryActionControlsPropsV1['takeCreatedTaskStart'];
   target: TriageActionTargetV1;
   actions: TriageMountedActionsV1;
@@ -783,6 +790,7 @@ function TriageEntryScopedActionRegion(props: Readonly<{
       } } : {}),
       ...(openingText === undefined ? {} : { openingText }),
       action,
+      ...(action.target.kind === 'reviewStart' && props.owningTask ? { owningTask: props.owningTask } : {}),
       savedAction: executable.action,
       workflowSubject,
       ...(request.forgeEvidence === undefined ? {} : { forgeEvidence: request.forgeEvidence }),
@@ -841,12 +849,14 @@ function TriageEntryScopedActionRegion(props: Readonly<{
   const onAction = React.useCallback(async (request: TriageEntryActionRequestV1) => {
     // The Session for this Review is already made: only its form is asked for. New commits need new code.
     if (request.action.target.kind === 'reviewStart' && pendingReview?.actionId === request.action.actionId
+      && props.owningTask?.taskId === pendingReview.owningTask?.taskId
+      && props.owningTask?.ownerAccountId === pendingReview.owningTask?.ownerAccountId
       && (props.snapshot?.reviewRevision?.headSha ?? pendingReview.review.observed.headSha) === pendingReview.review.observed.headSha) {
       controller.requestReviewForm();
       return null;
     }
     return controller.resolveAndStart(() => resolveEntryAction(request));
-  }, [controller, pendingReview, props.snapshot, resolveEntryAction]);
+  }, [controller, pendingReview, props.owningTask, props.snapshot, resolveEntryAction]);
   const failedChecks = props.sourcePrimaryWrite?.failedChecks;
   const fixAction = failedChecks === undefined || props.workflowSubject !== 'pullRequest' ? null
     : planTriageOfferedActionsV1(props.actions.actions, props.workflowSubject)
@@ -1018,6 +1028,7 @@ function TriageEntryScopedActionRegion(props: Readonly<{
             ...(props.taskSessionId === undefined ? {} : { linkSession: props.taskSessionId }) },
         })}
         onAction={onAction}
+        takeReturnedReview={props.takeReturnedReview}
         takeCreatedTaskStart={props.takeCreatedTaskStart}
         starting={starting || reviewBusy}
         sendControl={{ prepare: prepareSend, onSettled: controller.settleAction }}
@@ -2203,6 +2214,28 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
   // Action-local state (including prompt typing) must not rerender the source's detail body: the body is built here,
   // under the task's edit owner, and handed to the action region's placement as an already-made element.
   const personTaskRef = readTriageTaskShareRefV1(row.entryRef, context.accountScope);
+  const returnedOwner = props.returnedTask && readTriageTaskShareRefV1(props.returnedTask, context.accountScope);
+  const returnedPrResource = canWriteTask && personTaskRef !== null && taskReview?.state === 'ready_for_review'
+    && taskReview.earlierResult?.pullRequestUrl !== undefined ? readTriageResourceIntent(taskReview.earlierResult.pullRequestUrl) : undefined;
+  const returnedPrReview = returnedPrResource?.kind === 'pullRequest' && selected !== null && personTaskRef !== null
+    ? planTriageOfferedActionsV1(props.actions.actions, 'pullRequest')
+      .find(action => action.target.kind === 'reviewStart' && action.enabled) : undefined;
+  const returnedPrReviewButton = returnedPrReview === undefined || returnedPrResource === undefined || selected === null || personTaskRef === null
+    ? null : <TriageEntryActionButton action={returnedPrReview} entryRef={row.entryRef} sourceInstanceId={selected.sourceInstanceId}
+      blocked={false} primary={false} withoutRepository={false} onPress={() => {
+        void (async () => {
+          try {
+            const resolved = TriageResolveResourceActionResultV1Schema.parse(
+              await hostApi.executeAction(TRIAGE_RESOLVE_RESOURCE_ACTION_LOCAL_ID_V1, { v: 1, resource: returnedPrResource }),
+            );
+            if (resolved.kind === 'resolved' && (await openTriageEntryDetails({
+              hostApi, entryRef: resolved.entryRef, sourceInstance: resolved.sourceInstance,
+              returnedTask: { source: row.entryRef.source, ...internalTaskLocalRefV1(personTaskRef.taskId, personTaskRef.ownerAccountId) },
+            })).kind !== 'refused') return;
+          } catch { /* The same entry-action failure is used when the PR cannot be opened. */ }
+          await presentTriageMountedUiActionFailure(hostApi, null, text);
+        })();
+      }} />;
   const ask = taskReview?.ask;
   const hasAsk = ask !== undefined;
   const personHasTask = hasAsk && (ask.answer === undefined
@@ -2256,6 +2289,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
       <TriageTaskStory
         task={task}
         top={top}
+        reviewAction={returnedPrReviewButton}
         notes={<Stack gap="small"><TriageTaskOrigin entryRef={row.entryRef} refreshGeneration={props.refreshGeneration} />{notes}</Stack>}
         entryRef={row.entryRef}
         {...(selected === null ? {} : { sourceInstanceId: selected.sourceInstanceId })}
@@ -2661,7 +2695,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
       const reopenSessionId = task.askForChange?.offered ? task.askForChange.sessionId : undefined;
       const reopenAgentName = reopenSessionId === undefined ? undefined : linkedSessionStates.get(reopenSessionId)?.state?.agent?.displayName;
       const ordinaryTask = isTask && job.model === null && (!isInternalTaskReferenceV1(row.entryRef) || task.relations.subTasks === null);
-      return <TriageTaskTopScope task={task} review={taskReview} requestChangesPrompt={props.actions.read.value.taskDefaults?.requestChangesPrompt} own={ordinaryTask && job.path.length === 0 && isInternalTaskReferenceV1(row.entryRef) && !hasAsk}
+      return <TriageTaskTopScope task={task} review={taskReview} reviewAction={returnedPrReviewButton} requestChangesPrompt={props.actions.read.value.taskDefaults?.requestChangesPrompt} own={ordinaryTask && job.path.length === 0 && isInternalTaskReferenceV1(row.entryRef) && !hasAsk}
         running={activeClaim === undefined || personTop === null || pause !== undefined ? undefined : personTop}
         unstarted={taskStart === 'first' && (taskReview?.state === 'unstarted' || taskReview?.state === 'backlog') && taskReview.hasEarlierWork !== true && linkedSessionIds.length === 0}
         readyForReview={startedTaskGroup === 'ready_for_review'} narrow={props.pushed === true}
@@ -2689,6 +2723,10 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
         <TriageEntryScopedActionRegion
           key={actionKey}
           takeCreatedTaskStart={detail?.kind === 'ready' ? props.takeCreatedTaskStart : undefined}
+          {...(workflowSubject !== 'pullRequest' || !returnedOwner ? {} : {
+            owningTask: { taskId: returnedOwner.taskId, ownerAccountId: returnedOwner.ownerAccountId },
+            takeReturnedReview: detail?.kind === 'ready' ? props.takeReturnedReview : undefined,
+          })}
           reviewKey={workflowSubject === 'pullRequest' ? actionKey : undefined}
           reviewTask={reviewTask}
           taskKey={isInternalTaskReferenceV1(row.entryRef) ? actionKey : undefined}

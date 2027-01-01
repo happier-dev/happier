@@ -57,7 +57,7 @@ export type TriageTaskTopV1 = Readonly<{
  * The one decision about a Task's top. Beside a list the card stands over the Task's properties, on a phone under them,
  * so the page's head and its story both draw from this.
  */
-export function TriageTaskTopScope({ task, review, own, unstarted, running, readyForReview, agentName, agentMark, assigneeName, reopenAgentName, acceptedBy, mergeFailure, narrow, requestChangesPrompt, children }: Readonly<{
+export function TriageTaskTopScope({ task, review, own, unstarted, running, readyForReview, agentName, agentMark, assigneeName, reopenAgentName, acceptedBy, mergeFailure, narrow, requestChangesPrompt, reviewAction, children }: Readonly<{
   task: TriageEditTaskPlacementV1;
   review: InternalTaskDetailDataV1 | null;
   /** Neither a job, nor a part of one, nor given to a person. */
@@ -67,6 +67,7 @@ export function TriageTaskTopScope({ task, review, own, unstarted, running, read
   /** An agent works on it now: what the host needs to show that work. */
   running?: Omit<TaskPersonTopProps, 'ask'> | undefined;
   readyForReview: boolean;
+  reviewAction?: React.ReactNode;
   agentName: string | undefined;
   agentMark: React.ReactNode;
   /** The other person this Task belongs to. */
@@ -92,7 +93,7 @@ export function TriageTaskTopScope({ task, review, own, unstarted, running, read
   const card = !own ? null : kind === 'reopen' ? reopen : kind === 'quotes' ? <TriageDiscussionQuotesCard quotes={quotes} accounts={task.linkedDiscussion?.read?.quoteAuthorAccounts} narrow={narrow} />
     // Without a result to show, a yes or a message that wasn't sent still has its line.
     : <>{ask.reopened === null ? null : reopen}{kind === 'running' && running !== undefined ? <TaskPersonTop {...running} /> : null}{ask.reopened !== null && !hasResult ? null : <TriageTaskReturned review={review} showResult={kind === 'returned'} complete={task.complete} agentName={agentName} changeAgentName={reopenFor} acceptedBy={acceptedBy}
-      mergeFailure={mergeFailure ?? null} ask={ask} narrow={narrow} own={{ agentMark }} />}</>;
+      mergeFailure={mergeFailure ?? null} ask={ask} reviewAction={reviewAction} narrow={narrow} own={{ agentMark }} />}</>;
   return children({ kind, card, ask, reopenFor });
 }
 
@@ -115,6 +116,7 @@ export function TriageTaskStory(
     review?: InternalTaskDetailDataV1 | null;
     steps?: readonly TaskStep[] | undefined;
     top: TriageTaskTopV1;
+    reviewAction?: React.ReactNode;
     mergeFailure?: React.ComponentProps<typeof TriageTaskReturned>['mergeFailure'];
     phaseMergeFailure?: React.ComponentProps<typeof TriageJobStory>['mergeFailure'];
     /** The positive fact that released this Task's claim (its Run ended or its Machine went offline); `null` while held. */
@@ -216,7 +218,7 @@ function TaskStoryBody(props: React.ComponentProps<typeof TriageTaskStory> & Rea
   const storyResult = shownAbove || ask.reopening ? null : earlier !== undefined ? <TaskEarlierResult earlier={earlier} />
     : runLink !== undefined ? <WorkerUpdateCard run={runLink} /> : null;
   const returned = props.top.card !== null ? (props.narrow === true ? props.top.card : null) : ask.reopening ? null : <TriageTaskReturned review={props.review ?? null} showResult={shownAbove} complete={task.complete} agentName={props.returnedBy} changeAgentName={props.top.reopenFor} acceptedBy={props.acceptedBy} place={job?.place}
-    mergeFailure={props.mergeFailure ?? null} ask={ask} narrow={props.narrow === true} />;
+    mergeFailure={props.mergeFailure ?? null} ask={ask} reviewAction={props.reviewAction} narrow={props.narrow === true} />;
   const tested = task.tested ?? null;
   const sections: Array<readonly [string, React.ReactNode]> = [
     ['notes', <>

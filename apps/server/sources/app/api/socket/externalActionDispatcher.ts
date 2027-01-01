@@ -25,7 +25,7 @@ import { projectExternalActionHandoffAdmissionV1, projectExternalActionPendingRe
     projectExternalActionProjectSessionDefaultsEnvelopeAdmissionV1, projectExternalActionProjectSourceCheckoutEnvelopeIdV1,
     readExternalActionProjectSourceSetupEnvelopeV1, readExternalActionReviewDocumentSubjectEnvelopeV1, projectExternalActionGitHubAppCloneEnvelopeSelectionV1,
     projectExternalActionContributedActionEnvelopeV1, projectExternalActionTeamQuotaEnvelopeResourceIdV1,
-    projectExternalActionDeploymentReadEnvelopeAdmissionV1, projectExternalActionDiscussionEnvelopeOperandsV1,
+    projectExternalActionDeploymentReadEnvelopeAdmissionV1, projectExternalActionDiscussionEnvelopeOperandsV1, readExternalActionReviewApplyEnvelopeReviewIdV1,
     projectExternalActionSessionBatchEnvelopeOperandsV1, readExternalSessionCloudActionScopeV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { SOCKET_RPC_EVENTS } from "@happier-dev/protocol/socketRpc";
 import type { SocketRpcMachineAdmissionContextV1 } from '@happier-dev/protocol/machines/machineAccessV1';
@@ -44,7 +44,7 @@ import { verifyCurrentExternalActionPrincipal, hasCurrentExternalActionSessionSo
     readCurrentExternalActionHandoffBindingInTx,
     resolveExternalActionExecutionMachineAdmissionInTx, readAdmittedFiniteOperationPrincipal,
     projectExternalActionMachineAdmissionRefusalCause,
-    projectExternalActionMintInput, type WorkflowExternalActionAdmission } from '@/app/auth/externalActionExecutionAuthorization';
+    projectExternalActionMintInput, admitReviewApplyTask, type WorkflowExternalActionAdmission } from '@/app/auth/externalActionExecutionAuthorization';
 import { resolveEffectiveSessionAccess } from '@/app/session/access/sessionAccess';
 import { readCurrentCommittedSessionInputMachineTargetInTx } from '@/app/session/messages/sessionInputAdmission';
 import { isOriginalSessionInputAccountActionCustody } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
@@ -803,6 +803,7 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
         let projectSourceSetupRead: ExternalActionExecutionAuthorizationV1['binding']['projectSourceSetupRead'];
         let reviewDocumentSubject: ExternalActionExecutionAuthorizationV1['binding']['reviewDocumentSubject'];
         let gitHubAppCloneSelection: ExternalActionExecutionAuthorizationV1['binding']['gitHubAppCloneSelection'];
+        let reviewApplyReviewId: string | undefined;
         let discussionOperands: ReturnType<typeof projectExternalActionDiscussionEnvelopeOperandsV1>;
         let sessionBatchOperands: ReturnType<typeof projectExternalActionSessionBatchEnvelopeOperandsV1> = {};
         let teamCredentialResourceId: string | undefined;
@@ -831,6 +832,7 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
                 projectSourceSetupRead = readExternalActionProjectSourceSetupEnvelopeV1({ actionId: request.actionId, envelope: request.envelope });
                 reviewDocumentSubject = readExternalActionReviewDocumentSubjectEnvelopeV1({ actionId: request.actionId, envelope: request.envelope });
                 gitHubAppCloneSelection = projectExternalActionGitHubAppCloneEnvelopeSelectionV1({ actionId: request.actionId, envelope: request.envelope });
+                reviewApplyReviewId = readExternalActionReviewApplyEnvelopeReviewIdV1({ actionId: request.actionId, envelope: request.envelope });
                 discussionOperands = projectExternalActionDiscussionEnvelopeOperandsV1({ actionId: request.actionId, envelope: request.envelope });
                 sessionBatchOperands = projectExternalActionSessionBatchEnvelopeOperandsV1({ actionId: request.actionId, envelope: request.envelope });
                 teamCredentialResourceId = projectExternalActionTeamQuotaEnvelopeResourceIdV1({ actionId: request.actionId, envelope: request.envelope });
@@ -949,6 +951,7 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
                 ...(reviewDocumentSubject === undefined ? {} : { reviewDocumentSubject }),
                 ...(gitHubAppCloneSelection === undefined ? {} : { gitHubAppCloneSelection }),
                 ...discussionOperands,
+                ...await admitReviewApplyTask(request.principal, reviewApplyReviewId),
                 ...sessionBatchOperands,
                 ...(teamCredentialResourceId === undefined ? {} : { teamCredentialResourceId }),
                 ...(handoffAdmission ? { handoffAdmission } : {}),

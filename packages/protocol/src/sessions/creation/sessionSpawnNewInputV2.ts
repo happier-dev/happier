@@ -1,3 +1,4 @@
+import { ReviewTaskHandoverBindingV1Schema } from '../../reviews/reviewRoundAddressV1.js';
 import { resolveSessionSpawnMultiProviderPool, type MultiProviderPoolLaunchSettings } from '../../connect/multiProviderPoolV1.js';
 import { MachinePoolWorkerStartV1Schema } from '../../machines/pools/v1.js';
 import { SessionMessageCollectV1Schema } from '../../teams/leveledSettingsV1.js';
@@ -274,6 +275,7 @@ export type DiscussionParticipantPlaceV1 = z.infer<typeof DiscussionParticipantP
 /** Action admission translates product vocabulary once into the existing creation graph. */
 export const SessionSpawnNewActionInputV2BaseSchema = lazyZodSchema(() => z.strictObject({
   ...SessionSpawnNewInputV2BaseSchema.shape,
+  reviewHandover: z.optional(ReviewTaskHandoverBindingV1Schema),
   executionTarget: z.optional(SessionSpawnNewInputV2BaseSchema.shape.executionTarget),
   directory: z.optional(SessionSpawnNewInputV2BaseSchema.shape.directory),
   discussionPlacementFallback: z.optional(z.safeExtend(DiscussionParticipantPlaceV1Schema, {
@@ -336,12 +338,12 @@ export function projectSessionSpawnHomeV2(input: SessionSpawnNewInputV2 | Sessio
 
 /** The receiving Home supplies its own identity when it admits Cloud execution. */
 export const SessionSpawnNewHomePlacementV1Schema = lazyZodSchema(() => z.strictObject({ kind: z.literal('home') }));
-export const SessionSpawnNewHomeActionInputV2Schema = lazyZodSchema(() => {
+function sessionSpawnNewHomeInputShape() {
   const {
     agentTarget, configuration, creationKey, connectedServices, title,
     permissionMode, allowedTools, unlistedTools, startSettings,
   } = SessionSpawnNewInputV2BaseSchema.shape;
-  return z.strictObject({
+  return {
     agentTarget,
     configuration,
     creationKey,
@@ -352,6 +354,7 @@ export const SessionSpawnNewHomeActionInputV2Schema = lazyZodSchema(() => {
     initialInput: z.optional(z.strictObject(SessionSpawnNewInitialInputV1Schema.shape)),
     /** A signed-in person's composer holds its first turn until a post-create prerequisite settles. */
     deferInitialInput: z.optional(z.literal(true)),
+    recordAssociationKey: z.optional(SessionRecordAssociationKeyV1Schema),
     /** The encrypted Account's saved personal choice, opened by the App for this Home birth. */
     sessionMessageCollect: z.optional(SessionMessageCollectV1Schema),
     permissionMode,
@@ -370,7 +373,13 @@ export const SessionSpawnNewHomeActionInputV2Schema = lazyZodSchema(() => {
       definitions: z.array(SessionInitialTriggerAdmissionV1Schema),
     })),
     organizationPlacement: z.optional(SessionSectionPlacementV1Schema),
-  }).check(z.superRefine((input, context) => {
+  };
+}
+
+function checkSessionSpawnNewHomeInput(
+  input: z.output<z.ZodMiniObject<ReturnType<typeof sessionSpawnNewHomeInputShape>>>,
+  context: z.core.$RefinementCtx,
+) {
     if (!readAgentSessionCloudLaunchV1(input.configuration)) {
       context.addIssue({ code: 'custom', ...actionInputRefinementMessage('Home execution requires a Cloud Agent selection', ['configuration']) });
     }
@@ -387,15 +396,19 @@ export const SessionSpawnNewHomeActionInputV2Schema = lazyZodSchema(() => {
     if (input.homePictureUploadIds && !input.creationKey && !input.brokerRetryOf) {
       context.addIssue({ code: 'custom', ...actionInputRefinementMessage('Home pictures require a draft creation key', ['creationKey']) });
     }
-  }));
-});
+}
+export const SessionSpawnNewHomeActionInputV2Schema = lazyZodSchema(() =>
+  z.strictObject(sessionSpawnNewHomeInputShape()).check(z.superRefine(checkSessionSpawnNewHomeInput)));
+export const SessionSpawnNewHomeAuthoringInputV2Schema = lazyZodSchema(() =>
+  z.strictObject({ ...sessionSpawnNewHomeInputShape(), reviewHandover: z.optional(ReviewTaskHandoverBindingV1Schema) })
+    .check(z.superRefine(checkSessionSpawnNewHomeInput)));
 export type SessionSpawnNewHomeActionInputV2 = z.infer<typeof SessionSpawnNewHomeActionInputV2Schema>;
 
 export const SessionSpawnNewActionInputV2Schema: z.ZodMiniUnion<readonly [
-  typeof SessionSpawnNewHomeActionInputV2Schema,
+  typeof SessionSpawnNewHomeAuthoringInputV2Schema,
   typeof SessionSpawnNewMachineActionInputV2Schema,
 ]> = lazyZodSchema(() =>
-  z.union([SessionSpawnNewHomeActionInputV2Schema, SessionSpawnNewMachineActionInputV2Schema]));
+  z.union([SessionSpawnNewHomeAuthoringInputV2Schema, SessionSpawnNewMachineActionInputV2Schema]));
 
 export function isSessionSpawnNewHomeActionInputV2(
   input: Readonly<{ sessionPlacement?: { kind: string } }>,
@@ -472,7 +485,7 @@ export function hasSessionSpawnFirstInputV1(input: FirstMessageTitleInput): bool
 function projectSessionSpawnNewActionSelectionV2(input: SessionSpawnNewActionAuthoringInputV2) {
   const { organizationPlacement, modelSelectionInput: _modelSelectionInput,
     connectedServicesAuthIntent: _connectedServicesAuthIntent, spokenModelName: _spokenModelName,
-    discussionPlacementFallback: _discussionPlacementFallback, fixCheckout: _fixCheckout, ...selection } = applyFirstMessageTitle(input);
+    discussionPlacementFallback: _discussionPlacementFallback, fixCheckout: _fixCheckout, reviewHandover: _reviewHandover, ...selection } = applyFirstMessageTitle(input);
   return { ...selection, ...(organizationPlacement ? { organizationPlacement: {
     folderId: organizationPlacement.sectionId, tagIds: organizationPlacement.tagIds,
   } } : {}) };
@@ -493,7 +506,7 @@ export function admitSessionSpawnNewTargetedAuthoringInputV2(input: SessionSpawn
 }
 
 export function projectSessionSpawnNewActionAuthoringInputV2(input: Omit<SessionSpawnNewTargetedAuthoringInputV2, 'executionTarget'>
-  & Pick<SessionSpawnNewActionAuthoringInputV2, 'useOwnAccountForPurpose'> & {
+  & Pick<SessionSpawnNewActionAuthoringInputV2, 'useOwnAccountForPurpose' | 'reviewHandover'> & {
   executionTarget?: SessionSpawnNewInputV2['executionTarget'];
 }): SessionSpawnNewActionAuthoringInputV2 {
   const { organizationPlacement, ...selection } = input;

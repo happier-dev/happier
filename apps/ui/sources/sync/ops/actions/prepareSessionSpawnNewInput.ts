@@ -200,7 +200,9 @@ export function createUiPrepareSessionSpawnNewInput(ports: PreparationPorts): No
         });
         context.onSessionCreationPrepared?.({ agentTarget: exact.agentTarget, executionTarget: exact.executionTarget });
         const unavailableDefaults = retainSessionBirthSettingHoldV1(defaults.unavailableDefaults, selection.quietReport, selection.sessionMessageCollect);
-        return { input: projectSessionSpawnNewActionInputV2(exact), defaults: { ...defaults,
+        return { input: { ...projectSessionSpawnNewActionInputV2(exact),
+            ...(request.reviewHandover ? { reviewHandover: request.reviewHandover } : {}),
+        }, defaults: { ...defaults,
             ...(unavailableDefaults ? { unavailableDefaults } : {}),
             sessionMessageCollect: selection.sessionMessageCollect,
             startSettingsApplied: selection.startSettingsApplied ?? {}, quietReport: selection.quietReport,

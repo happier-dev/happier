@@ -193,9 +193,10 @@ export async function dispatchSessionMessages(inv: Pick<CoreInvocation, 'actionI
               }
             : undefined;
           const callerSurface = readSessionActionInputAuthorSurfaceV1(actionId, ctx);
+          const idempotencyKey = typeof data.idempotencyKey === 'string' ? data.idempotencyKey : ctx.reviewCorrectionMessageIdempotencyKey;
           const sendMessageArgs = {
             context: ctx,
-            authoredInput: SessionSendMessageInputSchema.parse({ ...data, sessionId }),
+            authoredInput: SessionSendMessageInputSchema.parse({ ...data, sessionId, ...(idempotencyKey ? { idempotencyKey } : {}) }),
             ...(ctx.externalActionCredential?.grant ? { callerInputConstraints: {
               models: ctx.externalActionCredential.grant.models,
               permissionModes: ctx.externalActionCredential.grant.permissionModes,
@@ -215,7 +216,7 @@ export async function dispatchSessionMessages(inv: Pick<CoreInvocation, 'actionI
             ...(ctx.sessionMessageDisplayText !== undefined ? { displayText: ctx.sessionMessageDisplayText } : {}),
             requestedAction,
             actionCaller,
-            ...(typeof data.idempotencyKey === 'string' ? { idempotencyKey: data.idempotencyKey } : {}),
+            ...(idempotencyKey ? { idempotencyKey } : {}),
             // A plugin input's identity is host-derived from its idempotency
             // key, so only a non-plugin caller may retain its own localId.
             ...(retainedLocalId

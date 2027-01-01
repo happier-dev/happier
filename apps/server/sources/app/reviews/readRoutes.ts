@@ -19,7 +19,7 @@ import { inReadSnapshot, type Tx } from '@/storage/inTx';
 import { readBodiesForAdmittedArtifactHeadersInTx } from '@/app/artifacts/artifactAccessService';
 import { projectArtifactHttpHeaderRead, projectArtifactHttpRead } from '@/app/artifacts/artifactHttpRead';
 import { readSessionAccessAuthenticationFromRequest, type SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
-import { listReviewsInTx, projectAdmittedReviewDetail, readAdmittedReviewCountsInTx, readAdmittedReviewRoundFactsInTx, readReviewHistoryInTx } from './reviewListService';
+import { listReviewsInTx, projectAdmittedReviewDetail, readAdmittedReviewTaskLinksInTx, readAdmittedReviewCountsInTx, readAdmittedReviewRoundFactsInTx, readReviewHistoryInTx } from './reviewListService';
 import { resolveReviewAccessInTx, reviewNotFoundInTx } from './reviewAccess';
 import { readAdmittedReviewHumanStateInTx } from './reviewHumanService';
 import { reviewHumanErrorBody, reviewHumanErrorHttpStatus } from './reviewHumanRoutes';
@@ -83,7 +83,9 @@ export async function readAdmittedReviewGetInTx(tx: Tx, input: Readonly<{
             currentRoundOrdinal,
             pendingDecisionCount: countsById.get(access.reviewId)?.needsDecision ?? 0,
         } });
-    const review = projectAdmittedReviewDetail(access, countsById.get(access.reviewId) ?? { total: 0, needsDecision: 0 }, input.actorAccountId);
+    const taskLinks = await readAdmittedReviewTaskLinksInTx(tx, input, [{ reviewId: access.reviewId, owningTask: access.detail.metadata.owningTask }]);
+    const review = projectAdmittedReviewDetail(access, countsById.get(access.reviewId) ?? { total: 0, needsDecision: 0 },
+        input.actorAccountId, taskLinks.get(access.reviewId));
     const findings = input.includeFindings ? await readAdmittedReviewFindingsInTx(tx, access) : undefined;
     const detail = { review, human, ...(findings === undefined ? {} : { reviewFindings: findings }) };
     if (deferContentBody) {

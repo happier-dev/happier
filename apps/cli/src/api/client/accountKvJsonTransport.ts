@@ -108,13 +108,13 @@ export async function readCliAccountPredecessorHistory(
 export async function withCliReadRecoveryHistory<T>(
   params: Parameters<typeof readCliAccountPredecessorHistory>[0] & Readonly<{
     /** Resolve the operation's Home authorization only if a record needs history. */
-    resolveAuthorizationHeaders?: () => Readonly<Record<string, string>> | null;
+    resolveAuthorizationHeaders?: () => Readonly<Record<string, string>> | null | Promise<Readonly<Record<string, string>> | null>;
   }>,
   use: (history: ResourceDataKeyHistory) => Promise<T>,
 ): Promise<T> {
   const { resolveAuthorizationHeaders, ...read } = params;
   const history = createResourceDataKeyRead(async () => {
-    const authorizationHeaders = resolveAuthorizationHeaders ? resolveAuthorizationHeaders() : read.authorizationHeaders;
+    const authorizationHeaders = resolveAuthorizationHeaders ? await resolveAuthorizationHeaders() : read.authorizationHeaders;
     if (authorizationHeaders === null) return null;
     return await readCliAccountPredecessorHistory({ ...read, authorizationHeaders });
   });

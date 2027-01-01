@@ -16,6 +16,7 @@ import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
 import { defineProtocolJsonValue } from '../plugins/actions/protocolComposableSchema.js';
 import { asProtocolZod, projectZodProtocolSchema } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { ActionSessionAddressV1Schema } from '../actions/sessionAddressV1.js';
+import { TaskResourceAddressV1Schema } from '../todos/taskResourceAddressV1.js';
 import { AuthoredAgentParticipantSelectionV1Schema, ExecutableSessionParticipantSelectionV1Schema, ExecutableModelParticipantSelectionV1Schema } from '../discussions/executableParticipants.js';
 import { ReviewRequestedReviewerInputV1Schema } from './reviewHumanV1.js';
 import { ReviewRoundBindingV1Schema } from './reviewRoundAddressV1.js';
@@ -429,6 +430,7 @@ export const ReviewStartInputFieldsSchema = lazyZodSchema(() => z.looseObject({
     newRoundCostConsent: z.optional(z.nullable(z.boolean())),
     instructions: z.string().check(z.trim(), z.minLength(1)),
     subject: z.optional(ReviewDocumentSubjectV1Schema),
+    owningTask: z.optional(TaskResourceAddressV1Schema),
     // The explicit scope makes older hosts refuse a Document request before any SCM work.
     scope: z._default(z.union([ReviewScopeSchema, z.literal('document')]), 'changes'),
     sourceSession: z.optional(ActionSessionAddressV1Schema),

@@ -22990,3 +22990,17 @@ public link's review only, also after the link is off. Discussion rows and reads
 without the query stay as they were, so earlier strict development readers keep
 working. An older Home ignores the query; "Pass on…" then stays unavailable once
 the link is off. No stored data changes.
+
+## The Task a Review belongs to (unreleased 0.3)
+
+A Review of something a Task brought back keeps that Task's address. Review lists and
+the opened Review send it as `owningTask` to readers who can open the Task, and
+`owningTaskRefusal` to everybody else. The comment read takes `includeTaskLink`, and the
+sealed `review.apply` request and its signed binding carry `reviewApplyReviewId`. These
+fields are strict: use the App, Home and computers of the same 0.3 update. An earlier
+0.3 App can't read a list with `owningTaskRefusal`, and a Fix between different updates
+can be refused before anything is sent, also for a Review without a Task.
+
+The start request carries `owningTask` too. An earlier 0.3 computer ignores it and makes
+the Review without its Task; the Task's page then offers the review again. Existing
+Reviews open as before. No database step is required. 0.2 isn't affected.

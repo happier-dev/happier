@@ -63,7 +63,7 @@ export { buildManualSessionCreationKey } from '@/sync/domains/session/spawn/manu
 const sessionMessageAnswer = answerReader(SessionMessageV1Schema);
 
 export type StrictSessionSpawnNewInput = SessionSpawnNewTargetedAuthoringInputV2
-    & Pick<SessionSpawnNewActionAuthoringInputV2, 'useOwnAccountForPurpose'> & Readonly<{
+    & Pick<SessionSpawnNewActionAuthoringInputV2, 'useOwnAccountForPurpose' | 'reviewHandover'> & Readonly<{
     creationKey: NonNullable<SessionSpawnNewInputV2['creationKey']>;
 }>;
 
@@ -277,7 +277,7 @@ export async function executeSessionSpawnNewAction(
     // observer. Strict older daemons must never receive an unnegotiated field.
     const { observeSessionCommit: _previousObservation, ...terminalInput } = input;
     const onCommitted = observation?.onCommitted;
-    const observeCommit = onCommitted !== undefined
+    const observeCommit = input.reviewHandover === undefined && onCommitted !== undefined
         && supportsMachineSessionSpawnProtocolVersionV1(observation?.operationProtocolCapabilities, 3);
     // On a computer made for this Session, the Send or Retry already confirmed the whole creation, its Start included.
     const dispatch = input.isolationOverride === 'directly' || input.managedCreation ? execute.confirmed : execute;
@@ -287,7 +287,7 @@ export async function executeSessionSpawnNewAction(
     if (!result.ok) return qualifySessionSpawnNewActionResult(result, route);
     requireActionSuccess(result);
     let spawn = readSessionSpawnNewActionResultV1(answerReader(SessionSpawnNewMachineActionResultV1Schema).parse(result.result));
-    if (context.recoverScopedSessionStart && requestedTarget && spawn.type === 'pending'
+    if (!input.reviewHandover && context.recoverScopedSessionStart && requestedTarget && spawn.type === 'pending'
         && spawn.outcome === 'accepted' && spawn.sessionId && !spawn.operation) {
         const { scope, userAttemptId } = context.recoverScopedSessionStart.attempt;
         const requestIdentity = { actionId: 'session.spawn_new', requestId: userAttemptId } as const;
@@ -338,7 +338,7 @@ export async function executeSessionSpawnNewAction(
         }
         context.signal?.throwIfAborted();
     }
-    if (spawn.type !== 'pending' || !spawn.operation) {
+    if (input.reviewHandover || spawn.type !== 'pending' || !spawn.operation) {
         const qualified = qualifySessionSpawnNewActionResult({ ok: true, result: spawn }, route);
         if (observation?.onAccepted && readCommittedSessionSpawnNewActionResult(qualified)) await announceAccepted();
         return qualified;
@@ -731,13 +731,14 @@ export async function executeManualSessionSpawnNewAction(
     const dispatchInput = submitted.authoringOriginPersistence === 'daemon-birth' ? input : withoutAuthoringOrigin;
 
     // A native startup can already be visible while it is still waiting for the App's publication.
+    const linkedHandover = input.reviewHandover !== undefined;
     const needsPublication = acquired.reused && readManualSpawnPublication(submitted) !== undefined;
-    const observedOperation = acquired.reused && !needsPublication ? readManualSessionSpawnOperation(params.scope, userAttemptId) : null;
+    const observedOperation = !linkedHandover && acquired.reused && !needsPublication ? readManualSessionSpawnOperation(params.scope, userAttemptId) : null;
     const operation = observedOperation
         ? await readManualSessionSpawnOperationDetails(params.scope, observedOperation,
             () => params.sourceAccountLifetime?.isCurrent() !== false)
         : null;
-    const observed: SessionSpawnNewActionResult | null = submitted.terminalResult
+    const observed: SessionSpawnNewActionResult | null = !linkedHandover && submitted.terminalResult
         ? { ok: true, result: submitted.terminalResult }
         : operation ? projectManualSessionSpawnOperationResult(operation, input.executionTarget) : null;
     // A known committed receipt still belongs to its original startup/input
@@ -746,7 +747,7 @@ export async function executeManualSessionSpawnNewAction(
     const isOfflineRetry = (code: string) => mayRecover && code === 'target_unavailable';
     const recoveryOptions = { sourceAccountLifetime: params.sourceAccountLifetime, signal: context.signal,
         preparedBotFirstInput: params.preparedBotFirstInput };
-    const reconciled = (mayRecover || params.preparedBotFirstInput && submitted.createdSessionId !== null) && !needsPublication
+    const reconciled = (mayRecover || params.preparedBotFirstInput && submitted.createdSessionId !== null) && !needsPublication && !linkedHandover
         ? await reconcileManualSessionCreation(input, submitted, recoveryOptions) : null;
     // An explicit Start can retry a refusal or rejoin an unconfirmed first
     // input through the same creation key. Inventory alone proves only birth.
@@ -783,11 +784,11 @@ export async function executeManualSessionSpawnNewAction(
     if (!action) {
         try {
             action = await executeAction(dispatchInput, { ...context, expectedAccountId: params.scope.accountId,
-                recoverScopedSessionStart: {
+                ...(!linkedHandover ? { recoverScopedSessionStart: {
                     attempt: submitted,
                     beforeDispatch: mayRecover,
                     readCommittedSession: account => lookupManualScopedStart(account, submitted),
-                },
+                } } : {}),
             }, observation);
         } catch (error) {
             const code = readRpcErrorCode(error)
@@ -802,19 +803,19 @@ export async function executeManualSessionSpawnNewAction(
         }
     }
     action = qualifySessionSpawnNewActionResult(action, input.executionTarget);
-    if (params.preparedBotFirstInput && action.ok && action.result.type === 'success'
+    if (!linkedHandover && params.preparedBotFirstInput && action.ok && action.result.type === 'success'
         && action.result.initialInput?.status === 'outcomeUnknown') {
         action = await reconcileManualSessionCreation(input, submitted, {
             ...recoveryOptions, sessionId: action.result.sessionId,
         }) ?? action;
     }
-    if (!action.ok && ((action.effectAttempted !== false && isSessionStartOutcomeUnknownV1(action.errorCode))
+    if (!linkedHandover && !action.ok && ((action.effectAttempted !== false && isSessionStartOutcomeUnknownV1(action.errorCode))
         || isOfflineRetry(action.errorCode))) {
         // An offline retry says nothing about the earlier submission.
         // Reuse the pending presentation if the existing lookup cannot confirm it.
         action = { ok: true, result: { type: 'pending', retryWithSameCreationKey: true, outcome: 'unknown' } };
     }
-    if (!observed && !readManualSpawnPublication(submitted) && ((!action.ok && action.errorCode === 'action_failed')
+    if (!linkedHandover && !observed && !readManualSpawnPublication(submitted) && ((!action.ok && action.errorCode === 'action_failed')
         || (action.ok && action.result.type === 'pending' && action.result.outcome === 'unknown'))) {
         const retained = readManualSessionSpawnOperation(params.scope, userAttemptId);
         if (retained?.scope.machineId === input.executionTarget.machineId) {

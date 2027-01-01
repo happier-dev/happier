@@ -4,7 +4,7 @@ import type { SessionAccessAuthentication } from '@/app/session/access/sessionAc
 import type { Tx } from '@/storage/inTx';
 
 /** One request's admitted Artifact authority for a durable Review. */
-export type ReviewAccessCapability = Readonly<Pick<ArtifactAccess, 'ownerAccountId' | 'level' | 'encryptionMode'> & { reviewId: string; currentRoundOrdinal?: number; handoverRecipientAccountId?: string | null }>;
+export type ReviewAccessCapability = Readonly<Pick<ArtifactAccess, 'ownerAccountId' | 'level' | 'encryptionMode'> & { reviewId: string; currentRoundOrdinal?: number; handoverRecipientAccountId?: string | null; owningTask?: unknown }>;
 
 export const FIRST_REVIEW_WORKFLOW_RUN = { roundOrdinal: 1 } as const;
 
@@ -40,9 +40,9 @@ export async function resolveReviewAccessInTx(tx: Tx, input: ReviewAccessInput &
             detail: { metadata, createdAt: artifact.createdAt, updatedAt: artifact.updatedAt },
             content: artifact.content, header: artifact.header } : null;
     }
-    const metadata = await tx.reviewMetadata.findUnique({ where, select: { artifactId: true, currentRoundOrdinal: true, handoverRecipientAccountId: true } });
+    const metadata = await tx.reviewMetadata.findUnique({ where, select: { artifactId: true, currentRoundOrdinal: true, handoverRecipientAccountId: true, owningTask: true } });
     return metadata ? { ...capability, currentRoundOrdinal: metadata.currentRoundOrdinal,
-        handoverRecipientAccountId: metadata.handoverRecipientAccountId } : null;
+        handoverRecipientAccountId: metadata.handoverRecipientAccountId, owningTask: metadata.owningTask } : null;
 }
 
 /** The refusal for a Review that did not open; it names the caller's own Team when its sign-in would open it. */

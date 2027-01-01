@@ -135,6 +135,7 @@ export function seedAndOpenNewSession(params: Readonly<{
     workSuggestion?: NewSessionDraft['workSuggestion'];
     /** Host-owned reference for Send, outside the public seed and the saved draft. */
     recordAssociation?: SessionRecordRefV1;
+    reviewHandover?: NewSessionDraft['reviewHandover'];
     /** Host-owned prepared media, never plugin-authored seed data or a window event payload. */
     media?: ComposerDraftAppendContent | AdmittedComposerDraftItems;
     /** Host-authored Instructions before Send, separate from the first message. */
@@ -193,7 +194,7 @@ export function seedAndOpenNewSession(params: Readonly<{
             ? { worktree: checkoutSettlement.worktree, placement: seed.placement }
             : {};
         try {
-            const dataId = params.recordAssociation ? storeTempData({
+            const dataId = params.recordAssociation && !params.reviewHandover ? storeTempData({
                 recordAssociation: { draftId, scope: params.scope, record: params.recordAssociation },
             } satisfies NewSessionData) : null;
             params.navigateToNewSession({
@@ -287,6 +288,7 @@ export function seedAndOpenNewSession(params: Readonly<{
         scope: params.scope,
         ...(params.configurationDraft ? { configurationDraft: params.configurationDraft } : {}),
         createDraftId: () => draftId,
+        reviewHandover: params.reviewHandover,
         attachmentSeeds,
         ...(params.prefillPromptAsContext ? { prefillPromptAsContext: true } : {}),
         ...(params.browserTabAttachment ? { hostAttachments: [params.browserTabAttachment.chip] } : {}),

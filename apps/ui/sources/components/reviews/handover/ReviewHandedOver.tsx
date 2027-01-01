@@ -8,7 +8,9 @@ import { useSideChatRecordHistory } from '@/components/sessions/sideChat/useSide
 import { useTranscriptSessionIdentity } from '@/components/sessions/transcript/references/useTranscriptSessionIdentity';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
-import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import type { TaskResourceAddressV1 } from '@happier-dev/protocol/actions/internalTaskActions';
+import { retryAccountTaskInventory, useAccountTaskInventory } from '@/sync/ops/actions/accountTaskInventory';
+import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
 import { reviewHandoverRecord } from './reviewHandover';
 
@@ -25,11 +27,22 @@ export function ReviewHolderCard(props: Readonly<{ name: string; mark: React.Rea
     </View>;
 }
 
-export function useReviewHandoverHistory(scope: ServerAccountScope | null, reviewId: string | null, round: number | null) {
+export function useReviewHandoverHistory(scope: ServerAccountScope | null, reviewId: string | null, round: number | null,
+    task?: TaskResourceAddressV1, lifetime?: ServerAccountScopeLifetime | null) {
     const record = React.useMemo(() => reviewId !== null && round !== null ? reviewHandoverRecord(reviewId, round) : null,
         [reviewId, round]);
-    const { rows, loading, failed, retry } = useSideChatRecordHistory(scope, record);
-    const sessionId = rows[0]?.sessionId ?? null;
+    const history = useSideChatRecordHistory(scope, record);
+    const inventory = useAccountTaskInventory(task && scope && record ? lifetime ?? null : null);
+    const currentTask = task && inventory.status === 'ready'
+        ? inventory.inventory.todos.find(item => (item.ownerAccountId ?? scope?.accountId) === task.ownerAccountId && item.id === task.taskId)
+        : undefined;
+    const loading = history.loading || inventory.status === 'loading';
+    const failed = history.failed || Boolean(task && scope && !loading && !currentTask);
+    const retry = React.useCallback(() => {
+        if (history.failed) history.retry();
+        if (task && lifetime) retryAccountTaskInventory(lifetime);
+    }, [history.failed, history.retry, task, lifetime]);
+    const sessionId = (task ? history.rows.find(row => row.sessionId === currentTask?.attemptBinding?.sessionId) : history.rows[0])?.sessionId ?? null;
     return React.useMemo(() => ({ sessionId, loading, failed, retry, canGive: !loading && !failed && sessionId === null }),
         [sessionId, loading, failed, retry]);
 }
