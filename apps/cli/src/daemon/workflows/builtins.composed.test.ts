@@ -165,6 +165,8 @@ import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/se
 import { bindApiSessionSocketMock, createApiSessionSocketStub, createAvailableSessionSpawnMachineSnapshot, respondToExactMachineSessionSpawnRpc } from '@/testkit/backends/apiSessionSocketHarness';
 import { SESSION_GOAL_ACTION_IDS_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { createCliActionExecutor, createCliActionHost } from '@/session/actions/createCliActionExecutor';
+import { readWorkflowRunStorageAfterReconnect } from './workflowRunStorageClient';
+import type { HomeReadConnection } from '@/api/client/retryHomeOperation';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
@@ -458,6 +460,8 @@ type Fixtures = {
   originalCommittedRevision?: string;
   noDefaultAgent?: boolean;
   workspaceScm?: Parameters<typeof createCoordinatorWorkspaceResolver>[0]['scm'];
+  homeReadConnection?: HomeReadConnection;
+  beforeWorkflowStorage?: (operation: Parameters<Parameters<typeof createWorkflowAccountRunActionOwner>[0]['storage']['execute']>[0]) => void;
   readPluginWorkflows?: Parameters<typeof createWorkflowAccountRunActionOwner>[0]['readPluginWorkflows'];
   contributedActions?: readonly ActionDefinitionV1[];
   invokeContributedAction?: ActionExecutorDeps['invokeContributedAction'];
@@ -535,7 +539,9 @@ function harness(fixtures: Fixtures = {}) {
     workflowCustodyState: 'pending', originDeliveryAckRevision: null,
     availability: { pause: true, resumeBoundary: false, restoreWorkspace: false, cancel: true, inspectExecution: false, disabledReasons: [] },
     createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z' });
-  const runStorage: Parameters<typeof createWorkflowAccountRunActionOwner>[0]['storage'] = { execute: async operation => {
+  type RunStorage = Parameters<typeof createWorkflowAccountRunActionOwner>[0]['storage'];
+  const executeHomeStorage: RunStorage['execute'] = async operation => {
+      fixtures.beforeWorkflowStorage?.(operation);
       if (operation.operation === 'admit') {
         snapshots.set(String(operation.runId), String(operation.acceptedEnvelope));
         const managed = WorkflowRunStartRequestV1Schema.shape.managedCreation.parse(operation.managedCreation);
@@ -603,7 +609,10 @@ function harness(fixtures: Fixtures = {}) {
           mode: 'plain', binding: { v: 1, purpose: 'final_result', accountId, runId }, finalResult,
         })) : null,
         keyCensus: keyCensus(runId) };
-    } };
+    };
+  const runStorage: RunStorage = { execute: (operation, options) =>
+    readWorkflowRunStorageAfterReconnect(fixtures.homeReadConnection, options?.signal, operation,
+      () => executeHomeStorage(operation, options)) };
   const readReplayContext = createWorkflowActionReplayStartContextReader(
     createWorkflowActionAdmissionReader({ nativeAccountId: accountId, storage: runStorage,
       resolveEncryption: async () => ({ kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }),
@@ -3609,7 +3618,22 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     // Three whole rounds with restarts: 50 s on a free computer, up to 100 s on a busy one.
   }, 240_000);
 
-  it.each(['finish', 'restart', 'stop', 'step stop'] as const)('builds three different Big steps ideas in one round: %s', async scenario => {
+  it.each(['finish', 'restart', 'stop', 'step stop', 'home-reconnect', 'peer-refusal'] as const)('builds three different Big steps ideas in one round: %s', async scenario => {
+    const peerOutage = scenario === 'home-reconnect';
+    const peerRefusal = scenario === 'peer-refusal';
+    const finishRound = scenario === 'finish' || peerOutage || peerRefusal;
+    let connection = { phase: 'online' as 'online' | 'offline', failure: null, lastConnectedAt: 1 };
+    const listeners = new Set<(state: typeof connection) => void>();
+    const homeReadConnection = {
+      read: () => connection,
+      subscribe(listener: (state: typeof connection) => void) {
+        listeners.add(listener);
+        listener(connection);
+        return () => { listeners.delete(listener); };
+      },
+    };
+    let failedReads = 0;
+    let interruptedPeer: string | undefined;
     const ideas = ['Batch the requests', 'Stream the small result', 'Index published prices'];
     const followUps = ['Delay the refresh', 'Reuse the last preview'];
     const collection = [...ideas, ...followUps].map((name, index) => ({
@@ -3630,6 +3654,29 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     const h = harness({
       originalCommittedRevision: 'a'.repeat(40),
       bypassCommandApprovals: true,
+      ...(peerOutage || peerRefusal ? {
+        homeReadConnection,
+        beforeWorkflowStorage: operation => {
+          if (operation.operation !== 'invocations.list' || !operation.invocationId) return;
+          const peerReading = h.store.list().find(row => row.recordId === operation.invocationId
+            && row.blockId === 'peer-lessons' && row.lifecycle === 'admitting');
+          const item = peerReading?.path.scope.at(-1);
+          if (!interruptedPeer && peerReading && (!peerRefusal || (item?.kind === 'iteration' && item.index === 1))) {
+            interruptedPeer = peerReading.recordId;
+            if (peerRefusal) throw Object.assign(new Error('Home refused the read'), { response: { status: 403 } });
+            connection = { ...connection, phase: 'offline' };
+            listeners.forEach(listener => listener(connection));
+            setImmediate(() => {
+              connection = { ...connection, phase: 'online', lastConnectedAt: 2 };
+              listeners.forEach(listener => listener(connection));
+            });
+          }
+          if (connection.phase === 'offline' && operation.invocationId === interruptedPeer) {
+            failedReads++;
+            throw Object.assign(new Error('Home stopped'), { code: 'ECONNREFUSED' });
+          }
+        },
+      } : {}),
       freshSessionId: () => `candidate-session-${++session}`,
       onFreshSessionStart: () => {},
       ...(scenario === 'restart' ? { onInvocationCommitted: row => {
@@ -3652,7 +3699,7 @@ describe('built-ins through accepted materialization and native leaf adapters', 
         builds.push(idea);
         if (idea === ideas[1]) {
           waitingSlow = true;
-          await (scenario === 'finish' ? measuringFirst.promise : slow.promise);
+          await (finishRound ? measuringFirst.promise : slow.promise);
         }
         // A bad Agent result settles as a failed build before any measurement.
         if (idea === ideas[2]) return {};
@@ -3661,12 +3708,12 @@ describe('built-ins through accepted materialization and native leaf adapters', 
       machineCommandRun: async () => {
         const index = sample++;
         simultaneousMeasurements = Math.max(simultaneousMeasurements, ++activeMeasurements);
-        if (scenario === 'finish' && index === 1) {
+        if (finishRound && index === 1) {
           measuringFirst.resolve();
           await vi.waitFor(() => expect(h.store.list().filter(row => row.blockId === 'build'
             && row.lifecycle === 'completed')).toHaveLength(2));
         }
-        if (scenario === 'finish' && index === 2) {
+        if (finishRound && index === 2) {
           await vi.waitFor(() => expect(snapshots().map(row => row.result)).toContainEqual(
             expect.objectContaining({ idea: ideas[0], deadEnd: false })));
         }
@@ -3742,6 +3789,13 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     } else {
       await expect(running).resolves.toMatchObject({ state: 'succeeded' });
     }
+    if (peerOutage) {
+      expect(failedReads).toBeGreaterThan(0);
+      expect(h.store.list().find(row => row.recordId === interruptedPeer)).toMatchObject({
+        blockId: 'peer-lessons', lifecycle: 'completed',
+      });
+      expect(h.store.list().filter(row => row.lifecycle === 'outcome_uncertain')).toEqual([]);
+    }
     const rounds = h.store.list().filter(row => row.blockId === 'evaluate' && row.lifecycle === 'completed');
     expect(rounds.map(row => row.result)).toMatchObject([{ versionsTried: 3 }, { versionsTried: 4 }]);
     if (scenario === 'finish') {
@@ -3753,6 +3807,16 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     expect(builds).toEqual(expect.arrayContaining(ideas));
     expect(builds.filter(idea => idea === ideas[0] || idea === ideas[2])).toHaveLength(2);
     expect(new Set(builds)).toHaveProperty('size', 4);
+    if (peerRefusal) {
+      expect(h.store.list().find(row => row.recordId === interruptedPeer)).toMatchObject({
+        blockId: 'peer-lessons', lifecycle: 'failed', reason: 'run_access_denied',
+      });
+      expect(rounds[0]?.result).toMatchObject({
+        readings: expect.arrayContaining([expect.objectContaining({ reading: expect.objectContaining({ kind: 'value' }) })]),
+        recentLessons: expect.arrayContaining([expect.stringContaining('run_access_denied')]),
+      });
+      return;
+    }
     const buildInputs = h.sessionInputs.filter(input => input.stepId === 'build');
     expect(new Set(buildInputs.map(input => input.sessionId))).toHaveProperty('size', 4);
     const slowBuild = buildInputs.find(input => input.text.includes(ideas[1]!));

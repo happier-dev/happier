@@ -2,7 +2,7 @@ import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { createExternalActionHeaderRefusalError } from '@/api/externalActionHeaderRefusal';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import axios from '@/api/client/credentialAxios';
-import { HttpStatusError } from '@/api/client/httpStatusError';
+import { HttpStatusError, readServerRefusalCode } from '@/api/client/httpStatusError';
 import { readAfterHomeReconnect, type HomeReadConnection } from '@/api/client/retryHomeOperation';
 import { admitCliReportedAccountMode } from '@/api/client/accountModeAdmission';
 import { createHash, randomUUID } from 'node:crypto';
@@ -190,8 +190,8 @@ export class AccountSettingsV2RequestError extends HttpStatusError {
   /** The server's `Retry-After`, honoured as the earliest next refresh. */
   readonly retryAfterMs: number | undefined;
 
-  constructor(status: number, hints: RetryLaterHints = {}) {
-    super(status, `Failed to fetch /v2/account/settings (${status})`);
+  constructor(status: number, hints: RetryLaterHints = {}, readonly code?: string) {
+    super(status, `Failed to fetch /v2/account/settings (${status})`, code ?? null);
     this.status = status;
     this.retryAfterMs = hints.retryAfterMs;
   }
@@ -223,7 +223,8 @@ async function requestAccountSettingsV2(
     }));
   if (response.status < 200 || response.status >= 300) {
     throw new AccountSettingsV2RequestError(response.status,
-      readRetryLaterHints(AxiosHeaders.from(response.headers as Parameters<typeof AxiosHeaders.from>[0])));
+      readRetryLaterHints(AxiosHeaders.from(response.headers as Parameters<typeof AxiosHeaders.from>[0])),
+      readServerRefusalCode(response.data) ?? undefined);
   }
   try {
     return accountSettingsV2Answer.parse(response.data);

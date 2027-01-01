@@ -20,6 +20,7 @@ import type { logger } from '@/ui/logger';
 import { readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { captureServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { exchangeAfterHomeReconnect, type HomeReadConnection } from '@/api/client/retryHomeOperation';
 import { observeAccountChanges } from '@/api/observeAccountChanges';
 import {
   createDefaultPluginInstallationPublisherHeader,
@@ -27,6 +28,19 @@ import {
 } from '@/plugins/installations/publisherProof';
 
 export { WORKFLOW_RUN_STORAGE_HTTP_PATH } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
+
+/** An exact read can wait without repeating the Action that owns it. */
+export function readWorkflowRunStorageAfterReconnect<T>(home: HomeReadConnection | undefined,
+  signal: AbortSignal | undefined, operation: Readonly<{ operation: string }>, send: () => Promise<T>): Promise<T> {
+  switch (operation.operation) {
+    case 'get':
+    case 'invocations.get':
+    case 'invocations.list':
+      return exchangeAfterHomeReconnect(home, signal, send);
+    default:
+      return send();
+  }
+}
 
 export function createWorkflowHomeOriginInput(storage: Pick<ReturnType<typeof createWorkflowRunStorageClient>, 'execute'>) {
   return async (runId: string, request: Readonly<{ input?: WorkflowRunHomeOriginInputV1; cancel?: WorkflowRunHomeOriginCancelV1 }>,
@@ -221,6 +235,7 @@ export function createWorkflowRunStorageClient(params: Readonly<{
   machineId?: string;
   pressedRunId?: string;
   serverHttpBaseUrl?: string;
+  homeReadConnection?: HomeReadConnection;
   createPublisherHeader?: CreatePluginInstallationPublisherHeader;
   resolveAuthorizationHeaders?: (request: Readonly<{ method: 'POST'; path: string; body: unknown }>) => Readonly<Record<string, string>> | null | Promise<Readonly<Record<string, string>> | null>;
 }>) {
@@ -373,11 +388,13 @@ export function createWorkflowRunStorageClient(params: Readonly<{
           const { onStop: _onStop, ...legacy } = operation;
           wireOperation = legacy;
         }
-        const response = await sendOperation(wireOperation).catch(async (error: unknown) => {
+        const response = await readWorkflowRunStorageAfterReconnect(params.homeReadConnection, options.signal, operation,
+          () => sendOperation(wireOperation)).catch(async (error: unknown) => {
           if (operation.operation !== 'get' || operation.includeUsage === undefined || !isInvalidParamsHttp400(error)) throw error;
           // An older Home rejects the additive usage-summary flag on exact reads; retry without it.
           const { includeUsage: _includeUsage, ...legacy } = operation;
-          return await sendOperation(legacy);
+          return await readWorkflowRunStorageAfterReconnect(params.homeReadConnection, options.signal, legacy,
+            () => sendOperation(legacy));
         });
         const follow = (() => {
           const data = response.data !== null && typeof response.data === 'object' && !Array.isArray(response.data)

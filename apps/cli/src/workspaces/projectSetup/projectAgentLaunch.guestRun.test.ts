@@ -55,6 +55,35 @@ it.each(['Project rows', 'Account encryption mode'] as const)('continues a start
   await expect(launched).resolves.toEqual({ kind: 'notAssociated' });
 });
 
+it.each(['Project rows', 'Account encryption mode'] as const)('continues a start after an unnamed HTTP 503 from %s', async cut => {
+  const home = startupHome(`startup-proxy-${cut}`);
+  const disconnected = Promise.withResolvers<void>();
+  const request = cut === 'Project rows' ? home.rows : vi.mocked(axios.get);
+  request.mockImplementationOnce(async () => {
+    home.disconnect();
+    disconnected.resolve();
+    return { status: 503, data: {} };
+  });
+  const launched = prepareProjectAgentLaunch(home.input);
+  try {
+    await Promise.race([disconnected.promise, launched]);
+    home.reconnect();
+    await expect(launched).resolves.toEqual({ kind: 'notAssociated' });
+  } finally { home.controller.abort(); }
+});
+
+it.each(['Project rows', 'Account encryption mode'] as const)('returns a named HTTP 503 from %s without waiting', async cut => {
+  const home = startupHome(`startup-named-refusal-${cut}`);
+  const request = cut === 'Project rows' ? home.rows : vi.mocked(axios.get);
+  request.mockResolvedValueOnce({ status: 503, data: { error: 'guest_admission_unavailable' } });
+  try {
+    await expect(prepareProjectAgentLaunch(home.input)).resolves.toMatchObject({
+      kind: 'refused', code: 'guest_admission_unavailable',
+    });
+    expect(request).toHaveBeenCalledOnce();
+  } finally { home.controller.abort(); }
+});
+
 it('returns the original Home refusal when Project rows are denied', async () => {
   const home = startupHome('startup-refusal');
   home.rows.mockResolvedValueOnce({ status: 403, data: { error: 'credential_scope_denied', authorizationRefusal: 'verification_purpose' } });

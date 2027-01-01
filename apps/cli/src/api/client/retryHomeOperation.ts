@@ -5,6 +5,8 @@ import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol';
 
 import { classifyServerEndpointError, type ServerEndpointErrorClassification } from '@/api/client/classifyServerEndpointError';
 import { waitForObservation } from '@/api/client/accountEncryptionCurrentnessObservation';
+import { isHomeGatewayPageStatus, readHomeRefusalCode } from '@/api/client/httpStatusError';
+import { readAxiosResponseErrorCode } from '@/api/client/readAxiosResponseErrorCode';
 import { SavedHttpHomeUnavailableError } from '@/api/client/savedHttpHomeAnswer';
 
 export type HomeOperationRetry = Readonly<{
@@ -63,8 +65,19 @@ async function waitForHomeRetry(waitMs: number, signal?: AbortSignal): Promise<v
 }
 
 /** A repeatable startup read follows its Home connection, with backoff for HTTP-only interruptions. */
-export async function readAfterHomeReconnect<T>(home: HomeReadConnection | null | undefined, signal: AbortSignal | undefined,
+export function readAfterHomeReconnect<T>(home: HomeReadConnection | null | undefined, signal: AbortSignal | undefined,
   operation: () => Promise<T>): Promise<T> {
+  return runAfterHomeReconnect(home, signal, operation, true);
+}
+
+/** Repeat an exact exchange after a reconnect or an HTTP-only interruption. */
+export function exchangeAfterHomeReconnect<T>(home: HomeReadConnection | undefined, signal: AbortSignal | undefined,
+  operation: () => Promise<T>): Promise<T> {
+  return runAfterHomeReconnect(home, signal, operation, false);
+}
+
+async function runAfterHomeReconnect<T>(home: HomeReadConnection | null | undefined, signal: AbortSignal | undefined,
+  operation: () => Promise<T>, startupRead: boolean): Promise<T> {
   if (home === undefined || !signal) return await operation();
   while (true) {
     signal.throwIfAborted();
@@ -76,10 +89,13 @@ export async function readAfterHomeReconnect<T>(home: HomeReadConnection | null 
       if (error instanceof SavedHttpHomeUnavailableError) {
         if (error.readiness.status !== 'server_unreachable' || error.readiness.failure?.retryable === false) throw error;
       } else {
-        const { kind } = classifyServerEndpointError(error, { allowMessageHeuristics: false });
-        if (kind !== 'network' && kind !== 'timeout') throw error;
+        const { kind, statusCode } = classifyServerEndpointError(error, { allowMessageHeuristics: false });
+        const gatewayUnavailable = statusCode !== undefined && isHomeGatewayPageStatus(statusCode)
+          && (statusCode !== 503 || (readHomeRefusalCode(error) === null && readAxiosResponseErrorCode(error) === null));
+        if (kind !== 'network' && kind !== 'timeout' && !gatewayUnavailable) throw error;
       }
-      if (!home || !observed) throw new SessionStartupHomeReadInterruptedError(error);
+      const interrupted = () => startupRead ? new SessionStartupHomeReadInterruptedError(error) : error;
+      if (!home || !observed) throw interrupted();
       const reconnect = Promise.withResolvers<void>();
       const onlineBackoff = new AbortController();
       const onSameConnection = (state: HomeReadConnectionState) => state.phase === 'online'
@@ -90,7 +106,7 @@ export async function readAfterHomeReconnect<T>(home: HomeReadConnection | null 
           || (state.phase === 'offline' && state.failure?.retryable === false)) {
           reconnect.reject(state.failure?.retryable === false || state.phase === 'auth_failed'
             ? (state.failure ? Object.assign(new Error(state.failure.code), state.failure) : error)
-            : new SessionStartupHomeReadInterruptedError(error));
+            : interrupted());
         } else if (state.phase === 'online' && onlineBackoff.signal.aborted) {
           reconnect.resolve();
         }

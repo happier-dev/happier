@@ -124,6 +124,24 @@ describe('bootstrapAccountSettingsContext', () => {
     } finally { controller.abort(); }
   });
 
+  it('keeps a named Settings HTTP 503 refusal for its requester', async () => {
+    const get = vi.spyOn(axios, 'get').mockResolvedValue({
+      status: 503, headers: {}, data: { error: 'settings_unavailable' },
+    });
+    const controller = new AbortController();
+    const state = { phase: 'online', lastConnectedAt: 1 } as const;
+    try {
+      await expect(bootstrapAccountSettingsContext({
+        credentials: createTokenOnlyCredentialsStub('startup-settings-refusal'), publication: 'invocation',
+        minSettingsVersion: 4, refresh: 'force', honorAccountSettingsModeEnv: false,
+        expectedAccountEncryptionMode: 'plain', signal: controller.signal,
+        homeConnection: { read: () => state, subscribe(listener) { listener(state); return () => {}; } },
+        deps: { resolveCachePath: () => '/tmp/startup-settings-refusal.cache', readCache: async () => null },
+      })).rejects.toMatchObject({ status: 503, code: 'settings_unavailable' });
+      expect(get).toHaveBeenCalledOnce();
+    } finally { controller.abort(); }
+  });
+
   it('uses each hosted Session bootstrap mode instead of the host mode', async () => {
     vi.stubEnv('HAPPIER_ACCOUNT_SETTINGS_MODE', 'never');
     const fetchFromServer = vi.fn(async () => ({ settingsContent: { t: 'plain' as const, v: { themePreference: 'dark' } }, settingsVersion: 1 }));

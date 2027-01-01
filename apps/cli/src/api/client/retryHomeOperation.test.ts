@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { DEFAULT_MANAGED_CONNECTION_POLICY } from '@happier-dev/connection-supervisor';
+import { AxiosError, AxiosHeaders } from 'axios';
 import { createHttpStatusError } from '@/api/client/httpStatusError';
-import { readAfterHomeReconnect, retryHomeOperation, type HomeReadConnection } from './retryHomeOperation';
+import { exchangeAfterHomeReconnect, readAfterHomeReconnect, retryHomeOperation, type HomeReadConnection } from './retryHomeOperation';
 
 afterEach(() => {
   vi.useRealTimers();
@@ -76,6 +77,56 @@ describe('startup Home read recovery', () => {
     } finally {
       controller.abort();
       await result.catch(() => {});
+    }
+  });
+});
+
+describe.each([
+  { name: 'startup read', exchange: readAfterHomeReconnect },
+  { name: 'exact exchange', exchange: exchangeAfterHomeReconnect },
+])('$name during HTTP interruption', ({ exchange }) => {
+  it.each([
+    { name: 'connection reset', error: Object.assign(new Error('HTTP connection reset'), { code: 'ECONNRESET' }) },
+    { name: 'timeout', error: Object.assign(new Error('HTTP request timed out'), { code: 'ETIMEDOUT' }) },
+    ...[502, 503, 504].map(status => ({ name: `proxy HTTP ${status}`, error: createHttpStatusError(status, 'Home unavailable') })),
+  ])('repeats after $name with the managed connection still online', async ({ error }) => {
+    vi.useFakeTimers();
+    const home = homeConnection();
+    const controller = new AbortController();
+    const request = vi.fn().mockRejectedValueOnce(error).mockResolvedValue('recorded');
+    const result = exchange(home.connection, controller.signal, request);
+    void result.catch(() => {});
+    try {
+      await vi.advanceTimersByTimeAsync(DEFAULT_MANAGED_CONNECTION_POLICY.backoffMinMs);
+      expect(request).toHaveBeenCalledTimes(2);
+      await expect(result).resolves.toBe('recorded');
+    } finally {
+      controller.abort();
+      await result.catch(() => {});
+    }
+  });
+
+  it.each([
+    { name: 'plain HTTP 500', error: createHttpStatusError(500, 'Internal error') },
+    { name: 'HTTP 503 with a carried refusal', error: createHttpStatusError(503, 'Home refused', 'transaction_unavailable') },
+    { name: 'HTTP 503 with a JSON refusal', error: new AxiosError('Home refused', 'ERR_BAD_RESPONSE', undefined, undefined, {
+      status: 503, statusText: 'Service Unavailable', data: { error: 'transaction_unavailable' },
+      headers: {}, config: { headers: new AxiosHeaders() },
+    }) },
+  ])('propagates $name immediately', async ({ error }) => {
+    vi.useFakeTimers();
+    const home = homeConnection();
+    const controller = new AbortController();
+    const request = vi.fn().mockRejectedValueOnce(error).mockResolvedValue('should not run');
+    const rejection = vi.fn();
+    const result = exchange(home.connection, controller.signal, request).catch(rejection);
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(rejection).toHaveBeenCalledWith(error);
+      expect(request).toHaveBeenCalledOnce();
+    } finally {
+      controller.abort();
+      await result;
     }
   });
 });

@@ -386,6 +386,7 @@ export function createDaemonMachineBootstrapRuntime(
       'openTunnel'>) => ReturnType<typeof import('../workflows/copyScheduledProjectWorkspace').createScheduledProjectWorkspaceCopy> | undefined;
     createWorkflowRunCoordinatorForMachine?: (input: Readonly<{
       machineId: string;
+      homeReadConnection?: Parameters<typeof createProductionWorkflowRunCoordinator>[0]['homeReadConnection'];
       homeMadeOwnComputer?: true;
       copyScheduledProjectFiles?: Parameters<typeof createProductionWorkflowRunCoordinator>[0]['copyScheduledProjectFiles'];
       onCommittedTransition?: Parameters<typeof createProductionWorkflowRunCoordinator>[0]['onCommittedTransition'];
@@ -963,6 +964,7 @@ export function createDaemonMachineBootstrapRuntime(
         if (!createCoordinator || !automationApiMachine || !isCurrent()) throw new Error('restricted_run_placement_unavailable');
         const run = await createCoordinator({
           machineId: runtimeMachineId, requesterWorkAttributionV1: runCredentials.attribution, enrolledRunAdmission,
+          homeReadConnection: automationApiMachine.homeReadConnection,
           resolveActionRequesterContext: async () => ({
             machineAdmission: enrolledRunAdmission.machineAdmission,
             verifyMachineAdmissionCurrent: enrolledRunAdmission.verifyMachineAdmissionCurrent,
@@ -1202,6 +1204,7 @@ export function createDaemonMachineBootstrapRuntime(
               : undefined;
             const coordinate = await params.createWorkflowRunCoordinatorForMachine!({
               machineId: runtimeMachineId,
+              homeReadConnection: automationApiMachine.homeReadConnection,
               onCommittedTransition: async transition => {
                 const { run } = transition;
                 try { automationApiMachine.settleCombinedSetupRun(run); }

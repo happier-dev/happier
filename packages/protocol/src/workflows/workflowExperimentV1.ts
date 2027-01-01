@@ -910,8 +910,12 @@ export async function executeWorkflowExperimentV1(
     checkPlan(rule.conditions, readings(input.measurements ?? [], 'measure'), reference, rule.repeats, true).request !== undefined)]
     : input.candidates.map(item => {
       const results = isObject(item) && isObject(item.results) ? item.results : undefined;
-      return settledCandidate.safeParse(results?.[workflowExperimentCandidateBlocks.settle]).data
-        ?? { readings: [], lesson: 'The build produced no candidate.' };
+      const settled = settledCandidate.safeParse(results?.[workflowExperimentCandidateBlocks.settle]).data;
+      if (settled) return settled;
+      if (isObject(item) && item.status === 'failed' && typeof item.reason === 'string') {
+        return { readings: [], lesson: `This version could not be settled (${item.reason}).` };
+      }
+      return { readings: [], lesson: 'The build produced no candidate.' };
     });
   const measurementBase = primaryReading(rule.conditions, readings(input.retained ?? [], 'retained'))?.source.revision
     ?? primaryReading(rule.conditions, baseline)?.source.revision;

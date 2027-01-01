@@ -7,14 +7,15 @@ export { readHttpStatus } from '@happier-dev/plugin-sdk/http';
 export const NOT_AUTHENTICATED_MESSAGE = `Not authenticated. Run "${readCliToolName()} auth login" first.`;
 
 export class HttpStatusError extends Error {
-  readonly response: Readonly<{ status: number }>;
+  readonly response: Readonly<{ status: number; data?: Readonly<{ error?: string }> }>;
 
-  constructor(status: number, message: string) {
+  constructor(status: number, message: string, refusalCode?: string | null) {
     super(message);
     this.name = 'HttpStatusError';
     // Keep a minimal Axios-like shape so existing status-based policies can treat it consistently,
     // without carrying request config/headers that may include secrets.
-    this.response = { status };
+    // A caller-supplied refusal distinguishes Home's response from a local fallback code.
+    this.response = refusalCode === undefined ? { status } : { status, data: refusalCode === null ? {} : { error: refusalCode } };
   }
 }
 
@@ -36,8 +37,8 @@ export function readAuthenticationStatus(error: unknown): 401 | 403 | null {
   return isAuthenticationStatus(status) ? status : null;
 }
 
-export function createHttpStatusError(status: number, message: string, code?: string): HttpStatusError & { code?: string } {
-  const error = new HttpStatusError(status, message) as HttpStatusError & { code?: string };
+export function createHttpStatusError(status: number, message: string, code?: string, refusalCode?: string | null): HttpStatusError & { code?: string } {
+  const error = new HttpStatusError(status, message, refusalCode) as HttpStatusError & { code?: string };
   if (typeof code === 'string' && code.length > 0) {
     error.code = code;
   }
@@ -92,8 +93,11 @@ export function createAuthenticationHttpStatusError(
  * or null. `not_authenticated` is a sign-in failure, not a refusal.
  */
 export function readHomeRefusalCode(error: unknown): string | null {
-  if (!(error instanceof HttpStatusError) || !('code' in error)) return null;
-  return typeof error.code === 'string' && error.code !== 'not_authenticated' ? error.code : null;
+  if (!(error instanceof HttpStatusError)) return null;
+  const code = error.response.data === undefined
+    ? ('code' in error ? error.code : null)
+    : readServerRefusalCode(error.response.data);
+  return typeof code === 'string' && code !== 'not_authenticated' ? code : null;
 }
 
 /** Every refusal of a Home names its reason in JSON. A proxy's or login page's 4xx says nothing about the Home. */

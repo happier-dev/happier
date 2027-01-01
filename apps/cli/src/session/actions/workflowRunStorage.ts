@@ -41,7 +41,7 @@ export async function readWorkflowRunCoordinator(params: Readonly<{
 }
 
 export function createCliWorkflowRunStorage(
-  params: Pick<CliActionDepsParams, 'token' | 'serverHttpBaseUrl'>,
+  params: Pick<CliActionDepsParams, 'token' | 'serverHttpBaseUrl' | 'workflowHomeReadConnection'>,
   resolveCurrentSessionValue: CliWorkflowCurrentSessionValue,
   resolveServerRequestHeaders: CliWorkflowRequestHeaders,
   normalizeStringValue: (value: unknown) => string | null,
@@ -132,6 +132,7 @@ export function createCliWorkflowRunStorage(
         token,
         ...(machineId ? { machineId } : {}),
         serverHttpBaseUrl,
+        ...(serverHttpBaseUrl === workflowRunServerHttpBaseUrl ? { homeReadConnection: params.workflowHomeReadConnection } : {}),
         ...(!approvalRunToken && caller && 'actionId' in caller && !retainedRequesterContext ? { resolveAuthorizationHeaders: (request) => resolveServerRequestHeaders(caller.context, caller.actionId, request) }
           : combined && requesterHttp ? { resolveAuthorizationHeaders: (request) => backupReceiverSetup
             ? requesterHttp.createRequestHeaders({ ...request, effectActionId: combined.parent.actionId,

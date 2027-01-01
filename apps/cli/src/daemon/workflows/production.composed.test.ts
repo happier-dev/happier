@@ -2049,7 +2049,13 @@ it.each([
   expect(sent[0]).not.toContain('The number is now');
 });
 
-it.each(['plain', 'e2ee'] as const)('runs the reviewed experiment recipe on the Home crossing ($0)', async mode => {
+it.each([
+  { mode: 'plain', outage: null },
+  { mode: 'e2ee', outage: null },
+  { mode: 'plain', outage: 'measurement' },
+  { mode: 'plain', outage: 'completed-http-reset' },
+  { mode: 'plain', outage: 'failed-measurement' },
+] as const)('runs the reviewed experiment recipe on the Home crossing ($mode, $outage)', async ({ mode, outage }) => {
   const { HOME_VIEW_CHECK_REACHED_EVENT_REF_V1: eventRef } = await import('@happier-dev/protocol/dataViews/homeViewCheckV1');
   const { AutomationRunPluginEventTriggerEvidenceV1Schema } = await import('@happier-dev/protocol/automations/automationRunExecutionRecipeV1');
   const viewRef = { artifactId: 'owner-view', revision: { headerVersion: 3, bodyVersion: 7 } };
@@ -2093,10 +2099,63 @@ it.each(['plain', 'e2ee'] as const)('runs the reviewed experiment recipe on the 
       ownerAccountCurrentness: witness, encryptionMode: 'e2ee' as const, dataEncryptionKey: null, callerDataEncryptionKey: null, recipients: [],
       ownerWriteRecipient: { kind: 'other' as const, publicKey: encodeBase64(recipientPublicKey),
         bindingFingerprint: computeContentPublicKeyFingerprint(recipientPublicKey) } } } : {}) });
+  let connection = { phase: 'online' as 'online' | 'offline', failure: null, lastConnectedAt: 1 };
+  const connectionListeners = new Set<(state: typeof connection) => void>();
+  const homeReadConnection = {
+    read: () => connection,
+    subscribe(listener: (state: typeof connection) => void) {
+      connectionListeners.add(listener);
+      listener(connection);
+      return () => { connectionListeners.delete(listener); };
+    },
+  };
+  let disconnected = false;
+  let offlineRequests = 0;
+  let reconnectScheduled = false;
+  const disconnect = () => {
+    disconnected = true;
+    connection = { ...connection, phase: 'offline' };
+    connectionListeners.forEach(listener => listener(connection));
+  };
+  const httpReset = Promise.withResolvers<void>();
+  let completedFactAttempts = 0;
+  let failedMeasurementId: string | undefined;
+  const failedMeasurementSaved = Promise.withResolvers<string>();
+  const storage: typeof stored = { ...stored, async execute(operation, options) {
+    if (outage === 'completed-http-reset' && operation.operation === 'invocations.fact'
+      && operation.lifecycle === 'completed' && commands.length === 2) {
+      if (++completedFactAttempts === 1) {
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        httpReset.resolve();
+        throw Object.assign(new Error('HTTP connection reset'), { code: 'ECONNRESET' });
+      }
+    }
+    if (connection.phase === 'offline') {
+      if (outage === 'failed-measurement' && operation.operation === 'invocations.fact' && operation.lifecycle === 'failed'
+        && typeof operation.invocationId === 'string') {
+        failedMeasurementId = operation.invocationId;
+      }
+      offlineRequests++;
+      if (!reconnectScheduled) {
+        reconnectScheduled = true;
+        setImmediate(() => {
+          connection = { ...connection, phase: 'online', lastConnectedAt: 2 };
+          connectionListeners.forEach(listener => listener(connection));
+        });
+      }
+      throw Object.assign(new Error('Home stopped'), { code: 'ECONNREFUSED' });
+    }
+    const result = await stored.execute(operation, options);
+    if (failedMeasurementId !== undefined && operation.operation === 'invocations.fact'
+      && operation.invocationId === failedMeasurementId && operation.lifecycle === 'failed') {
+      failedMeasurementSaved.resolve(failedMeasurementId);
+    }
+    return result;
+  } };
   const { IMPROVE_THROUGH_EXPERIMENTS_WORKFLOW_V1, bindReviewedExperimentCommandsV1, readSavedExperimentCommandsV1 } =
     await import('@happier-dev/protocol/workflows/builtins/improveThroughExperiments');
   const { execSync } = await import('node:child_process');
-  const measurementScript = 'console.log(JSON.stringify({revision:process.env.FIXTURE_COMMIT,environment:"browser",runner:"fixture",reading:{kind:"value",measure:"p95",subject:"price",unit:"ms",period:{from:0,to:1},value:Number(process.env.FIXTURE_VALUE),coverage:"complete"}}))';
+  const measurementScript = 'if(process.env.FIXTURE_FAIL) process.exit(7); console.log(JSON.stringify({revision:process.env.FIXTURE_COMMIT,environment:"browser",runner:"fixture",reading:{kind:"value",measure:"p95",subject:"price",unit:"ms",period:{from:0,to:1},value:Number(process.env.FIXTURE_VALUE),coverage:"complete"}}))';
   const fixtureCommand = JSON.stringify(process.execPath) + " -e '" + measurementScript + "'";
   const { definition: recipe, inputs } = bindReviewedExperimentCommandsV1(IMPROVE_THROUGH_EXPERIMENTS_WORKFLOW_V1, {
     objective: 'Reduce latency', conditions: [{ kind: 'measure', id: 'speed', name: 'Latency', measure: 'p95', unit: 'ms',
@@ -2135,27 +2194,40 @@ it.each(['plain', 'e2ee'] as const)('runs the reviewed experiment recipe on the 
       result: { kind: 'final_text', text: JSON.stringify({ idea: 'Cache prices', change: 'Added caching', lesson: 'Cache per currency' }) } }),
   });
   const commands: number[] = [];
+  const owner = createWorkflowAccountRunActionOwner({ resolveAccountId: async () => accountId, storage,
+    definitions: { get: async () => { throw new Error('Review needs no definition'); } }, resolveEncryption,
+    normalizeAbsolutePath: path => path, randomBytes: () => { throw new Error('Plain Account needs no keys'); },
+  });
   const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(),
     machineCommandRun: async ({ command }) => {
       expect(command).toBe(fixtureCommand);
       const isCandidate = commands.length > 0;
       const value = isCandidate ? 3 : 9;
-      const stdout = execSync(command, { encoding: 'utf8',
-        env: { ...process.env, FIXTURE_COMMIT: (isCandidate ? 'b' : 'a').repeat(40), FIXTURE_VALUE: String(value) } });
+      const failsDuringRestart = outage === 'failed-measurement' && commands.length === 1;
+      const env = { ...process.env, FIXTURE_COMMIT: (isCandidate ? 'b' : 'a').repeat(40), FIXTURE_VALUE: String(value) };
       commands.push(value);
+      if (failsDuringRestart) {
+        disconnect();
+        try {
+          execSync(command, { encoding: 'utf8', env: { ...env, FIXTURE_FAIL: '1' } });
+        } catch (error) {
+          expect(error).toMatchObject({ status: 7 });
+          // The machine transport returns the shell's definitive failure to the Action executor.
+          return { ok: false, errorCode: 'command_failed', error: 'command_failed', details: { exitCode: 7, stdout: '', stderr: '' } };
+        }
+        throw new Error('Expected the command to exit 7');
+      }
+      const stdout = execSync(command, { encoding: 'utf8', env });
+      if (outage === 'measurement' && commands.length === 2) disconnect();
       return { exitCode: 0, stdout, stderr: '', report: JSON.parse(stdout) };
     },
   });
   const context = { surface: 'ui', authority: 'present_user', callerPermissionMode: 'yolo' } as const;
-  const owner = createWorkflowAccountRunActionOwner({ resolveAccountId: async () => accountId, storage: stored,
-    definitions: { get: async () => { throw new Error('Review needs no definition'); } }, resolveEncryption,
-    normalizeAbsolutePath: path => path, randomBytes: () => { throw new Error('Plain Account needs no keys'); },
-  });
   const { buildWorkflowActionContext } = await import('./workflowActionContext');
   const execution: WorkflowProductionExecutionDeps = { ...baseExecution, credentials,
     sessionStartup: async () => ({ sessionId: 'session-1' }),
     action: { executor, buildContext: async params => ({
-      ...buildWorkflowActionContext(params), authority: 'account_automation', bypassApprovals: true,
+      ...buildWorkflowActionContext(params), runtimeAccountId: accountId, serverId: 'server-1', authority: 'account_automation', bypassApprovals: true,
       externalActionTarget: { kind: 'machine', machineId,
         project: { machineId, directory: params.workspace?.directory ?? '/repo' } },
     }),
@@ -2166,7 +2238,8 @@ it.each(['plain', 'e2ee'] as const)('runs the reviewed experiment recipe on the 
       return { ok: true, result: { periods: [{ period: range, value: 91.25 }],
         provenance: { queryRef: viewRef.artifactId, completeness: { complete: true } } } };
     } } } };
-  const coordinate = createProductionWorkflowRunCoordinator({ token: 'token', accountId, machineId, storage: stored,
+  const coordinate = createProductionWorkflowRunCoordinator({ token: 'token', accountId, machineId, storage,
+    ...{ homeReadConnection },
     workspaceScm: { inspectLocation: async () => null, verifyRecordedWorkspace: async () => 'available',
       realizeWorktree: async () => ({ directory: '/repo/candidate', checkoutRootPath: '/repo/candidate', branchName: 'candidate' }) },
     resolveControllerContext: async () => ({ surface: 'cli', authority: 'account_automation', runtimeAccountId: accountId, callerPermissionMode: 'yolo' }),
@@ -2196,7 +2269,43 @@ it.each(['plain', 'e2ee'] as const)('runs the reviewed experiment recipe on the 
       workflowTarget: { workflowDefinitionId: runId, owner: { kind: 'account', accountId } },
       workspace: { directory: '/repo' }, executionTarget: { kind: 'session' } }),
   };
-  const result = await coordinate(claim);
+  const controller = new AbortController();
+  const coordination = coordinate({ ...claim, signal: controller.signal, storageSignal: controller.signal });
+  if (outage === 'failed-measurement') {
+    try {
+      const id = await Promise.race([failedMeasurementSaved.promise, coordination.then(result => {
+        throw new Error(`The Run ended without publishing the failed command: ${JSON.stringify(result)}`);
+      })]);
+      expect(offlineRequests).toBeGreaterThan(0);
+      expect(commands).toEqual([9, 3]);
+      expect(stored.rows().filter(row => row.index.lifecycle === 'outcome_uncertain')).toEqual([]);
+      const failed = stored.rowById(id);
+      expect(failed?.index.lifecycle).toBe('failed');
+      expect(failed?.contentEnvelope).toContain('command_failed');
+    } finally {
+      controller.abort();
+      await coordination.catch(() => {});
+    }
+    return;
+  }
+  if (outage === 'completed-http-reset') {
+    const { DEFAULT_MANAGED_CONNECTION_POLICY } = await import('@happier-dev/connection-supervisor');
+    try {
+      await Promise.race([coordination, httpReset.promise]);
+      await vi.advanceTimersByTimeAsync(DEFAULT_MANAGED_CONNECTION_POLICY.backoffMinMs);
+      expect(completedFactAttempts).toBeGreaterThan(1);
+      expect(connection).toMatchObject({ phase: 'online', lastConnectedAt: 1 });
+    } finally {
+      vi.useRealTimers();
+      if (completedFactAttempts < 2) controller.abort();
+      await coordination.catch(() => {});
+    }
+  }
+  const result = await coordination;
+  if (outage === 'measurement') {
+    expect(offlineRequests).toBeGreaterThan(0);
+    expect(stored.rows().filter(row => row.index.lifecycle === 'outcome_uncertain')).toEqual([]);
+  }
   const acceptedEnvelope = stored.acceptedEnvelope();
   if (!acceptedEnvelope) throw new Error(JSON.stringify({
     result, refused: debug.mock.calls.filter(([message]) => String(message).includes('Trigger admission refused')),

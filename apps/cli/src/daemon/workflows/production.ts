@@ -206,7 +206,8 @@ import {
 } from './coordinator';
 import { SESSION_GOAL_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { publishWorkflowTestFilm, takeWorkflowTestStill } from './workflowRunFilms';
-import { createWorkflowHomeOriginInput, createWorkflowRunStorageClient } from './workflowRunStorageClient';
+import { createWorkflowHomeOriginInput, createWorkflowRunStorageClient, readWorkflowRunStorageAfterReconnect } from './workflowRunStorageClient';
+import { exchangeAfterHomeReconnect, type HomeReadConnection } from '@/api/client/retryHomeOperation';
 import { materializeAuthorizedWorkflowSessionReview } from './reviewSessionStep';
 import { readWorkflowReviewEndOutcome, settleWorkflowReviewRound } from './reviewRoundSettlement';
 import { createCoordinatorWorkspaceResolver, prepareWorkflowAcceptedWorkspaceTarget, selectManagedWorkflowWorkspaceSource } from './resolveWorkflowWorkspace';
@@ -3125,6 +3126,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
   }>) => Promise<WorkflowClaimFollowUps | void> | WorkflowClaimFollowUps | void;
   onReviewEntered?: (entry: WorkflowRunReviewEntry) => Promise<void> | void;
   storage?: StorageClient;
+  homeReadConnection?: HomeReadConnection;
 }>): (claim: WorkflowClaimForCoordination) => Promise<WorkflowClaimCoordinationResult> {
   const baseStorage = params.storage ?? createWorkflowRunStorageClient({
     token: params.token, machineId: params.machineId, pressedRunId: params.execution.enrolledRunAdmission?.pressed?.runId,
@@ -3145,11 +3147,17 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
   }>): Promise<WorkflowClaimCoordinationResult> => {
     // Stop cancels leaf execution; the worker lifetime keeps storage available
     // until the coordinator has recorded the Run's terminal outcome.
-    const storage: StorageClient = { ...baseStorage, execute: (operation, options = {}) => baseStorage.execute(operation, {
-      ...options,
-      ...(claim.storageSignal ? { signal: options.signal
-        ? AbortSignal.any([claim.storageSignal, options.signal]) : claim.storageSignal } : {}),
-    }) };
+    const storage: StorageClient = { ...baseStorage, execute: (operation, options = {}) => {
+      const signal = claim.storageSignal && options.signal
+        ? AbortSignal.any([claim.storageSignal, options.signal]) : claim.storageSignal ?? options.signal;
+      const send = () => baseStorage.execute(operation, { ...options, ...(signal ? { signal } : {}) });
+      // A terminal fact is an exact CAS over the settled outcome. Reconnect
+      // resumes publication here, after the Action has returned its answer.
+      return operation.operation === 'invocations.fact' && typeof operation.lifecycle === 'string'
+        && isTerminalWorkflowInvocationLifecycleV1(operation.lifecycle)
+        ? exchangeAfterHomeReconnect(params.homeReadConnection, signal, send)
+        : readWorkflowRunStorageAfterReconnect(params.homeReadConnection, signal, operation, send);
+    } };
     const restricted = claim.restrictedFirstStart;
     let admittedPullRequest: WorkflowPullRequestPublication['target'] | undefined;
     if (restricted && (restricted.runId !== claim.runId

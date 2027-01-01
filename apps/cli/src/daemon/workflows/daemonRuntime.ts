@@ -464,6 +464,7 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
     isAcceptedAuthorizationCurrent,
     createCoordinatorForMachine(input: Readonly<{
       machineId: string;
+      homeReadConnection?: Parameters<typeof createProductionWorkflowRunCoordinator>[0]['homeReadConnection'];
       /** The Home delegated this Account's first start to the computer it made; its sign-in can't read the Home's record. */
       homeMadeOwnComputer?: true;
       copyScheduledProjectFiles?: Parameters<typeof createProductionWorkflowRunCoordinator>[0]['copyScheduledProjectFiles'];
@@ -512,6 +513,7 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
         serverId,
         serverApiUrl: resolveServerHttpBaseUrl(),
         machineId: input.machineId,
+        workflowHomeReadConnection: input.homeReadConnection,
         browserRuntimeActionExecute: input.browserRuntimeActionExecute,
         ...(savedSecretOperationContext ? {
           savedSecretOperationContext,
@@ -729,6 +731,7 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
       });
       return createProductionWorkflowRunCoordinator({
         token: params.credentials.token,
+        homeReadConnection: input.homeReadConnection,
         ...(requesterWorkAttributionV1 ? { requesterWorkAttributionV1 } : {}),
         accountId: params.accountId,
         machineId: input.machineId,

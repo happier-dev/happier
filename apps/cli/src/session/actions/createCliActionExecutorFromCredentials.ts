@@ -614,6 +614,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
   skillMachineActionExecute?: ActionExecutorDeps['skillMachineActionExecute'];
   restoreManagedWorkflowWorkspaceSource?: Parameters<typeof createCliActionDeps>[0]['restoreManagedWorkflowWorkspaceSource'];
   resolveWorkflowRequesterFolder?: Parameters<typeof createCliActionDeps>[0]['resolveWorkflowRequesterFolder'];
+  workflowHomeReadConnection?: Parameters<typeof createCliActionDeps>[0]['workflowHomeReadConnection'];
   workflowAcceptedAuthorizationCurrentness?: Parameters<typeof CreateCliActionExecutor>[0]['workflowAcceptedAuthorizationCurrentness'];
   sessionActionConfirmation?: ActionExecutorDeps['sessionActionConfirmation'];
   /** Current committed contributed Action declarations for catalog discovery. */
@@ -1164,6 +1165,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
       ...(params.registerWorkflowTriggerList ? { registerWorkflowTriggerList: params.registerWorkflowTriggerList } : {}),
       ...(params.restoreManagedWorkflowWorkspaceSource ? { restoreManagedWorkflowWorkspaceSource: params.restoreManagedWorkflowWorkspaceSource } : {}),
       ...(params.resolveWorkflowRequesterFolder ? { resolveWorkflowRequesterFolder: params.resolveWorkflowRequesterFolder } : {}),
+      workflowHomeReadConnection: params.workflowHomeReadConnection,
       ...(params.workflowAcceptedAuthorizationCurrentness
         ? { workflowAcceptedAuthorizationCurrentness: params.workflowAcceptedAuthorizationCurrentness }
         : {}),

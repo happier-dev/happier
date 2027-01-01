@@ -485,6 +485,7 @@ export type CliActionDepsParams = Readonly<{
   /** Existing daemon authority owner shared with coordinator effect currentness. */
   restoreManagedWorkflowWorkspaceSource?: (input: Omit<Parameters<typeof import('@/daemon/sessions/sessionTargetWorkspaces').ensureAcceptedManagedWorkspaceTarget>[0], 'openTarget'>) =>
     ReturnType<typeof import('@/daemon/sessions/sessionTargetWorkspaces').ensureAcceptedManagedWorkspaceTarget>;
+  workflowHomeReadConnection?: import('@/api/client/retryHomeOperation').HomeReadConnection;
   /** Who works is read from the caller's admitted context, also when an approval resumes the start. */
   resolveWorkflowRequesterFolder?: (context: ActionExecutorContext,
     ...input: Parameters<import('@/daemon/workflows/resolveWorkflowWorkspace').ResolveWorkflowRequesterFolder>) => Promise<string | undefined>;

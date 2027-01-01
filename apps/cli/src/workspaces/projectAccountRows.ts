@@ -320,8 +320,12 @@ async function readMode(input: ReadInput, usage: 'identity' | 'fresh-authority' 
     request: () => axios.get(`${baseUrl(input)}/v1/account/encryption`, {
     headers: headers(input.credentials), validateStatus: () => true, ...(input.signal ? { signal: input.signal } : {}),
   }) });
-  if (result.kind === 'http_error') throw createHttpStatusError(result.status, 'Project Account mode is unavailable',
-    result.status >= 500 ? 'project_account_rows_unavailable' : 'project_account_mode_unavailable');
+  if (result.kind === 'http_error') {
+    const { status, refusalCode } = result;
+    const message = 'Project Account mode is unavailable';
+    if (status < 500) throw createHttpStatusError(status, message, 'project_account_mode_unavailable');
+    throw createHttpStatusError(status, message, refusalCode ?? 'project_account_rows_unavailable', refusalCode ?? null);
+  }
   if (result.kind !== 'resolved') throw rowError('project_account_mode_unavailable');
   if (result.mode === 'e2ee' && !hasUsableAccountSettingsEncryptionMaterial(input.credentials)) throw new AccountSettingsEncryptionMaterialUnavailableError(
     'These Projects are encrypted, and this computer does not have the key to open them. Run this on a computer signed in with your own Account key to use them.');
@@ -385,7 +389,7 @@ function projectRowsHttpRefusal(response: Readonly<{ status: number; data: unkno
   const errorCode = typedCode ?? 'project_account_rows_unavailable';
   const authReason = isAuthenticationStatus(response.status) && response.data && typeof response.data === 'object'
     ? Reflect.get(response.data, 'authorizationRefusal') : undefined;
-  const error = Object.assign(createHttpStatusError(response.status, 'Project rows are unavailable', errorCode), {
+  const error = Object.assign(createHttpStatusError(response.status, 'Project rows are unavailable', errorCode, typedCode ?? null), {
     failureCause: readActionFailureCauseV1({ phase, errorClass: 'HttpStatusError', errorCode,
       httpStatus: response.status, nativeErrorReason: authReason }),
   });

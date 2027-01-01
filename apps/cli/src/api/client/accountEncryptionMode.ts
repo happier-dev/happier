@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { readServerRefusalCode } from './httpStatusError';
 import { classifyServerEndpointError } from './classifyServerEndpointError';
 import { AccountEncryptionModeResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
 import { fetchAccountEncryptionCurrentness } from './accountEncryptionCurrentness';
@@ -28,7 +29,7 @@ export async function readAccountEncryptionModeFromCurrentness(
 
 export type AccountEncryptionModeReadResult =
   | Readonly<{ kind: 'resolved'; mode: AccountEncryptionMode }>
-  | Readonly<{ kind: 'http_error'; status: number }>
+  | Readonly<{ kind: 'http_error'; status: number; refusalCode?: string }>
   | Readonly<{ kind: 'invalid_response'; status: number }>;
 
 type ScopedAccountEncryptionModeEntry =
@@ -117,7 +118,8 @@ export async function readAccountEncryptionModeOnce(input: Readonly<{
   const executeRead = async (): Promise<AccountEncryptionModeReadResult> => {
     const response = await input.request();
     if (response.status < 200 || response.status >= 300) {
-      return { kind: 'http_error', status: response.status };
+      const refusalCode = readServerRefusalCode(response.data);
+      return { kind: 'http_error', status: response.status, ...(refusalCode ? { refusalCode } : {}) };
     }
     const parsed = AccountEncryptionModeResponseSchema.safeParse(response.data);
     return parsed.success
