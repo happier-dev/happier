@@ -14,6 +14,7 @@ import axios, { type AxiosRequestConfig } from 'axios';
 import { z } from 'zod/mini';
 import * as syncClient from '@happier-dev/sync-client/socket/createHappierSocket';
 import { createSocketTransportAdapter } from '@happier-dev/sync-client';
+import { CURRENT_ACCOUNT_STORED_CONTENT_REQUIREMENTS } from '../../../../server/sources/app/clientCompatibility/accountStoredContentCompatibility';
 import { createExternalActionHomeProcessForTests } from '../../../../server/sources/testkit/externalActionExecution.testkit.mjs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { definePlugin, type MachineRecipeV1 } from '@happier-dev/plugin-sdk';
@@ -321,7 +322,7 @@ export function createMachineMetadataBoundary(managementProviders: AccessProvide
 
 /** Real Saved Secret envelope and K4 request producer, fake Home HTTP/row IO. */
 export function installReachabilityHomeHttpBoundary(params: Readonly<{
-  installationPublicKey: Uint8Array;
+  installationMlDsa65PublicKey: Uint8Array;
   privateSetupKey: string;
   connectorSubject: MachineConnectorSecretGrantSubjectV1;
   onGrantRead?(): void;
@@ -388,7 +389,7 @@ export function installReachabilityHomeHttpBoundary(params: Readonly<{
       metadata: machine.metadata === null ? null : encodePlainMachineStoredContent(StoredMachinePublishedMetadataV1Schema.parse(machine.metadata)),
       metadataVersion: machine.metadataVersion,
       daemonState: machine.daemonState === null ? null : encodePlainMachineStoredContent(StoredMachinePublishedDaemonStateV1Schema.parse(machine.daemonState)),
-      daemonStateVersion: machine.daemonStateVersion, installationMlDsa65PublicKey: encodeBase64(params.installationPublicKey, 'base64url') };
+      daemonStateVersion: machine.daemonStateVersion, installationMlDsa65PublicKey: encodeBase64(params.installationMlDsa65PublicKey, 'base64url') };
   };
   let accountActionsSettings = ActionsSettingsV1Schema.parse({ v: 1 });
   const accountActionPolicies = new Map<string, typeof accountActionsSettings>();
@@ -498,7 +499,7 @@ export function installReachabilityHomeHttpBoundary(params: Readonly<{
         accountId: signedActions.manageGrantee.accountId, machineId: parsed.data.hostMachineId,
         installationId: parsed.data.hostInstallationId,
         deploymentSecretLaunch: { requestBodyDigest: computeEnvironmentSecretLaunchAdmissionDigestV1(body) } },
-        proof, publicKey: params.installationPublicKey }));
+        proof, publicKey: params.installationMlDsa65PublicKey }));
     }
     const response = await forwardHomeHttp(path, config.data, config);
     if (parsed.success && parsed.data.operation === 'read') params.onGrantRead?.();
@@ -575,7 +576,7 @@ export function installReachabilityHomeHttpBoundary(params: Readonly<{
         accountId, rpcAdmission: { context: parsed.data.context, method: parsed.data.method },
       }) : null;
       const signatureValid = payload !== null && parsed.success && verifyMachineInstallationProof({
-        payload, proof: parsed.data.proof, publicKey: params.installationPublicKey,
+        payload, proof: parsed.data.proof, publicKey: params.installationMlDsa65PublicKey,
       });
       // Genuine Home HTTP refusal after the retained Artifact's real claim.
       const claimCommitted = artifactCas.some(change => change.operation === 'update'
@@ -623,7 +624,8 @@ export function installReachabilityHomeHttpBoundary(params: Readonly<{
       throw new Error(`Unexpected fixture Home fetch ${url.pathname}`);
     }
     return new Response(JSON.stringify(FeaturesResponseSchema.parse({ features: {},
-      capabilities: { serverIdentity: { serverIdentityId } },
+      capabilities: { serverIdentity: { serverIdentityId },
+        accountStoredContentCompatibility: CURRENT_ACCOUNT_STORED_CONTENT_REQUIREMENTS },
     })), { status: 200,
       headers: { 'content-type': 'application/json' } });
   });
@@ -1575,7 +1577,7 @@ export async function createGenericComposedJourney(occurrence: 'external', manag
     await writeFile(installationIdentityFile, JSON.stringify({ version: 1, createdAt: 1, installationId,
       publicKey: encodeBase64(keys.ed25519PublicKey, 'base64url'), privateKey: encodeBase64(keys.secretKey, 'base64url') }), { mode: 0o600 });
     const privateSetupKey = '\uFEFFsynthetic-generic-setup-key';
-    const home = installReachabilityHomeHttpBoundary({ installationPublicKey: keys.ed25519PublicKey, installationMlDsa65PublicKey: keys.publicKey, privateSetupKey,
+    const home = installReachabilityHomeHttpBoundary({ installationMlDsa65PublicKey: keys.publicKey, privateSetupKey,
       connectorSubject: reachabilityConnectorSubject(options.providerSelection ?? selection, { machineId, installationId }) });
     disposals.push(() => home.dispose());
     const runtime = await createPublicGenericRuntime({ occurrence, authoredProvider: options.authoredProvider });
@@ -1884,7 +1886,7 @@ export async function createGenericDefaultFactoryJourney(fixture: Awaited<Return
     signedHome = await createExternalActionHomeProcessForTests({
       serverIdentityId: fixture.home.serverIdentityId, accountId: fixture.accountRuntime.accountId,
       ...(options.manageGranteeAccountId ? { manageGranteeAccountId: options.manageGranteeAccountId } : {}),
-      machineId, installationId, installationMlDsa65PublicKey: fixture.installationPublicKey,
+      machineId, installationId, installationMlDsa65PublicKey: fixture.installationMlDsa65PublicKey,
       dispatch: async (packet, { signal }) => {
         signal.throwIfAborted();
         lifetime.signal.throwIfAborted();
