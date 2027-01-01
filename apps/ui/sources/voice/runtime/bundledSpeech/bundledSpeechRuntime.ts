@@ -111,7 +111,7 @@ export function createBundledSpeechRuntime(input: Readonly<{
 
       let source: { kind: 'native'; uri: string } | { kind: 'memory'; bytes: Uint8Array };
       let mimeType: ReturnType<typeof normalizeMimeType>;
-      if ((input.platformOs ?? Platform.OS) === 'web' && params.uri.startsWith('blob:')) {
+      if (params.webBlob || ((input.platformOs ?? Platform.OS) === 'web' && params.uri.startsWith('blob:'))) {
         const blob = params.webBlob ?? await (await (input.fetchImpl ?? runtimeFetch)(params.uri)).blob();
         mimeType = normalizeMimeType(blob.type || 'audio/webm');
         source = { kind: 'memory', bytes: new Uint8Array(await blob.arrayBuffer()) };

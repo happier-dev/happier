@@ -1,3 +1,5 @@
+import { supportsRecordedVoiceHandsFree } from './WebVadController';
+
 import {
     parseLocalVoiceSttSettings,
     resolveLocalSttProvider,
@@ -13,6 +15,11 @@ import type {
     LocalNeuralCaptureExecution,
     LocalVoiceCaptureProvider,
 } from './LocalVoiceCaptureOwner';
+
+/** Only browser Silero exposes the completed PCM segment, including pre-speech frames. */
+export function supportsRecordedVoiceDuplex(bargeInEnabled: boolean): boolean {
+    return supportsRecordedVoiceHandsFree() && bargeInEnabled;
+}
 
 export type VoiceSttCapturePlan = Readonly<{
     provider: LocalVoiceCaptureProvider;

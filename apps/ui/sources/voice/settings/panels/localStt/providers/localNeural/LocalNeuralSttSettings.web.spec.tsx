@@ -49,7 +49,7 @@ describe('LocalNeuralSttSettings (web)', () => {
         const batch = 'sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8';
         expect(items[0]?.id).toBe(getDefaultModelPackId('stt_sherpa'));
         expect(items.map(item => item.id)).toContain(batch);
-        expect(items.find(item => item.id === batch)?.subtitle).toBe(t('settingsVoice.local.models.withoutHandsFree'));
+        expect(items.find(item => item.id === batch)?.subtitle).toBeUndefined();
         await act(async () => { picker.props.onSelect(batch); });
         // Automatic means "this phone" on a phone, where this model can't run.
         expect(setCfg).toHaveBeenCalledWith({ ...cfg, localNeural: { ...cfg.localNeural, assetId: batch, execution: 'daemon' } });

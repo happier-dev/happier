@@ -5,7 +5,7 @@ import { readLocalConversationVoiceSettings, readVoiceProviderSettingsConfig, re
 import { VoiceLocalDirectSchema } from '@/voice/adapters/localDirect/settings';
 import { projectExternalVoiceProviderSettings, type ExternalVoiceProviderSettingsDescriptor } from '@/voice/settings/externalProviderSettings';
 import type { VoiceAdapterSurfaceCapabilities } from '@/voice/session/types';
-import { resolveVoiceSttCapturePlan } from '@/voice/runtime/input/resolveVoiceSttCapturePlan';
+import { resolveVoiceSttCapturePlan, supportsRecordedVoiceDuplex } from '@/voice/runtime/input/resolveVoiceSttCapturePlan';
 import type { VoiceProviderRegistryEntry } from './providerRegistry';
 
 export function projectDeclaredVoiceAgentIdentity(
@@ -15,9 +15,10 @@ export function projectDeclaredVoiceAgentIdentity(
   return typeof agent === 'string' ? Object.freeze({ pluginId, localId: agent }) : agent;
 }
 
-/** A recognizer that works on finished recordings opens the microphone only after the reply. */
 function projectHearsWhileSpeaking(voice: unknown, bargeInEnabled: boolean): Pick<VoiceAdapterSurfaceCapabilities, 'hearsWhileSpeaking'> {
-  return bargeInEnabled && resolveVoiceSttCapturePlan({ voice }).provider !== 'recorded_audio' ? {} : { hearsWhileSpeaking: false };
+  return bargeInEnabled && (resolveVoiceSttCapturePlan({ voice }).provider !== 'recorded_audio'
+    || supportsRecordedVoiceDuplex(bargeInEnabled))
+    ? {} : { hearsWhileSpeaking: false };
 }
 
 /** Pure configuration semantics shared by cold controls and the executable Local adapters. */

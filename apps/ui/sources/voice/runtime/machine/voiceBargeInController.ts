@@ -74,6 +74,11 @@ export type VoiceBargeInSignal = Readonly<{
     onControlSharedWork?: (control: DirectedVoiceSharedWorkControl) => Promise<boolean>;
 }>;
 
+type PlaybackSpeech = Readonly<{
+    evaluateEcho: TextualEchoGuard['evaluate'];
+    isPlaybackCurrent: () => boolean;
+}>;
+
 export type VoiceBargeInController = Readonly<{
     /** Record what the agent has spoken of its reply (feeds the echo guard). */
     onTtsStarted: (ttsText: string | null | undefined, startsReply?: boolean) => void;
@@ -86,15 +91,18 @@ export type VoiceBargeInController = Readonly<{
     }>) => Readonly<{
         status: 'candidate';
         playback: VoicePlaybackInterruptionMode;
+        isCurrent: () => boolean;
     }> | Readonly<{ status: 'ignored' }>;
-    onInterimTranscript: (input: Readonly<{ sessionId: string; transcript: string }>) => void;
+    noteSpeechActivity: (sessionId: string) => void;
+    onInterimTranscript: (signal: VoiceBargeInSignal, playbackSpeech?: PlaybackSpeech) => 'confirmed' | 'rejected' | 'defer' | 'inactive';
     cancelUserSpeechCandidate: (input: Readonly<{ sessionId: string }>) => void;
     /**
      * Evaluate a user-speech-during-playback signal and, if it is a real
      * barge-in, abort playback + interrupt + rearm. Returns once any rearm has
      * settled so callers can sequence follow-up work.
      */
-    handleUserSpeechDuringPlayback: (signal: VoiceBargeInSignal) => Promise<'ignored' | 'held_shared_work' | 'stop_only' | 'submit'>;
+    capturePlaybackSpeech: (isPlaybackCurrent: () => boolean) => PlaybackSpeech;
+    handleUserSpeechDuringPlayback: (signal: VoiceBargeInSignal, playbackSpeech?: PlaybackSpeech) => Promise<'ignored' | 'held_shared_work' | 'stop_only' | 'submit'>;
 }>;
 
 type VoiceBargeInControllerDeps = Readonly<{
@@ -141,11 +149,13 @@ export function createVoiceBargeInController(deps: VoiceBargeInControllerDeps): 
     const candidateMaxMs = Math.max(1, Math.floor(
         deps.candidateMaxMs ?? VOICE_RUNTIME_CONFIG_DEFAULTS.turnTaking.interruption.candidateMaxMs,
     ));
-    let candidate: Readonly<{
+    type Candidate = {
         sessionId: string;
         playback: VoicePlaybackInterruptionMode;
-        timer: ReturnType<typeof setTimeout>;
-    }> | null = null;
+        lastSpeechAt: number;
+        timer?: ReturnType<typeof setTimeout>;
+    };
+    let candidate: Candidate | null = null;
 
     const clearCandidate = (
         resolution: VoicePlaybackInterruptionResolution,
@@ -154,14 +164,19 @@ export function createVoiceBargeInController(deps: VoiceBargeInControllerDeps): 
         const active = candidate;
         if (!active || (expectedSessionId && active.sessionId !== expectedSessionId)) return false;
         candidate = null;
-        clearTimer(active.timer);
+        if (active.timer !== undefined) clearTimer(active.timer);
         deps.playback.resolveInterruptionCandidate(resolution);
         return true;
     };
 
-    const scheduleCandidateExpiry = (sessionId: string) => setTimer(() => {
-        clearCandidate('false_alarm', sessionId);
-    }, candidateMaxMs);
+    const scheduleCandidateExpiry = (active: Candidate, delay: number): void => {
+        active.timer = setTimer(() => {
+            if (candidate !== active) return;
+            const remaining = candidateMaxMs - (now() - active.lastSpeechAt);
+            if (remaining > 0) scheduleCandidateExpiry(active, remaining);
+            else clearCandidate('false_alarm', active.sessionId);
+        }, delay);
+    };
 
     const beginCandidate = (input: Readonly<{ sessionId: string; bargeInEnabled?: boolean }>) => {
         if (input.bargeInEnabled === false) return { status: 'ignored' as const };
@@ -170,14 +185,60 @@ export function createVoiceBargeInController(deps: VoiceBargeInControllerDeps): 
         if (!sessionId || snapshot.state !== 'speaking' || snapshot.controlSessionId !== sessionId) {
             return { status: 'ignored' as const };
         }
-        if (candidate?.sessionId === sessionId) {
-            return { status: 'candidate' as const, playback: candidate.playback };
+        let active = candidate;
+        if (active?.sessionId !== sessionId) {
+            clearCandidate('false_alarm');
+            active = { sessionId, playback: deps.playback.beginInterruptionCandidate(), lastSpeechAt: now() };
+            candidate = active;
+            scheduleCandidateExpiry(active, candidateMaxMs);
         }
-        clearCandidate('false_alarm');
-        const playback = deps.playback.beginInterruptionCandidate();
-        candidate = { sessionId, playback, timer: scheduleCandidateExpiry(sessionId) };
-        return { status: 'candidate' as const, playback };
+        return { status: 'candidate' as const, playback: active.playback, isCurrent: () => candidate === active };
     };
+
+    const rejectsEcho = (signal: VoiceBargeInSignal, playbackSpeech?: PlaybackSpeech): boolean => {
+        const decision = (playbackSpeech?.evaluateEcho ?? echoGuard.evaluate)(signal.transcript);
+        if (decision.kind !== 'drop') return false;
+        telemetry.recordEchoSuppressed({ sessionId: signal.sessionId, reason: resolveEchoTelemetryReason(decision) });
+        return true;
+    };
+
+    const rejectsBackchannel = (
+        signal: VoiceBargeInSignal,
+        control: ReturnType<typeof resolveDirectedVoicePlaybackControl>,
+        controlledSharedWork?: boolean,
+    ): boolean => {
+        if (controlledSharedWork || control === 'stop' || control === 'stop_speaking' || control === 'stop_then_request'
+            || signal.answersPresentedRequest) return false;
+        const decision = resolveBackchannelDecision({
+            config: adaptiveConfig,
+            transcript: signal.transcript,
+            durationMs: signal.durationMs,
+            confidence: signal.confidence,
+            speaking: { speakingElapsedMs: signal.speakingElapsedMs },
+        });
+        if (!decision.isBackchannel) return false;
+        telemetry.recordBackchannelSuppressed({
+            sessionId: signal.sessionId,
+            reason: BACKCHANNEL_REASON_TO_TELEMETRY[decision.reason] ?? 'min_words',
+        });
+        return true;
+    };
+
+    const confirmPlaybackInterruption = (signal: VoiceBargeInSignal): void => {
+        try {
+            deps.onConfirmedInterruption?.();
+        } catch {
+            // Transcript/telemetry side effects cannot prevent media cancellation.
+        }
+        clearCandidate('confirmed', signal.sessionId);
+        telemetry.recordBargeIn({ sessionId: signal.sessionId, source: signal.source });
+        echoGuard.onTtsStopped();
+    };
+
+    const rearm = (controlSessionId: string) => deps.machine.interruptAndRearmListening({
+        controlSessionId,
+        startListening: deps.startListening,
+    });
 
     return {
         onTtsStarted: (ttsText, startsReply) => {
@@ -194,88 +255,76 @@ export function createVoiceBargeInController(deps: VoiceBargeInControllerDeps): 
             }
             return beginCandidate(input);
         },
-        onInterimTranscript: ({ sessionId, transcript }) => {
-            if (candidate?.sessionId !== sessionId || echoGuard.shouldDrop(transcript)) return;
-            clearTimer(candidate.timer);
-            candidate = { ...candidate, timer: scheduleCandidateExpiry(sessionId) };
+        noteSpeechActivity: (sessionId) => {
+            if (candidate?.sessionId === sessionId) candidate.lastSpeechAt = now();
+        },
+        onInterimTranscript: (signal, playbackSpeech) => {
+            if (signal.bargeInEnabled === false || candidate?.sessionId !== signal.sessionId) return 'inactive';
+            if (rejectsEcho(signal, playbackSpeech)) return 'rejected';
+            candidate.lastSpeechAt = now();
+            const control = resolveDirectedVoicePlaybackControl(signal.transcript ?? '');
+            // Shared-work controls still execute on the completed utterance.
+            if (isDirectedVoiceVisualStop(control) || isDirectedVoiceSharedWorkControl(control)) return 'defer';
+            if (rejectsBackchannel(signal, control)) return 'rejected';
+            confirmPlaybackInterruption(signal);
+            void rearm(signal.sessionId);
+            return 'confirmed';
         },
         cancelUserSpeechCandidate: ({ sessionId }) => {
             clearCandidate('false_alarm', String(sessionId ?? '').trim());
         },
-        handleUserSpeechDuringPlayback: async (signal) => {
+        capturePlaybackSpeech: (isPlaybackCurrent) => ({ evaluateEcho: echoGuard.captureEvaluation(), isPlaybackCurrent }),
+        handleUserSpeechDuringPlayback: async (signal, playbackSpeech) => {
             if (signal.bargeInEnabled === false) {
                 return 'ignored';
             }
 
-            const snapshot = deps.machine.getSnapshot();
-            // Honor the legal table: a barge-in only applies while the machine is
-            // actually speaking for the session that owns it.
-            if (snapshot.state !== 'speaking') {
-                return 'ignored';
-            }
             const sessionId = String(signal.sessionId ?? '').trim();
-            if (!sessionId || snapshot.controlSessionId !== sessionId) {
-                return 'ignored';
-            }
-            beginCandidate({ sessionId, bargeInEnabled: signal.bargeInEnabled });
+            if (!sessionId || deps.machine.getSnapshot().controlSessionId !== sessionId) return 'ignored';
 
-            // T3: drop the agent's own TTS echo before anything else.
-            const echoDecision = echoGuard.evaluate(signal.transcript);
-            if (echoDecision.kind === 'drop') {
-                telemetry.recordEchoSuppressed({
-                    sessionId,
-                    reason: resolveEchoTelemetryReason(echoDecision),
-                });
-                clearCandidate('false_alarm', sessionId);
+            const isSpeaking = () => {
+                const snapshot = deps.machine.getSnapshot();
+                return snapshot.state === 'speaking' && snapshot.controlSessionId === sessionId
+                    && (playbackSpeech?.isPlaybackCurrent() ?? true);
+            };
+            const speaking = isSpeaking();
+            if (!speaking && !playbackSpeech) return 'ignored';
+            if (speaking) beginCandidate({ sessionId, bargeInEnabled: signal.bargeInEnabled });
+            const dismissCandidate = () => {
+                if (isSpeaking()) clearCandidate('false_alarm', sessionId);
+            };
+
+            // Recorded recognition can finish after the audible reply has settled.
+            if (rejectsEcho(signal, playbackSpeech)) {
+                dismissCandidate();
                 return 'ignored';
             }
 
             const control = resolveDirectedVoicePlaybackControl(signal.transcript ?? '');
             if (isDirectedVoiceVisualStop(control) && signal.onStopSharedWork) {
-                clearCandidate('false_alarm', sessionId);
+                dismissCandidate();
                 await signal.onStopSharedWork(control);
                 return 'ignored';
             }
             if (control === 'stop') void signal.onStopSharedWork?.(control);
             const controlledSharedWork = isDirectedVoiceSharedWorkControl(control) && await signal.onControlSharedWork?.(control);
             if (control === 'continue' && controlledSharedWork) {
-                clearCandidate('false_alarm', sessionId);
+                dismissCandidate();
                 return 'ignored';
             }
             const stopOnly = control === 'stop' || control === 'stop_speaking';
-            // Handled shared controls, directed stops and presented answers skip the filter after echo rejection.
-            const backchannel = controlledSharedWork || stopOnly || control === 'stop_then_request' || signal.answersPresentedRequest ? null : resolveBackchannelDecision({
-                config: adaptiveConfig,
-                transcript: signal.transcript,
-                durationMs: signal.durationMs,
-                confidence: signal.confidence,
-                speaking: { speakingElapsedMs: signal.speakingElapsedMs },
-            });
-            if (backchannel?.isBackchannel) {
-                telemetry.recordBackchannelSuppressed({
-                    sessionId,
-                    reason: BACKCHANNEL_REASON_TO_TELEMETRY[backchannel.reason] ?? 'min_words',
-                });
-                clearCandidate('false_alarm', sessionId);
+            if (rejectsBackchannel(signal, control, controlledSharedWork)) {
+                dismissCandidate();
                 return 'ignored';
             }
 
-            // Confirmed barge-in: abort playback, then interrupt + rearm through
-            // the machine's own public API (single owner; no duplicated interrupt
-            // logic, no guard bypass).
-            try {
-                deps.onConfirmedInterruption?.();
-            } catch {
-                // Transcript/telemetry side effects cannot prevent destructive media cancellation.
+            if (playbackSpeech && !isSpeaking()) {
+                return controlledSharedWork || stopOnly ? 'stop_only' : 'submit';
             }
-            clearCandidate('confirmed', sessionId);
-            telemetry.recordBargeIn({ sessionId, source: signal.source });
-            echoGuard.onTtsStopped();
+
+            confirmPlaybackInterruption(signal);
             if (controlledSharedWork) return 'held_shared_work';
-            await deps.machine.interruptAndRearmListening({
-                controlSessionId: sessionId,
-                startListening: deps.startListening,
-            });
+            await rearm(sessionId);
             return stopOnly ? 'stop_only' : 'submit';
         },
     };

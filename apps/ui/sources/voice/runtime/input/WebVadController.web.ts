@@ -1,3 +1,5 @@
+import { VOICE_RUNTIME_DAEMON_STT_PCM_FORMAT } from '@happier-dev/protocol/voice/runtimeConfig';
+import { VOICE_RUNTIME_CONFIG_DEFAULTS } from '@/voice/runtime/voiceRuntimeConfigDefaults';
 import type { MicSession } from '@/voice/runtime/mic/MicSession';
 import { recordVoiceRuntimeFailure } from '@/voice/runtime/voiceRuntimeFailureCode';
 import { normalizeNonEmptyString } from '@/voice/shared/normalizeNonEmptyString';
@@ -17,16 +19,24 @@ type WebVadDetector = {
     readonly vad: WebVadLike;
     readonly captureInvalidated: Promise<void> | undefined;
     readonly minSpeechMs: number;
-    readonly redemptionMs: number;
+    readonly redemptionMs: number | null;
     sessionId: string | null;
+    clearSpeechSegment: () => void;
+    isInterruptionSegmentActive: () => boolean;
     starting: boolean;
     pausing: Promise<void> | null;
 };
 
 type WebVadControllerDeps = Readonly<{
     now?: () => number;
-    onEndpointSignal: (signal: TurnEndpointSignal) => void;
-    onSpeechCandidateStart?: (input: Readonly<{ sessionId: string; source: 'web_vad' }>) => void;
+    onEndpointSignal?: (signal: TurnEndpointSignal) => void;
+    beginSpeechSegment?: (sessionId: string) => Readonly<{
+        finish: (signal: TurnEndpointSignal, audio: Float32Array) => void;
+        beginPreview: () => ((signal: TurnEndpointSignal, audio: Float32Array) => Promise<'confirmed' | 'rejected' | 'unavailable'>) | undefined;
+    }> | undefined;
+    onSpeechActivity?: (sessionId: string) => void;
+    onAcousticPause?: (signal: TurnEndpointSignal) => void;
+    onSpeechCandidateStart?: (input: Readonly<{ sessionId: string; source: 'web_vad' }>) => boolean | void;
     onSpeechCandidateFalseAlarm?: (input: Readonly<{ sessionId: string; source: 'web_vad' }>) => void;
     /**
      * Two-stage hysteresis policy layered above the acoustic VAD. The web VAD
@@ -48,7 +58,7 @@ type WebVadControllerDeps = Readonly<{
 
 type StartWebVadSessionArgs = Readonly<{
     minSpeechMs: number;
-    redemptionMs: number;
+    redemptionMs: number | null;
     sessionId: string;
     /**
      * The canonical capture session. When provided, the VAD consumes its single
@@ -91,8 +101,10 @@ function buildSharedStreamOptions(micSession: MicSession): SharedStreamVadOption
 
 export type WebVadController = Readonly<{
     isActiveSession: (sessionId: string | null | undefined) => boolean;
+    isInterruptionSegmentActive: (sessionId: string) => boolean;
     startSession: (args: StartWebVadSessionArgs) => Promise<boolean>;
     stopSession: (sessionId?: string | null) => Promise<void>;
+    finishSpeech: (sessionId: string) => Promise<void>;
 }>;
 
 function isDomRuntime(): boolean {
@@ -123,6 +135,8 @@ async function destroyVadInstance(vad: WebVadLike): Promise<void> {
     }
 }
 
+export const supportsRecordedVoiceHandsFree = () => true;
+
 export function createWebVadController(deps: WebVadControllerDeps): WebVadController {
     const now = deps.now ?? (() => Date.now());
     let detector: WebVadDetector | null = null;
@@ -144,6 +158,7 @@ export function createWebVadController(deps: WebVadControllerDeps): WebVadContro
         }
         const previousSessionId = previous.sessionId;
         previous.sessionId = null;
+        previous.clearSpeechSegment();
         if (previousSessionId) {
             turnPolicyEndpointGate.reset();
             deps.onSpeechCandidateFalseAlarm?.({ sessionId: previousSessionId, source: 'web_vad' });
@@ -154,7 +169,7 @@ export function createWebVadController(deps: WebVadControllerDeps): WebVadContro
             return;
         }
         if (retainForCapture && previous.captureInvalidated) {
-            const pausing = Promise.resolve().then(() => previous.vad.pause());
+            const pausing = previous.pausing ?? Promise.resolve().then(() => previous.vad.pause());
             previous.pausing = pausing;
             try {
                 await pausing;
@@ -174,7 +189,21 @@ export function createWebVadController(deps: WebVadControllerDeps): WebVadContro
     };
 
     return {
+        finishSpeech: async (sessionId) => {
+            const current = detector;
+            if (!current || current.sessionId !== normalizeSessionId(sessionId) || current.starting || current.pausing) return;
+            const pausing = Promise.resolve().then(() => current.vad.pause());
+            current.pausing = pausing;
+            try {
+                await pausing;
+                if (detector === current && current.sessionId) await current.vad.start();
+            } finally {
+                if (current.pausing === pausing) current.pausing = null;
+            }
+        },
         isActiveSession: (sessionId) => !!detector?.sessionId && detector.sessionId === normalizeSessionId(sessionId),
+        isInterruptionSegmentActive: sessionId => detector?.sessionId === sessionId
+            && detector.isInterruptionSegmentActive(),
         startSession: async ({ minSpeechMs, redemptionMs, sessionId, micSession }) => {
             const normalizedSessionId = normalizeSessionId(sessionId);
             if (!normalizedSessionId || !isDomRuntime()) {
@@ -186,7 +215,7 @@ export function createWebVadController(deps: WebVadControllerDeps): WebVadContro
                 ? micSession.getCaptureInvalidation?.()
                 : undefined;
             const minSpeech = normalizeDurationMs(minSpeechMs);
-            const redemption = normalizeDurationMs(redemptionMs);
+            const redemption = redemptionMs === null ? null : normalizeDurationMs(redemptionMs);
             const reusable = captureInvalidated && detector?.sessionId === null
                 && detector.captureInvalidated === captureInvalidated
                 && detector.minSpeechMs === minSpeech && detector.redemptionMs === redemption
@@ -213,13 +242,64 @@ export function createWebVadController(deps: WebVadControllerDeps): WebVadContro
                     if (pendingStart?.token !== token) return false;
                     const sharedStreamOptions = micSession ? buildSharedStreamOptions(micSession) : {};
                     const readSessionId = () => detector === prepared ? prepared?.sessionId : null;
-                    const vad = await MicVAD.new({
+                    let segment: ReturnType<NonNullable<WebVadControllerDeps['beginSpeechSegment']>>;
+                    type Preview = NonNullable<ReturnType<NonNullable<typeof segment>['beginPreview']>>;
+                    let acoustic: {
+                        pause: ((signal: TurnEndpointSignal, audio: Float32Array) => ReturnType<Preview> | void) | undefined;
+                        frames: Float32Array[];
+                        samples: number;
+                        quietMs: number;
+                        startedAt: number;
+                        lastSpeechAt: number;
+                    } | undefined;
+                    let holdsEndpoint = false;
+                    let segmentSamples = 0;
+                    let rejectedThrough = 0;
+                    let onsetFrame: Float32Array | undefined;
+                    const pauseMs = VOICE_RUNTIME_CONFIG_DEFAULTS.turnTaking.endpointHysteresis.silenceMs;
+
+                    const endpoint = (sessionId: string, durationMs: number | null): TurnEndpointSignal => ({
+                        detectedAt: now(),
+                        sessionId,
+                        source: 'web_vad',
+                        transcript: normalizeNonEmptyString(deps.getLatestPartialTranscript?.()) ?? '',
+                        durationMs,
+                        endpoint: { reason: 'acoustic_endpoint', confidence: null },
+                    });
+
+                    const beginAcousticSpeech = (sessionId: string, firstFrame?: Float32Array) => {
+                        const startedAt = now();
+                        const preview = segment?.beginPreview();
+                        const admitted = preview || deps.onSpeechCandidateStart?.({ sessionId, source: 'web_vad' });
+                        holdsEndpoint ||= admitted === true && !!deps.onAcousticPause;
+                        acoustic = {
+                            pause: preview ?? deps.onAcousticPause,
+                            frames: preview && firstFrame ? [firstFrame] : [],
+                            samples: preview ? firstFrame?.length ?? 0 : 0,
+                            quietMs: 0,
+                            startedAt,
+                            lastSpeechAt: startedAt,
+                        };
+                    };
+
+                    const clearSpeechSegment = () => {
+                        segment = undefined;
+                        acoustic = undefined;
+                        holdsEndpoint = false;
+                        segmentSamples = 0;
+                        rejectedThrough = 0;
+                        onsetFrame = undefined;
+                    };
+
+                    const vad: Awaited<ReturnType<typeof MicVAD.new>> = await MicVAD.new({
                         baseAssetPath: assetBaseUrl,
                         onnxWASMBasePath: assetBaseUrl,
                         minSpeechMs: minSpeech,
                         model: 'v5',
-                        redemptionMs: redemption,
+                        // Manual Send is the endpoint for this recording.
+                        redemptionMs: redemption ?? Infinity,
                         startOnLoad: false,
+                        ...(deps.beginSpeechSegment ? { submitUserSpeechOnPause: true } : {}),
                         ...sharedStreamOptions,
                         // Speech-START edge → two-stage machine. The matching speech-end
                         // gates emission so a sub-confirmMs blip opens no turn.
@@ -227,31 +307,75 @@ export function createWebVadController(deps: WebVadControllerDeps): WebVadContro
                             const sessionId = readSessionId();
                             if (!sessionId) return;
                             turnPolicyEndpointGate.noteSpeechDetected();
-                            deps.onSpeechCandidateStart?.({ sessionId, source: 'web_vad' });
+                            segment = deps.beginSpeechSegment?.(sessionId);
+                            // vad-web reports FrameProcessed before SpeechStart for the onset frame.
+                            segmentSamples = onsetFrame?.length ?? 0;
+                            beginAcousticSpeech(sessionId, onsetFrame);
+                            onsetFrame = undefined;
                         },
-                        onSpeechEnd: () => {
+                        ...(deps.onSpeechActivity || deps.beginSpeechSegment ? {
+                            onFrameProcessed: ({ isSpeech }, frame) => {
+                                const sessionId = readSessionId();
+                                if (!sessionId) return;
+                                const speech = isSpeech >= vad.options.positiveSpeechThreshold;
+                                if (!acoustic) {
+                                    onsetFrame = speech ? frame : undefined;
+                                    return;
+                                }
+                                segmentSamples += frame.length;
+                                if (speech) {
+                                    deps.onSpeechActivity?.(sessionId);
+                                    if (acoustic.quietMs >= pauseMs) {
+                                        beginAcousticSpeech(sessionId);
+                                    }
+                                    acoustic.quietMs = 0;
+                                    acoustic.lastSpeechAt = now();
+                                }
+                                const pending = acoustic;
+                                if (!pending.pause) return;
+                                if (segment) {
+                                    pending.frames.push(frame);
+                                    pending.samples += frame.length;
+                                }
+                                if (isSpeech >= vad.options.negativeSpeechThreshold) return;
+                                pending.quietMs += frame.length * 1000 / VOICE_RUNTIME_DAEMON_STT_PCM_FORMAT.sampleRateHz;
+                                if (pending.quietMs < pauseMs) return;
+
+                                const pause = pending.pause;
+                                pending.pause = undefined;
+                                const audio = new Float32Array(pending.samples);
+                                let offset = 0;
+                                for (const samples of pending.frames) {
+                                    audio.set(samples, offset);
+                                    offset += samples.length;
+                                }
+                                pending.frames = [];
+                                const through = segmentSamples;
+                                const captured = segment;
+                                const result = pause(endpoint(sessionId, pending.lastSpeechAt - pending.startedAt), audio);
+                                if (result) void result.then(disposition => {
+                                    if (captured && segment === captured && disposition === 'rejected') rejectedThrough = Math.max(rejectedThrough, through);
+                                });
+                            },
+                        } : {}),
+                        onSpeechEnd: (audio) => {
                             const sessionId = readSessionId();
                             if (!sessionId) return;
+                            const finish = segment?.finish;
+                            const forwardEndpoint = !deps.onAcousticPause || (holdsEndpoint && segmentSamples > 0);
+                            const trim = rejectedThrough ? Math.max(0, audio.length - segmentSamples + rejectedThrough) : 0;
+                            clearSpeechSegment();
                             // False-start debounce: drop a segment shorter than confirmMs.
                             if (!turnPolicyEndpointGate.shouldEmitEndpoint()) {
                                 deps.onSpeechCandidateFalseAlarm?.({ sessionId, source: 'web_vad' });
                                 return;
                             }
-
-                            deps.onEndpointSignal({
-                                detectedAt: now(),
-                                sessionId,
-                                source: 'web_vad',
-                                transcript: normalizeNonEmptyString(deps.getLatestPartialTranscript?.()) ?? '',
-                                // Speech-segment span (start → endpoint) measured by the
-                                // two-stage gate, so the downstream barge-in duration gate
-                                // can demote a short acknowledgement instead of treating
-                                // every endpoint as duration-unknown.
-                                durationMs: turnPolicyEndpointGate.getLastSegmentDurationMs(),
-                                endpoint: { reason: 'acoustic_endpoint', confidence: null },
-                            });
+                            const signal = endpoint(sessionId, turnPolicyEndpointGate.getLastSegmentDurationMs());
+                            if (finish) finish(signal, audio.subarray(trim));
+                            else if (forwardEndpoint) deps.onEndpointSignal?.(signal);
                         },
                         onVADMisfire: () => {
+                            clearSpeechSegment();
                             const sessionId = readSessionId();
                             if (!sessionId) return;
                             turnPolicyEndpointGate.reset();
@@ -264,7 +388,9 @@ export function createWebVadController(deps: WebVadControllerDeps): WebVadContro
                         return false;
                     }
                     prepared = { vad, captureInvalidated, minSpeechMs: minSpeech, redemptionMs: redemption,
-                        sessionId: null, starting: false, pausing: null };
+                        sessionId: null, clearSpeechSegment,
+                        isInterruptionSegmentActive: () => holdsEndpoint && segmentSamples > 0,
+                        starting: false, pausing: null };
                     session = prepared;
                 }
                 pendingStart = null;

@@ -10,6 +10,8 @@ import {
     createNativeVadController,
     type NativeVadController,
 } from '@/voice/runtime/input/NativeVadController';
+import { VOICE_RUNTIME_DAEMON_STT_PCM_FORMAT } from '@happier-dev/protocol/voice/runtimeConfig';
+import { encodeWavPcm16 } from '@/voice/kokoro/audio/encodeWavPcm16';
 import { createWebVadController } from '@/voice/runtime/input/WebVadController';
 import { VOICE_HANDS_FREE_ENDPOINTING_DEFAULTS } from '@/voice/adapters/local/settings';
 import type { createDeviceSttController, DeviceSttController } from '@/voice/input/DeviceSttController';
@@ -67,6 +69,8 @@ export type LocalVoiceCaptureOwner = Readonly<{
     /** Whether the session still owns active microphone input. */
     isCaptureActive: (sessionId: string) => boolean;
     getInputDeviceLabel: (sessionId: string) => string | undefined;
+    hasRecordedSpeechDetector: (sessionId: string) => boolean;
+    finishRecordedSpeech: (sessionId: string) => Promise<void> | undefined;
     resolveManualBargeInAction: (args: Readonly<{
         bargeInEnabled: boolean;
         currentSessionId: string | null;
@@ -92,6 +96,7 @@ export type LocalVoiceCaptureOwner = Readonly<{
         provider: LocalVoiceCaptureProvider;
         capturePurpose?: 'dictation' | 'conversation';
         handsFree: boolean;
+        recordedEndpoint?: 'silence' | 'send';
         localNeuralExecution?: LocalNeuralCaptureExecution;
         settings?: any;
         signal?: AbortSignal;
@@ -125,16 +130,24 @@ type LocalVoiceCaptureOwnerDeps = Readonly<{
     onCaptureError: (error: RuntimeCaptureError) => void;
     getSettings: () => any;
     onEndpointSignal?: (signal: TurnEndpointSignal) => boolean | void;
+    beginRecordedUtterance?: (sessionId: string) => Readonly<{
+        finish: (signal: TurnEndpointSignal, recording: Blob) => void;
+        beginPreview: () => ((signal: TurnEndpointSignal, recording: Blob) => Promise<'confirmed' | 'rejected' | 'unavailable'>) | undefined;
+    }> | undefined;
+    onSpeechActivity?: (sessionId: string) => void;
+    onAcousticPause?: (signal: TurnEndpointSignal) => void;
     onSpeechCandidateStart?: (input: Readonly<{
         controlSessionId: string;
         source: Extract<TurnEndpointSignal['source'], 'native_vad' | 'web_vad' | 'device_recognizer'>;
-    }>) => void;
+    }>) => boolean | void;
     onSpeechCandidateFalseAlarm?: (input: Readonly<{
         controlSessionId: string;
         source: Extract<TurnEndpointSignal['source'], 'native_vad' | 'web_vad' | 'device_recognizer'>;
     }>) => void;
     /** Changed interim text before the UI projection applies its throttle. */
-    onInterimTranscript?: (partial: RuntimeCapturePartial) => void;
+    onInterimTranscript?: (partial: RuntimeCapturePartial & Readonly<{
+        source: TurnEndpointSignal['source'];
+    }>) => void;
     /** Interim/committed transcript updates, equality-gated + throttled by the owner. */
     onPartialTranscript?: (partial: RuntimeCapturePartial) => void;
     onPartialTranscriptCleared?: () => void;
@@ -202,6 +215,11 @@ export function createLocalVoiceCaptureOwner(
     let liveMicSession: MicSession | null = null;
     let liveMicGeneration = 0;
     let recordingMicSession: RecordingMicSession | null = null;
+    type RecordedVad = Readonly<{
+        controller: ReturnType<typeof createWebVadController>;
+        endpoint: 'silence' | 'send';
+    }>;
+    let recordedVad: RecordedVad | null = null;
     // The newest start generation using the shared recording session.
     let recordingMicSessionGeneration = 0;
     const unretiredRecordingSessions = new Set<RecordingMicSession>();
@@ -335,7 +353,9 @@ export function createLocalVoiceCaptureOwner(
             });
         }
 
-        const activeLiveMicSession = activeProvider !== 'recorded_audio' ? liveMicSession : null;
+        const activeLiveMicSession = liveMicSession;
+        const detector = recordedVad;
+        recordedVad = null;
         const failedRecordingMicSession = activeProvider === 'recorded_audio' ? recordingMicSession : null;
         if (failedRecordingMicSession) recordingMicSession = null;
         const failedLocalNeuralExecution = activeLocalNeuralExecution;
@@ -345,6 +365,7 @@ export function createLocalVoiceCaptureOwner(
             if (activeLiveMicSession) {
                 await teardownMicSessionOnce(activeLiveMicSession);
             }
+            await detector?.controller.stopSession();
             if (failedRecordingMicSession) await teardownMicSessionOnce(failedRecordingMicSession);
             if (liveMicSession === activeLiveMicSession) liveMicSession = null;
             if (activeProvider === 'local_neural' && nativeVadController) {
@@ -416,8 +437,8 @@ export function createLocalVoiceCaptureOwner(
     const forwardSpeechCandidateStart = (input: Readonly<{
         sessionId: string;
         source: 'native_vad' | 'web_vad' | 'device_recognizer';
-    }>): void => {
-        deps.onSpeechCandidateStart?.({
+    }>): boolean | void => {
+        return deps.onSpeechCandidateStart?.({
             controlSessionId: activeCaptureSessionId ?? input.sessionId,
             source: input.source,
         });
@@ -440,7 +461,9 @@ export function createLocalVoiceCaptureOwner(
         const changed = latestPartialTranscript !== trimmed;
         latestPartialTranscript = trimmed;
         if (!flush && changed) {
-            deps.onInterimTranscript?.({ controlSessionId, transcript: trimmed });
+            const source = activeCaptureProvider === 'device' ? 'device_recognizer'
+                : activeLocalNeuralExecution === 'daemon' ? 'daemon_stream' : 'native_stream';
+            deps.onInterimTranscript?.({ controlSessionId, transcript: trimmed, source });
         }
         if (!deps.onPartialTranscript) {
             return;
@@ -571,7 +594,7 @@ export function createLocalVoiceCaptureOwner(
         const generation = ++liveMicGeneration;
         const micSessionOptions = {
             onFailure: (failure: MicSessionFailure) => {
-                if (generation !== liveMicGeneration || !liveMicSession || activeCaptureProvider === 'recorded_audio') {
+                if (generation !== liveMicGeneration || !liveMicSession) {
                     return;
                 }
                 handleLiveMicFailure(failure);
@@ -668,20 +691,33 @@ export function createLocalVoiceCaptureOwner(
     };
     const getDaemonStreamingSttController = (): DaemonStreamingSttController => {
         if (!daemonStreamingSttController) {
+            const endpointController = createTurnEndpointController({
+                onSignal: forwardEndpointSignal,
+                shouldAcceptAcousticEndpoint: (source) => source !== 'daemon_stream' || !activeCaptureSessionId
+                    || !runtimeTurnPolicyController.isHandsFreeCaptureSession({ provider: 'local_neural', sessionId: activeCaptureSessionId })
+                    || !detector.isInterruptionSegmentActive(activeCaptureSessionId),
+            });
+            const detector = createWebVadController({
+                reuseDuringCapture: true,
+                onEndpointSignal: signal => {
+                    if (runtimeTurnPolicyController.isHandsFreeCaptureSession({ provider: 'local_neural', sessionId: signal.sessionId })) {
+                        endpointController.signalEndpointDetected({ ...signal, source: 'web_vad' });
+                    }
+                },
+                onSpeechCandidateStart: forwardSpeechCandidateStart,
+                onSpeechCandidateFalseAlarm: forwardSpeechCandidateFalseAlarm,
+                onSpeechActivity: deps.onSpeechActivity,
+                onAcousticPause: signal => deps.onAcousticPause?.(signal),
+                getLatestPartialTranscript,
+            });
             const daemonDeps: DaemonStreamingSttControllerDeps = {
-                endpointController: createEndpointController(),
+                endpointController,
                 getSettings: getCaptureSettings,
                 webVad: {
                     getPolicy: () => isVoiceBargeInEnabled(getCaptureSettings())
                         ? resolveHandsFreeTurnEndpointPolicy()
                         : null,
-                    controller: createWebVadController({
-                        reuseDuringCapture: true,
-                        // The daemon recognizer owns the endpoint for this capture.
-                        onEndpointSignal: () => {},
-                        onSpeechCandidateStart: forwardSpeechCandidateStart,
-                        onSpeechCandidateFalseAlarm: forwardSpeechCandidateFalseAlarm,
-                    }),
+                    controller: detector,
                 },
                 createClient: () => ({
                     createStreamingSttSender: (params) => {
@@ -771,6 +807,20 @@ export function createLocalVoiceCaptureOwner(
         });
     };
 
+    const startRecordedVad = async (
+        detector: RecordedVad,
+        sessionId: string,
+        micSession: MicSession,
+    ): Promise<boolean> => {
+        const policy = resolveHandsFreeTurnEndpointPolicy();
+        return detector.controller.startSession({
+            minSpeechMs: policy.minSpeechMs,
+            redemptionMs: detector.endpoint === 'send' ? null : policy.silenceMs,
+            sessionId,
+            micSession,
+        });
+    };
+
     const syncMutedStateForSession = async (sessionId: string, requestedMuted?: boolean): Promise<void> => {
         const normalizedSessionId = normalizeSessionId(sessionId);
         const nextMuted = isPrivateEntryOpen() || (requestedMuted ?? (normalizedSessionId !== null && mutedSessionId === normalizedSessionId && muted));
@@ -855,9 +905,11 @@ export function createLocalVoiceCaptureOwner(
             if (!activeCaptureStarted || activeCaptureErrored || activeCaptureSessionId !== normalizeSessionId(sessionId)) {
                 return undefined;
             }
-            const mic = activeCaptureProvider === 'recorded_audio' ? recordingMicSession : liveMicSession;
+            const mic = liveMicSession ?? recordingMicSession;
             return mic?.getStream()?.getAudioTracks()[0]?.label?.trim() || undefined;
         },
+        hasRecordedSpeechDetector: sessionId => recordedVad?.controller.isActiveSession(sessionId) === true,
+        finishRecordedSpeech: sessionId => recordedVad?.controller.finishSpeech(sessionId),
         resolveManualBargeInAction: (args) => runtimeTurnPolicyController.resolveManualBargeInAction(args),
         resolveEndpointSignalAction: (args) => runtimeTurnPolicyController.resolveEndpointSignalAction(args),
         isHandsFreeCaptureSession: ({ sessionId, provider }) =>
@@ -867,6 +919,7 @@ export function createLocalVoiceCaptureOwner(
             provider,
             capturePurpose = 'conversation',
             handsFree,
+            recordedEndpoint: requestedRecordedEndpoint,
             localNeuralExecution,
             settings,
             signal: externalSignal,
@@ -1006,6 +1059,61 @@ export function createLocalVoiceCaptureOwner(
                     return;
                 }
                 default: {
+                    if (requestedRecordedEndpoint && deps.beginRecordedUtterance) {
+                        const micSession = getLiveMicSession();
+                        const controller = createWebVadController({
+                            reuseDuringCapture: true,
+                            onSpeechCandidateFalseAlarm: forwardSpeechCandidateFalseAlarm,
+                            onSpeechActivity: deps.onSpeechActivity,
+                            beginSpeechSegment: (sessionId) => {
+                                const isCurrent = () => recordedVad === detector && !micSession.isMuted() && !isPrivateEntryOpen();
+                                if (!isCurrent()) return;
+                                const segment = deps.beginRecordedUtterance?.(sessionId);
+                                if (!segment) return;
+                                const recording = (samples: Float32Array) => {
+                                    const wav = encodeWavPcm16({ samples, sampleRate: VOICE_RUNTIME_DAEMON_STT_PCM_FORMAT.sampleRateHz });
+                                    return new Blob([wav], { type: 'audio/wav' });
+                                };
+                                return {
+                                    finish: (signal, samples) => {
+                                        if (isCurrent()) segment.finish(signal, recording(samples));
+                                    },
+                                    beginPreview: () => {
+                                        const preview = isCurrent() ? segment.beginPreview() : undefined;
+                                        return preview ? (signal, samples) => preview(signal, recording(samples)) : undefined;
+                                    },
+                                };
+                            },
+                        });
+                        const detector: RecordedVad = { controller, endpoint: requestedRecordedEndpoint };
+                        recordedVad = detector;
+                        try {
+                            await syncMutedStateForSession(normalizedSessionId);
+                            if (recordedVad !== detector || externalSignal?.aborted) return;
+                            let ready = micSession.isMuted();
+                            if (!ready) {
+                                await micSession.ensureActive();
+                                if (recordedVad !== detector || externalSignal?.aborted) return;
+                                ready = micSession.isMuted() || await startRecordedVad(detector, normalizedSessionId, micSession);
+                            }
+                            if (recordedVad !== detector || externalSignal?.aborted) return;
+                            if (ready) {
+                                activeCaptureStarted = true;
+                                deps.onCaptureStarted(normalizedSessionId);
+                                return;
+                            }
+                            if (requestedRecordedEndpoint === 'silence') throw new Error('web_vad_unavailable');
+                        } finally {
+                            if (recordedVad === detector && !activeCaptureStarted) {
+                                recordedVad = null;
+                                liveMicSession = null;
+                                await teardownMicSessionOnce(micSession);
+                                await controller.stopSession();
+                            }
+                        }
+                        // A missing Silero asset must still leave manual recording available.
+                        if (captureGeneration !== captureLifecycleGeneration || externalSignal?.aborted) return;
+                    }
                     const micSession = getRecordingMicSession();
                     recordingMicSessionGeneration = captureGeneration;
                     await syncMutedStateForSession(normalizedSessionId);
@@ -1148,7 +1256,19 @@ export function createLocalVoiceCaptureOwner(
                     // off is dropped. Manual input stays buffered until Send.
                     const handsFree = provider !== null && provider !== 'recorded_audio'
                         && runtimeTurnPolicyController.isHandsFreeCaptureSession({ provider, sessionId: normalizedSessionId });
-                    if (provider === 'device' && controller) {
+                    if (recordedVad && liveMicSession && micWasMuted !== effectiveMuted) {
+                        if (effectiveMuted) await recordedVad.controller.stopSession(normalizedSessionId);
+                        else {
+                            const detector = recordedVad;
+                            const micSession = liveMicSession;
+                            await micSession.ensureActive();
+                            if (isCurrent() && recordedVad === detector) {
+                                if (!await startRecordedVad(detector, normalizedSessionId, micSession) && isCurrent()) {
+                                    throw new Error('web_vad_unavailable');
+                                }
+                            }
+                        }
+                    } else if (provider === 'device' && controller) {
                         await controller.setMuted(effectiveMuted, handsFree);
                     } else if (provider === 'local_neural' && activeLocalNeuralExecution === 'daemon') {
                         await daemonStreamingSttController?.setMuted(effectiveMuted, handsFree);
@@ -1217,6 +1337,8 @@ export function createLocalVoiceCaptureOwner(
                 }
                 activeAbortController = null;
             }
+            const stoppedRecordedVad = recordedVad;
+            recordedVad = null;
             const stoppedNativeVadController = nativeVadController;
             const stoppedDeviceSttController = deviceSttController;
             const stoppedSherpaSttController = sherpaSttController;
@@ -1260,6 +1382,8 @@ export function createLocalVoiceCaptureOwner(
             if (activeLiveMicSession) {
                 await teardownMicSessionOnce(activeLiveMicSession);
             }
+
+            await stoppedRecordedVad?.controller.stopSession();
 
             // End may abandon startup; strict Read aloud instead joins the
             // recording facades which still own actual pending native resources.

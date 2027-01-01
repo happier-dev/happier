@@ -110,6 +110,8 @@ export type TextualEchoGuard = Readonly<{
     shouldDrop: (candidateTranscript: string | null | undefined) => boolean;
     /** The full decision (with reason/overlap) for the candidate. */
     evaluate: (candidateTranscript: string | null | undefined) => TextualEchoDecision;
+    /** Preserve the audible reply for an utterance whose transcription arrives later. */
+    captureEvaluation: () => TextualEchoGuard['evaluate'];
 }>;
 
 export function createTextualEchoGuard(deps: Readonly<{
@@ -120,17 +122,20 @@ export function createTextualEchoGuard(deps: Readonly<{
     let ttsText: string | null = null;
     let ttsStartedAt: number | null = null;
 
-    const evaluate = (candidateTranscript: string | null | undefined): TextualEchoDecision => {
-        if (!ttsText) {
-            return { kind: 'keep' };
-        }
+    const evaluateAgainst = (
+        candidateTranscript: string | null | undefined, text: string | null, msSinceTtsStarted: number | null,
+    ): TextualEchoDecision => {
+        if (!text) return { kind: 'keep' };
         return resolveTextualEchoDecision({
             candidateTranscript,
-            ttsText,
-            msSinceTtsStarted: ttsStartedAt === null ? null : now() - ttsStartedAt,
+            ttsText: text,
+            msSinceTtsStarted,
             config: deps.config,
         });
     };
+    const evaluate: TextualEchoGuard['evaluate'] = (transcript) => evaluateAgainst(
+        transcript, ttsText, ttsStartedAt === null ? null : now() - ttsStartedAt,
+    );
 
     return {
         onTtsStarted: (text, startsReply = true) => {
@@ -143,5 +148,10 @@ export function createTextualEchoGuard(deps: Readonly<{
         },
         shouldDrop: (candidateTranscript) => evaluate(candidateTranscript).kind === 'drop',
         evaluate,
+        captureEvaluation: () => {
+            const text = ttsText;
+            const elapsedMs = ttsStartedAt === null ? null : now() - ttsStartedAt;
+            return (transcript) => evaluateAgainst(transcript, text, elapsedMs);
+        },
     };
 }

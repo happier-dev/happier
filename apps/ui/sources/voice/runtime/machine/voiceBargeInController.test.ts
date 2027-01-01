@@ -198,7 +198,7 @@ describe('voiceBargeInController', () => {
 
         const result = controller.onUserSpeechCandidate({ sessionId: 's1', bargeInEnabled: true });
 
-        expect(result).toEqual({ status: 'candidate', playback: 'retained' });
+        expect(result).toMatchObject({ status: 'candidate', playback: 'retained' });
         expect(beginInterruptionCandidate).toHaveBeenCalledTimes(1);
         expect(resolveInterruptionCandidate).not.toHaveBeenCalled();
         expect(startListening).not.toHaveBeenCalled();
@@ -222,10 +222,10 @@ describe('voiceBargeInController', () => {
         const { machine, beginInterruptionCandidate, resolveInterruptionCandidate, controller } = createHarness();
         await driveToSpeaking(machine, 's1');
 
-        expect(controller.onUserSpeechCandidate({ sessionId: 's1' })).toEqual({
+        expect(controller.onUserSpeechCandidate({ sessionId: 's1' })).toMatchObject({
             status: 'candidate', playback: 'retained',
         });
-        expect(controller.onUserSpeechCandidate({ sessionId: 's1' })).toEqual({
+        expect(controller.onUserSpeechCandidate({ sessionId: 's1' })).toMatchObject({
             status: 'candidate', playback: 'retained',
         });
         controller.onTtsStopped();
@@ -239,7 +239,7 @@ describe('voiceBargeInController', () => {
     it('fails a provisional candidate open after the bounded retention window', async () => {
         vi.useFakeTimers();
         try {
-            const { machine, resolveInterruptionCandidate, controller } = createHarness();
+            const { machine, resolveInterruptionCandidate, controller } = createHarness(Date.now);
             await driveToSpeaking(machine, 's1');
             controller.onUserSpeechCandidate({ sessionId: 's1', bargeInEnabled: true });
 

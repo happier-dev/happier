@@ -17,7 +17,17 @@ import {
 } from './localVoiceEngine.testHarness';
 
 const createMicVad = vi.hoisted(() => vi.fn(async () => ({ start() {}, pause() {} })));
-vi.mock('@/voice/runtime/input/WebVadController', () => import('@/voice/runtime/input/WebVadController.web'));
+vi.mock('@/voice/runtime/input/WebVadController', async (importOriginal) => {
+  const [nativeVad, browserVad] = await Promise.all([
+    importOriginal<typeof import('@/voice/runtime/input/WebVadController')>(),
+    import('@/voice/runtime/input/WebVadController.web'),
+  ]);
+  const currentVad = () => localVoiceSpeechOutputBoundary.platform.value === 'web' ? browserVad : nativeVad;
+  return {
+    createWebVadController: (...args: Parameters<typeof nativeVad.createWebVadController>) => currentVad().createWebVadController(...args),
+    supportsRecordedVoiceHandsFree: () => currentVad().supportsRecordedVoiceHandsFree(),
+  };
+});
 vi.mock('@/voice/runtime/input/loadWebVad.web', () => ({
   loadWebVad: async () => ({ MicVAD: { new: createMicVad }, assetBaseUrl: 'https://app.example/voice-vad/' }),
 }));
