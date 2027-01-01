@@ -1,4 +1,6 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 
 import {
     BROKER_PERMISSIONS_PATH_V1, BrokerPersonJobSealedAnswerV1Schema, computeBrokerPermissionDelegateDigestV1,
@@ -27,7 +29,8 @@ import { z } from 'zod/mini';
 import { registerHomeBrokerRoutes } from '@/app/api/routes/deployments/registerHomeBrokerRoutes';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
-import { db } from '@/storage/db';
+import { db, initDbSqlite, shutdownDbClient } from '@/storage/db';
+import { renderPrismaCompatibleSqliteDatabaseUrl } from '@happier-dev/cli-common/firstPartyRuntime/server';
 import { createAccountTokenForTests, createLightSqliteHarness } from '@/testkit/lightSqliteHarness';
 
 import { createDesktopSecureStorageBoundary } from '../../../../../ui/sources/dev/testkit/mocks/desktopSecureStorage';
@@ -290,8 +293,8 @@ describe('signed Broker jobs', () => {
             const oldKey = { keyId, publicKey, privateKey };
             const nextRecipient = await createXWingDraft11Recipient(randomBytes(32));
             const rotatedKey = { keyId: 'rotated-oauth-key', publicKey: nextRecipient.publicKey, privateKey: nextRecipient.secretKey };
-            const startBroker = (key = oldKey, previousKeys = [oldKey]) => createPrivateDeploymentBroker({
-                databaseUrl: brokerDb.url, brokerId, proofLifetimeMs: configuredProofLifetimeMs, key, previousKeys,
+            const startBroker = (key = oldKey, previousKeys = [oldKey], databaseUrl = brokerDb.url, restoredAt?: number) => createPrivateDeploymentBroker({
+                databaseUrl, brokerId, proofLifetimeMs: configuredProofLifetimeMs, key, previousKeys, restoredAt,
                 submissionTokens: [{ homeId, token }], oauthCallbackUrl: callbackUrl, oauthAppCallbackUrl: appCallbackUrl,
                 resolveProviderAddresses,
                 fetchProvider: async (target, init) => {
@@ -436,6 +439,14 @@ describe('signed Broker jobs', () => {
                     expect(providerRequests).toHaveLength(4);
                     expect(new URLSearchParams(providerRequests[2]?.body).get('refresh_token')).toBe('fixture-oauth-refresh-token');
                     expect(JSON.parse(providerRequests[3]?.body ?? '')).toEqual({ text: 'Must wait for the starter' });
+                    const homeBeforeWithdrawal = join(homeDb.baseDir, 'home-before-withdrawal.sqlite');
+                    const snapshotSource = new DatabaseSync(homeDb.dbPath);
+                    try {
+                        snapshotSource.prepare('VACUUM INTO ?').run(homeBeforeWithdrawal);
+                    } finally {
+                        snapshotSource.close();
+                    }
+                    const brokerBeforeWithdrawal = await brokerDb.database.dumpDataDir('none', true);
                     const withdrawal = await prepareInstalledBrokerWithdrawal(authority, {
                         brokerId, proofLifetimeMs: configuredProofLifetimeMs, entry: pending,
                         wrappingKey: { keyId, publicKey: encodeBase64(publicKey, 'base64url') },
@@ -446,6 +457,45 @@ describe('signed Broker jobs', () => {
                     expect(await verifyInstalledBrokerWithdrawalReceipt(authority, withdrawal, withdrawn.json())).toBe(true);
                     const refused = await postThroughHome(HOME_BROKER_JOBS_PATH_V1, press!);
                     expect(refused.json()).toMatchObject({ ok: false, errorCode: 'broker_credential_withdrawn' });
+                    expect(providerRequests).toHaveLength(4);
+
+                    const liveBroker = broker;
+                    const liveHomeUrl = process.env.DATABASE_URL;
+                    if (!liveHomeUrl) throw new Error('Expected the Home database URL');
+                    const restoredAt = Date.now();
+                    const restoredDb = await createBrokerTestDatabase(brokerBeforeWithdrawal);
+                    try {
+                        await shutdownDbClient();
+                        process.env.DATABASE_URL = renderPrismaCompatibleSqliteDatabaseUrl({
+                            dbPath: homeBeforeWithdrawal, platform: process.platform,
+                        });
+                        await initDbSqlite();
+                        const homeOnly = await postThroughHome(HOME_BROKER_JOBS_PATH_V1, press!);
+                        expect(homeOnly.json()).toMatchObject({ ok: false, errorCode: 'broker_credential_withdrawn' });
+
+                        broker = await startBroker(rotatedKey, [oldKey], restoredDb.url, restoredAt);
+                        const clock = vi.spyOn(Date, 'now').mockReturnValue(restoredAt + ACCOUNT_DIRECTORY_ASSERTION_CLOCK_SKEW_MS + 1);
+                        try {
+                            const both = await postThroughHome(HOME_BROKER_JOBS_PATH_V1, press!);
+                            expect(both.json()).toMatchObject({ ok: false, errorCode: 'broker_operation_unavailable' });
+                            await shutdownDbClient();
+                            process.env.DATABASE_URL = liveHomeUrl;
+                            await initDbSqlite();
+                            const brokerOnly = await postThroughHome(HOME_BROKER_JOBS_PATH_V1, press!);
+                            expect(brokerOnly.json()).toMatchObject({ ok: false, errorCode: 'broker_operation_unavailable' });
+                        } finally {
+                            clock.mockRestore();
+                        }
+                    } finally {
+                        if (broker !== liveBroker) await broker.close();
+                        broker = liveBroker;
+                        await restoredDb.close();
+                        if (process.env.DATABASE_URL !== liveHomeUrl) {
+                            await shutdownDbClient();
+                            process.env.DATABASE_URL = liveHomeUrl;
+                            await initDbSqlite();
+                        }
+                    }
                     expect(providerRequests).toHaveLength(4);
                 } finally {
                     pending.close();

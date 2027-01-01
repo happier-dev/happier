@@ -1053,6 +1053,14 @@ it.each([
             ok: true, result: { rentals: [{ managedId, availability: 'present' }] },
         });
         expect(await countOperations()).toBe(beforeRead);
+        const inventory = { homeId, command: 'due', managedIds: [] };
+        const beforeInventory = provider.calls.length;
+        expect(await (await toBroker(BROKER_RENTAL_HOME_PATH_V1, inventory)).json()).toEqual({
+            ok: true, result: { standingManagedIds: expect.arrayContaining([managedId, startPeer.managedId]) },
+        });
+        expect((await toBroker(BROKER_RENTAL_HOME_PATH_V1, { ...inventory, homeId: `srv_${'b'.repeat(32)}` })).status).toBe(403);
+        expect((await toBroker(BROKER_RENTAL_HOME_PATH_V1, { ...inventory, lease: input.lease })).status).toBe(403);
+        expect(provider.calls).toHaveLength(beforeInventory);
         const pause = async (id: string) => {
             const response = await toBroker(BROKER_RENTAL_HOME_PATH_V1, { homeId, command: 'pause', managedIds: [id] });
             expect(await response.json()).toMatchObject({ ok: true, result: { rentals: [{ managedId: id, power: 'stopped' }] } });

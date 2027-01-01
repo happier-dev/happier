@@ -18,7 +18,10 @@ import { inTx } from '@/storage/inTx';
 import { jsonPathEquals } from '@/storage/jsonPathFilter';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 
-import { BROKER_RENTAL_HOME_PATH_V1, BrokerRentalHomeControlSuccessV1Schema, BrokerRentalRetentionV1Schema } from './privateBrokerRentalWire';
+import {
+    BROKER_RENTAL_HOME_PATH_V1, BrokerRentalHomeControlSuccessV1Schema, BrokerRentalRetentionV1Schema, BrokerRentalStandingSuccessV1Schema,
+    type BrokerRentalHomeControlV1Schema,
+} from './privateBrokerRentalWire';
 import { readPrivateDeploymentBrokerOrigin, submitPrivateBrokerRequest } from './submitPrivateBrokerOperation';
 
 export const BROKER_COMPUTER_RENEWAL_LEAD_MS = 30 * 60_000;
@@ -58,7 +61,47 @@ export async function sweepHomeBrokerRentalLeases(input: Readonly<{
     scope?: { runIds: readonly string[]; machineIds: readonly string[] };
     readRunEnds(rows: readonly RunComputer[]): Promise<ReadonlyMap<string, 'answering' | 'finished'>>;
 }>): Promise<number | undefined> {
-    if (!readPrivateDeploymentBrokerOrigin()) return;
+    if (input.signal.aborted || !readPrivateDeploymentBrokerOrigin()) return;
+    const now = input.now.getTime();
+    const retryAt = now + input.retryDelayMs;
+    let nextAt: number | undefined;
+    const consider = (at: number | undefined) => {
+        if (at !== undefined && (nextAt === undefined || at < nextAt)) nextAt = at;
+    };
+    const reportRetry = (error: unknown) => {
+        input.onError(error);
+        consider(retryAt);
+    };
+
+    const visitRental = async (managedId: string,
+        control: Omit<ReturnType<typeof BrokerRentalHomeControlV1Schema.parse>, 'homeId' | 'managedIds'>) => {
+        const look = await submitPrivateBrokerRequest(BROKER_RENTAL_HOME_PATH_V1, {
+            homeId: input.homeId, managedIds: [managedId], ...control,
+        }, BrokerRentalHomeControlSuccessV1Schema, input.signal);
+        if (!look.ok) throw new ManagedMachineNativeRefusal(look.errorCode);
+        const [rental] = look.result.rentals;
+        if (look.result.rentals.length !== 1 || rental?.managedId !== managedId || rental.availability === 'pending') {
+            consider(retryAt);
+            return;
+        }
+        return { rental, answer: 'startAnswer' in look.result ? look.result.startAnswer : undefined };
+    };
+
+    let standingManagedIds: readonly string[] = [];
+    if (!input.scope) {
+        try {
+            // Home reserves funding before the Broker can order a computer.
+            // Read the Broker's list first so a concurrent Start keeps its lease.
+            const standing = await submitPrivateBrokerRequest(BROKER_RENTAL_HOME_PATH_V1, {
+                homeId: input.homeId, command: 'due', managedIds: [],
+            }, BrokerRentalStandingSuccessV1Schema, input.signal);
+            if (!standing.ok) throw new ManagedMachineNativeRefusal(standing.errorCode);
+            standingManagedIds = standing.result.standingManagedIds;
+        } catch (error) {
+            reportRetry(error);
+        }
+    }
+
     const findLeases = (ids?: readonly string[]) => db.hostedSandboxLease.findMany({
         where: { status: { in: ['reserved', 'running', 'hibernated'] }, ...(ids ? { managedMachineId: { in: [...ids] } } : {}),
             AND: [{ resource: jsonPathEquals(['kind'], BROKER_RENTAL_LEASE_KIND) }, { resource: jsonPathEquals(['homeId'], input.homeId) }] },
@@ -91,12 +134,7 @@ export async function sweepHomeBrokerRentalLeases(input: Readonly<{
         if (cutoff !== undefined) runCutoffs.set(id, cutoff);
     }
     const runEnds = await input.readRunEnds([...machines.values()].filter(machine => machine.enrolledMachineId && runCutoffs.has(machine.id)));
-    const now = input.now.getTime();
     const presenceTimeoutMs = resolvePresenceTimeoutConfig().machineTimeoutMs;
-    let nextAt: number | undefined;
-    const consider = (at: number | undefined) => {
-        if (at !== undefined && (nextAt === undefined || at < nextAt)) nextAt = at;
-    };
     const stoppedFilesNotices: StoppedComputerFilesDeletion[] = [];
     await Promise.all(leases.map(async lease => {
         if (input.signal.aborted) return;
@@ -168,19 +206,14 @@ export async function sweepHomeBrokerRentalLeases(input: Readonly<{
                 ? 'pause' : finishNow ? 'run-finished' : 'due';
             const start = command === 'due' && (recoveringStart || heldUntil <= now || machine?.desired === 'delete')
                 ? firstStart : undefined;
-            const look = await submitPrivateBrokerRequest(BROKER_RENTAL_HOME_PATH_V1, {
-                homeId: input.homeId, command, managedIds: [lease.managedMachineId],
+            const currentRental = await visitRental(lease.managedMachineId, {
+                command,
                 ...(command === 'due' && funded ? { lease: { id: lease.id, endsAt: heldUntil } } : {}),
                 ...(start ? { start: { ...start, accountId: lease.accountId, expiresAt: heldUntil } } : {}),
                 ...(wakeRequestId ? { wake: { operationId: wakeRequestId, lease: { id: lease.id, endsAt: heldUntil } } } : {}),
-            }, BrokerRentalHomeControlSuccessV1Schema, input.signal);
-            if (!look.ok) throw new ManagedMachineNativeRefusal(look.errorCode);
-            const [rental] = look.result.rentals;
-            if (look.result.rentals.length !== 1 || rental?.managedId !== lease.managedMachineId || rental.availability === 'pending') {
-                consider(input.now.getTime() + input.retryDelayMs);
-                return;
-            }
-            const answer = 'startAnswer' in look.result ? look.result.startAnswer : undefined;
+            });
+            if (!currentRental) return;
+            const { rental, answer } = currentRental;
             const recoveredAnswer = recoveringStart && answer?.managedId === lease.managedMachineId && answer.endsAt === null
                 ? answer : undefined;
             if (recoveringStart && recoveredAnswer) {
@@ -206,7 +239,7 @@ export async function sweepHomeBrokerRentalLeases(input: Readonly<{
             if (absent || (stopped && (running || expiredWake || expiredFirstStart))) {
                 const endedAt = new Date(pausedAt ?? now);
                 if (absent && machine && rentalAdmission && !await reportHostedPresetProviderAbsence(machine, input.now, endedAt)) {
-                    consider(input.now.getTime() + input.retryDelayMs);
+                    consider(retryAt);
                     return;
                 }
                 const newlyParked = await inTx(async tx => {
@@ -248,11 +281,19 @@ export async function sweepHomeBrokerRentalLeases(input: Readonly<{
                 });
             }
         } catch (error) {
-            input.onError(error);
-            consider(input.now.getTime() + input.retryDelayMs);
+            reportRetry(error);
         }
     }));
-    const retryAt = now + input.retryDelayMs;
+    const leased = new Set(leases.map(lease => lease.managedMachineId));
+    await Promise.all(standingManagedIds.filter(id => !leased.has(id)).map(async managedId => {
+        if (input.signal.aborted) return;
+        try {
+            const currentRental = await visitRental(managedId, { command: 'due' });
+            consider(currentRental?.rental.nextAt ?? undefined);
+        } catch (error) {
+            reportRetry(error);
+        }
+    }));
     if (stoppedFilesNotices.length > 0 && !await reportStoppedComputerFilesDeletionNotices(stoppedFilesNotices)
         && stoppedFilesNotices.some(({ deleteAt }) => retryAt < deleteAt)) consider(retryAt);
     return nextAt;

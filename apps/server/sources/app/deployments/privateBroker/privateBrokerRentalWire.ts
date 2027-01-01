@@ -41,7 +41,7 @@ export { BrokerRentalCloseInputV1Schema } from '@happier-dev/protocol/broker/bro
 export const BrokerRentalAccountCloseV1Schema = z.extend(DeploymentBrokerAccountCloseV1Schema, { rentalPress: BrokerJobV1Schema });
 
 export const BrokerRentalHomeControlV1Schema = z.strictObject({
-    homeId: z.string(), command: z.enum(['pause', 'run-finished', 'due']), managedIds,
+    homeId: z.string(), command: z.enum(['pause', 'run-finished', 'due']), managedIds: z.union([managedIds, z.tuple([])]),
     lease: z.optional(BrokerRentalLeaseV1Schema),
     start: z.optional(z.strictObject({
         accountId: z.string(), operationId: z.uuid(), entryIndex: z.int().check(z.nonnegative()), expiresAt: positiveDate,
@@ -49,6 +49,7 @@ export const BrokerRentalHomeControlV1Schema = z.strictObject({
     wake: z.optional(z.strictObject({ operationId: z.uuid(), lease: BrokerRentalLeaseV1Schema })),
 }).check(z.refine(input => {
     const controls = [input.lease, input.start, input.wake].filter(Boolean).length;
+    if (input.managedIds.length === 0) return input.command === 'due' && controls === 0;
     return controls === 0 || (controls === 1 && input.command === 'due' && input.managedIds.length === 1);
 }));
 const lifecycleDates = { nextAt: z.optional(z.nullable(positiveDate)), deleteAt: z.optional(z.nullable(positiveDate)) };
@@ -66,6 +67,11 @@ const lifecycleResult = z.strictObject({ rentals: z.array(z.union([
 export const BrokerRentalHomeControlSuccessV1Schema = z.strictObject({
     ok: z.literal(true),
     result: z.union([lifecycleResult, z.extend(lifecycleResult, { startAnswer: ManagedBrokerRentalAnswerV1Schema })]),
+});
+
+export const BrokerRentalStandingSuccessV1Schema = z.strictObject({
+    ok: z.literal(true),
+    result: z.strictObject({ standingManagedIds: z.array(z.uuid()) }),
 });
 
 const inventoryItem = z.pick(HomeComputeInventoryItemV1Schema, { managedId: true, nativeId: true });

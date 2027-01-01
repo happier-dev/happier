@@ -1,8 +1,12 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { copyFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { Pool } from 'pg';
 import { expect, it, vi } from 'vitest';
 import { z } from 'zod/mini';
 
+import { renderPrismaCompatibleSqliteDatabaseUrl } from '@happier-dev/cli-common/firstPartyRuntime/server';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol';
 import { SOCIAL_ACTIONS, SOCIAL_PLUGIN_ID } from '@happier-dev/plugins-social';
@@ -44,7 +48,7 @@ import { createHostedGrowthStore } from '@/app/growth/growthStore';
 import { executeBrokerScheduledSocialIfPinned } from '@/app/workers/hostedScheduledSocialExecution';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
-import { db } from '@/storage/db';
+import { db, initDbSqlite, shutdownDbClient } from '@/storage/db';
 import { formatUtcUsagePeriod } from '@/app/plans/hostedUsageBucket';
 import { createAutomationWorkflowRecipeFixture } from '@/testkit/automationWorkflowRecipe';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
@@ -194,12 +198,13 @@ it.each(['e2ee', 'plain'] as const)('publishes the due signed post once and refu
                 if (request.headers['x-test-home-disconnect']) disconnectedSettlement.resolve(JSON.parse(String(payload)));
                 done();
             });
+            let scheduledBroker = broker;
             const transport = vi.spyOn(globalThis, 'fetch').mockImplementation(async (target, init) => {
                 const url = new URL(String(target));
                 expect(url.origin).toBe(origin);
                 const payload = init?.body instanceof ReadableStream
                     ? Buffer.from(await new Response(init.body).arrayBuffer()) : String(init?.body);
-                const response = broker.app.inject({
+                const response = scheduledBroker.app.inject({
                     method: 'POST', url: url.pathname, headers: Object.fromEntries(new Headers(init?.headers)),
                     payload,
                 }).then(result => new Response(result.body, { status: result.statusCode }));
@@ -351,7 +356,7 @@ it.each(['e2ee', 'plain'] as const)('publishes the due signed post once and refu
                     slot = permission === replacement.ref ? replacementSlot : scheduledFor) => ({
                     occurrence: { ...scope, kind: 'schedule', ownerAccountId: accountId, permission, actionId, scheduledFor: slot }, input: body,
                 });
-                const due = (permission: typeof original.ref, body?: PublishInput, slot?: number) => broker.app.inject({
+                const due = (permission: typeof original.ref, body?: PublishInput, slot?: number, target = broker) => target.app.inject({
                     method: 'POST', url: BROKER_JOBS_PATH_V1, headers: { authorization: `Bearer ${submitToken}` },
                     payload: dueJob(permission, body, slot),
                 });
@@ -376,6 +381,7 @@ it.each(['e2ee', 'plain'] as const)('publishes the due signed post once and refu
                 }
                 expect(sends).toEqual([]);
 
+                const beforePublication = await brokerDb.database.dumpDataDir('none', true);
                 const dueClock = vi.spyOn(Date, 'now').mockReturnValue(replacementSlot);
                 let published;
                 try {
@@ -435,6 +441,31 @@ it.each(['e2ee', 'plain'] as const)('publishes the due signed post once and refu
                     decodeBase64(replacement.body.permission.receiptPublicKey, 'base64url'),
                 )).toBe(true);
                 expect((await due(replacement.ref)).statusCode).toBe(403);
+
+                const restoredDb = await createBrokerTestDatabase(beforePublication);
+                try {
+                    const restoredAt = replacementSlot + 1;
+                    const restored = await createPrivateDeploymentBroker({
+                        databaseUrl: restoredDb.url, key, brokerId, proofLifetimeMs, restoredAt,
+                        submissionTokens: [{ homeId, token: submitToken }],
+                        fetchProvider: async () => { throw new Error('The previous schedule must not reach the provider'); },
+                    });
+                    try {
+                        const restoreClock = vi.spyOn(Date, 'now')
+                            .mockReturnValue(restoredAt + ACCOUNT_DIRECTORY_ASSERTION_CLOCK_SKEW_MS + 1);
+                        try {
+                            const refused = await due(replacement.ref, input, replacementSlot, restored);
+                            expect(refused.statusCode, refused.body).toBe(403);
+                            expect(refused.json()).toMatchObject({ ok: false, errorCode: 'broker_operation_unavailable' });
+                        } finally {
+                            restoreClock.mockRestore();
+                        }
+                    } finally {
+                        await restored.close();
+                    }
+                } finally {
+                    await restoredDb.close();
+                }
 
                 providerStatus = 429;
                 expect((await due(independent.ref)).json()).toMatchObject({ ok: false, errorCode: 'rate_limited' });
@@ -888,11 +919,71 @@ it.each(['e2ee', 'plain'] as const)('publishes the due signed post once and refu
                     issueGrowthMediaDeliveryGrant: async () => null, acquireMediaBody: async () => null,
                     retainReceipt: async () => { throw new Error('Expected normal Home History settlement'); },
                 });
+                const homeBeforePublication = join(home.baseDir, 'home-before-publication.sqlite');
+                const homeSnapshotSource = new DatabaseSync(home.dbPath);
+                try {
+                    homeSnapshotSource.prepare('VACUUM INTO ?').run(homeBeforePublication);
+                } finally {
+                    homeSnapshotSource.close();
+                }
+                const brokerBeforePublication = await brokerDb.database.dumpDataDir('none', true);
                 expect(await runHome(), 'original schedule after a rejected edit').toMatchObject([{ status: 'published' }]);
                 const originalHistory = await store.readScheduledSocialPost(postId);
                 expect(originalHistory?.value.outcome).toMatchObject({ status: 'published' });
                 expect((await due(enrolledButUnsaved.ref, editedInput)).json()).toMatchObject({ ok: false });
                 expect(await store.readScheduledSocialPost(postId)).toEqual(originalHistory);
+                const stopVisible = await signInstalledBrokerPermissionWithdrawal(
+                    { ...scope, ...visibleDraft.ref, ownerAccountId: accountId }, visibleDraft.withdrawalSeed,
+                );
+                if (!stopVisible) throw new Error('Expected the App to authorize withdrawal');
+                const withdrawn = await fromHome(HOME_BROKER_WITHDRAW_PERMISSION_PATH_V1, stopVisible);
+                expect(withdrawn.statusCode, withdrawn.body).toBe(200);
+                expect(await verifyInstalledBrokerPermissionWithdrawal({
+                    ...scope, ...visibleDraft.ref, receiptPublicKey: visibleDraft.receiptPublicKey,
+                }, withdrawn.json())).toBe(true);
+                const previousDatabaseUrl = process.env.DATABASE_URL;
+                if (!previousDatabaseUrl) throw new Error('Expected the Home database URL');
+                const openHomeSnapshot = async (name: string) => {
+                    const path = join(home.baseDir, name);
+                    await copyFile(homeBeforePublication, path);
+                    await shutdownDbClient();
+                    process.env.DATABASE_URL = renderPrismaCompatibleSqliteDatabaseUrl({ dbPath: path, platform: process.platform });
+                    await initDbSqlite();
+                    expect((await store.readScheduledSocialPost(postId))?.value.outcome).toBeNull();
+                };
+                try {
+                    await openHomeSnapshot('home-only-restore.sqlite');
+                    expect(await runHome()).toMatchObject([{ status: 'published' }]);
+
+                    await openHomeSnapshot('both-restored.sqlite');
+                    const restoredAt = Date.now();
+                    const restoredDb = await createBrokerTestDatabase(brokerBeforePublication);
+                    try {
+                        scheduledBroker = await createPrivateDeploymentBroker({
+                            databaseUrl: restoredDb.url, key, brokerId, proofLifetimeMs, restoredAt,
+                            submissionTokens: [{ homeId, token: submitToken }],
+                            fetchProvider: async () => { throw new Error('A closed schedule reached the provider'); },
+                        });
+                        try {
+                            const restoreClock = vi.spyOn(Date, 'now')
+                                .mockReturnValue(restoredAt + ACCOUNT_DIRECTORY_ASSERTION_CLOCK_SKEW_MS + 1);
+                            try {
+                                await expect(runHome()).rejects.toMatchObject({ code: 'broker_operation_unavailable' });
+                            } finally {
+                                restoreClock.mockRestore();
+                            }
+                        } finally {
+                            await scheduledBroker.close();
+                        }
+                    } finally {
+                        scheduledBroker = broker;
+                        await restoredDb.close();
+                    }
+                } finally {
+                    await shutdownDbClient();
+                    process.env.DATABASE_URL = previousDatabaseUrl;
+                    await initDbSqlite();
+                }
                 expect(sends.slice(beforeInterruptedEdit)).toEqual([expect.objectContaining({ text: visibleTarget.parts[0]!.text })]);
 
                 if (encryptionMode === 'plain') {

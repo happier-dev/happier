@@ -3,6 +3,8 @@ import { signMachineInstallationMessage } from '@happier-dev/protocol/machines/i
 import { installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from 'node:crypto';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import type { HTTPMethods } from 'fastify';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
@@ -15,6 +17,12 @@ import {
     type PasswordWrappedRecoverySecret, type PasswordWrappedRecoverySecretV2,
 } from '@happier-dev/protocol/auth/accountPasswordCredential';
 import { DEPLOYMENT_VERSION_ARTIFACT_KIND_V1, DEPLOYMENT_VERSION_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
+import { renderPrismaCompatibleSqliteDatabaseUrl } from '@happier-dev/cli-common/firstPartyRuntime/server';
+import { computeBrokerEntryDigestV1, computeBrokerSealedSecretDigestV1, createBrokerEntrySealContextV1, createBrokerEntrySigningInputV1, HOME_BROKER_ENTRIES_PATH_V1 } from '@happier-dev/protocol/broker/brokerJobV1';
+import { registerHomeBrokerRoutes } from '@/app/api/routes/deployments/registerHomeBrokerRoutes';
+import { createBrokerTestDatabase, signBrokerSignerChange } from '@/app/deployments/privateBroker/privateBroker.testFixture';
+import { sealBrokerEntrySecret } from '@/app/deployments/privateBroker/privateBrokerEntrySecret';
+import { createPrivateDeploymentBroker } from '@/app/deployments/privateBroker/privateDeploymentBroker';
 import { artifactsRoutes } from '@/app/api/routes/artifacts/artifactsRoutes';
 import { registerDeploymentRoutes } from '@/app/api/routes/deployments/deploymentRoutes';
 import { createProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
@@ -98,7 +106,7 @@ import { hashPasswordMaterial } from '@/app/auth/password/passwordMaterialVerifi
 import { storeOpaquePresetLaunch } from '@/app/machines/managed/managedMachineProjection';
 import { createEnrolledE2eeFixtureAccount, registerLegacyFullMachine, sealSessionGrantEnvelopeFixture } from '@/testkit/accountEncryption';
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
-import { db } from '@/storage/db';
+import { db, initDbSqlite, shutdownDbClient } from '@/storage/db';
 import { inReadSnapshot, inTx } from '@/storage/inTx';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { observePrismaReads } from '@/testkit/observePrismaReads';
@@ -200,6 +208,164 @@ describe('Account recovery key rotation', () => {
             expect(machineRead.json()).toEqual({ error: 'present_user_required' });
         }, { authentication: 'real' });
     });
+
+    it('replays a pending signed key change through Home and surfaces a Broker restore refusal', async () => {
+        const { accountId, accountSigningPublicKey, token, enrollment, recoverySecret, contentRoot, legacySecret } =
+            await createRotationAccountFixture(false);
+        const headers = { authorization: `Bearer ${token}` };
+        const brokerId = 'rotation-broker';
+        const origin = 'https://rotation-broker.example.test';
+        const submitToken = toWire(randomBytes(32));
+        vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN', origin);
+        vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN', submitToken);
+        const recipient = await createXWingDraft11Recipient(randomBytes(32));
+        const key = { keyId: 'rotation-key', publicKey: recipient.publicKey, privateKey: recipient.secretKey };
+        const settings = { brokerId, key, proofLifetimeMs: 60_000, submissionTokens: [{ homeId, token: submitToken }] };
+        const storage = await createBrokerTestDatabase();
+        const broker = await createPrivateDeploymentBroker({ ...settings, databaseUrl: storage.url });
+        let destination = broker;
+        let loseChangeReply = true;
+        const relay = vi.spyOn(globalThis, 'fetch').mockImplementation(async (target, init) => {
+            const url = new URL(String(target));
+            expect(url.origin).toBe(origin);
+            const payload = JSON.parse(String(init?.body));
+            const response = await destination.app.inject({ method: 'POST', url: url.pathname, payload,
+                headers: Object.fromEntries(new Headers(init?.headers)) });
+            if (loseChangeReply && 'signerChange' in payload) throw new TypeError('connection closed');
+            return new Response(response.body, { status: response.statusCode });
+        });
+        try {
+            await withAuthenticatedTestApp(app => { registerAccountEncryptionRoutes(app); registerHomeBrokerRoutes(app); }, async app => {
+                const enrolled = await app.inject({ method: 'PATCH', url: '/v1/account/encryption', headers, payload: enrollment });
+                expect(enrolled.statusCode, enrolled.body).toBe(200);
+                const oldSeed = deriveAccountSigningSeedV2(recoverySecret);
+                const sign = async (seed: Uint8Array, input: Uint8Array) =>
+                    toWire(await signAccountMlDsa65(input, seed, randomBytes));
+                const entryHeader = { v: 1 as const, homeId, brokerId, accountId, entryId: randomUUID(), entryVersion: 1,
+                    authenticationModeId: 'savedSecret', ref: { savedSecret: randomUUID(), revision: 1 },
+                    destination: null, ownerSigningPublicKey: enrollment.mlDsa65Pk, settings: {} };
+                const sealedSecret = await sealBrokerEntrySecret(key, createBrokerEntrySealContextV1(entryHeader, key.keyId), 'fixture-value');
+                const entry = { ...entryHeader, sealedSecretDigest: computeBrokerSealedSecretDigestV1(sealedSecret) };
+                const publicEntry = await app.inject({ method: 'POST', url: HOME_BROKER_ENTRIES_PATH_V1, headers, payload: {
+                    entry, sealedSecret, signature: await sign(oldSeed, createBrokerEntrySigningInputV1(entry)),
+                } });
+                expect(publicEntry.statusCode, publicEntry.body).toBe(201);
+                const entryDigest = computeBrokerEntryDigestV1(entry);
+                const beforeRotation = await storage.database.dumpDataDir('none', true);
+                const saveHome = (name: string) => {
+                    const path = join(harness.baseDir, name);
+                    const source = new DatabaseSync(harness.dbPath);
+                    try {
+                        source.prepare('VACUUM INTO ?').run(path);
+                    } finally {
+                        source.close();
+                    }
+                    return renderPrismaCompatibleSqliteDatabaseUrl({ dbPath: path, platform: process.platform });
+                };
+                const beforeRotationUrl = saveHome('before-signer-change.sqlite');
+
+                const rotate = (payload: object) => app.inject({ method: 'POST', url: rotationPath, headers, payload });
+                const ready = AccountRecoveryRotationResponseV1Schema.parse((await rotate({ operation: 'read' })).json());
+                if (ready.status !== 'ready') throw new Error('Expected rotation preparation');
+                const replacement = randomBytes(32);
+                const nextSeed = deriveAccountSigningSeedV2(replacement);
+                const nextKey = toWire(await deriveAccountMlDsa65PublicKey(nextSeed));
+                const nextRecipient = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(deriveAccountContentRootV2(replacement)));
+                const locator = decodeBase64(accountSigningPublicKey, 'base64url');
+                const history = sealAccountRecoveryHistoryV1({
+                    scope: { homeId, accountId, locator }, recoverySecret: replacement, legacyContentKey: legacySecret,
+                    legacySecretboxKey: recoverySecret, predecessorContentRoots: [contentRoot], randomBytes,
+                });
+                const facts: AccountRecoveryRotationFactsV1 = { v: 2, homeId, accountId, ed25519Pk: accountSigningPublicKey,
+                    mlDsa65Pk: nextKey, xWingDraft11Pk: toWire(nextRecipient.publicKey),
+                    previousBindingDigest: ready.bindingDigest, historyDigest: computeAccountRecoveryHistoryDigestV1(history),
+                    expectedPasswordRevision: null, passwordEnvelopeDigest: null };
+                const challenge = KeyChallengeV2IssueResponseSchema.parse((await rotate({ operation: 'challenge', facts })).json().challenge);
+                const operation = createAccountRecoveryRotationContinuationV1(facts);
+                const { signerChange } = await signBrokerSignerChange({ brokerId, homeId, accountId, signingPublicKey: enrollment.mlDsa65Pk,
+                    nextSigningPublicKey: nextKey, confirmed: [], issuedAt: Date.now() }, input => sign(oldSeed, input));
+                const committed = await rotate({ operation: 'commit', binding: facts, challengeId: challenge.challengeId,
+                    historyCapsule: toWire(history), passwordEnvelope: null, brokerSignerChange: signerChange,
+                    signature: await sign(oldSeed, createKeyChallengeProofSigningInputV3({
+                        proofSuite: 'ml-dsa-65', purpose: operation.kind, credentialKind: 'account', locator,
+                        continuation: operation.digest, challenge: { ...challenge, expectedAccountId: accountId },
+                    })),
+                    possessionSignature: await sign(nextSeed, createAccountRecoveryRotationPossessionSigningInputV1(facts)),
+                });
+                expect(committed.statusCode, committed.body).toBe(200);
+                expect(committed.json()).toMatchObject({ status: 'rotated', brokerSignerChange: { status: 'undelivered' } });
+                const readAccount = () => db.account.findUniqueOrThrow({ where: { id: accountId },
+                    select: { brokerSignerChange: true, pqSigningPublicKey: true } });
+                expect((await readAccount()).brokerSignerChange).toEqual([signerChange]);
+                expect((await storage.database.query("SELECT target->'statement' AS statement FROM broker_credential_binding WHERE target->>'kind' = 'signerChange'")).rows)
+                    .toEqual([{ statement: signerChange.statement }]);
+
+                const pendingUrl = saveHome('pending-signer-change.sqlite');
+                const newToken = await auth.createToken(accountId, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' });
+                const submit = async (accountToken = newToken, replaceExisting = false) => {
+                    const nextHeader = { ...entryHeader, entryId: randomUUID(), ownerSigningPublicKey: nextKey,
+                        ...(replaceExisting ? { replaces: entryDigest } : { ref: { savedSecret: randomUUID(), revision: 1 } }) };
+                    const secret = await sealBrokerEntrySecret(key, createBrokerEntrySealContextV1(nextHeader, key.keyId), 'replacement-fixture');
+                    const nextEntry = { ...nextHeader, sealedSecretDigest: computeBrokerSealedSecretDigestV1(secret) };
+                    return app.inject({ method: 'POST', url: HOME_BROKER_ENTRIES_PATH_V1, headers: { authorization: `Bearer ${accountToken}` },
+                        payload: { entry: nextEntry, sealedSecret: secret, signature: await sign(nextSeed, createBrokerEntrySigningInputV1(nextEntry)) } });
+                };
+                loseChangeReply = false;
+                const current = await submit();
+                expect(current.statusCode, current.body).toBe(201);
+                expect((await readAccount()).brokerSignerChange).toBeNull();
+
+                const restored = await createBrokerTestDatabase(beforeRotation);
+                const restoredBroker = await createPrivateDeploymentBroker({
+                    ...settings, databaseUrl: restored.url, restoredAt: signerChange.statement.issuedAt,
+                });
+                const originalUrl = process.env.DATABASE_URL;
+                if (!originalUrl) throw new Error('Expected the Home database URL');
+                const useHome = async (databaseUrl: string) => {
+                    await shutdownDbClient();
+                    process.env.DATABASE_URL = databaseUrl;
+                    await initDbSqlite();
+                };
+                try {
+                    await useHome(beforeRotationUrl);
+                    expect(toWire((await readAccount()).pqSigningPublicKey!)).toBe(enrollment.mlDsa65Pk);
+                    const oldEntry = { ...entryHeader, entryId: randomUUID(), replaces: entryDigest };
+                    const oldSecret = await sealBrokerEntrySecret(key, createBrokerEntrySealContextV1(oldEntry, key.keyId), 'old-fixture');
+                    const oldInput = { ...oldEntry, sealedSecretDigest: computeBrokerSealedSecretDigestV1(oldSecret) };
+                    const homeOnly = await app.inject({ method: 'POST', url: HOME_BROKER_ENTRIES_PATH_V1, headers, payload: {
+                        entry: oldInput, sealedSecret: oldSecret, signature: await sign(oldSeed, createBrokerEntrySigningInputV1(oldInput)),
+                    } });
+                    expect(homeOnly.statusCode, homeOnly.body).toBe(403);
+                    expect(homeOnly.json()).toMatchObject({ errorCode: 'broker_operation_unavailable' });
+
+                    await useHome(originalUrl);
+                    destination = restoredBroker;
+                    const brokerOnly = await submit(newToken, true);
+                    expect(brokerOnly.statusCode, brokerOnly.body).toBe(403);
+                    expect(brokerOnly.json()).toMatchObject({ ok: false });
+                    expect(toWire((await readAccount()).pqSigningPublicKey!)).toBe(nextKey);
+
+                    await useHome(pendingUrl);
+                    expect((await readAccount()).brokerSignerChange).toEqual([signerChange]);
+                    const restoredToken = await auth.createToken(accountId, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' });
+                    const refused = await submit(restoredToken);
+                    expect(refused.statusCode, refused.body).toBe(403);
+                    expect(refused.json()).toMatchObject({ errorCode: 'broker_signer_unavailable' });
+                    const afterRefusal = await readAccount();
+                    expect(toWire(afterRefusal.pqSigningPublicKey!)).toBe(nextKey);
+                    expect(afterRefusal.brokerSignerChange).toBeNull();
+                } finally {
+                    await useHome(originalUrl);
+                    await restoredBroker.close();
+                    await restored.close();
+                }
+            }, { authentication: 'real' });
+        } finally {
+            relay.mockRestore();
+            await broker.close();
+            await storage.close();
+        }
+    }, 120_000);
 
     it('keeps serving the recovery history to its own person after the Account turns encryption off', async () => {
         const rotated = await createRotatedE2eeAccount();

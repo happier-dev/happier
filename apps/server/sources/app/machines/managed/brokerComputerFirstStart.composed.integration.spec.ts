@@ -10,6 +10,10 @@ import { request as requestHttp, type IncomingMessage } from 'node:http';
 import { PRIVATE_WEBHOOK_VERIFICATION_PATH_V1 } from '@happier-dev/protocol/plugins/webhooks/privateWebhookBrokerV1';
 import { createServer } from 'node:https';
 import type { LookupFunction } from 'node:net';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+
+import { renderPrismaCompatibleSqliteDatabaseUrl } from '@happier-dev/cli-common/firstPartyRuntime/server';
 import { Readable } from 'node:stream';
 import { getCACertificates, setDefaultCACertificates } from 'node:tls';
 import Fastify, { type FastifyInstance } from 'fastify';
@@ -133,7 +137,7 @@ import { areHostedSandboxHoursUsedUpInTx, readSandboxWalletInTx, recordSandboxCr
 import { sweepHomeBrokerRentalLeases } from '@/app/deployments/privateBroker/homeBrokerRentalLifecycle';
 import { destroyHostedPresetMachine } from './hostedMachineCleanup';
 import { readBrokerComputersOfEndedRuns, startHostedPresetWorker } from '@/app/workers/hostedPresetWorker';
-import { db } from '@/storage/db';
+import { db, initDbSqlite, shutdownDbClient } from '@/storage/db';
 import { inReadSnapshot, inTx } from '@/storage/inTx';
 import { WORKFLOW_TRIGGER_ADD_ACTION_ID, WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID } from '@happier-dev/protocol/actions/workflowTriggerActionIds';
 import { API_TOKEN_FULL_GRANT_V1, ApiTokenGrantV1Schema } from '@happier-dev/protocol/auth/apiTokenGrant';
@@ -212,16 +216,30 @@ async function startHttpsTestTransport(app: Pick<FastifyInstance, 'listen' | 'se
     const previousCas = getCACertificates('default');
     setDefaultCACertificates([...previousCas, ca]);
     cleanups.push(() => setDefaultCACertificates(previousCas));
-    const proxy = createServer({ cert, key }, (request, response) => {
-        if (!request.url) { response.destroy(); return; }
-        if (dropRequest?.(request.url)) {
+    const proxy = createServer({ cert, key }, async (request, response) => {
+        const path = request.url;
+        if (!path) { response.destroy(); return; }
+        let body: Buffer | undefined;
+        let standingLookup = false;
+        if (path === BROKER_RENTAL_HOME_PATH_V1 && (dropRequest || dropAnswer)) {
+            try {
+                const chunks: Buffer[] = [];
+                for await (const chunk of request) chunks.push(chunk);
+                body = Buffer.concat(chunks);
+                standingLookup = JSON.parse(body.toString()).managedIds?.length === 0;
+            } catch {
+                response.destroy();
+                return;
+            }
+        }
+        if (!standingLookup && dropRequest?.(path)) {
             request.resume();
             response.writeHead(502, { 'content-type': 'application/json' });
             response.end('{}');
             return;
         }
-        const upstream = requestHttp(new URL(request.url, upstreamOrigin), { method: request.method, headers: request.headers }, async incoming => {
-            if (await dropAnswer?.(request.url!, incoming.statusCode ?? 503)) {
+        const upstream = requestHttp(new URL(path, upstreamOrigin), { method: request.method, headers: request.headers }, async incoming => {
+            if (!standingLookup && await dropAnswer?.(path, incoming.statusCode ?? 503)) {
                 incoming.resume();
                 response.writeHead(502, { 'content-type': 'application/json' });
                 response.end('{}');
@@ -232,7 +250,8 @@ async function startHttpsTestTransport(app: Pick<FastifyInstance, 'listen' | 'se
             incoming.pipe(response);
         });
         upstream.on('error', () => response.destroy());
-        request.pipe(upstream);
+        if (body) upstream.end(body);
+        else request.pipe(upstream);
     });
     proxy.listen(0, '127.0.0.1');
     await once(proxy, 'listening');
@@ -276,7 +295,7 @@ describe('a Broker-made computer\'s first start', () => {
         contentRoot: Uint8Array;
         /** The daemon takes its Run. Reaching the coordinator is the first step starting. */
         run(): Promise<Readonly<{ directory?: unknown; result: unknown; accounts?: unknown }>>;
-    }>) => Promise<void>, stepAccounts: readonly QualifiedConnectedAccountRef[] = [], mode: 'legacy' | 'event' | 'schedule' | 'schedule-delete' | 'schedule-spending-skip' | 'manual' | 'manual-renew' | 'manual-input-wake' | 'manual-gone-running' | 'manual-gone-parked' | 'manual-start-interrupted' | 'manual-pending-deadline' | 'manual-pending-pause-reply' | 'manual-pending-unused' | 'manual-chosen-stop' | 'manual-idle-stop' | 'manual-delete' | 'manual-long' | 'manual-early' | 'manual-lost' | 'manual-lost-computer' | 'manual-lost-computer-expired' | 'manual-lost-computer-canceled' | 'manual-refused' | 'manual-ordinary' | 'manual-wake-absent' | 'manual-wake-unconfirmed' | 'manual-wake-interrupted' | 'manual-review-wake-reply' | 'manual-expired-wake-reply' | 'manual-review-stale-stop' | 'manual-review-start-reply' | 'manual-review-fallback' | 'manual-review-provider-archived-get' | 'manual-terms' | 'manual-ssh-restart' | 'manual-provider-refusal' | 'manual-cancel-bound' | 'manual-early-lost-pause' | 'schedule-hours' | 'schedule-spend' = 'legacy', accountMode: 'e2ee' | 'plain' = 'e2ee', interruptRunNow: boolean | 'refused-start' = false) {
+    }>) => Promise<void>, stepAccounts: readonly QualifiedConnectedAccountRef[] = [], mode: 'legacy' | 'event' | 'schedule' | 'schedule-delete' | 'schedule-spending-skip' | 'manual' | 'manual-renew' | 'manual-input-wake' | 'manual-gone-running' | 'manual-gone-parked' | 'manual-start-interrupted' | 'manual-pending-deadline' | 'manual-pending-pause-reply' | 'manual-pending-unused' | 'manual-chosen-stop' | 'manual-idle-stop' | 'manual-delete' | 'manual-long' | 'manual-early' | 'manual-restored-home' | 'manual-lost' | 'manual-lost-computer' | 'manual-lost-computer-expired' | 'manual-lost-computer-canceled' | 'manual-refused' | 'manual-ordinary' | 'manual-wake-absent' | 'manual-wake-unconfirmed' | 'manual-wake-interrupted' | 'manual-review-wake-reply' | 'manual-expired-wake-reply' | 'manual-review-stale-stop' | 'manual-review-start-reply' | 'manual-review-fallback' | 'manual-review-provider-archived-get' | 'manual-terms' | 'manual-ssh-restart' | 'manual-provider-refusal' | 'manual-cancel-bound' | 'manual-early-lost-pause' | 'schedule-hours' | 'schedule-spend' = 'legacy', accountMode: 'e2ee' | 'plain' = 'e2ee', interruptRunNow: boolean | 'refused-start' = false) {
         await withConfiguredDaemonTestHome({ prefix: 'happier-broker-creation-setup-guest-' }, async () => {
             const homeId = `srv_${'r'.repeat(32)}`;
             const harness = await createLightSqliteHarness({
@@ -1059,11 +1078,21 @@ describe('a Broker-made computer\'s first start', () => {
                     const balanceBeforeStart = lostComputer ? await readWalletBalance() : undefined;
                     const isChosenStop = mode === 'manual-pending-deadline' || mode === 'manual-pending-pause-reply' || mode === 'manual-review-provider-archived-get';
                     const chosenStop = isChosenStop ? Date.now() + 45 * 60_000 : undefined;
+                    const snapshot = mode === 'manual-restored-home' ? join(harness.baseDir, 'home-snapshot.sqlite') : undefined;
+                    const snapshotBalance = snapshot ? await readWalletBalance() : undefined;
+                    if (snapshot) {
+                        const source = new DatabaseSync(harness.dbPath);
+                        try {
+                            source.prepare('VACUUM INTO ?').run(snapshot);
+                        } finally {
+                            source.close();
+                        }
+                    }
                     let signedEnd: number | undefined;
                     let pressedManagedId: string;
                     try {
                         const { prepareUiBrokerRentalStart } = await import('../../../../../ui/sources/sync/api/machines/brokerRentalAccountStart');
-                        const requestedRun = mode === 'manual-delete' || mode === 'manual-long' || mode === 'manual-early' || mode === 'manual-early-lost-pause' || mode === 'manual-lost';
+                        const requestedRun = mode === 'manual-delete' || mode === 'manual-long' || mode === 'manual-early' || mode === 'manual-early-lost-pause' || mode === 'manual-restored-home' || mode === 'manual-lost';
                         const job = requestedRun || mode === 'manual-provider-refusal' ? await prepareUiBrokerRentalStart({ account: firstAccount, operationId: requestId, funding,
                             ...(requestedRun ? { retention: { kind: 'run', endsAt: Date.now() + 7_200_000 } as const } : {}) }) : null;
                         const start = job && BrokerRentalStartV1Schema.parse(job.input);
@@ -1210,6 +1239,27 @@ describe('a Broker-made computer\'s first start', () => {
                     } finally {
                         firstAccount.dispose();
                         await first.dispose();
+                    }
+
+                    if (snapshot) {
+                        if (signedEnd === undefined) throw new Error('Expected the signed end of the rental');
+                        expect(await currentHolds()).toBe(1);
+                        expect(providerResourceIds()).toHaveLength(1);
+                        await shutdownDbClient();
+                        vi.stubEnv('DATABASE_URL', renderPrismaCompatibleSqliteDatabaseUrl({ dbPath: snapshot, platform: process.platform }));
+                        await initDbSqlite();
+                        expect(await currentHolds()).toBe(0);
+                        expect(await db.managedMachine.findUnique({ where: { id: pressedManagedId } })).toBeNull();
+                        expect(await readWalletBalance()).toBe(snapshotBalance);
+                        advance(signedEnd + 1);
+                        expect(await sweep()).toEqual([]);
+                        expect(providerResourceIds()).toEqual([]);
+                        const calls = readProviderCalls();
+                        expect(await sweep()).toEqual([]);
+                        expect(readProviderCalls()).toBe(calls);
+                        expect(await currentHolds()).toBe(0);
+                        expect(await readWalletBalance()).toBe(snapshotBalance);
+                        return;
                     }
 
                     if (isChosenStop || mode === 'manual-pending-unused' || mode === 'manual') {
@@ -2015,6 +2065,8 @@ describe('a Broker-made computer\'s first start', () => {
                             expect(readNativeState(pressedManagedId)).toBe('ready');
                             expect(Date.now()).toBeLessThan(deleteAt);
                             expect(await press(MANAGED_DELETE_ACTION_ID_V1, 'delete')).toMatchObject({ ok: true });
+                            // Bring the frozen Home clock forward to the time already seen by the Broker.
+                            advance(Date.now());
                             expect(await sweep()).toEqual([]);
                             expect([await currentHolds(), providerResourceIds().length]).toEqual([0, 0]);
                         } else if (mode === 'manual-early' || mode === 'manual-early-lost-pause') {
@@ -2533,8 +2585,11 @@ describe('a Broker-made computer\'s first start', () => {
                 if (!scheduled) {
                     vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN', 'https://private-broker.test');
                     vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN', 'worker-submit-token');
-                    vi.stubGlobal('fetch', async (_url: URL, init: RequestInit) => {
+                    vi.stubGlobal('fetch', async (url: URL, init: RequestInit) => {
                         const body = JSON.parse(String(init.body));
+                        if (url.pathname === BROKER_RENTAL_HOME_PATH_V1 && body.command === 'due' && body.managedIds.length === 0) {
+                            return Response.json({ ok: true, result: { standingManagedIds: [] } });
+                        }
                         if (body.operation === 'managed.provision') return Response.json(receipt);
                         await db.machine.updateMany({ where: { accountId }, data: { active: true, lastActiveAt: new Date() } });
                         return Response.json({ state: 'completed' });
@@ -2881,6 +2936,10 @@ describe('a Broker-made computer\'s first start', () => {
             await onBrokerGuest(async guest => { await guest.run(); }, [], mode);
         }, 120_000,
     );
+
+    it('ends a rental from the Broker when the restored Home has no lease for it', async () => {
+        await onBrokerGuest(async () => {}, [], 'manual-restored-home');
+    }, 120_000);
 
     it('pauses a finished manual rental Run and displays its signed deletion date until cleanup', async () => {
         await onBrokerGuest(async () => {}, [], 'manual-early');

@@ -116,7 +116,7 @@ export function createBrokerRentalAdministration(store: Store, settings: BrokerR
         fetch: Invocation['fetch'], signal: AbortSignal) {
         const versions = await listBrokerRentalEntryVersions(store.pool, header);
         // New terms apply to later Starts. A standing rental keeps its own recorded choices and needs the key that still reaches it.
-        const rentals = await listStandingBrokerRentals(store.pool, versions.map(row => row.entry_digest));
+        const rentals = await listStandingBrokerRentals(store.pool, { entryDigests: versions.map(row => row.entry_digest) });
         const proven = new Set<string>();
         const unanswered = new Set<string>();
         for (const { entry_digest, provider, native_result } of rentals) {

@@ -35,7 +35,8 @@ import { admitBrokerAccount, inBrokerTransaction, isBrokerAccountClosed } from '
 import { admitBrokerPress } from './privateBrokerJobs';
 import { admitPrivateBrokerRentalPerson } from './privateBrokerPermissions';
 import {
-    abandonBrokerRentalEntry, confirmBrokerRentalGone, confirmBrokerRentalNeverOrdered, deriveBrokerRentalAttemptId, listBrokerRentalEntryVersions, listUnconfirmedBrokerRentalEntry, readAccountBrokerRentals,
+    abandonBrokerRentalEntry, confirmBrokerRentalGone, confirmBrokerRentalNeverOrdered, deriveBrokerRentalAttemptId,
+    listBrokerRentalEntryVersions, listStandingBrokerRentals, listUnconfirmedBrokerRentalEntry, readAccountBrokerRentals,
     readBrokerRentals, recordBrokerRentalNative, type BrokerRentalRow,
 } from './privateBrokerRentalStore';
 import {
@@ -355,6 +356,10 @@ export function createBrokerRentalControl(store: Store, settings: BrokerRentalSe
             const parsed = BrokerRentalHomeControlV1Schema.safeParse(request.body);
             if (!parsed.success || parsed.data.homeId !== settings.authenticatedHome(request)) return reply.code(403).send(brokerUnavailable());
             const { homeId, managedIds, ...control } = parsed.data;
+            if (managedIds.length === 0) {
+                const standing = await listStandingBrokerRentals(store.pool, { homeId });
+                return { ok: true, result: { standingManagedIds: standing.map(row => row.managed_id) } };
+            }
             const result = await homeControl(homeId, managedIds, control, createRequestAbortSignal(reply));
             return reply.code(result.ok ? 200 : 409).send(result);
         });

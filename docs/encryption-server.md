@@ -154,9 +154,16 @@ signed requests using a submission token. The broker executes enrolled Vercel
 inspections, deployments and rollbacks, starts cloud computers, and runs
 scheduled SQL and native analytics Data Views.
 
-Run exactly one private service: running work and sign-in renewal are guarded
-inside one process. When you update it, stop the old process before you start
+Run exactly one private service. It coordinates running work and sign-in renewal
+within its process. When you update it, stop the old process before you start
 the new one.
+
+Home can hold back a signed request or withdrawal and report a result it has not
+verified. Confirm an unacknowledged withdrawal at the provider. When a social
+provider fetches a picture from a URL, Home supplies that delivery URL outside the
+signed post input. The provider can receive a different picture from the one
+reviewed in the App. For media the Broker uploads itself, it verifies the bytes
+against the digest in the signed input.
 
 For SSH repair, the Broker derives the login key with the existing rental
 receipt seed. The derivation is scoped to the Broker, Home, owner Account, and
@@ -279,7 +286,9 @@ the provider. The App says so when the person removes such an account.
    ignores a pin with only some of them. Set the pin as
    `HAPPIER_CLOUD_BROKER_PIN_JSON` when you build the native app and on the Broker.
    The iOS, Android and packaged Tauri desktop apps read it from the installed
-   build, never from an update.
+   build. Compare the public pin in the built App with the deployment values
+   before installing it. Authenticated signing tests need an App that can access
+   its protected storage.
    On desktop the plain Account's signing seed lies in the OS-protected storage. Its
    commands are allowed only for the bundled app: adding a remote address to
    `apps/ui/src-tauri/capabilities/default.json` would open the seeds to that address.
@@ -303,9 +312,14 @@ the provider. The App says so when the person removes such an account.
    HAPPIER_CLOUD_BROKER_PIN_JSON=<the pin on one line>
    ```
 
-   - The IDs, the proof lifetime and both callback addresses match the pin. Without
-     the proof lifetime, the Broker doesn't serve sign-ins, schedules or cloud
-     computers. Keep the clocks of the Broker and the apps synchronized.
+   - Match the IDs, proof lifetime and callback URLs to the pin. The lifetime is
+     the maximum duration of the relevant signed proofs, in milliseconds. Use a
+     positive integer and keep the Broker and App clocks synchronized. Set both
+     callback URLs with the lifetime to enable the configured OAuth apps.
+   - Register the Broker's HTTPS callback with the OAuth provider. The Broker
+     handles that callback and redirects the browser to the App callback. Serve
+     that second URL from the App's web origin. The Home submits signed requests
+     over its private Broker origin from step 8.
    - `RUN_MIGRATIONS=0` keeps the image from preparing a Home database here.
    - To offer sign-ins with the operator's own Google Search Console, Slack or
      Discord app, set that app's credentials on the Broker too.
@@ -363,8 +377,10 @@ the provider. The App says so when the person removes such an account.
 
    The origin is HTTPS without a path or trailing slash. Without the custody setting,
    a self-hosted Home's new deployments use a key the person allowed the Home to use.
-   Afterwards read `/v1/features` again and check that the ID and address still match
-   the pin.
+   After restarting, check `capabilities.serverRelease.version` in
+   `GET /v1/features` against the intended release and compare the Home ID and
+   canonical address with the pin. Verify the running service's deployment
+   configuration has the private Broker origin from this step.
 9. **Check it from the Home's host.** The first request must return 403, the second
    200 with the pin's `brokerId`, `keyId` and `publicKey`. Keep the token out of the
    command line:
@@ -378,8 +394,18 @@ the provider. The App says so when the person removes such an account.
    ```
 
    With a private authority, add `--cacert`. Then connect an account in an installed
-   app that carries the pin. Restart the Broker and the Home one after the other and
-   repeat both checks.
+   app that carries the pin. Restart the Broker and Home separately. After each
+   restart, repeat the token check and submit a fresh signed request through Home.
+
+#### Upgrade Happier Cloud to use the private Broker
+
+1. Configure the private Broker and verify its Home-bound submission token,
+   wrapping key and rental receipt public key.
+2. Release the installed App with the verified Cloud pin. Test a provider sign-in
+   and a signed operation from that App against the deployed Broker.
+3. Deploy the Home Server that requires Broker custody after the pinned App is
+   available. Repeat the smoke checks from step 9 and verify that Cloud refuses
+   readable credential writes when the private Broker is unavailable.
 
 #### Let the Broker make cloud computers
 
@@ -530,27 +556,35 @@ reviewed Source and pinned repository to match the package.
 
 #### Recover from Strongbox
 
-1. Record each broker key ID and private seed in the operator-controlled offline
-   Strongbox vault. Store the database backups under separate access controls.
-   Keep the broker key material out of Home, its deployment configuration, and
-   its backups.
-2. Restore the broker database into an isolated recovery environment. Retrieve
-   the matching seed from Strongbox and mount it with read access limited to the
-   broker service identity. Verify the derived public key against the enrollment
-   record before accepting requests. Restore table ownership to the Broker
-   login or its owning role. Before starting the restored Broker, set
-   `HAPPIER_PRIVATE_DEPLOYMENT_BROKER_RESTORED_AT` on the Broker worker to the
-   time of the restore in Unix epoch milliseconds. On startup the Broker brings
-   an older store up to the current schema in place, keeping saved credentials,
-   forms, and operation results. Restart with the same schema rights and verify
-   the restored data before accepting traffic.
-3. Run a synthetic enrolled inspection and replay its signed operation. Confirm
-   that restoration preserves the binding and recorded settlement. Quarantine
-   any restored credential whose operation history could have been lost. The
-   operator must reconcile potentially consumed operations before resuming it.
-4. Distribute the replacement public key through the enrollment channel and
-   re-enroll protected credentials under the replacement key. Encrypted Workflows
-   that make cloud computers stay sealed to the old key until they are saved again.
+For a Home-only restore, keep the current Broker and its existing restore cutoff.
+Check the outstanding rentals and withdrawals before bringing Home back into service.
+
+1. **Set `HAPPIER_PRIVATE_DEPLOYMENT_BROKER_RESTORED_AT` first.** Keep traffic to the
+   restored Broker closed. Put the time of this restore in Unix epoch milliseconds
+   in the Broker worker's environment before starting it. Keep the same value on
+   subsequent restarts of this restored store. Existing signed approvals and
+   permissions must have been issued after that cutoff and the allowed clock skew
+   to pass the restore check.
+2. Restore the database in isolation. Retrieve the matching wrapping and rental
+   receipt seeds from the operator's offline Strongbox vault. Store the database
+   backups separately. Mount the seeds for the Broker service identity and compare
+   their public keys with the enrollment records. Restore table ownership to the
+   Broker role so startup can update its schema in place.
+3. Before allowing effects, reconcile credential withdrawals, sign-in renewals,
+   signer changes, uncertain provider operations and rented computers with records
+   that survived the restore and with the providers. Revoke withdrawn or superseded
+   credentials at the provider if the restored store predates their withdrawal or
+   key change. Ask the Account holder to reconnect under their current key where
+   necessary and approve standing permissions again. Keep the previous approvals
+   off even if the Home shows them as active. Check provider settlement before
+   authorizing any replacement operation. A backup can omit both the record of an
+   effect and the credential or signer change that followed it.
+4. Before reopening traffic, verify that an enrolled synthetic operation signed
+   before the restore is refused and that a fresh signed inspection through Home
+   succeeds after the cutoff and allowed clock skew.
+5. If rotating the wrapping key, distribute its replacement through enrollment
+   and re-enroll protected credentials. Encrypted Workflows that make cloud
+   computers stay sealed to the old key until they are saved again.
    Keep it readable by the worker with `HAPPIER_PRIVATE_DEPLOYMENT_BROKER_PREVIOUS_KEYS`,
    space-separated `keyId=/path/to/seed` entries, as long as such Workflows exist. On a
    self-hosted Home a new key turns each person's Allow off at their next save, so tell

@@ -42,6 +42,7 @@ import { readCurrentAccountResourceRecipientsInTx } from "@/app/encryption/accou
 import { sealAccountRecipientDataKey } from "@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1";
 import { savedSecretMaterialsPredecessorReadV1 } from "@happier-dev/protocol/account/settings/savedSecretCatalogV1";
 import { registerRemoteHostCatalogRoutes } from "@/app/account/remoteHosts/registerRemoteHostCatalogRoutes";
+import { registerQualifiedConnectedAccountCredentialRoutesV4 } from '@/app/api/routes/connect/qualifiedConnectedAccounts/registerQualifiedConnectedAccountCredentialRoutesV4';
 import { registerSavedSecretResourceRoutes } from "./registerSavedSecretResourceRoutes";
 import { registerAccountEncryptionRoutes } from "./registerAccountEncryptionRoutes";
 import { registerAccountSettingsRoutes } from "./registerAccountSettingsRoutes";
@@ -724,11 +725,25 @@ describe("Saved Secret material route (SQLite integration)", () => {
     });
 
     it.each(['https://home.example.test', 'https://api.happier.dev', 'https://api-alpha.happier.dev'])(
-        'admits a Home-managed key only in its supported custody at %s', async url => {
-            harness.resetEnv({ HAPPIER_CANONICAL_SERVER_URL: url });
+        'writes Home-managed credentials only in supported custody at %s', async url => {
+            const localUrl = 'https://home.example.test';
+            const configureHome = (origin: string) => harness.resetEnv({
+                HAPPIER_CANONICAL_SERVER_URL: origin,
+                HAPPIER_DEPLOYMENT_CREDENTIAL_CUSTODY: undefined,
+                HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN: undefined,
+                HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
+            });
+            configureHome(url);
             const app = createAuthenticatedTestApp();
             registerSavedSecretResourceRoutes(app);
             registerRemoteHostCatalogRoutes(app);
+            registerQualifiedConnectedAccountCredentialRoutesV4(app);
+            const ownHome = url === localUrl;
+            const refusal = 'broker_operation_unavailable';
+            const ref = {
+                service: { pluginId: 'example.connected-accounts', localId: 'novel-service' },
+                accountId: 'provider/account',
+            };
             const resource = (writer: string) => ({
                 resourceId: `resource_plain_custody_${writer}`, displayName: 'Test key', kind: 'password', encryptionMode: 'plain',
                 storedContent: { t: 'plain', v: { v: 1, name: 'Test key', kind: 'password', value: 'synthetic-key' } },
@@ -760,8 +775,6 @@ describe("Saved Secret material route (SQLite integration)", () => {
                     const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
                     const headers = { 'x-test-user-id': owner.id };
                     const response = await app.inject({ method: 'POST', url: path, headers, payload });
-                    const ownHome = url === 'https://home.example.test';
-                    const refusal = 'broker_operation_unavailable';
                     if (name === 'remote') {
                         expect.soft([response.statusCode, response.json()], name).toMatchObject(ownHome
                             ? [200, { status: 'updated' }] : [200, { status: 'references-invalid', reason: refusal }]);
@@ -770,7 +783,7 @@ describe("Saved Secret material route (SQLite integration)", () => {
                     } else if (ownHome) {
                         expect.soft(response.statusCode, `${name}: ${response.body}`).toBe(200);
                     } else {
-                        expect.soft([response.statusCode, response.json()], name).toEqual([503, { error: refusal }]);
+                        expect.soft([response.statusCode, response.json()], name).toMatchObject([503, { error: refusal }]);
                     }
                     const rows = await db.savedSecretResource.findMany({ where: { ownerAccountId: owner.id }, select: { id: true } });
                     expect.soft(rows.map(row => row.id), name).toEqual(ownHome ? [resource(name).resourceId] : []);
@@ -779,6 +792,37 @@ describe("Saved Secret material route (SQLite integration)", () => {
                         expect.soft(account.settingsVersion, name).toBe(ownHome ? 1 : 0);
                     }
                 }
+                const connectedOwner = await db.account.create({ data: { encryptionMode: 'plain' } });
+                const headers = { 'x-test-user-id': connectedOwner.id };
+                const connect = () => app.inject({
+                    method: 'POST', url: '/v4/connect/qualified/credential', headers, payload: {
+                        ref, authenticationModeId: 'api-key', expectedCredentialRevision: null,
+                        content: { t: 'plain', v: { token: 'test-credential' } }, metadata: { scopes: [] },
+                    },
+                });
+                let existing = await connect();
+                expect(existing.statusCode, existing.body).toBe(ownHome ? 200 : 503);
+                if (!ownHome) expect(existing.json()).toEqual({ error: refusal });
+                expect(await db.serviceAccountToken.count({ where: { accountId: connectedOwner.id } })).toBe(ownHome ? 1 : 0);
+
+                // Start with a retained credential for the configuration writer.
+                if (!ownHome) {
+                    configureHome(localUrl);
+                    existing = await connect();
+                    expect(existing.statusCode, existing.body).toBe(200);
+                    configureHome(url);
+                }
+                const configured = await app.inject({
+                    method: 'PATCH', url: '/v4/connect/qualified/configuration', headers, payload: {
+                        target: { kind: 'account', ref }, expectedCredentialRevision: existing.json().credentialRevision,
+                        expectedConfigurationRevision: null,
+                        replacementContentEnvelope: { t: 'plain', v: { values: {}, secretRefs: {}, secretValues: { apiKey: 'configuration-key' } } },
+                    },
+                });
+                expect(configured.statusCode, configured.body).toBe(ownHome ? 200 : 503);
+                if (!ownHome) expect(configured.json()).toEqual({ error: refusal });
+                const updated = await db.serviceAccountToken.findFirstOrThrow({ where: { accountId: connectedOwner.id } });
+                expect(updated.configurationRevision).toEqual(ownHome ? expect.any(String) : null);
             } finally { await app.close(); }
         },
     );
@@ -818,7 +862,9 @@ describe("Saved Secret material route (SQLite integration)", () => {
             const before = await readColumn();
             const allowed = await save(1, { storedContent: seal(true) });
             if (url !== 'https://home.example.test') {
-                expect.soft([allowed.statusCode, allowed.json()]).toEqual([503, { error: 'broker_operation_unavailable' }]);
+                expect.soft([allowed.statusCode, allowed.json()]).toEqual([503, {
+                    error: 'broker_operation_unavailable', details: { reason: 'saved_secret_requires_encryption' },
+                }]);
                 expect(await readColumn()).toBe(before);
                 expect(await readPin()).toMatchObject({ ok: false });
                 return;

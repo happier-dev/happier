@@ -8,6 +8,7 @@ import {
     BrokerEventPermissionV1Schema,
     BrokerEventWorkflowTriggerV1Schema,
     HOME_BROKER_PERMISSIONS_PATH_V1,
+    HOME_BROKER_WITHDRAW_PERMISSION_PATH_V1,
     computeBrokerPermissionDelegateDigestV1,
     computeBrokerPermissionDigestV1,
     createBrokerPermissionDelegateContextV1,
@@ -19,6 +20,9 @@ import { WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/a
 import { DEPLOYMENT_DEPLOY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/actionInputApprovalDigestV1';
 import { randomBytes, randomUUID } from 'node:crypto';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { renderPrismaCompatibleSqliteDatabaseUrl } from '@happier-dev/cli-common/firstPartyRuntime/server';
 import { Pool } from 'pg';
 import {
     BROKER_ENTRIES_PATH_V1,
@@ -34,6 +38,7 @@ import {
 } from '@happier-dev/protocol/broker/brokerJobV1';
 import {
     BrokerWebhookEventResultV1Schema,
+    BrokerWebhookVerificationResultV1Schema,
     BrokerWebhookEventSubmissionV1Schema,
     PRIVATE_WEBHOOK_VERIFICATION_PATH_V1,
 } from '@happier-dev/protocol/plugins/webhooks/privateWebhookBrokerV1';
@@ -50,7 +55,7 @@ import { createHmac } from "node:crypto";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { registerPluginWebhookIngressRoute } from "@/app/api/routes/plugins/webhooks/registerPluginWebhookIngressRoute";
 import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
-import { db } from "@/storage/db";
+import { db, initDbSqlite, shutdownDbClient } from "@/storage/db";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { createPluginWebhookDeliveryIdentityDigestV1 } from "./deliveryIdentity";
 import { rotatePluginWebhookCredentialV1 } from "./credentialStore";
@@ -136,7 +141,7 @@ describe("Broker webhook delivery through the App and Home", () => {
 
     it.each([
         { name: 'ignores pushes to both branches when enrollment fails after a branch edit', variant: 'edited' },
-        { name: 'accepts a signed push once after admission succeeds and ignores withdrawn or unmatched pushes', variant: 'single' },
+        { name: 'deploys a signed push once and keeps its verifier working after either restore', variant: 'single' },
         { name: 'accepts a signed push and returns the later workflow trigger after a deployment entry is refused', variant: 'withdrawn' },
         { name: 'admits another deployment before returning a store failure and only invokes the missing deployment on retry', variant: 'transient' },
         { name: 'returns healthy shared GitHub admissions with a retry response and ignores a withdrawn sibling key', variant: 'shared' },
@@ -180,6 +185,8 @@ describe("Broker webhook delivery through the App and Home", () => {
         vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN', submitToken);
         const env = { ...process.env, HAPPIER_FEATURE_PLUGINS__ENABLED: '1', HAPPIER_FEATURE_PLUGINS_WEBHOOKS__ENABLED: '1' };
         let brokerResponseBody = '';
+        let restored: Awaited<ReturnType<typeof createBrokerTestDatabase>> | undefined;
+        let restoredBroker: Awaited<ReturnType<typeof createPrivateDeploymentBroker>> | undefined;
         let refusePermissionEnrollment = false;
         const relay = vi.spyOn(globalThis, 'fetch').mockImplementation(async (target, init) => {
             const url = new URL(String(target));
@@ -188,7 +195,7 @@ describe("Broker webhook delivery through the App and Home", () => {
             if (refusePermissionEnrollment && url.pathname === BROKER_PERMISSIONS_PATH_V1) {
                 return new Response(null, { status: 503 });
             }
-            const response = await broker.app.inject({ method: 'POST', url: url.pathname,
+            const response = await (restoredBroker ?? broker).app.inject({ method: 'POST', url: url.pathname,
                 headers: Object.fromEntries(new Headers(init?.headers)), payload: String(init?.body) });
             brokerResponseBody = response.body;
             return new Response(response.body, { status: response.statusCode });
@@ -497,6 +504,22 @@ describe("Broker webhook delivery through the App and Home", () => {
             expect((await storage.database.query('SELECT operation_id FROM broker_operation')).rows).toHaveLength(0);
             expect(refused.statusCode, refused.body).toBe(503);
 
+            if (!harness || !process.env.DATABASE_URL) throw new Error('Expected the Home database');
+            const liveHomeUrl = process.env.DATABASE_URL;
+            const beforePush = join(harness.baseDir, 'home-before-push.sqlite');
+            const source = new DatabaseSync(harness.dbPath);
+            try {
+                source.prepare('VACUUM INTO ?').run(beforePush);
+            } finally {
+                source.close();
+            }
+            const restoredHomeUrl = renderPrismaCompatibleSqliteDatabaseUrl({ dbPath: beforePush, platform: process.platform });
+            const useHome = async (url: string) => {
+                await shutdownDbClient();
+                process.env.DATABASE_URL = url;
+                await initDbSqlite();
+            };
+            const beforeDeployment = await storage.database.dumpDataDir();
             relay.mockClear();
             let acknowledged: number | undefined;
             const firstResponse = send(push, deliveryId, 'push').then(response => {
@@ -533,19 +556,62 @@ describe("Broker webhook delivery through the App and Home", () => {
 
             const withdrawal = { ...permissionScope, ownerAccountId: account.id, permissionId: permission.permissionId,
                 permissionDigest: armed.json<{ permissionDigest: string }>().permissionDigest, issuedAt: Date.now() };
-            // Withdraw at the Broker so public ingress still sends the permission for admission.
-            const withdrawn = await broker.app.inject({ method: 'POST', url: BROKER_WITHDRAW_PERMISSION_PATH_V1,
-                headers: { authorization: `Bearer ${submitToken}` }, payload: {
-                    request: withdrawal, signature: await sign(createBrokerPermissionWithdrawalSigningInputV1(withdrawal)),
-                } });
+            const withdrawn = await homeSubmit(HOME_BROKER_WITHDRAW_PERMISSION_PATH_V1, {
+                webhookEndpointId: endpoint.id, request: withdrawal,
+                signature: await sign(createBrokerPermissionWithdrawalSigningInputV1(withdrawal)),
+            });
             expect(withdrawn.statusCode, withdrawn.body).toBe(200);
             fetchProvider.mockClear();
             const ignored = await send({ ...push, after: 'c'.repeat(40) }, randomUUID(), 'push');
             expect(ignored.statusCode, ignored.body).toBe(202);
             expect(fetchProvider).not.toHaveBeenCalled();
             expect((await storage.database.query('SELECT operation_id FROM broker_operation')).rows).toHaveLength(1);
+
+            const assertVerifiedWithoutDeploy = async (hasEventPermissions = true) => {
+                for (const [payload, id] of [[push, deliveryId], [{ ...push, after: 'e'.repeat(40) }, randomUUID()]] as const) {
+                    brokerResponseBody = '';
+                    const response = await send(payload, id, 'push');
+                    expect(response.statusCode, response.body).toBe(202);
+                    const result: unknown = JSON.parse(brokerResponseBody);
+                    if (hasEventPermissions) {
+                        const verified = BrokerWebhookEventResultV1Schema.parse(result);
+                        expect(verified.hostedPush ?? []).toEqual([]);
+                        expect(verified.hostedPushApprovals ?? []).toEqual([]);
+                    } else {
+                        BrokerWebhookVerificationResultV1Schema.parse(result);
+                    }
+                }
+            };
+            try {
+                // The old Home still offers the withdrawn permission to the live Broker.
+                await useHome(restoredHomeUrl);
+                await assertVerifiedWithoutDeploy();
+                expect((await storage.database.query('SELECT operation_id FROM broker_operation')).rows).toHaveLength(1);
+
+                restored = await createBrokerTestDatabase(beforeDeployment);
+                restoredBroker = await createPrivateDeploymentBroker({
+                    databaseUrl: restored.url, brokerId: scope.brokerId, key, restoredAt: withdrawal.issuedAt,
+                    proofLifetimeMs: 60_000, submissionTokens: [{ homeId: scope.homeId, token: submitToken }],
+                    fetchProvider, resolveProviderAddresses: async () => ['93.184.215.14'],
+                });
+                // Keep the original permission inside its validity window while exercising the cutoff.
+                const clock = vi.spyOn(Date, 'now').mockReturnValue(Math.max(Math.ceil(now / 1000) * 1000, now + 1));
+                try {
+                    await assertVerifiedWithoutDeploy();
+                    await useHome(liveHomeUrl);
+                    await assertVerifiedWithoutDeploy(false);
+                } finally {
+                    clock.mockRestore();
+                }
+            } finally {
+                if (process.env.DATABASE_URL !== liveHomeUrl) await useHome(liveHomeUrl);
+            }
+            expect(fetchProvider).not.toHaveBeenCalled();
+            expect((await restored.database.query('SELECT operation_id FROM broker_operation')).rows).toHaveLength(0);
         } finally {
             relay.mockRestore();
+            await restoredBroker?.close();
+            await restored?.close();
             vi.unstubAllEnvs();
             await home.close();
             await broker.close();
