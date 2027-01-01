@@ -8,19 +8,21 @@ import { WorkflowRunRevisionRecordV1Schema, type WorkflowRunRevisionRecordV1 } f
 import {
     sealWorkflowAcceptedSnapshotStoredEnvelopeV1,
     sealWorkflowCheckpointStoredEnvelopeV1,
+    sealWorkflowProgressStoredEnvelopeV1,
     serializeWorkflowStoredContentEnvelopeV1,
 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
+import { applyWorkflowInvocationFactV1, WorkflowProgressEnvelopeV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { WorkflowDefinitionV1Schema } from '@happier-dev/protocol/workflows/workflowV1';
 
 import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createWorkflowRunStepsFixture } from '@/dev/testkit/fixtures/workflowRunStepsFixture';
-import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
+import { createWorkflowInvocationIndexFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { MultiTextInput } from '@/components/ui/forms/MultiTextInput';
 import { AgentInputChipPickerPopover } from '@/components/sessions/agentInput/components/AgentInputChipPickerPopover';
-import { workflowRunRowFromSummary } from '@/sync/store/domains/workflowRuns';
+import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { getStorage } from '@/sync/domains/state/storageStore';
 import { localSettingsDefaults } from '@/sync/domains/settings/localSettings';
 import { settingsDefaults } from '@/sync/domains/settings/settings';
@@ -60,10 +62,7 @@ const definition = (tries = 2, check = 'Check every link') => WorkflowDefinition
     { kind: 'action', id: 'tell', actionId: 'notifications.notify_me', input: { message: { kind: 'literal', value: 'Release ready' } } },
 ] });
 type Answer = Readonly<{ kind: string; revision?: number }>;
-/** Somebody or the Run itself moved on: the Run's row announces its next revision. */
-const moveOn = (revision: number) => act(async () => {
-    getStorage().getState().upsertWorkflowRuns([workflowRunRowFromSummary(createWorkflowRunSummaryFixture({ id: RUN, revision, state: 'running' }))], { serverId: 'home-1', accountId: 'account-1' });
-});
+const announceRunChange = () => act(async () => publishHomeAccountChange('home-1', ['workflow-run:' + RUN]));
 type Opened = Pick<Parameters<typeof createWorkflowRunStepsFixture>[0], 'revision' | 'definition' | 'history' | 'unavailable' | 'ownerAccountId' | 'held'>;
 
 function serve(state: { run: Opened; answer?: (input: Record<string, unknown>) => Answer }) {
@@ -228,6 +227,14 @@ describe('WorkflowRunStepsEditor', () => {
         }));
         const currentness = { mode: 'plain', version: 1, contentKeyFingerprint: null } as const;
         const records: WorkflowRunRevisionRecordV1[] = [];
+        const rootRecordId = 'd87a7068-ced4-4614-a5ca-ccdec3660882';
+        let writeIndex = createWorkflowInvocationIndexFixture({
+            id: '90d50029-70fa-4a56-87cb-f5cf0969787c', runId, parentRecordId: rootRecordId, sequence: '1', lifecycle: 'pending',
+        });
+        let writeProgress = WorkflowProgressEnvelopeV1Schema.parse({
+            kind: 'happier.workflow-progress.v1', logicalInvocationRecordId: writeIndex.id,
+            invocationPath: { blockId: 'write', scope: [] }, blockKind: 'step', attempt: '0',
+        });
         const owner = createWorkflowAccountRunActionOwner({
             resolveAccountId: async () => accountId,
             resolveEncryption: async () => ({ kind: 'available', witness: currentness }),
@@ -239,10 +246,10 @@ describe('WorkflowRunStepsEditor', () => {
             storage: { execute: async operation => {
                 if (operation.operation === 'get') {
                     const revision = records.length;
-                    const checkpointEnvelope = revision === 0 ? null : serializeWorkflowStoredContentEnvelopeV1(
+                    const checkpointEnvelope = serializeWorkflowStoredContentEnvelopeV1(
                         sealWorkflowCheckpointStoredEnvelopeV1({ mode: 'plain', binding: { v: 1, purpose: 'checkpoint', accountId, runId },
-                            checkpoint: { kind: 'happier.workflow-checkpoint.v1', rootRecordId: 'd87a7068-ced4-4614-a5ca-ccdec3660882',
-                                nextSequence: '1', frontier: { nextBlockOrdinal: 0, paused: false }, definitionRevision: revision },
+                            checkpoint: { kind: 'happier.workflow-checkpoint.v1', rootRecordId,
+                                nextSequence: '2', frontier: { nextBlockOrdinal: 0, paused: false }, definitionRevision: revision },
                         }),
                     );
                     return {
@@ -251,6 +258,15 @@ describe('WorkflowRunStepsEditor', () => {
                         keyCensus: { runId, ownerAccountId: accountId, visibleTeamId: null, encryptionMode: 'plain', access: 'owner',
                             ownerAccountCurrentness: currentness, dataEncryptionKey: null, callerDataEncryptionKey: null, recipients: [] },
                     };
+                }
+                if (operation.operation === 'invocations.current' && operation.parentRecordId === rootRecordId && operation.memberOrdinal === '0') {
+                    const { id: recordId, sequence, parentRecordId, memberOrdinal, attempt } = writeIndex;
+                    return { invocation: { index: writeIndex, parentRevision: records.length,
+                        contentEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+                            mode: 'plain', binding: { v: 1, purpose: 'invocation_progress', accountId, runId,
+                                recordId, sequence, parentRecordId, memberOrdinal, attempt }, progress: writeProgress,
+                        })),
+                    } };
                 }
                 if (operation.operation === 'run-revisions.read') {
                     const { selector } = operation;
@@ -337,6 +353,22 @@ describe('WorkflowRunStepsEditor', () => {
         await vi.waitFor(() => expect(screen.findByTestId(`${P}-timed-edited`)).not.toBeNull());
         expect(screen.findByTestId(`${P}-untimed-edited`)).not.toBeNull();
         expect(screen.findByTestId(`${P}-save`)).toBeNull();
+        expect(reach(screen, 'write')).toBe(t('workflows.run.stepsEdit.reaches', { count: 1 }));
+
+        // A leaf lifecycle publication need not change the Run summary revision.
+        writeProgress = applyWorkflowInvocationFactV1(writeProgress, {}, {
+            previousLifecycle: 'pending', lifecycle: 'running', observedAtMs: 1_790_000_000_000,
+        });
+        writeIndex = { ...writeIndex, lifecycle: 'running', contentRevision: '1' };
+        const begun = await read({ runId, includeEditableSteps: true });
+        expect(begun.run.revision).toBe(saved.run.revision);
+        expect(begun.editor).toMatchObject({ kind: 'available', steps: expect.arrayContaining([
+            expect.objectContaining({ blockId: 'write', remainingPieces: 0, fields: [] }),
+        ]) });
+        await act(async () => publishHomeAccountChange('home-1', ['workflow-run:other-run']));
+        expect(reach(screen, 'write')).toBe(t('workflows.run.stepsEdit.reaches', { count: 1 }));
+        await act(async () => publishHomeAccountChange('home-1', ['workflow-run:' + runId]));
+        await vi.waitFor(() => expect(reach(screen, 'write')).toBe(t('workflows.run.stepsEdit.tooLate')));
     });
 
     it('refuses to save an unreadable step time limit after its settings close', async () => {
@@ -416,11 +448,11 @@ describe('WorkflowRunStepsEditor', () => {
         await act(async () => prompt().findByType(MultiTextInput).props.onChangeText(words));
         await vi.waitFor(() => expect(screen.findByTestId(`${P}-save`)).not.toBeNull());
         state.run = { ...state.run, revision: 5, unavailable: 'ineligible_state' };
-        await moveOn(5);
+        await announceRunChange();
         await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('workflows.run.stepsEdit.ended')));
         const reads = boundary.execute.mock.calls.length;
         boundary.execute.mockRejectedValue(new Error('offline'));
-        await moveOn(6);
+        await announceRunChange();
         await vi.waitFor(() => expect(boundary.execute.mock.calls.length).toBeGreaterThan(reads));
         await act(async () => { await Promise.resolve(); });
         expect(screen.findByTestId(`${P}-state`)).toBeNull();

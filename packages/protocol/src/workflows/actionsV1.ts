@@ -1173,7 +1173,7 @@ export const WorkflowRunUpdateResultV1Schema = lazyZodSchema(() => z.discriminat
   z.strictObject({ kind: z.literal('stale_revision'), revision: RevisionSchema }),
   z.strictObject({ kind: z.literal('unsupported_change') }),
   z.strictObject({ kind: z.literal('invalid_input') }),
-  z.strictObject({ kind: z.literal('needs_new_start') }),
+  z.strictObject({ kind: z.literal('needs_new_start'), blockId: z.optional(WorkflowBlockIdSchema) }),
   z.strictObject({ kind: z.literal('coordinator_unavailable') }),
   z.strictObject({ kind: z.literal('run_access_denied'), reason: z.optional(z.literal('credential_not_current')) }),
 ]));

@@ -1980,6 +1980,56 @@ function storedRootInvocation(snapshot: ReturnType<typeof runSnapshot>, workspac
 }
 
 describe('shared Account workflow run owner', () => {
+  it('opens the Run and leaves its editor fields available when invocation progress cannot be opened', async () => {
+    const blockId = definition.blocks[0]!.id;
+    const snapshot = runSnapshot();
+    snapshot.run = { ...snapshot.run, state: 'running' };
+    const root = storedRootInvocation(snapshot);
+    const checkpointEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowCheckpointStoredEnvelopeV1({
+      mode: 'plain', binding: { v: 1, purpose: 'checkpoint', accountId: 'account-1', runId },
+      checkpoint: { kind: 'happier.workflow-checkpoint.v1', rootRecordId: root.index.id, nextSequence: '2',
+        frontier: { nextBlockOrdinal: 0, paused: false } },
+    }));
+    const id = '33333333-3333-4333-8333-333333333333';
+    const index = WorkflowRunInvocationIndexV1Schema.parse({ ...root.index, id, sequence: '1',
+      parentRecordId: root.index.id, lifecycle: 'running' });
+    const row = { index, contentEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+      mode: 'plain', binding: { v: 1, purpose: 'invocation_progress', accountId: 'account-1', runId,
+        recordId: id, sequence: '1', parentRecordId: root.index.id, memberOrdinal: '0', attempt: '0' },
+      progress: WorkflowProgressEnvelopeV1Schema.parse({ ...root.progress, blockKind: 'step',
+        invocationPath: { blockId, scope: [] }, logicalInvocationRecordId: id }),
+    })) };
+    let unreadable = false;
+    const abort = new AbortController();
+    const cancelled = new DOMException('Count read cancelled', 'AbortError');
+    const owner = createWorkflowAccountRunActionOwner(ownerDeps({ execute: async (operation, options) => {
+      if (operation.operation === 'get') return { ...snapshot, checkpointEnvelope };
+      if (operation.operation === 'invocations.get' && operation.invocationId === root.index.id) {
+        return { invocation: { ...root, parentRevision: snapshot.run.revision }, keyCensus: snapshot.keyCensus };
+      }
+      if (operation.operation === 'invocations.current' && operation.parentRecordId === root.index.id && operation.memberOrdinal === '0') {
+        if (options?.signal === abort.signal) {
+          abort.abort(cancelled);
+          throw cancelled;
+        }
+        return { invocation: unreadable ? { ...row, contentEnvelope: root.contentEnvelope } : row,
+          parentRevision: snapshot.run.revision };
+      }
+      throw new Error(`unexpected_storage_operation:${operation.operation}`);
+    } }));
+    const open = (signal?: AbortSignal) => owner.execute({
+      actionId: 'workflow.run.get', input: { runId, includeEditableSteps: true, includeUsage: false },
+      context: { surface: 'ui', authority: 'present_user', callerPermissionMode: 'default', ...(signal ? { signal } : {}) },
+    });
+    await expect(open()).resolves.toMatchObject({ run: { id: runId }, editor: { kind: 'available',
+      steps: [{ blockId, remainingPieces: 0, fields: [] }],
+    } });
+    unreadable = true;
+    await expect(open()).resolves.toMatchObject({ run: { id: runId }, editor: { kind: 'available',
+      steps: [{ blockId, remainingPieces: null, fields: expect.arrayContaining(['timeLimit', 'retryLimit']) }],
+    } });
+    await expect(open(abort.signal)).rejects.toBe(cancelled);
+  });
   it.each([
     { kind: 'catalog', marked: true, objective: '  Reduce time to first paint  ', expected: 'Reduce time to first paint' },
     { kind: 'catalog', marked: true, objective: 'Reduce time to first paint', title: 'Improve through Experiments', expected: 'Reduce time to first paint' },

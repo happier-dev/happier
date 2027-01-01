@@ -133,7 +133,7 @@ import { WorkflowRunAdmissionPreparationResultV1Schema, WorkflowRunRecipientCens
 import { confirmWorkflowRunTeamV1, isRetainedWorkflowRunCensusV1, prepareWorkflowRunDataKeyV1, resolveWorkflowRunDataKeyV1, runWorkflowRecipientKeyPreparationV1, withWorkflowRunOwnerKeyOpenerV1, type WorkflowRunAccountEncryptionV1, type WorkflowRunEncryptionV1, type WorkflowRunOwnerKeyOpenerV1, type WorkflowRunReadEncryptionV1 } from '../../workflows/workflowRunDataKeyV1.js';
 import { compareWorkflowAuthoredOccurrenceOrderV1, compareWorkflowAuthoredOccurrencesV1, compareWorkflowReplayOccurrenceV1, createWorkflowAuthoredOccurrenceLocatorV1,
   projectWorkflowSeedInvocationBindingV1, resolveWorkflowInvocationStructureV1,
-  resolveWorkflowRetainedConversationAttemptV1 } from '../../workflows/workflowInvocationStructureV1.js';
+  readWorkflowRunRemainingPiecesV1, resolveWorkflowRetainedConversationAttemptV1, type WorkflowInvocationBindingRowV1 } from '../../workflows/workflowInvocationStructureV1.js';
 import { readWorkflowCodeResultValueError, readWorkflowStepResult, resolveWorkflowCodeResultContract, storeWorkflowCodeResult, storeWorkflowStepResult } from '../../workflows/workflowResultFieldsV1.js';
 import { decodeExecutionRunResultObservation, validateExecutionRunProfileResult, type ExecutionRunProfileResultContract } from '../../execution/runs/resultContract.js';
 import { PluginJsonSchemaV2Schema } from '../../plugins/contributions/jsonSchema.js';
@@ -4559,11 +4559,12 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     opened: OpenedWorkflowRunContent,
     callerAccess: ReturnType<typeof projectRunCallerAccess>,
     args: WorkflowActionExecuteArgs<'workflow.run.get'>,
+    checkpoint: WorkflowCheckpoint | null,
     revision: number,
     history: Awaited<ReturnType<typeof readDefinitionHistory>>,
     entries: ReturnType<Awaited<ReturnType<typeof readDefinitionHistory>>['projectHistory']>,
   ): Promise<WorkflowRunEditorV1> => {
-    const { accepted, accountId, snapshot } = opened;
+    const { accepted, accountId, enc, snapshot } = opened;
     if (!callerAccess.canEdit) {
       return { kind: 'unavailable', reason: 'run_access_denied' };
     }
@@ -4577,6 +4578,58 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       if (!parseActionExecuteFailure(error)) throw error;
       return { kind: 'unavailable', reason: 'run_access_denied' };
     }
+    const runId = args.input.runId;
+    const signal = args.context.signal;
+    const encryption = { accountId, enc };
+    const readInvocation = (id: string) => readPriorProgress(runId, id, encryption, signal);
+    const remaining = await readWorkflowRunRemainingPiecesV1({
+      definition: accepted.definition,
+      inputs: accepted.inputs,
+      checkpoint,
+      readInvocation,
+      readMember: async (parentRecordId, blockId, memberOrdinal) => {
+        const members = await readWorkflowInvocationMembersV1<WorkflowInvocationBindingRowV1>({
+          parentRecordIds: [parentRecordId], memberOrdinal, readParent: readInvocation, indexOf: row => row.index,
+          readChildren: async parents => (await Promise.all(parents.map(async parentId => {
+            let response: unknown;
+            try {
+              response = await deps.storage.execute({ operation: 'invocations.current', runId, parentRecordId: parentId, memberOrdinal },
+                signal ? { signal } : {});
+            } catch (error) {
+              translateStorageError(error);
+            }
+            const result = record(response).invocation;
+            if (result === null) return [];
+            const row = record(result);
+            const index = readWorkflowInvocationIndex.parse(row.index);
+            return [{ index, progress: openProgress(runId, index, row.contentEnvelope, encryption) }];
+          }))).flat(),
+        });
+        const row = members.get(parentRecordId)?.[0];
+        if (row && row.progress.invocationPath.blockId !== blockId) throw workflowError('content_unavailable');
+        return row;
+      },
+      listMembers: async parentRecordId => {
+        const members = await readWorkflowInvocationMembersV1<WorkflowRunInvocationIndexV1>({
+          parentRecordIds: [parentRecordId], readParent: readInvocation, indexOf: index => index,
+          readChildren: async parents => (await Promise.all(parents.map(async id => {
+            const indices: WorkflowRunInvocationIndexV1[] = [];
+            let cursor: string | undefined;
+            do {
+              const page = await readRunInvocationProgressPage(runId, cursor, signal, { parentRecordId: id, indexOnly: true });
+              if (!Array.isArray(page.invocations)) throw workflowError('content_unavailable');
+              for (const raw of page.invocations) indices.push(readWorkflowInvocationIndex.parse(raw));
+              cursor = typeof page.nextCursor === 'string' ? page.nextCursor : undefined;
+            } while (cursor);
+            return indices;
+          }))).flat(),
+        });
+        return members.get(parentRecordId) ?? [];
+      },
+    }).catch(() => {
+      signal?.throwIfAborted();
+      return undefined;
+    });
     const actor = await readRunEditorAccountId(args.context);
     const starter = readWorkflowRunStarterAccountIdV1(accepted.origin, accountId);
     // The projected definition is also the next update's JSON input, including in an in-process editor.
@@ -4597,6 +4650,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       const settings = readWorkflowRunStepSettingsV1(block);
       if (!settings) continue;
       const fields: typeof steps[number]['fields'] = [];
+      const remainingPieces = remaining?.get(block.id) ?? null;
       const lastEdit = lastEdits.get(block.id);
       if (settings.kind === 'loop') {
         const original = acceptedBlocks.get(block.id);
@@ -4607,7 +4661,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         if (typeof maxIterations !== 'number' || (maxElapsedMs !== undefined && typeof maxElapsedMs !== 'number')) continue;
         fields.push('maxIterations');
         if (maxElapsedMs !== undefined) fields.push('maxElapsedMs');
-        steps.push({ blockId: block.id, fields, remainingPieces: null,
+        steps.push({ blockId: block.id, fields: remainingPieces === 0 ? [] : fields, remainingPieces,
           loopLimits: { maxIterations, ...(maxElapsedMs === undefined ? {} : { maxElapsedMs }) },
           ...(lastEdit === undefined ? {} : { lastEdit }) });
         continue;
@@ -4625,8 +4679,8 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       fields.push('timeLimit', 'retryLimit');
       const literalInputNames = block.kind === 'action' ? readWorkflowRunEditableLiteralInputNamesV1(block, actor === starter) : [];
       if (literalInputNames.length > 0) fields.push('literalInputs');
-      steps.push({ blockId: block.id, fields, remainingPieces: null,
-        ...(literalInputNames.length === 0 ? {} : { literalInputNames: [...literalInputNames] }),
+      steps.push({ blockId: block.id, fields: remainingPieces === 0 ? [] : fields, remainingPieces,
+        ...(remainingPieces === 0 || literalInputNames.length === 0 ? {} : { literalInputNames: [...literalInputNames] }),
         ...(heldEngines === undefined ? {} : { heldEngines }),
         ...(lastEdit === undefined ? {} : { lastEdit }) });
     }
@@ -6529,7 +6583,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           });
           if (history) {
             const definitionRevisionHistory = history.projectHistory(revision);
-            const editor = await readRunEditor(opened, callerAccess, args, revision, history, definitionRevisionHistory);
+            const editor = await readRunEditor(opened, callerAccess, args, checkpoint, revision, history, definitionRevisionHistory);
             editRead = { editor, definitionRevisionHistory };
           }
         }

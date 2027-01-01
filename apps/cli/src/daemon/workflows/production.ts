@@ -95,7 +95,7 @@ import { isWorkflowRunStartedByOriginAgentV1, WorkflowAcceptedSnapshotV1Schema, 
 import { materializeWorkflowAcceptedSnapshotV1, materializeWorkflowRunActionLiteralEditV1, workflowRequiresMachineStartCapacityV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
 import { projectWorkflowActionTriggerEventOccurrenceV1, projectWorkflowSessionAttentionEventOccurrenceV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
 import type { WorkflowTargetUnavailableReasonV1 } from '@happier-dev/protocol/workflows/workflowTargetUnavailableReasonV1';
-import { isMorningDigestWorkflowV1, readWorkflowInvocationMembersV1, readWorkflowInvocationRootV1 } from '@happier-dev/protocol/workflows';
+import { isMorningDigestWorkflowV1, readWorkflowInvocationMembersV1, readWorkflowInvocationRootV1, readWorkflowRunRemainingPiecesV1 } from '@happier-dev/protocol/workflows';
 import { deriveAdmittedRepositoryWorkflowLookupKeyV1, projectRepositoryWorkflowLookupSourceV1 } from '@happier-dev/protocol/workflows/repositoryWorkflowLookupV1';
 import { QualifiedConnectedAccountRefSchema } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
 import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/protocol/scm';
@@ -2536,12 +2536,32 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
       let heldEngineChoices: ReturnType<typeof createWorkflowRunHeldEngineChoicesV1> | undefined;
       const blocks = new Map(walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(accepted.authoredDefinition))
         .map(block => [block.id, block]));
+      const remaining = content.settings.length === 0 ? undefined : await readWorkflowRunRemainingPiecesV1({
+        definition: accepted.definition,
+        inputs: accepted.inputs,
+        checkpoint: this.params.checkpoint,
+        readInvocation: this.readInvocationBindingRow,
+        readMember: async (parentId, blockId, memberOrdinal) => {
+          const parent = this.recordsById.get(parentId);
+          if (!parent && parentId !== this.params.rootRecordId) throw new Error('workflow_parent_invocation_missing');
+          const row = await this.readCurrent({
+            runId: this.params.runId, blockId, scope: parent?.path.scope ?? [], parentKey: parent?.key, memberOrdinal,
+          });
+          return row && this.readInvocationBindingRow(row.recordId);
+        },
+        listMembers: async parentId => {
+          const parent = this.recordsById.get(parentId);
+          if (!parent) throw new Error('workflow_parent_invocation_missing');
+          return await this.readCurrentMembers(parent.key);
+        },
+      });
       const seen = new Set<string>();
       for (const settings of content.settings) {
         if (seen.has(settings.blockId)) return { kind: 'unsupported_change' };
         seen.add(settings.blockId);
         const block = blocks.get(settings.blockId);
         if (!block || block.kind !== settings.kind) return { kind: 'unsupported_change' };
+        if (remaining?.get(block.id) === 0) return { kind: 'needs_new_start', blockId: block.id };
         if (settings.kind === 'loop') {
           if (block.kind !== 'loop' || block.repetition.kind !== 'until'
             || (settings.maxElapsedMs !== undefined && block.repetition.maxElapsedMs === undefined)) {

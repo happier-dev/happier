@@ -23,9 +23,10 @@ import type { WorkflowActionExecute } from '@/sync/domains/workflows/callWorkflo
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { createWorkflowRunDetailActions } from '@/sync/domains/workflows/workflowRunDetailActions';
 import { createWorkflowRunRoute, readWorkflowRunId } from '@/sync/domains/workflows/workflowRunRoute';
+import { subscribeVisibleWorkflowRunListInvalidation } from '@/sync/domains/workflows/workflowRunListInvalidation';
 import { projectWorkflowRunStepEdits } from '@/sync/domains/workflows/workflowRunStepEdits';
 import { publishOpenedWorkflowRunDetail } from '@/sync/engine/workflows/refreshWorkflowRun';
-import { useServerScopedMachine, useWorkflowRun } from '@/sync/store/hooks';
+import { useServerScopedMachine } from '@/sync/store/hooks';
 import { t } from '@/text';
 import { safeRouterBack } from '@/utils/navigation/safeRouterBack';
 import { useUnsavedDraftNavigationGuard } from '@/utils/navigation/useUnsavedDraftNavigationGuard';
@@ -81,7 +82,6 @@ export function WorkflowRunStepsEditor(props: Readonly<{
         ...(execute === undefined ? {} : { execute }) }), [execute, lifetime]);
     const [state, setState] = React.useState<ReadState>({ kind: 'loading' });
     const reading = React.useRef<{ again: boolean; done: Promise<OpenedRun | null> } | null>(null);
-    const readRevision = React.useRef<number | null>(null);
     // A Run that ends while somebody writes keeps their words on the page.
     const lastOpened = React.useRef<OpenedRun | null>(null);
     const mounted = React.useRef(true);
@@ -100,7 +100,6 @@ export function WorkflowRunStepsEditor(props: Readonly<{
                     current.again = false;
                     const detail = await actions.getRun(runId, undefined, { includeEditableSteps: true }, { workflowRunUsageMode: 'summary_only' });
                     if (!mounted.current || !lifetime.isCurrent()) return null;
-                    readRevision.current = detail.run.revision;
                     // The Run page shows the same Run, so it says who changed a step as soon as somebody goes back to it.
                     if (execute === undefined) publishOpenedWorkflowRunDetail(detail, lifetime.scope);
                     // The Run opened, but what may change in it could not be read.
@@ -122,8 +121,14 @@ export function WorkflowRunStepsEditor(props: Readonly<{
         })();
         return current.done;
     });
-    const runRevision = useWorkflowRun(runId, { scope: lifetime.scope })?.summary?.revision ?? null;
-    React.useEffect(() => { if (readRevision.current === null || runRevision !== readRevision.current) void read(); }, [read, runRevision]);
+    React.useEffect(() => {
+        void read();
+        return subscribeVisibleWorkflowRunListInvalidation({
+            lifetime, runId,
+            isVisibleWindowLoaded: () => true,
+            invalidate: () => { void read(); },
+        });
+    }, [lifetime, read, runId]);
     if (state.kind === 'open') lastOpened.current = state.opened;
     const backAction = { label: t('workflows.page.backToRun'), onPress: props.onBackToRun };
     if (state.kind === 'loading') return <EditorState kind="loading" title={t('common.loading')} />;
@@ -145,7 +150,7 @@ function EditorState(props: Pick<React.ComponentProps<typeof SurfaceStateCard>, 
     return <View style={styles.state}><SurfaceStateCard testID={`${TEST_ID}-state`} {...props} /></View>;
 }
 
-type StepsProblem = Readonly<{ kind: 'needsNewStart'; blockIds: readonly string[] }> | Readonly<{ kind: 'failed'; reason: string }>;
+type StepsProblem = Readonly<{ kind: 'needsNewStart'; blockIds: readonly string[]; begunBlockId?: string }> | Readonly<{ kind: 'failed'; reason: string }>;
 
 function readEditorBase(editor: AvailableEditor) {
     const settings = editor.steps.flatMap(({ blockId, loopLimits }) => loopLimits === undefined
@@ -248,6 +253,9 @@ function OpenedStepsEditor(props: Readonly<{
                     break;
                 }
                 case 'needs_new_start':
+                    setProblem(result.blockId === undefined ? { kind: 'needsNewStart', blockIds }
+                        : { kind: 'needsNewStart', blockIds: [result.blockId], begunBlockId: result.blockId });
+                    break;
                 case 'unsupported_change': setProblem({ kind: 'needsNewStart', blockIds }); break;
                 case 'coordinator_unavailable': setProblem({ kind: 'failed', reason: t('workflows.run.stepsEdit.computerAway') }); break;
                 case 'run_access_denied': setProblem({ kind: 'failed', reason: t('workflows.run.stepsEdit.notAllowed') }); break;
@@ -282,6 +290,7 @@ function OpenedStepsEditor(props: Readonly<{
     const stepEdits = React.useMemo(() => readWorkflowStepEdits(detail.definitionRevisionHistory), [detail.definitionRevisionHistory]);
     const editLabels = useWorkflowStepEditLabels(stepEdits, lifetime);
     const needsNewStart = problem?.kind === 'needsNewStart' && problem.blockIds.length === 1 ? problem.blockIds[0] : null;
+    const begunBlockId = problem?.kind === 'needsNewStart' ? problem.begunBlockId : undefined;
     const documentPresentation = React.useMemo((): WorkflowDocumentPresentation => {
         const steps = new Map(editor.steps.map(step => [step.blockId, step]));
         const slots = new Map<string, WorkflowDocumentStepSlots>();
@@ -293,14 +302,14 @@ function OpenedStepsEditor(props: Readonly<{
                 const known = slots.get(blockId);
                 if (known !== undefined) return known;
                 const step = steps.get(blockId);
-                const begun = step?.remainingPieces === 0;
+                const begun = step?.remainingPieces === 0 || begunBlockId === blockId;
                 // Only the Run's own Account brings its Agents and models; anybody else picks from the list the Run gives.
                 const engines = step?.heldEngines ?? (detail.run.ownerAccountId === lifetime.scope.accountId ? undefined : []);
                 const open = props.unavailable === null && step !== undefined && !begun
                     ? step.fields.filter(field => field !== 'literalInputs' && (field !== 'engine' || engines?.length !== 0)) : [];
                 const count = step?.remainingPieces ?? null;
-                const words = needsNewStart === blockId ? t('workflows.run.stepsEdit.needsNewStart')
-                    : begun ? t('workflows.run.stepsEdit.tooLate')
+                const words = begun ? t('workflows.run.stepsEdit.tooLate')
+                    : needsNewStart === blockId ? t('workflows.run.stepsEdit.needsNewStart')
                     : props.unavailable !== null ? null
                     : open.length === 0 ? t('workflows.run.stepsEdit.fixed')
                     : count === null ? null : t('workflows.run.stepsEdit.reaches', { count });
@@ -317,7 +326,7 @@ function OpenedStepsEditor(props: Readonly<{
                 return next;
             },
         };
-    }, [detail.run.ownerAccountId, editLabels, editor, lifetime, needsNewStart, props.unavailable]);
+    }, [begunBlockId, detail.run.ownerAccountId, editLabels, editor, lifetime, needsNewStart, props.unavailable]);
 
     const target = React.useMemo(() => {
         const project = detail.acceptedContext.workspaceTarget?.project;
@@ -343,7 +352,8 @@ function OpenedStepsEditor(props: Readonly<{
         onSave={props.unavailable === null ? () => { void save(); } : undefined} savePending={saving}
         saveStatus={saveStatus} saveConflict={conflict}
         reviewNotice={problem?.kind === 'needsNewStart' ? <SurfaceStateCard size="line" lineLayout="notice" kind="warning"
-            testID={`${TEST_ID}-needs-new-start`} title={t('workflows.run.stepsEdit.needsNewStart')} reason={t('workflows.run.stepsEdit.needsNewStartBody')} />
+            testID={`${TEST_ID}-needs-new-start`} title={t(begunBlockId === undefined ? 'workflows.run.stepsEdit.needsNewStart' : 'workflows.run.stepsEdit.tooLate')}
+            {...(begunBlockId === undefined ? { reason: t('workflows.run.stepsEdit.needsNewStartBody') } : {})} />
             : savedAtMs !== null && !dirty ? <SurfaceStateCard size="line" lineLayout="notice" kind="success"
                 testID={`${TEST_ID}-accepted`} title={t('workflows.run.stepsEdit.accepted')} /> : undefined}
         testIDPrefix={TEST_ID}

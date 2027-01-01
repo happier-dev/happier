@@ -9519,9 +9519,14 @@ it.each([
     expect.soft(commandRules[2]).toEqual(admitted('what-counts-now', 2)?.result);
     const original = await readEditor();
     expect(original.steps).toContainEqual(expect.objectContaining({
-      blockId: 'what-counts-now', literalInputNames: ['updates'],
+      blockId: 'what-counts-now', remainingPieces: null, fields: expect.arrayContaining(['literalInputs']),
+      literalInputNames: ['updates'],
     }));
     if (changesTarget) {
+      expect(rowFor(storage, 'baseline-rule', runCrypto)?.lifecycle).toBe('completed');
+      expect(original.steps).toContainEqual(expect.objectContaining({
+        blockId: 'baseline-rule', remainingPieces: 0, fields: [],
+      }));
       const { readExperimentEditor, readExperimentGoodEnough, withExperimentTarget, writeExperimentUpdates } =
         await import('../../../../../apps/ui/sources/sync/domains/workflows/experimentUpdates');
       const opened = readExperimentEditor(original);
@@ -9534,6 +9539,11 @@ it.each([
       if (!oldTarget) throw new Error('The active round has no good-enough target');
       const definition = writeExperimentUpdates(opened.definition, { ...opened.updates, said, dontTryAgain,
         goodEnough: withExperimentTarget(oldTarget, 250) });
+      const mixedEdit: WorkflowDefinitionV1 = { ...definition, blocks: definition.blocks.map(block =>
+        block.kind === 'action' && block.id === 'baseline-rule' ? { ...block, timeoutMs: 10_000 } : block) };
+      await expect(actions({ actionId: 'workflow.run.update', context,
+        input: { runId, expectedRevision: opened.revision, requestId: 'change-target-and-baseline', definition: mixedEdit },
+      })).resolves.toEqual({ kind: 'needs_new_start', blockId: 'baseline-rule' });
       await expect(actions({ actionId: 'workflow.run.update', context,
         input: { runId, expectedRevision: opened.revision, requestId: 'change-target', definition },
       })).resolves.toEqual({ kind: 'accepted', revision: 1 });
@@ -9573,7 +9583,8 @@ it.each([
     }
     if (limitsOnly) {
       expect(updated.steps).toContainEqual(expect.objectContaining({
-        blockId: 'trials', fields: ['maxIterations', 'maxElapsedMs'], loopLimits: { maxIterations: maxTries, maxElapsedMs: 60_000 },
+        blockId: 'trials', remainingPieces: null, fields: ['maxIterations', 'maxElapsedMs'],
+        loopLimits: { maxIterations: maxTries, maxElapsedMs: 60_000 },
       }));
       const bounds = scenario === 'lowers time' ? { maxElapsedMs: 1 } : { maxIterations: scenario === 'raises tries' ? 5 : 2 };
       const definition: WorkflowDefinitionV1 = { ...updated.definition, blocks: updated.definition.blocks.map(block =>
@@ -9689,7 +9700,8 @@ it.each([
   const acceptedRevision = openWorkflowRunRevisionRecordV1({ ...runCrypto, accountId, runId,
     selector: { recordId: workflowRunRevisionRecordIdV1(runId, accountId, requestId) }, revisionRecord: revision.revisionRecord });
   expect(acceptedRevision).toMatchObject({ kind: 'available', row: { revision: 2 },
-    content: { attribution: { editorAccountId: accountId, editedAtMs: Date.parse(storage.run().createdAt) } } });
+    content: { settings: [{ blockId: 'trials' }, { blockId: 'what-counts-now' }],
+      attribution: { editorAccountId: accountId, editedAtMs: Date.parse(storage.run().createdAt) } } });
   const retained = await storage.execute({ operation: 'run-revisions.read', runId, selector: { afterRevision: 0, throughRevision: 10 } });
   expect(retained).toMatchObject({ revisionRecords: [{ revision: 1 }, { revision: 2 }] });
   expect(admitted('what-counts-now', 5)).toBeDefined();
@@ -9802,6 +9814,7 @@ it('changes only unadmitted Workflow steps and keeps the accepted settings acros
     });
     return input;
   };
+  let injectLostEditReply = false;
   let lostEditReply = false;
   let lostCheckpointRead = false;
   const coordinatorStorage = { ...storage, execute: async (...args: Parameters<typeof storage.execute>) => {
@@ -9810,7 +9823,7 @@ it('changes only unadmitted Workflow steps and keeps the accepted settings acros
       throw new Error('transport disconnected while reading the retained edit');
     }
     const result = await storage.execute(...args);
-    if (!lostEditReply && args[0].operation === 'transition' && args[0].revisionRecord !== undefined) {
+    if (injectLostEditReply && !lostEditReply && args[0].operation === 'transition' && args[0].revisionRecord !== undefined) {
       lostEditReply = true;
       throw new Error('transport disconnected after retaining the edit');
     }
@@ -9872,6 +9885,23 @@ it('changes only unadmitted Workflow steps and keeps the accepted settings acros
       executor.execute(ActionIdSchema.parse('workflow.run.update'), {
         runId, requestId, expectedRevision, definition: editedDefinition,
       }, context);
+    const beforeEdit = await executor.execute(ActionIdSchema.parse('workflow.run.get'), { runId, includeEditableSteps: true }, context);
+    const begunDefinition = definitionAt('Mixed change that must not take effect');
+    const batch = begunDefinition.blocks[0];
+    if (batch?.kind !== 'loop') throw new Error('Expected the batch');
+    const approach = batch.body[0];
+    if (approach?.kind !== 'step') throw new Error('Expected the approach step');
+    const refused = await edit('begun-approach', 0, { ...begunDefinition,
+      blocks: [{ ...batch, body: [{ ...approach, document: { text: "Reworded approach", references: [], attachments: [] } }, ...batch.body.slice(1)] }],
+    });
+    expect({ beforeEdit, refused }).toMatchObject({
+      beforeEdit: { ok: true, result: { editor: { kind: 'available', steps: [
+        { blockId: 'approach', remainingPieces: 0 },
+        { blockId: 'target', remainingPieces: 2 },
+      ] } } },
+      refused: { ok: true, result: { kind: 'needs_new_start', blockId: 'approach' } },
+    });
+    injectLostEditReply = true;
     await edit('edit-first', 0, definitionAt('Changed'));
     expect(lostEditReply).toBe(true);
     expect(lostCheckpointRead).toBe(true);
@@ -9897,6 +9927,10 @@ it('changes only unadmitted Workflow steps and keeps the accepted settings acros
     });
     expect(storage.acceptedEnvelope()).toBe(acceptedEnvelope);
     expect(target('late-piece')).toBeUndefined();
+    await expect(executor.execute(ActionIdSchema.parse('workflow.run.get'), { runId, includeEditableSteps: true }, context))
+      .resolves.toMatchObject({ ok: true, result: { editor: { kind: 'available', revision: 2, steps: expect.arrayContaining([
+        expect.objectContaining({ blockId: 'target', fields: expect.any(Array), remainingPieces: 1, lastEdit: expect.any(Object) }),
+      ]) } } });
 
     lifetime.abort(new WorkflowRuntimeInterruption());
     await expect(first).rejects.toBeInstanceOf(WorkflowRuntimeInterruption);
@@ -9909,6 +9943,9 @@ it('changes only unadmitted Workflow steps and keeps the accepted settings acros
     void reclaim.catch(() => undefined);
     try {
       await vi.waitFor(() => expect(target('late-piece')?.lifecycle).toBe('completed'));
+      await expect(edit('opened-before-last-admission', 2, definitionAt('Too late'))).resolves.toMatchObject({
+        ok: true, result: { kind: 'needs_new_start', blockId: 'target' },
+      });
     } catch (error) {
       failMiddle.resolve();
       await reclaim.catch(() => undefined);
@@ -10112,6 +10149,89 @@ for (const { scenario, editorRequestedStart, inputError, conflictsAtSameRevision
   });
 }
 
+it('opens a 240-piece Workflow step from the retained frontier before and after the batch', async () => {
+  const runId = randomUUID();
+  const directory = await projectDirectory();
+  const definition: WorkflowDefinitionV1 = {
+    version: 1, inputs: [], defaults: retainedConversationDefaults(),
+    blocks: [step('before'), { kind: 'loop', id: 'batch', repetition: {
+      kind: 'count', count: { kind: 'literal', value: 240 },
+    }, body: [step('piece')] }, step('after')],
+  };
+  const acceptedEnvelope = await sealDirectAccepted({ runId, directory, definition });
+  const storage = createWorkflowRunStorageTestkit({ runId, machineId, origin: { kind: 'direct' }, acceptedEnvelope });
+  const before = Promise.withResolvers<void>();
+  const after = Promise.withResolvers<void>();
+  const beforeStarted = Promise.withResolvers<void>();
+  const afterStarted = Promise.withResolvers<void>();
+  let unreadableInvocation = false;
+  const editorStorage = { ...storage, execute: async (...args: Parameters<typeof storage.execute>) => {
+    const [operation] = args;
+    const result = await storage.execute(...args);
+    if (unreadableInvocation && operation.operation === 'invocations.current') {
+      const current = result as { parentRevision: number; invocation: ReturnType<typeof storage.rows>[number] | null };
+      if (current.invocation) {
+        return { ...current, invocation: { ...current.invocation, contentEnvelope: acceptedEnvelope } };
+      }
+    }
+    return result;
+  } };
+  const sessionInput = sessionInputBoundary({}, { onObserve: async id => {
+    if (id === 'before') {
+      beforeStarted.resolve();
+      await before.promise;
+    } else if (id === 'after') {
+      afterStarted.resolve();
+      await after.promise;
+    }
+  } });
+  const owner = createWorkflowRunActionOwner({
+    resolveAccountId: async () => accountId, storage: editorStorage, definitions: unexpectedWorkflowDefinitions(),
+    resolveEncryption: async () => ({ kind: 'available', witness: currentness }),
+  });
+  const context = { surface: 'cli', authority: 'account_automation', callerPermissionMode: 'safe-yolo',
+    externalActionTarget: { kind: 'machine', machineId, project: { machineId, directory } } } as const;
+  const running = workflowDaemonProcess({ directory, storage, sessionInput })({
+    runId, attempt: 0, expectedRevision: storage.run().revision, accountCurrentness: currentness, acceptedEnvelope,
+  });
+  void running.then(() => {
+    beforeStarted.reject(new Error('Run ended before the first gate'));
+    afterStarted.reject(new Error('Run ended before the last gate'));
+  }, error => { beforeStarted.reject(error); afterStarted.reject(error); });
+  void afterStarted.promise.catch(() => undefined);
+  const read = async (remainingPieces: number) => {
+    const firstCall = storage.calls.length;
+    const opened = await owner.execute({
+      actionId: 'workflow.run.get', input: { runId, includeEditableSteps: true, includeUsage: false }, context,
+    });
+    expect.soft(opened).toMatchObject({ editor: { kind: 'available', steps: expect.arrayContaining([
+      expect.objectContaining({ blockId: 'piece', remainingPieces }),
+    ]) } });
+    expect(storage.calls.slice(firstCall).filter(call => call.operation === 'invocations.list')).toEqual([]);
+  };
+  try {
+    await beforeStarted.promise;
+    await read(240);
+    unreadableInvocation = true;
+    const detail = WorkflowActionOutputSchemasV1['workflow.run.get'].parse(await owner.execute({
+      actionId: 'workflow.run.get', input: { runId, includeEditableSteps: true, includeUsage: false }, context,
+    }));
+    expect(detail).toMatchObject({ run: { id: runId }, editor: { kind: 'available', steps: [
+      { blockId: 'before', remainingPieces: null, fields: expect.arrayContaining(['timeLimit', 'retryLimit']) },
+      { blockId: 'piece', remainingPieces: null, fields: expect.arrayContaining(['timeLimit', 'retryLimit']) },
+      { blockId: 'after', remainingPieces: null, fields: expect.arrayContaining(['timeLimit', 'retryLimit']) },
+    ] } });
+    unreadableInvocation = false;
+    before.resolve();
+    await afterStarted.promise;
+    await read(0);
+  } finally {
+    before.resolve();
+    after.resolve();
+    await running;
+  }
+});
+
 it.each([
   { scenario: 'lower the limit', initial: 2, edited: 1, nextTimeout: 1_000, attempts: 1, state: 'failed' },
   { scenario: 'raise the limit', initial: 1, edited: 2, nextTimeout: 1_000, attempts: 2, state: 'succeeded' },
@@ -10126,9 +10246,11 @@ it.each([
   };
   const definitionAt = (maxAttempts: number, timeoutMs: number, locator = input.payload.locator): WorkflowDefinitionV1 => ({
     version: 1, inputs: [], defaults: retainedConversationDefaults(),
-    blocks: [{ kind: 'action', id: 'check', actionId: 'browser.automation.waitFor', timeoutMs,
+    blocks: [{ kind: 'loop', id: 'checks', repetition: {
+      kind: 'items', items: { kind: 'literal', value: ['first', 'second'] }, execution: 'sequential', failurePolicy: 'fail_stop',
+    }, body: [{ kind: 'action', id: 'check', actionId: 'browser.automation.waitFor', timeoutMs,
       retry: { maxAttempts, allowSideEffects: true },
-      input: Object.fromEntries(Object.entries({ ...input, payload: { locator } }).map(([key, value]) => [key, { kind: 'literal', value }])) }],
+      input: Object.fromEntries(Object.entries({ ...input, payload: { locator } }).map(([key, value]) => [key, { kind: 'literal', value }])) }] }],
   });
   const definition = definitionAt(initial, 1_000);
   const acceptedEnvelope = await sealDirectAccepted({ runId, directory, definition });
@@ -10164,7 +10286,10 @@ it.each([
     await firstStarted.promise;
     if (!submitRevision) throw new Error('Missing coordinator endpoint');
     const revise = async (revised: WorkflowDefinitionV1, requestId: string) => {
-      const settings = readWorkflowRunStepSettingsV1(revised.blocks[0]!, definition.blocks[0]!);
+      const before = definition.blocks[0];
+      const after = revised.blocks[0];
+      if (before?.kind !== 'loop' || after?.kind !== 'loop') throw new Error('Missing Action loop');
+      const settings = readWorkflowRunStepSettingsV1(after.body[0]!, before.body[0]!);
       if (!settings) throw new Error('Missing updated Action settings');
       const recordId = workflowRunRevisionRecordIdV1(runId, accountId, requestId);
       const contentEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowRunRevisionStoredEnvelopeV1({
@@ -10181,12 +10306,13 @@ it.each([
     await expect(revise(definitionAt(edited, nextTimeout), 'change-retry-policy'))
       .resolves.toEqual({ kind: 'accepted', revision: 1 });
     await expect.soft(running).resolves.toMatchObject({ state });
-    expect(runtimeActionExecute.mock.calls).toHaveLength(attempts);
+    expect(runtimeActionExecute.mock.calls).toHaveLength(attempts + (state === 'succeeded' ? 1 : 0));
     for (const [request] of runtimeActionExecute.mock.calls) {
       expect(request.input).toMatchObject({ payload: { locator: 'text=Ready' } });
     }
     const progress = storage.rows().map(({ index }) => openRowProgress(storage, index))
-      .filter(row => row.invocationPath.blockId === 'check');
+      .filter(row => row.invocationPath.blockId === 'check'
+        && row.invocationPath.scope.some(segment => segment.kind === 'iteration' && segment.blockId === 'checks' && segment.index === 0));
     expect(progress.find(row => row.attempt === '0')?.reason?.code).toBe('code_step_timeout');
     if (attempts === 2) {
       expect(runtimeActionExecute.mock.calls[1]?.[0].input).toEqual(runtimeActionExecute.mock.calls[0]?.[0].input);
@@ -11524,7 +11650,7 @@ describe('composed fresh-process reconstruction over durable rows', () => {
     await expect(kit.execute({ operation: 'get', runId })).resolves.toEqual(committed);
   });
 
-  it('reconstructs all prior evaluator outcomes through the production store without replaying evaluator turns', async () => {
+  it('keeps evaluate-loop body edits open and reconstructs evaluator outcomes without replaying turns', async () => {
     const runId = '55555555-5555-4555-8555-555555555555';
     const directory = await projectDirectory();
     const definition: WorkflowDefinitionV1 = {
@@ -11547,10 +11673,41 @@ describe('composed fresh-process reconstruction over durable rows', () => {
       acceptedEnvelope: await sealDirectAccepted({ runId, definition, directory }),
     });
     const first = sessionInputBoundary();
+    let submitRevision: ((input: WorkflowRunRevisionAdmittedSubmissionV1) => Promise<WorkflowRunUpdateResultV1>) | undefined;
+    const owner = createWorkflowRunActionOwner({
+      resolveAccountId: async () => accountId, definitions: unexpectedWorkflowDefinitions(),
+      resolveEncryption: async () => ({ kind: 'available', witness: currentness }),
+      storage: { ...kit, execute: async (...args: Parameters<typeof kit.execute>) => {
+        const [operation] = args;
+        if (operation.operation !== 'run-revisions.submit') return await kit.execute(...args);
+        if (!submitRevision) throw new Error('Coordinator has not registered for Run edits');
+        return await submitRevision({ ...WorkflowRunRevisionSubmissionV1Schema.parse({
+          runId: operation.runId, requestId: operation.requestId, revisionRecord: operation.revisionRecord,
+        }), editorAccountId: accountId, editedAtMs: 42 });
+      } },
+    });
+    const context = { surface: 'ui', authority: 'present_user', callerPermissionMode: authorization.admittedPermissionCeiling,
+      externalActionTarget: { kind: 'machine', machineId, project: { machineId, directory } } } as const;
+    const reviseBody = async () => {
+      const { editor } = await owner.execute({
+        actionId: 'workflow.run.get', input: { runId, includeEditableSteps: true, includeUsage: false }, context,
+      });
+      if (editor?.kind !== 'available') throw new Error(`Run editor is unavailable: ${editor?.reason ?? 'missing'}`);
+      expect(editor.steps).toContainEqual(expect.objectContaining({
+        blockId: 'body', remainingPieces: null, fields: expect.arrayContaining(['timeLimit']),
+      }));
+      const blocks = editor.definition.blocks.map(block => block.kind === 'loop' ? { ...block,
+        body: block.body.map(member => member.kind === 'step' ? { ...member, timeoutMs: 10_000 } : member),
+      } : block);
+      await expect(owner.execute({ actionId: 'workflow.run.update', context,
+        input: { runId, requestId: 'edit-next-body', expectedRevision: editor.revision, definition: { ...editor.definition, blocks } },
+      })).resolves.toEqual({ kind: 'accepted', revision: 1 });
+    };
     let bodyObservations = 0;
     first.observe.mockImplementation(async (request: Readonly<{ localId: string }>) => {
       if (request.localId === 'body') {
         bodyObservations += 1;
+        if (bodyObservations === 2) await reviseBody();
         if (bodyObservations === 3) throw new Error('simulated_daemon_loss_before_third_evaluator');
         return {
           ok: true as const, sessionId, localId: request.localId,
@@ -11566,8 +11723,9 @@ describe('composed fresh-process reconstruction over durable rows', () => {
       runId, attempt: 0, expectedRevision: kit.run().revision,
       accountCurrentness: currentness, acceptedEnvelope: kit.acceptedEnvelope()!,
     };
-    await expect(workflowDaemonProcess({ storage: kit, sessionInput: first, directory })(claim as never))
-      .rejects.toThrowError('simulated_daemon_loss_before_third_evaluator');
+    await expect(workflowDaemonProcess({ storage: kit, sessionInput: first, directory })({
+      ...claim, registerRunRevisionSubmission: submit => { submitRevision = submit; },
+    })).rejects.toThrowError('simulated_daemon_loss_before_third_evaluator');
 
     const replacement = sessionInputBoundary();
     replacement.observe.mockImplementation(async (request: Readonly<{ localId: string }>) => ({
@@ -13357,9 +13515,14 @@ async function runSavedEditRace(mode: SavedEditRace) {
   const runId = randomUUID();
   const directory = await projectDirectory();
   const first = step('first', mode === 'review' ? { pauseForReview: true } : {});
-  const definitionAt = (nextText: string): WorkflowDefinitionV1 => ({
+  const definitionAt = (nextText: string, afterTailText = 'after-tail'): WorkflowDefinitionV1 => ({
     version: 1, inputs: [], defaults: retainedConversationDefaults(),
-    blocks: [first, step('next', { document: { text: nextText, references: [], attachments: [] } }), step('tail')],
+    blocks: [
+      first,
+      step('next', { document: { text: nextText, references: [], attachments: [] } }),
+      step('tail'),
+      step('after-tail', { document: { text: afterTailText, references: [], attachments: [] } }),
+    ],
   });
   const acceptedEnvelope = await sealDirectAccepted({ runId, directory, definition: definitionAt('old-settings') });
   const storage = createWorkflowRunStorageTestkit({ runId, machineId, origin: { kind: 'direct' }, acceptedEnvelope });
@@ -13448,9 +13611,10 @@ async function runSavedEditRace(mode: SavedEditRace) {
     binding: { v: 1, purpose: 'checkpoint', accountId, runId },
     envelope: parseWorkflowStoredContentEnvelopeV1(storage.checkpointEnvelope()!),
   });
-  const submit = async (requestId: string, expectedRevision: number, definition: WorkflowDefinitionV1) => {
+  const submit = async (requestId: string, expectedRevision: number, definition: WorkflowDefinitionV1, blockId: string) => {
     if (!submitRevision) throw new Error('Missing coordinator endpoint');
-    const settings = readWorkflowRunStepSettingsV1(definition.blocks[1]!);
+    const block = definition.blocks.find(candidate => candidate.id === blockId);
+    const settings = block && readWorkflowRunStepSettingsV1(block);
     if (!settings) throw new Error('Missing edited step settings');
     const recordId = workflowRunRevisionRecordIdV1(runId, accountId, requestId);
     const revision = expectedRevision + 1;
@@ -13465,7 +13629,7 @@ async function runSavedEditRace(mode: SavedEditRace) {
 
   try {
     await reach(firstEntered.promise);
-    const firstEdit = submit('first-edit', 0, definitionAt('new-settings'));
+    const firstEdit = submit('first-edit', 0, definitionAt('new-settings'), 'next');
     if (mode === 'answered-503' || mode === 'aborted') {
       await expect(firstEdit).rejects.toBe(refusal);
       expect(editAttempts).toBe(1);
@@ -13542,10 +13706,12 @@ async function runSavedEditRace(mode: SavedEditRace) {
     expect.soft(sessionInput.enqueue.mock.calls.map(([request]) => leafLabel(request.text)))
       .toEqual(['first', 'new-settings', 'tail']);
     expect.soft(readCheckpoint()).toMatchObject(expectedCheckpoint);
-    await expect(submit('second-edit', 1, definitionAt('newer-settings')))
+    await expect(submit('second-edit', 1, definitionAt('new-settings', 'newer-settings'), 'after-tail'))
       .resolves.toEqual({ kind: 'accepted', revision: 2 });
     releaseTail.resolve();
     await expect(running).resolves.toMatchObject({ state: 'succeeded' });
+    expect(sessionInput.enqueue.mock.calls.map(([request]) => leafLabel(request.text)))
+      .toEqual(['first', 'new-settings', 'tail', 'newer-settings']);
   } finally {
     editAnswer.resolve();
     try {

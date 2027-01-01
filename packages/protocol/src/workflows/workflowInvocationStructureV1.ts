@@ -1,7 +1,7 @@
 import type { WorkflowLexicalScope } from './workflowReferenceV1.js';
 import type { WorkflowBlock, WorkflowDefinitionV1, WorkflowLeafV1 } from './workflowV1.js';
-import { workflowDefinitionInvocationBlocksV1, workflowGroupInvocationBlocksV1, workflowRootHandlerStartV1 } from './workflowV1.js';
-import { readWorkflowInvocationDefinitionPinV1, type WorkflowProgressEnvelopeV1, type WorkflowRunInvocationIndexV1 } from './workflowProgressV1.js';
+import { walkWorkflowBlocks, workflowDefinitionInvocationBlocksV1, workflowGroupInvocationBlocksV1, workflowRootHandlerStartV1 } from './workflowV1.js';
+import { isTerminalWorkflowInvocationLifecycleV1, readWorkflowInvocationDefinitionPinV1, type WorkflowCheckpointEnvelopeV1, type WorkflowProgressEnvelopeV1, type WorkflowRunInvocationIndexV1 } from './workflowProgressV1.js';
 import { sameStrictJsonValue } from '../json/strictJsonValue.js';
 import type { JsonValue } from '../json/strictJsonValue.js';
 import { readWorkflowValuePathV1 } from './workflowReferenceV1.js';
@@ -39,6 +39,143 @@ export function projectWorkflowSeedInvocationBindingV1(
     index: { ...fact.index, runId: seededFromRunId },
     progress: { ...fact.progress, kind: 'happier.workflow-progress.v1', logicalInvocationRecordId: fact.index.id },
   };
+}
+
+/** Projects unadmitted authored occurrences from the interpreter's retained frontier and definition pins. */
+export async function readWorkflowRunRemainingPiecesV1(params: Readonly<{
+  definition: WorkflowDefinitionV1;
+  checkpoint: WorkflowCheckpointEnvelopeV1 | null;
+  inputs: WorkflowResolvedInputsV1;
+  readMember: (parentId: string, blockId: string, ordinal: string) => Promise<WorkflowInvocationBindingRowV1 | undefined>;
+  listMembers: (parentId: string) => Promise<readonly WorkflowRunInvocationIndexV1[]>;
+  readInvocation: (id: string) => Promise<WorkflowInvocationBindingRowV1 | undefined>;
+}>): Promise<ReadonlyMap<string, number | null>> {
+  const blocks = workflowDefinitionInvocationBlocksV1(params.definition);
+  const remaining = new Map<string, number | null>(walkWorkflowBlocks(blocks).map(block => [block.id, 0]));
+
+  function add(id: string, count: number | null) {
+    const current = remaining.get(id);
+    if (current === undefined) return;
+    const total = count === null || current === null ? null : current + count;
+    remaining.set(id, total !== null && Number.isSafeInteger(total) ? total : null);
+  }
+
+  function unknown(sequence: readonly WorkflowBlock[]) {
+    for (const block of walkWorkflowBlocks(sequence)) add(block.id, null);
+  }
+
+  async function visitSequence(sequence: readonly WorkflowBlock[], multiplier: number,
+    parentId?: string, frontier?: number, offset = 0, conditional = false) {
+    if (multiplier === 0) return;
+    for (const [position, block] of sequence.entries()) {
+      if (frontier !== undefined && position < frontier) continue;
+      const row = parentId !== undefined && (frontier === undefined || position === frontier)
+        ? await params.readMember(parentId, block.id, String(position + offset)) : undefined;
+      if (!row && conditional) unknown([block]);
+      else await visitBlock(block, multiplier, row);
+    }
+  }
+
+  async function visitFrame(body: readonly WorkflowBlock[], row: WorkflowInvocationBindingRowV1 | undefined) {
+    if (row && isTerminalWorkflowInvocationLifecycleV1(row.index.lifecycle)) return;
+    const container = row?.progress.container;
+    if (container?.closing) return;
+    await visitSequence(body, 1, row?.index.id, container?.kind === 'body' ? Number(container.nextBlockOrdinal) : 0);
+  }
+
+  async function visitBlock(block: WorkflowBlock, multiplier: number, row?: WorkflowInvocationBindingRowV1) {
+    const parentId = row?.index.id;
+    const container = row?.progress.container;
+    if ('onFailure' in block && block.onFailure?.steps) {
+      // Failure handlers can run while the leaf itself has already settled.
+      if (row?.index.lifecycle === 'failed') await visitSequence(block.onFailure.steps, 1, parentId, undefined, 0, true);
+      else if (!row || !isTerminalWorkflowInvocationLifecycleV1(row.index.lifecycle)) unknown(block.onFailure.steps);
+    }
+    if (row && isTerminalWorkflowInvocationLifecycleV1(row.index.lifecycle) || container?.closing) return;
+    if ((!row || row.index.lifecycle === 'pending' || row.index.lifecycle === 'waiting_for_capacity')
+      && (('onlyWhen' in block && block.onlyWhen !== undefined) || block.runWhen === 'failure')) {
+      unknown([block]);
+      return;
+    }
+
+    switch (block.kind) {
+      case 'step':
+      case 'action':
+        if (!row || readWorkflowInvocationDefinitionPinV1(row.progress, row.index.lifecycle) === undefined) {
+          add(block.id, multiplier);
+        }
+        break;
+      case 'if':
+        if (container?.kind !== 'if') unknown([block]);
+        else await visitSequence(block[container.selected], 1, parentId, Number(container.nextBlockOrdinal));
+        break;
+      case 'group':
+        await visitSequence(workflowGroupInvocationBlocksV1(block), multiplier, parentId);
+        break;
+      case 'parallel':
+        for (const [ordinal, branch] of block.branches.entries()) {
+          if (parentId === undefined) await visitSequence(branch.blocks, multiplier);
+          else await visitFrame(branch.blocks, await params.readMember(parentId, block.id, String(ordinal)));
+        }
+        break;
+      case 'loop': {
+        const { repetition, body } = block;
+        if (repetition.kind === 'until' || repetition.kind === 'evaluate') {
+          unknown([block]);
+          break;
+        }
+        const loop = container?.kind === 'loop' ? container : undefined;
+        const reference = repetition.kind === 'count' ? repetition.count : repetition.items;
+        const input = reference.kind === 'input' ? params.inputs[reference.name] : undefined;
+        const authoredValue = reference.kind === 'literal' ? reference.value
+          : reference.kind === 'input' && input !== undefined ? readWorkflowValuePathV1(input, reference.path ?? []) : undefined;
+        const total = loop?.mode === 'count' ? Number(loop.count)
+          : loop?.mode === 'items' ? Number(loop.itemCount)
+            : Array.isArray(authoredValue) && repetition.kind === 'items' ? authoredValue.length
+              : repetition.kind === 'count' ? authoredValue : undefined;
+        if (typeof total !== 'number' || !Number.isSafeInteger(total) || total < 0) {
+          unknown(body);
+          break;
+        }
+        if (parentId === undefined || !loop) {
+          await visitSequence(body, multiplier * total);
+        } else if (repetition.kind === 'count') {
+          const index = Number(loop.nextMemberIndex);
+          if (index >= total) break;
+          await visitFrame(body, await params.readMember(parentId, block.id, String(index)));
+          await visitSequence(body, total - index - 1);
+        } else if (repetition.execution === 'sequential') {
+          // The items frontier advances when the frame starts, before its first leaf.
+          // In a sequential loop any earlier frame has already settled.
+          const next = Number(loop.nextMemberIndex);
+          if (next > 0) await visitFrame(body, await params.readMember(parentId, block.id, String(next - 1)));
+          await visitSequence(body, total - next);
+        } else {
+          // Parallel item frames can start and finish out of order. Use the retained
+          // roster to distinguish unopened indices from the ones already settled.
+          const members = await params.listMembers(parentId);
+          for (const member of members) {
+            if (isTerminalWorkflowInvocationLifecycleV1(member.lifecycle)) continue;
+            const frame = await params.readInvocation(member.id);
+            if (frame) await visitFrame(body, frame);
+            else unknown(body);
+          }
+          await visitSequence(body, total - members.length);
+        }
+        break;
+      }
+    }
+  }
+
+  const checkpoint = params.checkpoint;
+  const rootId = checkpoint?.rootRecordId;
+  await visitSequence(params.definition.blocks, 1, rootId, checkpoint?.frontier.nextBlockOrdinal ?? 0);
+  // Run handlers can begin outside the normal sequence frontier.
+  const onFailure = params.definition.onRunFailure ?? [];
+  await visitSequence(onFailure, 1, rootId, undefined, params.definition.blocks.length, true);
+  await visitSequence(params.definition.alwaysAtEnd ?? [], 1, rootId, undefined,
+    workflowRootHandlerStartV1(params.definition, 'alwaysAtEnd'));
+  return remaining;
 }
 
 export type WorkflowInvocationBindingParamsV1 = Readonly<{
