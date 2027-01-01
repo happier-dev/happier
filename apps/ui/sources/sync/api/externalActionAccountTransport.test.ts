@@ -10177,6 +10177,38 @@ it('sends only the selected checkout when an encrypted guest opens repository De
     expect(opened?.invocation?.requesterPolicy?.projectRows).toEqual({ workspaceRefs: [selected] });
 });
 
+it.each([
+    ['the Home is unreachable', { ok: false, errorCode: 'server_unreachable', effectAttempted: false }],
+    ['the Home answers without a readable key', { ok: false, errorCode: 'content_unavailable' }],
+] as const)("tells an encrypted guest why captured Queries can't be read when %s", async (cause, refusal) => {
+    const captured = await captureEncryptedActionHome(new Uint8Array(32).fill(92));
+    if (!captured) throw new Error('Expected the encrypted requester Account');
+    const currentnessPath = '/v1/account/encryption/currentness';
+    const actionId = 'action.invoke';
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(23));
+    await homes.setActionPolicy(serverId, actionId, 'ui', 'allowed');
+    const currentnessReads = vi.fn();
+    homes.answer(serverId, currentnessPath, { body: {} });
+    setRuntimeFetch((input, init) => {
+        if (String(input) === `${captured.endpointUrl}${currentnessPath}`) {
+            currentnessReads();
+            if (cause === 'the Home is unreachable') return Promise.reject(new TypeError('Failed to fetch'));
+        }
+        return homes.request(input, init);
+    });
+
+    await expect(executeOriginalAccountActionTransport({ account: captured, accountMode: 'e2ee',
+        binding: { ...binding, actionId, requestId: 'guest-queries', target: { kind: 'machine', machineId: 'machine-1' } },
+        input: { action: parseQualifiedPluginActionId(DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1)!, input: {
+            source: { kind: 'worktree', serverId: binding.serverIdentityId, machineId: 'machine-1', projectId: 'project', workspaceId: 'checkout' } } },
+        authority: 'present_user',
+        machineCustody: { accountMode: 'e2ee', accessClass: 'full', installationId: 'custodian-installation',
+            installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url'), custodian: { accountId: 'custodian' } },
+    })).resolves.toMatchObject(refusal);
+    expect(currentnessReads).toHaveBeenCalled();
+    expect(homes.requestsFor(bindExternalActionExecutionAuthorizationHttpPathV1(actionId))).toHaveLength(0);
+});
+
 describe("a Sync link of an encrypted person on another person's computer", () => {
     const secret = new Uint8Array(32).fill(71);
     const contentPolicy = { v: 1 as const, selection: 'all_files' as const, extraIgnorePatterns: [], extraIncludePatterns: [] };

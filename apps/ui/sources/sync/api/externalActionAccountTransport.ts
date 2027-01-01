@@ -2531,8 +2531,11 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         if (!cryptoOutcome.ok) {
             const error = cryptoOutcome.error;
             if (params.signal?.aborted || isActionAccountScopeChangedError(error)) throw error;
-            return parseActionExecuteFailure(error) ?? failure(error instanceof AccountScopedContentRootRequiredError
-                ? error.code : 'content_unavailable');
+            const refusal = parseActionExecuteFailure(error);
+            if (refusal) return refusal;
+            const unreachable = readServerUnreachableFetchCode(error);
+            if (unreachable) return { ...failure(unreachable), effectAttempted: false };
+            return failure(error instanceof AccountScopedContentRootRequiredError ? error.code : 'content_unavailable');
         }
         accountCrypto = cryptoOutcome.value.kind === 'recipient_transport' && resent?.requestKey
             ? { ...cryptoOutcome.value, material: resent.requestKey } : cryptoOutcome.value;
