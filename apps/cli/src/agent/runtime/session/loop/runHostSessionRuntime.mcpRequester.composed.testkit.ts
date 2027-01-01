@@ -239,9 +239,11 @@ export async function startMcpRequesterParent(input: Readonly<{
         parent.messageQueue.push({ text, localId, userMessageSeq: 1, ...(actionRequestAttributionV1 ? { actionRequestAttributionV1 } : {}) },
           { permissionMode, ...(actionRequestAttributionV1 ? { actionRequestAttributionV1 } : {}) });
       },
-      async submitNativePrompt(text: string, localId = crypto.randomUUID() as string, userMessageSeqs?: number[]) {
+      async submitNativePrompt(text: string, localId = crypto.randomUUID() as string, userMessageSeqs?: number[],
+        admission?: Pick<NonNullable<Parameters<RuntimeTurnOperations['sendTurnPrompt']>[1]>,
+          'causalPermissionAuthority' | 'actionRequestAttributionV1' | 'agentStartCaller'>) {
         if (!startedRuntime) throw new Error('Native Session runtime is unavailable');
-        await startedRuntime.sendTurnPrompt(text, { localId,
+        await startedRuntime.sendTurnPrompt(text, { ...admission, localId,
           turnId: crypto.randomUUID(), userMessageSeq: userMessageSeqs?.[0] ?? 1, userMessageSeqs });
       },
       async steerNativePrompt(text: string) {

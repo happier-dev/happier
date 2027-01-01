@@ -28,6 +28,7 @@ import { projectMachineWorkSummary } from '@/daemon/machines/machineWorkSummary'
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { writeSessionCapabilitySelectionToMetadataV1 } from '@happier-dev/protocol/reach/sessionCapabilityMetadataV1';
+import { CURRENT_ACCOUNT_STORED_CONTENT_REQUIREMENTS } from '../../../../../../../server/sources/app/clientCompatibility/accountStoredContentCompatibility';
 import { CURRENT_PENDING_INPUT_PROTOCOL_VERSION, SESSION_SYNC_PROTOCOL_VERSION_RUNTIME_ACTIVITY } from '@happier-dev/protocol/clientCompatibility/primitives';
 import { ExecutionRunGetResponseSchema, ExecutionRunStartResponseSchema, FeaturesResponseSchema, SessionTurnMutationV1Schema, SessionMetadataTuplePatchV1Schema, SessionMetadataTuplePatchSuccessV1Schema, materializeWorkflowAcceptedSnapshotV1,
   openWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowAcceptedSnapshotStoredEnvelopeV1, type HookEventEnvelopeV1 } from '@happier-dev/protocol';
@@ -202,6 +203,7 @@ type AdmittedSessionRunOptions = Readonly<{
   }>;
   observeUsagePost?: (authorization: string | undefined, body: unknown) => void;
   observeSessionUsageEmit?: (body: unknown) => void;
+  advertiseStoredContentCompatibility?: boolean;
   runtimePluginIds?: readonly string[];
   runtimeConnectedAccounts?: import('@/plugins/runtime/invocation/services/connectedAccounts').StablePluginConnectedAccountsOwner;
   parentCapabilitySelection?: import('@happier-dev/protocol').SessionCapabilitySelectionV1;
@@ -272,6 +274,9 @@ export type AdmittedSessionRunFixture = Readonly<{
   requesterWorkAttributionV1: NonNullable<ExecutionRunManagerStartParams['requesterWorkAttributionV1']>;
   rpc: RpcHandlerManager;
   session: ApiSessionClient;
+  parentMcpSession: Awaited<ReturnType<typeof import('@/agent/runtime/session/loop/runHostSessionRuntime.mcpRequester.composed.testkit').startMcpRequesterParent>>['mcpSession'];
+  setLeadPermissionMode(mode: import('@/api/types').PermissionMode): Promise<void>;
+  submitAdmittedLeadPrompt(text: string): Promise<void>;
   trackedSessions: readonly TrackedSession[];
   directory: string;
   agentIdentity: Readonly<{ pluginId: string; localId: string }>;
@@ -658,6 +663,8 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
   const features = FeaturesResponseSchema.parse({ features: { execution: { enabled: true, runs: { enabled: true } },
     ...(options?.replayTranscript?.throughTeam ? { sharing: { session: { enabled: true } } } : {}) },
     capabilities: { serverIdentity: { serverIdentityId: 'srv_admitted_home' },
+      ...(options?.advertiseStoredContentCompatibility
+        ? { accountStoredContentCompatibility: CURRENT_ACCOUNT_STORED_CONTENT_REQUIREMENTS } : {}),
       session: { runtimeActivity: { protocolVersion: SESSION_SYNC_PROTOCOL_VERSION_RUNTIME_ACTIVITY },
       pendingInput: { protocolVersion: CURRENT_PENDING_INPUT_PROTOCOL_VERSION },
       publisherAuthority: { protocolVersion: 1 } } },
@@ -1593,6 +1600,10 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
       await options.run({ credentials, serverHttpBaseUrl: origin, requesterWorkAttributionV1: attribution,
         get rpc() { return rpc; },
         get session() { return session; },
+        get parentMcpSession() {
+          if (!runningParent) throw new Error('Missing running lead Session');
+          return runningParent.mcpSession;
+        },
         trackedSessions: tracked, directory, agentIdentity, nativeOpen, nativeDetachedOpen: nativeConversationOpen, daemonObservations, bridge, lifecycleEvents, activationDisposals,
         readHomeBoundary: () => [...homeBoundary].map(([operation, count]) => ({ operation, count })),
         loseHome(when) {
@@ -1658,6 +1669,39 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
         async steerLeadTurn(text) {
           if (!runningParent) throw new Error('Missing running lead Session');
           await runningParent.steerNativePrompt(text);
+        },
+        async setLeadPermissionMode(permissionMode) {
+          // A separate Account client saves the change and Home wakes the live Session.
+          const ownerClient = createParentSessionClient();
+          try {
+            await ownerClient.updateMetadata(metadata => ({ ...metadata, permissionMode, permissionModeUpdatedAt: Date.now() }));
+          } finally {
+            await ownerClient.close();
+          }
+          if (!parentSessionRow || !socketHome) throw new Error('Missing fixture Home');
+          const row = parentSessionRow;
+          socketHome.emit('update', { id: randomUUID(), seq: row.metadataVersion, createdAt: Date.now(), body: {
+            t: 'update-session', id: row.id, metadataLayoutVersion: 1,
+            metadata: { version: row.metadataVersion, value: row.metadata },
+            ownerMetadata: { value: row.ownerMetadata },
+            agentState: { version: row.agentStateVersion, value: row.agentState },
+          } });
+        },
+        async submitAdmittedLeadPrompt(text) {
+          if (!runningParent) throw new Error('Missing running lead Session');
+          const localId = randomUUID();
+          const { sessionId } = session;
+          const serverId = session.getServerIdentityId();
+          if (!serverId) throw new Error('Missing Session Home identity');
+          const permissionMode = runningParent.mcpSession.getPermissionMode?.();
+          if (permissionMode !== 'default') throw new Error('Expected the lead Session in Default');
+          await runningParent.submitNativePrompt(text, localId, undefined, {
+            causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: permissionMode },
+            actionRequestAttributionV1: {
+              requestRef: localId, requester: { accountId, serverId }, persona: { sessionId, serverId }, origin: null,
+            },
+            agentStartCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 },
+          });
         },
         async submitLeadPrompt(text) {
           if (!runningParent) throw new Error('Missing running lead Session');

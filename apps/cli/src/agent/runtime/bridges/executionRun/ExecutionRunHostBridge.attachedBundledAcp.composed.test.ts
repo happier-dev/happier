@@ -1,4 +1,5 @@
-import { delimiter } from 'node:path';
+import { writeFile } from 'node:fs/promises';
+import { delimiter, join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 
 const { createBundledPluginPublicationFsFixture } = await vi.hoisted(async () =>
@@ -10,10 +11,16 @@ vi.mock('node:fs', async importOriginal => {
 
 import { ExecutionRunStartResponseSchema } from '@happier-dev/protocol';
 import { EXECUTION_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { withSessionInputRequestV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 
 import { resolveExecutionRunPolicy } from '@/agent/executionRuns/policy/executionRunPolicy';
 import { runAddedHostedSession } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import { dispatchCli } from '@/cli/dispatch';
+import { SESSION_MCP_CONTEXT_FILE_ENV, supportsSessionMcpLocalTransport } from '@/mcp/runtime/sessionMcpLocalTransport';
+import { startHappyServer } from '@/mcp/startHappyServer';
+import * as persistence from '@/persistence';
+import { captureConsoleJsonOutput } from '@/testkit/logger/captureOutput';
 import { createExecutionRunRpcActionExecutor } from '@/rpc/handlers/executionRuns/dispatchExecutionRunRpcAction';
 import type { StablePluginConnectedAccountsOwner } from '@/plugins/runtime/invocation/services/connectedAccounts';
 import { getActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
@@ -138,6 +145,123 @@ it.each([
             }));
         }, undefined, modes);
     });
+
+it.skipIf(!supportsSessionMcpLocalTransport())('uses the live Session ceiling for run send from an Agent shell, even with a stored sign-in', { timeout: 75_000 }, async () => {
+    await withCodeBuddyEngine(async engine => {
+        const executable = engine.writePreflightExecutable('codebuddy');
+        const pluginId = 'happier.agent.codebuddy';
+        await runAddedHostedSession({
+            environment: process.env, workingDirectory: engine.cwd,
+            end: code => { throw new Error(`Fixture Session exited with ${code}`); },
+        }, () => withAdmittedSessionRun({
+            parentRuntime: true, nativeParentTurn: true, directOwner: true, parentActive: true, resume: true,
+            verifiedRunPendingSender: 'authenticatedAccount',
+            advertiseStoredContentCompatibility: true,
+            parentMetadata: { permissionMode: 'yolo', permissionModeUpdatedAt: 1 },
+            runtimePluginIds: [pluginId],
+            runtimeConnectedAccounts: emptyConnectedAccounts,
+            nativeToolEnvironment: { PATH: [engine.cwd, process.env.PATH].filter(Boolean).join(delimiter),
+                HAPPIER_CODEBUDDY_PATH: executable },
+            run: async fixture => {
+                const { session, bridge, credentials, requesterWorkAttributionV1: attribution } = fixture;
+                if (!bridge) throw new Error('Expected the attached Session Run owner');
+                const { sessionId } = session;
+                const actions = createExecutionRunRpcActionExecutor({
+                    manager: bridge,
+                    context: {
+                        ...attribution, cwd: fixture.directory, sessionId, runtimeAccountId: attribution.accountId,
+                        readRequesterWorkAttributionV1: async () => attribution,
+                        serverUrl: fixture.serverHttpBaseUrl, readPromptCredentials: async () => credentials,
+                        resolveAccountSettings: () => getActiveAccountSettingsSnapshot()?.rawSettings ?? null,
+                    },
+                    isExecutionRunsEnabled: () => true,
+                    policy: resolveExecutionRunPolicy({ defaults: { boundedTimeoutMs: null, reviewBoundedTimeoutMs: null, maxTurns: null } }),
+                });
+                const launchOrigin = { kind: 'session', sessionId, draftCorrelationId: 'owner-launch' } as const;
+                const started = await actions.execute(EXECUTION_RUN_START_ACTION_ID_V1, {
+                    sessionId, intent: 'delegate', backendTarget: { kind: 'agent', identity: { pluginId, localId: 'codebuddy' } },
+                    launchOrigin, permissionMode: 'yolo', retentionPolicy: 'resumable',
+                    runClass: 'long_lived', ioMode: 'streaming', modelSelection: null, connectedServices: null,
+                }, {
+                    surface: 'rpc', authority: 'present_user', runtimeAccountId: attribution.accountId,
+                    executionRunLaunchOrigin: launchOrigin,
+                    rpcSessionAuthorization: { kind: 'session.write', authority: 'sessionOwner', sessionId },
+                });
+                if (!started.ok) throw new Error(JSON.stringify(started));
+                const { runId } = ExecutionRunStartResponseSchema.parse(started.result);
+                const { vendor } = engine;
+                const readStoredCredentials = persistence.readStoredCredentials;
+                expect(Boolean(await readStoredCredentials())).toBe(true);
+                using signIn = vi.spyOn(persistence, 'readStoredCredentials');
+                const send = async (text: string, index: number, mode: string) => {
+                    const argv = ['session', 'run', 'send', sessionId, runId, text, '--json'];
+                    const savedExitCode = process.exitCode;
+                    const output = captureConsoleJsonOutput();
+                    try {
+                        await dispatchCli({ args: argv, rawArgv: argv, terminalRuntime: null });
+                        const result = output.json();
+                        expect(result, JSON.stringify({ text, result })).toMatchObject({
+                            ok: true, kind: 'session_run_send', data: { sent: true },
+                        });
+                    } finally {
+                        output.restore();
+                        process.exitCode = savedExitCode;
+                    }
+                    const prompt = await vi.waitFor(() => {
+                        expect(vendor.prompts[index], JSON.stringify(bridge.getPublic(runId)?.error)).toBeDefined();
+                        return vendor.prompts[index]!;
+                    }, { timeout: 10_000 });
+                    expect(prompt).toMatchObject({
+                        text: expect.stringContaining(text), mode, conversation: vendor.prompts[0]!.conversation,
+                    });
+                    await vendor.say('Done');
+                    await vendor.finishTurn();
+                    await vi.waitFor(() => expect(bridge.getPublic(runId)).toMatchObject({ status: 'running', turnInFlight: false }));
+                };
+
+                vi.stubEnv('HAPPIER_SESSION_ID', undefined);
+                vi.stubEnv(SESSION_MCP_CONTEXT_FILE_ENV, undefined);
+                try {
+                    expect(fixture.parentMcpSession.getPermissionMode?.()).toBe('yolo');
+                    await send('Open the helper', 0, 'bypassPermissions');
+                    expect(signIn).toHaveBeenCalled();
+                    await fixture.setLeadPermissionMode('default');
+                    await vi.waitFor(() => expect(session.getMetadataSnapshot()?.permissionMode).toBe('default'));
+                    await vi.waitFor(() => expect(fixture.parentMcpSession.getPermissionMode?.()).toBe('default'));
+                    await fixture.submitAdmittedLeadPrompt('Continue in Default.');
+                    expect(fixture.parentMcpSession.getActiveTurnAdmissionWitness?.()).toMatchObject({
+                        causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' },
+                    });
+                    await send('From my terminal after narrowing the parent', 1, 'bypassPermissions');
+
+                    const server = await startHappyServer(fixture.parentMcpSession, {
+                        localTransport: { agentUid: process.getuid!() },
+                        credentials,
+                        pluginRuntimeRegistryLease: fixture.admittedRuntime.lease,
+                        accountSettings: accountSettingsParse({}),
+                    });
+                    try {
+                        const contextFile = join(fixture.directory, 'run-send-session-context.json');
+                        await writeFile(contextFile, JSON.stringify(server.localContext), { mode: 0o600 });
+                        vi.stubEnv('HAPPIER_SESSION_ID', sessionId);
+                        vi.stubEnv(SESSION_MCP_CONTEXT_FILE_ENV, contextFile);
+                        signIn.mockClear();
+                        signIn.mockResolvedValue(null);
+                        await send('From the Agent shell without a sign-in', 2, 'default');
+                        expect(signIn).not.toHaveBeenCalled();
+                        signIn.mockImplementation(readStoredCredentials);
+                        await send('From the Agent shell with the owner signed in', 3, 'default');
+                        expect(signIn).not.toHaveBeenCalled();
+                    } finally {
+                        await server.stop();
+                    }
+                } finally {
+                    await bridge.stop(runId);
+                }
+            },
+        }));
+    }, undefined, ['default', 'bypassPermissions']);
+});
 
 type PolicyObservation = Readonly<{ mode?: string | null; launch?: unknown; readOnly?: boolean; approval?: unknown }>;
 type Engine = Parameters<Parameters<typeof withAuggieEngine>[0]>[0];
