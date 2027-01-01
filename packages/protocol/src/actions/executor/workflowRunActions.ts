@@ -2,7 +2,7 @@ import { readAdmittedAgentStarterV1 } from './admittedAgentStarter.js';
 import { WORKFLOW_RUN_UPDATE_ACTION_ID_V1 } from '../actionIds.js';
 import { WorkflowRunUpdateResultV1Schema, type WorkflowRunUpdateResultV1 } from '../../workflows/actionsV1.js';
 import { canReplaceWorkflowRunLeafEngineV1, compareWorkflowRunDefinitionRevisionV1, createWorkflowRunHeldEngineChoicesV1, createWorkflowRunRevisionHistoryV1, projectWorkflowRunEditedLeafV1, readWorkflowRunEditedLeafV1, readWorkflowRunStarterAccountIdV1,
-  readWorkflowRunStepSettingsV1, workflowRunUpdateRequestDigestV1,
+  projectWorkflowRunStepSettingsV1, readWorkflowRunStepSettingsV1, workflowRunUpdateRequestDigestV1,
   readWorkflowRunUneditedSelectionV1, type WorkflowRunEditedLeafV1 } from '../../workflows/workflowRunRevisionV1.js';
 import { workflowRunRevisionRecordIdV1, type WorkflowRunRevisionRecordV1 } from '../../workflows/workflowRunStorageV1.js';
 import type { WorkflowArtifactRevisionV1 } from '../../workflows/workflowIdsV1.js';
@@ -4584,6 +4584,8 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     const lastEdits = new Map(entries.flatMap(entry => entry.blockIds.map(blockId => [blockId, entry.attribution] as const)));
     const steps: Extract<WorkflowRunEditorV1, { kind: 'available' }>['steps'] = [];
     const blocks = walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(definition));
+    const acceptedBlocks = new Map(walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(accepted.definition))
+      .map(block => [block.id, block]));
     const mayBringLaunchChoices = actor === accountId && actor === starter;
     const heldEngineChoices = mayBringLaunchChoices ? undefined : createWorkflowRunHeldEngineChoicesV1(
       launchLeaves, history.readMaterializedChoices(), accepted.authoredDefinition.defaults);
@@ -4591,6 +4593,21 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       const settings = readWorkflowRunStepSettingsV1(block);
       if (!settings) continue;
       const fields: typeof steps[number]['fields'] = [];
+      const lastEdit = lastEdits.get(block.id);
+      if (settings.kind === 'loop') {
+        const original = acceptedBlocks.get(block.id);
+        const change = history.readChanges(revision, '$root', block.id).settings;
+        const effective = original && change ? projectWorkflowRunStepSettingsV1(original, change) : original;
+        if (effective?.kind !== 'loop' || effective.repetition.kind !== 'until') continue;
+        const { maxIterations, maxElapsedMs } = effective.repetition;
+        if (typeof maxIterations !== 'number' || (maxElapsedMs !== undefined && typeof maxElapsedMs !== 'number')) continue;
+        fields.push('maxIterations');
+        if (maxElapsedMs !== undefined) fields.push('maxElapsedMs');
+        steps.push({ blockId: block.id, fields, remainingPieces: null,
+          loopLimits: { maxIterations, ...(maxElapsedMs === undefined ? {} : { maxElapsedMs }) },
+          ...(lastEdit === undefined ? {} : { lastEdit }) });
+        continue;
+      }
       let heldEngines: typeof steps[number]['heldEngines'];
       if (block.kind === 'step' && settings.kind === 'step') {
         fields.push('instructions');
@@ -4604,7 +4621,6 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       fields.push('timeLimit', 'retryLimit');
       const literalInputNames = block.kind === 'action' ? readWorkflowRunEditableLiteralInputNamesV1(block, actor === starter) : [];
       if (literalInputNames.length > 0) fields.push('literalInputs');
-      const lastEdit = lastEdits.get(block.id);
       steps.push({ blockId: block.id, fields, remainingPieces: null,
         ...(literalInputNames.length === 0 ? {} : { literalInputNames: [...literalInputNames] }),
         ...(heldEngines === undefined ? {} : { heldEngines }),

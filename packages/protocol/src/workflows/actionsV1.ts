@@ -93,6 +93,7 @@ import {
   WorkflowDefinitionPurposeV1Schema,
   WorkflowDefinitionV1Schema,
   WorkflowIngressSchema,
+  WorkflowLoopLimitV1Schema,
   WorkflowWaitMetadataV1Schema,
   WorkflowValidationIssueV1Schema,
 } from './workflowV1.js';
@@ -1021,7 +1022,7 @@ export const WorkflowRunReplayV1Schema = lazyZodSchema(() => z.strictObject({
 }));
 export type WorkflowRunReplayV1 = z.infer<typeof WorkflowRunReplayV1Schema>;
 const WorkflowRunEditableStepFieldsV1Schema = lazyZodSchema(() => z.enum([
-  'instructions', 'engine', 'timeLimit', 'retryLimit', 'literalInputs',
+  'instructions', 'engine', 'timeLimit', 'retryLimit', 'literalInputs', 'maxIterations', 'maxElapsedMs',
 ]));
 export type WorkflowRunEditableStepFieldV1 = z.infer<typeof WorkflowRunEditableStepFieldsV1Schema>;
 
@@ -1033,6 +1034,10 @@ const WorkflowRunEditorV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind
     steps: z.array(z.strictObject({
       blockId: WorkflowBlockIdSchema,
       fields: z.array(WorkflowRunEditableStepFieldsV1Schema),
+      loopLimits: z.optional(z.strictObject({
+        maxIterations: WorkflowLoopLimitV1Schema,
+        maxElapsedMs: z.optional(WorkflowLoopLimitV1Schema),
+      })),
       literalInputNames: z.optional(z.array(z.string())),
       heldEngines: z.optional(z.array(WorkflowRunEditedEngineV1Schema)),
       lastEdit: z.optional(WorkflowRunRevisionAttributionV1Schema),

@@ -1774,7 +1774,8 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
       if (!projection) throw new Error('workflow_loop_projection_missing');
     }
     // nextMemberIndex is the admission frontier, never a completion count.
-    return { completed: projection.completed, total };
+    // Lowered until limits apply to new admissions. Completed members stay in the display.
+    return { completed: projection.completed, total: loop.mode === 'until' ? Math.max(total, projection.completed) : total };
   }
 
   private async refreshLoopProgress(key: string): Promise<void> {
@@ -1828,9 +1829,14 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
       const loop = invocation.container;
       if (loop?.kind !== 'loop') continue;
       const frozenBlock = frozenBlocks[ordinal];
+      const settings = loop.mode === 'until'
+        ? this.definitionRevisions.readChanges(Number(this.definitionRevision), '$root', invocation.blockId).settings
+        : undefined;
+      const block = frozenBlock?.kind === 'loop' && settings
+        ? projectWorkflowRunStepSettingsV1(frozenBlock, settings) : frozenBlock;
       const total = loop.mode === 'items' ? Number(loop.itemCount) : loop.mode === 'count' ? Number(loop.count)
-        : frozenBlock?.kind === 'loop' && frozenBlock.id === invocation.blockId && 'maxIterations' in frozenBlock.repetition
-          ? frozenBlock.repetition.maxIterations : undefined;
+        : block?.kind === 'loop' && block.id === invocation.blockId && 'maxIterations' in block.repetition
+          ? block.repetition.maxIterations : undefined;
       if (typeof total !== 'number') continue;
       currentLoop = await this.projectLoopProgress(invocation, total);
     }
@@ -2531,9 +2537,15 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
         if (seen.has(settings.blockId)) return { kind: 'unsupported_change' };
         seen.add(settings.blockId);
         const block = blocks.get(settings.blockId);
-        if (!block || (block.kind !== 'step' && block.kind !== 'action') || block.kind !== settings.kind) {
-          return { kind: 'unsupported_change' };
+        if (!block || block.kind !== settings.kind) return { kind: 'unsupported_change' };
+        if (settings.kind === 'loop') {
+          if (block.kind !== 'loop' || block.repetition.kind !== 'until'
+            || (settings.maxElapsedMs !== undefined && block.repetition.maxElapsedMs === undefined)) {
+            return { kind: 'unsupported_change' };
+          }
+          continue;
         }
+        if (block.kind !== 'step' && block.kind !== 'action') return { kind: 'unsupported_change' };
         const { retry } = projectWorkflowRunStepLimitsV1(block, settings);
         const action = block.kind === 'action' ? ActionIdSchema.safeParse(block.actionId) : undefined;
         if (workflowRetryNeedsConsentV1(retry, action?.success === true && getActionSpec(action.data).retrySafe === true)) {

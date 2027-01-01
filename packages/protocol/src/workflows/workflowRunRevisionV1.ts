@@ -84,12 +84,18 @@ export function createWorkflowRunRevisionHistoryV1(
     let settings: WorkflowRunStepSettingsV1 | undefined;
     let leaf: WorkflowRunEditedLeafV1 | undefined;
     const literalInputs = new Map<string, JsonValue>();
+    let maxIterations: number | undefined;
+    let maxElapsedMs: number | undefined;
     for (let number = revision; number > 0 && (!settings || !leaf); number--) {
       const record = revisions.get(number);
       if (!record) throw new Error('workflow_storage_response_invalid');
       if (sourceKey === '$root') {
         const change = record.settings.find(settings => settings.blockId === blockId);
         settings ??= change;
+        if (change?.kind === 'loop') {
+          maxIterations ??= change.maxIterations;
+          maxElapsedMs ??= change.maxElapsedMs;
+        }
         if (change?.kind === 'action') {
           for (const [field, value] of Object.entries(change.literalInputs ?? {})) {
             if (!literalInputs.has(field)) literalInputs.set(field, value);
@@ -101,6 +107,7 @@ export function createWorkflowRunRevisionHistoryV1(
     if (settings?.kind === 'action' && literalInputs.size > 0) {
       settings = { ...settings, literalInputs: Object.fromEntries(literalInputs) };
     }
+    if (settings?.kind === 'loop') settings = { ...settings, maxIterations, maxElapsedMs };
     return { settings, leaf };
   };
   return {
@@ -134,7 +141,6 @@ export function createWorkflowRunRevisionHistoryV1(
     projectDefinition(revision: number, definition: WorkflowDefinitionV1): WorkflowDefinitionV1 {
       if (revision === 0) return definition;
       return rewriteWorkflowBlocks(definition, block => {
-        if (block.kind !== 'step' && block.kind !== 'action') return block;
         const { settings } = readChanges(revision, '$root', block.id);
         return settings ? projectWorkflowRunStepSettingsV1(block, settings) : block;
       });
@@ -197,6 +203,17 @@ export function readWorkflowRunStepSettingsV1(
   block: WorkflowBlock,
   prior?: WorkflowBlock,
 ): WorkflowRunStepSettingsV1 | undefined {
+  if (block.kind === 'loop' && block.repetition.kind === 'until') {
+    const before = prior?.kind === 'loop' && prior.repetition.kind === 'until' ? prior.repetition : undefined;
+    const { maxIterations, maxElapsedMs } = block.repetition;
+    return {
+      blockId: block.id,
+      kind: 'loop',
+      maxIterations: typeof maxIterations === 'number' && before && before.maxIterations !== maxIterations ? maxIterations : undefined,
+      maxElapsedMs: typeof maxElapsedMs === 'number' && before?.maxElapsedMs !== undefined
+        && before.maxElapsedMs !== maxElapsedMs ? maxElapsedMs : undefined,
+    };
+  }
   if (block.kind !== 'step' && block.kind !== 'action') return undefined;
   const settings = { blockId: block.id, timeoutMs: block.timeoutMs, maxAttempts: block.retry?.maxAttempts };
   if (block.kind === 'action') {
@@ -216,6 +233,7 @@ export function projectWorkflowRunStepLimitsV1(
   block: WorkflowStep | WorkflowActionLeafV1, settings: WorkflowRunStepSettingsV1,
 ): Pick<WorkflowStep, 'timeoutMs' | 'retry'> {
   // Consent is part of the accepted operation. Editing the retry limit may reuse it but may never add it.
+  if (settings.kind === 'loop') return { timeoutMs: block.timeoutMs, retry: block.retry };
   const allowSideEffects = block.retry?.allowSideEffects;
   const retry = settings.maxAttempts === undefined
     ? allowSideEffects ? { maxAttempts: 1, allowSideEffects } : undefined
@@ -224,11 +242,23 @@ export function projectWorkflowRunStepLimitsV1(
 }
 
 export function projectWorkflowRunStepSettingsV1(
+  block: Extract<WorkflowBlock, { kind: 'loop' }>, settings: WorkflowRunStepSettingsV1,
+): Extract<WorkflowBlock, { kind: 'loop' }>;
+export function projectWorkflowRunStepSettingsV1(
   block: WorkflowStep | WorkflowActionLeafV1, settings: WorkflowRunStepSettingsV1,
 ): WorkflowStep | WorkflowActionLeafV1;
 export function projectWorkflowRunStepSettingsV1(block: WorkflowBlock, settings: WorkflowRunStepSettingsV1): WorkflowBlock;
 export function projectWorkflowRunStepSettingsV1(block: WorkflowBlock, settings: WorkflowRunStepSettingsV1): WorkflowBlock {
-  if (block.id !== settings.blockId || (block.kind !== 'step' && block.kind !== 'action')) return block;
+  if (block.id !== settings.blockId) return block;
+  if (settings.kind === 'loop') {
+    if (block.kind !== 'loop' || block.repetition.kind !== 'until') return block;
+    const repetition = block.repetition;
+    return { ...block, repetition: { ...repetition,
+      maxIterations: settings.maxIterations ?? repetition.maxIterations,
+      ...(repetition.maxElapsedMs !== undefined ? { maxElapsedMs: settings.maxElapsedMs ?? repetition.maxElapsedMs } : {}),
+    } };
+  }
+  if (block.kind !== 'step' && block.kind !== 'action') return block;
   const limits = projectWorkflowRunStepLimitsV1(block, settings);
   if (block.kind === 'action' && settings.kind === 'action') {
     const { literalInputs } = settings;

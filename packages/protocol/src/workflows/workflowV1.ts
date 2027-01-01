@@ -723,8 +723,9 @@ export type WorkflowEvaluatorHistoryMode = (typeof WORKFLOW_EVALUATOR_HISTORY_MO
 export type WorkflowParallelBranch = Readonly<{ id: string; name?: string; blocks: readonly WorkflowBlock[] }>;
 
 const WorkflowMaxIterationsInputSchema = lazyZodSchema(() => z.strictObject({ kind: z.literal('input'), name: WorkflowInputNameSchema }));
+export const WorkflowLoopLimitV1Schema = lazyZodSchema(() => z.number().check(z.int(), z.positive()));
 export const WorkflowMaxIterationsV1Schema = lazyZodSchema(() => z.union([
-  z.number().check(z.int(), z.positive(), z.int()), WorkflowMaxIterationsInputSchema,
+  WorkflowLoopLimitV1Schema, WorkflowMaxIterationsInputSchema,
 ]));
 const WorkflowDraftMaxIterationsV1Schema = lazyZodSchema(() => z.union([
   WorkflowDraftNumberSchema, WorkflowMaxIterationsInputSchema,

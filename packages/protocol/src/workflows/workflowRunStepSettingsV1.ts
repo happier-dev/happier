@@ -3,7 +3,7 @@ import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { WorkflowBlockIdSchema } from './workflowReferenceV1.js';
 import { WorkflowRetryV1Schema } from './workflowRetryV1.js';
-import { WorkflowStepSchema, WorkflowStepSelectionV1Schema } from './workflowV1.js';
+import { WorkflowLoopLimitV1Schema, WorkflowStepSchema, WorkflowStepSelectionV1Schema } from './workflowV1.js';
 
 export const WorkflowRunEditedEngineV1Schema = lazyZodSchema(() => z.strictObject({
   agentTarget: WorkflowStepSelectionV1Schema.shape.agentTarget,
@@ -38,6 +38,12 @@ export const WorkflowRunStepSettingsV1Schema = lazyZodSchema(() => z.discriminat
   z.strictObject({
     ...commonFields(), kind: z.literal('action'),
     literalInputs: z.optional(z.record(z.string(), StrictJsonValueSchema)),
+  }),
+  z.strictObject({
+    blockId: WorkflowBlockIdSchema,
+    kind: z.literal('loop'),
+    maxIterations: z.optional(WorkflowLoopLimitV1Schema),
+    maxElapsedMs: z.optional(WorkflowLoopLimitV1Schema),
   }),
 ]));
 export type WorkflowRunStepSettingsV1 = z.infer<typeof WorkflowRunStepSettingsV1Schema>;

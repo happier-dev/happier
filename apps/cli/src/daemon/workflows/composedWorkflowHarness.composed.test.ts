@@ -8893,7 +8893,12 @@ it('replays a parallel item with only the finished sibling carried forward', asy
   });
 });
 
-it('edits the running catalog experiment for the next try and retains a takeback across coordinator replacement', async () => {
+it.each([
+  { scenario: 'notes and restart', mode: 'plain', maxTries: 4 },
+  { scenario: 'raises tries', mode: 'e2ee', maxTries: 3 },
+  { scenario: 'lowers tries', mode: 'plain', maxTries: 4 },
+  { scenario: 'lowers time', mode: 'plain', maxTries: 4 },
+] as const)('edits the running catalog experiment for the next try: $scenario', async ({ scenario, mode, maxTries }) => {
   const directory = await projectDirectory();
   const runId = randomUUID();
   runGit(directory, ['init', '--initial-branch=main']);
@@ -8903,7 +8908,10 @@ it('edits the running catalog experiment for the next try and retains a takeback
   commit(directory, 'Initial version');
   const git = createGitWorkflowWorkspaceTestDependencies();
 
-  const storage = createWorkflowRunStorageTestkit({ runId, machineId, origin: { kind: 'direct' }, now: new Date().toISOString() });
+  const { encryption, admissionCensus, material } = await createDirectRunKeyFixture(mode);
+  const storage = createWorkflowRunStorageTestkit({ runId, machineId, origin: { kind: 'direct' },
+    keyCensus: admissionCensus(runId), now: new Date().toISOString() });
+  const limitsOnly = scenario !== 'notes and restart';
   let submitRevision: ((input: WorkflowRunRevisionAdmittedSubmissionV1) => Promise<WorkflowRunUpdateResultV1>) | undefined;
   const editorStorage = { ...storage, execute: async (operation: Parameters<typeof storage.execute>[0]) => {
     if (operation.operation !== 'run-revisions.submit') return await storage.execute(operation);
@@ -8915,7 +8923,7 @@ it('edits the running catalog experiment for the next try and retains a takeback
   const definitions = unexpectedWorkflowDefinitions();
   const owner = createWorkflowRunActionOwner({
     resolveAccountId: async () => accountId, storage: editorStorage, definitions,
-    resolveEncryption: async () => ({ kind: 'available', witness: currentness }),
+    resolveEncryption: async () => encryption, randomBytes,
     resolveMaterializationContext: async () => ({
       roleSelection: { defaultEngine: { agentTargetKey: buildBackendTargetKeyV2(agentTarget) },
         availableAgentTargetKeys: [buildBackendTargetKeyV2(agentTarget)] },
@@ -8936,14 +8944,14 @@ it('edits the running catalog experiment for the next try and retains a takeback
   const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: runId,
     binding: { serverIdentityId: 'server-1', accountId, custodianAccountId: accountId,
       authentication: { kind: 'account', tokenEpoch: 0 }, machineId, installationId: 'installation',
-      requestId: runId, requestEnvelopeDigest: 'a'.repeat(43), accountEncryptionMode: 'plain',
+      requestId: runId, requestEnvelopeDigest: 'a'.repeat(43), accountEncryptionMode: mode,
       target, admittedMachineRole: 'manage', actionId: WORKFLOW_RUN_START_ACTION_ID_V1 } });
   const startContext = { ...context, actionCaller: { kind: 'host' }, serverIdentityId: 'server-1',
     actionRequestId: runId, externalActionContinuation: true,
     externalActionExecutionAuthorization: { ...authorization, requesterAccountProjection: {
-      accountId, serverId: 'server-1', accountEncryptionMode: 'plain',
-      projectAccountRowCipher: createProjectAccountRowCipherV1({ mode: 'plain', material: null,
-        randomBytes: () => { throw new Error('Plain Account needs no keys'); } }),
+      accountId, serverId: 'server-1', accountEncryptionMode: mode,
+      projectAccountRowCipher: createProjectAccountRowCipherV1({ mode, material: material?.material ?? null,
+        writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: 1 }), randomBytes }),
       isCurrent: async () => true, readArtifact: async () => null,
     } },
   } as const;
@@ -8952,11 +8960,15 @@ it('edits the running catalog experiment for the next try and retains a takeback
   await expect(owner.execute({ actionId: 'workflow.run.start', context: startContext, input: { runId,
     source: { kind: 'catalog', workflow: 'builtin:improve-through-experiments' },
     inputs: { objective: 'Reduce price page latency', conditions: [condition], measurement: './measure',
-      mode: 'keep_trying', afterRound: 'ask_me', maxTries: 4, maxElapsedMs: 60_000 },
+      mode: 'keep_trying', afterRound: limitsOnly ? 'continue' : 'ask_me', maxTries, maxElapsedMs: 60_000 },
   } })).resolves.toMatchObject({ admission: 'created', run: { id: runId } });
 
   const gates = [2, 3].map(() => ({ entered: Promise.withResolvers<void>(), release: Promise.withResolvers<void>() }));
-  const samples = [9, 10, 10, 6, 5, 5];
+  const openedKey = await resolveWorkflowRunDataKeyV1({ encryption, census: WorkflowRunRecipientCensusResponseV1Schema.parse(
+    await storage.execute({ operation: 'run-key.census', runId })) });
+  if (openedKey.kind !== 'available') throw new Error(openedKey.reason);
+  const runCrypto = openedKey.encryption.runCrypto;
+  const samples = [9, 10, 10, 6, 5, 4, 4];
   const commandRules: unknown[] = [];
   const machineCommandRun: NonNullable<Parameters<typeof createActionExecutor>[0]['machineCommandRun']> = async (command, target) => {
     const workspace = target.externalActionTarget?.kind === 'machine' && target.externalActionTarget.project?.directory;
@@ -8996,13 +9008,13 @@ it('edits the running catalog experiment for the next try and retains a takeback
     prompts.push(text);
     return { status: 'accepted', localId: 'builder' };
   });
-  const coordinate = (attempt: number) => workflowDaemonProcess({ directory, storage, sessionInput, sessionStartup, action,
+  const coordinate = (attempt: number) => workflowDaemonProcess({ directory, storage, sessionInput, sessionStartup, action, encryption,
     prepareAcceptedWorkspaceTarget: input => prepareWorkflowAcceptedWorkspaceTarget({ ...input, inspectLocation: git.inspectLocation }),
   })({
-    runId, attempt, expectedRevision: storage.run().revision, accountCurrentness: currentness,
+    runId, attempt, expectedRevision: storage.run().revision, accountCurrentness: encryption.witness,
     acceptedEnvelope: storage.acceptedEnvelope()!, registerRunRevisionSubmission: submit => { submitRevision = submit; },
   });
-  const admitted = (blockId: string, trial: number) => storage.rows().map(({ index }) => openRowProgress(storage, index))
+  const admitted = (blockId: string, trial: number) => storage.rows().map(({ index }) => openRowProgress(storage, index, runCrypto))
     .findLast(progress => progress.invocationPath.blockId === blockId && progress.invocationPath.scope.some(frame =>
       frame.kind === 'iteration' && frame.blockId === 'trials' && frame.index === trial - 1));
   const readEditor = async () => {
@@ -9053,17 +9065,44 @@ it('edits the running catalog experiment for the next try and retains a takeback
     expect(prompts[1]).not.toContain(said[0]!.text);
     expect(prompts[2]).toContain(said[0]!.text);
     expect(prompts[2]).toContain(dontTryAgain[0]!.tryName);
-    await expect(update(updated, 'take-back', { said })).resolves.toEqual({ kind: 'accepted', revision: 2 });
+    if (limitsOnly) {
+      expect(updated.steps).toContainEqual(expect.objectContaining({
+        blockId: 'trials', fields: ['maxIterations', 'maxElapsedMs'], loopLimits: { maxIterations: maxTries, maxElapsedMs: 60_000 },
+      }));
+      const bounds = scenario === 'lowers time' ? { maxElapsedMs: 1 } : { maxIterations: scenario === 'raises tries' ? 5 : 2 };
+      const definition: WorkflowDefinitionV1 = { ...updated.definition, blocks: updated.definition.blocks.map(block =>
+        block.id === 'trials' && block.kind === 'loop' && block.repetition.kind === 'until'
+          ? { ...block, repetition: { ...block.repetition, ...bounds } } : block) };
+      const input = { runId, expectedRevision: updated.revision, requestId: 'change-limit', definition };
+      await expect(actions({ actionId: 'workflow.run.update', context, input })).resolves.toEqual({ kind: 'accepted', revision: 2 });
+      await expect(actions({ actionId: 'workflow.run.update', context, input })).resolves.toEqual({ kind: 'accepted', revision: 2 });
+      expect((await readEditor()).steps).toContainEqual(expect.objectContaining({
+        blockId: 'trials', loopLimits: { maxIterations: maxTries, maxElapsedMs: 60_000, ...bounds },
+      }));
+    } else {
+      await expect(update(updated, 'take-back', { said })).resolves.toEqual({ kind: 'accepted', revision: 2 });
+    }
     gates[1]!.release.resolve();
-    await expect(running).resolves.toMatchObject({ state: 'waiting_for_review' });
+    await expect(running).resolves.toMatchObject({ state: limitsOnly ? 'succeeded' : 'waiting_for_review' });
     expect(admitted('evaluate', 3)?.execution).toMatchObject({ kind: 'action', input: { rule: trial3 } });
   } finally {
     for (const { release } of gates) release.resolve();
     await running;
   }
 
+  if (limitsOnly) {
+    const rounds = scenario === 'raises tries' ? 5 : 3;
+    const trials = storage.rows().map(({ index }) => openRowProgress(storage, index, runCrypto))
+      .find(progress => progress.invocationPath.blockId === 'trials' && progress.invocationPath.scope.length === 0);
+    expect(trials?.container).toMatchObject({
+      kind: 'loop', closing: { outcome: { kind: scenario === 'lowers time' ? 'time_limit' : 'exhausted', rounds } },
+    });
+    expect(admitted('what-counts-now', rounds)?.result).toMatchObject({ said, dontTryAgain });
+    expect(admitted('what-counts-now', rounds + 1)).toBeUndefined();
+    return;
+  }
   const review = storage.rows().find(({ index }) => index.lifecycle === 'waiting_for_review'
-    && openRowProgress(storage, index).invocationPath.blockId === 'ask-me')?.index;
+    && openRowProgress(storage, index, runCrypto).invocationPath.blockId === 'ask-me')?.index;
   if (!review) throw new Error('Try 3 did not park for review');
   await expect(actions({ actionId: 'workflow.run.invocations.complete_review', context, input: {
     runId, invocation: { recordId: review.id }, expectedContentRevision: review.contentRevision, mode: 'use_result', value: 'continue',
@@ -9079,7 +9118,7 @@ it('edits the running catalog experiment for the next try and retains a takeback
   expect(commandRules[4]).toEqual(trial4);
   expect(prompts[3]).toContain(said[0]!.text);
   expect(prompts[3]).not.toContain(dontTryAgain[0]!.tryName);
-});
+}, 120_000);
 
 it('changes only unadmitted Workflow steps and keeps the accepted settings across reclaim and retry', async () => {
   const runId = randomUUID();

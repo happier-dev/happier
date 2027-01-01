@@ -228,10 +228,19 @@ export async function prepareWorkflowExecutionSeed(params: Readonly<{
       const retainedBranchId = position === 'before' && progress.frame?.source.kind === 'branch'
         ? progress.frame.source.branchId : undefined;
       const compareStructure = position === 'enclosing' || retainedBranchId !== undefined;
+      const reusesLoopRounds = seed.kind === 'replay'
+        && (position === 'enclosing' || progress.frame?.source.kind === 'iteration');
+      const comparableBlock = (block: WorkflowBlock) => {
+        if (reusesLoopRounds && block.kind === 'loop' && block.repetition.kind === 'until') {
+          // The destination may set other limits for rounds it will admit.
+          const { maxIterations: _count, maxElapsedMs: _elapsed, ...repetition } = block.repetition;
+          return { ...block, body: compareStructure ? [] : block.body, repetition };
+        }
+        return compareStructure ? enclosingSpec(block, retainedBranchId) : block;
+      };
       if (!next || compareWorkflowAuthoredOccurrencesV1(next, old) !== 'selected'
         || !overridden && (!sameAuthoredValue(old.definition.defaults, next.definition.defaults)
-        || !sameAuthoredValue(compareStructure ? enclosingSpec(old.block, retainedBranchId) : old.block,
-          compareStructure ? enclosingSpec(next.block, retainedBranchId) : next.block))) return invalidCut();
+        || !sameAuthoredValue(comparableBlock(old.block), comparableBlock(next.block)))) return invalidCut();
       if (!overridden && position === 'before' && old.block.kind === 'workflow') {
         // A reused call keeps its answer only while the Workflow it called does the same work and returns the same part.
         const { workflowRef } = old.block;

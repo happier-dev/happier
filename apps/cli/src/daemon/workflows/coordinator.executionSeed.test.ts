@@ -337,6 +337,83 @@ describe('occurrence-seeded workflow execution', () => {
     expect(target.store.list()).toEqual([]);
   });
 
+  it.each([
+    { originalLimit: 4, acceptedLimit: 2, replayLimit: 2, index: 2 },
+    { originalLimit: 3, acceptedLimit: 5, replayLimit: 3, index: 3 },
+    { originalLimit: 3, acceptedLimit: 3, replayLimit: 3, index: 2, replayElapsedMs: 7_200_000 },
+  ])('replays a selected round above the new Run limit ($originalLimit to $acceptedLimit)', async ({
+    originalLimit, acceptedLimit, replayLimit, index, replayElapsedMs = 3_600_000,
+  }) => {
+    const until = (maxIterations: number, maxElapsedMs = 3_600_000) => ({
+      ...definition([{ kind: 'loop', id: 'loop', body: [step('first'), step('second', [previous])],
+        repetition: { kind: 'until', maxIterations, maxElapsedMs,
+          stopWhen: { kind: 'exists', value: { kind: 'input', name: 'stop' } } } }]),
+      inputs: [{ name: 'stop', valueType: 'boolean' as const, required: false }],
+    });
+    let revised = false;
+    const sourceStore = createInMemoryWorkflowCoordinatorStore();
+    const source = coordinator({ ...sourceStore, selectDefinitionRevision: async ({ blockId, invocation }) => {
+      const revision = invocation?.definitionRevision ?? (revised ? 2 : 1);
+      return blockId === 'loop' && revision === 2
+        ? { revision, settings: { kind: 'loop', blockId, maxIterations: acceptedLimit } }
+        : { revision };
+    } }, async ({ step, iteration, beforeInputAdmission }) => {
+      await beforeInputAdmission();
+      if (step.id === 'second' && iteration?.index === 2) revised = true;
+      return { kind: 'completed', result: `${step.id}:${iteration?.index}` };
+    });
+    const sourceDefinition = until(originalLimit);
+    await expect(source.run({ runId: sourceRunId, definition: sourceDefinition, inputs: {} })).resolves.toMatchObject({ state: 'succeeded' });
+    const facts = await captureSourceRows(sourceStore);
+    const fromOccurrencePath = { blockId: 'second', scope: [{ kind: 'iteration', blockId: 'loop', index }] } satisfies WorkflowInvocationPathV1;
+    const sourceAttemptId = facts.find(({ progress }) => progress.invocationPath.blockId === 'second'
+      && progress.invocationPath.scope.some(part => part.kind === 'iteration' && part.index === index))!.index.id;
+    const admitted: unknown[] = [];
+    const target = coordinator(undefined, async ({ step, iteration, input, beforeInputAdmission }) => {
+      await beforeInputAdmission();
+      admitted.push([step.id, iteration?.index, input.values]);
+      return { kind: 'completed', result: 'replayed' };
+    });
+    await expect(target.run({ runId: targetRunId, definition: until(replayLimit, replayElapsedMs), inputs: {}, executionSeed: {
+      kind: 'replay', fromOccurrencePath, source: {
+        seededFromRunId: sourceRunId, sourceAttemptId, definition: sourceDefinition, inputs: {}, frozenChildren: {}, facts,
+      },
+    } })).resolves.toEqual({ state: 'succeeded' });
+    expect(admitted).toEqual([['second', index, [`first:${index}`]]]);
+    expect(target.store.list().find(row => row.blockId === 'loop' && !row.frame)?.container?.closing?.outcome)
+      .toEqual({ kind: 'exhausted', rounds: index + 1 });
+  });
+
+  it('settles exhaustion once when reclaimed after recording the last round', async () => {
+    const workflow = {
+      ...definition([{ kind: 'loop', id: 'loop', body: [step('first')], repetition: {
+        kind: 'until', maxIterations: 2, stopWhen: { kind: 'exists', value: { kind: 'input', name: 'stop' } },
+      } }]),
+      inputs: [{ name: 'stop', valueType: 'boolean' as const, required: false }],
+    };
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const admitted: number[] = [];
+    const execute: WorkflowStepExecutor = async ({ iteration, beforeInputAdmission }) => {
+      await beforeInputAdmission();
+      admitted.push(iteration!.index);
+      return { kind: 'completed', result: 'recorded' };
+    };
+    const first = coordinator({ ...store, commitContainerResult: async (fact) => {
+      const row = await store.commitContainerResult(fact);
+      const source = row.frame?.source;
+      if (source?.kind === 'iteration' && source.index === '1') throw new WorkflowRuntimeInterruption();
+      return row;
+    } }, execute);
+    const run = { runId: targetRunId, definition: workflow, inputs: {} };
+    await expect(first.run(run)).rejects.toBeInstanceOf(WorkflowRuntimeInterruption);
+    const outcomes = () => store.list().flatMap(row => row.blockId === 'loop' && row.container?.closing
+      ? [row.container.closing.outcome] : []);
+    expect(outcomes()).toEqual([]);
+    await expect(coordinator(store, execute).run(run)).resolves.toMatchObject({ state: 'succeeded' });
+    expect(outcomes()).toEqual([{ kind: 'exhausted', rounds: 2 }]);
+    expect(admitted).toEqual([0, 1]);
+  });
+
   it('uses the exact loop occurrence on both sides of reclaim', async () => {
     const workflow = definition([{ kind: 'loop', id: 'loop', body: [step('first'), step('second', [{ ...previous }])],
       repetition: { kind: 'count', count: { kind: 'literal', value: 3 } } }]);

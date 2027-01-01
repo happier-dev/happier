@@ -2632,10 +2632,10 @@ async function executeBodyFrame(params: Readonly<{
   parentKey: string;
   memberOrdinal: string;
   failStopReason?: string;
-  admitUntilMs?: number;
+  boundedIteration?: Readonly<{ index: number; loopAcceptedAtMs: number; admittedInSource: boolean }>;
   onFrameStarted?: (frameKey: string) => Promise<void>;
   afterBlocks?: (frameKey: string) => Promise<void>;
-}>): Promise<'time_limit' | void> {
+}>): Promise<'time_limit' | 'exhausted' | void> {
   if (params.context.seed && !params.context.seed.shouldExecute({ blockId: params.owner.id, scope: params.scope })) {
     await params.onFrameStarted?.(workflowInvocationKey({ runId: params.context.runId, blockId: params.owner.id, scope: params.scope, attempt: 0 }));
     return;
@@ -2666,13 +2666,34 @@ async function executeBodyFrame(params: Readonly<{
     const failure = persistedFailure(existing, params.context.automationCause);
     if (failure) throw failure;
   }
-  if (existing?.lifecycle === 'completed' && existing.containerResult !== undefined) return;
   // Existing body frames may drain owned input during a reclaimed pause.
   // New frames and pending frames still pass the admission check below.
-  assertWorkflowAbortSignal(params.context);
-  if (!existing) {
+  const settled = existing?.lifecycle === 'completed' && existing.containerResult !== undefined;
+  if (!settled) assertWorkflowAbortSignal(params.context);
+  const bounded = params.boundedIteration;
+  for (;;) {
+    let definitionRevision: WorkflowRunDefinitionRevisionV1 | undefined;
+    let admitUntilMs: number | undefined;
+    if (bounded && params.owner.kind === 'loop' && params.owner.repetition.kind === 'until') {
+      const selection = await params.context.deps.store.selectDefinitionRevision?.({
+        sourceKey: params.context.sourceKey, blockId: params.owner.id, invocation: existing,
+      });
+      definitionRevision = selection?.revision;
+      const owner = selection?.settings ? projectWorkflowRunStepSettingsV1(params.owner, selection.settings) : params.owner;
+      const repetition = owner.repetition;
+      if (repetition.kind !== 'until') throw new WorkflowInputResolutionError('invalid_input');
+      const { maxIterations: count, maxElapsedMs: elapsedLimit } = repetition;
+      if (typeof count !== 'number' || (elapsedLimit !== undefined && typeof elapsedLimit !== 'number')) {
+        throw new WorkflowInputResolutionError('invalid_input');
+      }
+      if (!existing && !bounded.admittedInSource && bounded.index >= count) return 'exhausted';
+      if (elapsedLimit !== undefined) admitUntilMs = bounded.loopAcceptedAtMs + elapsedLimit;
+      params.frame.iteration = { index: bounded.index, position: bounded.index + 1, count, stopReason: null };
+    }
+    if (settled) return;
+    if (existing) break;
     const acceptedAtMs = Date.now();
-    if (params.admitUntilMs !== undefined && acceptedAtMs >= params.admitUntilMs) return 'time_limit';
+    if (admitUntilMs !== undefined && acceptedAtMs >= admitUntilMs) return 'time_limit';
     try {
       await params.context.deps.store.ensureIntent({
         key,
@@ -2685,18 +2706,22 @@ async function executeBodyFrame(params: Readonly<{
         path: { blockId: params.owner.id, scope: params.scope },
         attempt: 0,
         acceptedAtMs,
+        ...(definitionRevision === undefined ? {} : { definitionRevision }),
         lifecycle: 'running',
         frame: { ownerBlockId: params.owner.id, source: params.source },
         container: { kind: 'body', nextBlockOrdinal: '0' },
       });
+      break;
     } catch (error) {
+      if (error instanceof WorkflowStepRevisionChanged) continue;
       // A parent CAS can lose to an external pause/cancel after the
       // container-level admission check. Re-read only the canonical control
       // owner; do not retry a new row or reinterpret unrelated failures.
       await reconcileAdmissionRefusal(params.context);
       throw error;
     }
-  } else if (existing.lifecycle === 'pending' || existing.lifecycle === 'waiting_for_capacity') {
+  }
+  if (existing?.lifecycle === 'pending' || existing?.lifecycle === 'waiting_for_capacity') {
     assertWorkflowAbortSignal(params.context);
     await params.context.deps.store.commitFact({ key, lifecycle: 'running' });
   }
@@ -4431,7 +4456,8 @@ async function executePublishedLeaf(
       const pinnedBlock = settings ? projectWorkflowRunStepSettingsV1(block, settings) : block;
       const retrySettings = invocation && invocation.attempt > 0
         ? (await select?.({ ...selectionAddress, invocation: undefined }))?.settings : undefined;
-      const selectedBlock = retrySettings ? { ...pinnedBlock, timeoutMs: retrySettings.timeoutMs } : pinnedBlock;
+      const selectedBlock = retrySettings && retrySettings.kind !== 'loop'
+        ? { ...pinnedBlock, timeoutMs: retrySettings.timeoutMs } : pinnedBlock;
       const selectedContext: ExecutionContext = selection ? {
         ...context,
         selectedDefinitionRevision: selection.revision,
@@ -7327,7 +7353,7 @@ async function executeLoop(
   const persistedMemberIndex = Number(loopProgress.nextMemberIndex);
   const persistedBodyOrdinal = Number(loopProgress.nextBodyBlockOrdinal);
   const iterationWidth = block.body.length + (repetition.kind === 'evaluate' ? 1 : 0);
-  if (!Number.isSafeInteger(persistedMemberIndex) || persistedMemberIndex < 0 || persistedMemberIndex > count
+  if (!Number.isSafeInteger(persistedMemberIndex) || persistedMemberIndex < 0 || (repetition.kind !== 'until' && persistedMemberIndex > count)
     || !Number.isSafeInteger(persistedBodyOrdinal) || persistedBodyOrdinal < 0
     || persistedBodyOrdinal > iterationWidth) {
     throw new WorkflowInputResolutionError('invalid_reference_scope');
@@ -7336,9 +7362,6 @@ async function executeLoop(
   await ensureAndCommitContainer(block, scope, context, parentKey, memberOrdinal, async (activeLoopKey) => {
     const loopRecord = await context.deps.store.read(activeLoopKey);
     if (!loopRecord) throw new WorkflowRuntimeInterruption();
-    const elapsedLimit = repetition.kind === 'until' ? repetition.maxElapsedMs : undefined;
-    if (elapsedLimit !== undefined && typeof elapsedLimit !== 'number') throw new WorkflowInputResolutionError('invalid_input');
-    const admitUntilMs = elapsedLimit === undefined ? undefined : loopRecord.acceptedAtMs + elapsedLimit;
     const failStopReason = `container_fail_stop:${loopRecord.recordId}`;
     const nextLoopProgress = (
       nextMemberIndex: number,
@@ -7460,7 +7483,7 @@ async function executeLoop(
     if (loopProgress.closing) return;
     let evaluatorOutcomes: WorkflowJsonValue[] | undefined;
 
-    for (let index = persistedMemberIndex; index < count; index += 1) {
+    for (let index = persistedMemberIndex; repetition.kind === 'until' || index < count; index += 1) {
       const iterationScope = [...scope, { kind: 'iteration' as const, blockId: block.id, index }];
       const iterationPath = { blockId: block.id, scope: iterationScope };
       const seedPosition = context.seed?.classify(iterationPath);
@@ -7473,9 +7496,11 @@ async function executeLoop(
       iterationFrame.blocks = repetition.kind === 'evaluate' ? [...block.body, repetition.evaluator] : block.body;
       const admission = await executeBodyFrame({
         owner: block,
-        admitUntilMs,
+        ...(repetition.kind === 'until' ? { boundedIteration: {
+          index, loopAcceptedAtMs: loopRecord.acceptedAtMs, admittedInSource: seedPosition === 'enclosing' || seedPosition === 'selected',
+        } } : {}),
         source: { kind: 'iteration', index: String(index) },
-            blocks: block.body,
+        blocks: block.body,
         scope: iterationScope,
         frame: iterationFrame,
         context,
@@ -7525,8 +7550,8 @@ async function executeLoop(
           )
           : undefined,
       });
-      if (admission === 'time_limit') {
-        loopProgress = nextLoopProgress(index, 0, { kind: 'time_limit', rounds: index });
+      if (admission !== undefined) {
+        loopProgress = nextLoopProgress(index, 0, { kind: admission, rounds: index });
         return loopProgress;
       }
       if (iterationFrame.collectedFailures) frame.collectedFailures = true;
@@ -7539,14 +7564,12 @@ async function executeLoop(
           repetition.stopWhen,
           createResolutionRuntime(context.inputs, iterationFrame, context.deps.store, context.deps.sessionContext),
         );
-        const outcome = stop.matched
-          ? { kind: 'stop_condition' as const, ...(stop.arm === undefined ? {} : { arm: stop.arm }) }
-          : index === count - 1 ? { kind: 'exhausted' as const, rounds: count } : undefined;
-        if (stop.matched || index === count - 1) {
-          loopProgress = nextLoopProgress(index + 1, 0, outcome);
+        if (stop.matched) {
+          loopProgress = nextLoopProgress(index + 1, 0,
+            { kind: 'stop_condition', ...(stop.arm === undefined ? {} : { arm: stop.arm }) });
           return loopProgress;
         }
-        await commitLoopProgress(index + 1, 0, outcome);
+        await commitLoopProgress(index + 1, 0);
       }
       if (repetition.kind === 'evaluate') {
         const evaluator = await resolveWorkflowProducerInFrame({ runId: context.runId,

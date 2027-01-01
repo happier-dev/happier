@@ -286,7 +286,7 @@ export const IMPROVE_THROUGH_EXPERIMENTS_WORKFLOW_V1: WorkflowDefinitionV1 = {
           // Only while another round can follow; otherwise there is nothing to answer.
           onlyWhen: { kind: 'all', conditions: [
             not(stopTrying),
-            { kind: 'compare', operator: 'lt', left: { kind: 'iteration', field: 'position' }, right: input('maxTries') },
+            { kind: 'compare', operator: 'lt', left: { kind: 'iteration', field: 'position' }, right: { kind: 'iteration', field: 'count' } },
             { kind: 'any', conditions: [unresolvedGuard, { kind: 'all', conditions: [
               equals(input('afterRound'), 'ask_me'), equals(evaluation(['outcome']), 'gain'),
             ] }] },
