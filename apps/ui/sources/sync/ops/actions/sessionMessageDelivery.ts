@@ -374,6 +374,7 @@ export function createSessionMessageDelivery(params: Readonly<{
         ...hostInputAdmission,
         request: { ...hostInputAdmission.request, replyIntent: { mode: 'wait' as const } },
       } : undefined;
+      const requestedInput = args.authoredInput;
       const canWaitAtHomeOnScopedMachineWith = (admission: typeof homeAdmission) => account.credentialAuthorityKind === 'account'
         && (!args.actionCaller || args.actionCaller.kind === 'host')
         && (isApprovalResult ? approvalResultMayWait
@@ -381,13 +382,13 @@ export function createSessionMessageDelivery(params: Readonly<{
         && args.context.externalActionTarget?.kind !== 'machine'
         && !args.context.externalActionExecutionAuthorization
         && !args.sessionInputSource && (takesFiles || !composerSubmission?.legacyAttachments)
-        && 'message' in args.authoredInput
-        && (allowsForgeEvidence || args.authoredInput.forgeEvidence === undefined)
-        && supportsAccountPendingForSessionInput({ ...args.authoredInput,
+        && 'message' in requestedInput
+        && (allowsForgeEvidence || requestedInput.forgeEvidence === undefined)
+        && supportsAccountPendingForSessionInput({ ...requestedInput,
           // The Home is a guest's only way to the Session, and it can't wait: the answer arrives there like any other.
           ...(isRecipient && args.reply !== 'return' ? { reply: undefined, wait: undefined } : {}),
-          ...((takesFiles || hasUploadedComposerFiles) && args.authoredInput.structuredInput
-            ? { structuredInput: { ...args.authoredInput.structuredInput, sessionAttachments: undefined } } : {}),
+          ...((takesFiles || hasUploadedComposerFiles) && requestedInput.structuredInput
+            ? { structuredInput: { ...requestedInput.structuredInput, sessionAttachments: undefined } } : {}),
           ...(pendingTriageReferences ? { preparesComposerAttachments: true } : {}),
           request: admission?.request });
       const canWaitAtHomeOnScopedMachine = canWaitAtHomeOnScopedMachineWith(homeAdmission);
