@@ -50,8 +50,8 @@ const REVIEWS = {
     ],
     // The letter was reviewed as it is; the sale page has another version since.
     outcomes: new Map([
-        ['r1', { bodyVersion: 1, outcome: t('reviewWalkthrough.detail.glanceNoFindings'), at: NOW }],
-        ['r3', { bodyVersion: 1, outcome: t('reviewWalkthrough.detail.glanceToDecide', { count: 2 }), at: NOW }],
+        ['r1', { bodyVersion: 1, outcome: t('reviewWalkthrough.detail.glanceNoFindings'), at: NOW, reviewAddress: { reviewId: 'v3', roundOrdinal: 1 } }],
+        ['r3', { bodyVersion: 1, outcome: t('reviewWalkthrough.detail.glanceToDecide', { count: 2 }), at: NOW, reviewAddress: { reviewId: 'v4', roundOrdinal: 1 } }],
     ]),
     more: null,
 };
