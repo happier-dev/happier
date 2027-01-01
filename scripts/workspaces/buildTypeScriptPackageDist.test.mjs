@@ -1230,7 +1230,8 @@ test('buildTypeScriptPackageDist permits an incremental repeat but does not repl
   };
   const buildOptions = {
     packageDir,
-    env: { ...process.env, HAPPIER_STACK_REPO_DIR: repoDir,
+    // An earlier run of this test on the same computer must not hand over its finished build.
+    env: { ...process.env, HAPPIER_STACK_CANONICAL_HOME_DIR: join(repoDir, '.host-state'), HAPPIER_STACK_REPO_DIR: repoDir,
       HAPPIER_STACK_RUNTIME_IDENTITY_REPO_DIR: '', HAPPIER_WORKSPACE_CAPTURE_SOURCE_REPO_DIR: '' },
     args: ['-p', 'tsconfig.json'],
     stdio: 'ignore',
