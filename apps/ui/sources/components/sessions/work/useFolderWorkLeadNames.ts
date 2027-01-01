@@ -24,5 +24,8 @@ export function useFolderWorkLeadNames(binding: ServerAccountScopeLifetime | und
     const lead = leadAddresses.find(({ sessionId }) => sessions.every(item => item.managerSessionId === sessionId
         || (item.open.kind === 'session' && item.open.sessionId === sessionId)));
     const leadName = lead ? names.get(lead.sessionId) : undefined;
-    return { leadId: leadName ? lead?.sessionId : undefined, leadName, names };
+    const leadId = leadName ? lead?.sessionId : undefined;
+    // A Session here that already leads some of the others takes the rest too, instead of a second lead.
+    const leadingHere = leadId ? [] : sessions.filter(item => item.open.kind === 'session' && names.has(item.open.sessionId));
+    return { leadId, leadName, names, partialLead: leadingHere.length === 1 ? leadingHere[0] : undefined };
 }

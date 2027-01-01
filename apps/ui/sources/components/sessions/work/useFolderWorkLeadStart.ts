@@ -22,6 +22,8 @@ import { t } from '@/text';
 import { randomUUID } from '@/platform/randomUUID';
 import { VOICE_AGENT_SELECTION_UNAVAILABLE_ERROR_CODE } from '@/voice/agent/projectVoiceConfiguredAgentTarget';
 
+import type { WorkItem } from './workProjection';
+
 /** Refused before anything was created because the start lacks something: a computer, an agent or a folder. */
 function readMissingStart(result: Extract<SessionSpawnNewActionResult, Readonly<{ ok: false }>>): 'computer' | 'other' | null {
     // The Home refuses a removed computer before it sends anything there.
@@ -46,8 +48,9 @@ export function useFolderWorkLeadStart(input: Readonly<{
     folderId: string;
     name: string;
     workspace?: SessionSectionV1['project'];
+    partialLead?: WorkItem;
 }>) {
-    const { binding, folderId, name, workspace } = input;
+    const { binding, folderId, name, workspace, partialLead } = input;
     const router = useRouter();
     const [progress, setProgress] = React.useState<LeadProgress | null>(null);
     const [error, setError] = React.useState<string | null>(null);
@@ -114,6 +117,10 @@ export function useFolderWorkLeadStart(input: Readonly<{
         try {
             if (progress) {
                 await adopt(progress.lead);
+                return;
+            }
+            if (partialLead?.open.kind === 'session') {
+                await adopt({ sessionId: partialLead.open.sessionId, serverId: scope.serverId, agentId: partialLead.agentId ?? null });
                 return;
             }
             if (fallbackDraftId.current || (!directory && !projectRef && workspace?.t !== 'managedSessions')) {

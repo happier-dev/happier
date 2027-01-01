@@ -53,8 +53,8 @@ export type FolderWorkViewProps = Readonly<{
 export function FolderWorkView(props: FolderWorkViewProps) {
     const { sources, folderId, name, workspace } = props;
     const binding = sources.operationBinding;
-    const start = useFolderWorkLeadStart({ binding, folderId, name, workspace });
     const lead = useFolderWorkLeadNames(binding, sources.projection.sessions);
+    const start = useFolderWorkLeadStart({ binding, folderId, name, workspace, partialLead: lead.partialLead });
     const startedId = start.progress?.lead.sessionId;
     const leadId = startedId ?? lead.leadId;
     const leadRow = leadId ? sources.projection.sessions.find(item => item.open.kind === 'session' && item.open.sessionId === leadId) : undefined;

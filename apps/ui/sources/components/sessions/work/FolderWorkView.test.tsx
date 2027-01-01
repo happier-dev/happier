@@ -90,13 +90,15 @@ const { WorkspaceRouteBody } = await import('@/app/(app)/session-folder/[folderI
 it.each([
     'work controls', 'a new send beside a failure', 'another lead', 'Board menu', 'a question', 'starts a new lead and retries a refusal', 'shows the start failure before adoption', 'opens New Session without saved placement',
     'starts on the computer with the Project when nothing else is chosen', 'opens New Session when that computer is gone',
+    'gives the rest to the lead it already has',
 ] as const)(
     'opens independent folder work and exercises %s', async (scenario) => {
     const phoneScenario = scenario !== 'work controls' && scenario !== 'a new send beside a failure';
     const computerGone = scenario === 'opens New Session when that computer is gone';
     const inProject = computerGone || scenario === 'starts on the computer with the Project when nothing else is chosen';
+    const hasLead = scenario === 'gives the rest to the lead it already has';
     const rejectsStart = scenario === 'shows the start failure before adoption';
-    const leading = scenario === 'starts a new lead and retries a refusal' || rejectsStart || inProject;
+    const leading = scenario === 'starts a new lead and retries a refusal' || rejectsStart || inProject || hasLead;
     const currentLeads = new Map<string, string>();
     const relationWrites: string[] = [];
     const births: unknown[] = [];
@@ -107,7 +109,7 @@ it.each([
     const serverIdentityId = phoneScenario ? 'srv_work_folder_lead' : 'srv_work_folder';
     const accountId = phoneScenario ? 'folder-lead-account' : 'folder-account';
     const machine = createMachineFixture({ id: 'lead-machine', active: true, activeAt: Date.now() });
-    let refuse = true;
+    let refuse = !hasLead;
     const projectRefs = () => [{ id: 'shop', serverId, projectKey: 'shop', machineId: computerGone ? 'gone' : machine.id, rootPath: '/work', createdAtMs: 1 }];
     const spawn = leading ? await createExternalActionAccountHttpBoundary({
         serverUrl, serverIdentityId, accountId, machineId: machine.id, machine,
@@ -125,6 +127,7 @@ it.each([
                 initialInput: { status: 'accepted', localId: 'lead-instruction' } };
         },
     }) : null;
+    if (hasLead) currentLeads.set('member-0', 'outside');
     if (scenario === 'another lead') currentLeads.set('member-1', 'outside');
     const sent: { id: string; message: string }[] = [];
     const stopped: string[] = [];
@@ -159,7 +162,7 @@ it.each([
                 const sessionId = eligibility[1]!;
                 return Response.json({ sessionId, currentManagerSessionId: currentLeads.get(sessionId) ?? null,
                     candidates: [refuse && sessionId === 'member-1' ? { sessionId: 'new-lead', allowed: false, reason: 'pairwise' }
-                        : { sessionId: 'new-lead', allowed: true }] });
+                        : { sessionId: hasLead ? 'outside' : 'new-lead', allowed: true }] });
             }
             const write = /^\/v1\/sessions\/(member-\d+)\/manager$/.exec(path);
             if (leading && write) {
@@ -239,7 +242,7 @@ it.each([
                 { id: folderId, workspace: null, parentId: 'parent', name: title, createdAt: 1, updatedAt: 1 },
                 { id: otherFolderId, workspace: null, parentId: 'parent', name: 'Other', createdAt: 1, updatedAt: 1 },
             ] },
-            folderAssignmentsBySessionId: Object.fromEntries([...members.map(id => [id, folderId]), ['hidden', folderId], ['outside', otherFolderId]]),
+            folderAssignmentsBySessionId: Object.fromEntries([...members.map(id => [id, folderId]), ['hidden', folderId], ['outside', hasLead ? folderId : otherFolderId]]),
         });
         storage.getState().applySessionOrganizationSnapshot(serverId, { ...snapshot, version }, { includeAllFolderAssignments: true });
     };
@@ -284,6 +287,16 @@ it.each([
                 executionTarget: expect.objectContaining({ machineId: machine.id }), directory: { kind: 'path', path: '/work' },
             })]));
             await vi.waitFor(() => expect(relationWrites.sort()).toEqual(['member-0', 'member-2']));
+            return;
+        }
+        if (hasLead) {
+            await first.pressByTestIdAsync('folder-work-lead');
+            await vi.waitFor(() => {
+                expect(relationWrites.sort(), first.getTextContent()).toEqual(['member-1', 'member-2']);
+                expect(new Set(currentLeads.values())).toEqual(new Set(['outside']));
+                expect(first.findByTestId('folder-work-lead-started')).toBeTruthy();
+            });
+            expect(births).toEqual([]);
             return;
         }
         if (scenario === 'opens New Session without saved placement' || computerGone) {
