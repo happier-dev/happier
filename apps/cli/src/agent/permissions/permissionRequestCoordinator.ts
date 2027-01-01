@@ -175,6 +175,7 @@ export type PermissionRequestCoordinatorStore = Readonly<{
     cancelAllRequests?(params: Readonly<{
         scope?: 'foreground';
         preserveQuestions?: boolean;
+        stoppedByPerson?: boolean;
         reason: string;
         decision?: string;
         requestIds: readonly string[];
@@ -1015,7 +1016,11 @@ export class PermissionRequestCoordinator<TResult> {
         }
     }
 
-    async cancelAll(reason: string, options?: Readonly<{ scope?: 'foreground'; preserveQuestions?: boolean }>): Promise<void> {
+    async cancelAll(reason: string, options?: Readonly<{
+        scope?: 'foreground';
+        preserveQuestions?: boolean;
+        stoppedByPerson?: boolean;
+    }>): Promise<void> {
         const isSelected = (requestId: string) => options?.scope !== 'foreground'
             || !readRunScopedExecutionPermissionRequestIdentity(requestId);
         const selectedEntries = [...this.pendingRequests.values()].filter(entry => isSelected(entry.requestId));
@@ -1026,8 +1031,7 @@ export class PermissionRequestCoordinator<TResult> {
             entries,
             reason,
             persist: async (requestIds) => await this.store.cancelAllRequests?.({
-                ...(options?.scope ? { scope: options.scope } : {}),
-                ...(options?.preserveQuestions ? { preserveQuestions: true } : {}),
+                ...options,
                 reason,
                 decision: 'abort',
                 requestIds,

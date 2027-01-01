@@ -144,6 +144,7 @@ describe('requestSessionStop machine transport', () => {
   let forwardedTimeout: unknown;
   let issuedMethods: string[];
   let issuedRequestIds: string[];
+  let receivedStops: unknown[];
   let active = false;
   let sessionMetadata: Record<string, unknown>;
   let metadataVersion: number;
@@ -210,6 +211,7 @@ describe('requestSessionStop machine transport', () => {
     forwardedTimeout = undefined;
     issuedMethods = [];
     issuedRequestIds = [];
+    receivedStops = [];
     metadataVersion = 0;
     afterPhysicalStop = undefined;
     receiveOnMachine = undefined;
@@ -283,6 +285,7 @@ describe('requestSessionStop machine transport', () => {
         return;
       }
       const decoded = await socketRpcCodec.decodeRequestParams(content, request.params, request.method);
+      if (request.method === 'owning-machine:stop-session') receivedStops.push(decoded.params);
       if (boundary.mode === 'no_runtime') {
         const executor = createMachineSessionStopLifecycleActionExecutor({ stopSession: createStopSession({
           trackedSessionsByKey: new Map(),
@@ -1224,6 +1227,7 @@ describe('requestSessionStop machine transport', () => {
       }
       expect(issuedMethods).toEqual(refused ? [] : ['owning-machine:stop-session']);
       if (caller === 'own-child' || caller === 'grandchild') {
+        expect(receivedStops).toEqual([{ sessionId }]);
         const rawSession = await fetchSessionByIdCompat({ reason: 'session-control', token: credentials.token, sessionId });
         expect(rawSession).not.toBeNull();
         if (!rawSession) throw new Error('Expected the exact stopped Session');

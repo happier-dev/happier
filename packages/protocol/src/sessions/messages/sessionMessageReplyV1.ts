@@ -89,7 +89,8 @@ export type SessionMessageExplicitReplyV1 = z.infer<typeof SessionMessageExplici
 export const SessionMessageReplyTerminalOutcomeV1Schema = lazyZodSchema(() =>
   z.union([
     z.strictObject({ kind: z.literal('failed'), runtimeIssueV1: z.optional(SessionRuntimeIssueV1Schema) }),
-    z.strictObject({ kind: z.enum(['pass', 'cancelled', 'terminal_no_result', 'declined']) }),
+    z.strictObject({ kind: z.literal('cancelled'), stoppedByPerson: z.optional(z.literal(true)) }),
+    z.strictObject({ kind: z.enum(['pass', 'terminal_no_result', 'declined']) }),
   ]));
 
 const SessionMessageReplyResultV1Schema = lazyZodSchema(() => z.strictObject({
@@ -146,7 +147,7 @@ export const SessionMessageReplyOutcomeV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ kind: z.literal('answer'), result: SessionMessageReplyResultV1Schema }),
   z.strictObject({ kind: z.literal('answer'), publicationRef: CoordinationMessageRefV1Schema }),
   // Partial content stays with its exact committed transcript row, including in E2EE Accounts.
-  z.strictObject({ kind: z.literal('cancelled'), result: SessionMessageReplyResultV1Schema }),
+  z.strictObject({ kind: z.literal('cancelled'), result: SessionMessageReplyResultV1Schema, stoppedByPerson: z.optional(z.literal(true)) }),
   SessionMessageReplyTerminalOutcomeV1Schema,
 ]));
 export type SessionMessageReplyOutcomeV1 = z.infer<typeof SessionMessageReplyOutcomeV1Schema>;

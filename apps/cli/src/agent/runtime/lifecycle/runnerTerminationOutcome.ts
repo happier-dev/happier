@@ -4,7 +4,7 @@ export type RunnerTerminationReason =
   | Readonly<{ kind: 'exit'; code: number }>
   /** A host's own Stop may name why; the runner's exit write carries it. `stoppedByPerson`: not a restart or a cleanup. */
   | (Readonly<{ kind: 'signal'; signal: NodeJS.Signals }> & SessionHostStopOptions)
-  | Readonly<{ kind: 'killSession' }>
+  | Readonly<{ kind: 'killSession'; stoppedByPerson?: boolean }>
   | Readonly<{ kind: 'account_access_revoked'; statusCode: 401 }>
   | Readonly<{ kind: 'unhandledRejection'; reason?: unknown }>
   | Readonly<{ kind: 'uncaughtException'; error?: unknown }>;

@@ -557,7 +557,7 @@ export async function requestSessionStop(params: Readonly<{
           machineId,
           requestId: stopRequestId,
           // A signed Stop is proven for its exact operand, the Session alone.
-          ...(params.stopIntent === 'explicit_stop' && controlIntent !== 'automatic' && !params.externalAction
+          ...(params.stopIntent === 'explicit_stop' && controlIntent === 'person' && !params.externalAction
             ? { stopIntent: params.stopIntent } : {}),
           ...(params.invokeMachineRpc ? { invokeMachineRpc: params.invokeMachineRpc } : {}),
           ...(signal ? { signal } : {}),

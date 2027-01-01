@@ -30,7 +30,8 @@ export async function requestExplicitRunnerStop(input: Readonly<{
   abortActiveTurn: () => Promise<void>;
   disposeRuntime: (reason: RuntimeTurnDisposeReason) => Promise<void>;
   requestTermination: (event: RunnerTerminationEvent) => void;
+  stoppedByPerson?: boolean;
 }>): Promise<void> {
   await abortAndDisposeRunnerRuntime({ ...input, reason: 'session_closed' });
-  input.requestTermination({ kind: 'killSession' });
+  input.requestTermination({ kind: 'killSession', ...(input.stoppedByPerson ? { stoppedByPerson: true } : {}) });
 }

@@ -1,3 +1,4 @@
+import { WORKFLOW_STEP_STOPPED_BY_PERSON } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { projectWorkflowSessionStartApprovalDefaults } from './workflowActionContext';
 import type { TeamSessionCreationPolicyV1 } from '@happier-dev/protocol/teams/team';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
@@ -1138,7 +1139,8 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
         case 'needs_attention': return observed;
         case 'failed': return projectWorkflowSessionReviewResult(params, observed, firstText);
         case 'pending': return { kind: 'needs_attention', code: 'workflow_step_timeout' };
-        case 'cancelled': return projectWorkflowSessionReviewResult(params, { ...observed, code: 'session_input_cancelled' });
+        case 'cancelled': return observed.code === WORKFLOW_STEP_STOPPED_BY_PERSON
+          ? observed : projectWorkflowSessionReviewResult(params, { ...observed, code: 'session_input_cancelled' });
       }
     };
     const settleObservedInput = (
@@ -1549,7 +1551,7 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
     // new one; once the Agent took it, sending it again would run the same work twice. A changed instruction is
     // new work and is always sent.
     const earlier = params.recoveryPreviousExecution;
-    if (!params.reviewGeneration && earlier?.kind === 'session' && earlier.sessionId === conversation.sessionId
+    if (!params.reviewGeneration && !params.recoveryAfterPersonStop && earlier?.kind === 'session' && earlier.sessionId === conversation.sessionId
       && await agentHasEarlierInput(earlier) && params.invocation.recovery?.input.kind !== 'replacement') {
       const resumedAtMs = Date.now();
       await params.onInputAccepted(earlier, resumedAtMs);

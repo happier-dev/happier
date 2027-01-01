@@ -157,7 +157,7 @@ export async function projectExecutionRunGetResponse(
   };
 }
 
-function projectInputTurnWitness({ result: _result, error: _error, ...witness }: ExecutionRunInputTurnV1) {
+function projectInputTurnWitness({ result: _result, error: _error, stoppedByPerson: _stopped, ...witness }: ExecutionRunInputTurnV1) {
   return witness;
 }
 

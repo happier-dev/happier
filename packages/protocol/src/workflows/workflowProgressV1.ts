@@ -1294,6 +1294,8 @@ export const WorkflowInvocationFactV1Schema = lazyZodSchema(() => z.strictObject
 }));
 export type WorkflowInvocationFactV1 = z.infer<typeof WorkflowInvocationFactV1Schema>;
 
+export const WORKFLOW_STEP_STOPPED_BY_PERSON = 'stopped_by_person';
+
 export const WORKFLOW_SESSION_QUOTA_WAIT_REASON = 'usage_limit_recovery_waiting';
 
 export function applyWorkflowInvocationFactV1(

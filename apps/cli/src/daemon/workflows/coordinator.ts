@@ -41,7 +41,7 @@ import { AUTOMATION_SHARED_CHART_CHECK_NOTICE_FAILED } from '@happier-dev/protoc
 import type { SharedChartCheckOccurrenceKindV1 } from '@happier-dev/protocol/automations/sharedChartCheckConsentV1';
 import { readAxiosResponseErrorCode } from '@/api/client/readAxiosResponseErrorCode';
 import { REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
-import { readWorkflowInvocationDefinitionPinV1, workflowWaitDateSettlementReasonV1, classifyWorkflowHoldV1, classifyWorkflowReviewEntryV1, isWorkflowHoldAnsweredV1, isTerminalWorkflowInvocationLifecycleV1, projectWorkflowLoopItemDisplayLabelV1, readWorkflowWorkspaceReferenceDescriptorV1, WORKFLOW_STEP_PREPARATION_FAILED, WORKFLOW_TEST_EVENT_VALUE_MISSING, WorkflowSkippedReasonV1Schema, type WorkflowRunDefinitionRevisionV1, type WorkflowSkippedReasonV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { WORKFLOW_STEP_STOPPED_BY_PERSON, readWorkflowInvocationDefinitionPinV1, workflowWaitDateSettlementReasonV1, classifyWorkflowHoldV1, classifyWorkflowReviewEntryV1, isWorkflowHoldAnsweredV1, isTerminalWorkflowInvocationLifecycleV1, projectWorkflowLoopItemDisplayLabelV1, readWorkflowWorkspaceReferenceDescriptorV1, WORKFLOW_STEP_PREPARATION_FAILED, WORKFLOW_TEST_EVENT_VALUE_MISSING, WorkflowSkippedReasonV1Schema, type WorkflowRunDefinitionRevisionV1, type WorkflowSkippedReasonV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { WorkflowAcceptedSnapshotV1, WorkflowRunExecutionSeedV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import type { WorkflowArtifactRevisionV1 } from '@happier-dev/protocol/workflows/workflowIdsV1';
 import { prepareWorkflowExecutionSeed, workflowCalledTestAncestors, workflowCallOwnsBrowser, WorkflowExecutionSeedError } from './executionSeed';
@@ -134,7 +134,7 @@ import { isWorkflowInlineAccountReadAction, isWorkflowInlineAccountReadWithoutRe
 import { WorkflowInvocationSettlementFailure } from './invocationSettlementFailure';
 import { createWorkflowActionRequestIdV1 } from '@happier-dev/protocol/workflows/workflowSessionScopeV1';
 import { readRetainedWorkflowSessionStartupFailure, readWorkflowSessionStartupError } from './workflowSessionStartupFailure';
-import { decodeWorkflowStepResultObservation, isWorkflowAgentFailureTerminal, projectWorkflowRefusedToolNotice, readWorkflowProjectSetupConsentHold, readWorkflowSessionReplyFailureCode, resolveWorkflowObservationDeadline, workflowSessionQuotaWaitFact } from './stepExecution';
+import { decodeWorkflowStepResultObservation, isWorkflowAgentFailureTerminal, projectWorkflowRefusedToolNotice, readWorkflowProjectSetupConsentHold, readWorkflowSessionReplyFailureCode, resolveWorkflowObservationDeadline, workflowSessionQuotaWaitFact, workflowPersonStoppedStepOutcome } from './stepExecution';
 import { validateExecutionRunProfileResult } from '@happier-dev/protocol/execution/runs/resultContract';
 import type { ExecutionRunResultDecodeResult } from '@happier-dev/protocol/execution/runs/resultContract';
 import { isAuthoritativeAutomationRunCancellation } from '@/daemon/automation/automationRunCancellation';
@@ -403,6 +403,8 @@ export type WorkflowStepExecutor = (params: Readonly<{
   /** Physical attempt row; exact input identities change across retries. */
   invocationRecordId?: string;
   recoveryPreviousExecution?: WorkflowProgressEnvelopeV1['execution'];
+  /** A stopped input cannot be rejoined, even when reusing its conversation. */
+  recoveryAfterPersonStop?: true;
   /** The person asked for another version of a reviewed result, so the previous attempt had finished. */
   reviewGeneration?: true;
   recoveryPreviousWorkspace?: WorkflowWorkspaceDescriptorV1;
@@ -1393,6 +1395,11 @@ export function isUnattendedWorkflowRun(automationCause: AutomationRunCause | un
   return automationCause !== undefined && automationCause.kind !== 'manual';
 }
 
+function isWorkflowPersonStopHold(error: unknown): error is WorkflowLeafFailure {
+  return error instanceof WorkflowLeafFailure && error.state === 'interrupted'
+    && error.code === WORKFLOW_STEP_STOPPED_BY_PERSON && !error.collectable;
+}
+
 function persistedFailure(record: WorkflowCoordinatorInvocation, automationCause?: AutomationRunCause): WorkflowLeafFailure | undefined {
   const code = record.reason ?? record.lifecycle;
   switch (record.lifecycle) {
@@ -1403,6 +1410,9 @@ function persistedFailure(record: WorkflowCoordinatorInvocation, automationCause
       return new WorkflowLeafFailure('cancelled', code);
     case 'cancel_requested':
       return new WorkflowLeafFailure('interrupted', code);
+    case 'needs_attention':
+      return record.blockKind === 'step' && code === WORKFLOW_STEP_STOPPED_BY_PERSON
+        ? new WorkflowLeafFailure('interrupted', code) : undefined;
     case 'outcome_uncertain': {
       // Exact native operation correspondence remains observable. Scalar lost
       // acknowledgements and partially unknown Run launches do not prove it.
@@ -3324,7 +3334,7 @@ async function executeBlockWithFailureHandler(
           if (failure) throw failure;
         }
       }
-      if (!isLeaf || !context.deps.cannotBeContinued || context.signal?.aborted) throw error;
+      if (!isLeaf || !context.deps.cannotBeContinued || context.signal?.aborted || isWorkflowPersonStopHold(error)) throw error;
       if (error instanceof WorkflowLeafFailure) {
         if (error.state !== 'interrupted') throw error;
         throw await recordFailedLeaf(block, scope, context, parentKey, memberOrdinal,
@@ -4294,6 +4304,7 @@ async function executeBlockBody(
           });
           if (branchFrame.collectedFailures) frame.collectedFailures = true;
         } catch (error) {
+          if (isWorkflowPersonStopHold(error)) throw error;
           if (!(error instanceof WorkflowLeafFailure && error.collectable)) context.admissionGate.closeUnclaimedReservations(error);
           if (error instanceof WorkflowControlBoundary || error instanceof WorkflowRuntimeInterruption) throw error;
           if (block.failurePolicy === 'fail_stop' || !(error instanceof WorkflowLeafFailure && error.collectable)) {
@@ -4310,9 +4321,10 @@ async function executeBlockBody(
         // A fail-stop is settled by the branch itself, which closes its waiting record.
         assertOpen: () => assertWorkflowAbortSignal(context),
       }).finally(() => turn.reservation?.release(branchScope))));
-      const rejectedBranch = branchSettlements.find(
+      const rejectedBranches = branchSettlements.filter(
         (settlement): settlement is PromiseRejectedResult => settlement.status === 'rejected',
       );
+      const rejectedBranch = rejectedBranches.find(({ reason }) => !isWorkflowPersonStopHold(reason)) ?? rejectedBranches[0];
       if (rejectedBranch) {
         const failure: unknown = failStop.signal.reason instanceof WorkflowFailStopClosure
           ? failStop.signal.reason.original
@@ -7063,6 +7075,7 @@ async function executeStepBlock(
       ...(onOriginInputOffered ? { onOriginInputOffered,
         readOriginInputControl: async () => await context.deps.store.readControl(context.runId) } : {}),
       ...(recoveryPrevious?.execution ? { recoveryPreviousExecution: recoveryPrevious.execution } : {}),
+      ...(previousAttempt?.reason === WORKFLOW_STEP_STOPPED_BY_PERSON ? { recoveryAfterPersonStop: true as const } : {}),
       ...(recoveryPrevious?.workspace?.descriptor
         ? { recoveryPreviousWorkspace: recoveryPrevious.workspace.descriptor }
         : {}),
@@ -7305,6 +7318,7 @@ async function executeStepBlock(
     } finally {
       for (const { release } of heldForApproval) release();
     }
+    const personStopped = execution.kind === 'cancelled' && execution.code === WORKFLOW_STEP_STOPPED_BY_PERSON;
     if (execution.kind === 'completed') {
       const observedStepImageCount = workflowBlockResultValuePath(step).length > 0 ? execution.consumedImageCount : undefined;
       const refusalFact = projectWorkflowRefusedToolNotice(execution.refusalNotice);
@@ -7415,6 +7429,10 @@ async function executeStepBlock(
       await awaitReviewedInvocation(row, context);
       return await executeStepBlock(step, scope, frame, context, parentKey, memberOrdinal, supplementalInputValues);
     }
+    if (personStopped) {
+      execution = { ...execution, ...workflowPersonStoppedStepOutcome(step,
+        stopsWorkflowOwnedWork(context.signal) || await context.deps.store.readControl(context.runId) === 'cancel_requested') };
+    }
     if (execution.kind === 'cancelled' && durableExecution?.kind === 'action'
       && durableExecution.actionId === 'session.spawn_new') {
       // Ending startup observation before input admission does not end the
@@ -7463,7 +7481,7 @@ async function executeStepBlock(
       ...(execution.usage ? { usage: execution.usage } : {}),
       ...(execution.replyOutcome ? { replyOutcome: execution.replyOutcome } : {}),
     });
-    nativeTerminalCommitted = execution.kind === 'failed' || execution.kind === 'cancelled';
+    nativeTerminalCommitted = personStopped || execution.kind === 'failed' || execution.kind === 'cancelled';
     if (context.signal?.aborted && context.signal.reason instanceof WorkflowLeafFailure) {
       throw context.signal.reason;
     }
@@ -7632,6 +7650,7 @@ async function executeLoop(
       });
       const scheduledPipelines = await orderPipelinesForRecovery(pipelines, context, activeLoopKey, frame, repetition.failurePolicy === 'collect_outcomes', turn?.reservation);
       const advanceMemberFrontier = createMemberFrontier(Number(loopProgress.nextMemberIndex), async (next) => await commitLoopProgress(next, 0));
+      let personStopHold: WorkflowLeafFailure | undefined;
       const runItem = async ({ value, index, source, scope: itemScope }: typeof pipelines[number]) => {
         if (failStop.signal.aborted) {
           await closeWaitingAfterFailStop({ owner: block, scope: itemScope, context: itemContext, parentKey, memberOrdinal: String(index), reason: failStopReason });
@@ -7661,6 +7680,11 @@ async function executeLoop(
           });
           if (itemFrame.collectedFailures) frame.collectedFailures = true;
         } catch (error) {
+          if (isWorkflowPersonStopHold(error)) {
+            if (repetition.execution !== 'parallel') throw error;
+            personStopHold ??= error;
+            return;
+          }
           if (!(error instanceof WorkflowLeafFailure && error.collectable)) context.admissionGate.closeUnclaimedReservations(error);
           if (error instanceof WorkflowControlBoundary || error instanceof WorkflowRuntimeInterruption) throw error;
           if (repetition.failurePolicy === 'fail_stop'
@@ -7715,6 +7739,7 @@ async function executeLoop(
         }
       }
       else for (const pipeline of scheduledPipelines) await runItem(pipeline);
+      if (personStopHold) throw personStopHold;
       return;
     }
     if (loopProgress.closing) return;

@@ -1,3 +1,4 @@
+import { classifyWorkflowSessionInputResult } from './stepExecution';
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { encodeWorkflowRunDefinitionRevisionV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { sealWorkflowRunRevisionStoredEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
@@ -539,6 +540,7 @@ it.each([
   // A pending stop cannot resolve outcome uncertainty; storage requires definitive terminal evidence.
   { generation: true, kind: 'unresolved', code: 'session_input_pending', lifecycle: 'outcome_uncertain', initialLifecycle: 'outcome_uncertain' },
   { generation: true, kind: 'cancelled', code: 'provider_stopped', lifecycle: 'waiting_for_review' },
+  { generation: true, kind: 'cancelled', code: 'stopped_by_person', lifecycle: 'waiting_for_review' },
   { generation: true, kind: 'failed', code: 'provider_failed', lifecycle: 'waiting_for_review' },
   { generation: true, kind: 'completed', lifecycle: 'completed' },
   { generation: false, kind: 'failed', code: 'provider_failed', lifecycle: 'failed' },
@@ -580,8 +582,15 @@ it.each([
     onReviewEntered: async () => { reviewEntries += 1; } });
   const invocation = await writer.readInvocation(recordId);
   if (!invocation) throw new Error('fixture_invocation_unavailable');
-  await writer.commitObservation(invocation, scenario.kind === 'completed' ? { kind: 'completed', result: 'generated' }
-    : { kind: scenario.kind, code: scenario.code });
+  if (scenario.kind === 'cancelled' && scenario.code === 'stopped_by_person') {
+    const outcome = classifyWorkflowSessionInputResult({ kind: 'cancelled' }, { kind: 'cancelled', stoppedByPerson: true });
+    if (outcome.kind !== 'cancelled') throw new Error('Expected the Session reply to cancel the replacement');
+    await writer.commitObservation(invocation, outcome);
+    expect((await writer.readInvocation(priorId))?.progress.result).toBe('prior');
+  } else {
+    await writer.commitObservation(invocation, scenario.kind === 'completed' ? { kind: 'completed', result: 'generated' }
+      : { kind: scenario.kind, code: scenario.code });
+  }
   expect(kit.rowById(recordId)?.index.lifecycle).toBe(scenario.lifecycle);
   expect(reviewEntries).toBe(scenario.lifecycle === 'waiting_for_review' ? 1 : 0);
   expect((await writer.readInvocation(recordId))?.progress.timing).toMatchObject({ startedAt: now });

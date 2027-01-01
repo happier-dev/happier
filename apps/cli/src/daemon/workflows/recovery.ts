@@ -4,7 +4,7 @@ import { EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES } from '@happier-dev/prot
 import { readWorkflowActionOutputSchemaV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { readAdmittedReviewWorkflowDocumentV1 } from '@happier-dev/protocol/workflows/builtins/reviewAndConverge';
 import { validateExecutionRunProfileResult } from '@happier-dev/protocol/execution/runs/resultContract';
-import { classifyWorkflowReviewEntryV1, applyWorkflowInvocationFactV1, isTerminalWorkflowInvocationLifecycleV1, WorkflowInvocationFactResultV1Schema, WorkflowRunInvocationIndexV1Schema, WorkflowRunSummaryV1Reader, WORKFLOW_SESSION_QUOTA_WAIT_REASON } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { WORKFLOW_STEP_STOPPED_BY_PERSON, classifyWorkflowReviewEntryV1, applyWorkflowInvocationFactV1, isTerminalWorkflowInvocationLifecycleV1, WorkflowInvocationFactResultV1Schema, WorkflowRunInvocationIndexV1Schema, WorkflowRunSummaryV1Reader, WORKFLOW_SESSION_QUOTA_WAIT_REASON } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { createWorkflowRunRevisionHistoryV1 } from '@happier-dev/protocol/workflows/workflowRunRevisionV1';
 import { resolveWorkflowRunAdmittedLeafV1, type WorkflowInvocationBindingRowV1 } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
 import { openWorkflowAcceptedSnapshotStoredEnvelopeV1, openWorkflowCheckpointStoredEnvelopeV1, openWorkflowProgressSnapshotV1, openWorkflowRunRevisionRangeV1, openWorkflowRunSealedTeamIdV1, parseWorkflowStoredContentEnvelopeV1, prepareWorkflowDestinationPublicationV1, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
@@ -18,7 +18,7 @@ import { isWorkflowJsonObject } from './input';
 import { DurableWorkflowCoordinatorStore, projectWorkflowRuntimeIssueFact } from './production';
 import { logger } from '@/ui/logger';
 import { readWorkflowStepResult, storeWorkflowStepResult, workflowBlockResultValuePath } from '@happier-dev/protocol/workflows/workflowResultFieldsV1';
-import { decodeWorkflowStepResultObservation, projectWorkflowRefusedToolNotice, readWorkflowProjectSetupConsentHold, readWorkflowSessionReplyFailureCode, resolveWorkflowObservationDeadline, workflowSessionQuotaWaitFact, type WorkflowDetachedExecutionRunObservation } from './stepExecution';
+import { decodeWorkflowStepResultObservation, projectWorkflowRefusedToolNotice, readWorkflowProjectSetupConsentHold, readWorkflowSessionReplyFailureCode, resolveWorkflowObservationDeadline, workflowSessionQuotaWaitFact, workflowPersonStoppedStepOutcome, type WorkflowDetachedExecutionRunObservation } from './stepExecution';
 import { normalizeStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { readActionErrorCodeV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -585,9 +585,14 @@ export function createWorkflowInvocationRecoveryFactWriter(params: Readonly<{
     const reviewer = (observed.execution ?? progress.execution)?.kind === 'session'
       && isWorkflowJsonObject(authored) && Array.isArray(authored.input)
       && readWorkflowSessionReviewStep({ values: authored.input });
+    const personStopped = observed.kind === 'cancelled' && observed.code === WORKFLOW_STEP_STOPPED_BY_PERSON;
+    if (personStopped && currentLifecycle === 'needs_attention' && progress.reason?.code === WORKFLOW_STEP_STOPPED_BY_PERSON) {
+      return { id: exactIndex.id, expectedLifecycle: currentLifecycle, lifecycle: currentLifecycle,
+        expectedContentRevision: exactIndex.contentRevision };
+    }
     const canAdaptCompletion = observed.kind === 'completed'
       || (observed.kind === 'failed' && (observed.partialText !== undefined || Boolean(reviewer)));
-    if (resolvedLeafEntry === undefined && (canAdaptCompletion || generation)) {
+    if (resolvedLeafEntry === undefined && (canAdaptCompletion || generation || personStopped)) {
       try {
         resolvedLeafEntry = { ok: true, value: await resolveFrozenLeaf(invocation) };
       } catch {
@@ -595,12 +600,22 @@ export function createWorkflowInvocationRecoveryFactWriter(params: Readonly<{
       }
     }
     const step = resolvedLeafEntry?.ok ? resolvedLeafEntry.value?.leaf : undefined;
-    const observation = stopped
-      ? { ...observed, kind: 'cancelled' as const }
+    const reviewObservation: WorkflowInvocationRecoveryObservation = stopped
+      ? { ...observed, kind: 'cancelled' }
       : canAdaptCompletion ? await adaptCompletion(invocation, observed, resolvedLeafEntry) : observed;
+    const mayEnterReview = !isTerminalAutomationRunStateV3(params.run.state) && currentLifecycle !== 'cancel_requested';
+    const reviewRequired = classifyWorkflowReviewEntryV1({
+      mayEnterReview,
+      pauseForReview: Boolean(step && 'pauseForReview' in step && step.pauseForReview),
+      isGeneration: generation,
+      inputCompleted: observed.kind === 'completed',
+      observation: reviewObservation,
+    }) === 'waiting_for_review';
+    const observation = !stopped && personStopped && !reviewRequired
+      ? { ...observed, ...workflowPersonStoppedStepOutcome(step?.kind === 'step' ? step : undefined, !mayEnterReview) }
+      : reviewObservation;
     const lostActionOperation = observation.kind === 'outcome_uncertain'
       && observation.code === LOST_ACTION_OPERATION_CODE && hasRetainedWorkflowActionOperation(progress);
-    const mayEnterReview = !isTerminalAutomationRunStateV3(params.run.state) && currentLifecycle !== 'cancel_requested';
     const execution = observation.execution ?? progress.execution;
     let observedResult = 'result' in observation ? observation.result : undefined;
     if (params.prepareStepReport && observation.kind === 'completed' && step?.kind === 'step'
@@ -670,13 +685,6 @@ export function createWorkflowInvocationRecoveryFactWriter(params: Readonly<{
     const resolvingUncertain = currentLifecycle === 'outcome_uncertain';
     const stoppedWithUncertainEffects = stopped || (resolvingUncertain
       && (observation.kind === 'failed' || observation.kind === 'cancelled'));
-    const reviewRequired = classifyWorkflowReviewEntryV1({
-      mayEnterReview,
-      pauseForReview: Boolean(step && 'pauseForReview' in step && step.pauseForReview),
-      isGeneration: generation,
-      inputCompleted: observed.kind === 'completed',
-      observation,
-    }) === 'waiting_for_review';
     const offerRecovery = stoppedWithUncertainEffects && !exactExitSettlesCancel && !isTerminalAutomationRunStateV3(params.run.state);
     const lifecycle: WorkflowInvocationLifecycleV1 = workingDeadline ? currentLifecycle : quotaWait || observationDeadline ? 'running'
       : setupConsent ? 'needs_attention' : reviewRequired ? 'waiting_for_review'

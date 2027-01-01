@@ -36,18 +36,24 @@ import { resolveWorkflowStepResultContractV1, type WorkflowStep } from '@happier
 import { isWorkflowJsonObject } from './workflowValues';
 import { openEnrolledStepSession } from './enrolledStepSession';
 import { withWorkflowActionFailureRequestId } from './actionApproval';
-import { WORKFLOW_SESSION_QUOTA_WAIT_REASON } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { WORKFLOW_SESSION_QUOTA_WAIT_REASON, WORKFLOW_STEP_STOPPED_BY_PERSON } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { WORKFLOW_SESSION_RECOVERY_UNAVAILABLE } from './sessionInputRecoveryTransport';
 import type { ReadSessionInputRecoveryContinuation } from '@/daemon/connectedServices/usageLimitRecovery/sessionInputUsageLimitRecovery';
 import { SESSION_REVIEW_INPUT_META_KEY, type SessionReviewInput } from '@/agent/reviews/normalize/sessionReviewAnswer';
 import { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import type { MentionRefV1, PortableComposerAttachmentV1, ExecutionRunResultContractV1, SessionInputAdmissionResultV1, SessionInputSourceAuthorityV1, SessionInputWorkflowV2 } from '@happier-dev/protocol';
 
+export function workflowPersonStoppedStepOutcome(step: WorkflowStep | undefined, workflowStopping: boolean) {
+  if (workflowStopping) return { kind: 'cancelled', code: 'session_input_cancelled' } as const;
+  return { kind: step?.onFailure?.then === 'continue' ? 'failed' : 'needs_attention',
+    code: WORKFLOW_STEP_STOPPED_BY_PERSON } as const;
+}
+
 export type WorkflowSessionInputObservation = (
   | Readonly<{ kind: 'pending'; usage?: undefined }>
   | Readonly<{ kind: 'completed'; result: string; usage?: SessionInputUsageV1 }>
   | Readonly<{ kind: 'failed'; code: string; message: string; partialText?: string; firstAssistantText?: string; runtimeIssueV1?: SessionRuntimeIssueV1; usage?: SessionInputUsageV1 }>
-  | Readonly<{ kind: 'cancelled'; usage?: SessionInputUsageV1 }>
+  | Readonly<{ kind: 'cancelled'; code?: typeof WORKFLOW_STEP_STOPPED_BY_PERSON; usage?: SessionInputUsageV1 }>
   | Readonly<{ kind: 'needs_attention'; code: string; message?: string; runtimeIssueV1?: SessionRuntimeIssueV1; usage?: SessionInputUsageV1 }>
 ) & Readonly<{ replyOutcome?: SessionMessageReplyOutcomeV1 }>;
 
@@ -108,6 +114,10 @@ export function classifyWorkflowSessionInputResult(
   replyOutcome = result.kind === 'fulfilled' ? result.outcome : undefined,
 ): WorkflowSessionInputObservation {
   const reply = replyOutcome ? { replyOutcome } : {};
+  if (replyOutcome?.kind === 'cancelled' && replyOutcome.stoppedByPerson) {
+    return { kind: 'cancelled', code: WORKFLOW_STEP_STOPPED_BY_PERSON, ...reply,
+      ...('usage' in result && result.usage ? { usage: result.usage } : {}) };
+  }
   switch (result.kind) {
     case 'fulfilled': {
       const outcome = result.outcome;
@@ -410,7 +420,9 @@ export async function observeWorkflowDetachedExecutionRunInput(params: Readonly<
   if (turn.state === 'active') return { kind: 'pending' };
   // Host-owned terminal truth for the exact input: the run owner retired its
   // custody. This is not a claim that the provider process has exited.
-  if (turn.state === 'cancelled') return { kind: 'cancelled', code: 'execution_run_input_cancelled' };
+  if (turn.state === 'cancelled') {
+    return { kind: 'cancelled', code: turn.stoppedByPerson ? WORKFLOW_STEP_STOPPED_BY_PERSON : 'execution_run_input_cancelled' };
+  }
   if (turn.state === 'failed') {
     const error = turn.error ?? response.run.error;
     const failureCause = error?.failureCause ?? error?.providerError?.failureCause;

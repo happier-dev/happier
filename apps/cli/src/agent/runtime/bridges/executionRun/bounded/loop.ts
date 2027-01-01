@@ -459,7 +459,9 @@ export async function executeBoundedBackendRun(args: Readonly<{
           backendCtrl.turnInFlight = false;
           const inputTurn = backendCtrl.currentInputTurn;
           if (inputTurn) {
-            backendCtrl.lastInputTurn = { ...inputTurn, state: 'cancelled', ...readUnfinishedExecutionRunTurnResult(backendCtrl.buffer) };
+            backendCtrl.lastInputTurn = { ...inputTurn, state: 'cancelled',
+              ...(backendCtrl.personStopTurnId === inputTurn.turnId ? { stoppedByPerson: true as const } : {}),
+              ...readUnfinishedExecutionRunTurnResult(backendCtrl.buffer) };
             backendCtrl.currentInputTurn = undefined;
           }
           const finishedAtMs = args.getNowMs();

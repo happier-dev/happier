@@ -7211,7 +7211,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         runId,
         intent: intent === 'session_closed' ? 'explicit_stop' : intent,
         ...(stoppedByPerson ? {
-          recordPersonStop: async (run, turnId, emittedAtMs) => {
+          personStop: { recordTranscript: async (run, turnId, emittedAtMs) => {
             const session = this.sessionInteractionHost?.session;
             if (session?.sessionId !== run.sessionId) return;
             await commitRuntimeTurnCancellationMarker({
@@ -7224,7 +7224,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
               provider: this.parentProvider,
               event: { kind: 'turn-cancelled', turnId, cause: 'user', emittedAtMs },
             });
-          },
+          } },
         } : {}),
         reportStopRun,
         runs: this.runs,

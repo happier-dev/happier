@@ -625,7 +625,9 @@ export async function sendBackendLongLivedRun(args: Readonly<{
           ctrl2.turnInFlight = false;
           releaseTurnInteraction();
           if (localInputId && ctrl2.currentInputTurn?.turnId === turnId) {
-            ctrl2.lastInputTurn = { ...ctrl2.currentInputTurn, state: 'cancelled', ...readUnfinishedExecutionRunTurnResult(ctrl2.buffer) };
+            ctrl2.lastInputTurn = { ...ctrl2.currentInputTurn, state: 'cancelled',
+              ...(ctrl2.personStopTurnId === turnId ? { stoppedByPerson: true as const } : {}),
+              ...readUnfinishedExecutionRunTurnResult(ctrl2.buffer) };
             ctrl2.currentInputTurn = undefined;
             clearWorkflowObservation();
             publishInputTurns();

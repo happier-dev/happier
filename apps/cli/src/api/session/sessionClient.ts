@@ -3322,6 +3322,7 @@ export class ApiSessionClient extends EventEmitter {
     async clearQuestionWaitTurn(
         sourceTurnIds: readonly string[] = [],
         action: 'complete' | 'cancel' = 'cancel',
+        cancellationReason: 'user' | 'explicit_stop' = 'explicit_stop',
     ): Promise<void> {
         const turnIds = new Set(sourceTurnIds);
         const waitingTurnId = this.questionWaitTurnId;
@@ -3336,7 +3337,7 @@ export class ApiSessionClient extends EventEmitter {
             if (action === 'complete') {
                 await this.enqueueWaitingTurnSettlement({ ...mutation, action });
             } else {
-                await this.enqueueSessionTurnMutation({ ...mutation, action, reason: 'explicit_stop' });
+                await this.enqueueSessionTurnMutation({ ...mutation, action, reason: cancellationReason });
             }
         }
     }

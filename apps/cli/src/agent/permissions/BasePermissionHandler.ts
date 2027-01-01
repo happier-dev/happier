@@ -5355,14 +5355,17 @@ export abstract class BasePermissionHandler {
         }
     }
 
-    private async cancelPendingRequests(reason: string, scope?: 'foreground', preserveQuestions = false): Promise<void> {
+    private async cancelPendingRequests(
+        reason: string,
+        options?: Parameters<PermissionRequestCoordinator<PermissionResult>['cancelAll']>[1],
+    ): Promise<void> {
         const pendingSnapshot = Array.from(this.pendingRequests.entries()).filter(
-            ([requestId]) => scope !== 'foreground' || !readRunScopedExecutionPermissionRequestIdentity(requestId),
+            ([requestId]) => options?.scope !== 'foreground' || !readRunScopedExecutionPermissionRequestIdentity(requestId),
         );
         // Retire preparation before awaiting durable cancellation, so shared
         // hydration cannot advance a cancelled request into publication.
         this.cancelUncoordinatedPendingRequests(pendingSnapshot, reason);
-        await this.requestCoordinator.cancelAll(reason, { ...(scope ? { scope } : {}), ...(preserveQuestions ? { preserveQuestions } : {}) });
+        await this.requestCoordinator.cancelAll(reason, options);
         for (const [requestId, pending] of pendingSnapshot) {
             if (this.pendingRequests.get(requestId) === pending) this.pendingRequests.delete(requestId);
         }
@@ -5390,7 +5393,7 @@ export abstract class BasePermissionHandler {
     }
 
     async abortPendingRequestsAndFlush(reason: string = 'Aborted by user', options?: Readonly<{ preserveQuestions?: boolean }>): Promise<void> {
-        await this.cancelPendingRequests(reason, undefined, options?.preserveQuestions);
+        await this.cancelPendingRequests(reason, options);
         try {
             await this.session.flush?.();
         } catch (error) {
@@ -5414,9 +5417,14 @@ export abstract class BasePermissionHandler {
      * the current mode still decides whether each one counts.
      * Whole-Session reset is idempotent - safe to call multiple times.
      */
-    reset(options?: Readonly<{ scope: 'foreground' | 'agent_restart' }>): Promise<void> {
+    reset(options?: Readonly<{ scope: 'foreground' | 'agent_restart'; stoppedByPerson?: boolean }>): Promise<void> {
         // Stop withdraws foreground prompts while shared Run/policy owners stay alive.
-        if (options?.scope === 'foreground') return this.cancelPendingRequests(FOREGROUND_TURN_STOPPED_REASON, options.scope);
+        if (options?.scope === 'foreground') {
+            return this.cancelPendingRequests(FOREGROUND_TURN_STOPPED_REASON, {
+                scope: options.scope,
+                ...(options.stoppedByPerson ? { stoppedByPerson: true } : {}),
+            });
+        }
         if (this.resetPromise) {
             logger.debug(`${this.getLogPrefix()} Reset already in progress, awaiting active cleanup`);
             return this.resetPromise;
@@ -5432,7 +5440,7 @@ export abstract class BasePermissionHandler {
             this.releaseQuestionManagerChanged = undefined;
             this.releaseQuestionManagerOffline?.();
             this.releaseQuestionManagerOffline = undefined;
-            await this.cancelPendingRequests('Session reset', undefined, true);
+            await this.cancelPendingRequests('Session reset', { preserveQuestions: true });
 
             if (!keepSessionAnswers) {
                 this.allowedToolIdentifiers.clear();

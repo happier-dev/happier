@@ -1,3 +1,7 @@
+import { ApiSessionClient } from '@/api/session/sessionClient';
+import { loadSessionClientDurableMutationOutbox } from '@/api/session/client/transport/mutations/sessionClientDurableMutationPersistence';
+import { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/handler';
+import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
 import { randomBytes, randomUUID } from 'node:crypto';
 import type { Socket } from 'socket.io';
 import { EventEmitter, once } from 'node:events';
@@ -34,7 +38,7 @@ import type { enqueuePendingQueueV2MessageViaHttp } from '@/api/session/pendingQ
 import { createSessionUsageLimitRecoveryRuntime } from '@/session/usageLimitRecoveryControls/createSessionUsageLimitRecoveryRuntime';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { readRuntimeAuthRecoveryTranscriptLine } from '../connectedServices/runtimeAuth/projection/connectedServiceRuntimeAuthRecoveryProjection';
-import { createAccountEncryptionCurrentnessRequestFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { createAccountEncryptionCurrentnessRequestFixture, createMockSession, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createRuntimeAuthRecoverySchedulerForDaemon } from '../connectedServices/runtimeAuth/createRuntimeAuthRecoverySchedulerForDaemon';
 import type { ConnectedServiceRuntimeFailureClassification } from '../connectedServices/runtimeAuth/types';
 import {
@@ -44,6 +48,8 @@ import {
 import { createSessionDataKeyCipher } from '@/api/encryption';
 import { WORKFLOW_CANCEL_REQUESTED_ABORT_REASON, type WorkflowStepExecutionResult } from './coordinator';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { createWorkflowRunActionOwner } from '@/session/actions/workflowRunActions';
+import { WorkflowActionOutputSchemasV1 } from '@happier-dev/protocol';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { cancelSessionInput } from '@/session/services/cancelSessionInput';
 import * as machineRpcTransport from '@/session/transport/rpc/machineRpc';
@@ -54,6 +60,8 @@ import { createWorkflowInvocationRecoveryObserver } from './invocationRecoveryOb
 import { DurableWorkflowCoordinatorStore } from './production';
 import { createWorkflowRunRecoveryReader } from './recovery';
 import { createEncryptedWorkflowRunKeyCensusFixture, createPlainWorkflowRunKeyCensusFixture, createWorkflowRunStorageTestkit } from './workflowRunStorage.testkit';
+import { stageObservedExit } from '../sessions/stageObservedExit';
+import { createSessionTurnLifecycle } from '@happier-dev/agent-session-host/sessionTurnLifecycle';
 import { createWorkflowSessionStepExecutor } from './sessionStepExecutor';
 import { deriveHeldWorkflowStepSessionId } from './heldWorkflowStepSession';
 import { classifyWorkflowSessionInputResult, enqueueWorkflowSessionInput, followWorkflowSessionInputContinuation, observeWorkflowSessionInputResult,
@@ -180,7 +188,10 @@ const rootRecordId = 'b95e5f04-4eaf-4e84-9582-fcd175cd5902';
 const accountId = 'account-1';
 const authorization = { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' } as const;
 
-async function createPersistedWorkflow(encrypted: boolean, definition: WorkflowDefinitionV1) {
+async function createPersistedWorkflow(encrypted: boolean, definition: WorkflowDefinitionV1, scope = {
+  runId, accountId, workspace,
+}) {
+  const { runId, accountId, workspace } = scope;
   const { machineId } = workspace;
   const plainCensus = createPlainWorkflowRunKeyCensusFixture({ runId, accountId });
   const randomBytes = (length: number) => new Uint8Array(length).fill(5);
@@ -228,11 +239,11 @@ async function createPersistedWorkflow(encrypted: boolean, definition: WorkflowD
         attempt: '0', logicalInvocationRecordId: rootRecordId },
     })) },
   });
-  const reopen = async () => {
+  const reopen = async (parentAttempt = 0) => {
     const opened = openWorkflowCheckpointStoredEnvelopeV1({ ...crypto, binding: checkpointBinding,
       envelope: parseWorkflowStoredContentEnvelopeV1(home.checkpointEnvelope()) });
     if (opened.kind !== 'available') throw new Error('Expected the persisted Workflow checkpoint');
-    return await DurableWorkflowCoordinatorStore.load({ accountId, runId, rootRecordId, machineId, parentAttempt: 0,
+    return await DurableWorkflowCoordinatorStore.load({ accountId, runId, rootRecordId, machineId, parentAttempt,
       storage: home, encryption: { witness: accountEncryption.witness, runCrypto }, checkpoint: opened.content,
       revision: home.run().revision, definition, authoredDefinition: definition });
   };
@@ -1468,6 +1479,10 @@ describe('a guest Workflow step on a restricted computer', () => {
     ['plain', 'renewed sign-in'], ['e2ee', 'renewed sign-in'],
     ['plain', 'reply before report'], ['e2ee', 'reply before report'],
     ['plain', 'unreadable input receipt'],
+    ['plain', 'person stops the turn'], ['e2ee', 'person stops the turn'],
+    ['plain', 'Stop, restart, and Try again'],
+    ['plain', 'the computer is lost'], ['plain', 'agent withdraws its question'],
+    ['plain', 'person stops a question wait'], ['plain', 'Agent stops a question wait'],
   ] as const)('follows single-account %s resets using the held Session start (%s)', async (mode, phase) => {
     const homeDir = await mkdtemp(join(tmpdir(), 'workflow-signed-daemon-'));
     vi.stubEnv('HAPPIER_HOME_DIR', homeDir);
@@ -1755,8 +1770,10 @@ describe('a guest Workflow step on a restricted computer', () => {
         }
         return;
       }
-      const originalAdmission = await enqueueOriginalInput();
-      expect(originalAdmission, JSON.stringify({ originalAdmission, requests })).toMatchObject({ status: 'accepted', localId: originalId });
+      if (phase !== 'Stop, restart, and Try again') {
+        const originalAdmission = await enqueueOriginalInput();
+        expect(originalAdmission, JSON.stringify({ originalAdmission, requests })).toMatchObject({ status: 'accepted', localId: originalId });
+      }
 
       const binding = { accountId: guest.id, sessionId, machineId };
       const publisher = await createSessionPublisherPresence().registerPublisher({ socket: createFakeSocket() as unknown as Socket,
@@ -1770,7 +1787,8 @@ describe('a guest Workflow step on a restricted computer', () => {
         });
         expect(result, `Could not apply ${update.action}: ${JSON.stringify(result)}`).toMatchObject({ ok: true, didApply: true });
       };
-      const accept = async (localId: string, turnId: string) => {
+      const accept = async (localId: string, turnId: string,
+        begin?: (turnFacts: ReturnType<typeof stampTurnFacts>) => Promise<void>) => {
         const claim = await materializeNextPendingMessage({ ...provider, deliveryState: 'provider',
           deliveryTiming: 'after_foreground_ready', foregroundState: 'ready' });
         if (!claim.ok || !claim.didMaterialize || !claim.message.content) throw new Error('The exact Pending input was not delivered');
@@ -1794,7 +1812,8 @@ describe('a guest Workflow step on a restricted computer', () => {
           ...(request?.v === 2 && request.replyIntent ? { validation: { reply: { mode: request.replyIntent.mode, workflow: request.workflow } } } : {}),
         } });
         expect(settlement).toMatchObject({ ok: true, result: { status: 'accepted', localId } });
-        await applyTurn(turnId, { action: 'begin', startingInputId: localId, ...turnFacts });
+        if (begin) await begin(turnFacts);
+        else await applyTurn(turnId, { action: 'begin', startingInputId: localId, ...turnFacts });
         expect(await resolveAcceptedPendingDelivery({ ...provider, localId, acceptedTurn: { kind: 'newTurn', turnId } }))
           .toMatchObject({ ok: true, didResolve: true });
         const accepted = await db.sessionMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId, localId } } });
@@ -1825,6 +1844,214 @@ describe('a guest Workflow step on a restricted computer', () => {
             status: 'discarded', discardedReason: payload.reason,
           });
         }
+        return;
+      }
+      if (phase === 'Stop, restart, and Try again') {
+        const runId = workflow.runId;
+        const project = { ...workspace, machineId };
+        const target = { runId, definition, inputs: {}, executionTarget: { kind: 'session' }, authorization } as const;
+        const { home, reopen, accountEncryption } = await createPersistedWorkflow(false, definition, {
+          runId, accountId: guest.id, workspace: project,
+        });
+        const context = { surface: 'ui', authority: 'present_user', callerPermissionMode: 'default' } as const;
+        const newDaemon = async (parentAttempt: number) => {
+          const store = await reopen(parentAttempt);
+          const executeStep = createWorkflowSessionStepExecutor({
+            credentials,
+            prepareConversation: async () => ({ kind: 'workflow_session_conversation',
+              existing: { ...project, sessionId, agentTarget } }),
+            materializeConversation: async () => ({ sessionId, machineAdmissionTransport }),
+            sessionInput: {
+              enqueue: enqueueWorkflowSessionInput,
+              observe: async request => {
+                const turnId = randomUUID();
+                if (parentAttempt === 0) {
+                  const event = { sessionId, turnId, emittedAtMs: Date.now() };
+                  let stop!: () => Promise<void>;
+                  const { seq } = await accept(request.localId, turnId, async turnFacts => {
+                    const lifecycle = createSessionTurnLifecycle({
+                      classifyTurnFailure: () => { throw new Error('Expected the turn to start'); },
+                      readTurnFacts: () => turnFacts,
+                      readStartingInput: () => ({ turnId, inputId: request.localId }),
+                      session: { sessionId, enqueueSessionTurnMutation: mutation => applyTurn(turnId, mutation) },
+                    });
+                    lifecycle.observeRuntimeEvent({ ...event, kind: 'turn-start', startedBy: 'host', sequence: 1 });
+                    await lifecycle.drainHomeLifecycle();
+                    stop = async () => {
+                      lifecycle.observeRuntimeEvent({ ...event, emittedAtMs: Date.now(),
+                        kind: 'turn-cancelled', cause: 'user', sequence: 2 });
+                      await lifecycle.drainHomeLifecycle();
+                      lifecycle.dispose();
+                    };
+                  });
+                  await request.onInputMaterialized?.(Date.now());
+                  await applyTurn(turnId, { action: 'append_transcript_anchors',
+                    transcriptAnchors: { startUserMessageSeq: seq, userMessageSeqs: [seq] } });
+                  await stop();
+                  throw new Error('daemon_restarted_before_observing_stop');
+                }
+                const accepted = await accept(request.localId, turnId);
+                const replyId = randomUUID();
+                expect(await createSessionMessage({ ...provider, localId: replyId, messageRole: 'agent', inputAdmission: 'transcriptOnly',
+                  content: body({ role: 'agent', content: { type: 'acp', agentId: 'codex', data: { type: 'message', message: 'new answer' } },
+                    meta: { runtimeTurnId: turnId, [WORKFLOW_ANSWER_META_KEY_V1]: accepted.turnFacts.workflowInvocation } }),
+                })).toMatchObject({ ok: true });
+                const reply = await db.sessionMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId, localId: replyId } } });
+                await applyTurn(turnId, { action: 'complete', transcriptAnchors: { startUserMessageSeq: accepted.seq,
+                  userMessageSeqs: [accepted.seq], startSeqInclusive: accepted.seq,
+                  endSeqInclusive: reply.seq, finalAssistantMessageSeq: reply.seq } });
+                return observeWorkflowSessionInputResult({ ...request, snapshotAtMs: Date.now() });
+              },
+            },
+          });
+          return createTestWorkflowCoordinator({ store, rootInvocationRecordId: rootRecordId,
+            resolveWorkspace: async () => ({ ok: true, workspace: project, publishWithAdmission: true }), executeStep });
+        };
+        await expect((await newDaemon(0)).run(target)).rejects.toThrow('daemon_restarted_before_observing_stop');
+        const [oldInput] = machineEnqueues.map(({ request }) => request.localId);
+        expect(oldInput).toBeTruthy();
+        expect(machineEnqueues).toHaveLength(1);
+        await home.execute({ operation: 'transition', runId, parentAttempt: 0,
+          expectedRevision: home.run().revision, state: 'interrupted', checkpointEnvelope: home.checkpointEnvelope()! });
+        const observer = createWorkflowInvocationRecoveryObserver({ credentials, machineId,
+          actionExecutor: { execute: async () => { throw new Error('Recovery of an exact answer must not start work'); } } });
+        await createWorkflowRunRecoveryReader({ accountId: guest.id, machineId,
+          storage: { execute: (operation, options) => operation.operation === 'recovery.list'
+            ? Promise.resolve({ candidates: [{ run: home.run(), parentAttempt: 0 }] }) : home.execute(operation, options) },
+          resolveAccountEncryption: async () => accountEncryption,
+          reconcileInvocation: observer,
+        })('startup');
+        expect(machineEnqueues).toHaveLength(1);
+        const held = home.rows().map(({ index }) => index).find(index => index.lifecycle === 'needs_attention' && index.parentRecordId !== null);
+        if (!held) throw new Error('Expected the restarted coordinator to hold the stopped step');
+        const owner = createWorkflowRunActionOwner({ resolveAccountId: async () => guest.id, storage: home,
+          definitions: { get: async () => { throw new Error('Retry must use the accepted definition'); } },
+          resolveEncryption: async () => accountEncryption,
+          observeRecovery: async () => ({ activity: 'not_active', canReattach: false, canContinueConversation: true }) });
+        const { invocation } = WorkflowActionOutputSchemasV1['workflow.run.invocations.get'].parse(await owner.execute({
+          actionId: 'workflow.run.invocations.get', input: { runId, invocationId: held.id }, context,
+        }));
+        expect(invocation.progress.reason).toMatchObject({ code: 'stopped_by_person' });
+        const retry = invocation.recoveryAvailability?.retry;
+        if (retry?.kind !== 'available') throw new Error('Expected Try again on the stopped step');
+        await expect(owner.execute({ actionId: 'workflow.run.invocations.retry', context, input: {
+          runId, expectedRevision: home.run().revision, invocation: { recordId: held.id }, causalInvocationIds: retry.causalInvocationIds,
+          conversation: 'same_conversation', input: { kind: 'original' },
+        } })).resolves.toMatchObject({ disposition: 'accepted' });
+        await home.execute({ operation: 'transition', runId, parentAttempt: 1,
+          expectedRevision: home.run().revision, state: 'running', checkpointEnvelope: home.checkpointEnvelope()! });
+        await expect((await newDaemon(1)).run(target)).resolves.toMatchObject({ state: 'succeeded' });
+        const admittedIds = machineEnqueues.map(({ request }) => request.localId);
+        expect(admittedIds).toHaveLength(3);
+        expect(new Set(admittedIds).size).toBe(3);
+        expect(machineEnqueues.every(({ request }) => request.sessionId === sessionId)).toBe(true);
+        return;
+      }
+      const stopQuestionWait = phase === 'person stops a question wait' || phase === 'Agent stops a question wait';
+      if (phase === 'person stops the turn' || phase === 'the computer is lost' || phase === 'agent withdraws its question' || stopQuestionWait) {
+        const turnId = randomUUID();
+        const socket = createApiSessionSocketStub();
+        const waitingClient = stopQuestionWait ? new ApiSessionClient(runToken,
+          createMockSession({ id: sessionId, encryptionMode: 'plain', encryptionKey: sessionKey }), {
+            metadataAuthority: { kind: 'shared_editor' },
+            authenticatedAccountId: guest.id,
+            durableMutationDeliveryInitiallyActive: false,
+            transport: { serverId: configuration.activeServerId, serverUrl: origin,
+              createSessionSocketTransport: () => ({ socket: socket as never, transport: createSocketTransportAdapter(socket as never) }) },
+          }) : undefined;
+        if (waitingClient) onTestFinished(() => waitingClient.close());
+        const event = { sessionId, turnId, emittedAtMs: Date.now() };
+        let stopPersonTurn: (() => Promise<void>) | undefined;
+        let yieldQuestion: (() => Promise<void>) | undefined;
+        const { seq } = await accept(originalId, turnId, async turnFacts => {
+          const lifecycle = createSessionTurnLifecycle({
+            classifyTurnFailure: () => { throw new Error('Expected the turn to start'); },
+            readTurnFacts: () => turnFacts,
+            readStartingInput: () => ({ turnId, inputId: originalId }),
+            session: { sessionId, enqueueSessionTurnMutation: mutation => applyTurn(turnId, mutation),
+              ...(waitingClient ? { readQuestionWaitTurnId: () => waitingClient.readQuestionWaitTurnId() } : {}) },
+          });
+          lifecycle.observeRuntimeEvent({ ...event, kind: 'turn-start', startedBy: 'host', sequence: 1 });
+          await lifecycle.drainHomeLifecycle();
+          if (waitingClient) {
+            waitingClient.observeHostTurnFacts({ turnId, facts: turnFacts });
+            waitingClient.setSessionRuntimeControls({ cancelActiveTurn: async () => {
+              lifecycle.observeRuntimeEvent({ ...event, kind: 'turn-cancelled', cause: 'providerCancelled', sequence: 2 });
+              waitingClient.observeHostTurnFacts({ turnId, facts: null });
+              await lifecycle.drainHomeLifecycle();
+            } });
+            yieldQuestion = async () => {
+              await expect(waitingClient.prepareQuestionTurnYield(turnId)?.()).resolves.toBe(true);
+            };
+            onTestFinished(() => lifecycle.dispose());
+          }
+          if (phase === 'person stops the turn') {
+            onTestFinished(() => lifecycle.dispose());
+            stopPersonTurn = async () => {
+              lifecycle.observeRuntimeEvent({ ...event, emittedAtMs: Date.now(), kind: 'turn-cancelled', cause: 'user', sequence: 2 });
+              await lifecycle.drainHomeLifecycle();
+            };
+          } else if (!waitingClient) {
+            lifecycle.dispose();
+          }
+        });
+        await applyTurn(turnId, { action: 'append_transcript_anchors',
+          transcriptAnchors: { startUserMessageSeq: seq, userMessageSeqs: [seq] } });
+        if (phase === 'person stops the turn') {
+          await stopPersonTurn?.();
+        } else if (waitingClient) {
+          await yieldQuestion?.();
+          expect(await db.sessionTurn.findFirst({ where: { sessionId, turnId } })).toMatchObject({ status: 'waiting' });
+          const permissions = new ProviderEnforcedPermissionHandler(waitingClient, { logPrefix: '[Question wait]' });
+          const started = createDeferred<void>();
+          const loop = createDeferred<void>();
+          const base = createLifecycleParams({ sessionId, runPermissionModePromptLoopFn: async () => {
+            started.resolve();
+            await loop.promise;
+          } });
+          Object.assign(base.session, { rpcHandlerManager: waitingClient.rpcHandlerManager });
+          const running = runSessionLoopLifecycle({ ...base, permissionHandler: permissions });
+          try {
+            await started.promise;
+            await waitingClient.rpcHandlerManager.invokeLocal('abort', {}, {
+              verifiedPeerAuthority: phase === 'person stops a question wait' ? 'present_user' : 'account_automation',
+            });
+            const journal = await loadSessionClientDurableMutationOutbox(sessionId);
+            const settlements = journal.flatMap(entry => entry.kind === 'session_turn_mutation' ? [entry.payload] : []);
+            expect(settlements).toEqual([expect.objectContaining({ action: 'cancel', turnId })]);
+            for (const mutation of settlements) await applyTurn(turnId, mutation);
+          } finally {
+            loop.resolve();
+            await running;
+          }
+        } else if (phase === 'agent withdraws its question') {
+          await applyTurn(turnId, { action: 'wait' });
+          await applyTurn(turnId, { action: 'cancel', reason: 'question_withdrawn' });
+        } else {
+          await stageObservedExit({
+            trackedSession: { pid: 123, happySessionId: sessionId, activeTurnId: turnId },
+            hostLost: true, observedAt: Date.now(),
+            enqueueExactTurnEnd: mutation => applyTurn(turnId, mutation),
+            releaseMarkerEvidence: async () => {},
+          });
+        }
+        // Construct the observer after settlement, with no reference to the original Session host.
+        const recover = createWorkflowInvocationRecoveryObserver({
+          credentials, machineId,
+          actionExecutor: { execute: async () => { throw new Error('Reading a settled turn does not start work'); } },
+        });
+        const observed = await recover({
+          progress: { kind: 'happier.workflow-progress.v1', blockKind: 'step',
+            invocationPath: { blockId: 'first', scope: [] }, attempt: '0',
+            logicalInvocationRecordId: workflow.invocationRecordId,
+            execution: { kind: 'session', sessionId, localInputId: originalId } },
+          terminalParent: false, cancellationRequested: false,
+        });
+        expect(observed).toMatchObject(phase === 'person stops the turn' || phase === 'person stops a question wait'
+          ? { kind: 'cancelled', code: 'stopped_by_person' }
+          : phase === 'the computer is lost'
+            ? { kind: 'failed', code: 'session_host_lost' }
+            : { kind: 'cancelled', code: 'session_input_cancelled' });
         return;
       }
       const failedTurnId = randomUUID();

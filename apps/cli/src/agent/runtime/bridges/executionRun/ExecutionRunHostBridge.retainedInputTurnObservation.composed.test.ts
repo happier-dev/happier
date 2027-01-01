@@ -1330,6 +1330,62 @@ describe('ExecutionRunHostBridge retained exact input observation', () => {
         }
     });
 
+    it.each(['person', 'agent'] as const)("keeps who stopped an Agent's own turn of a detached Run (%s)", async caller => {
+        const runId = 'detached-own-turn-stop';
+        const requester = { accountId: 'original-requester', serverId: 'test-home', machineId: 'machine-1', installationId: 'installation-1' };
+        const { rpc, read, resume } = composeDetachedCustodyRun({
+            runId, cwd: '/repo', backendId: 'opencode', providerSessionId: 'provider-session', requester,
+        });
+        const firstTurn = createDeferred<string>();
+        let emit!: (event: AgentExecutionRunConversationEventV1) => void;
+        const openRun = createFixtureConversationOpener(() => ({
+            watch(listener) { emit = listener; return { dispose() {} }; },
+            async send(input) {
+                emit({ kind: 'input-accepted', inputIds: input.inputIds, delivery: input.delivery });
+                emit({ kind: 'turn-start', turnId: input.delivery.turnId, startedBy: 'host' });
+                firstTurn.resolve(input.delivery.turnId);
+                return { status: 'admitted' };
+            },
+            async cancel(input) {
+                emit({ kind: 'turn-cancelled', turnId: input.turnId, cause: input.reason });
+                return { status: 'requested', turnId: input.turnId };
+            },
+            dispose() {},
+        }));
+        const backend = createNativeAgentExecutionRunHostRuntime({
+            runtime: { sessions: { open: openRun } }, openRun,
+            lease: { pluginId: 'fixture.native', pluginVersion: '1.0.0', agentId: 'fixture.native/default',
+                localAgentId: 'default', occurrenceId: 'own-turn-stop-fixture', isCurrent: () => true },
+            options: { cwd: '/repo', runId, scope: 'detached', backendId: 'opencode', permissionMode: 'read_only',
+                start: { intent: 'delegate', runClass: 'long_lived', retentionPolicy: 'resumable' } },
+            retainedSessionCapabilities: { open: ['create', 'resume'], delivery: ['newTurn'], cancel: true },
+            supportsResume: true,
+        });
+        const getRun = async () => ExecutionRunGetResponseSchema.parse(await read()).run;
+        try {
+            await expect(resume(() => backend)).resolves.toMatchObject({ ok: true });
+            await expect(rpc.detachedExecutionRunSend!(null, { runId, localInputId: 'first-input', message: 'First input' },
+                { requesterWorkAttributionV1: requester })).resolves.toMatchObject({ ok: true });
+            emit({ kind: 'turn-complete', turnId: await firstTurn.promise });
+            await vi.waitFor(async () => expect(await getRun()).toMatchObject({ turnInFlight: false }));
+            emit({ kind: 'turn-start', turnId: 'own-report', startedBy: 'provider' });
+            const turns = await vi.waitFor(async () => {
+                const inputTurns = (await getRun()).inputTurns;
+                if (inputTurns?.current?.turnId !== 'own-report') throw new Error('The own turn has not started');
+                return inputTurns;
+            });
+            const stopped = await rpc.executionRunCancelTurn!(null,
+                { runId, occurrenceId: turns.occurrenceId, turnId: 'own-report' },
+                { requesterWorkAttributionV1: requester, authority: caller === 'person' ? 'present_user' : 'agent' });
+            expect(stopped, JSON.stringify(stopped)).toMatchObject({ ok: true });
+            await vi.waitFor(async () => expect((await getRun()).inputTurns?.last)
+                .toMatchObject({ turnId: 'own-report', state: 'cancelled' }));
+            expect((await getRun()).inputTurns?.last?.stoppedByPerson).toBe(caller === 'person' ? true : undefined);
+        } finally {
+            await backend.dispose();
+        }
+    });
+
     it('settles OpenCode Session Send without inventory when its managed process exits after HTTP 204', async () => {
         const provider = await createOpenCodeManagedCustodyFixture({ accountId: 'original-requester', serverId: 'test-home',
             machineId: 'machine-1', installationId: 'installation-1' });

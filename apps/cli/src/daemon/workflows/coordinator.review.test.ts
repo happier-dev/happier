@@ -1,3 +1,4 @@
+import { classifyWorkflowSessionInputResult } from './stepExecution';
 import { createTestWorkflowCoordinator as createWorkflowCoordinator } from './workflowCoordinator.testkit';
 import { describe, expect, it, vi } from 'vitest';
 import { createActionExecutor } from '@happier-dev/protocol/actions';
@@ -477,7 +478,7 @@ describe('workflow review pipeline', () => {
       inputs: {}, executionTarget, authorization })).state).toBe('waiting_for_review');
     expect([...store.records.values()].find((row) => row.blockId === 'held')?.input?.document.text).toBe('held');
   });
-  it.each(['completed', 'failed', 'cancelled', 'stop_pending'] as const)('consumes one generation intent through a same-conversation replacement (%s)', async (terminal) => {
+  it.each(['completed', 'failed', 'cancelled', 'person_stopped', 'stop_pending'] as const)('consumes one generation intent through a same-conversation replacement (%s)', async (terminal) => {
     const store = createInMemoryWorkflowCoordinatorStore();
     const key = workflowInvocationKey({ runId: 'generate', blockId: 'held', scope: [], attempt: 0 });
     await store.ensureIntent({ key, recordId: 'held-row', runId: 'generate', blockKind: 'step', blockId: 'held', memberOrdinal: '0',
@@ -494,9 +495,14 @@ describe('workflow review pipeline', () => {
         expect(params.input.text).not.toContain('STALE_ORIGINAL_RENDERED_INPUT');
         expect(params.recoveryPreviousExecution).toMatchObject({ sessionId: 'session', localInputId: 'prior-input' });
         expect(params.invocation.review).toBeUndefined();
-        if (terminal !== 'cancelled') expect(params.invocation.observationDeadline).toBeUndefined();
+        if (terminal !== 'cancelled' && terminal !== 'person_stopped') expect(params.invocation.observationDeadline).toBeUndefined();
         await params.beforeInputAdmission();
         await params.onInputAccepted({ kind: 'session', sessionId: 'session', localInputId: 'generated-input' }, 1000);
+        if (terminal === 'person_stopped') {
+          const outcome = classifyWorkflowSessionInputResult({ kind: 'cancelled' }, { kind: 'cancelled', stoppedByPerson: true });
+          if (outcome.kind !== 'cancelled') throw new Error('Expected the Session reply to cancel the replacement');
+          return outcome;
+        }
         return terminal === 'completed' ? { kind: 'completed', result: 'generated' }
           : terminal === 'failed' ? { kind: 'failed', code: 'provider_failed' }
           : terminal === 'stop_pending' ? { kind: 'needs_attention', code: 'session_input_result_read_failed' }

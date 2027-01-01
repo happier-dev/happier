@@ -312,7 +312,7 @@ type SessionLike = Readonly<{
     getArchivedAtSnapshot?: () => number | null | undefined;
     onArchivedAtChange?: (listener: (archivedAt: number | null) => void) => () => void;
     readSessionTurnsProjection?: () => Promise<SessionTurnsProjectionV1 | null>;
-    clearQuestionWaitTurn?: (sourceTurnIds: readonly string[]) => void | Promise<void>;
+    clearQuestionWaitTurn?: (sourceTurnIds: readonly string[], action?: 'complete' | 'cancel', cancellationReason?: 'user' | 'explicit_stop') => void | Promise<void>;
     getAgentStateResponseTargetDispatcher?: () => AgentStateResponseTargetDispatcher;
     captureSessionFollowRuleEvidence?: (event: FollowEventV1) => SessionFollowRuleSourceEvidenceV1 | null;
     notifySessionFollowRuleRequestCommitted?: (occurrence: Readonly<{
@@ -2019,6 +2019,7 @@ export class AgentStateRequestStore {
     async cancelAllRequests(params: Readonly<{
         scope?: 'foreground';
         preserveQuestions?: boolean;
+        stoppedByPerson?: boolean;
         reason: string;
         decision?: string;
         requestIds: readonly string[];
@@ -2026,7 +2027,9 @@ export class AgentStateRequestStore {
         return await this.cancelSessionRequests(params);
     }
 
-    private async cancelSessionRequests(params: Parameters<AgentStateRequestStore['cancelRequests']>[0]): Promise<readonly AgentStateRequestCancellation[]> {
+    private async cancelSessionRequests(
+        params: Parameters<AgentStateRequestStore['cancelRequests']>[0] & Readonly<{ stoppedByPerson?: boolean }>,
+    ): Promise<readonly AgentStateRequestCancellation[]> {
         const canceled = await this.cancelRequests(params);
         if (!params.preserveQuestions && this.session?.clearQuestionWaitTurn) {
             // The completed occurrence retains the exact source Turn after a host
@@ -2036,7 +2039,7 @@ export class AgentStateRequestStore {
                 && typeof completedRequest.turnId === 'string'
                 && SessionQuestionContextV1Schema.safeParse(completedRequest.questionV1).data?.mode === 'wait'
                     ? [completedRequest.turnId] : []);
-            await this.session.clearQuestionWaitTurn(turnIds);
+            await this.session.clearQuestionWaitTurn(turnIds, 'cancel', params.stoppedByPerson ? 'user' : 'explicit_stop');
         }
         return canceled;
     }

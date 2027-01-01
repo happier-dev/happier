@@ -76,7 +76,7 @@ import { workflowBlockOrdinalV1 } from '../../workflows/workflowStepLabel.js';
 import { readWorkflowJudgedGoalRevisionV1 } from '../../workflows/workflowSessionContextV1.js';
 import { walkWorkflowBlocks } from '../../workflows/workflowDefinitionEditV1.js';
 import { isMorningDigestWorkflowV1 } from '../../workflows/builtins/morningDigest.js';
-import { workflowWaitDateSettlementReasonV1, readWorkflowInvocationDefinitionPinV1 } from '../../workflows/workflowProgressV1.js';
+import { WORKFLOW_STEP_STOPPED_BY_PERSON, workflowWaitDateSettlementReasonV1, readWorkflowInvocationDefinitionPinV1 } from '../../workflows/workflowProgressV1.js';
 import { isWorkflowDecisionPromptStatic, workflowChildLists, workflowDefinitionInvocationBlocksV1, workflowWaitAsksForAnswerV1 } from '../../workflows/workflowV1.js';
 import type { WorkflowInvocationPathV1 } from '../../workflows/workflowProgressV1.js';
 import { WorkflowRunAddressedSummariesResultV1Schema, WorkflowRunRepositorySummariesResultV1Schema, type RepositoryWorkflowRunSummariesResultV1,
@@ -271,11 +271,15 @@ function isPreExecutionWorkspaceFailure(progress: WorkflowProgressEnvelopeV1): b
   return progress.reason?.code === 'workspace_unavailable' && progress.execution === undefined;
 }
 
+function isPersonStoppedStep(progress: WorkflowProgressEnvelopeV1): boolean {
+  return progress.blockKind === 'step' && progress.reason?.code === WORKFLOW_STEP_STOPPED_BY_PERSON;
+}
+
 function isRetryableInvocationState(index: WorkflowRunInvocationIndexV1, progress: WorkflowProgressEnvelopeV1): boolean {
   return EXACT_RECOVERY_RETRY_LIFECYCLES.has(index.lifecycle)
     || (index.lifecycle === 'needs_attention'
       && (isStructuralRecoveryFrame(progress.blockKind) || isPreExecutionWorkspaceFailure(progress)
-        || progress.reason?.runtimeIssueV1?.source === 'usage_limit'
+        || isPersonStoppedStep(progress) || progress.reason?.runtimeIssueV1?.source === 'usage_limit'
         || progress.uncertainPriorEffects?.activity === 'stopped'));
 }
 
@@ -309,7 +313,7 @@ function deriveExactInvocationRecoveryAvailability(params: Readonly<{
     ? unavailable('workspace_unavailable')
     : params.progress.execution === undefined
       ? unavailable('execution_not_admitted')
-      : EXACT_RECOVERY_ACTIVE_LIFECYCLES.has(params.index.lifecycle) && params.evidence.canReattach
+      : EXACT_RECOVERY_ACTIVE_LIFECYCLES.has(params.index.lifecycle) && !isPersonStoppedStep(params.progress) && params.evidence.canReattach
         ? available
         : unavailable(stopPending ? 'stop_pending' : 'invocation_not_recoverable');
   const retryable = isRetryableInvocationState(params.index, params.progress)

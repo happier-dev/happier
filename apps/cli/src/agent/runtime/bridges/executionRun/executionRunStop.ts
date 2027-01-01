@@ -60,7 +60,7 @@ export async function stopExecutionRun(args: Readonly<{
   finishRun: FinishExecutionRun;
   onPublicStateUpdated?: (runId: string) => void;
   onStopped?: (run: ExecutionRunState) => Promise<void>;
-  recordPersonStop?: (run: ExecutionRunState, turnId: string, finishedAtMs: number) => Promise<void>;
+  personStop?: Readonly<{ recordTranscript: (run: ExecutionRunState, turnId: string, finishedAtMs: number) => Promise<void> }>;
 }>): Promise<ExecutionRunStopResult> {
   const ctrl = args.controllers.get(args.runId);
   const stopOwnedProcesses = (controller?: ExecutionRunController) => controller
@@ -96,7 +96,9 @@ export async function stopExecutionRun(args: Readonly<{
       args.controllers.get(args.runId) === ctrl ? stopOwnedProcesses(ctrl) : undefined);
   }
   const interrupted = args.intent === 'dispose' ? projectInterruptedExecutionRun(run, args.getNowMs()) : null;
-  const turnState = interrupted ? 'failed' : 'cancelled';
+  const terminalTurn = interrupted
+    ? { state: 'failed' as const, error: interrupted.error }
+    : { state: 'cancelled' as const, ...(args.personStop ? { stoppedByPerson: true as const } : {}) };
   const report = ctrl?.kind === 'backend' ? ctrl.detachedReport : undefined;
   const stoppingTurn = ctrl?.kind === 'backend' ? report?.turn ?? ctrl.currentInputTurn : undefined;
   const finishedAtMs = interrupted?.finishedAtMs ?? args.getNowMs();
@@ -111,19 +113,19 @@ export async function stopExecutionRun(args: Readonly<{
       // The canonical reader is a pure projection over this same controller map.
       reader: createExecutionRunOccurrenceWitnessRegistry(args.controllers).reader,
     })?.occurrenceId;
-    if (args.recordPersonStop && run.sessionId !== null
+    if (args.personStop && run.sessionId !== null
       && ctrl.kind === 'backend' && (ctrl.turnInFlight || run.runClass === 'long_lived')) {
       // An idle Run records Stop against its occurrence so its completed turn keeps its outcome.
       const turnId = (ctrl.turnInFlight ? stoppingTurn?.turnId : undefined) ?? ctrl.controllerOccurrenceId;
       ctrl.personStopTurnId = turnId;
-      personStop = args.recordPersonStop(run, turnId, finishedAtMs).catch(error => {
+      personStop = args.personStop.recordTranscript(run, turnId, finishedAtMs).catch(error => {
         logger.debug('[ExecutionRuns] person Stop could not be recorded', error);
       });
     }
     cancelExecutionRunController(ctrl);
     if (ctrl.kind === 'backend') ctrl.heldChildJobs?.close();
     if (ctrl.kind === 'backend' && stoppingTurn) {
-      ctrl.lastInputTurn = { ...stoppingTurn, state: turnState, ...(interrupted ? { error: interrupted.error } : {}) };
+      ctrl.lastInputTurn = { ...stoppingTurn, ...terminalTurn };
       // Retain the exact interaction binding until controller settlement
       // unregisters its responder and aborts the runtime's pending permissions.
       // Native detached runtimes resolve the durable store through this field.
@@ -158,7 +160,7 @@ export async function stopExecutionRun(args: Readonly<{
     // so its Workflow does not keep waiting for a turn that cannot run.
     const { current, ...turns } = run.inputTurns;
     args.runs.set(args.runId, { ...run, inputTurns: {
-      ...turns, last: { ...current, state: turnState, ...(interrupted ? { error: interrupted.error } : {}) },
+      ...turns, last: { ...current, ...terminalTurn },
     } });
   }
 

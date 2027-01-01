@@ -418,7 +418,7 @@ type Fixtures = {
   goalConditions?: SessionGoalSetRequestV1['conditions'];
   usage?: number; budget?: number;
   session?: (id: string, input: Parameters<WorkflowStepExecutor>[0]['input']) => JsonValue | Promise<JsonValue>;
-  reply?: (sessionId: string, stepId: string) => SessionMessageReplyOutcomeV1;
+  reply?: (sessionId: string, stepId: string) => SessionMessageReplyOutcomeV1 | undefined;
   sessionInputResult?: (sessionId: string, localId: string) => Promise<Extract<WaitForSessionInputReplyResult, { ok: true }>['result']>;
   discussionRead?: NonNullable<ActionExecutorDeps['discussionAction']>;
   appShellAction?: ActionExecutorDeps['appShellAction'];
@@ -3609,7 +3609,7 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     // Three whole rounds with restarts: 50 s on a free computer, up to 100 s on a busy one.
   }, 240_000);
 
-  it.each(['finish', 'restart', 'stop'] as const)('builds three different Big steps ideas in one round: %s', async scenario => {
+  it.each(['finish', 'restart', 'stop', 'step stop'] as const)('builds three different Big steps ideas in one round: %s', async scenario => {
     const ideas = ['Batch the requests', 'Stream the small result', 'Index published prices'];
     const followUps = ['Delay the refresh', 'Reuse the last preview'];
     const collection = [...ideas, ...followUps].map((name, index) => ({
@@ -3621,6 +3621,7 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     const interruption = new AbortController();
     const snapshots = () => h.store.list().filter(row => row.blockId === 'first-reading' && row.lifecycle === 'completed');
     let waitingSlow = false;
+    let stoppedSessionId: string | undefined;
     let sample = 0;
     let activeMeasurements = 0;
     let simultaneousMeasurements = 0;
@@ -3641,6 +3642,9 @@ describe('built-ins through accepted materialization and native leaf adapters', 
           directory: '/repo/worktrees/' + displayName, checkoutRootPath: '/repo/worktrees/' + displayName, branchName: displayName,
         }),
       },
+      reply: (sessionId, stepId) => scenario === 'step stop' && stepId === 'build' && sessionId === stoppedSessionId
+        ? { kind: 'cancelled', stoppedByPerson: true }
+        : undefined,
       session: async (id, input) => {
         if (id === 'rank-ideas') return { ideas: scenario === 'finish' ? collection : collection.slice(0, 3) };
         if (id === 'refine') return { idea: ideas[1], change: 'A refined version', lesson: 'Use only published prices' };
@@ -3702,6 +3706,10 @@ describe('built-ins through accepted materialization and native leaf adapters', 
           throw new Error(`The round ended before both peer results settled: ${JSON.stringify(result)}`);
         }),
       ]);
+      if (scenario === 'step stop') {
+        stoppedSessionId = h.sessionInputs.find(input => input.stepId === 'build' && input.text.includes(ideas[1]!))?.sessionId;
+        expect(stoppedSessionId).toBeDefined();
+      }
       if (scenario === 'stop') {
         const ui: ActionExecutorContext = { surface: 'ui', authority: 'present_user', callerPermissionMode: 'default',
           runtimeAccountId: 'account', serverId: 'home', bypassApprovals: true };
@@ -3716,6 +3724,14 @@ describe('built-ins through accepted materialization and native leaf adapters', 
       await expect(running).resolves.toMatchObject({ state: 'cancelled' });
       expect(h.store.list().filter(row => row.blockId === 'evaluate' && row.lifecycle === 'completed')).toEqual([]);
       expect(builds).toHaveLength(3);
+      return;
+    }
+    if (scenario === 'step stop') {
+      await expect(running).resolves.toMatchObject({ state: 'succeeded' });
+      expect(h.store.list().filter(row => row.blockId === 'build' && row.reason === 'stopped_by_person'))
+        .toEqual([expect.objectContaining({ lifecycle: 'failed' })]);
+      expect(h.store.list().some(row => row.blockId === 'evaluate' && row.lifecycle === 'completed')).toBe(true);
+      expect(h.sessionInputs.some(input => input.stepId === 'refine' && input.sessionId === stoppedSessionId)).toBe(false);
       return;
     }
     if (scenario === 'restart') {

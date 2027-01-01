@@ -894,6 +894,237 @@ function fanOutDefinition(failurePolicy: 'collect_outcomes' | 'fail_stop'): Work
   };
 }
 
+it.each(['sequence', 'parallel', 'sequential items', 'parallel items', 'sequential fresh items'] as const)(
+  'holds one person-stopped Workflow step in a %s until explicit Retry',
+  async shape => {
+    const directory = await projectDirectory();
+    const runId = randomUUID();
+    const from = (blockId: string) => ({ kind: 'result', producer: { blockId, scope: { kind: 'current' } }, path: [] } as const);
+    const items = shape === 'sequential items' || shape === 'sequential fresh items' || shape === 'parallel items';
+    const fresh = shape === 'sequential fresh items';
+    const held = step('held', { retry: { maxAttempts: 2, allowSideEffects: true },
+      ...(fresh ? { execution: { conversation: { kind: 'fresh' } } } : {}) });
+    if (fresh) {
+      let launches = 0;
+      freshSessionBoundary = () => ({ type: 'success', sessionId: `fresh-item-${++launches}`, sessionCreationOutcome: {
+        disposition: 'created', organizationPlacement: { folderId: null, tagIds: [] },
+      } });
+    }
+    const blocks: WorkflowDefinitionV1['blocks'] = shape === 'sequence'
+      ? [step('first'), { ...held, input: [from('first')] }, step('next', { input: [from('held')] })]
+      : shape === 'parallel'
+        ? [{ kind: 'parallel', id: 'group', failurePolicy: 'collect_outcomes',
+          branches: [{ id: 'held-branch', blocks: [held] }, { id: 'healthy-branch', blocks: [step('healthy')] }] },
+        step('next', { input: [from('group')] })]
+        : [{ kind: 'loop', id: 'group', body: [held],
+          repetition: { kind: 'items', items: { kind: 'literal', value: ['first', 'held', 'last'] },
+            execution: shape === 'parallel items' ? 'parallel' : 'sequential',
+            failurePolicy: 'collect_outcomes' } }, step('next', { input: [from('group')] })];
+    const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: retainedConversationDefaults(), blocks };
+    const acceptedEnvelope = await sealDirectAccepted({ runId, directory, definition });
+    const storage = createWorkflowRunStorageTestkit({ runId, machineId, origin: { kind: 'direct' }, acceptedEnvelope });
+    const context = { surface: 'ui', authority: 'present_user', callerPermissionMode: 'safe-yolo' } as const;
+    let access: 'view' | 'owner' = 'owner';
+    const actionStorage = { ...storage, execute: async (operation: Parameters<typeof storage.execute>[0]) => {
+      // A viewing Account can open the run's content. Only Home can authorize the write.
+      if (operation.operation === 'invocations.recover' && access === 'view') {
+        throw Object.assign(new Error('Forbidden'), { response: { status: 403, data: { error: 'run_access_denied' } } });
+      }
+      return storage.execute(operation);
+    } };
+    const owner = createWorkflowRunActionOwner({
+      resolveAccountId: async () => accountId, storage: actionStorage, definitions: unexpectedWorkflowDefinitions(),
+      resolveEncryption: async () => ({ kind: 'available', witness: currentness }),
+      observeRecovery: async () => ({ activity: 'not_active', canReattach: true, canContinueConversation: true }),
+    });
+    const claim = { runId, accountCurrentness: currentness, acceptedEnvelope };
+    const boundary = sessionInputBoundary();
+    const inputs = new Map<string, { label: string; destination: string }>();
+    boundary.enqueue.mockImplementation(async request => {
+      const localId = request.localInputId ?? randomUUID();
+      inputs.set(localId, { label: leafLabel(request.text), destination: request.sessionId });
+      return { status: 'accepted', localId };
+    });
+    let count = 0;
+    boundary.observe.mockImplementation(async request => {
+      await request.onInputMaterialized?.(Date.now());
+      const accepted = inputs.get(request.localId);
+      if (!accepted) throw new Error('Coordinator observed an input it had not admitted');
+      const stopped = accepted.label === 'held' && ++count === (items ? 2 : 1);
+      return { ok: true, sessionId: accepted.destination, localId: request.localId,
+        result: stopped ? { kind: 'cancelled' }
+          : { kind: 'final_text', text: request.localId },
+        ...(stopped ? { replyOutcome: { kind: 'cancelled', stoppedByPerson: true } as const } : {}) };
+    });
+    const coordinate = (attempt: number) => workflowDaemonProcess({ directory, storage, sessionInput: boundary })({
+      ...claim, attempt, expectedRevision: storage.run().revision,
+    });
+    await expect(coordinate(0)).resolves.toMatchObject({ state: 'interrupted', reason: 'stopped_by_person' });
+    const findRows = (label: string) => storage.rows().map(({ index }) => index)
+      .filter(index => openRowProgress(storage, index).invocationPath.blockId === label);
+    const heldRows = findRows('held');
+    const interrupted = heldRows.find(row => row.lifecycle === 'needs_attention');
+    if (!interrupted) throw new Error('Coordinator did not hold the stopped input');
+    expect(openRowProgress(storage, interrupted).reason?.code).toBe('stopped_by_person');
+    const healthy = shape === 'sequence' ? findRows('first') : shape === 'parallel' ? findRows('healthy')
+      : heldRows.filter(row => row.id !== interrupted.id);
+    expect(healthy.map(row => row.lifecycle)).toEqual(shape === 'parallel items' ? ['completed', 'completed'] : ['completed']);
+    expect(findRows('next')).toHaveLength(0);
+    const admissions = [...inputs];
+    expect(admissions).toHaveLength(shape === 'parallel items' ? 3 : 2);
+    if (fresh) {
+      expect(new Set(admissions.map(([, input]) => input.destination)).size).toBe(2);
+      return;
+    }
+    const details = WorkflowActionOutputSchemasV1['workflow.run.invocations.get'].parse(await owner.execute({
+      actionId: 'workflow.run.invocations.get', input: { runId, invocationId: interrupted.id }, context,
+    }));
+    expect(details.invocation.recoveryAvailability?.reattach?.kind).not.toBe('available');
+    const retry = details.invocation.recoveryAvailability?.retry;
+    if (retry?.kind !== 'available') throw new Error('The stopped invocation must be retryable');
+    const retryRequest = { actionId: 'workflow.run.invocations.retry', context, input: {
+      runId, expectedRevision: storage.run().revision, invocation: { recordId: interrupted.id },
+      causalInvocationIds: retry.causalInvocationIds, conversation: 'same_conversation', input: { kind: 'original' },
+    } } as const;
+    if (shape === 'sequence') {
+      access = 'view';
+      await expect(owner.execute(retryRequest)).rejects.toMatchObject({ message: 'run_access_denied' });
+      access = 'owner';
+    }
+    await expect(owner.execute(retryRequest)).resolves.toMatchObject({ disposition: 'accepted', run: { state: 'queued' } });
+    await storage.execute({ operation: 'transition', runId, parentAttempt: 1,
+      expectedRevision: storage.run().revision, state: 'claimed', checkpointEnvelope: storage.checkpointEnvelope()! });
+    const resumed = await coordinate(1);
+    expect(resumed).toMatchObject({ state: 'succeeded' });
+    expect(resumed).not.toMatchObject({ completedWithFailures: true });
+    const resumedInputs = [...inputs].slice(admissions.length).map(([, input]) => input);
+    expect(resumedInputs.map(input => input.label))
+      .toEqual(shape === 'sequential items' ? ['held', 'held', 'next'] : ['held', 'next']);
+    expect(resumedInputs.every(input => input.destination === sessionId)).toBe(true);
+    for (const prior of healthy) {
+      expect(findRows(openRowProgress(storage, prior).invocationPath.blockId).find(row => row.id === prior.id)?.lifecycle)
+        .toBe('completed');
+    }
+  },
+);
+
+it.each([
+  ['review', true], ['review', false], ['wait', true], ['wait', false],
+] as const)('presents the parallel %s with a person-stopped sibling (Stop branch first: %s)', async (kind, stopFirst) => {
+  const directory = await projectDirectory();
+  const runId = randomUUID();
+  const held = { id: 'held-branch', blocks: [step('held')] };
+  const sibling = { id: 'sibling-branch', blocks: kind === 'review' ? [step('sibling', { pauseForReview: true })]
+    : [{ kind: 'wait', id: 'sibling', document: { text: 'Continue', references: [], attachments: [] } } as const] };
+  const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: retainedConversationDefaults(),
+    blocks: [{ kind: 'parallel', id: 'group', failurePolicy: 'collect_outcomes',
+      branches: stopFirst ? [held, sibling] : [sibling, held] }] };
+  const acceptedEnvelope = await sealDirectAccepted({ runId, directory, definition });
+  const storage = createWorkflowRunStorageTestkit({ runId, machineId, origin: { kind: 'direct' }, acceptedEnvelope });
+  const sessionInput = sessionInputBoundary({ sibling: { kind: 'final_text', text: 'Ready to review' } });
+  const observe = sessionInput.observe.getMockImplementation()!;
+  sessionInput.observe.mockImplementation(async request => {
+    if (request.localId !== 'held') return observe(request);
+    await request.onInputMaterialized?.(Date.now());
+    return { ok: true, sessionId, localId: request.localId, result: { kind: 'cancelled' },
+      replyOutcome: { kind: 'cancelled', stoppedByPerson: true } };
+  });
+  await expect(workflowDaemonProcess({ directory, storage, sessionInput })({
+    runId, attempt: 0, expectedRevision: storage.run().revision, accountCurrentness: currentness, acceptedEnvelope,
+  })).resolves.toMatchObject({ state: 'waiting_for_review' });
+  expect(rowFor(storage, 'held')).toMatchObject({ lifecycle: 'needs_attention' });
+  expect(rowFor(storage, 'sibling')).toMatchObject({ lifecycle: 'waiting_for_review' });
+});
+
+it('holds a person-stopped cleanup step when the Workflow is running', async () => {
+  const directory = await projectDirectory();
+  const runId = randomUUID();
+  const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: retainedConversationDefaults(),
+    blocks: [step('work')], alwaysAtEnd: [step('cleanup'), step('next-cleanup')] };
+  const acceptedEnvelope = await sealDirectAccepted({ runId, directory, definition });
+  const storage = createWorkflowRunStorageTestkit({ runId, machineId, origin: { kind: 'direct' }, acceptedEnvelope, hasCleanup: true });
+  const sessionInput = sessionInputBoundary();
+  const observe = sessionInput.observe.getMockImplementation()!;
+  sessionInput.observe.mockImplementation(async request => {
+    if (request.localId !== 'cleanup') return observe(request);
+    await request.onInputMaterialized?.(Date.now());
+    return { ok: true, sessionId, localId: request.localId, result: { kind: 'cancelled' },
+      replyOutcome: { kind: 'cancelled', stoppedByPerson: true } };
+  });
+  await expect(workflowDaemonProcess({ directory, storage, sessionInput })({
+    runId, attempt: 0, expectedRevision: storage.run().revision, accountCurrentness: currentness, acceptedEnvelope,
+  })).resolves.toMatchObject({ state: 'interrupted', reason: 'stopped_by_person' });
+  expect(rowFor(storage, 'cleanup')).toMatchObject({ lifecycle: 'needs_attention' });
+  expect(rowFor(storage, 'next-cleanup')).toBeUndefined();
+});
+
+it.each(['chat first', 'Workflow first', 'after the step holds'] as const)('ends the Workflow when both Stops arrive: %s', async order => {
+  const directory = await projectDirectory();
+  const runId = randomUUID();
+  const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: retainedConversationDefaults(),
+    blocks: [step('held'), step('next')] };
+  const acceptedEnvelope = await sealDirectAccepted({ runId, directory, definition });
+  const storage = createWorkflowRunStorageTestkit({ runId, machineId, origin: { kind: 'direct' }, acceptedEnvelope });
+  const context = { surface: 'ui', authority: 'present_user', callerPermissionMode: 'safe-yolo' } as const;
+  const owner = createWorkflowRunActionOwner({
+    resolveAccountId: async () => accountId, storage, definitions: unexpectedWorkflowDefinitions(),
+    resolveEncryption: async () => ({ kind: 'available', witness: currentness }),
+    observeRecovery: async () => ({ activity: 'not_active', canReattach: true, canContinueConversation: true }),
+  });
+  const observing = Promise.withResolvers<void>();
+  const finishChatStop = Promise.withResolvers<void>();
+  const allowObserverToSettle = Promise.withResolvers<void>();
+  const chatStopped = Promise.withResolvers<void>();
+  const sessionInput = sessionInputBoundary();
+  sessionInput.observe.mockImplementation(async request => {
+    await request.onInputMaterialized?.(Date.now());
+    observing.resolve();
+    await finishChatStop.promise;
+    chatStopped.resolve();
+    await allowObserverToSettle.promise;
+    return { ok: true, sessionId, localId: request.localId, result: { kind: 'cancelled' },
+      replyOutcome: { kind: 'cancelled', stoppedByPerson: true } };
+  });
+  const running = workflowDaemonProcess({ directory, storage, sessionInput })({
+    runId, accountCurrentness: currentness, acceptedEnvelope, attempt: 0, expectedRevision: storage.run().revision,
+  });
+  try {
+    await Promise.race([observing.promise, running.then(() => { throw new Error('Expected to observe the Session input'); })]);
+    if (order !== 'Workflow first') {
+      finishChatStop.resolve();
+      await chatStopped.promise;
+    }
+    if (order === 'after the step holds') {
+      allowObserverToSettle.resolve();
+      await expect(running).resolves.toMatchObject({ state: 'interrupted', reason: 'stopped_by_person' });
+    }
+    await expect(owner.execute({ actionId: 'workflow.run.cancel', context, input: { runId,
+      expectedRevision: storage.run().revision } })).resolves.toMatchObject({ intent: 'cancel_requested' });
+  } finally {
+    finishChatStop.resolve();
+    allowObserverToSettle.resolve();
+    await running;
+  }
+  if (order === 'after the step holds') {
+    await createWorkflowRunRecoveryReader({ accountId, machineId,
+      storage: { execute: async (operation, options) => operation.operation === 'recovery.list'
+        ? { candidates: [{ run: storage.run(), parentAttempt: 0 }] } : storage.execute(operation, options) },
+      resolveAccountEncryption: async () => ({ kind: 'available', witness: currentness }),
+      reconcileInvocation: createWorkflowInvocationRecoveryObserver({ credentials: { token: 'token', encryption: null }, machineId,
+        observeSession: sessionInput.observe,
+        actionExecutor: { execute: async () => { throw new Error('Stopped chat needs no further native action'); } } }),
+    })('reconnect');
+  }
+  expect(storage.run().state).toBe('cancelled');
+  const held = rowFor(storage, 'held')!;
+  expect(held.lifecycle).toBe('cancelled');
+  expect(rowFor(storage, 'next')).toBeUndefined();
+  const details = WorkflowActionOutputSchemasV1['workflow.run.invocations.get'].parse(await owner.execute({
+    actionId: 'workflow.run.invocations.get', input: { runId, invocationId: held.id }, context,
+  }));
+  expect(details.invocation.recoveryAvailability?.retry?.kind).not.toBe('available');
+});
+
 it.each(['root', 'group'] as const)('runs Always once after Run Cancel reaches the real %s On Failure Session executor', async placement => {
   const channel = await createRequesterCurrentnessSocketHarness();
   onTestFinished(() => channel.close());
@@ -2886,6 +3117,10 @@ it.each(['before-native-admission', 'active', 'allowed'] as const)('persists a d
 });
 
 it.each([
+  'person stops the Run', 'person stops the turn', 'person stops the Run then the computer restarts',
+  'person stops the turn then the computer restarts', 'agent stops the Run',
+  'person stops the Run then stops the Workflow', 'person stops the Workflow then stops the Run',
+  'person stops a mapped Run',
   'computer stops', 'Home disconnects', 'Home returns before Stop', 'Home withdraws access', 'Workflow record is deleted',
   'first input waits for Home', 'second input waits for Home', 'computer restarts while the second input waits for Home',
   'person stops while the second input waits for Home', 'connection is refused during second launch',
@@ -2904,6 +3139,11 @@ it.each([
   const refusedConnection = interruption === 'connection is refused during second launch';
   const launchOutage = interruption.endsWith('waits for Home') || refusedConnection || refusalStatus !== undefined;
   const inputsBeforeOutage = interruption === 'first input waits for Home' ? 0 : 1;
+  const personStopsChild = interruption.startsWith('person stops') && !launchOutage;
+  const agentStopsChild = interruption === 'agent stops the Run';
+  const restartAfterStop = personStopsChild && interruption.endsWith('computer restarts');
+  const stopWorkflow = personStopsChild && interruption.includes('stops the Workflow');
+  const mapRows = interruption === 'person stops a mapped Run';
   const delivered: string[] = [];
   const rejectedCatalogRead = Promise.withResolvers<void>();
   let catalogOnline = !launchOutage;
@@ -2931,11 +3171,19 @@ it.each([
   const { directory, machineId, accountId, credentials, rpcContext } = native;
   const pluginId = 'acme.workflow-background-restart';
   const runId = randomUUID();
+  const runStep = (id: string) => step(id, {
+    execution: { executionTarget: { kind: 'detached_run' }, conversation: { kind: 'fresh' } },
+  });
   const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: {
     permissionMode: 'default', agentTarget: { kind: 'agent', identity: { pluginId, localId: 'default' } },
-  }, blocks: ['before', 'background', 'after'].map(id => step(id, {
-    execution: { executionTarget: { kind: 'detached_run' }, conversation: { kind: 'fresh' } },
-  })) };
+  }, blocks: mapRows ? [{
+    kind: 'loop', id: 'group', body: [runStep('background')],
+    repetition: { kind: 'items', items: { kind: 'literal', value: ['first', 'held', 'last'] },
+      execution: 'parallel', failurePolicy: 'collect_outcomes' },
+  }, {
+    ...runStep('after'),
+    input: [{ kind: 'result', producer: { blockId: 'group', scope: { kind: 'current' } }, path: [] }],
+  }] : ['before', 'background', 'after'].map(runStep) };
   const acceptedEnvelope = await sealDirectAccepted({ runId, definition, directory, machineId, accountId });
   const kit = createWorkflowRunStorageTestkit({ runId, machineId, accountId, state: 'claimed', origin: { kind: 'direct' }, acceptedEnvelope });
   let homeUnavailableAt = 0;
@@ -3189,11 +3437,130 @@ it.each([
       return;
     }
     const execution = await vi.waitFor(() => {
-      const background = rowFor(kit, 'background')!;
-      const binding = openRowProgress(kit, background).execution;
+      const binding = kit.rows().map(({ index }) => openRowProgress(kit, index).execution)
+        .find(execution => execution?.kind === 'detached_run' && execution.localInputId === delivered[1]);
       if (binding?.kind !== 'detached_run') throw new Error('Missing the exact background input');
       return binding;
     });
+    if (personStopsChild || agentStopsChild) {
+      const readRun = (rpc: typeof native.rpc, input: { runId: string; includeStructured: false }) =>
+        rpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_GET, input, { rpcContext });
+      const getInput = { runId: execution.runId, includeStructured: false as const };
+      const turnOnly = interruption.startsWith('person stops the turn');
+      const stopParent = async () => {
+        await expect(kit.execute({ operation: 'cancel', runId, expectedRevision: kit.run().revision }))
+          .resolves.toMatchObject({ intent: 'cancel_requested' });
+      };
+      if (restartAfterStop) {
+        abort.abort(new WorkflowRuntimeInterruption());
+        await expect(first).rejects.toBeInstanceOf(WorkflowRuntimeInterruption);
+      }
+      if (stopWorkflow && interruption.startsWith('person stops the Workflow')) await stopParent();
+      const active = ExecutionRunGetResponseSchema.parse(await readRun(native.rpc, getInput)).run.inputTurns;
+      expect(active?.current).toMatchObject({ state: 'active', inputIds: [execution.localInputId] });
+      const actionId = turnOnly ? 'execution.run.cancel_turn' : 'execution.run.stop';
+      const method = getActionSpec(actionId).bindings?.rpcMethod;
+      if (!method || !active?.current) throw new Error('Missing active Run stop route');
+      const stopResult = await native.rpc.invokeLocal(method, {
+        runId: execution.runId,
+        ...(turnOnly ? { occurrenceId: active.occurrenceId, turnId: active.current.turnId } : {}),
+      }, { rpcContext: agentStopsChild ? { ...rpcContext, callerAuthority: 'agent' } : rpcContext });
+      expect(stopResult).toMatchObject({ ok: true });
+
+      if (stopWorkflow) {
+        if (interruption.startsWith('person stops the Run')) {
+          await expect(first).resolves.toMatchObject({ state: 'interrupted' });
+          await stopParent();
+          await expect(coordinate(native.executor)({ ...claim, attempt: 2, expectedRevision: kit.run().revision }))
+            .resolves.toMatchObject({ state: 'cancelled' });
+        } else {
+          abort.abort(WORKFLOW_CANCEL_REQUESTED_ABORT_REASON);
+          await expect(first).resolves.toMatchObject({ state: 'cancelled' });
+        }
+        expect(rowFor(kit, 'after')).toBeUndefined();
+        return;
+      }
+
+      if (agentStopsChild) {
+        await expect(first).resolves.toMatchObject({ state: 'cancelled' });
+        expect(rowFor(kit, 'background')?.lifecycle).toBe('cancelled');
+        expect(rowFor(kit, 'after')).toBeUndefined();
+        return;
+      }
+
+      let consumer: Pick<typeof native, 'rpc' | 'executor'> = native;
+      if (restartAfterStop) {
+        await native.shutdown();
+        consumer = native.restart();
+        await expect(coordinate(consumer.executor)({ ...claim, attempt: 2, expectedRevision: kit.run().revision }))
+          .resolves.toMatchObject({ state: 'interrupted', reason: 'stopped_by_person' });
+      } else {
+        await expect(first).resolves.toMatchObject({ state: 'interrupted', reason: 'stopped_by_person' });
+      }
+      const retained = ExecutionRunGetResponseSchema.parse(await readRun(consumer.rpc, getInput)).run;
+      expect(retained.inputTurns?.last).toMatchObject({ state: 'cancelled', inputIds: [execution.localInputId], stoppedByPerson: true });
+      const held = kit.rows().map(({ index }) => index).find(index => {
+        if (index.lifecycle !== 'needs_attention') return false;
+        const { execution: binding } = openRowProgress(kit, index);
+        return binding?.kind === 'detached_run' && binding.localInputId === execution.localInputId;
+      });
+      if (!held) throw new Error('No stopped step to retry');
+      expect(openRowProgress(kit, held).reason?.code).toBe('stopped_by_person');
+      const finished = kit.rows().map(({ index }) => index).filter(index =>
+        index.lifecycle === 'completed' && openRowProgress(kit, index).blockKind === 'step');
+      expect(finished).toHaveLength(mapRows ? 2 : 1);
+      expect(rowFor(kit, 'after')).toBeUndefined();
+      expect(delivered).toHaveLength(mapRows ? 3 : 2);
+      const owner = createWorkflowRunActionOwner({
+        resolveAccountId: async () => accountId, storage: kit, definitions: unexpectedWorkflowDefinitions(),
+        resolveEncryption: async () => ({ kind: 'available', witness: currentness }),
+        observeRecovery: ({ progress }) => observeWorkflowInvocationRecoveryEvidence({
+          runId, credentials, machineId, progress, getRun: input => readRun(consumer.rpc, input),
+        }),
+      });
+      const context = { surface: 'ui', authority: 'present_user', callerPermissionMode: 'safe-yolo' } as const;
+      const detail = WorkflowActionOutputSchemasV1['workflow.run.invocations.get'].parse(await owner.execute({
+        actionId: 'workflow.run.invocations.get', context, input: { runId, invocationId: held.id },
+      }));
+      expect(detail.invocation.recoveryAvailability).toMatchObject({
+        reattach: { kind: 'unavailable' }, retry: { kind: 'available' },
+      });
+      const availability = detail.invocation.recoveryAvailability;
+      if (availability?.retry.kind !== 'available') throw new Error('Try again is unavailable');
+      const { causalInvocationIds } = availability.retry;
+      expect(causalInvocationIds).toContain(held.id);
+      expect(finished.filter(row => causalInvocationIds.includes(row.id))).toEqual([]);
+      const continueConversation = turnOnly && !restartAfterStop;
+      expect(availability.continueSameConversation.kind)
+        .toBe(continueConversation ? 'available' : 'unavailable');
+      const retry = WorkflowActionOutputSchemasV1['workflow.run.invocations.retry'].parse(await owner.execute({
+        actionId: 'workflow.run.invocations.retry', context, input: {
+          runId, expectedRevision: kit.run().revision, invocation: { recordId: held.id },
+          causalInvocationIds, conversation: continueConversation ? 'same_conversation' : 'fresh_agent',
+          input: { kind: 'original' },
+        },
+      }));
+      const attempt = restartAfterStop ? 3 : 2;
+      expect(retry).toMatchObject({ disposition: 'accepted', invocation: { attempt: '1' } });
+      await kit.execute({ operation: 'transition', runId, parentAttempt: attempt, expectedRevision: kit.run().revision,
+        state: 'claimed', checkpointEnvelope: kit.checkpointEnvelope()! });
+      await expect(coordinate(consumer.executor)({ ...claim, attempt, expectedRevision: kit.run().revision }))
+        .resolves.toMatchObject({ state: 'succeeded' });
+      const retried = kit.rowById(retry.invocation.id)?.index;
+      expect(retried?.lifecycle).toBe('completed');
+      if (!retried) throw new Error('No finished retry');
+      const retryExecution = openRowProgress(kit, retried).execution;
+      expect(retryExecution).toMatchObject({ kind: 'detached_run', localInputId: expect.any(String) });
+      if (retryExecution?.kind !== 'detached_run') throw new Error('No retry input');
+      expect(retryExecution.localInputId).not.toBe(execution.localInputId);
+      if (continueConversation) expect(retryExecution.runId).toBe(execution.runId);
+      else expect(retryExecution.runId).not.toBe(execution.runId);
+      expect(rowFor(kit, 'after')?.lifecycle).toBe('completed');
+      expect(delivered).toHaveLength(mapRows ? 5 : 4);
+      expect(new Set(delivered).size).toBe(delivered.length);
+      expect(finished.map(row => kit.rowById(row.id)?.index.lifecycle)).toEqual(finished.map(() => 'completed'));
+      return;
+    }
     expect(rowFor(kit, 'before')).toMatchObject({ lifecycle: 'completed' });
     expect(rowFor(kit, 'after')).toBeUndefined();
     abort.abort(new WorkflowRuntimeInterruption());

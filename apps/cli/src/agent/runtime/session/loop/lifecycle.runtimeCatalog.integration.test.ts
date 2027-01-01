@@ -1,5 +1,6 @@
 /// <reference types="vite/client" />
 import axios from 'axios';
+import { buildSessionStopHoldV1, writeSessionExplicitStopV1ToMetadata } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 import { sanitizeSessionRuntimeIssueV1, SessionRuntimeIssueV1Schema, type SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { createSessionProviderInputConsumer } from '@/agent/runtime/session/input/sessionProviderInputConsumer';
 import { registerSessionProviderInputAdmissionRpc } from '@/agent/runtime/session/input/sessionProviderInputAdmissionRpc';
@@ -93,8 +94,7 @@ import { registerHappierSessionAgentToolRpc } from '@/mcp/sessionAgentToolRpc';
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { FeaturesResponseSchema, accountSettingsParse } from '@happier-dev/protocol';
-import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
-import { writeSessionExplicitStopV1ToMetadata } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
+import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { createSessionDaemonAuthorityFixture } from '@/mcp/runtime/sessionDaemonAuthority.testkit';
 import { createAccountEncryptionCurrentnessRequestFixture, createMutableApiSessionClientFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createDeferred } from '@/testkit/async/deferred';
@@ -1673,14 +1673,117 @@ describe('runSessionLoopLifecycle daemon exact-turn custody', () => {
     },
   );
 
+  it.each([
+    ['host shutdown after a person stops the turn', 'user', 'host_shutdown'],
+    ['host shutdown before the native Agent reports an outcome', 'user', 'host_shutdown'],
+    ['a second Stop from an Agent', 'user', 'host_shutdown'],
+    ['killSession from a person', 'user', 'session_closed'],
+    ['killSession from an Agent', 'providerCancelled', 'session_closed'],
+    ['a signed Stop from Home', 'user', 'host_shutdown'],
+    ['a managing Agent Stop from Home', 'providerCancelled', 'host_shutdown'],
+  ] as const)('settles the exact turn on %s and disposes with the Session reason', async (scenario, reason, disposal) => {
+    const base = createLifecycleParams({ policyAgentId: 'codex' });
+    const rpc = new RpcHandlerManager({ scopePrefix: base.session.sessionId, encryptionMode: 'plain' });
+    const disposeExecutionRuns = vi.fn(async () => {});
+    Object.assign(base.session, { rpcHandlerManager: rpc, disposeExecutionRuns });
+    const started = createDeferred<void>();
+    const loop = createDeferred<void>();
+    const firstStopStarted = createDeferred<void>();
+    const releaseFirstStop = createDeferred<void>();
+    let termination: ReturnType<typeof registerRunnerTerminationHandlers> | undefined;
+    let emit: RuntimeTurnMessageHandler | undefined;
+    vi.mocked(base.runtime.subscribeRuntimeEvents).mockImplementation(handler => {
+      emit = handler;
+      return () => { emit = undefined; };
+    });
+    let cancellations = 0;
+    vi.mocked(base.runtime.cancelTurn).mockImplementation(async () => {
+      if (++cancellations === 1 && !scenario.startsWith('killSession') && !scenario.endsWith('from Home')) {
+        firstStopStarted.resolve();
+        await releaseFirstStop.promise;
+        return 'runtime_reports_outcome';
+      }
+      if (scenario !== 'host shutdown before the native Agent reports an outcome') {
+        emit?.(canonicalRuntimeEvent({
+          kind: 'turn-cancelled', sessionId: 'session-1', turnId: 'turn-1',
+          emittedAtMs: 2, cause: 'providerCancelled',
+        }));
+      }
+      return 'runtime_reports_outcome';
+    });
+    const running = runSessionLoopLifecycle({
+      ...base,
+      deps: {
+        ...base.deps,
+        registerKillSessionHandlerFn: undefined,
+        registerRunnerTerminationHandlersFn: options => {
+          termination = registerRunnerTerminationHandlers({
+            ...options, processLifecycleOwnership: 'caller', sessionExitReport: null, exit: () => {},
+          });
+          return termination;
+        },
+        runPermissionModePromptLoopFn: async () => {
+          emit?.(canonicalRuntimeEvent({
+            kind: 'turn-start', sessionId: 'session-1', turnId: 'turn-1', startedBy: 'host', emittedAtMs: 1,
+          }));
+          started.resolve();
+          await loop.promise;
+        },
+      },
+    });
+    try {
+      await started.promise;
+      if (scenario.startsWith('killSession')) {
+        const verifiedPeerAuthority = scenario === 'killSession from a person' ? 'present_user' : 'account_automation';
+        await expect(rpc.invokeLocal(RPC_METHODS.KILL_SESSION, {}, { verifiedPeerAuthority }))
+          .resolves.toEqual({ status: 'requested' });
+      } else if (scenario.endsWith('from Home')) {
+        const manager = { kind: 'session' as const, sessionId: 'lead' };
+        const written = buildSessionStopHoldV1({ rawSession: { id: base.session.sessionId },
+          stopIntent: 'explicit_stop', requestId: 'signed-request', requestedAtMs: Date.now(),
+          ...(scenario === 'a signed Stop from Home' ? { executionAuthority: 'present_user' as const } : {
+            actionContext: { surface: 'agent' as const, authority: 'account_automation' as const,
+              actionCaller: { ...manager, starterDepth: 0, turnDepth: 0 } }, admittedSessionCaller: manager,
+          }),
+        });
+        if (written.kind !== 'hold') throw new Error('Expected the Home Stop hold');
+        vi.mocked(base.session.getMetadataSnapshot).mockReturnValue(
+          writeSessionExplicitStopV1ToMetadata(base.session.getMetadataSnapshot() ?? {}, written.stop) as ReturnType<typeof base.session.getMetadataSnapshot>,
+        );
+        termination!.requestTermination({ kind: 'signal', signal: 'SIGTERM' });
+      } else {
+        const stop = rpc.invokeLocal('abort', {}, { verifiedPeerAuthority: 'present_user' });
+        await firstStopStarted.promise;
+        if (scenario === 'a second Stop from an Agent') {
+          await rpc.invokeLocal('abort', {}, { verifiedPeerAuthority: 'account_automation' });
+        }
+        termination!.requestTermination({ kind: 'signal', signal: 'SIGTERM', hostStopping: true });
+        releaseFirstStop.resolve();
+        await stop;
+      }
+      await termination!.whenTerminated;
+      expect(vi.mocked(base.session.enqueueSessionTurnMutation).mock.calls.map(([mutation]) => mutation)
+        .filter(mutation => mutation.action === 'cancel' || mutation.action === 'fail')).toEqual([
+        expect.objectContaining({ action: 'cancel', turnId: 'turn-1', reason }),
+      ]);
+      expect(disposeExecutionRuns).toHaveBeenCalledExactlyOnceWith(disposal);
+    } finally {
+      releaseFirstStop.resolve();
+      termination?.requestTermination({ kind: 'signal', signal: 'SIGTERM' });
+      loop.resolve();
+      await running;
+    }
+  });
+
   // Claude and Codex say only that their turn was cancelled, never by whom.
   it.each([
     ["a person's Stop from the Processes page, in a shared host", { stoppedByPerson: true }, false, 'user'],
     ["a person's Stop from the Processes page, in a process of its own", {}, true, 'user'],
     ['a restart or a cleanup', {}, false, 'providerCancelled'],
-    ["a managing Agent's Stop of its helper", {}, false, 'providerCancelled', 'lead-session'],
+    ["a managing Agent's Stop of its helper", {}, false, 'providerCancelled', 'providerCancelled', 'lead-session'],
+    ['the provider says user during computer retirement', {}, false, 'providerCancelled', 'user'],
     ["the Session's own Stop", null, false, 'user'],
-  ] as const)('records who stopped the answer: %s', async (_label, signal, toldBefore, cause, managerSessionId) => {
+  ] as const)('records who stopped the answer: %s', async (_label, signal, toldBefore, cause, providerCause = 'providerCancelled', managerSessionId) => {
     const base = createLifecycleParams({ policyAgentId: 'codex' });
     Object.assign(base.session, { wasStoppedByPerson: () => toldBefore });
     if (managerSessionId) {
@@ -1694,7 +1797,7 @@ describe('runSessionLoopLifecycle daemon exact-turn custody', () => {
     runtime.subscribeRuntimeEvents.mockImplementation((handler: RuntimeTurnMessageHandler) => { emit = handler; return () => undefined; });
     runtime.cancelTurn.mockImplementation(async () => {
       emit?.(canonicalRuntimeEvent({ kind: 'turn-cancelled', sessionId: 'session-1', emittedAtMs: 2,
-        turnId: 'turn-1', agentTurnId: 'agent-turn-1', cause: 'providerCancelled' }));
+        turnId: 'turn-1', agentTurnId: 'agent-turn-1', cause: providerCause }));
     });
     let abort: (() => void | Promise<void>) | null = null;
     let onTerminate: ((event: RunnerTerminationEvent, outcome: RunnerTerminationOutcome) => void | Promise<void>) | null = null;

@@ -4434,7 +4434,8 @@ async function applySessionTurnMutationWithOwnerAccessInTx(params: {
                     ? { startingInputId: params.turnMutation.startingInputId } : {}),
             });
         }
-        await projectSessionInputRepliesFromTurnInTx(tx, appliedTurn);
+        await projectSessionInputRepliesFromTurnInTx(tx, appliedTurn, undefined,
+            params.turnMutation.action === 'cancel' && params.turnMutation.reason === 'user' ? true : undefined);
         if (terminalStatus !== null && terminalStatus !== 'waiting') {
             // Held reads of inputs without reply custody still observe the committed turn.
             afterTx(tx, () => eventRouter.announceSessionInputReplyChange({ sessionId }));

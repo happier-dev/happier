@@ -245,7 +245,9 @@ export function observeRetainedExecutionRunTurns(options: Pick<RetainedExecution
                     createExecutionRunDiagnosticError(event.lengthStop, event.emittedAtMs, options.agentId), { runId },
                 ) } : {}) }
             : event.kind === 'turn-cancelled'
-                ? { ...report.turn, state: 'cancelled', ...readUnfinishedExecutionRunTurnResult(rawText) }
+                ? { ...report.turn, state: 'cancelled',
+                    ...(controller.personStopTurnId === event.turnId ? { stoppedByPerson: true as const } : {}),
+                    ...readUnfinishedExecutionRunTurnResult(rawText) }
                 : { ...report.turn, state: 'failed', ...readUnfinishedExecutionRunTurnResult(rawText),
                     error: projectExecutionRunError(createExecutionRunDiagnosticError(event.diagnostic, event.emittedAtMs, options.agentId), { runId }) };
         const stoppedByPerson = controller.turnCancelReason === 'cancel' && controller.turnCancelEpoch === controller.turnEpoch;
@@ -327,6 +329,8 @@ export function observeRetainedExecutionRunTurns(options: Pick<RetainedExecution
                 controller.lastInputTurn = {
                     ...controller.currentInputTurn,
                     state: event.kind === 'turn-complete' ? 'completed' : event.kind === 'turn-failed' ? 'failed' : 'cancelled',
+                    ...(event.kind === 'turn-cancelled' && controller.personStopTurnId === event.turnId
+                        ? { stoppedByPerson: true as const } : {}),
                     ...(event.kind === 'turn-complete' && activeTurnId === event.turnId && options.onTurnComplete
                         ? { awaitsResult: true as const } : {}),
                     ...(event.kind === 'turn-failed' ? { error: projectExecutionRunError(

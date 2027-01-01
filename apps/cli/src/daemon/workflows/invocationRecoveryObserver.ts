@@ -15,7 +15,7 @@ import { readSessionProjectKeyProjection } from '@/session/metadata/readSessionP
 import type { WorkflowSessionConversation } from './sessionStepExecutor';
 import { isAxiosError } from 'axios';
 import { discardPendingQueueV2Messages } from '@/api/session/pendingQueueV2Transport';
-import { readDeferredWorkflowSessionStartupApprovalV1, readWorkflowInvocationActionApprovalV1, type WorkflowConversationUnavailableDetailsV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { WORKFLOW_STEP_STOPPED_BY_PERSON, readDeferredWorkflowSessionStartupApprovalV1, readWorkflowInvocationActionApprovalV1, type WorkflowConversationUnavailableDetailsV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { DaemonContributionRegistryProjectionDescribeResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { ExecutionRunGetResponseSchema, ExecutionRunStartResponseSchema, readExecutionRunStartRunCreation } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { WorkflowRunGetResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
@@ -1218,7 +1218,8 @@ export function createWorkflowInvocationRecoveryObserver(params: Readonly<{
               return await follow(localId, result, readContinuation, sessionInput, clock);
             }
             // Home reports publisher loss only to the live waiter. A snapshot cannot recover it.
-            return carryObservation || (result.kind === 'failed' && result.code === SESSION_HOST_LOST_TURN_ISSUE_CODE)
+            return carryObservation || (result.kind === 'cancelled' && result.code === WORKFLOW_STEP_STOPPED_BY_PERSON)
+              || (result.kind === 'failed' && result.code === SESSION_HOST_LOST_TURN_ISSUE_CODE)
               ? await settleCurrent(localId, result) : undefined;
           }),
         };
@@ -1250,7 +1251,7 @@ export function createWorkflowInvocationRecoveryObserver(params: Readonly<{
               return { kind: 'unresolved', code: 'session_input_pending', ...completion };
             }
             break;
-          case 'cancelled': return { ...result, code: 'session_input_cancelled' };
+          case 'cancelled': return { ...result, code: stopRequested ? 'session_input_cancelled' : result.code ?? 'session_input_cancelled' };
         }
         let cancelled: Awaited<ReturnType<typeof cancelSession>>;
         try {

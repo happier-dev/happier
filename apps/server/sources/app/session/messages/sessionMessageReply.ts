@@ -1405,7 +1405,7 @@ async function hasOnlyOriginalTurnInputInTx(tx: Tx, original: Original, turnId: 
 /** Runs inside the canonical turn transaction: exact inputs, exact final, no latest-text inference. */
 export async function projectSessionInputRepliesFromTurnInTx(tx: Tx, turn: Readonly<{
     sessionId: string; turnId: string; status: string; transcriptAnchorsJson: string | null; lastRuntimeIssueJson: string | null;
-}>, lateAcceptedLocalId?: string): Promise<void> {
+}>, lateAcceptedLocalId?: string, stoppedByPerson?: true): Promise<void> {
     const terminal = ['completed', 'failed', 'cancelled'].includes(turn.status);
     if (!terminal && lateAcceptedLocalId !== undefined) return;
     const anchors = parseStoredSessionTurnTranscriptAnchors(turn.transcriptAnchorsJson);
@@ -1498,7 +1498,10 @@ export async function projectSessionInputRepliesFromTurnInTx(tx: Tx, turn: Reado
         if (terminal && (!progress.outcome || receivesCancelledPartial)) {
             progress = { ...progress, outcome: turn.status === 'failed'
                 ? { kind: 'failed', ...(issue ? { runtimeIssueV1: projectSessionRuntimeIssueMetadataV1(issue) } : {}) }
-                : turn.status === 'cancelled' ? { kind: 'cancelled', ...(final ? { result: { sessionId: turn.sessionId, messageId: final.id } } : {}) }
+                : turn.status === 'cancelled' ? { kind: 'cancelled',
+                    ...(prior.workflow && (stoppedByPerson || (prior.outcome?.kind === 'cancelled' && prior.outcome.stoppedByPerson))
+                        ? { stoppedByPerson: true as const } : {}),
+                    ...(final ? { result: { sessionId: turn.sessionId, messageId: final.id } } : {}) }
                 : final ? { kind: 'answer', result: { sessionId: turn.sessionId, messageId: final.id } } : { kind: 'terminal_no_result' } };
         }
         if (terminal && progress.discussion) {

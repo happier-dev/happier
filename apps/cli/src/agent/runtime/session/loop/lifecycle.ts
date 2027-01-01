@@ -1743,12 +1743,13 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
     await params.startupCoordinator.start();
   };
 
-  const readRetirementStopIntent = async (): Promise<boolean | undefined> => {
+  type RetirementStopIntent = 'person' | 'other' | false | undefined;
+  const readRetirementStopIntent = async (): Promise<RetirementStopIntent> => {
     try {
       // Daemon Stop commits intent before signalling, but the socket projection can lag.
       await params.session.refreshSessionSnapshotFromServerRequired({ reason: 'explicit-drain', afterCurrentRead: true });
       const stop = readSessionExplicitStopV1FromMetadata(params.session.getMetadataSnapshot());
-      return projectPersonExplicitStopAtMs(stop) !== undefined;
+      return projectPersonExplicitStopAtMs(stop) === undefined ? false : 'person';
     } catch {
       logger.infoFile(`${params.config.uiLogPrefix} Stop intent unavailable during runtime retirement; preserving questions`, {
         error: 'retirement_stop_intent_unavailable',
@@ -1759,7 +1760,8 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
 
   const cancelCurrentTurn = (
     permissionScope: 'foreground' | 'session', reason: RuntimeTurnCancelReason, replacementInputIds?: readonly string[],
-    stopIntent = permissionScope === 'foreground' ? Promise.resolve(true) : readRetirementStopIntent(),
+    stopIntent: Promise<RetirementStopIntent> = permissionScope === 'foreground'
+      ? Promise.resolve('other') : readRetirementStopIntent(),
   ) => {
     logger.debug(`${params.config.uiLogPrefix} Abort requested`);
     resetAssistantTextSnapshotTurnScope(params.session, 'abort');
@@ -1769,7 +1771,10 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
     // must propagate while that independent write is still pending.
     const permissions = (async () => {
       try {
-        await params.permissionHandler.reset(await stopIntent ? { scope: 'foreground' } : undefined);
+        const intent = await stopIntent;
+        await params.permissionHandler.reset(intent
+          ? { scope: 'foreground', ...(intent === 'person' ? { stoppedByPerson: true } : {}) }
+          : undefined);
       } catch {
         logger.infoFile(`${params.config.uiLogPrefix} Permission reset failed during Stop; continuing runtime cancellation`, {
           error: 'permission_reset_failed',
@@ -1863,7 +1868,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
     const stoppedTurnId = activeRuntimeTranscriptTurnId;
     const stoppedAt = Date.now();
     const stopWaitedRuns = stoppedByPerson ? captureWaitedWorkForStop(stoppedTurnId) : undefined;
-    if (stoppedTurnId) requestedStop = { turnId: stoppedTurnId, byPerson: stoppedByPerson };
+    if (stoppedTurnId) requestedStop = { turnId: stoppedTurnId, byPerson: stoppedByPerson || wasTurnStoppedByPerson(stoppedTurnId) };
     params.permissionModeState.messageQueue.discardMatching((prompt, mode) =>
       mode.providerPromptAlreadyResolved === true && prompt.localId?.startsWith(planContinuationInputIdPrefix) === true);
     const stopNote = params.opts.startedBy === 'daemon' ? (async () => {
@@ -1880,7 +1885,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
       }
     })() : undefined;
     const [cancellation] = await Promise.allSettled([
-      cancelCurrentTurn('foreground', 'user', replacementInputIds).completed
+      cancelCurrentTurn('foreground', 'user', replacementInputIds, Promise.resolve(stoppedByPerson ? 'person' : 'other')).completed
         .then(async outcome => {
           if (outcome === 'runtime_reports_outcome') return;
           if (stoppedByPerson) await settleExplicitlyStoppedTurn(false, stoppedTurnId);
@@ -1917,7 +1922,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
       emittedAtMs: Date.now(),
       kind: 'turn-cancelled',
       turnId,
-      cause: 'user',
+      cause: wasTurnStoppedByPerson(turnId) ? 'user' : 'providerCancelled',
     });
     await drainRuntimeTranscriptProjections();
     await sessionTurnLifecycle.drainHomeLifecycle();
@@ -2123,18 +2128,24 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
     onTerminate: (event, outcome) => {
       const cleanProcessExit = outcome.exitCode === 0 && !runtimeEndedWithoutCleanExit;
       const work = (() => {
+        const stoppedTurnId = activeRuntimeTranscriptTurnId;
         const stoppedByPerson = event.kind === 'signal'
           && (event.stoppedByPerson || params.session.wasStoppedByPerson?.()
             || (event.signal === 'SIGINT' && (params.opts.startedBy === 'terminal' || hasTTY)));
         const endOpenRuns = event.kind === 'signal' && (event.endOpenRuns || params.session.shouldEndOpenRunsOnStop?.());
         runtimeDisposeReason = stoppedByPerson ? 'session_closed' : resolveRunnerRuntimeDisposalReason(event);
-        const stoppedTurnId = activeRuntimeTranscriptTurnId;
         const stoppedAt = Date.now();
         const stopWaitedRuns = stoppedByPerson ? captureWaitedWorkForStop(stoppedTurnId) : undefined;
-        if (stoppedByPerson && stoppedTurnId) requestedStop = { turnId: stoppedTurnId, byPerson: true };
+        if (stoppedTurnId) requestedStop = { turnId: stoppedTurnId, byPerson: stoppedByPerson || wasTurnStoppedByPerson(stoppedTurnId) };
         shouldExit = true;
-        const stopIntent = stoppedByPerson || event.kind === 'killSession'
-          ? Promise.resolve(true) : readRetirementStopIntent();
+        const stopIntent = stoppedByPerson || (event.kind === 'killSession' && event.stoppedByPerson)
+          ? Promise.resolve('person' as const)
+          : event.kind === 'killSession' ? Promise.resolve('other' as const) : readRetirementStopIntent();
+        const resolveTurnStopAuthor = stoppedTurnId && !wasTurnStoppedByPerson(stoppedTurnId) && event.kind === 'signal'
+          ? async () => {
+            if (await stopIntent === 'person') requestedStop = { turnId: stoppedTurnId, byPerson: true };
+          }
+          : undefined;
         const hostStopping = event.kind === 'signal' && (event.hostStopping || params.session.isHostStopping?.());
         const readReplacement = event.kind === 'signal' && event.signal === 'SIGTERM' && !stoppedByPerson && !hostStopping
           ? params.readConnectedServiceReplacement : undefined;
@@ -2145,8 +2156,10 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
             retireUndispatchedInput: () => params.session.retireUndispatchedProviderInput(readReplacement
               ? async signal => (await stopIntent) === false && await readReplacement(signal)
               : undefined),
-            beforeDisposal: readReplacement ? async () => {
-              if ((await stopIntent) !== false || !await readReplacement(undefined, 'agent_exit_required')) return;
+            beforeDisposal: resolveTurnStopAuthor || readReplacement ? async () => {
+              // Native cancellation and disposal can both publish the exact turn's outcome.
+              await resolveTurnStopAuthor?.();
+              if (!readReplacement || (await stopIntent) !== false || !await readReplacement(undefined, 'agent_exit_required')) return;
               // Keep the Agent transcript reader and Home settlement alive
               // until the terminal owner confirms exit. Unconfirmed exit keeps
               // the existing custody question during disposal.
@@ -2191,9 +2204,9 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
           // the transport alive until request retirement has read Stop intent.
           () => permissionRetirement,
           async () => {
-            if (!await stopIntent) return;
+            if (!await stopIntent && (!stoppedTurnId || !wasTurnStoppedByPerson(stoppedTurnId))) return;
             const runtimeReleased = await runtimeRelease?.then(() => true, () => false) ?? false;
-            await settleExplicitlyStoppedTurn(runtimeReleased);
+            await settleExplicitlyStoppedTurn(runtimeReleased, stoppedTurnId);
           },
           async () => {
             const shouldSettleStop = await stopIntent;
@@ -2257,20 +2270,25 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
       suppressUserEcho: true,
     });
   });
-  const initiateRuntimeStop = async () => {
+  const initiateRuntimeStop = async (stoppedByPerson = false) => {
     logger.debug(`${params.config.uiLogPrefix} Kill session requested`);
+    const stoppedTurnId = activeRuntimeTranscriptTurnId;
+    if (stoppedTurnId) requestedStop = { turnId: stoppedTurnId, byPerson: stoppedByPerson || wasTurnStoppedByPerson(stoppedTurnId) };
     await requestExplicitRunnerStop({
       retireUndispatchedInput: () => params.session.retireUndispatchedProviderInput(),
-      abortActiveTurn: async () => { await cancelCurrentTurn('foreground', 'sessionDispose').completed; },
+      abortActiveTurn: async () => {
+        await cancelCurrentTurn('foreground', 'sessionDispose', undefined, Promise.resolve(stoppedByPerson ? 'person' : 'other')).completed;
+      },
       disposeRuntime: disposeRuntimeOnce,
       requestTermination: terminationHandlers.requestTermination,
+      stoppedByPerson,
     });
   };
   params.config.onRuntimeStopReady?.(async () => {
     await initiateRuntimeStop();
     await terminationHandlers.whenTerminated;
   });
-  registerKillSessionHandlerFn(params.session.rpcHandlerManager, initiateRuntimeStop);
+  registerKillSessionHandlerFn(params.session.rpcHandlerManager, context => initiateRuntimeStop(context?.callerAuthority === 'present_user'));
 
   try {
     if (!shouldExit) {
