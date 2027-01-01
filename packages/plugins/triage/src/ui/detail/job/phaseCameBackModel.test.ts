@@ -37,6 +37,15 @@ describe('phaseCameBackModel', () => {
     expect(back?.completion).toEqual({ done: 2, canceled: 0 });
   });
 
+  it('tells what came back in the order of the work, not newest first', () => {
+    const back = phase([done('Prices', { completedAt: 30 }), done('Thanks', { completedAt: 20 }),
+      task('Payment', { group: true, parentId: 'Build', state: 'completed', completedAt: 15 }),
+      done('Card', { parentId: 'Payment', completedAt: 14 }), done('Bank', { parentId: 'Payment', completedAt: 12 }),
+      done('Basket', { completedAt: 10 })], { state: 'completed' });
+    expect(back?.returned.map(({ task: { title } }) => title)).toEqual(['Basket', 'Bank', 'Card', 'Payment', 'Thanks', 'Prices']);
+    expect(back?.finished.map(({ title, names }) => [title, ...names])).toEqual([['Payment', 'Bank', 'Card'], ['Basket'], ['Thanks'], ['Prices']]);
+  });
+
   it('includes a finished group with its own words and counts the Tasks beneath it once', () => {
     const back = phase([
       task('Payment', { group: true, parentId: 'Build', state: 'completed', report: 'Payment works. Try it now.' }),

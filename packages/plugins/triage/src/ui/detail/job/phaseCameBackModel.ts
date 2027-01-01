@@ -27,11 +27,16 @@ export type PhaseCameBackModel = Readonly<{
   next?: Readonly<{ title: string; kind: 'can_start' | 'started' }>;
 }>;
 
+type Finished = Readonly<{ completedAt?: number }> | null;
+/** Lists run newest finished first; what came back is told in the order of the work. */
+const firstFinished = (a: Finished, b: Finished) =>
+  (a?.completedAt ?? Number.MAX_SAFE_INTEGER) - (b?.completedAt ?? Number.MAX_SAFE_INTEGER);
+
 /** Read the phase's visible members. Only complete membership proves a count, last date or following phase. */
 export function phaseCameBackModel(model: TriageJobModel, around: TriageJobModel): PhaseCameBackModel | null {
   if (model.readPhaseMembers === undefined) return null;
   if (!model.complete && model.root.state !== 'completed') return null;
-  const members = model.readPhaseMembers();
+  const members = [...model.readPhaseMembers()].sort(firstFinished);
   const tasks = members.filter(task => task.groupTask !== true);
   const completed = tasks.filter(task => task.state === 'completed');
   const canceled = tasks.length - completed.length;
@@ -42,8 +47,8 @@ export function phaseCameBackModel(model: TriageJobModel, around: TriageJobModel
     task, say: reportOpening(task.report, 2), editions: task.results ?? [],
   }));
   const said = new Map(returned.map(({ task }) => [task.key, reportOpening(task.report, 1)]));
-  const finished = model.phases.flatMap(({ task, pieces }): readonly FinishedPart[] => {
-    const done = pieces.filter(piece => piece.state === 'completed');
+  const finished = [...model.phases].sort((a, b) => firstFinished(a.task, b.task)).flatMap(({ task, pieces }): readonly FinishedPart[] => {
+    const done = pieces.filter(piece => piece.state === 'completed').sort(firstFinished);
     if (task === null) return done.map(({ key, title }) => ({ key, title, say: said.get(key), names: [] }));
     if (done.length === 0 && task.state !== 'completed') return [];
     return [{ key: task.key, title: task.title, say: said.get(task.key), names: done.slice(0, 2).map(piece => piece.title), count: done.length }];
