@@ -20,7 +20,7 @@ describe('typed Agent start when the plugin census fails', () => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-agent-recovery-copy-'));
     const app = fastify();
     app.post(PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list'], async (request, reply) => {
-      if (failure === 'network' || failure === 'timeout') {
+      if (typeof failure !== 'number') {
         reply.hijack();
         if (failure === 'network') request.raw.socket.destroy();
         return;
