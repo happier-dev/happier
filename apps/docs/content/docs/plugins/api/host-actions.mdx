@@ -20940,11 +20940,13 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `reviewId` (text): Review — Apply accepted persisted findings from this Review.
 - `commentIds` (json): Selected comments — Canonical comment ids within the Review. Omit to apply all accepted findings; an empty selection applies none.
 - `reviews` (json): Reviewed findings — Historical Run identities and findings, instead of a Review id. Current acceptance and revisions are read before sending.
+- `roundOrdinal` (json): Round ordinal
+- `task` (json): Task
 - `skipIfNoAcceptedFindings` (json): Skip if no accepted findings
 - `text` (json): Text
+- `creationKey` (json): Creation key
 - `executionTarget` (json): Execution target
 - `directory` (json): Directory
-- `roundOrdinal` (json): Round ordinal
 - `workUnchanged` (json): Work unchanged
 - `retryReviewers` (json): Retry reviewers
 - `correctionCommentIds` (json): Correction comment ids
@@ -21200,6 +21202,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `reviewRoundSettlement` (select): Review round settlement
 - `newRoundCostConsent` (json): New round cost consent
 - `subject` (json): Subject
+- `owningTask` (json): Owning task
 - `scope` (json): Scope
 - `sourceSession` (json): Source session
 - `originRunId` (text): Origin run id
@@ -21460,6 +21463,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `includeHistory` (boolean): Include history
 - `cursor` (text): Cursor
 - `limit` (integer): Limit
+- `includeTaskLink` (boolean): Include task link
 - `checkerShare` (json): Checker share
 
 ## `reviews.comments.redact`
@@ -26371,6 +26375,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `initialVoiceConversation` (json): Initial voice conversation
 - `sourceContext` (json): Source context
 - `environmentVariables` (json): Environment variables
+- `reviewHandover` (json): Review handover
 - `discussionPlacementFallback` (json): Discussion placement fallback
 - `spokenModelName` (text): Spoken model name
 - `spokenAgentName` (json): Spoken agent name

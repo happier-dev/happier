@@ -2666,6 +2666,7 @@ export type WorkflowsActionResultById = {
             health: 'available' | 'source_unavailable';
             triggers: (ActionDtoShape_29cfdce979460150)[];
             name?: string | undefined;
+            description?: string | undefined;
             updatedAt?: number | undefined;
             missedSchedules?: ActionDtoShape_d0786331d588924f;
             scheduleHolds?: ActionDtoShape_3f270509f68ae537;
@@ -2889,6 +2890,7 @@ export type WorkflowsActionResultById = {
             health: 'available' | 'source_unavailable';
             triggers: (ActionDtoShape_29cfdce979460150)[];
             name?: string | undefined;
+            description?: string | undefined;
             updatedAt?: number | undefined;
             missedSchedules?: ActionDtoShape_d0786331d588924f;
             scheduleHolds?: ActionDtoShape_3f270509f68ae537;
@@ -3053,6 +3055,7 @@ export type WorkflowsActionResultById = {
             health: 'available' | 'source_unavailable';
             triggers: (ActionDtoShape_29cfdce979460150)[];
             name?: string | undefined;
+            description?: string | undefined;
             updatedAt?: number | undefined;
             missedSchedules?: ActionDtoShape_d0786331d588924f;
             scheduleHolds?: ActionDtoShape_3f270509f68ae537;
@@ -3223,6 +3226,7 @@ export type WorkflowsActionResultById = {
             health: 'available' | 'source_unavailable';
             triggers: (ActionDtoShape_29cfdce979460150)[];
             name?: string | undefined;
+            description?: string | undefined;
             updatedAt?: number | undefined;
             missedSchedules?: ActionDtoShape_d0786331d588924f;
             scheduleHolds?: ActionDtoShape_3f270509f68ae537;
