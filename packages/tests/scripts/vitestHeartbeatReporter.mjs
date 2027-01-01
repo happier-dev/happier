@@ -3,6 +3,7 @@ import { appendHeartbeatDiagnostic } from './heartbeatDiagnostic.mjs';
 export default class VitestHeartbeatReporter {
   onInit(ctx) {
     this.logger = ctx.logger;
+    this.context = ctx;
   }
 
   onTestModuleEnd(testModule) {
@@ -56,11 +57,16 @@ export default class VitestHeartbeatReporter {
   async onTestRunEnd(testModules) {
     const counts = { passed: 0, expectedFailures: 0, skipped: 0, failed: 0, pending: 0 };
     const unproven = [];
+    const testNamePattern = this.context.getGlobalTestNamePattern();
     for (const testModule of testModules) {
       for (const testCase of testModule.children.allTests()) {
         const { state } = testCase.result();
         const verdict = state === 'passed' && testCase.options.fails ? 'expectedFailures' : state;
         counts[verdict] += 1;
+        // Vitest reports name-filtered cases as skipped, including in focused reruns.
+        if (verdict === 'skipped' && testNamePattern && !testCase.fullName.match(testNamePattern)) {
+          continue;
+        }
         if (testCase.tags.includes('decisive') && verdict !== 'passed' && verdict !== 'failed') {
           unproven.push(`${testModule.moduleId} > ${testCase.fullName} (${verdict === 'expectedFailures' ? 'expected failure' : verdict})`);
         }
