@@ -1067,12 +1067,16 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
         code: 'execution_run_target_unavailable',
         details: withExecutionRunStartFailureDetails({ reason }, 'noRunCreated'),
       });
-      if (localActionContext === null) return unavailable('local_account_admission_unavailable');
+      // The signed requester can already start in their own Session process.
+      // Keep that route available when the request also has local launch context.
+      if (localActionContext === null && !isAdmittedGuestRunStart(opts)) {
+        return unavailable('local_account_admission_unavailable');
+      }
       // Only the exact local daemon can carry an already-admitted start; public Session RPC cannot
       // retain these facts. Refuse what no Resume can fix before it, and check the Session's own
       // local route after it: a stopped Session has no host to route to until Resume spawns one.
-      if (localActionContext) {
-        if (!params.machineActionDirectTargetTransport) return unavailable('direct_machine_transport_unavailable');
+      if (localActionContext && !params.machineActionDirectTargetTransport) return unavailable('direct_machine_transport_unavailable');
+      if (localActionContext !== undefined) {
         if (opts?.permissionRequestStore !== undefined) return unavailable('permission_request_store_unsupported');
         if (opts?.workflowObservationSink !== undefined) return unavailable('workflow_observation_sink_unsupported');
       }
@@ -1108,12 +1112,14 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
             : await withRequesterRunStartHandover(sessionId, opts, () => start(withSignInsBroughtAlong(sessionId, request, opts)),
               request, undefined, ownProcess.hostPid);
         }
+        if (localActionContext === null) return unavailable('local_account_admission_unavailable');
         return {
           ...refuseWithoutTransport(transport.code, sessionId, opts, review),
           ...(transport.candidates ? { candidates: transport.candidates } : {}),
           details: withExecutionRunStartFailureDetails(undefined, 'noRunCreated'),
         };
       }
+      if (localActionContext === null) return unavailable('local_account_admission_unavailable');
       const machineId = readExecutionRunTransportMachineId(transport);
       const role = readSessionAccessProjectionRoleV1(transport.rawSession);
       const usesSessionSelection = role === 'recipient' && (request.intent === 'delegate' || request.intent === 'agent');

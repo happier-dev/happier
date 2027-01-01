@@ -446,6 +446,13 @@ describe('Crew delegation through a signed Home and native Session Actions', { t
     const start = { sessionId, intent: 'delegate', permissionMode: 'default', retentionPolicy: 'resumable',
       runClass: 'bounded', ioMode: 'request_response', notifyParentOnCompletion: false };
     const location = { defaultSessionId: sessionId, executionRunTargetMachineId: computer.target.machineId };
+    if (placement === 'encrypted guest') {
+      const accountRow = { ...runRow, roleId: 'builder', rowId: randomUUID() };
+      await createCrew({ name: 'Owner Release Crew', lead, members: [accountRow] });
+      expect(await person.executeAsPerson('subagents.delegate.start', {
+        sessionId, crewRowId: accountRow.rowId, instructions: 'Check the release.', retentionPolicy: 'resumable',
+      }, location)).toMatchObject({ ok: false, errorCode: 'crew_row_unavailable' });
+    }
     const named = await person.executeAsPerson('execution.run.start', {
       ...start, backendTarget: claude, instructions: 'Named Agent control turn.',
     }, location);
