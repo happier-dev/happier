@@ -148,7 +148,7 @@ async function register(retainedDirectory?: string) {
 }
 
 describe('durable external operations in shared Action Operations', () => {
-  it('cancels held Home requests from startup and reconnect before disposing', async () => {
+  it('cancels a held Home request while startup and reconnect are repairing the same operation', async () => {
     environment.activeServerDir = await mkdtemp(join(tmpdir(), 'happier-external-repair-stop-'));
     roots.push(environment.activeServerDir);
     const { retryTargetPhase: _retryTarget, ...interrupted } = record();
@@ -177,13 +177,12 @@ describe('durable external operations in shared Action Operations', () => {
     try {
       await vi.waitFor(() => expect(sessionRequests).toHaveLength(1));
       resumed = Promise.resolve(runWithServerHttpBaseUrl(url, () => registration.connectivityResource!.resume()));
-      await vi.waitFor(() => expect(sessionRequests).toHaveLength(2));
       let settled = false;
       disposed = registration.dispose().then(() => { settled = true; });
       await vi.waitFor(() => expect(settled, 'shutdown waits for the held Home request').toBe(true));
       await resumed;
       await Promise.all(requestClosed);
-      expect(sessionRequests.every((path) => path.startsWith('/v2/sessions/session-1'))).toBe(true);
+      expect(sessionRequests).toEqual(['/v2/sessions/session-1']);
       await expect(readExternalSessionOperationRecord(environment.activeServerDir, unfinished.operationId))
         .resolves.toEqual(unfinished);
     } finally {
