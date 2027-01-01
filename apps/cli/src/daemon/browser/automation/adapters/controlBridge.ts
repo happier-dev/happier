@@ -142,7 +142,14 @@ function activeTargetExpression(locator: ParsedLocator): string {
     const activeTarget = rect ? { ...rect, ...(label ? { label } : {}) } : undefined;`;
 }
 
-function readPortableCredentialLocator(element: Element, resolve: typeof resolveBrowserPointerTarget): string | null {
+// The page's own globals, as far as the function below reads them there. This program has no DOM types.
+type PageElement = Readonly<{ id: string; getClientRects(): ArrayLike<Readonly<{ width: number; height: number }>> }>;
+declare const document: Readonly<{ querySelectorAll(selector: string): ArrayLike<PageElement> }>;
+declare const getComputedStyle: (element: PageElement) => Readonly<{ visibility: string }>;
+declare const CSS: Readonly<{ escape(value: string): string }>;
+declare const Element: Readonly<{ prototype: Readonly<{ getAttribute(this: PageElement, name: string): string | null }> }>;
+
+function readPortableCredentialLocator(element: PageElement, resolve: typeof resolveBrowserPointerTarget): string | null {
   const names = (selector: string) => {
     const target = resolve(Array.from(document.querySelectorAll(selector)), el => getComputedStyle(el).visibility, 'allowHidden');
     return 'element' in target && target.element === element;
