@@ -2136,7 +2136,8 @@ describe('finite managed wake original Action authority (real storage)', () => {
                 let woke: ManagedMachineFullV1;
                 if (scenario === 'schedule' || scenario === 'message') {
                     if (scenario === 'schedule') {
-                        const dueAt = new Date();
+                        // A one-time schedule can only be saved for a later moment.
+                        const dueAt = new Date(Date.now() + 1_000);
                         await createAutomation({ accountId: test.account.id, input: {
                             automationId: randomUUID(), name: 'One-time wake', enabled: true,
                             executionRecipe: createAutomationWorkflowRecipeFixture({ templateVersion: 1, directory: '/repo', prompt: 'Run once' }),
@@ -2145,6 +2146,7 @@ describe('finite managed wake original Action authority (real storage)', () => {
                                 kind: 'schedule', enabled: true, schedule: { kind: 'once', scheduledAt: dueAt.getTime() },
                             } }],
                         } });
+                        await new Promise(resolve => setTimeout(resolve, dueAt.getTime() - Date.now()));
                         expect(await runAutomationScheduleWorkerPass({ now: dueAt })).toMatchObject({ progressed: true, failed: false });
                     } else {
                         await db.machine.update({ where: { id: test.guest.id }, data: {
