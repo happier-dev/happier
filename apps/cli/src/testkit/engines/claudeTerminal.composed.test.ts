@@ -3042,6 +3042,76 @@ it.each([true, false])('records a Bash permission resolved in Claude (approved: 
     } finally { await session.dispose(); }
   }, true, 'app_and_terminal'));
 
+async function withIdleAttachedRun(
+  engine: SimulatedEngine & { vendor: TerminalVendor },
+  permissionMode: 'default' | 'yolo',
+  check: (run: Awaited<ReturnType<typeof startRun>>) => Promise<void>,
+): Promise<void> {
+  const createOwners = hostServiceOwners.createNativeAgentSessionHostServiceOwners;
+  const host = vi.spyOn(hostServiceOwners, 'createNativeAgentSessionHostServiceOwners')
+    .mockImplementation(params => ({ ...createOwners(params), ...engine.sessionOwners }));
+  try {
+    const run = await startRun(engine, 'Start the review', {
+      attached: createRunParentSession(engine), permissionMode, ioMode: 'streaming',
+    });
+    try {
+      const { vendor } = engine;
+      await vi.waitFor(() => expect(vendor.prompts[0]).toMatchObject({
+        text: 'Start the review',
+        terminalMode: permissionMode === 'yolo' ? 'bypassPermissions' : 'default',
+      }));
+      expect(vendor.running).toBe(1);
+      await vendor.finishTurn();
+      await vi.waitFor(() => expect(run.readRun()).toMatchObject({ status: 'running', turnInFlight: false }));
+      await check(run);
+    } finally {
+      await run.dispose();
+    }
+  } finally {
+    host.mockRestore();
+  }
+}
+
+it.each([
+  { screen: 'an open picker and unchanged Default', changedAtIdle: false, pickerOpen: true },
+  { screen: 'idle Shift+Tab', changedAtIdle: true, pickerOpen: false },
+  { screen: 'idle Shift+Tab with an open picker', changedAtIdle: true, pickerOpen: true },
+])('delivers an attached Claude Run prompt in Default after $screen', ({ changedAtIdle, pickerOpen }) =>
+  withTerminal(async engine => withIdleAttachedRun(engine, 'default', async run => {
+    const { vendor } = engine;
+    if (changedAtIdle) {
+      await vendor.pressShiftTab();
+      expect(vendor.readPermissionMode()).toBe('acceptEdits');
+    }
+    if (pickerOpen) vendor.showModelPicker(true);
+
+    const receipt = await run.sendAdmittedInput('Continue the review', 'default');
+    expect(receipt).toMatchObject({ ok: true });
+    if (pickerOpen) {
+      expect(vendor.prompts).toHaveLength(1);
+      vendor.showModelPicker(false);
+    }
+    await vi.waitFor(() => expect(vendor.prompts[1]).toMatchObject({
+      text: 'Continue the review', terminalMode: 'default',
+    }), { timeout: 10_000 });
+    if (!changedAtIdle) expect(vendor.readModeChanges()).toEqual([]);
+    await vendor.finishTurn();
+  }), true, 'app_and_terminal', false, true), 45_000);
+
+it('delivers an attached Claude Run prompt in Yolo after refusing unavailable Auto', () =>
+  withTerminal(async engine => withIdleAttachedRun(engine, 'yolo', async run => {
+    const { vendor } = engine;
+    await expect(run.sendAdmittedInput('Review in Auto', 'safe-yolo')).resolves.toMatchObject({
+      ok: false, errorCode: 'execution_run_permission_intent_rejected',
+    });
+    expect(vendor.prompts).toHaveLength(1);
+    await expect(run.sendAdmittedInput('Continue in Yolo', 'yolo')).resolves.toMatchObject({ ok: true });
+    await vi.waitFor(() => expect(vendor.prompts[1]).toMatchObject({
+      text: 'Continue in Yolo', terminalMode: 'bypassPermissions',
+    }), { timeout: 10_000 });
+    await vendor.finishTurn();
+  }), true, 'app_and_terminal', false, true, 'default', ['default', 'acceptEdits', 'plan', 'bypassPermissions']), 45_000);
+
 it.each(['Session', 'attached kept Run'])('settles Claude 2.1.358 Bash No without a Stop hook in the %s', surface =>
   withTerminal(async engine => {
     const screen = await readFile(new URL(

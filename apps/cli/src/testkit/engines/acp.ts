@@ -792,18 +792,18 @@ export const withGeminiEngine = acpEngine('gemini', createGeminiAgentRuntime, { 
 export const withMutedGeminiSessionOpen = acpEngine('gemini', createGeminiAgentRuntime, { journal: 'gemini', muteSessionOpen: true });
 const kiloModes = ['code', 'ask', 'debug', 'orchestrator', 'plan'] as const;
 // Kilo reports its modes only as a config option.
-export const withKiloEngine = acpEngine('kilo', createKiloAgentRuntime, { modes: kiloModes, modeConfigOption: 'only' });
+export const withKiloEngine = acpEngine('kilo', createKiloAgentRuntime, { modes: kiloModes, modeConfigOption: 'only', recordLaunchArguments: true, recordLaunchEnvironmentKeys: ['KILO_PERMISSION'] });
 export const withRecordedKiloEngine = (
   recordPrompt: NonNullable<AcpWire['recordPrompt']>,
   recordedLaunchModel?: AcpWire['recordedLaunchModel'],
 ) => acpEngine('kilo', createKiloAgentRuntime, { modes: kiloModes, modeConfigOption: 'only', recordPrompt, recordedLaunchModel });
-export const withCursorEngine = acpEngine('cursor', createCursorAgentRuntime, { authMethod: 'cursor_login', emptyReplyFails: true });
+export const withCursorEngine = acpEngine('cursor', createCursorAgentRuntime, { authMethod: 'cursor_login', emptyReplyFails: true, recordLaunchArguments: true });
 export const withQuietCursorEngine = acpEngine('cursor', createCursorAgentRuntime, { authMethod: 'cursor_login', emptyReplyFails: true, quietStart: true });
-const copilotWire = { effortOption: 'reasoning_effort', steering: 'injected', resetEffortOnModelChange: true } satisfies AcpWire;
+const copilotWire = { effortOption: 'reasoning_effort', steering: 'injected', resetEffortOnModelChange: true, recordLaunchArguments: true } satisfies AcpWire;
 export const withCopilotEngine = acpEngine('copilot', createCopilotAgentRuntime, copilotWire);
 export const withRecordedCopilotEngine = (recordPrompt: NonNullable<AcpWire['recordPrompt']>) =>
   acpEngine('copilot', createCopilotAgentRuntime, { ...copilotWire, recordPrompt });
-export const withGrokEngine = acpEngine('grok', createGrokAgentRuntime, { authMethod: 'cached_token', effortOption: 'reasoning_effort', models: 'metadata' });
+export const withGrokEngine = acpEngine('grok', createGrokAgentRuntime, { authMethod: 'cached_token', effortOption: 'reasoning_effort', models: 'metadata', recordLaunchArguments: true });
 export const withDroidEngine = acpEngine('droid', createDroidAgentRuntime, { modes: ['auto-medium', 'normal'] });
 export const withVersionedKimiEngine = (kimiVersion: string) =>
   acpEngine('kimi', createKimiAgentRuntime, { journal: 'kimi', modes: ['default'], kimiVersion });
@@ -824,9 +824,9 @@ export const withQwenModeOptionEngine = acpEngine('qwen', createQwenAgentRuntime
 export const withRecordedQwenEngine = (recordPrompt: NonNullable<AcpWire['recordPrompt']>) =>
   acpEngine('qwen', createQwenAgentRuntime, { recordPrompt });
 export const withKiroEngine = acpEngine('kiro', createKiroAgentRuntime, { steering: 'kiro' });
-export const withAuggieEngine = acpEngine('auggie', createAuggieAgentRuntime);
+export const withAuggieEngine = acpEngine('auggie', createAuggieAgentRuntime, { recordLaunchArguments: true });
 export const withCodeBuddyEngine = acpEngine('codebuddy', createCodeBuddyAgentRuntime);
-export const withFxEngine = acpEngine('fx', createFxAgentRuntime, { steering: 'fx' });
+export const withFxEngine = acpEngine('fx', createFxAgentRuntime, { steering: 'fx', recordLaunchArguments: true });
 const antigravityVersion = '1.5.30';
 const antigravityWire = { agentVersion: antigravityVersion, effortOption: 'thought_level', steering: 'prompt' } satisfies AcpWire;
 export const withAntigravityEngine = acpEngine('antigravity', createAntigravityAgentRuntime, antigravityWire);
@@ -843,7 +843,7 @@ export const withCustomAcpModeOptionEngine = acpEngine('custom-acp', createCusto
 export const withOhMyPiEngine = acpEngine('ohMyPi', createOhMyPiAgentRuntime, {
   effortOption: 'reasoning_effort', steering: 'injected', recordLaunchArguments: true,
 });
-export const withCodexAcpEngine = acpEngine('codex', createCodexAgentRuntime, { environment: { HAPPIER_CODEX_BACKEND_MODE: 'acp' } });
+export const withCodexAcpEngine = acpEngine('codex', createCodexAgentRuntime, { environment: { HAPPIER_CODEX_BACKEND_MODE: 'acp' }, recordLaunchArguments: true });
 export const withOpenCodeAcpEngine = acpEngine('opencode', createOpenCodeAgentRuntime, {
   environment: { [OPEN_CODE_BACKEND_MODE_ENV_KEY]: 'acp' }, runtimeDescriptorV1: { v: 1, agentId: 'opencode', agent: { backendMode: 'acp' } },
   loadsLastMode: true, recordLaunchEnvironmentKeys: ['OPENCODE_CONFIG_CONTENT'],

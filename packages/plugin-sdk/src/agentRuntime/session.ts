@@ -20,6 +20,7 @@ import type { JsonValue, PluginJsonSchema } from '../identity.js';
 import type { Disposable } from '../lifecycle.js';
 import type { PluginDiagnosticData } from '../diagnostics.js';
 import type { AgentSessionConversationRollbackControl, AgentSessionGoalControl, AgentSessionUsageLimitRecoveryControl } from './controls.js';
+import type { AgentExecutionRunConversationSendOptionsV1 } from './executionRun.js';
 import type { AgentSessionModelOption } from './context.js';
 import type { AgentExternalSessionSource } from '../externalSessions.js';
 
@@ -1082,7 +1083,8 @@ export interface AgentSessionRuntime extends Disposable {
   }>): Promise<void>;
   send(
     request: AgentSessionSendRequest,
-    options?: Readonly<{ signal?: AbortSignal; followsSessionPolicy?: true }>,
+    options?: Pick<AgentExecutionRunConversationSendOptionsV1, 'signal' | 'permissionIntent'>
+      & Readonly<{ followsSessionPolicy?: true }>,
   ): Promise<AgentSessionSendResult>;
   /** Targets an observed child tool invocation of this live Session. */
   controlNativeSubagent?(

@@ -1,7 +1,6 @@
 import { readCodexAppServerCliConfigOverrides } from '../../cli/command.js';
 import {
   type AgentExecutionRunConversationRuntimeV1,
-  type AgentExecutionRunConversationSendOptionsV1,
   type AgentExecutionRunConversationEventV1,
   type AgentExecutionRunOpenRequest,
   type AgentExecutionRunRuntimeContextV1,
@@ -784,6 +783,18 @@ function createCodexNativeAppServerConversationRuntime(
           diagnostic: diagnostic('codex_runtime_disposed', 'Codex runtime is disposed.'),
         };
       }
+      if (options?.permissionIntent !== undefined) {
+        if (!appServer.updateConfig) {
+          return { status: 'unsupported', retryable: false, diagnostic: diagnostic('execution_run_permission_intent_unsupported',
+            'Codex cannot apply the admitted input permission policy.') };
+        }
+        try {
+          await appServer.updateConfig({ permissionMode: options.permissionIntent });
+        } catch {
+          return { status: 'rejected', retryable: false, diagnostic: diagnostic('execution_run_permission_intent_rejected',
+            'Codex could not apply the admitted input permission policy.') };
+        }
+      }
       const structuredInput = request.input.structuredInput === undefined
         ? null
         : AgentRuntimeJsonValueSchema.safeParse(request.input.structuredInput);
@@ -1003,21 +1014,7 @@ function createCodexNativeAppServerConversationRuntime(
   }
   return {
     get skillsDelivered() { return appServer.skillsDelivered; },
-    async send(request, options?: AgentExecutionRunConversationSendOptionsV1) {
-      if (options?.permissionIntent !== undefined) {
-        if (!appServer.updateConfig) {
-          return { status: 'unsupported', diagnostic: diagnostic('execution_run_permission_intent_unsupported',
-            'Codex cannot apply the admitted input permission policy.') };
-        }
-        try {
-          await appServer.updateConfig({ permissionMode: options.permissionIntent });
-        } catch {
-          return { status: 'rejected', diagnostic: diagnostic('execution_run_permission_intent_rejected',
-            'Codex could not apply the admitted input permission policy.') };
-        }
-      }
-      return await nativeRuntime.send(request, options);
-    },
+    send: nativeRuntime.send,
     cancel: nativeRuntime.cancel,
     watch(listener) {
       return nativeRuntime.watch((event) => listener(event as NativeExecutionRunConversationEvent));

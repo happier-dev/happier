@@ -1637,6 +1637,7 @@ export function createNativeAgentUsageAccountingWitnessResolver(input: {
 type NativeTranscriptSource = NonNullable<ReturnType<NonNullable<AgentSessionRuntime['describeExternalTranscriptSource']>>>;
 
 type NativeAgentSessionDirectFacets = Omit<PortableSessionDirectFacets, 'createCloudTranscriptProjection'> & Readonly<{
+    sendRunInput?: AgentSessionRuntime['send'];
     keepPartialTurnResult?: () => boolean;
     cloudTranscriptProjection?: Omit<Parameters<typeof createCloudTranscriptObservation>[0],
         'lifetime' | 'readCloudTranscript' | 'observeTerminalTurn'>;
@@ -1789,7 +1790,7 @@ export function createNativeAgentSessionInteractionOperations(params: Readonly<{
     usagePublisher?: NativeAgentSessionUsagePublisher;
     publications?: NativeAgentSessionPublications;
     keepPartialTurnResult?: () => boolean;
-}>): PluginRuntimeHookOperations {
+}>, send?: AgentSessionRuntime['send']): PluginRuntimeHookOperations {
     const capabilities = params.capabilities;
     return createNativeAgentSessionOperations(
         params.session,
@@ -1806,6 +1807,7 @@ export function createNativeAgentSessionInteractionOperations(params: Readonly<{
             providerBinding: params.providerBinding,
             goals: resolveNativeAgentSessionGoals(params.session, capabilities),
             keepPartialTurnResult: params.keepPartialTurnResult,
+            sendRunInput: send,
             capabilities,
             cancellation: resolveNativeAgentSessionCancellation(
                 params.context.agent.id,
@@ -1910,7 +1912,7 @@ export function createNativeAgentSessionOperations(
         toolExecutionLifecycle,
         runtimeIncarnationId,
         keepPartialTurnResult: directFacets?.keepPartialTurnResult,
-    });
+    }, directFacets?.sendRunInput);
     const placementControls: Pick<PluginRuntimeHookOperations, 'runScmCommand' | 'runScmCheckpointPhase'
         | 'managedProviderRunServices' | 'prepareRunTeamCredentialProviderBinding' | 'readExecutionRunRolePolicy'> = directFacets ? {
         async runScmCommand(input) {

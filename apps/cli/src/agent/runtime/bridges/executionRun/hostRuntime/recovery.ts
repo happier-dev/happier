@@ -143,7 +143,9 @@ export function createRecoveringAgentSessionRuntime(params: Readonly<{
     onTurnCompleted?: () => Promise<void>;
     onRecoveryProgress?: (event: RecoveryProgress) => void;
     signal: AbortSignal;
-}>): AgentSessionRuntime & Readonly<{
+}>, send: (session: AgentSessionRuntime, ...args: Parameters<AgentSessionRuntime['send']>) => ReturnType<AgentSessionRuntime['send']> =
+    (session, ...args) => session.send(...args),
+): AgentSessionRuntime & Readonly<{
     readRecoveryWaiting(): RecoveryWaiting | null;
     retainOriginalTextForNextSend(text: string): void;
 }> {
@@ -261,7 +263,7 @@ export function createRecoveringAgentSessionRuntime(params: Readonly<{
                     nativeTurnId = `${interrupted.delivery.turnId}:${attempt.continuationInputId}`;
                     nativeInputIds = [attempt.continuationInputId];
                     continuing = true;
-                    const sent = await session.send({
+                    const sent = await send(session, {
                         input: nativeIdentity === null ? interrupted.input : { text: input },
                         inputIds: [nativeInputIds[0]!],
                         delivery: { kind: 'newTurn', turnId: nativeTurnId },
@@ -409,7 +411,7 @@ export function createRecoveringAgentSessionRuntime(params: Readonly<{
             if (identityFailure) return { status: 'rejected' as const, diagnostic: identityFailure, retryable: false };
             if (input.delivery.kind === 'steer') {
                 const turnId = activeInput?.delivery.turnId === input.delivery.turnId ? nativeTurnId : null;
-                return await session.send(turnId ? { ...input, delivery: { ...input.delivery, turnId } } : input, options);
+                return await send(session, turnId ? { ...input, delivery: { ...input.delivery, turnId } } : input, options);
             }
             activeInput = input;
             activeOriginalText = originalText ?? null;
@@ -418,7 +420,7 @@ export function createRecoveringAgentSessionRuntime(params: Readonly<{
             nativeTurnId = input.delivery.turnId;
             nativeInputIds = input.inputIds;
             continuing = false;
-            return await session.send(input, options);
+            return await send(session, input, options);
         },
         ...(params.session.cancel ? {
             async cancel(input: Parameters<NonNullable<AgentSessionRuntime['cancel']>>[0], options?: Parameters<NonNullable<AgentSessionRuntime['cancel']>>[1]) {

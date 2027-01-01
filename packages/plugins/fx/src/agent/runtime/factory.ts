@@ -1,6 +1,6 @@
 import { compareVersions, createAcpConversationOpener } from '@happier-dev/plugin-sdk/agents/runtime';
 import { buildQualifiedPluginContributionKey, isRecord, PluginError } from '@happier-dev/plugin-sdk';
-import type { AgentAcpRuntimeOptions, AgentExecutionRunOpenRequest, AgentExecutionRunRuntimeContextV1, AgentRuntimeFactory, AgentSessionOpenRequest, AgentSessionRuntimeContext } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentAcpRuntimeOptions, AgentExecutionRunOpenRequest, AgentExecutionRunRuntimeContextV1, AgentRuntimeFactory, AgentSessionOpenRequest, AgentSessionRuntime, AgentSessionRuntimeContext } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import { FX_PERMISSION_MODE_MAPPING } from '../acp/permissionModes.js';
 import { FX_ACP_STEERING } from '../acp/steering.js';
@@ -107,8 +107,10 @@ async function verifyProviderBinding(
 
 // A list holds only while FX asks: `auto` edits files itself, and pages are fetched without asking in every mode.
 // The host refuses a list under YOLO. An empty one stays open, because Happier's own text tasks arrive that way.
-function readFxLaunchPermissionMode(configuration: AgentSessionOpenRequest['configuration']): string {
-  const intent = configuration?.permissionIntent.value ?? 'default';
+function readFxLaunchPermissionMode(
+  configuration: AgentSessionOpenRequest['configuration'],
+  intent = configuration?.permissionIntent.value ?? 'default',
+): string {
   if (configuration?.unlistedTools !== 'deny' || !configuration.allowedTools?.length) {
     return FX_PERMISSION_MODE_MAPPING[intent];
   }
@@ -127,6 +129,21 @@ export const createFxAgentRuntime = ((_context: Parameters<AgentRuntimeFactory>[
     return {
       options: createFxAcpOptions(request, permissionMode, request.configuration?.workspaceWrites === 'ask'),
       request: launchEnvironment ? { launchEnvironment } : {},
+      ...(!('runId' in request) && request.configuration && request.configuration.permissionIntent.value !== 'default'
+        && permissionMode === readFxLaunchPermissionMode(request.configuration, 'default') ? {
+        // FX applies this profile at process launch. An ACP mode write would also change the person's FX default.
+        overrides(conversation) {
+          // This override is installed only for a Session open.
+          const session = conversation as AgentSessionRuntime;
+          return {
+            send(input, options) {
+              if (options?.permissionIntent !== 'default') return session.send(input, options);
+              const { permissionIntent: _launchProfile, ...sendOptions } = options;
+              return session.send(input, sendOptions);
+            },
+          } satisfies Pick<AgentSessionRuntime, 'send'>;
+        },
+      } : {}),
     };
   }),
 } })) satisfies AgentRuntimeFactory;

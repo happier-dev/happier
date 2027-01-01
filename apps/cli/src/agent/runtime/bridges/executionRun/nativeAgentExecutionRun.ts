@@ -71,6 +71,7 @@ import {
 import { createExecutionRunPermissionHandler, resolveExecutionRunInputAuthority, type ExecutionRunPermissionResponder } from '@/agent/executionRuns/policy/executionRunPermissionDecision';
 import type { PermissionResult } from '@/agent/permissions/BasePermissionHandler';
 import { executionRunPermissionIntentV1 as normalizeExecutionRunPermissionMode } from '@happier-dev/protocol/actions/executionRunActionPermissionMode';
+import { resolvePermissionPrivilegeOrdinal } from '@happier-dev/protocol/actions/permissionPrivilege';
 import {
     buildExecutionRunPermissionRequestEnvelope,
     resolveExecutionRunPermissionInteractionMode,
@@ -1118,6 +1119,15 @@ function markBackgroundTask(options: CreateCliExecutionRunBackendParams): Pick<A
     return {};
 }
 
+function resolveNativeRunInputPermissionIntent(runMode: string, effectiveMode: string) {
+    const runIntent = normalizeExecutionRunPermissionMode(runMode);
+    const effectiveIntent = normalizeExecutionRunPermissionMode(effectiveMode);
+    // Equal privilege can still mean different native modes. Keep the Run's configured mode on a tie.
+    return resolvePermissionPrivilegeOrdinal(runIntent) === resolvePermissionPrivilegeOrdinal(effectiveIntent)
+        ? runIntent
+        : effectiveIntent;
+}
+
 /**
  * A detached Run translates its own scope once, then both finite and retained
  * native opens consume the same Session configuration projection.
@@ -1987,7 +1997,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
             causalPermissionAuthority: authority.causalPermissionAuthority,
             callerPermissionMode: normalizeExecutionRunPermissionMode(authority.effectiveCallerPermissionMode),
         }, { ...providerOptions, causalPermissionAuthority: authority.causalPermissionAuthority,
-            permissionIntent: normalizeExecutionRunPermissionMode(authority.effectiveCallerPermissionMode) },
+            permissionIntent: resolveNativeRunInputPermissionIntent(params.options.permissionMode, authority.effectiveCallerPermissionMode) },
         steer ? 'steer' : 'newTurn');
         return result.status === 'admitted' ? result : {
             ...result, diagnostic: sanitizeNativeProviderDiagnostic(result.diagnostic, sanitizeProviderDiagnosticText),
@@ -2663,6 +2673,23 @@ export function createNativeAgentSessionInteractionHostRuntime(params: Readonly<
     if (!sessions) {
         throw new Error(`Agent runtime '${params.lease.agentId}' does not support sessions`);
     }
+    function sendRunInput(
+        session: AgentSessionRuntime,
+        ...[request, options]: Parameters<AgentSessionRuntime['send']>
+    ): ReturnType<AgentSessionRuntime['send']> {
+        if (request.causalPermissionAuthority === undefined) return session.send(request, options);
+        const authority = resolveExecutionRunInputAuthority({
+            permissionMode: params.options.permissionMode,
+            causalPermissionAuthority: request.causalPermissionAuthority,
+        });
+        if (!authority.ok) return Promise.resolve({
+            status: 'rejected', retryable: false,
+            diagnostic: { code: authority.errorCode, message: authority.error, severity: 'error' },
+        });
+        return session.send(request, {
+            ...options, permissionIntent: resolveNativeRunInputPermissionIntent(params.options.permissionMode, authority.effectiveCallerPermissionMode),
+        });
+    }
     const supportsResume = params.sessionCapabilities.open.includes('resume');
     const processOwner = params.options.nativeProcessOwner ?? createNativeProcessCustodyForHost();
     const requireResume = () => {
@@ -2876,7 +2903,7 @@ export function createNativeAgentSessionInteractionHostRuntime(params: Readonly<
                         },
                         ...(params.options.connectedServiceRuntimeTurnCompleted ? { onTurnCompleted: params.options.connectedServiceRuntimeTurnCompleted } : {}),
                         signal,
-                    });
+                    }, sendRunInput);
                     opened = recoveringSession;
                 }
                 operations = createNativeAgentSessionInteractionOperations({
@@ -2896,7 +2923,7 @@ export function createNativeAgentSessionInteractionHostRuntime(params: Readonly<
                     ...(request.configuration
                         ? { initialConfiguration: request.configuration }
                         : {}),
-                });
+                }, recoveringSession ? undefined : (...args) => sendRunInput(opened, ...args));
                 bindNativeRunSelfStartedTurns(operations, params.options);
                 // A successful native resume admitted this existing vendor id.
                 // Fresh sessions remain unknown until validated provider evidence.

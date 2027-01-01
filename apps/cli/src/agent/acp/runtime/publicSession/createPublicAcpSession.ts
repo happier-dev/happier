@@ -10,8 +10,6 @@ import { requestAcpProcessFork } from './processFork';
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk';
 import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports/redaction';
 import { PluginAgentAcpTransportSchema } from '@happier-dev/protocol/plugins/contributions/agentAcpTransport';
-import { executionRunPermissionIntentV1 } from '@happier-dev/protocol/actions/executionRunActionPermissionMode';
-import { resolveExecutionRunInputAuthority } from '@/agent/executionRuns/policy/executionRunPermissionDecision';
 import { resolveCausalPermissionMode } from '@/agent/permissions/causalPermissionMode';
 import { isGenericSubAgentToolName } from '@happier-dev/protocol/tools/v2/subAgentFamilies';
 import type { PluginAgentAcpTransport } from '@happier-dev/protocol';
@@ -3423,24 +3421,10 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       };
       const unavailable = readUnavailableDelivery();
       if (unavailable) return unavailable;
-      const attachedRunPermissionMode = dependencies.attachedRunPermissionMode;
-      let permissionIntent = executionRunRequest ? sendOptions?.permissionIntent : undefined;
-      if (attachedRunPermissionMode !== undefined && sendRequest.causalPermissionAuthority !== undefined) {
-        const authority = resolveExecutionRunInputAuthority({
-          permissionMode: attachedRunPermissionMode,
-          causalPermissionAuthority: sendRequest.causalPermissionAuthority,
-        });
-        if (!authority.ok) {
-          return { status: 'rejected', retryable: false, diagnostic: diagnostic(authority.errorCode, authority.error) };
-        }
-        permissionIntent = executionRunPermissionIntentV1(authority.effectiveCallerPermissionMode);
-      }
+      const permissionIntent = sendOptions?.permissionIntent;
       const admittedPermissionIntent = permissionIntent === undefined ? undefined
         : readWorkspacePermissionIntent(currentConfiguration, permissionIntent) ?? permissionIntent;
-      // A bundled Agent can own its policy through launch options or its permission handler.
-      // Its attached conversation applies an ACP mode only for intents it maps to ACP modes.
-      if (admittedPermissionIntent !== undefined && (attachedRunPermissionMode === undefined
-        || dependencies.resolveHostLaunch || permissionMapping?.[admittedPermissionIntent] !== undefined)) {
+      if (admittedPermissionIntent !== undefined) {
         const apply = async (): Promise<AgentSessionConfigurationResult> => {
           const currentPermissionIntent = readWorkspacePermissionIntent(currentConfiguration) ?? 'default';
           const launchPermissionIntent = readWorkspacePermissionIntent(request.configuration) ?? 'default';

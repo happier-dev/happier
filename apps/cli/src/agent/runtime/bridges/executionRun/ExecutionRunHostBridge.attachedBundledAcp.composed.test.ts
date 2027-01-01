@@ -17,7 +17,17 @@ import { runAddedHostedSession } from '@/agent/runtime/lifecycle/hostedSessionSc
 import { createExecutionRunRpcActionExecutor } from '@/rpc/handlers/executionRuns/dispatchExecutionRunRpcAction';
 import type { StablePluginConnectedAccountsOwner } from '@/plugins/runtime/invocation/services/connectedAccounts';
 import { getActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { withCodeBuddyEngine, withDevinEngine, withGrokEngine } from '@/testkit/engines/acp';
+import {
+    withAuggieEngine, withCodeBuddyEngine, withCodexAcpEngine, withCopilotEngine, withCursorEngine,
+    withDevinEngine, withFxEngine, withGrokEngine, withKiloEngine, withOhMyPiEngine, withOpenCodeAcpEngine,
+} from '@/testkit/engines/acp';
+import { withClaudeEngine } from '@/testkit/engines/claude';
+import { withCodexEngine } from '@/testkit/engines/codex';
+import { createRunParentSession, startRun } from '@/testkit/engines/host';
+import { withMuseEngine } from '@/testkit/engines/muse';
+import { withOpenCodeEngine } from '@/testkit/engines/opencode';
+import { withPiEngine } from '@/testkit/engines/pi';
+import type { SimulatedEngine } from '@/testkit/engines/types';
 
 import { withAdmittedSessionRun } from './testkit/admittedSessionRun.composed';
 
@@ -128,3 +138,196 @@ it.each([
             }));
         }, undefined, modes);
     });
+
+type PolicyObservation = Readonly<{ mode?: string | null; launch?: unknown; readOnly?: boolean; approval?: unknown }>;
+type Engine = Parameters<Parameters<typeof withAuggieEngine>[0]>[0];
+type PermissionMode = 'default' | 'safe-yolo' | 'yolo';
+type Observation = Readonly<{ initial: PolicyObservation; refusal?: string; followUp?: PolicyObservation }>;
+
+async function observeFollowUp<T extends SimulatedEngine>(
+    engine: T, scope: 'detached' | 'attached', launch: PermissionMode, next: PermissionMode,
+    readPolicy: (engine: T) => PolicyObservation,
+): Promise<Observation> {
+    const parent = scope === 'attached' ? createRunParentSession(engine) : undefined;
+    if (parent) await parent.session.updateMetadata(metadata => ({ ...metadata, permissionMode: launch }));
+    const run = await startRun(engine, 'First prompt', {
+        attached: parent, delegatedByParent: !!parent, permissionMode: launch, ioMode: 'streaming',
+    });
+    try {
+        await vi.waitFor(() => expect(engine.vendor.prompts[0]?.text, JSON.stringify(run.readRun()?.error))
+            .toContain('First prompt'), { timeout: 12_000 });
+        const first = engine.vendor.prompts[0]!;
+        const initial = readPolicy(engine);
+        await engine.vendor.say('Ready');
+        await engine.vendor.finishTurn();
+        await vi.waitFor(() => expect(run.readRun()).toMatchObject({ status: 'running', turnInFlight: false }));
+        if (parent) await parent.session.updateMetadata(metadata => ({ ...metadata, permissionMode: next }));
+        const sent = await run.sendAdmittedInput('Follow-up prompt', next);
+        if (!sent.ok) {
+            expect(engine.vendor.prompts).toHaveLength(1);
+            return { initial, refusal: sent.errorCode };
+        }
+        await vi.waitFor(() => expect(engine.vendor.prompts[1]).toMatchObject({
+            text: expect.stringContaining('Follow-up prompt'), conversation: first.conversation,
+        }), { timeout: 12_000 });
+        const followUp = readPolicy(engine);
+        await engine.vendor.say('Answered');
+        await engine.vendor.finishTurn();
+        await vi.waitFor(() => expect(run.readRun()).toMatchObject({ status: 'running', turnInFlight: false }));
+        return { initial, followUp };
+    } finally {
+        await run.dispose();
+    }
+}
+
+const readAcpPolicy = (engine: Engine): PolicyObservation => ({
+    mode: engine.vendor.prompts.at(-1)?.mode,
+    launch: engine.readLaunchArguments(),
+});
+
+it.each(['attached', 'detached'] as const)('keeps read-only on the first input of the %s Auggie review under a Plan ceiling', { timeout: 45_000 }, scope =>
+    withAuggieEngine(async engine => {
+        const parent = scope === 'attached' ? createRunParentSession(engine) : undefined;
+        if (parent) await parent.session.updateMetadata(metadata => ({ ...metadata, permissionMode: 'plan' }));
+        const run = await startRun(engine, 'Inspect recent changes', {
+            attached: parent, bounded: true, review: true, permissionMode: 'read_only',
+            causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'plan' },
+        });
+        try {
+            await vi.waitFor(() => expect(engine.vendor.prompts[0], JSON.stringify(run.readRun()?.error))
+                .toMatchObject({ text: expect.stringContaining('Inspect recent changes') }), { timeout: 10_000 });
+            expect(engine.readLaunchArguments()[0]).toEqual(expect.arrayContaining(['--permission', 'save-file:deny']));
+            await engine.vendor.say('Reviewed');
+            await engine.vendor.finishTurn();
+        } finally {
+            await run.dispose();
+        }
+    }));
+
+it.each([
+    { launch: 'read_only', expected: 'dontAsk' },
+    { launch: 'yolo', expected: 'plan' },
+] as const)('uses $expected on the first input to a CodeBuddy $launch Run under a Plan ceiling', { timeout: 45_000 }, ({ launch, expected }) =>
+    withCodeBuddyEngine(async engine => {
+        const run = await startRun(engine, 'Inspect recent changes', {
+            bounded: true, permissionMode: launch,
+            causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'plan' },
+        });
+        try {
+            await vi.waitFor(() => expect(engine.vendor.prompts[0], JSON.stringify(run.readRun()?.error))
+                .toMatchObject({ text: expect.stringContaining('Inspect recent changes'), mode: expected }), { timeout: 10_000 });
+            await engine.vendor.say('Reviewed');
+            await engine.vendor.finishTurn();
+        } finally {
+            await run.dispose();
+        }
+    }, undefined, ['default', 'dontAsk', 'plan', 'bypassPermissions']));
+
+it.each([
+    { name: 'Auggie', withEngine: withAuggieEngine, launch: 'safe-yolo', args: ['--permission', 'save-file:allow'] },
+    { name: 'Kilo', withEngine: withKiloEngine, launch: 'safe-yolo',
+        readPolicy: (engine: Engine): PolicyObservation => ({ mode: engine.vendor.prompts.at(-1)?.mode,
+            launch: JSON.parse(engine.readLaunchEnvironment().KILO_PERMISSION) }),
+        policy: { launch: { edit: 'allow', bash: 'ask' } } },
+    { name: 'OpenCode ACP', withEngine: withOpenCodeAcpEngine, launch: 'safe-yolo',
+        readPolicy: (engine: Engine): PolicyObservation => ({ launch: JSON.parse(engine.readLaunchEnvironment().OPENCODE_CONFIG_CONTENT).permission }),
+        policy: { launch: { edit: 'allow', bash: 'ask' } } },
+    { name: 'Oh My Pi', withEngine: withOhMyPiEngine, launch: 'safe-yolo', args: ['--approval-mode', 'write'] },
+    { name: 'Codex ACP', withEngine: withCodexAcpEngine, launch: 'safe-yolo',
+        args: ['approval_policy="on-request"', 'sandbox_mode="workspace-write"'] },
+    { name: 'Cursor', withEngine: withCursorEngine, launch: 'safe-yolo', args: ['--force', '--sandbox', 'enabled'] },
+    { name: 'Copilot', withEngine: withCopilotEngine, launch: 'yolo', args: ['--yolo'] },
+    { name: 'Grok', withEngine: withGrokEngine, launch: 'yolo', args: ['--permission-mode', 'bypassPermissions'] },
+] as const)('uses the same Default fallback for both $name Runs', { timeout: 75_000 }, async ({ name, withEngine, launch, ...row }) => {
+    const readPolicy = 'readPolicy' in row ? row.readPolicy : readAcpPolicy;
+    const observations: Observation[] = [];
+    for (const scope of ['detached', 'attached'] as const) {
+        await withEngine(async engine => {
+            observations.push(await observeFollowUp(engine, scope, launch, 'default', readPolicy));
+        });
+    }
+    const [detached, attached] = observations;
+    const expectedPolicy = 'policy' in row ? row.policy : { launch: [expect.arrayContaining([...row.args])] };
+    expect(detached?.initial).toMatchObject(expectedPolicy);
+    expect(attached?.initial).toMatchObject(expectedPolicy);
+    expect(detached?.refusal, JSON.stringify({ name, detached, attached })).toBe('execution_run_permission_intent_unsupported');
+    expect(attached, JSON.stringify({ name, detached, attached })).toEqual(detached);
+});
+
+it.each(['default', 'safe-yolo'] as const)('delivers an unchanged %s Cursor input to both Runs', { timeout: 75_000 }, async launch => {
+    for (const scope of ['detached', 'attached'] as const) {
+        await withCursorEngine(async engine => {
+            const result = await observeFollowUp(engine, scope, launch, launch, readAcpPolicy);
+            expect(result.initial.launch).toEqual(launch === 'safe-yolo'
+                ? [expect.arrayContaining(['--force', '--sandbox', 'enabled'])] : [expect.not.arrayContaining(['--force'])]);
+            expect(result.followUp).toEqual(result.initial);
+        });
+    }
+});
+
+const readWorkspacePolicy = (engine: SimulatedEngine): PolicyObservation => ({
+    readOnly: engine.vendor.prompts.at(-1)?.readOnlyWorkspace,
+});
+
+async function expectTurnParity<T extends SimulatedEngine>(
+    withEngine: (run: (engine: T) => Promise<void>) => Promise<void>,
+    readPolicy: (engine: T) => PolicyObservation,
+) {
+    const observations: Observation[] = [];
+    for (const scope of ['detached', 'attached'] as const) {
+        await withEngine(async engine => {
+            observations.push(await observeFollowUp(engine, scope, 'yolo', 'default', readPolicy));
+        });
+    }
+    const [detached, attached] = observations;
+    expect(attached, JSON.stringify({ detached, attached })).toEqual(detached);
+    return detached;
+}
+
+it('uses the same input approval and sandbox policy for both Codex App Server Runs', { timeout: 75_000 }, async () => {
+    const result = await expectTurnParity(withCodexEngine, engine => {
+        const turn = engine.vendor.permissionRequests('turn/start').at(-1);
+        return { approval: turn?.approvalPolicy, launch: turn?.permissions ?? turn?.sandboxPolicy };
+    });
+    expect(result).toMatchObject({
+        initial: { approval: 'never', launch: { type: 'dangerFullAccess' } },
+        followUp: { approval: 'untrusted', launch: { type: 'workspaceWrite' } },
+    });
+});
+
+it('uses the same input approval mode for both Claude Runs', { timeout: 75_000 }, async () => {
+    const result = await expectTurnParity(withClaudeEngine, engine => ({ mode: engine.vendor.readEffectivePermissionMode() }));
+    expect(result).toMatchObject({ initial: { mode: 'bypassPermissions' }, followUp: { mode: 'default' } });
+});
+
+it('uses the same tool policy for both Pi Runs', { timeout: 75_000 }, async () => {
+    const result = await expectTurnParity(
+        run => withPiEngine(run, false, undefined, true),
+        engine => ({ launch: engine.vendor.modelToolLists.at(-1) }),
+    );
+    expect(result?.initial.launch).toEqual(expect.arrayContaining(['read', 'edit', 'write']));
+    expect(result?.followUp).toEqual(result?.initial);
+});
+
+it('uses the same launch permission boundary for both OpenCode server Runs', { timeout: 75_000 }, async () => {
+    const result = await expectTurnParity(withOpenCodeEngine, readWorkspacePolicy);
+    expect(result?.refusal).toBe('opencode_permission_intent_update_requires_provider_restart');
+});
+
+it('uses the same input approval profile for both Muse Runs', { timeout: 75_000 }, async () => {
+    const result = await expectTurnParity(withMuseEngine, engine => ({ mode: engine.vendor.readPermissionProfile() }));
+    expect(result).toMatchObject({ initial: { mode: ':unrestricted' }, followUp: { mode: ':ask-me' } });
+});
+
+it('keeps the existing FX launch profile for a Default input to the attached Run', { timeout: 75_000 }, async () => {
+    await withFxEngine(async engine => {
+        const detached = await observeFollowUp(engine, 'detached', 'yolo', 'default', readAcpPolicy);
+        expect(detached).toMatchObject({ initial: { launch: [expect.arrayContaining(['--permission-mode', 'auto'])] },
+            refusal: 'execution_run_permission_intent_unsupported' });
+    });
+    await withFxEngine(async engine => {
+        const attached = await observeFollowUp(engine, 'attached', 'yolo', 'default', readAcpPolicy);
+        expect(attached.initial.launch).toEqual([expect.arrayContaining(['--permission-mode', 'auto'])]);
+        expect(attached.followUp).toEqual(attached.initial);
+    });
+});

@@ -531,6 +531,26 @@ function sendFailure(
   };
 }
 
+async function prepareClaudeInputPermission(
+  operations: ClaudeNativeSessionOperations,
+  permissionIntent: AgentPermissionIntent,
+): Promise<ReturnType<typeof sendFailure> | undefined> {
+  try {
+    const update = await operations.updateProviderConfiguration({ permissionMode: permissionIntent });
+    // The terminal keeps the mode pending and verifies it before writing the prompt.
+    const queuedForSafeWindow = update?.status === 'applied' && update.timing === 'queued_until_safe_window';
+    if (!queuedForSafeWindow && !isRuntimeConfigUpdateOutcomeApplied(update)) {
+      return sendFailure(update?.status === 'unsupported' ? 'unsupported' : 'rejected',
+        'Claude could not apply the admitted input permission policy.', false,
+        'execution_run_permission_intent_rejected', update);
+    }
+  } catch (error) {
+    return sendFailure('rejected', 'Claude could not apply the admitted input permission policy.', false,
+      'execution_run_permission_intent_rejected', error);
+  }
+  return undefined;
+}
+
 function finishClaudeProviderInput(
   request: Parameters<AgentSessionRuntime['send']>[0],
   outcome: ClaudeRuntimePromptSubmissionOutcome,
@@ -1213,6 +1233,10 @@ export function createClaudeNativeSessionRuntimeFromOperations(
     },
     async send(nativeRequest, options) {
       if (disposed) return sendFailure('unavailable', 'Claude runtime is disposed.');
+      if (options?.permissionIntent !== undefined) {
+        const refusal = await prepareClaudeInputPermission(operations, options.permissionIntent);
+        if (refusal) return refusal;
+      }
       if (bufferedEvents) releaseBufferedEvents()();
       bufferedTurnId = nativeRequest.delivery.kind === 'steer' ? null : nativeRequest.delivery.turnId;
       const sendEvents = bufferedEvents = createAgentSessionPreAdmissionBuffer<NativeSessionEventInput>({
@@ -1604,17 +1628,8 @@ function createClaudeExecutionRunConversationFromOperations(
     async send(request, options) {
       if (disposed) return sendFailure('unavailable', 'Claude execution runtime is disposed.');
       if (options?.permissionIntent !== undefined) {
-        try {
-          const update = await operations.updateProviderConfiguration({ permissionMode: options.permissionIntent });
-          if (!isRuntimeConfigUpdateOutcomeApplied(update)) {
-            return sendFailure(update?.status === 'unsupported' ? 'unsupported' : 'rejected',
-              'Claude could not apply the admitted input permission policy.', false,
-              'execution_run_permission_intent_rejected', update);
-          }
-        } catch (error) {
-          return sendFailure('rejected', 'Claude could not apply the admitted input permission policy.', false,
-            'execution_run_permission_intent_rejected', error);
-        }
+        const refusal = await prepareClaudeInputPermission(operations, options.permissionIntent);
+        if (refusal) return refusal;
       }
       bufferedEvents = createAgentSessionPreAdmissionBuffer({
         turnId: request.delivery.turnId,

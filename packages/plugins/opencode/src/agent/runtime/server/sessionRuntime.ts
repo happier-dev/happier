@@ -300,7 +300,7 @@ export function createOpenCodeSessionRuntime(params: Readonly<{
 
   const send = async (
     request: AgentSessionSendRequest,
-    options?: Readonly<{ signal?: AbortSignal }>,
+    options?: Parameters<AgentSessionRuntime['send']>[1],
   ) => {
     if (disposed) {
       return {
@@ -318,6 +318,10 @@ export function createOpenCodeSessionRuntime(params: Readonly<{
         diagnostic: diagnostic('opencode_input_missing_text'),
         retryable: false,
       };
+    }
+    if (options?.permissionIntent !== undefined) {
+      const refusal = params.operations.readPermissionIntentChangeRefusal(options.permissionIntent);
+      if (refusal) return { status: 'unsupported' as const, diagnostic: refusal, retryable: false };
     }
     let ownedPendingSend: PendingSend | null = null;
     try {

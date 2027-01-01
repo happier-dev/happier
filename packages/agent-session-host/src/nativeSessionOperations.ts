@@ -321,7 +321,10 @@ export function createNativeAgentSessionOperations(params: Readonly<{
     ) => void;
     toolExecutionLifecycle?: NativeAgentToolExecutionLifecycleObserver;
     runtimeIncarnationId?: string;
-}>): Readonly<{ operations: NativeSessionOperations; activeControlUnavailable: () => boolean }> {
+}>, send: AgentSessionRuntime['send'] = params.session.send.bind(params.session)): Readonly<{
+    operations: NativeSessionOperations;
+    activeControlUnavailable: () => boolean;
+}> {
     const {
         host, session, expectedSessionId, disposeRuntimeScope, expectedProviderSessionId, usagePublisher,
         initialConfiguration, abortSessionScope, directFacets, keepPartialTurnResult, conversation, publications, initialRollbackTurns = [],
@@ -2594,8 +2597,8 @@ export function createNativeAgentSessionOperations(params: Readonly<{
                         ? { ...request, verifiedPresentOwner: true as const }
                         : request;
                     result = correlation.followsSessionPolicy
-                        ? await session.send(sendRequest, { followsSessionPolicy: true })
-                        : await session.send(sendRequest);
+                        ? await send(sendRequest, { followsSessionPolicy: true })
+                        : await send(sendRequest);
                     host.logger.infoFile('[NativeAgentSession] Turn phase', {
                         phase: 'send_returned', sessionId: expectedSessionId,
                         turnId: correlation.turnId, localId: correlation.inputId, status: result.status,
@@ -2711,7 +2714,7 @@ export function createNativeAgentSessionOperations(params: Readonly<{
                     { kind: 'steer', turnId: activeTurnId },
                     authority ? copyCausalPermissionAuthorityForNativeRuntime(authority) : undefined,
                 );
-                result = await session.send({
+                result = await send({
                     ...request,
                     ...(meta?.[nativePendingVerifiedPresentWriter] === 'owner' ? { verifiedPresentOwner: true } : {}),
                     ...(meta?.steerTiming ? { steerTiming: meta.steerTiming } : {}),

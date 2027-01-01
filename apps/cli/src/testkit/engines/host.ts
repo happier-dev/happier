@@ -1180,6 +1180,7 @@ export async function startRun(
   text: string,
   runOptions?: Readonly<{ bounded?: true | 'resumable'; permissionMode?: Parameters<ExecutionRunHostBridge['start']>[0]['permissionMode']; observeMessage?: ExecutionRunHostRuntimeMessageHandler;
     allowedTools?: Parameters<ExecutionRunHostBridge['start']>[0]['allowedTools'];
+    causalPermissionAuthority?: SessionInputCausalPermissionAuthorityV1;
     /** The Workflow whose step started the Run. */
     workflowRunId?: string;
     withoutApprovalTarget?: true;
@@ -1339,6 +1340,7 @@ export async function startRun(
       ? { retentionPolicy: runOptions.bounded === 'resumable' ? 'resumable' : 'ephemeral', runClass: 'bounded' } as const
       : { retentionPolicy: 'resumable', runClass: 'long_lived' } as const),
     ...(startsWithPendingInput ? { initialInput: { kind: 'deferred_session_pending' as const } } : {}),
+    ...(runOptions?.causalPermissionAuthority ? { causalPermissionAuthority: runOptions.causalPermissionAuthority } : {}),
     ...(runOptions?.resultContract ? { resultContract: runOptions.resultContract } : {}),
     allowedTools: runOptions?.allowedTools,
     acpSessionModeId: engine.acpSessionModeId,
@@ -1386,6 +1388,10 @@ export async function startRun(
       ? {} : { requesterWorkAttributionV1: { ...attribution, accountId: options?.accountId ?? requesterAccountId } })
   );
   return Object.assign(conversation, { readRun: () => host.getPublic(runId),
+    sendAdmittedInput: (message: string, admittedPermissionCeiling: SessionInputCausalPermissionAuthorityV1['admittedPermissionCeiling']) =>
+      host.send(runId, { message, localInputId: nextInput(), causalPermissionAuthority: {
+        kind: 'admittedSessionInputV1', admittedPermissionCeiling,
+      } }),
     readAppRunList: (request: ExecutionRunListRequest) => app.executionRunList!(appScope, request, appOptions),
     readAppRun: (waitForInputId?: string) => app.executionRunGet(appScope, { runId, waitForInputId }, appOptions),
     waitForAppRun: () => app.executionRunWait(appScope, { runId }, appOptions),

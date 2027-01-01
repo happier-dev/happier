@@ -2962,6 +2962,35 @@ describe('createClaudeNativeRuntime', () => {
     });
   });
 
+  it.each([
+    { update: { status: 'applied', timing: 'queued_until_safe_window' }, admitted: true },
+    { update: { status: 'applied', timing: 'scheduled_for_next_prompt' }, admitted: false },
+    { update: { status: 'requires_restart' }, admitted: false },
+  ] as const)('handles the input permission outcome $update', async ({ update, admitted }) => {
+    const native = createNativeOperations('session-input-permission');
+    const session = createClaudeNativeSessionRuntimeFromOperations({
+      ...native.runtime,
+      async updateProviderConfiguration() {
+        return update;
+      },
+    }, { kind: 'create', sessionId: 'session-input-permission', cwd: '/repo' }, context);
+    try {
+      await expect(session.send({
+        inputIds: ['input-permission'],
+        input: { text: 'Inspect the change' },
+        delivery: { kind: 'newTurn', turnId: 'turn-permission' },
+      }, { permissionIntent: 'plan' })).resolves.toMatchObject(admitted
+        ? { status: 'admitted' }
+        : {
+          status: 'rejected',
+          retryable: false,
+          diagnostic: { code: 'execution_run_permission_intent_rejected' },
+        });
+    } finally {
+      await session.dispose();
+    }
+  });
+
   it('publishes input rejection when Claude proves spawn failed before prompt transport', async () => {
     const native = createNativeOperations('session-rejected');
     const runtime = createTestClaudeNativeRuntime({
