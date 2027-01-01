@@ -1758,7 +1758,7 @@ it.each([
                     .flatMap(node => node.children.filter(child => typeof child !== 'object' && /^\d+$/.test(String(child))))
                     .map(String);
                 const subtreeCounts = () => ['project-section', 'release-folder'].map(folderCount);
-                const folderDisclosure = () => screen.findHostByTestId('session-folder-header-release-folder:open')?.props['aria-expanded'];
+                const folderDisclosure = () => screen.findHostByTestId('session-folder-header-release-folder:fold')?.props['aria-expanded'];
                 await waitForHomeGovernance(() => {
                     expect(screen.findHostByTestId(runRowId), screen.getTextContent()).not.toBeNull();
                     expect(homes.httpRequests.some(request => request.path === '/v2/session-organization'
