@@ -210,7 +210,7 @@ describe('workflow coordinator', () => {
         };
       },
     });
-    const inventory = { ...freshStep('inventory'), retry: { maxAttempts: 3, allowSideEffects: true } };
+    const inventory = { ...freshStep('inventory'), retry: { maxAttempts: 3, allowSideEffects: true as const } };
     await expect(coordinator.run({ runId: 'inventory-refresh', definition: definition([inventory]),
       inputs: {}, executionTarget, authorization })).resolves.toMatchObject({ state });
     expect(store.list().filter(row => row.blockId === 'inventory').map(row => row.lifecycle)).toEqual(attempts);

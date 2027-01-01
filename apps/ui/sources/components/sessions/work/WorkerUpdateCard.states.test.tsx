@@ -212,7 +212,7 @@ describe('WorkerUpdateCard states (lab cards-T1/T2)', () => {
             transcriptPointer: { kind: 'session', sessionId: worker.id },
         }, serverId);
         const quietLine = 'Quiet for 10 minutes. It keeps working.';
-        if ('outcome' in entry) {
+        if ('outcome' in entry && entry.outcome) {
             expect(card.findHostByTestId('worker-update-state')?.props.children)
                 .toBe(t(`sessionWork.workerUpdate.state.${entry.outcome}`));
             expect(card.getTextContent()).not.toContain(quietLine);

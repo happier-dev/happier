@@ -32,7 +32,7 @@ function toBranch(item: TimelineWork): HappierWorkTimelineBranch {
 const sessionKey = (id: string) => `session:${id}`;
 
 function readWorkTimelineWorkflowReturns(history: SessionWorkTimelineHistory | null) {
-    return new Map(history?.kind === 'ready'
+    return new Map<string, NonNullable<SessionWorkTimelinePageV1['workflowReturns']>[number]>(history?.kind === 'ready'
         ? history.pages.flatMap(page => (page.workflowReturns ?? []).map(row => [`run:${row.runId}`, row] as const)) : []);
 }
 
