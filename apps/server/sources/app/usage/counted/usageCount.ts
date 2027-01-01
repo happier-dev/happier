@@ -102,10 +102,11 @@ async function replaceUsageConversation(id: string, deferredFirstCountNotices?: 
             await insertUsageCountedRows(tx, batches);
         }
         await pruneUsageCountedSources(tx, head.accountId, delta.prunableSources);
-        if (changed && !defer) await recordUsageAccountingChange(tx, head.accountId);
+        // Clearing firstCount can settle query coverage even when counted rows are unchanged.
+        if ((changed || head.firstCount) && !defer) await recordUsageAccountingChange(tx, head.accountId);
         return true;
     });
-    if (advanced && changed && defer) deferredFirstCountNotices.add(head.accountId);
+    if (advanced && defer) deferredFirstCountNotices.add(head.accountId);
     return advanced;
 }
 
