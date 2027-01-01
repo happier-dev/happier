@@ -8,13 +8,14 @@ const NEWLINE = Buffer.from('\n');
 /**
  * The web app in development is over 200 MB in one script, and nearly every page load follows some edit. Expo writes
  * all modules again for each one; this keeps the bytes of every module that did not change. The script is the same.
+ * Without dev it also leaves out the source map Expo makes for every page: for the whole app that is too long for one string.
  */
 function keepUnchangedWebModules(customSerializer) {
   const kept = new WeakMap();
   const serializer = async (entryPoint, preModules, graph, options) => {
     // Only the script a page asked for: a build reads its code as text.
     const environment = graph.transformOptions?.customTransformOptions?.environment ?? 'client';
-    if (graph.transformOptions?.platform !== 'web' || !options.dev || environment !== 'client' || options.includeAsyncPaths
+    if (graph.transformOptions?.platform !== 'web' || environment !== 'client' || options.includeAsyncPaths
       || options.inlineSourceMap || options.serializerOptions || !options.sourceUrl || /\.map\b|serializer\.output=static/.test(options.sourceUrl)) {
       return customSerializer(entryPoint, preModules, graph, options);
     }
@@ -45,8 +46,8 @@ function keepUnchangedWebModules(customSerializer) {
     const script = Buffer.allocUnsafeSlow(parts.reduce((size, part) => size + part.length, 0));
     let size = 0;
     for (const part of parts) size += part.copy(script, size);
-    // Metro makes a Buffer of it, and one of an ArrayBuffer is no second copy.
-    return { code: script.buffer, map: '' };
+    // With dev Metro makes a Buffer of it, and one of an ArrayBuffer is no second copy. Without, it sends it as it is.
+    return { code: options.dev ? script.buffer : script, map: '' };
   };
   // Expo reads its own markers back from the configured serializer.
   return Object.assign(serializer, customSerializer);
