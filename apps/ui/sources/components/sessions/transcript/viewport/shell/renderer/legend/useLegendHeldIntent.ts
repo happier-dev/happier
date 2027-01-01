@@ -1040,8 +1040,8 @@ export function useLegendHeldIntent<TItem>(params: Readonly<{
                 const presentation = pendingInitialPresentationSettlementRef.current;
                 if (
                     presentation?.request.dataKey === dataKey
-                    && intent.kind === 'index'
-                    && entryPlacementActive
+                    // A jump may hold either kind. The end is no boundary for it while newer messages are missing below.
+                    && (entryPlacementActive ? intent.kind === 'index' : canHoldEnd || (landing.rawResidual ?? landing.residual) < 0)
                     && landing.basis === 'web-dom'
                     && landing.estimateBasis !== true
                     && landing.viewportLength
@@ -1049,9 +1049,14 @@ export function useLegendHeldIntent<TItem>(params: Readonly<{
                     && geometryStableSinceLastRead
                     && Math.abs(landing.rawResidual ?? landing.residual) >= LEGEND_HELD_INTENT_ALIGNMENT_EPSILON_PX
                 ) {
-                    // A stable physical boundary can settle an unreachable saved offset.
-                    // End this entry's write authority before presenting the clamped view.
-                    finishEntryPlacement(intent, 'settled');
+                    // A stable physical boundary can settle an unreachable saved offset or jump target.
+                    // End an entry's write authority before presenting the clamped view.
+                    if (entryPlacementActive) {
+                        finishEntryPlacement(intent, 'settled');
+                    } else {
+                        pendingInitialPresentationSettlementRef.current = null;
+                        presentation.request.onSettled();
+                    }
                     return true;
                 }
                 const confirmationResidual = landing.basis === 'native-physical'

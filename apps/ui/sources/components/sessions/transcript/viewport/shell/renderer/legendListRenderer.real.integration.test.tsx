@@ -2719,6 +2719,144 @@ describe('Legend installed web-package cleanup', () => {
         expect(directScrollTopWrites).toHaveLength(0);
     });
 
+    it.each([
+        { name: 'a short chat that cannot scroll', rowCount: 3, index: 2 },
+        { name: 'a long chat at its end', rowCount: 20, index: 19 },
+    ])('presents $name when a jump cannot bring its message to the asked place', async ({ rowCount, index }) => {
+        useMeasuredLegendGeometry = true;
+        usePhysicalRowGeometry = true;
+        const Renderer = legendListRenderer.Component;
+        const listRef = React.createRef<TranscriptListShellRef<Row>>();
+        const settled = vi.fn();
+        await act(async () => {
+            root.render(
+                <Renderer
+                    data={Array.from({ length: rowCount }, (_, row) => ({ id: `jump-${row}`, height: 72 }))}
+                    dataKey="jump-settlement-session"
+                    frame={resolveMainTranscriptListShellFrame({
+                        legendInitialScrollAtEnd: false,
+                        maintainScrollAtEndThreshold: 0.1,
+                        nativeID: 'installed-pinned-host',
+                        platformOS: 'web',
+                    })}
+                    keyExtractor={(item: Row) => item.id}
+                    ref={listRef}
+                    renderItem={({ item }: { item: Row }) => (
+                        <div data-height={item.height} style={{ height: item.height }}>{item.id}</div>
+                    )}
+                    webDomObservation={createWebDomScrollObservation()}
+                />,
+            );
+        });
+        await flushLegendWork();
+        await act(async () => {
+            void listRef.current?.scrollToIndex({ animated: false, index, viewPosition: 0 });
+        });
+        await flushLegendWork();
+        act(() => {
+            listRef.current?.observeInitialPresentationSettlement?.({
+                dataKey: 'jump-settlement-session', revision: 3, onSettled: settled,
+            });
+        });
+        await flushLegendWork();
+
+        const scroller = listRef.current?.getScrollableNode?.() as HTMLElement;
+        expect(distanceFromLiveTail(scroller)).toBeLessThanOrEqual(1);
+        expect(settled).toHaveBeenCalledTimes(1);
+    });
+
+    it('presents a short chat when the jump already stands at a drawn message', async () => {
+        useMeasuredLegendGeometry = true;
+        usePhysicalRowGeometry = true;
+        const Renderer = legendListRenderer.Component;
+        const listRef = React.createRef<TranscriptListShellRef<Row>>();
+        const settled = vi.fn();
+        await act(async () => {
+            root.render(
+                <Renderer
+                    data={Array.from({ length: 3 }, (_, row) => ({ id: `drawn-${row}`, height: 72 }))}
+                    dataKey="drawn-jump-session"
+                    frame={resolveMainTranscriptListShellFrame({
+                        legendInitialScrollAtEnd: false,
+                        maintainScrollAtEndThreshold: 0.1,
+                        nativeID: 'installed-pinned-host',
+                        platformOS: 'web',
+                    })}
+                    keyExtractor={(item: Row) => item.id}
+                    ref={listRef}
+                    renderItem={({ item }: { item: Row }) => (
+                        <div data-testid={`transcript-item-${item.id}`}>{renderRow({ item })}</div>
+                    )}
+                    webDomObservation={createWebDomScrollObservation()}
+                />,
+            );
+        });
+        await flushLegendWork();
+        act(() => {
+            listRef.current?.holdWebEntryAnchor?.({
+                itemId: 'drawn-2', itemOffsetPx: 0, kind: 'item', messageId: null, reason: 'jump-to-seq',
+            });
+            listRef.current?.observeInitialPresentationSettlement?.({
+                dataKey: 'drawn-jump-session', revision: 4, onSettled: settled,
+            });
+        });
+        await flushLegendWork();
+        expect(settled).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps a linked message near the end waiting until the newer ones are there', async () => {
+        useMeasuredLegendGeometry = true;
+        usePhysicalRowGeometry = true;
+        const Renderer = legendListRenderer.Component;
+        const listRef = React.createRef<TranscriptListShellRef<Row>>();
+        const settled = vi.fn();
+        const older = Array.from({ length: 19 }, (_, row) => ({ id: `older-${row}`, height: 72 }));
+        const linked = { id: 'linked', height: 72 };
+        const newer = Array.from({ length: 20 }, (_, row) => ({ id: `newer-${row}`, height: 72 }));
+        const webDomObservation = createWebDomScrollObservation();
+        const render = async (data: readonly Row[], targetWindowHasMoreNewer: boolean) => {
+            await act(async () => root.render(
+                <Renderer
+                    data={data}
+                    dataKey="linked-settlement-session"
+                    frame={resolveMainTranscriptListShellFrame({
+                        legendInitialScrollAtEnd: false,
+                        maintainScrollAtEndThreshold: 0.1,
+                        nativeID: 'installed-pinned-host',
+                        platformOS: 'web',
+                    })}
+                    keyExtractor={(item: Row) => item.id}
+                    ref={listRef}
+                    renderItem={({ item }: { item: Row }) => (
+                        <div data-height={item.height} data-testid={item.id} style={{ height: item.height }}>{item.id}</div>
+                    )}
+                    targetWindowHasMoreNewer={targetWindowHasMoreNewer}
+                    webDomObservation={webDomObservation}
+                />,
+            ));
+            await flushLegendWork();
+        };
+        const offsetOfLinked = () => {
+            const scroller = listRef.current?.getScrollableNode?.() as HTMLElement;
+            return 19 * 72 - scroller.scrollTop;
+        };
+
+        await render([...older, linked], true);
+        await act(async () => { void listRef.current?.scrollToIndex({ animated: false, index: 19, viewPosition: 0 }); });
+        act(() => {
+            listRef.current?.observeInitialPresentationSettlement?.({
+                dataKey: 'linked-settlement-session', revision: 5, onSettled: settled,
+            });
+        });
+        await flushLegendWork();
+        expect(offsetOfLinked()).toBeGreaterThan(1);
+        expect(settled).not.toHaveBeenCalled();
+
+        await render([...older, linked, ...newer], false);
+        expect(Math.abs(offsetOfLinked())).toBeLessThanOrEqual(1);
+        expect(settled).toHaveBeenCalledTimes(1);
+    });
+
     it('restores a saved row in the newest page after the browser can hold its position', async () => {
         useMeasuredLegendGeometry = true;
         usePhysicalRowGeometry = true;
