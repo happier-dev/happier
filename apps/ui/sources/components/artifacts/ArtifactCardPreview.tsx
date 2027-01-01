@@ -136,7 +136,9 @@ function ReturnedArtifactCandidate({ results, index, fallback, beginning, lifeti
         return <ReturnedArtifactCandidate results={results} index={index + 1} fallback={fallback}
             beginning={beginning ?? shown ?? undefined} lifetime={lifetime} target={target} />;
     }
-    return <>{(picture?.kind === 'words' ? beginning : null) ?? shown ?? beginning ?? (settled ? fallback : null)}</>;
+    // Its place is held while it is read, so the buttons below don't move away under a press.
+    const waiting = <View testID="returned-artifact-waiting" style={[returnedPictureStyle, { aspectRatio: PAGE_SHAPE, maxWidth: PAGE_SHAPE * RETURNED_PICTURE_HEIGHT, borderColor: theme.colors.border.default }]} />;
+    return <>{(picture?.kind === 'words' ? beginning : null) ?? shown ?? beginning ?? (settled ? fallback : waiting)}</>;
 }
 
 /** A returned picture in its own shape (lab 13-8): a tall screenshot stays tall, and a very long one shows its top. */

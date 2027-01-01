@@ -133,6 +133,38 @@ it.each([
     }
 });
 
+it('holds the place of a returned result until it is read', async () => {
+    const homes = createHomeGovernanceHarness();
+    installHomeGovernanceBoundaries(homes);
+    onTestFinished(() => homes.reset());
+    const accountId = 'result-reader';
+    const serverId = await homes.addHome({ name: 'Results', serverUrl: 'https://returned-wait.test', accountId, currentAccount: true });
+    homes.artifacts(serverId).replaceStoredRow({
+        id: 'notes', ownerAccountId: accountId, access: 'owner', encryptionMode: 'plain', dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+        header: encodePlainArtifactStoredContent({ title: 'notes' }), body: encodePlainArtifactStoredContent({ body: 'What the later notes say.' }),
+        headerVersion: 3, bodyVersion: 3, seq: 1, createdAt: 1, updatedAt: 1,
+    });
+    const answered = Promise.withResolvers<void>();
+    const body = 'What the notes say.';
+    homes.answer(serverId, '/v1/artifacts/notes/revisions/2', { respondAfter: answered.promise,
+        body: { bodyVersion: 2, body: encodePlainArtifactStoredContent({ body }), createdAt: 2, sizeBytes: body.length } });
+    const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+    const { ReturnedArtifactPreview } = await import('./ArtifactCardPreview');
+    const account = await captureLazyActionAccountContext(serverId);
+    onTestFinished(() => account.dispose());
+    const screen = await renderScreen(<ReturnedArtifactPreview lifetime={account.accountLifetime} results={[{ artifactId: 'notes', bodyVersion: 2 }]} />);
+    try {
+        await vi.waitFor(() => expect(homes.requestsFor('/v1/artifacts/notes/revisions/2')).toHaveLength(1));
+        expect(screen.findByTestId('returned-artifact-waiting')).not.toBeNull();
+        await act(async () => { answered.resolve(); });
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(body));
+        expect(screen.findByTestId('returned-artifact-waiting')).toBeNull();
+    } finally {
+        answered.resolve();
+        await screen.unmount();
+    }
+});
+
 it('lists the Review a Task brought back beside its picture, and opens it with the Task', async () => {
     const homes = createHomeGovernanceHarness();
     installHomeGovernanceBoundaries(homes);
