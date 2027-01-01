@@ -85,6 +85,22 @@ describe('workflow prompt reference scope', () => {
         expect(chooseItem('unknown')).toMatchObject({ operator: 'gt', right: { kind: 'literal', value: 8 } });
     });
 
+    it('types an indexed or last item of a declared result list in Other path', () => {
+        const draft = createWorkflowEditorDraft({ draftId: 'indexed-items', blocks: [
+            { ...step('read'), result: buildWorkflowResultFieldsContract([
+                { name: 'flags', type: 'list', itemType: 'boolean', required: true },
+                { name: 'scores', type: 'list', itemType: 'number', required: true },
+            ]) },
+            step('consumer'),
+        ] });
+        const producer = { blockId: 'read', scope: { kind: 'current' } } as const;
+        for (const selector of [1, 'last']) {
+            expect(resolveWorkflowConditionValueFacts(draft, { kind: 'result', producer, path: ['scores', selector] })).toEqual({ type: 'number' });
+            expect(resolveWorkflowConditionValueFacts(draft, { kind: 'result', producer, path: ['flags', selector] })).toEqual({ type: 'boolean' });
+        }
+        expect(resolveWorkflowConditionValueFacts(draft, { kind: 'result', producer, path: ['scores', '*'] })).toEqual({ type: 'unknown' });
+    });
+
     it('types the whole completed Repeat result as a list', () => {
         const draft = createWorkflowEditorDraft({ draftId: 'repeat-values', name: 'Report', blocks: [
             { kind: 'loop', id: 'repeat', name: 'Repeat', repetition: { kind: 'count', count: { kind: 'literal', value: 2 } },

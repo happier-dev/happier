@@ -207,10 +207,10 @@ function ConditionComparedValue(props: RuleContext & Readonly<{
             testID={`${props.testID}-reference`} pathTestID={`${props.testID}-path`} />;
     }
     const swap = <ConditionCompareSwap {...props} testID={`${props.testID}-swap`} />;
-    if (facts.type === 'boolean' && typeof right.value === 'boolean') {
+    if (facts.type === 'boolean') {
         return <>
             <SegmentedTabBar<'yes' | 'no'> role="radiogroup" segmentSizing="content" accessibilityLabel={t('workflows.condition.valuePlaceholder')}
-                testIDPrefix={`${props.testID}-boolean`} activeTabId={right.value ? 'yes' : 'no'}
+                testIDPrefix={`${props.testID}-boolean`} activeTabId={right.value === true ? 'yes' : right.value === false ? 'no' : null}
                 tabs={[{ id: 'yes', label: t('common.yes') }, { id: 'no', label: t('common.no') }]}
                 onSelectTab={(id) => props.onChange({ kind: 'literal', value: id === 'yes' })} />
             {swap}

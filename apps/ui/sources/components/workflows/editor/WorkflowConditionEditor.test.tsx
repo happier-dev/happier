@@ -14,7 +14,7 @@ import { useWorkflowDeviceDraft } from '../screens/useWorkflowDeviceDraft';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createWorkflowDefinitionFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
-import { buildWorkflowEditorDraftFromDefinition } from '@/sync/domains/workflows/workflowAuthoring';
+import { buildWorkflowDefinitionCandidate, buildWorkflowEditorDraftFromDefinition, validateWorkflowEditorDraft } from '@/sync/domains/workflows/workflowAuthoring';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
@@ -27,6 +27,7 @@ vi.mock('@/components/ui/popover', async (importOriginal) => {
 
 const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
 const { WorkflowConditionEditor } = await import('./WorkflowConditionEditor');
+const { WorkflowLoopOptions } = await import('./WorkflowLoopEditor');
 const { WorkflowEventValueContext } = await import('./WorkflowEventValueContext');
 
 const check = WorkflowStepSchema.parse({
@@ -95,6 +96,62 @@ describe('building a condition as one sentence', () => {
         await expect(evaluateWorkflowCondition(gate.when, runtime)).resolves.toBe(true);
         await expect(evaluateWorkflowCondition({ kind: 'compare', operator: 'eq', left: { kind: 'input', name: 'branch' },
             right: { kind: 'literal', value: '1000' } }, runtime)).resolves.toBe(true);
+    });
+
+    it.each([5, true])('corrects a retained text comparison after changing a For each list to %s', async (value) => {
+        const condition: WorkflowCondition = {
+            kind: 'compare', operator: 'eq', left: { kind: 'item', field: 'value' },
+            right: { kind: 'literal', value: String(value) },
+        };
+        const before = buildWorkflowEditorDraftFromDefinition({ draftId: 'item-comparison', name: 'Check items',
+            definition: createWorkflowDefinitionFixture({
+                defaults: testAgentDefaults,
+                blocks: [{
+                    kind: 'loop', id: 'each', body: [{ ...consumer, when: condition }],
+                    repetition: { kind: 'items', execution: 'sequential', failurePolicy: 'fail_stop',
+                        items: { kind: 'literal', value: [String(value)] } },
+                }],
+            }),
+        });
+        expect(validateWorkflowEditorDraft(before).valid).toBe(true);
+        const initialLoop = before.blocks[0];
+        if (initialLoop?.kind !== 'loop') throw new Error('Expected For each');
+        let changed = before;
+        const loopEditor = await renderScreen(<WorkflowLoopOptions block={initialLoop} draft={before}
+            onChange={(next) => { changed = next; }} testIDPrefix="options" />);
+        await act(async () => loopEditor.changeTextByTestId('options-loop-each-items-source-input-0-literal', JSON.stringify([value])));
+        const loop = changed.blocks[0];
+        if (loop?.kind !== 'loop' || loop.body[0]?.kind !== 'if') throw new Error('Expected a condition inside For each');
+        const staleGate = loop.body[0];
+        expect(staleGate.when).toEqual(condition);
+        expect.soft(validateWorkflowEditorDraft(changed).issues).toContainEqual(
+            expect.objectContaining({ code: 'invalid_condition', blockId: staleGate.id }),
+        );
+
+        const edited = vi.fn<(next: WorkflowCondition | undefined) => void>();
+        const editor = await renderScreen(<WorkflowConditionEditor label="If" condition={staleGate.when} draft={changed}
+            consumerBlockId={staleGate.id} onChange={edited} testIDPrefix="cond" />);
+        if (typeof value === 'boolean') {
+            await editor.pressByTestIdAsync('cond-right-boolean:yes');
+        } else {
+            await act(async () => editor.changeTextByTestId('cond-right-literal', String(value)));
+        }
+        const corrected = edited.mock.lastCall?.[0];
+        if (corrected === undefined) throw new Error('The comparison did not change');
+        const updated = { ...changed, blocks: [{ ...loop, body: [{ ...staleGate, when: corrected }] }] };
+        expect(validateWorkflowEditorDraft(updated).valid).toBe(true);
+        const reopened = parseWorkflowDocumentJsonV1(serializeWorkflowDocumentJsonV1({
+            kind: 'happier.workflow', version: 1, definition: buildWorkflowDefinitionCandidate(updated),
+        })).definition.blocks[0];
+        if (reopened?.kind !== 'loop' || reopened.body[0]?.kind !== 'if') throw new Error('The condition did not reopen');
+        const runtime = {
+            inputs: {},
+            item: { value, index: 0, position: 1, count: 1 },
+            resolveResult: async (): Promise<never> => { throw new Error('Unexpected Result'); },
+            resolveWorkspace: async (): Promise<never> => { throw new Error('Unexpected Workspace'); },
+        };
+        await expect(evaluateWorkflowCondition(reopened.body[0].when, runtime)).resolves.toBe(true);
+        await expect(evaluateWorkflowCondition(staleGate.when, runtime)).resolves.toBe(false);
     });
 
     it('edits a number from a Step inside two saved Groups', async () => {

@@ -11,10 +11,10 @@ import {
   WorkflowStepSchema, WorkflowActionLeafV1Schema, WorkflowInsertBlockV1Schema, WorkflowBlockNameV1Schema,
   walkWorkflowBlocks, workflowChildLists, workflowDefinitionInvocationBlocksV1, workflowGroupInvocationBlocksV1,
 } from './workflowV1.js';
-import type { WorkflowCondition, WorkflowAuthoredProducerRef, WorkflowValueReference } from './workflowReferenceV1.js';
+import type { WorkflowCondition, WorkflowAuthoredProducerRef, WorkflowLexicalScope, WorkflowValueReference } from './workflowReferenceV1.js';
 import type { WorkflowActionLeafV1 } from './workflowLeafV1.js';
 import { readWorkflowMetricSeriesValueTypeV1 } from './workflowMetricSeriesV1.js';
-import { buildWorkflowResultFieldsContract, findInvalidWorkflowResultFieldName, isWorkflowResultFieldNameValid, projectWorkflowBlockResultFields, projectWorkflowResultFields, workflowBlockResultValuePath, WORKFLOW_IMAGE_RESULT_COUNT_FIELD, type WorkflowResultField } from './workflowResultFieldsV1.js';
+import { buildWorkflowResultFieldsContract, findInvalidWorkflowResultFieldName, isWorkflowResultFieldNameValid, projectWorkflowBlockResultFields, projectWorkflowResultFields, workflowBlockResultValuePath, WORKFLOW_IMAGE_RESULT_COUNT_FIELD, type WorkflowResultField, type WorkflowResultListItemType } from './workflowResultFieldsV1.js';
 import type {
   WorkflowBlock,
   WorkflowDefinitionV1,
@@ -804,9 +804,42 @@ export function readWorkflowAuthoredComparisonField(
     const type = readWorkflowMetricSeriesValueTypeV1(block.actionId, path);
     if (type !== undefined) return { type };
   }
-  return projection?.kind === 'fields'
-    ? projection.fields.find(field => sameStrictJsonValue(field.path, path))
-    : undefined;
+  if (projection?.kind !== 'fields') return undefined;
+  const selector = path.at(-1);
+  if (typeof selector === 'number' || selector === 'last') {
+    const listPath = path.slice(0, -1);
+    const list = projection.fields.find(field => field.type === 'list' && sameStrictJsonValue(field.path, listPath));
+    if (list?.itemType !== undefined) return { type: list.itemType };
+  }
+  return projection.fields.find(field => sameStrictJsonValue(field.path, path));
+}
+
+/** Read the list of the nearest enclosing For each, even through a nested Repeat. */
+export function resolveWorkflowItemsReferenceInScope(
+  draft: WorkflowDraftLists,
+  levels: readonly WorkflowLexicalScope[],
+): WorkflowValueReference | undefined {
+  const scope = levels.filter(level => level.loop?.kind === 'items').at(-1);
+  if (scope?.loop === undefined) return undefined;
+  const loop = getWorkflowDraftBlockIndex(draft).blocksById.get(scope.loop.blockId);
+  return loop?.kind === 'loop' && loop.repetition.kind === 'items' ? loop.repetition.items : undefined;
+}
+
+export function readWorkflowAuthoredItemType(
+  draft: WorkflowDraftLists,
+  source: WorkflowValueReference | undefined,
+): WorkflowResultListItemType | undefined {
+  if (source?.kind === 'literal' && Array.isArray(source.value) && source.value.length > 0) {
+    const type = typeof source.value[0];
+    if ((type === 'string' || type === 'number' || type === 'boolean')
+      && source.value.every(item => typeof item === type)) return type === 'string' ? 'text' : type;
+  }
+  if (source?.kind === 'result') {
+    const target = resolveWorkflowDraftResultPathTarget(draft, source.producer.blockId, source.path);
+    const field = readWorkflowAuthoredComparisonField(source, target ?? undefined);
+    if (field?.type === 'list') return field.itemType;
+  }
+  return undefined;
 }
 
 /** Resolve an authored result path through container outputs to its leaf field. */

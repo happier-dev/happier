@@ -40,7 +40,7 @@ import { parseWorkflowInputTextDraft } from './workflowInputText';
 
 import type { WorkflowEditorDraft } from './workflowEditorDraft';
 import { projectWorkflowCaptureMetadata, type WorkflowCaptureMetadata } from './workflowCaptureMetadata';
-import { findWorkflowBlock, getWorkflowBlockList, getWorkflowDraftBlockIndex, walkWorkflowBlocks } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
+import { findWorkflowBlock, getWorkflowBlockList, getWorkflowDraftBlockIndex, resolveWorkflowItemsReferenceInScope, walkWorkflowBlocks } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 
 /**
  * The canonical definition ↔ editor projection.
@@ -464,11 +464,8 @@ export function resolveWorkflowItemsReference(
   consumerBlockId: WorkflowReferenceConsumerTarget,
   consumer?: WorkflowReferenceConsumer,
 ): WorkflowValueReference | undefined {
-  const scope = locateWorkflowConsumerLevels(draft, consumerBlockId, consumer)
-    ?.filter((level) => level.loop?.kind === 'items').at(-1);
-  if (scope?.loop === undefined) return undefined;
-  const loop = getWorkflowDraftBlockIndex(draft).blocksById.get(scope.loop.blockId);
-  return loop?.kind === 'loop' && loop.repetition.kind === 'items' ? loop.repetition.items : undefined;
+  const levels = locateWorkflowConsumerLevels(draft, consumerBlockId, consumer);
+  return levels === null ? undefined : resolveWorkflowItemsReferenceInScope(draft, levels);
 }
 
 export function listWorkflowProducerOptions(

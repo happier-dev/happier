@@ -60,7 +60,8 @@ import {
 import { readWorkflowWorkspaceProducerRef } from './workflowWorkspaceV1.js';
 import {
   createWorkflowResultFieldLocator, findWorkflowStepFailureOwnerId, getWorkflowDraftBlockIndex,
-  readWorkflowAuthoredComparisonField, resolveWorkflowDraftResultPathTarget, walkWorkflowBlocks,
+  readWorkflowAuthoredComparisonField, readWorkflowAuthoredItemType, resolveWorkflowDraftResultPathTarget,
+  resolveWorkflowItemsReferenceInScope, walkWorkflowBlocks,
 } from './workflowDefinitionEditV1.js';
 import { findInvalidWorkflowCodeResultDeclaration, projectWorkflowBlockResultFields, readWorkflowClosedResultFieldNames } from './workflowResultFieldsV1.js';
 import { readWorkflowEngineChoiceV1, resolveWorkflowStepSelectionV1 } from './workflowStepSelectionV1.js';
@@ -688,35 +689,41 @@ function validateValueReference(
   }
 }
 
-function isDeclaredNumberOperand(state: WalkState, reference: WorkflowValueReference): boolean {
+function readComparisonOperandType(state: WalkState, reference: WorkflowValueReference): 'number' | 'boolean' | undefined {
   switch (reference.kind) {
     case 'literal':
-      return typeof reference.value === 'number';
+      return typeof reference.value === 'number' ? 'number' : undefined;
     case 'loop_trailing_count':
-      return readWorkflowAuthoredComparisonField(reference)?.type === 'number';
+      return readWorkflowAuthoredComparisonField(reference)?.type === 'number' ? 'number' : undefined;
     case 'session_context_field':
-      return WORKFLOW_SESSION_CONTEXT_FIELD_TYPES_V1[reference.field] === 'number';
+      return WORKFLOW_SESSION_CONTEXT_FIELD_TYPES_V1[reference.field] === 'number' ? 'number' : undefined;
     case 'input': {
       const input = state.workflowInputByName.get(reference.name);
-      return input?.valueType === 'number' && !input.multiple && !reference.path?.length;
+      return input?.valueType === 'number' && !input.multiple && !reference.path?.length ? 'number' : undefined;
     }
     case 'iteration':
-      return reference.field !== 'stopReason';
-    case 'item':
-      return reference.field !== 'value';
+      return reference.field !== 'stopReason' ? 'number' : undefined;
+    case 'item': {
+      if (reference.field !== 'value') return 'number';
+      if (reference.path?.length) return undefined;
+      const source = resolveWorkflowItemsReferenceInScope(state.definition, state.levels);
+      const type = readWorkflowAuthoredItemType(state.definition, source);
+      return type === 'number' || type === 'boolean' ? type : undefined;
+    }
     case 'trigger_event': {
       const schema = state.triggerEvents?.find(candidate => sameStrictJsonValue(candidate.event, reference.event))?.payloadSchema;
-      if (!schema || reference.path.length === 0 || reference.path.some(segment => typeof segment !== 'string')) return false;
+      if (!schema || reference.path.length === 0 || reference.path.some(segment => typeof segment !== 'string')) return undefined;
       const candidates = resolveAutomationEventPayloadSchemaPathV1(schema, joinPath('', ...reference.path));
       return candidates.length > 0 && candidates.every(candidate =>
-        candidate.some(part => part.type === 'number' || part.type === 'integer'));
+        candidate.some(part => part.type === 'number' || part.type === 'integer')) ? 'number' : undefined;
     }
     case 'result': {
       const target = resolveWorkflowDraftResultPathTarget(state.definition, reference.producer.blockId, reference.path);
-      return target !== null && readWorkflowAuthoredComparisonField(reference, target)?.type === 'number';
+      const type = readWorkflowAuthoredComparisonField(reference, target ?? undefined)?.type;
+      return type === 'number' || type === 'boolean' ? type : undefined;
     }
     default:
-      return false;
+      return undefined;
   }
 }
 
@@ -750,11 +757,20 @@ function validateCondition(
     } else if (isWorkflowSeriesCondition(current) && (!allowDirectNotificationAnomaly || current !== condition)) {
       state.issues.push(issue('invalid_condition', path,
         'A metric series condition must directly guard a notification Action.', blockId));
-    } else if (current.kind === 'compare' && current.right.kind === 'literal' && typeof current.right.value === 'string'
-      && isDeclaredNumberOperand(state, current.left)) {
-      const unfinished = /^[\s.-]*$/u.test(current.right.value);
-      state.issues.push(issue(unfinished ? 'missing_required_input' : 'invalid_condition', path, 'A number comparison needs a number.', blockId));
-    } else if (current.kind === 'compare' && current.operator !== 'eq' && current.operator !== 'neq') {
+    } else if (current.kind === 'compare') {
+      if (current.right.kind === 'literal' && typeof current.right.value === 'string') {
+        const type = readComparisonOperandType(state, current.left);
+        if (type === 'number') {
+          const unfinished = /^[\s.-]*$/u.test(current.right.value);
+          state.issues.push(issue(unfinished ? 'missing_required_input' : 'invalid_condition', path, 'A number comparison needs a number.', blockId));
+          continue;
+        }
+        if (type === 'boolean') {
+          state.issues.push(issue('invalid_condition', path, 'This condition cannot be compared.', blockId));
+          continue;
+        }
+      }
+      if (current.operator === 'eq' || current.operator === 'neq') continue;
       const left = current.left;
       const right = current.right;
       const operandType = (reference: WorkflowValueReference) => {

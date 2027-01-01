@@ -1,7 +1,7 @@
 import { WORKFLOW_SESSION_CONTEXT_FIELD_TYPES_V1 } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import { declaresWorkflowReadingReportV1, WORKFLOW_READING_RESULT_FIELD_V1 } from '@happier-dev/protocol/workflows/workflowReportDeclarationV1';
 import { WORKFLOW_STEP_FAILURE_FIELDS, type WorkflowValueReference } from '@happier-dev/protocol/workflows/workflowReferenceV1';
-import { findWorkflowBlock, findWorkflowStepFailureOwnerId, getWorkflowDraftBlockIndex, readWorkflowAuthoredComparisonField, resolveWorkflowDraftResultPathTarget, rewriteWorkflowBlockReferences } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
+import { findWorkflowBlock, findWorkflowStepFailureOwnerId, getWorkflowDraftBlockIndex, readWorkflowAuthoredComparisonField, readWorkflowAuthoredItemType, resolveWorkflowDraftResultPathTarget, rewriteWorkflowBlockReferences } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { listWorkflowBlockOrdinalsV1 } from '@happier-dev/protocol/workflows/workflowStepLabel';
 import {
   projectWorkflowBlockResultFields,
@@ -175,21 +175,6 @@ function resultFieldsOf(draft: WorkflowEditorDraft, blockId: string) {
   return block === null ? null : projectWorkflowBlockResultFields(block);
 }
 
-function factsForItem(draft: WorkflowEditorDraft, source: WorkflowValueReference | undefined): WorkflowConditionValueFacts {
-  if (source?.kind === 'literal' && Array.isArray(source.value) && source.value.length > 0) {
-    const [item] = source.value;
-    if (source.value.every(value => typeof value === typeof item)) {
-      return resolveWorkflowConditionValueFacts(draft, { kind: 'literal', value: item! });
-    }
-  }
-  if (source?.kind === 'result') {
-    const target = resolveWorkflowDraftResultPathTarget(draft, source.producer.blockId, source.path);
-    const field = readWorkflowAuthoredComparisonField(source, target ?? undefined);
-    if (field?.type === 'list' && field.itemType !== undefined) return { type: field.itemType };
-  }
-  return UNKNOWN;
-}
-
 /** The authored type of a value. Conditions allow every test for an unknown type. */
 export function resolveWorkflowConditionValueFacts(
   draft: WorkflowEditorDraft,
@@ -248,10 +233,12 @@ export function resolveWorkflowConditionValueFacts(
     }
     case 'iteration':
       return reference.field === 'stopReason' ? TEXT : NUMBER;
-    case 'item':
+    case 'item': {
       if (reference.field !== 'value') return NUMBER;
-      return consumer === undefined ? UNKNOWN
-        : factsForItem(draft, resolveWorkflowItemsReference(draft, consumer.blockId, consumer));
+      if (consumer === undefined || reference.path?.length) return UNKNOWN;
+      const type = readWorkflowAuthoredItemType(draft, resolveWorkflowItemsReference(draft, consumer.blockId, consumer));
+      return type === undefined ? UNKNOWN : { type };
+    }
     default:
       return UNKNOWN;
   }
