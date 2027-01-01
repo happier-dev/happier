@@ -1,3 +1,4 @@
+import { SessionRecordRefV1Schema } from '@happier-dev/protocol/sessions/listing/recordHistory';
 import { ReviewTaskHandoverBindingV1Schema } from '@happier-dev/protocol/reviews/reviewRoundAddressV1';
 import { readAuthoredSessionStartSettingsV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { sameStrictJsonValue, StrictJsonValueSchema, withStrictJsonInput } from '@happier-dev/protocol/json/strictJsonValue';
@@ -169,6 +170,7 @@ export function readNewSessionDraftProjectionFromRepository(input: Readonly<{
     const promptStack = Object.prototype.hasOwnProperty.call(fields, 'promptStack') ? authoring.promptStack : retainedAuthoring.promptStack;
     const instructionsDraft = readSessionInstructionsAuthoringDraft(localState?.instructionsDraft);
     const reviewHandover = ReviewTaskHandoverBindingV1Schema.safeParse(localState?.reviewHandover);
+    const recordAssociation = SessionRecordRefV1Schema.safeParse(localState?.recordAssociation);
     const authoringOrigin = StoredPluginUiNewSessionSeedOriginV1Schema.safeParse(localState?.authoringOrigin);
     const workSuggestion = localState?.workSuggestion === undefined
         ? undefined : WorkSuggestionDraftSourceSchema.safeParse(localState.workSuggestion);
@@ -206,6 +208,7 @@ export function readNewSessionDraftProjectionFromRepository(input: Readonly<{
             ? snapshot.composer.text.value
             : '',
         ...(reviewHandover.success ? { reviewHandover: reviewHandover.data } : {}),
+        ...(recordAssociation.success ? { recordAssociation: recordAssociation.data } : {}),
         ...(authoringOrigin.success ? { authoringOrigin: authoringOrigin.data } : {}),
         ...(actionDefault.success ? { actionDefault: actionDefault.data } : {}),
         ...(creationReview.success ? { creationReview: creationReview.data } : {}),
@@ -302,6 +305,26 @@ export function readNewSessionDraftFromRepository(input: Readonly<{
 
 function projectNewSessionDraftAuthoring(draft: NewSessionDraft, scopeServerId: string) {
     return projectNewSessionDraftSyncedAuthoringFields({ draft, scopeServerId });
+}
+
+export function bindNewSessionDraftRecord(input: Readonly<{
+    scope: ServerAccountScope;
+    draftId: string;
+    record: NonNullable<NewSessionDraft['recordAssociation']>;
+}>): void {
+    const address = { kind: 'newSession', draftId: input.draftId } as const;
+    const snapshot = getSessionDraftSnapshot(input.scope, address);
+    if (!snapshot) return;
+    let localState = snapshot.localSupplement.newSessionLocalState;
+    if (!localState) {
+        const draft = readNewSessionDraftFromRepository(input);
+        if (!draft) return;
+        localState = buildNewSessionDraftLocalState(draft);
+    }
+    if (sameStrictJsonValue(localState.recordAssociation, input.record)) return;
+    writeSessionDraftLocalSupplement({ scope: input.scope, address, patch: {
+        newSessionLocalState: { ...localState, recordAssociation: SessionRecordRefV1Schema.parse(input.record) },
+    } });
 }
 
 /** Consume a draft's local intent before dispatch so later completion cannot replay it. */
@@ -420,6 +443,7 @@ export function writeNewSessionAuthoringDraftToRepository(input: Readonly<{
         postCreateAction: live?.postCreateAction,
         workSuggestion: live?.workSuggestion,
         reviewHandover: live?.reviewHandover,
+        recordAssociation: live?.recordAssociation,
         // Removing the automation clears the saved one; a draft that never had one writes no automation field.
         automationDraft: input.draft.automationDraft?.enabled || live?.automationDraft ? input.draft.automationDraft : null,
         ...(input.preserveLiveSessionName && live ? {

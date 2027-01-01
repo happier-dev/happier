@@ -294,6 +294,7 @@ export function seedNewSessionDraftV1(input: Readonly<{
     /** A host opener can offer an editable starting prompt before the person writes. */
     prefillPromptAsContext?: true;
     reviewHandover?: NewSessionDraft['reviewHandover'];
+    recordAssociation?: NewSessionDraft['recordAssociation'];
     /** Device-local pending Composer requests, retained with the draft across restart. */
     attachmentSeeds?: readonly NewSessionComposerAttachmentSeedV1[];
     /** Host-admitted media references and text, never plugin-authored seed data. */
@@ -327,6 +328,7 @@ export function seedNewSessionDraftV1(input: Readonly<{
         draft: {
             ...draft,
             ...(input.reviewHandover ? { reviewHandover: input.reviewHandover } : {}),
+            recordAssociation: input.recordAssociation,
             // The face the composer resolves, so its first autosave changes nothing.
             ...(draft.initialSessionFacts ? { initialSessionFacts: withNewBotDraftFaceSeed(draft.initialSessionFacts, draftId) } : {}),
             openedSetup: {

@@ -200,6 +200,7 @@ export interface NewSessionDraft {
     instructionsDraft?: SessionInstructionsAuthoringDraft | null;
     /** Original admitted return destination, independent of editable execution placement. */
     reviewHandover?: NonNullable<import('@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2').SessionSpawnNewActionAuthoringInputV2['reviewHandover']>;
+    recordAssociation?: import('@happier-dev/protocol/sessions/listing/recordHistory').SessionRecordRefV1;
     authoringOrigin?: PluginUiNewSessionSeedOriginV1;
     /**
      * Host-created attachment requests waiting for the mounted Composer to

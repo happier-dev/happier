@@ -14,7 +14,6 @@ import { internalTaskAddressFromRefV1, TriageEntryRefV1Schema } from '@happier-d
 import { TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1 } from '@happier-dev/triage-protocol/v1';
 
 import { randomUUID } from '@/platform/randomUUID';
-import { storeTempData, type NewSessionData } from '@/utils/sessions/tempDataStore';
 import { t } from '@/text';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
@@ -24,7 +23,7 @@ import { admitComposerDraftItems, type AdmittedComposerDraftItems, type Composer
 import { writeNewSessionAttachmentDrafts } from './attachments/newSessionAttachmentDraftStore';
 import { resolveNewSessionDraftAttachmentFlowId } from './attachments/newSessionDraftAttachmentFlowId';
 import { includeSkillInNewSessionDraft } from './newSessionDraftSkill';
-import { readNewSessionDraftFromRepository, readNewSessionDraftProjectionFromRepository } from '@/components/sessions/composer/newSessionDraftRepositoryAdapter';
+import { bindNewSessionDraftRecord, readNewSessionDraftFromRepository, readNewSessionDraftProjectionFromRepository } from '@/components/sessions/composer/newSessionDraftRepositoryAdapter';
 import { listNewSessionDraftProjections } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 
 /**
@@ -133,7 +132,7 @@ export function seedAndOpenNewSession(params: Readonly<{
     /** The template release a first-party surface makes this Bot draft from; never part of the public seed. */
     botTemplate?: NewSessionDraftBotTemplateV1;
     workSuggestion?: NewSessionDraft['workSuggestion'];
-    /** Host-owned reference for Send, outside the public seed and the saved draft. */
+    /** Host-owned reference for Send, outside the public seed. */
     recordAssociation?: SessionRecordRefV1;
     reviewHandover?: NewSessionDraft['reviewHandover'];
     /** Host-owned prepared media, never plugin-authored seed data or a window event payload. */
@@ -194,11 +193,8 @@ export function seedAndOpenNewSession(params: Readonly<{
             ? { worktree: checkoutSettlement.worktree, placement: seed.placement }
             : {};
         try {
-            const dataId = params.recordAssociation && !params.reviewHandover ? storeTempData({
-                recordAssociation: { draftId, scope: params.scope, record: params.recordAssociation },
-            } satisfies NewSessionData) : null;
             params.navigateToNewSession({
-                dataId,
+                dataId: null,
                 draftId,
                 ...(worktree === undefined ? {} : { worktree }),
                 // Embedded entry points apply fallback placement only when the navigation entry has none.
@@ -206,7 +202,7 @@ export function seedAndOpenNewSession(params: Readonly<{
                     spawnServerId: placement.serverId, machineId: placement.machineId,
                 }),
             });
-            return { kind: 'opened', dataId, draftId };
+            return { kind: 'opened', dataId: null, draftId };
         } catch {
             // The durable draft remains owned by its identity. A later retry or a
             // remount can still recover the exact seed without a destructive
@@ -214,7 +210,11 @@ export function seedAndOpenNewSession(params: Readonly<{
             return { kind: 'unavailable', reason: 'navigation_unavailable' };
         }
     };
-    if (taskDraftId !== undefined || (params.reuseDraftId && readNewSessionDraftFromRepository({ scope: params.scope, draftId }))) return openDraft();
+    const recordAssociation = params.reviewHandover ? undefined : params.recordAssociation;
+    if (taskDraftId !== undefined || (params.reuseDraftId && readNewSessionDraftFromRepository({ scope: params.scope, draftId }))) {
+        if (recordAssociation) bindNewSessionDraftRecord({ scope: params.scope, draftId, record: recordAssociation });
+        return openDraft();
+    }
 
     // Only the mounted composer can resolve attachment contribution authority,
     // generation, presentation and the host-minted instance id. Their author
@@ -289,6 +289,7 @@ export function seedAndOpenNewSession(params: Readonly<{
         ...(params.configurationDraft ? { configurationDraft: params.configurationDraft } : {}),
         createDraftId: () => draftId,
         reviewHandover: params.reviewHandover,
+        recordAssociation,
         attachmentSeeds,
         ...(params.prefillPromptAsContext ? { prefillPromptAsContext: true } : {}),
         ...(params.browserTabAttachment ? { hostAttachments: [params.browserTabAttachment.chip] } : {}),

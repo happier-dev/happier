@@ -765,6 +765,7 @@ describe('multi-Home Session creation composition', () => {
         beforeMount?: () => Promise<void>;
         mountTemporaryController?: boolean;
         mountWorkflowComposer?: boolean;
+        currentRecord?: { recordRef: { kind: string; id: string }; recordScope: { serverId: string; accountId: string } };
         dockedHost?: import('../navigation/newSessionHost').NewSessionEmbeddedHost;
         launchHandOffRef?: React.MutableRefObject<(() => void) | null>;
         projectContext?: NonNullable<Parameters<typeof useNewSessionScreenModel>[0]>['projectContext'];
@@ -779,7 +780,13 @@ describe('multi-Home Session creation composition', () => {
         if (!credentials) throw new Error('Creation fixture has no active Home credentials');
         const { NewSessionEmbeddedHostProvider } = await import('../navigation/newSessionHost');
         const workflow = params.mountWorkflowComposer ? await import('./useNewSessionWorkflowStart') : null;
-        const Context = workflow ? await (await import('@/dev/testkit/harness/mountedCurrentUiContext')).createMountedCurrentUiContextWrapper() : React.Fragment;
+        const Context = workflow || params.currentRecord
+            ? await (await import('@/dev/testkit/harness/mountedCurrentUiContext')).createMountedCurrentUiContextWrapper() : React.Fragment;
+        const { usePublishCurrentUiContext } = await import('@/components/appShell/currentUiContext/CurrentUiContextProvider');
+        function ActiveRecord() {
+            usePublishCurrentUiContext(params.currentRecord ?? null);
+            return null;
+        }
         function useModel() {
             const model = useNewSessionScreenModel({
                 draftId: params.draftId ?? draftId, projectContext: params.projectContext, launchHandOffRef: params.launchHandOffRef,
@@ -805,7 +812,7 @@ describe('multi-Home Session creation composition', () => {
         return await renderHook(useFixture, {
             wrapper: ({ children }) => (
                 <InjectedAuthProvider credentials={credentials}>
-                    <Context>{params.dockedHost
+                    <Context>{params.currentRecord ? <ActiveRecord /> : null}{params.dockedHost
                         ? <NewSessionEmbeddedHostProvider host={params.dockedHost}>{children}</NewSessionEmbeddedHostProvider>
                         : children}</Context>
                 </InjectedAuthProvider>
@@ -3222,6 +3229,61 @@ describe('multi-Home Session creation composition', () => {
                 expect(screen.findByTestId(`model-picker-overlay-option:${modelKey}`)).toBeNull();
             }
         } finally { await screen.unmount(); }
+    });
+
+    it('sends a listed Side Chat draft for its original record after reopening Sessions', async () => {
+        const coreHttp = await createDraftSurfaceCoreHttpBoundary();
+        sessionHttpBoundary = url => coreHttp(new URL(url).pathname);
+        ({ homeA, homeAScopeId, homeAToken } = await arrangeFocusedHomeA('reopen-pinned-draft', { applyConnectionManager: true }));
+        const scope = { serverId: homeAScopeId, accountId: 'account-a' };
+        const pinned = { kind: 'happier.social/scheduled-post', id: 'release' };
+        const active = { ...pinned, id: 'preview' };
+        const path = '/release/worktree';
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const { createPluginOpenSideChatHostApiHandler } = await import('@/components/plugins/surfaces/pluginOpenNewSessionHostApi');
+        const { deriveSessionRecordAssociationKeyV1 } = await import('@happier-dev/protocol/sessions/listing/recordHistory');
+        const { createAppShellAction } = await import('@/sync/ops/actions/appShellAction');
+        const drafts = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+        const { readNewSessionDraftProjectionFromRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
+        await arrangeProductionCreateBoundary({ activeServerId: homeAScopeId, targetServerId: homeAScopeId });
+        const pluginId = 'happier.social';
+        const contributionLocalId = 'social-posts-native';
+        const openDraft = vi.fn<NonNullable<ReturnType<typeof import('../../sideChat/SideChatProvider').useSideChat>>['openDraft']>(() => true);
+        const open = createPluginOpenSideChatHostApiHandler({
+            pluginId, contributionLocalId, accountLifetime: captureActiveServerAccountScopeLifetime()!,
+            isCurrent: () => true, readRecordRef: () => active,
+            sideChat: { serverId: scope.serverId, open: async () => ({ status: 'applied' }), openDraft, toggleSwitcher() {} },
+        });
+        expect(await open({ version: 1, method: 'openSideChat', requestId: 'reopen-pinned-draft',
+            surface: { pluginId, contributionId: contributionLocalId, surfaceId: 'social-posts',
+                placement: 'appSurface', platform: 'web', channel: 'internal', resourceScope: [], diagnostics: [] },
+            payload: { kind: 'seed', record: pinned, seed: { prompt: 'Check the release',
+                placement: { kind: 'exactTarget', serverId: scope.serverId, machineId: 'machine-b', directory: path },
+            } },
+        })).toBeNull();
+        const draftId = openDraft.mock.calls[0]?.[1].params?.draftId;
+        if (typeof draftId !== 'string' || !draftId) throw new Error('Expected the original Side Chat draft');
+        drafts.writeNewSessionDraft({ scope, draftId, materializationIntent: 'userEdit', patch: { text: 'Check the release details' } });
+        await drafts.flushSessionDraftLocally({ scope, address: { kind: 'newSession', draftId } });
+        drafts.resetSessionDraftRepositoryForTests();
+        expect(readNewSessionDraftProjectionFromRepository({ scope, draftId, listedOnly: true })?.draft.input)
+            .toBe('Check the release details');
+
+        const action = createAppShellAction();
+        await expect(action({ actionId: 'session.draft.open', input: { draftId }, context: { surface: 'ui', serverId: scope.serverId } }))
+            .resolves.toEqual({ status: 'opened', draftId });
+        const route = routeBoundary.push.mock.calls.at(-1)?.[0] as { params: Record<string, string> };
+        routeBoundary.params = route.params;
+        const hook = await renderProductionCreateCaller({ activeServerId: scope.serverId, targetServerId: scope.serverId,
+            draftId, currentRecord: { recordRef: active, recordScope: scope } });
+        try {
+            await act(async () => { await readProductionCreateAction(hook.getCurrent())(); });
+            expect(sessionSpawnCalls()).toHaveLength(1);
+            expect(sessionSpawnCalls()[0]?.input).toMatchObject({
+                initialInput: { text: 'Check the release details' },
+                recordAssociationKey: deriveSessionRecordAssociationKeyV1({ accountId: scope.accountId, record: pinned }),
+            });
+        } finally { await hook.unmount(); }
     });
 
     it('opens a stored draft after reload with its text in the first editor and appends a typed key once', async () => {

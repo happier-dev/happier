@@ -25,7 +25,6 @@ import {
     writeNewSessionDraft,
 } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 
-import { peekTempData, type NewSessionData } from '@/utils/sessions/tempDataStore';
 import { t } from '@/text';
 import { readPluginNewSessionSeedV1, seedAndOpenNewSession } from './newSessionSeedComposer';
 import { clearAllNewSessionAttachmentDrafts, readNewSessionAttachmentDrafts } from './attachments/newSessionAttachmentDraftStore';
@@ -218,10 +217,8 @@ describe('seedAndOpenNewSession', () => {
         expect(readNewSessionDraftFromRepository({ scope, draftId })?.input).toBe('Keep my edited instructions.');
         expect(listNewSessionDraftProjections(scope).map(draft => draft.draftId)).not.toContain(otherDraftId);
         if (result.kind !== 'opened') throw new Error('Expected the existing Task draft to reopen');
-        expect(handoff.navigateToNewSession).toHaveBeenLastCalledWith({ dataId: result.dataId, draftId });
-        expect(result.dataId && peekTempData<NewSessionData>(result.dataId)).toMatchObject({
-            recordAssociation: { draftId, scope, record },
-        });
+        expect(handoff.navigateToNewSession).toHaveBeenLastCalledWith({ dataId: null, draftId });
+        expect(readNewSessionDraftFromRepository({ scope, draftId })?.recordAssociation).toEqual(record);
     });
 
     it('keeps caller-authored text in its own draft and skips discarded Task drafts', () => {

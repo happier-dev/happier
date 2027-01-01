@@ -28,11 +28,12 @@ export async function openSideChatSeed<Outcome extends { kind: string }>(input: 
     const draftId = recordRef ? uuidv5(serverAccountScopedResourceKey(scope, 'happier.side-chat-seed.v1',
         input.sourceId, recordRef.kind, recordRef.id, stableJsonStringify(input.seed)), uuidv5.URL) : undefined;
     if (draftId) {
-        const { readNewSessionDraftProjectionFromRepository } = await import('../composer/newSessionDraftRepositoryAdapter');
+        const { bindNewSessionDraftRecord, readNewSessionDraftProjectionFromRepository } = await import('../composer/newSessionDraftRepositoryAdapter');
         if (!input.isCurrent()) return { kind: 'stale', reason: 'host_retired' };
         if (input.signal?.aborted) return { kind: 'unavailable', reason: 'aborted' };
         const draft = readNewSessionDraftProjectionFromRepository({ scope, draftId, listedOnly: true })?.draft;
         if (draft) {
+            if (recordRef && !draft.recordAssociation) bindNewSessionDraftRecord({ scope, draftId, record: recordRef });
             if (sideChat.resumeDraft?.(scope, draftId)) return input.resumed(draftId);
             const params = { draftId, draftServerId: scope.serverId, draftAccountId: scope.accountId,
                 ...(draft.selectedMachineId && draft.selectedPath ? {
@@ -45,6 +46,7 @@ export async function openSideChatSeed<Outcome extends { kind: string }>(input: 
     let accepted = false;
     const result = await input.openSeed({
         ...(draftId ? { createDraftId: () => draftId } : {}),
+        ...(recordRef ? { recordAssociation: recordRef } : {}),
         navigateToNewSession: entry => {
             accepted = sideChat.openDraft(scope, { params: buildNewSessionSeedRoute(entry, scope).params, recordRef, onCreated });
         },

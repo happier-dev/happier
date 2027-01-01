@@ -34,8 +34,6 @@ import type { AuthoredAgentChoiceV1 } from '@happier-dev/protocol/sessions/autho
 import type { LeveledSettingChoicesV1 } from '@happier-dev/protocol/teams/leveledSettingChoicesV1';
 import type { SessionInstructionsAuthoringDraft } from '@/sync/domains/state/sessionInstructionsDraft';
 import type { ManagedMachineSelectionDraft } from '@/sync/domains/state/newSessionManagedMachineDraft';
-import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import type { SessionRecordRefV1 } from '@happier-dev/protocol/sessions/listing/recordHistory';
 
 export interface TempDataEntry {
     data: any;
@@ -47,8 +45,6 @@ export type NewSessionPluginSeedHandoffV1 = Readonly<{
 }>;
 
 export interface NewSessionData {
-    /** First-party authoring presentation carried through this composer’s Send. */
-    recordAssociation?: Readonly<{ scope: ServerAccountScope; draftId: string; record: SessionRecordRefV1 }>;
     sessionName?: string;
     initialSessionFacts?: SessionIdentityAdditions;
     memoryEnabled?: boolean;

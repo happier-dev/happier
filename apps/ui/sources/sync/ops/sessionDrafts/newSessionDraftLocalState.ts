@@ -1,3 +1,4 @@
+import { SessionRecordRefV1Schema } from '@happier-dev/protocol/sessions/listing/recordHistory';
 import { ReviewTaskHandoverBindingV1Schema } from '@happier-dev/protocol/reviews/reviewRoundAddressV1';
 import type {
     NewSessionComposerAttachmentSeedV1,
@@ -35,6 +36,7 @@ export type NewSessionDraftLocalState = Readonly<Pick<NewSessionDraft,
     | 'teamCredentialBindings'
     | 'composerAttachmentSeeds'
     | 'reviewHandover'
+    | 'recordAssociation'
     | 'authoringOrigin'
     | 'actionDefault'
     | 'postCreateAction'
@@ -94,6 +96,9 @@ export function buildNewSessionDraftLocalState(draft: NewSessionDraft): NewSessi
         ...(draft.taskComposer === true ? { taskComposer: true } : {}),
         ...(draft.reviewHandover === undefined ? {} : {
             reviewHandover: ReviewTaskHandoverBindingV1Schema.parse(draft.reviewHandover),
+        }),
+        ...(draft.recordAssociation === undefined ? {} : {
+            recordAssociation: SessionRecordRefV1Schema.parse(draft.recordAssociation),
         }),
         ...(draft.authoringOrigin === undefined ? {} : {
             authoringOrigin: PluginUiNewSessionSeedOriginV1Schema.parse(draft.authoringOrigin),
