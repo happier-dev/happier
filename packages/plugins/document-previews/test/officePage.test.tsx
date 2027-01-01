@@ -1861,6 +1861,44 @@ it('shows Undo at work from the press until the restored edition is drawn', asyn
     await settle(() => expect(find('office-change-card')).toBeNull());
 });
 
+it('keeps the word about the picture before on the card until the restored deck is drawn', async () => {
+    const page = await setup();
+    page.options.watchFile = undefined;
+    page.action.mockResolvedValueOnce({ kind: 'review', state: 'prepared', previousPictureMayRemain: true, change });
+    await page.mount();
+    await settle(() => expect(page.view()).toMatchObject({ review: { state: 'prepared' }, previousPictureMayRemain: true }));
+    const drawn = Promise.withResolvers<void>();
+    page.action.mockResolvedValueOnce({ kind: 'undone', change });
+    await page.changeFile();
+    page.open.mockImplementationOnce(() => drawn.promise);
+    let undo!: Promise<void>;
+    act(() => { undo = page.view().undo(); });
+    await settle(() => expect(page.open).toHaveBeenCalledTimes(2));
+    expect(page.view()).toMatchObject({ review: { busy: 'undo' }, previousPictureMayRemain: true });
+    await act(async () => { drawn.resolve(); await undo; });
+    expect(page.view().review).toBeNull();
+    expect(page.view().previousPictureMayRemain).toBeUndefined();
+});
+
+it('says that the picture before may remain only together with the card of a changed deck', async () => {
+    const page = await setup();
+    page.options.file = { ...file, format: 'pptx' };
+    page.action.mockResolvedValueOnce({ kind: 'no_review' });
+    await page.mount();
+    await settle(() => expect(page.view().viewer.status).toBe('ready'));
+    const drawn = Promise.withResolvers<void>();
+    page.open.mockImplementationOnce(() => drawn.promise);
+    const asked = page.action.mock.calls.length;
+    page.action.mockResolvedValueOnce({ kind: 'review', state: 'prepared', previousPictureMayRemain: true, change });
+    await page.changeFile();
+    await settle(() => expect(page.action.mock.calls.length).toBeGreaterThan(asked));
+    await act(async () => { await new Promise(done => setTimeout(done)); });
+    // The slide from before still stands there.
+    expect(page.view()).toMatchObject({ review: null, previousPictureMayRemain: undefined });
+    await act(async () => { drawn.resolve(); });
+    await settle(() => expect(page.view()).toMatchObject({ review: { state: 'prepared' }, previousPictureMayRemain: true }));
+});
+
 it('says that the change is undone only once the restored letter is drawn, also while other words wait unsaved', async () => {
     const page = await setup('text');
     page.options.file = { ...file, format: 'docx' };

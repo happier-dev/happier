@@ -137,7 +137,7 @@ export function useOfficeDocument({ host, file, container, loadAdapter, makeTrac
         let dirty = false;
         let computerAway = false;
         let actionPending: ReviewOperation | null = null;
-        /** The answered change of an Undo: its card stays until the words from before are drawn. */
+        /** The answered change of an Undo: its card stays as it is until the words from before are drawn. */
         let undoing: Review | null = null;
         /** The version on which a kept file's change was undone, while the restored one is still on its way from the Home. */
         let awaitsRestored: string | null = null;
@@ -176,11 +176,6 @@ export function useOfficeDocument({ host, file, container, loadAdapter, makeTrac
                 (archive, signal) => previewOffice(file.format, archive, signal), signal)).catch(() => null);
         }
 
-        function publishPictureNotice(notice: true | undefined) {
-            previousPictureMayRemain = notice;
-            publish({ previousPictureMayRemain });
-        }
-
         function adoptTypedEdition(edition: { bytes: Uint8Array; revision: string; ref: OpenableContentRef }, savedFrom?: string) {
             const sha256 = computeSha256HexDigest(edition.bytes);
             if (savedFrom === undefined || savedFrom !== revision) previousPictureMayRemain = undefined;
@@ -203,7 +198,7 @@ export function useOfficeDocument({ host, file, container, loadAdapter, makeTrac
             review = next?.state === 'could_not_check' && !changeId && !next.refusal ? null : next;
             // "The paragraph is new" waits until the new one is drawn; a card that stands already stays.
             if (view.viewer.status === 'ready' && view.viewer.opening && !view.review && next?.state === 'prepared' && !next.busy) return;
-            publish({ review: review ?? undoing });
+            publish({ review: review ?? undoing, ...undoing ? {} : { previousPictureMayRemain } });
             const change = next?.state === 'prepared' ? next.change : undefined;
             const gone = file.format === 'docx' && change?.notices.includes('earlier_version_gone');
             const place = next && change?.changes[next.index]?.place;
@@ -261,7 +256,7 @@ export function useOfficeDocument({ host, file, container, loadAdapter, makeTrac
                     && lostWorkspaceConnection(result.code))) return;
                 publish({ trackedCopy: !artifact && 'trackedCopy' in result ? result.trackedCopy ?? null : null });
                 if (result.kind === 'no_review' || result.kind === 'review' && result.state !== 'could_not_check') {
-                    publishPictureNotice(result.previousPictureMayRemain);
+                    previousPictureMayRemain = result.previousPictureMayRemain;
                 }
                 if (result.kind === 'no_review') {
                     publish({ settledEarlierVersionGone: result.notices?.includes('earlier_version_gone') === true });
@@ -384,7 +379,7 @@ export function useOfficeDocument({ host, file, container, loadAdapter, makeTrac
                 content: { status: 'ready', revision: result.revision, sha256, preview },
                 viewer: file.format !== 'xlsx' && view.viewer.status === 'ready' ? { status: 'ready', opening: true } : { status: 'loading' },
                 selection: null, remarks: null, remarksPlaceless: false, missingFonts: [], fontSubstitutions: [], typing: null, trackedCopy: null,
-                previousPictureMayRemain,
+                ...undoing ? {} : { previousPictureMayRemain },
             });
             await Promise.all([startViewer(result), inspectReview(requested ?? undefined)]);
             if (awaitsRestored !== null) endOperation();
@@ -395,7 +390,7 @@ export function useOfficeDocument({ host, file, container, loadAdapter, makeTrac
             actionPending = null;
             undoing = null;
             if (review?.busy) showReview({ ...review, busy: null });
-            else publish({ review });
+            else publish({ review, previousPictureMayRemain });
         }
 
         /** The edition the viewer didn't open, kept for "Try again". */
@@ -513,9 +508,12 @@ export function useOfficeDocument({ host, file, container, loadAdapter, makeTrac
                     }
                     if (result.kind === 'undone') {
                         previousPictureMayRemain = undefined;
-                        publish({ trackedCopy: null, previousPictureMayRemain });
+                        publish({ trackedCopy: null });
                     }
-                    if (result.kind === 'kept') publishPictureNotice(result.previousPictureMayRemain);
+                    if (result.kind === 'kept') {
+                        previousPictureMayRemain = result.previousPictureMayRemain;
+                        publish({ previousPictureMayRemain });
+                    }
                     if (result.kind !== 'kept') await refresh();
                     awaitsRestored = result.kind === 'undone' && file.source?.kind === 'artifact' && watchFile !== undefined && revision === pressedOn ? revision ?? null : null;
                 } catch (error) {
