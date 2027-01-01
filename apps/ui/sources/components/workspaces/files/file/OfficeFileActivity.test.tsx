@@ -237,7 +237,7 @@ it('says at the file why the change she approved was not made, until she puts it
     try { expect(later.findByTestId('office-file-refused')).toBeNull(); } finally { await later.unmount(); }
 });
 
-it('says that she is waited for when the question is about another file, and leads to it', async () => {
+it('says nothing at the file about a question that concerns another one, and leaves that to the capsule', async () => {
     const ask = async (asked: string, version: number) => {
         const request = TargetActionApprovalRequestV1Schema.parse({
             v: 1, kind: 'plugin_target_action', status: 'open', createdAtMs: 5, updatedAtMs: 5,
@@ -259,13 +259,13 @@ it('says that she is waited for when the question is about another file, and lea
     try {
         await vi.waitFor(() => expect(screen.findByTestId('office-file-activity-bar')).not.toBeNull());
         await ask('decks/six.pptx', 1);
-        await vi.waitFor(() => expect(screen.findByTestId('office-file-waiting')).not.toBeNull());
-        await screen.pressByTestIdAsync('office-file-waiting-open');
-        expect(String(vi.mocked(useRouter().push).mock.lastCall?.[0])).toContain(`/session/${fixture.session.id}`);
-        expect(new URLSearchParams(String(vi.mocked(useRouter().push).mock.lastCall?.[0]).split('?')[1]).get('mobileSurface')).toBe('chat');
-        // A question about this file has its card in the composer under it.
+        await vi.waitFor(() => expect(screen.findByTestId('office-file-activity-bar')).toBeNull());
+        expect(screen.findByTestId('office-file-waiting')).toBeNull();
+        expect(screen.findByTestId('phone-ask-working-capsule')).not.toBeNull();
+        // A question about this file has its card in the composer under it, so nothing says it twice.
         await ask(path, 2);
-        await vi.waitFor(() => expect(screen.findByTestId('office-file-waiting')).toBeNull());
+        await vi.waitFor(() => expect(screen.findByTestId('phone-ask-working-capsule')).toBeNull());
+        expect(screen.findByTestId('office-file-waiting')).toBeNull();
     } finally { await screen.unmount(); }
 });
 

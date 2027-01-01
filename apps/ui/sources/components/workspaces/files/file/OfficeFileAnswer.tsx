@@ -60,8 +60,8 @@ type AnswerFacts = Readonly<{
  * What the Agent said when its turn about the open file ended without changing the file (lab 16, "if macros"):
  * one plain line at the file, so a phone reader needn't look for the reason in the chat. It is kept with the
  * page, never stored: the next turn, a changed file or the person puts it away, and a file opened later starts without it.
- * While the Agent waits for her, the same line says that instead, unless the composer under the file holds the question;
- * a question about another file stands there and not here.
+ * While the Agent waits for her, the same line says that instead, unless the composer under the file holds the question.
+ * A question about another file stands there, and nothing about it here.
  * When what she approved here could not be done, the line says why; the chat keeps its own card.
  */
 export function useOfficeFileAnswer({ sessionId, serverId, accountServerId, path, activeTurnId, asks, docked, enabled, edition }: Readonly<{
@@ -128,7 +128,7 @@ export function useOfficeFileAnswer({ sessionId, serverId, accountServerId, path
     const [asked, followRequest] = React.useState<Readonly<{ id: string; path: string }> | null>(null);
     React.useEffect(() => { if (openRequestId && asks === 'here') followRequest({ id: openRequestId, path }); }, [asks, openRequestId, path]);
     const canAnswer = useStorage(state => {
-        const session = enabled && (asks === 'elsewhere' || (asks === 'here' && !docked)) ? selectHomeQualifiedSession(state, sessionId, serverId, accountServerId) : null;
+        const session = enabled && asks === 'here' && !docked ? selectHomeQualifiedSession(state, sessionId, serverId, accountServerId) : null;
         return session !== null && session !== undefined && hasSessionAgentInputAccess(session);
     }, { sessions: [sessionId] });
     const failed = !openRequestId && asked?.path === path ? composerApprovals.find(({ artifact, approval }) =>
@@ -144,7 +144,9 @@ export function useOfficeFileAnswer({ sessionId, serverId, accountServerId, path
             }).get(question) ?? null : null;
             router.pushRetainingCurrent(location ? buildPermissionToolCallRoute({ sessionId, serverId, location }) as Href : conversation);
         }} /> });
-    if (canAnswer && (asks === 'elsewhere' || !facts)) return waits(null);
+    // "Waiting for you" under this file would say something untrue about it; the question stands at its own.
+    if (asks === 'elsewhere') return NOTHING;
+    if (canAnswer && !facts) return waits(null);
     if (facts && (facts.asks || openApproval)) {
         const shownBelow = docked && facts.composerShowsAsk && (!openApproval || openRequestId !== null);
         if (shownBelow || !facts.canAnswer) return NOTHING;

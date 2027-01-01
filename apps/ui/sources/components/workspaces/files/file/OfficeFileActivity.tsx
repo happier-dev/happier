@@ -85,7 +85,7 @@ export function OfficeFileActivity({ scope, sessionId, path, active, edition, ch
     const answer = useOfficeFileAnswer({ sessionId, serverId: scope.serverId, accountServerId: binding?.scope.serverId, path,
         activeTurnId: place ? activity?.turnId ?? null : null, asks, docked, enabled: !chatBeside, edition });
     // The question stands in the composer docked under the file, or the file's own line says that it waits; else the capsule has to.
-    useReportPageTellsTurn(active && phone && (answer.waiting || (place !== null && (status !== null || docked))));
+    useReportPageTellsTurn(active && phone && asks !== 'elsewhere' && (answer.waiting || (place !== null && (status !== null || docked))));
     // The line at the foot stands on the tab bar; the page above it then has nothing left to clear.
     return <FloatingChromeClearedFrame style={styles.page} enabled={phone && status !== null}>
         {children(status ? <View style={styles.fact} testID="office-file-activity-header">
