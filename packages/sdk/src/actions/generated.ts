@@ -962,6 +962,7 @@ export const MUTATING_PUBLIC_ACTION_IDS: ReadonlySet<PublicActionId> = new Set([
   "session.permission.remote.grants.revoke",
   "session.permission.respond",
   "session.permission_mode.set",
+  "session.plan.offer",
   "session.public_link.create",
   "session.public_link.remove",
   "session.read_state.set",
@@ -4044,6 +4045,9 @@ export type GeneratedActions = Readonly<{
     }> ;
     readonly permissionMode: Readonly<{
       readonly set: (input: PublicActionInputById["session.permission_mode.set"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"session.permission_mode.set">>;
+    }> ;
+    readonly plan: Readonly<{
+      readonly offer: (input: PublicActionInputById["session.plan.offer"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"session.plan.offer">>;
     }> ;
     readonly publicLink: Readonly<{
       readonly create: (input: PublicActionInputById["session.public_link.create"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"session.public_link.create">>;
@@ -7903,6 +7907,9 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
         },
         permissionMode: {
           set: (input: PublicActionInputById["session.permission_mode.set"], options?: ActionExecutionOptions) => execute("session.permission_mode.set", input, options),
+        },
+        plan: {
+          offer: (input: PublicActionInputById["session.plan.offer"], options?: ActionExecutionOptions) => execute("session.plan.offer", input, options),
         },
         publicLink: {
           create: (input: PublicActionInputById["session.public_link.create"], options?: ActionExecutionOptions) => execute("session.public_link.create", input, options),

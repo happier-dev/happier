@@ -523,7 +523,7 @@ export const ACTION_SPEC_FAMILY_IDS: readonly (readonly string[])[] = [
   ["follow.preferences.get", "follow.preferences.set", "follow.list", "follow.preview", "session.delivery.mute.set", "session.delivery.mute.remove", "session.delivery.mute.list"],
   ["session.read_state.set", "session.usageLimit.waitResume.enable", "session.usageLimit.waitResume.cancel", "session.usageLimit.checkNow", "session.usageLimit.consumeResetCredit"],
   ["session.vendor_plugin_catalog.list", "session.skill_catalog.list", "session.history.get", "session.input.result.get", "session.transcript.get", "session.events.get", "session.wait.idle"],
-  ["session.permission.respond", "session.approval_reviewer.set", "session.attention.set", "session.permission.remote.pending.list", "session.permission.remote.respond", "session.user_action.remote.answer", "session.permission.remote.grants.list", "session.permission.remote.grants.revoke", "session.needs_you.raise", "session.user_action.answer", "session.control.switch", "session.mode.set", "session.config_option.set", "session.connected_services_auth.set", "session.target.primary.set", "session.target.tracked.set"],
+  ["session.permission.respond", "session.approval_reviewer.set", "session.attention.set", "session.permission.remote.pending.list", "session.permission.remote.respond", "session.user_action.remote.answer", "session.permission.remote.grants.list", "session.permission.remote.grants.revoke", "session.plan.offer", "session.needs_you.raise", "session.user_action.answer", "session.control.switch", "session.mode.set", "session.config_option.set", "session.connected_services_auth.set", "session.target.primary.set", "session.target.tracked.set"],
   ["session.list", "session.activity.get", "session.messages.recent.get"],
   ["ui.voice_global.reset", "pet.import", "pet.delete", "ui.pet.choose", "ui.voice_agent.teleport", "ui.current_context.read", "account.home_continuation.invoke", "ui.current_context.command.invoke", "ui.current_context.reveal"],
   ["memory.search", "search.settings.get", "search.settings.set", "memory.status", "memory.clear_index", "search.conversations", "memory.get_window", "memory.ensure_up_to_date"],
@@ -1986,6 +1986,7 @@ export const ACTION_SPEC_MCP_TOOL_BINDINGS: readonly (readonly [name: string, id
   ["session_attention_set", "session.attention.set"],
   ["session_permission_remote_grants_list", "session.permission.remote.grants.list"],
   ["session_permission_remote_grants_revoke", "session.permission.remote.grants.revoke"],
+  ["session_plan_offer", "session.plan.offer"],
   ["session_needs_you_raise", "session.needs_you.raise"],
   ["session_user_action_answer", "session.user_action.answer"],
   ["session_control_switch", "session.control.switch"],
@@ -2088,8 +2089,8 @@ export const ACTION_SPEC_MCP_TOOL_BINDINGS: readonly (readonly [name: string, id
 
 /** Default direct candidates only. Runtime settings and admission still apply. */
 export const ACTION_SPEC_DEFAULT_DIRECT_TOOL_IDS = {
-  agent: ["tools.search","tools.describe","tools.call","action.spec.search","action.spec.get","session.tasks.set","session.needs_you.raise"],
-  mcp: ["tools.search","tools.describe","tools.call","action.spec.search","action.spec.get","projects.list","machines.list","session.message.send","session.status.get","session.tasks.set","session.transcript.get","session.wait.idle","session.needs_you.raise","session.list","session.activity.get","approval.request.list","approval.request.decide"],
+  agent: ["tools.search","tools.describe","tools.call","action.spec.search","action.spec.get","session.tasks.set","session.plan.offer","session.needs_you.raise"],
+  mcp: ["tools.search","tools.describe","tools.call","action.spec.search","action.spec.get","projects.list","machines.list","session.message.send","session.status.get","session.tasks.set","session.transcript.get","session.wait.idle","session.plan.offer","session.needs_you.raise","session.list","session.activity.get","approval.request.list","approval.request.decide"],
 } as const;
 
 /** Registered Action input optionsSourceId values, available without evaluating Action families. */

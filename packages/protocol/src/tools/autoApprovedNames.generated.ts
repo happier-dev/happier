@@ -624,6 +624,7 @@ export const autoApprovedNames: readonly string[] = Object.freeze([
   "session_permission_mode_set",
   "session_permission_remote_grants_list",
   "session_permission_remote_grants_revoke",
+  "session_plan_offer",
   "session_presentation_apply",
   "session_public_link_get",
   "session_read_state_set",
