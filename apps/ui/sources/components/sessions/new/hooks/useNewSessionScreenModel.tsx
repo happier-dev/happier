@@ -5410,6 +5410,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         if (botWithdrawalRef.current) return false;
         botWithdrawalRef.current = true;
         try {
+            if (start?.resendRequired === 'account_encryption_changed') await templateDraft.refreshRelease();
             const removed = await preparedBot.withdraw(start);
             if (removed) releasePreparedBotAttempt();
             return removed;

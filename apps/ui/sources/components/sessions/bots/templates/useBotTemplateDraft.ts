@@ -271,9 +271,16 @@ export function useBotTemplateDraft({ address: openedAddress, draftId, scope, se
         const overrideInstructions = instructions !== undefined && (saved !== undefined
             || instructions !== readRoleInlineInstructionsV1(preview.release.content.startsAs.role.instructions));
         const { initialInput: _privateFirstInput, ...creationWithoutMessage } = creation;
+        // Storage conversion advances the header without changing the released body.
+        const revision = address.revision && preview.revision
+            && preview.release.version === address.version
+            && sameStrictJsonValue(preview.source, address.source)
+            && preview.revision.bodyVersion === address.revision.bodyVersion
+            && preview.revision.headerVersion > address.revision.headerVersion
+            ? preview.revision : address.revision;
         const actionInput = {
             source: address.source, expectedVersion: address.version,
-            ...(address.revision ? { expectedRevision: address.revision } : {}),
+            ...(revision ? { expectedRevision: revision } : {}),
             creation: projectSessionSpawnNewActionAuthoringInputV2(preparedFirstInput ? creationWithoutMessage : creation),
             ...(personWillSendFirstInput ? { personWillSendFirstInput } : {}),
             ...(leaveRequiredNeedsOpen ? { leaveRequiredNeedsOpen } : {}),
@@ -350,7 +357,7 @@ export function useBotTemplateDraft({ address: openedAddress, draftId, scope, se
         },
     } : undefined;
     return {
-        model, requestSend,
+        model, requestSend, refreshRelease: reload,
         startsWhenOn: preparedTargetDecision === true,
         readOfflinePreparation: offlineTarget !== null && preparedTargetDecision !== false ? readOfflinePreparation : undefined,
         requiredSoftware: content?.needs.software.filter(need => need.requirement === 'required'),

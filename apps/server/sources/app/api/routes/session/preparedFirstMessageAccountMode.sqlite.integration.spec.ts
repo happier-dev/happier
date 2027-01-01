@@ -4,6 +4,12 @@ import {
     AccountEncryptionMigrateSuccessResponseSchema,
     type AccountEncryptionMigrateUnsignedRequest,
 } from '@happier-dev/protocol/account/encryptionMigrate';
+import { deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { BotTemplateReleaseV1Schema, projectBotTemplateArtifactHeaderV1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { projectVerifiedOtherResourceRecipientV1, sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
@@ -95,6 +101,44 @@ describe('Account mode conversion with a waiting first message', () => {
                 ownerMetadata, material: { type: 'legacy', secret: owner.recoverySecret, contentRoot }, randomBytes,
             }),
         };
+        const release = BotTemplateReleaseV1Schema.parse({
+            v: 1, version: '1.0.0', releasedAtMs: 1, changelog: '',
+            content: {
+                v: 1, identity: { name: 'Build helper', description: 'Read the build output' },
+                startsAs: {
+                    preset: LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'build-preset', name: 'Build',
+                        createdAt: 1, updatedAt: 1 }),
+                    role: { name: 'Build', instructions: roleInstructionsFromTextV1('Read build output.'),
+                        runsAs: { kind: 'session' }, workspaceWrites: 'deny', secondOpinion: 'off', enabled: true },
+                    skills: [],
+                },
+                memoryRules: [], needs: { software: [], connectedAccounts: [], mcpServers: [] },
+            },
+        });
+        const edition = { v: 1, state: 'released', release } as const;
+        const header = projectBotTemplateArtifactHeaderV1(edition);
+        const body = { body: JSON.stringify(edition) };
+        const artifactKey = randomBytes(32);
+        const { encryptedDataKey } = await sealAccountRecipientDataKey({
+            purpose: 'artifact', dataKey: artifactKey, randomBytes,
+            recipient: { kind: 'other', recipient: projectVerifiedOtherResourceRecipientV1(owner.enrollment.binding) },
+        });
+        const artifactContent = {
+            plain: { dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+                header: encodePlainArtifactStoredContent(header), body: encodePlainArtifactStoredContent(body) },
+            e2ee: { dataEncryptionKey: encryptedDataKey, header: encodeBase64(encrypt(artifactKey, 'dataKey', header)),
+                body: encodeBase64(encrypt(artifactKey, 'dataKey', body)) },
+        };
+        const initialArtifact = artifactContent[fromMode];
+        const artifact = await db.artifact.create({ data: {
+            id: randomUUID(), accountId: owner.id, kind: deriveArtifactStoredKindV1({ kind: 'bot_template.v1' }),
+            dataEncryptionKey: Buffer.from(initialArtifact.dataEncryptionKey, 'base64'),
+            header: Buffer.from(initialArtifact.header, 'base64'), body: Buffer.from(initialArtifact.body, 'base64'),
+            headerVersion: 1, bodyVersion: 1, bodyWrittenBy: owner.id,
+        } });
+        const readArtifactRevision = () => db.artifact.findUniqueOrThrow({ where: { id: artifact.id },
+            select: { headerVersion: true, bodyVersion: true } });
+
         const creationKey = randomUUID();
         const sessionId = randomUUID();
         const sessionKey = randomBytes(32);
@@ -160,7 +204,12 @@ describe('Account mode conversion with a waiting first message', () => {
                 toMode, expectedAccountVersion: current.seq, expectedSettingsVersion: current.settingsVersion,
                 expectedSigningKeyFingerprint: signingKeyFingerprint, expectedContentKeyFingerprint: contentKeyFingerprint,
                 settingsContent: null, connectedServices: { action: 'assert_empty' }, automations: { action: 'assert_empty' },
-                todos: { action: 'assert_empty' }, artifacts: { action: 'assert_empty' }, reviewComments: { action: 'assert_empty' },
+                todos: { action: 'assert_empty' }, reviewComments: { action: 'assert_empty' },
+                artifacts: { action: 'migrate', items: [{
+                    artifactId: artifact.id, expectedHeaderVersion: 1, expectedBodyVersion: 1,
+                    expectedDataEncryptionKey: initialArtifact.dataEncryptionKey,
+                    ...artifactContent[toMode], blobs: [], revisions: [], recipientKeyEnvelopes: [],
+                }] },
                 sessionOrganization: { action: 'assert_empty' }, pets: { action: 'assert_empty' },
                 machines: { action: 'migrate', items: [{
                     machineId: machine.id, expectedDataEncryptionKey: serializeMachineKeyBasis(machine).dataEncryptionKey,
@@ -180,6 +229,7 @@ describe('Account mode conversion with a waiting first message', () => {
             expect(AccountEncryptionMigrateSuccessResponseSchema.parse(migrated.json())).toMatchObject({ success: true, mode: toMode });
             expect(await db.account.findUniqueOrThrow({ where: { id: owner.id }, select: { encryptionMode: true } }))
                 .toEqual({ encryptionMode: toMode });
+            expect(await readArtifactRevision()).toEqual({ headerVersion: 2, bodyVersion: 1 });
             const afterSwitch = await readReceipt();
             expect(afterSwitch.statusCode, afterSwitch.body).toBe(200);
             expect(afterSwitch.json()).toEqual({
@@ -187,6 +237,12 @@ describe('Account mode conversion with a waiting first message', () => {
             });
             const stored = await db.sessionPendingMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId, localId } } });
             expect(stored).toMatchObject({ status: 'discarded', content, authorAccountId: owner.id, requesterBootstrap: null });
+            const withdrawn = await app.inject({
+                method: 'POST', url: `${pendingPath}/${encodeURIComponent(localId)}/withdraw`, headers, payload: {},
+            });
+            expect(withdrawn.statusCode, withdrawn.body).toBe(200);
+            expect(withdrawn.json()).toMatchObject({ ok: true, outcome: 'removed' });
+            expect(await readArtifactRevision()).toEqual({ headerVersion: 2, bodyVersion: 1 });
             const released = await db.session.findUniqueOrThrow({ where: { id: sessionId } });
             expect(released).toMatchObject({ active: false, pendingActivationRequestId: null, pendingCount: 0 });
         }, { authentication: 'real' });

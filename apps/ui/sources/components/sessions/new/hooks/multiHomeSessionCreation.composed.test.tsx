@@ -4923,7 +4923,7 @@ describe('multi-Home Session creation composition', () => {
         } finally { await hook.unmount(); }
     });
 
-    it.each(['removed', 'read_delayed', 'read_failed', 'failed', 'already_delivered', 'delivery_unknown', 'opens', 'computer_unavailable', 'lost_acknowledgement', 'first_submit_rejected', 'send_before_prepared_read', 'send_before_prepared_read_unavailable'] as const)('hands off a prepared Bot first turn through the Home (%s)', async outcome => {
+    it.each(['removed', 'read_delayed', 'read_failed', 'failed', 'already_delivered', 'delivery_unknown', 'opens', 'computer_unavailable', 'lost_acknowledgement', 'first_submit_rejected', 'send_before_prepared_read', 'send_before_prepared_read_unavailable', 'resend_after_switch', 'resend_without_switch'] as const)('hands off a prepared Bot first turn through the Home (%s)', async outcome => {
         const { SESSION_LAUNCH_HEADER_V1 } = await import('@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1');
         const { BotTemplateReleaseV1Schema, projectBotTemplateArtifactHeaderV1 } = await import('@happier-dev/protocol/bots/templates/botTemplateV1');
         const { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } = await import('@happier-dev/protocol/profiles/v2/schema');
@@ -4961,11 +4961,12 @@ describe('multi-Home Session creation composition', () => {
                 memoryRules: [], needs: { software: [], connectedAccounts: [], mcpServers: [] } } });
         const artifact = { v: 1 as const, state: 'released' as const, release };
         const artifactId = 'released-build-template';
-        artifacts.replaceStoredRow({ id: artifactId, ownerAccountId: 'account-a', access: 'owner', publicAudience: 'none',
+        const releasedRow = { id: artifactId, ownerAccountId: 'account-a', access: 'owner', publicAudience: 'none',
             encryptionMode: 'plain', dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
             header: encodePlainArtifactStoredContent(projectBotTemplateArtifactHeaderV1(artifact)), headerVersion: 1,
             body: encodePlainArtifactStoredContent({ body: JSON.stringify(artifact) }), bodyVersion: 1,
-            seq: 1, createdAt: 1, updatedAt: 1 });
+            seq: 1, createdAt: 1, updatedAt: 1 } as const;
+        artifacts.replaceStoredRow(releasedRow);
         const presets = new Map<string, { id: string; revision: number; content: ReturnType<typeof ProfileRowMutationV1Schema.parse>['content'] }>();
         const withdrawal = createDeferred<void>();
         const initialRead = createDeferred<void>();
@@ -4974,10 +4975,12 @@ describe('multi-Home Session creation composition', () => {
         let preparedTargetReadStarted = false;
         let preparedTargetReadRecovered = false;
         const delaysRead = outcome === 'read_delayed' || outcome === 'read_failed';
-        const removes = outcome === 'removed' || outcome === 'read_delayed' || outcome === 'computer_unavailable';
+        const resends = outcome === 'resend_after_switch' || outcome === 'resend_without_switch';
+        const removes = outcome === 'removed' || outcome === 'read_delayed' || outcome === 'computer_unavailable' || resends;
         const delivered = outcome === 'already_delivered' || outcome === 'delivery_unknown';
         let pendingReads = 0;
         let admittedComputerUnavailable = false;
+        let accountModeChanged = false;
         const preparedBirths: string[] = [];
         const attemptedInputs: { sessionId: string; localId: string }[] = [];
         const replacementTurns: unknown[] = [];
@@ -5063,7 +5066,8 @@ describe('multi-Home Session creation composition', () => {
                 && pathname === `/v2/sessions/${preparedId}`) {
                 return Response.json({ error: 'Session not found' }, { status: 404 });
             }
-            if (pathname === `/v1/access-keys/${preparedId}/${oldMachine}`) {
+            if (pathname === `/v1/access-keys/${preparedId}/${oldMachine}`
+                || (resends && pathname === `/v1/access-keys/${replacementId}/${oldMachine}`)) {
                 if (init?.method !== 'POST') return Response.json({ accessKey: bound ? { data: 'bound-key' } : null });
                 bound = true;
                 return Response.json({ success: true, accessKey: { data: JSON.parse(String(init.body)).data } });
@@ -5077,12 +5081,21 @@ describe('multi-Home Session creation composition', () => {
                     return Response.json({ v: 1, result: { status: 'rejected', code: 'session_input_machine_binding_unavailable' } });
                 }
                 admitted.push(request);
+                if (resends && request.sessionId === replacementId) {
+                    const response = metadata.handle(new URL(`/v2/sessions/${replacementId}`, url));
+                    const { SessionCurrentProjectionRecordV1Schema } = await import('@happier-dev/protocol/sessions/listing/response');
+                    const session = SessionCurrentProjectionRecordV1Schema.parse((await response?.json())?.session);
+                    metadata.replaceSession(replacementId, { ...session, pendingCount: 1, pendingVersion: 1 });
+                }
                 if (outcome === 'lost_acknowledgement') {
                     admittedComputerUnavailable = true;
                     return new Response(null, { status: 502 });
                 }
                 return Response.json({ v: 1, result: { status: 'accepted', localId: request.localId },
                     ...(request.preparedFirstMessage ? { waiting: { machineId: request.targetMachineId } } : {}) });
+            }
+            if (resends && pathname === `/v1/sessions/${replacementId}/messages`) {
+                return Response.json({ messages: [], hasMore: false, nextBeforeSeq: null, nextAfterSeq: null });
             }
             if (pathname.startsWith(`/v2/sessions/${preparedId}/messages/by-local-id/`)) {
                 return Response.json({ error: 'Message not found' }, { status: 404 });
@@ -5099,6 +5112,8 @@ describe('multi-Home Session creation composition', () => {
                 if (withdrawalSettled && delivered) {
                     return Response.json({ pending: [], preparedFirstInput: true });
                 }
+                if (accountModeChanged) return Response.json({ pending: [], preparedFirstInput: true,
+                    preparedFirstResendRequired: 'account_encryption_changed' });
                 return Response.json({ pending: [], preparedFirstInput: true,
                     ...(admittedComputerUnavailable ? { preparedFirstResendRequired: 'computer_unavailable' } : { waiting: { machineId: oldMachine } }) });
             }
@@ -5118,6 +5133,14 @@ describe('multi-Home Session creation composition', () => {
                 createdReplacement = true;
             }
             if (pathname === `/v2/sessions/${replacementId}/pending`) {
+                if (resends && (init?.method ?? 'GET') === 'GET') {
+                    const pending = admitted.filter(row => row.sessionId === replacementId).map(row => ({
+                        localId: row.localId, messageRole: 'user', content: row.content, requestedAction: row.requestedAction,
+                        status: 'queued', deliveryStatus: { status: 'queued' }, position: 0,
+                        createdAt: 1, updatedAt: 1, discardedAt: null, discardedReason: null, authorAccountId: 'account-a', accountActor: null,
+                    }));
+                    return Response.json({ pending, pendingVersion: 1 });
+                }
                 if (init?.method !== 'POST') return Response.json({ pending: [] });
                 const body = JSON.parse(String(init.body)) as { localId: string; content: unknown; requestedAction: unknown };
                 replacementTurns.push(body);
@@ -5145,7 +5168,8 @@ describe('multi-Home Session creation composition', () => {
             organizationPlacement: { folderId: null, tagIds: [] }, initialInput: { status: 'notRequested' } };
         writeNewSessionDraftToRepository({ scope, draftId, materializationIntent: 'seeded', draft: {
             input: firstText, sessionName: 'Build helper', botTemplate: { source: { kind: 'artifact', serverId: scope.serverId, artifactId },
-                version: release.version }, initialSessionFacts: { bot: { kind: 'bot' }, createdAsBot: true },
+                version: release.version, ...(resends ? { revision: { headerVersion: 1, bodyVersion: 1 } } : {}) },
+            initialSessionFacts: { bot: { kind: 'bot' }, createdAsBot: true },
             selectedMachineId: oldMachine, selectedPath: null, directoryKind: 'managed', targetServerId: scope.serverId,
             selectedProfileId: null, selectedSecretId: null, agentType: 'codex', backendTarget: { kind: 'backend', backendId: 'codex' },
             permissionMode: 'default', acpSessionModeId: null, updatedAt: 1,
@@ -5266,8 +5290,17 @@ describe('multi-Home Session creation composition', () => {
                     return;
                 }
             }
+            if (outcome === 'resend_after_switch') {
+                const { invalidateAccountEncryptionModeCache } = await import('@/sync/api/account/apiAccountEncryptionMode');
+                // The Home's conversion advances only the release Artifact's header revision.
+                artifacts.replaceStoredRow({ ...releasedRow, headerVersion: 2, seq: 2 });
+                accountModeChanged = true;
+                await act(async () => { invalidateAccountEncryptionModeCache({ serverId: scope.serverId }); });
+                await vi.waitFor(() => expect(readStart()?.resendRequired?.reason).toBe('account_encryption_changed'));
+            }
             await vi.waitFor(() => expect(readStart()?.computers.find(({ key }) => key === newMachine)).toBeDefined());
-            await screen.pressByTestIdAsync(outcome === 'delivery_unknown' ? 'bot-draft-start-withdraw' : `bot-draft-start-use-${newMachine}`);
+            await screen.pressByTestIdAsync(outcome === 'delivery_unknown' || resends
+                ? 'bot-draft-start-withdraw' : `bot-draft-start-use-${newMachine}`);
             if (delaysRead) {
                 expect(withdrawRequests).toEqual([]);
                 await act(async () => { initialRead.resolve(); });
@@ -5288,6 +5321,38 @@ describe('multi-Home Session creation composition', () => {
             const readsBeforeWithdrawal = pendingReads;
             const withdrawnAttemptId = readDraft()?.launchUserAttemptId;
             await act(async () => { withdrawal.resolve(); });
+            if (resends) {
+                await vi.waitFor(() => expect(readDraft()?.launchUserAttemptId).toBeUndefined());
+                expect(composerText(screen.root.findByType(AgentInput))).toBe(firstText);
+                await vi.waitFor(() => expect(screen.root.findByType(AgentInput).props.isSendDisabled).not.toBe(true));
+                await screen.pressByTestIdAsync('new-session-composer-send');
+                await vi.waitFor(() => expect(admitted.length === 2 || screen.findByTestId('new-session-start-failure-details')).toBeTruthy());
+                if (screen.findByTestId('new-session-start-failure-details')) {
+                    await screen.pressByTestIdAsync('new-session-start-failure-details');
+                    expect(modalBoundary.alert.mock.calls).toEqual([]);
+                }
+                expect(admitted).toMatchObject([
+                    { sessionId: preparedId, content: first!.content },
+                    { sessionId: replacementId, content: first!.content },
+                ]);
+                expect(preparedBirths).toHaveLength(2);
+                expect(receiver.requests).toHaveLength(0);
+
+                const { storage } = await import('@/sync/domains/state/storageStore');
+                const { sync } = await import('@/sync/sync');
+                const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+                const accountLifetime = captureActiveServerAccountScopeLifetime();
+                if (!accountLifetime) throw new Error('Expected the reopened Home Account');
+                await act(async () => {
+                    await sync.fetchPendingMessages(replacementId, scope, undefined, {
+                        reason: 'session_open', accountLifetime, invalidateSnapshot: true,
+                    });
+                });
+                expect(storage.getState().sessionPending[replacementId]?.messages).toMatchObject([
+                    { localId: admitted[1]!.localId, text: firstText },
+                ]);
+                return;
+            }
             if (removes) {
                 if (outcome === 'computer_unavailable') {
                     await vi.waitFor(() => expect(readDraft()).toMatchObject({
