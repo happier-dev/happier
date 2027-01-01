@@ -465,6 +465,26 @@ trim_kept() {
 
 memory_gb() { awk -v name="$1:" '$1 == name { print int($2 / 1048576) }' /proc/meminfo 2>/dev/null; }
 
+# What a run usually takes, in GB. Seldom it is more, and that is what the emergency memory is for.
+usual_memory() { if [ "$1" = small ]; then echo 3; else echo 7; fi; } # size
+
+# How many GB the runs of a size that started in the last minutes will still take: what they usually need less what they
+# have by now. A small run shows most of it within a minute, a large one within three. Without this 35 runs that came within
+# six minutes on 1 January 2027 each saw the same free memory, and 50 GB were gone.
+still_to_come() { # slice size minutes
+  local runs taken all
+  runs=$(find "$HOME/.happier-stack/run/places" -maxdepth 1 -name "$2-*.list" -mmin "-$3" 2>/dev/null | wc -l)
+  all=$((runs * $(usual_memory "$2"))); [ "$all" -gt 0 ] || { echo 0; return; }
+  taken=$(find "$1" -maxdepth 1 -name 'hstack-run-*.scope' -mmin "-$3" -printf '%p/memory.max\n%p/memory.stat\n' 2>/dev/null \
+    | xargs awk -v size="$2" -v most="$(usual_memory "$2")" '# memory.max, then memory.stat of each run
+      function add() { if (mine) sum += own < most ? own : most; own = 0 }
+      FILENAME ~ /max$/ { add(); mine = (size == "small") == ($1 <= 8589934592); next }
+      $1 == "anon" || $1 == "shmem" { own += $2 / 1073741824 }
+      END { add(); print int(sum) }' 2>/dev/null)
+  [ "${taken:-0}" -lt "$all" ] || taken=$all
+  echo $((all - ${taken:-0}))
+}
+
 # Sets memory to the GB a run can get now, and what to the words for it. All runs share a slice. Where that has a limit
 # of its own, it can be full while the host has memory left, and the system then kills a process of any run in it.
 free_memory() { # GB-that-stay-free
@@ -472,10 +492,8 @@ free_memory() { # GB-that-stay-free
   slice=/sys/fs/cgroup/user.slice/user-$(id -u).slice/user@$(id -u).service/happier.slice/happier-jobs.slice
   memory=$(memory_gb MemAvailable) what='of memory free'
   if [ "${1:-0}" -gt 0 ]; then
-    # A small run takes about 3 GB, of whatever kind, and three quarters of it within a minute: until then it counts with 3.
-    # On 1 January 2027 35 came within six minutes, each saw the same free memory, and 50 GB were gone.
-    local young; young=$(find "$HOME/.happier-stack/run/places" -maxdepth 1 -name 'small-*.list' -mmin -1 2>/dev/null | wc -l)
-    memory=$((${memory:-0} - $1 - 3 * young)) what="$what beyond the $1 that stay free and 3 for each small run that just started"
+    memory=$((${memory:-0} - $1 - $(still_to_come "$slice" small 1) - $(still_to_come "$slice" large 3)))
+    what="$what beyond the $1 that stay free and what the runs that just started will still take"
   fi
   # The limit less what is used, but files and lists that the system gives up when memory gets short count as free.
   left=$(awk '$1 == "max" { exit } NF == 1 { left += seen++ ? -$1 : $1 }
@@ -506,19 +524,6 @@ free_here() { # size places
   echo "$free"
 }
 
-# How many more large runs may start now. One takes about 7 GB, seldom more than 10, but only after three minutes; until
-# then it counts with 10, and with the 3 GB it writes to the disk. Ten that came within three minutes on 31 December 2026 were all let in by the free memory they
-# saw, and the load went to 635. The list of files of a run that was let in says when; it is made anew for its command.
-starts_left() {
-  local left=$((${memory:-0} / 10)) disk=$((($(free_disk_mb "$HOME") / 1000 - needed_disk) / 3)) young
-  [ "$disk" -ge "$left" ] || left=$disk
-  young=$(find "$HOME/.happier-stack/run/places" -maxdepth 1 -name 'large-*.list' -mmin -3 | wc -l)
-  # A small computer never has that much; on a big one it means that the runs there have taken it: on 1 January 2027 one more
-  # started with 2 GB left for it, and the computer stood still for a minute.
-  [ "$left" -ge 1 ] || [ "$(emergency_memory)" -gt 0 ] || left=1
-  echo $((left - young))
-}
-
 # Says what this worker lacks of what a run needs: docker, browsers that start with their sandbox, a type of computer.
 lacks() {
   case "$1" in *",$(uname -m)") ;; *,*) echo "its type is $(uname -m), needs ${1##*,}"; return ;; esac
@@ -543,10 +548,8 @@ probe_worker() { # caller size needs places allow-self
   if [ "${memory:-0}" -le 0 ]; then echo "$memory GB $what"; return; fi
   free=$(free_here "$2" "${4:-$(default_places)}")
   [ "$free" -gt 0 ] || { echo "all ${4:-$(default_places)} places for $2 runs are taken"; return; }
-  if [ "$2" = large ]; then
-    left=$(starts_left); [ "$left" -gt 0 ] || { echo 'too little memory or disk for one more large run beside those that just started'; return; }
-    [ "$free" -le "$left" ] || free=$left
-  fi
+  # Those who come at once all see each other, and too many would all go away again.
+  left=$((memory / $(usual_memory "$2") + 1)); [ "$free" -le "$left" ] || free=$left
   echo "$memory $free"
 }
 
@@ -584,7 +587,7 @@ serve() { # checkout-id folder size places needs command...
       # First the mark, then the look: of those that come in the same moment, each sees the others.
       list=$base/places/$place.list; rm -rf "$list"; [ -z "$taken" ] || mkdir "$list"
       # Here it counts itself.
-      [ -z "$taken" ] || if [ "$size" = small ]; then free_memory "$(emergency_memory)"; [ "${memory:-1}" -gt -3 ]; else [ "$(starts_left)" -ge 0 ]; fi || { rmdir "$list"; taken=''; }
+      [ -z "$taken" ] || { free_memory "$(emergency_memory)"; [ "${memory:-1}" -gt "-$(usual_memory "$size")" ]; } || { rmdir "$list"; taken=''; }
       break
     done
   fi
@@ -851,7 +854,7 @@ run_there() {
   # In a sandbox that keeps .git read-only a run would wait for ever: every worker looked full.
   [ -w "$answers" ] || { say "cannot write into $answers, where runs wait for a worker; start this outside the sandbox that forbids it"; exit 73; }
   id=${id##*/}-$(printf %s "$(hostname):$id" | cksum | cut -d' ' -f1)
-  functions=$(declare -p needed_disk test_files elsewhere; declare -f say discard tidy made_files end_programs after_me end_run link_modules lock writes_sources kept_files free_disk_mb trim_cache trim_kept memory_gb free_memory emergency_memory default_places free_here starts_left lacks cpu_room probe_worker name_tests run_scoped build_native serve)
+  functions=$(declare -p needed_disk test_files elsewhere; declare -f say discard tidy made_files end_programs after_me end_run link_modules lock writes_sources kept_files free_disk_mb trim_cache trim_kept memory_gb usual_memory still_to_come free_memory emergency_memory default_places free_here lacks cpu_room probe_worker name_tests run_scoped build_native serve)
   # Runs that wait for the same thing go in the order they came. Each holds a lock on its mark, so one that was killed counts no more.
   turn=
   if [ -z "$target" ]; then
