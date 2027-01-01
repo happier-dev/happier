@@ -1744,12 +1744,11 @@ describe('core e2e: packed SDK external Actions use one authenticated daemon exe
     delete daemonEnv.HAPPY_E2E_FAKE_CLAUDE_LOG;
     delete daemonEnv.HAPPY_E2E_FAKE_CLAUDE_INVOCATION_ID;
     delete daemonEnv.HAPPY_E2E_FAKE_CLAUDE_SESSION_ID;
-    if (sdkCandidateTarballPath || sourceRetryOnly) {
-      // Configure the fake Agent before any external consumer can start it.
-      // Configure the daemon's test fixture once so both public origins can run it.
-      daemonEnv.HAPPIER_CLAUDE_PATH = fakeClaudePath;
-      if (!daemonDefaultClaude) daemonEnv.HAPPIER_E2E_FAKE_CLAUDE_LOG = fakeClaudeLogPath;
-    }
+    // Configure the fake Agent before any external consumer can start it.
+    // Configure the daemon's test fixture once so both public origins can run it, and so can a Run:
+    // the environment a caller gives a Session at spawn does not reach the Runs in that Session.
+    daemonEnv.HAPPIER_CLAUDE_PATH = fakeClaudePath;
+    if (!daemonDefaultClaude) daemonEnv.HAPPIER_E2E_FAKE_CLAUDE_LOG = fakeClaudeLogPath;
     // startTestDaemon owns launch-spec cleanup from invocation onward, including startup failure.
     pendingDaemonLaunchSpec = null;
     daemon = await startTestDaemon({
