@@ -746,7 +746,7 @@ it.each([
     );
 });
 
-it.each(['exact', 'attached machine wildcard', 'project-scoped', 'pressed restart', 'pressed restart without trigger'] as const)('seals only the selected %s Database trigger, its report key and the starter’s public key for borrowed Service launch', async (selection) => {
+it.each(['reviewed start', 'project-scoped', 'pressed restart', 'pressed restart without trigger'] as const)('seals the requester’s matching Database triggers and keys for borrowed Service launch (%s)', async (selection) => {
     const pressedRestart = selection.startsWith('pressed restart');
     const withoutTrigger = selection === 'pressed restart without trigger';
     const { DATABASE_FINDING_EVENT_REF, DATABASE_FINDING_SOURCE_CONTRACT_VERSION, databaseFindingEventSourceInstanceId } =
@@ -792,11 +792,12 @@ it.each(['exact', 'attached machine wildcard', 'project-scoped', 'pressed restar
         declaration: { workspaceRefId: workspace.workspaceId, selection: selectionRef } };
     const reviewedEffect = { kind: 'projectService' };
     const reviewedEffectDigest = 'a'.repeat(64);
+    const databaseMembers = ['DATABASE_URL', 'SECOND_DATABASE_URL'];
     const review = LocalServiceStartApprovalReviewV1Schema.parse({
         request, target: localWorkspace, reviewedEffect, reviewedEffectDigest,
         setup: { required: false, project: { serverId: workspace.serverId, projectId: 'project-1' },
             reviewedEffect, reviewedEffectDigest },
-        databaseMembers: ['DATABASE_URL'],
+        databaseMembers,
     });
     const sourceScope = { serverId: workspace.serverId, machineId: workspace.machineId };
     const target = { kind: 'worktree' as const, workspace, projectKey: 'project-1', accountId: starter.accountId,
@@ -806,53 +807,90 @@ it.each(['exact', 'attached machine wildcard', 'project-scoped', 'pressed restar
         ...target, source: { ...target.source, variable: 'OTHER_DATABASE_URL' },
     });
     const sourceSelectorId = AutomationSourceSelectorIdV1Schema.parse('22222222-2222-4222-8222-222222222222');
-    const triggerRows = [subject, otherSubject].map((selected, index) => {
+    const firstPageId = 'editor-automation';
+    const secondPageId = 'wildcard-and-attached-automation';
+    const peerId = 'peer-automation';
+    const triggers = [
+        { automationId: firstPageId, source: subject },
+        { automationId: firstPageId, source: otherSubject },
+        { automationId: firstPageId, source: subject, disabled: true },
+        { automationId: firstPageId, source: subject, disabledInDetail: true },
+        { automationId: secondPageId },
+        { automationId: secondPageId, source: subject },
+        { automationId: 'disabled-automation', source: subject },
+        { automationId: peerId, source: subject },
+    ].map(({ automationId, source, disabled, disabledInDetail }, index) => {
         const id = AutomationTriggerIdSchema.parse(`11111111-1111-4111-8111-11111111111${index}`);
         const revision = 2;
-        const envelopeBinding = { v: 1 as const, automationId: 'automation-1', triggerId: id, triggerRevision: revision,
+        const envelopeBinding = { v: 1 as const, automationId, triggerId: id, triggerRevision: revision,
             triggerKind: 'pluginEvent' as const, eventRef: DATABASE_FINDING_EVENT_REF, sourceSelectorId };
         const sourceConfig = { v: 1 as const, sourceScope,
-            ...(selection === 'attached machine wildcard' && index === 0 ? {} : { subject: selected }) };
+            ...(source === undefined ? {} : { subject: source }) };
         const sourceInstanceId = databaseFindingEventSourceInstanceId(sourceConfig);
-        const filter = index === 0 ? null : { v: 1 as const, all: [{ op: 'eq' as const, field: '/observation/kind',
-            value: index === 0 ? 'duplicate_work' : 'different-database-filter' }] };
+        const filter = source === undefined ? { v: 1 as const, all: [{ op: 'eq' as const, field: '/observation/kind',
+            value: 'duplicate_work' }] } : null;
         const triggerDefinitionEnvelope = sealAutomationTriggerDefinitionStoredEnvelopeV1({
             binding: envelopeBinding, mode: 'e2ee', material: { type: 'legacy', secret, contentRoot },
             writePolicy: PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE, randomBytes: getRandomBytes,
             definition: { v: 1, sourceInstanceId, sourceConfig, filter, displayLabel: 'Database', maximumObservationAgeMs: null },
         });
-        return { row: { id, revision, enabled: true, createdAt: 1, updatedAt: 1, kind: 'pluginEvent',
+        return { disabledInDetail, triggerDefinitionEnvelope: JSON.stringify(triggerDefinitionEnvelope),
+            row: { id, revision, enabled: !disabled, createdAt: 1, updatedAt: 1, kind: 'pluginEvent',
             eventRef: DATABASE_FINDING_EVENT_REF, sourceSelectorId, sourceContractVersion: DATABASE_FINDING_SOURCE_CONTRACT_VERSION,
             observation: { kind: 'checkpointedPull', watcher: { machineId: 'runner', machineInstallationId: 'runner-installation',
                 pluginId: DATABASE_FINDING_EVENT_REF.pluginId, materializationId: 'runner-workbench' } },
-            sourceStatus: null, sourceCatalogStatus: null, triggerDefinitionEnvelope: JSON.stringify(triggerDefinitionEnvelope) },
+            sourceStatus: null, sourceCatalogStatus: null },
             transferred: { binding: envelopeBinding, sourceInstanceId, filter, maximumObservationAgeMs: null,
                 reportKey: encodeBase64(deriveServiceDatabaseFindingReportKeyV1(contentRoot, {
                     triggerId: id, triggerRevision: revision, sourceInstanceId,
                 }), 'base64url') } };
     });
-    const definition = { id: 'automation-1', name: 'Database alerts', enabled: true, description: null,
-        targetType: 'existingSession', existingSessionId: 'session-1', templateVersion: 1, lastRunAt: null,
-        createdAt: 1, updatedAt: 1, assignments: [] };
-    const subjects: unknown[] = [];
+    const [editorExact, , , , editorWildcard, attached, , peer] = triggers;
+    const definition = (id: string, enabled = true) => ({
+        id, name: 'Database alerts', enabled, description: null, targetType: 'existingSession',
+        existingSessionId: 'session-1', templateVersion: 1, lastRunAt: null, createdAt: 1, updatedAt: 1, assignments: [],
+    });
+    const triggersFor = (id: string) => triggers.filter(item => item.transferred.binding.automationId === id);
+    const summary = (id: string, enabled = true) => ({ ...definition(id, enabled), triggers: triggersFor(id).map(item => item.row) });
+    const executionRecipe = { v: 1, templateVersion: 1, template: { t: 'encrypted', c: 'unused' },
+        triggerEvidence: null, target: { kind: 'existingSession', sessionId: 'session-1' } };
+    const listCursors: Array<string | null> = [];
+    const detailBatches: unknown[] = [];
+    const subjectQueries: unknown[] = [];
+    homes.answer(serverId, 'GET /v3/automations', { select: (_input, { url }) => {
+        const cursor = new URL(url).searchParams.get('cursor');
+        listCursors.push(cursor);
+        if (withoutTrigger) return { body: { automations: [], nextCursor: null } };
+        return cursor === 'next-page'
+            ? { body: { automations: [summary(secondPageId)], nextCursor: null } }
+            : { body: { automations: [summary(firstPageId), summary('disabled-automation', false), summary('manual-automation')],
+                nextCursor: 'next-page' } };
+    } });
     homes.answer(serverId, 'POST /v3/automations/query', { select: query => {
-        if (query && typeof query === 'object' && 'details' in query) {
-            expect(query).toMatchObject({ automationIds: ['automation-1'], details: true });
-            return { body: { automations: [{ ...definition, triggers: triggerRows.map(item => item.row),
-                executionRecipe: { v: 1, templateVersion: 1, template: { t: 'encrypted', c: 'unused' },
-                    triggerEvidence: null, target: { kind: 'existingSession', sessionId: 'session-1' } } }], nextCursor: null } };
+        if (query && typeof query === 'object' && 'details' in query && 'automationIds' in query) {
+            detailBatches.push(query.automationIds);
+            return { body: { automations: [firstPageId, secondPageId, 'disabled-automation', 'manual-automation', peerId]
+                .filter(id => Array.isArray(query.automationIds) && query.automationIds.includes(id))
+                .map(id => ({
+                    ...definition(id, id !== 'disabled-automation'), executionRecipe,
+                    triggers: triggersFor(id).map(({ row, triggerDefinitionEnvelope, disabledInDetail }) => ({
+                        ...row, enabled: row.enabled && !disabledInDetail, triggerDefinitionEnvelope,
+                    })),
+                })), nextCursor: null } };
         }
         const requestedSubject = query && typeof query === 'object' && 'subject' in query ? query.subject : undefined;
-        subjects.push(requestedSubject);
-        if (withoutTrigger || !requestedSubject || JSON.stringify(requestedSubject) !== JSON.stringify(subject)) {
+        subjectQueries.push(requestedSubject);
+        if (withoutTrigger || JSON.stringify(requestedSubject) !== JSON.stringify(subject)) {
             return { body: { automations: [], attached: [], skippedNotSharedCount: 0, nextCursor: null } };
         }
-        const attachment = { automationId: 'automation-1', triggerId: triggerRows[0].row.id,
-            workflowDefinitionId: null, revision: triggerRows[0].row.revision, enabled: true, relation: 'direct',
+        const attachment = (item: typeof attached, accountId: string) => ({
+            automationId: item.transferred.binding.automationId, triggerId: item.row.id,
+            workflowDefinitionId: null, revision: item.row.revision, enabled: true, relation: 'direct',
             summary: { kind: 'pluginEvent', eventRef: DATABASE_FINDING_EVENT_REF },
-            setUpBy: { accountId: starter.accountId, displayName: null } };
-        return { body: { automations: [], attached: [attachment, { ...attachment, automationId: 'peer-automation',
-            setUpBy: { accountId: 'peer-account', displayName: 'Peer' } }], skippedNotSharedCount: 0, nextCursor: null } };
+            setUpBy: { accountId, displayName: null },
+        });
+        return { body: { automations: [], attached: [attachment(attached, starter.accountId), attachment(peer, 'peer-account')],
+            skippedNotSharedCount: 0, nextCursor: null } };
     } });
     const route = { ...binding, actionId: pressedRestart ? LOCAL_SERVICE_RESTART_MANAGED_ACTION_ID_V1 : LOCAL_SERVICE_START_ACTION_ID_V1, requestId: 'start-borrowed-service',
         target: { kind: 'machine' as const, machineId: workspace.machineId } };
@@ -873,7 +911,7 @@ it.each(['exact', 'attached machine wildcard', 'project-scoped', 'pressed restar
                 ...(pressedRestart && { sourceClass: { kind: 'managed_service', managedServiceId: 'running-1' },
                     startedByAccountId: starter.accountId, serviceState: 'running' }),
                 declaration: request.declaration, title: 'app', confidence: 'high', state: 'available', actions: ['start'],
-                databaseFindingMembers: ['DATABASE_URL'] }] } };
+                databaseFindingMembers: databaseMembers }] } };
     };
     await executeOriginalAccountActionTransport({ account: starter, accountMode: 'e2ee', binding: route,
         input: pressedRestart ? { requestId: route.requestId, action: 'restart_managed', force: false,
@@ -882,14 +920,17 @@ it.each(['exact', 'attached machine wildcard', 'project-scoped', 'pressed restar
         machineCustody: { accountMode: 'e2ee', installationId, installationPublicKey: installation.publicKey,
             custodian, accessClass: 'full' },
     });
-    expect(subjects).toEqual([subject]);
     const envelope = ExternalActionRequestEnvelopeV2Schema.parse(offeredEnvelope);
     if (!sentRequest.sent?.requestKey) throw new Error('Expected the one-request key');
     const start = openExternalActionRequestV2({ envelope, binding: route, material: sentRequest.sent.requestKey,
         projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 });
     expect(start).toMatchObject({ serviceDatabaseFinding: {
-        publicKey: encodeBase64(await deriveAccountXWingDraft11PublicKey(contentRoot)), triggers: withoutTrigger ? [] : [triggerRows[0].transferred],
+        publicKey: encodeBase64(await deriveAccountXWingDraft11PublicKey(contentRoot)),
+        triggers: withoutTrigger ? [] : [editorExact.transferred, editorWildcard.transferred, attached.transferred],
     } });
+    expect(subjectQueries).toEqual([]);
+    expect(listCursors).toEqual(withoutTrigger ? [null] : [null, 'next-page']);
+    expect(detailBatches).toEqual(withoutTrigger ? [] : [[firstPageId], [secondPageId]]);
 });
 
 it('sends an ordinary sealed approval request without database finding material', async () => {
