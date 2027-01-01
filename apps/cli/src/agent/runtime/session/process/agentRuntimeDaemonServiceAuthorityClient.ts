@@ -1290,6 +1290,8 @@ async function dispatchAtAuthority(
   const isStatefulFollow = operation.kind === 'external_session.follow.open' || operation.kind === 'external_session.follow.next';
   const waitForAttachment = allowAttachmentWait && input.signal && !executionRunSnapshotId
     && (isTurnPreparation || isStatefulFollow
+      // The Agent starts after this: a question that wakes its Session waits for the next daemon and is asked once.
+      || operation.kind === 'plugin_services.prepare_v1'
       || (operation.kind === 'plugin_services.managed_provider.read_shared_gateway_access_v1' && !operation.outage));
   const continueAtReplacement = (replacement: AgentRuntimeDaemonServiceAuthorityDocumentV2) => {
     // The runner owns the accepted cursor and must issue a new open. Follow IDs

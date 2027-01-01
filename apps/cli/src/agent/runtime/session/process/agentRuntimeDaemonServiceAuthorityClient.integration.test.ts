@@ -2148,6 +2148,74 @@ describe('current Agent runtime daemon service authority client', () => {
     }
   });
 
+  it.each(['stopped', 'stopping'] as const)('prepares an Agent start once at the next daemon when its own is %s', async incumbentState => {
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-retained-start-'));
+    roots.push(happyHomeDir);
+    const authority = await createTestAuthority({ happyHomeDir, runner: {
+      pid: process.pid, processStartTimeMs: 23_346,
+      processCommandHash: hashProcessCommand('happier runner --existing-session session-1'),
+      snapshotIdentity: 'snapshot:runner-a',
+    } });
+    const prepared = vi.fn();
+    const asked = Promise.withResolvers<void>();
+    const startDaemon = async (ready: boolean) => {
+      const server = createServer(async (request, response) => {
+        const chunks: Buffer[] = [];
+        for await (const chunk of request) chunks.push(chunk);
+        const { operation } = JSON.parse(Buffer.concat(chunks).toString()) as { operation: { kind: string; requestId: string } };
+        if (!ready) {
+          response.writeHead(503).end(JSON.stringify({ errorCode: 'daemon_shutting_down' }));
+          asked.resolve();
+          return;
+        }
+        prepared(operation.kind, operation.requestId);
+        response.end(JSON.stringify({ ok: true, result: { kind: 'plugin_services.result_v1', requestId: operation.requestId,
+          value: encodeRunnerDaemonPluginServiceWireValueV1({ prepared: true }) } }));
+      });
+      server.listen(0, '127.0.0.1');
+      await once(server, 'listening');
+      const address = server.address();
+      if (!address || typeof address === 'string') throw new Error('Expected TCP listener');
+      return { port: address.port, close: () => new Promise<void>(resolve => {
+        server.closeAllConnections();
+        server.close(() => resolve());
+      }) };
+    };
+    const incumbent = await startDaemon(false);
+    const successor = await startDaemon(true);
+    const lifetime = new AbortController();
+    const daemonStateFile = join(happyHomeDir, 'daemon.state.json');
+    const previousDaemonStateFile = configuration.daemonStateFile;
+    const publishState = (httpPort: number) => writeJsonAtomicSync(daemonStateFile, {
+      pid: process.pid, httpPort, startedAt: Date.now(), startedWithCliVersion: 'fixture',
+    });
+    const connectionRefused = (message: unknown) => {
+      if ((message as { error?: { code?: string } }).error?.code === 'ECONNREFUSED') asked.resolve();
+    };
+    const diagnostics = channel('undici:request:error');
+    diagnostics.subscribe(connectionRefused);
+    Object.assign(configuration, { daemonStateFile });
+    try {
+      await publishAgentRuntimeDaemonServiceAuthority({ ...authority, httpPort: incumbent.port, capability: 'A'.repeat(43) });
+      publishState(incumbent.port);
+      if (incumbentState === 'stopped') await incumbent.close();
+      const pending = dispatchCurrentRunnerDaemonPluginService({ authority, signal: lifetime.signal,
+        operation: { kind: 'plugin_services.prepare_v1', requestId: 'agent-start', invocationId: 'invocation-1' } });
+      void pending.catch(() => undefined);
+      await asked.promise;
+      await publishAgentRuntimeDaemonServiceAuthority({ ...authority, httpPort: successor.port, capability: 'B'.repeat(43) });
+      publishState(successor.port);
+
+      await expect(pending).resolves.toEqual({ prepared: true });
+      expect(prepared.mock.calls).toEqual([['plugin_services.prepare_v1', 'agent-start']]);
+    } finally {
+      diagnostics.unsubscribe(connectionRefused);
+      lifetime.abort();
+      Object.assign(configuration, { daemonStateFile: previousDaemonStateFile });
+      await Promise.all([incumbent.close(), successor.close()]);
+    }
+  });
+
   it('classifies a daemon-settled post-dispatch custody 503 as outcome unknown and keeps a quiescing 503 a proven pre-dispatch miss', async () => {
     const happyHomeDir = await mkdtemp(
       join(tmpdir(), 'happier-agent-service-client-'),

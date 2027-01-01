@@ -52,6 +52,13 @@ export async function prepareDaemonBootstrapContext(
     const currentCredentials = persistedCredentials
         ? await renewStoredCredentialsForActiveHome({
             selectedCredentials: persistedCredentials, throwOnSignInRefusal: true,
+            // Renewed later, the sign-in would differ from the one this daemon started with: it would refuse
+            // Agent starts and replace itself under the first answers.
+            registerMachine: async ({ credentials, machineId }) => {
+                const api = await ApiClient.create(credentials);
+                await api.getOrCreateMachine({ machineId, publishInstallationKeySelfBinding: true,
+                    metadata: { ...params.initialMachineMetadata, host: await getPreferredHostName() } });
+            },
         }).catch((error: unknown) => {
             if (error instanceof StoredSignInRenewalRefused) throw error;
             return persistedCredentials;

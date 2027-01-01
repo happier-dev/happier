@@ -40,6 +40,7 @@ async function bootstrapRetainedTerminal(
   serverId: string,
   current: StoredCredentials,
   request: (path: string, init: RequestInit) => Promise<RefreshResponse | null>,
+  registerMachine?: RenewalOptions['registerMachine'],
 ): Promise<StoredCredentials | null> {
   const claims = decodeJwtPayload(current.token);
   const accountId = readAccountIdFromToken(current.token);
@@ -54,16 +55,27 @@ async function bootstrapRetainedTerminal(
 
   const path = ACCOUNT_MACHINE_REFRESH_BOOTSTRAP_HTTP_PATH_V1;
   const body = { legacyCredentialDigest: createHash('sha256').update(current.token).digest('base64url') };
-  const signed = signPluginInstallationPublisherHeader({ identity, machineId, path, body });
-  const response = await request(path, {
+  const ask = () => request(path, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${current.token}`,
-      [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: signed,
+      [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: signPluginInstallationPublisherHeader({ identity, machineId, path, body }),
     },
     body: JSON.stringify(body),
   });
+  let response = await ask();
+  if (response?.status === 401 && registerMachine) {
+    // The Home checks this request with a key that a computer from 0.2 only names when it registers.
+    try {
+      await registerMachine({ credentials: current, machineId });
+      response = await ask();
+    } catch (error) {
+      logger.warn('[AUTH] This computer could not register before its sign-in was renewed', {
+        error: error instanceof Error ? error.name : 'unknown',
+      });
+    }
+  }
   if (!response?.ok) {
     // Older Homes do not offer this mode. Keep their existing reconnect behavior.
     if (response?.status !== 404) logger.warn('[AUTH] Retained Machine credential bootstrap unavailable', { status: response?.status });
@@ -173,6 +185,8 @@ type RenewalOptions = Readonly<{
   timeoutMs?: number;
   throwOnSignInRefusal?: boolean;
   refusedBearer?: true;
+  /** Registers this computer's keys at the Home. Only the starting daemon supplies it. */
+  registerMachine?: (input: Readonly<{ credentials: StoredCredentials; machineId: string }>) => Promise<void>;
 }>;
 
 export async function renewStoredCredentialsForServerId(
@@ -226,7 +240,7 @@ export async function renewStoredProfileCredential(
           ? await response.json().catch(() => null) : null };
     }, input.signal).catch(() => null);
   if (!refreshCredential && !readAccountSignInIdFromToken(current.token)) {
-    return await bootstrapRetainedTerminal(serverId, current, readResponse);
+    return await bootstrapRetainedTerminal(serverId, current, readResponse, input.registerMachine);
   }
   if (!(input.refusedBearer && refreshCredential) && !storedSignInNeedsRenewal(current)) return current;
   const pending = refreshCredential && !input.refusedBearer ? readRefusedSignInRenewal(serverId, current) : undefined;
