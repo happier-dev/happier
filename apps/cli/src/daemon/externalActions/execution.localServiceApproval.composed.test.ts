@@ -189,6 +189,7 @@ it.each(['declared Service', 'owner with portable Home Start approval', 'guest d
   const otherRoot = join(h.f.directory, 'another-project');
   const guestFolder = { serverId, id: 'workspace', machineId: 'machine', rootPath, projectKey: 'project', createdAtMs: 1 };
   const otherFolder = { ...guestFolder, id: 'another-workspace', projectKey: 'another-project', rootPath: otherRoot };
+  const installationMlDsa65PublicKey = readInstallationMlDsa65PublicKey(h.f.installation);
   const keptStart = encryptedGuest ? await (async () => {
     const { installationId } = h.f.installation;
     const installationXWingPk = await readInstallationXWingPublicKey(h.f.installation);
@@ -264,7 +265,6 @@ it.each(['declared Service', 'owner with portable Home Start approval', 'guest d
       && args[1] && typeof args[1] === 'object') phases.push(args[1]);
   });
   let artifact: { id: string } & Record<string, unknown> | undefined;
-  const installationMlDsa65PublicKey = readInstallationMlDsa65PublicKey(h.f.installation);
   vi.mocked(axios.get).mockImplementation(async (...args) => {
     const url = new URL(String(args[0]));
     const path = url.pathname;
