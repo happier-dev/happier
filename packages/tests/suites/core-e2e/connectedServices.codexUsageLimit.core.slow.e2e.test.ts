@@ -184,12 +184,17 @@ it.each(usageLimitSentences)('continues a refused Codex %s turn on a free sign-i
   expect(await pool.readActive()).toBe(backup);
 
   if (plan === 'plus') {
-    for (const profileId of pool.members) refusals.set(profileId, () => accountLimit(message));
-    const exhausted = await pool.tell('Ask each connected sign-in once.');
-    await waitForApi(async () => exhausted().length >= 3 && (await pool.readIntents()).some(
+    // Use a fresh pool so an earlier refusal has not ruled out any of these sign-ins.
+    const exhaustedPool = await startPool('plus-exhaustion');
+    const resetsAtMs = Date.now() + 15 * 60_000;
+    for (const profileId of exhaustedPool.members) {
+      refusals.set(profileId, () => ({ ...accountLimit(message), resetsAtMs }));
+    }
+    const exhausted = await exhaustedPool.tell('Ask each connected sign-in once.');
+    await waitForApi(async () => exhausted().length >= 3 && (await exhaustedPool.readIntents()).some(
       intent => intent?.status === 'waiting' && ['awaiting_limit_reset', 'no_eligible_member', 'pool_used_up'].includes(String(intent.lastError)),
     ), { timeoutMs: 120_000, context: 'all three sign-ins refuse once and the original message waits' });
-    expect(exhausted().map(attempt => attempt.profileId).toSorted()).toEqual([...pool.members].toSorted());
+    expect(exhausted().map(attempt => attempt.profileId).toSorted()).toEqual([...exhaustedPool.members].toSorted());
   }
 });
 
@@ -323,7 +328,11 @@ it.each(['free', 'limited', 'past-old-reset'] as const)('continues before older 
   await send('Warm up before reaching the account limit.');
   await until('the initial Codex reply', async () => (await readSession()).latestTurnStatus === 'completed');
   const oldReset = Date.now() + (scenario === 'past-old-reset' ? 20_000 : 15 * 60_000);
-  refusals.set(account, () => ({ ...accountLimit('You’ve hit your usage limit.'), resetsAtMs: oldReset }));
+  const nextReset = oldReset + 15 * 60_000;
+  refusals.set(account, () => ({
+    ...accountLimit('You’ve hit your usage limit.'),
+    resetsAtMs: Date.now() < oldReset ? oldReset : nextReset,
+  }));
   await send(interrupted);
   await until('the refused account arms the Home wait', async () => (await readWait())?.status === 'armed');
   expect(await readWait()).toMatchObject({ status: 'armed', dueAtMs: oldReset });
@@ -331,9 +340,8 @@ it.each(['free', 'limited', 'past-old-reset'] as const)('continues before older 
   const queuedId = randomUUID();
   await send(queued, queuedId);
   expect(await readPending()).toEqual(expect.arrayContaining([expect.objectContaining({ localId: queuedId })]));
-  const replacementReset = oldReset + 15 * 60_000;
   if (scenario === 'limited') {
-    refusals.set(replacement, () => ({ ...accountLimit('You’ve hit your usage limit.'), resetsAtMs: replacementReset }));
+    refusals.set(replacement, () => ({ ...accountLimit('You’ve hit your usage limit.'), resetsAtMs: nextReset }));
   }
 
   const credentials = { token: fixture.terminalToken, encryption: { type: 'legacy' as const, secret: fixture.accountSecret } };
@@ -353,6 +361,7 @@ it.each(['free', 'limited', 'past-old-reset'] as const)('continues before older 
     await until('the old account receives the continuation after its reset', () =>
       attempts.filter(attempt => attempt.profileId === account).length >= 3);
     expect(Date.now()).toBeGreaterThanOrEqual(oldReset);
+    await until('the second refusal arms the next reset', async () => (await readWait())?.dueAtMs === nextReset);
     expect(await readPending()).toEqual(expect.arrayContaining([expect.objectContaining({ localId: queuedId })]));
   }
   const switched = await daemonControlPostJson({
@@ -370,8 +379,8 @@ it.each(['free', 'limited', 'past-old-reset'] as const)('continues before older 
     switch: switched.data, wait: await readWait(), latestTurn: (await readSession()).latestTurnStatus,
   })).toEqual(continuation);
   if (scenario === 'limited') {
-    await until('the new refusal arms a new reset', async () => (await readWait())?.dueAtMs === replacementReset);
-    expect(await readWait()).toMatchObject({ sessionId, status: 'armed', dueAtMs: replacementReset });
+    await until('the new refusal arms a new reset', async () => (await readWait())?.dueAtMs === nextReset);
+    expect(await readWait()).toMatchObject({ sessionId, status: 'armed', dueAtMs: nextReset });
     expect(replacementInputs(), JSON.stringify(replacementInputs().map(prompt => prompt.split('\n').at(-1)))).toEqual([continuation]);
     expect(await readPending()).toEqual(expect.arrayContaining([expect.objectContaining({ localId: queuedId })]));
     return;

@@ -437,7 +437,7 @@ describe('createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator', () =
         { name: '90 refusals for the depleted account', scope: 'account', meter: 'included', remaining: 0, reports: 90, move: true, burst: true },
         { name: 'the named allowance is absent', scope: 'account', meter: 'unread', remaining: 70, reports: 1, move: true },
         { name: 'the account reader is disabled', scope: 'account', meter: 'included', remaining: null, reports: 1, move: true },
-        { name: 'a transient account reading fails', scope: 'account', meter: 'included', remaining: null, reports: 1, move: false, transient: true },
+        { name: 'a transient account reading fails', scope: 'account', meter: 'included', remaining: null, reports: 1, move: true, transient: true },
         { name: 'organization limit without an allowance id', scope: 'organization', meter: null, remaining: 70, reports: 1, move: true },
         { name: 'workspace limit without an allowance id', scope: 'workspace', meter: null, remaining: 70, reports: 1, move: true },
         { name: 'old refusal from the former account', scope: 'account', meter: 'included', remaining: 70, reports: 1, move: false, former: true },
@@ -462,8 +462,6 @@ describe('createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator', () =
                     lastFailureProviderLimitId: 'included', lastObservedAtMs: refusalAt - 5, quotaExhaustedUntilMs: now + 60_000 },
             } : member),
         };
-        let recoveringAtMs = now;
-        let transient = 'transient' in test;
         const observe = (profileId: string, remaining: number, observedAtMs: number) => {
             const recordKey = { providerId: 'vendor', accountSubjectId: profileId, subjectKind: 'account' as const, quotaScope: 'account' as const };
             accountUsageStore.recordSnapshot({
@@ -519,13 +517,13 @@ describe('createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator', () =
             onApply: sessionId => { if (sessionId) applied.add(sessionId); },
             probeQuotaSnapshotsForGroup: async ({ profileIds }) => {
                 observedProfiles.push([...profileIds]);
-                if (transient) return { status: 'incomplete', reason: 'probe_unavailable',
+                if ('transient' in test) return { status: 'incomplete', reason: 'probe_unavailable',
                     requestedProfileCount: profileIds.length, completedProfileCount: 0 };
                 if (staleAuth) return { status: 'complete', requestedProfileCount: 1, completedProfileCount: 1,
                     credentialProof: { kind: 'rejected' } };
-                if (test.remaining === null && !('transient' in test)) return { status: 'complete',
+                if (test.remaining === null) return { status: 'complete',
                     requestedProfileCount: profileIds.length, completedProfileCount: profileIds.length };
-                for (const profileId of profileIds) observe(profileId, test.remaining ?? 70, now);
+                for (const profileId of profileIds) observe(profileId, test.remaining, now);
                 return { status: 'complete', requestedProfileCount: profileIds.length,
                     completedProfileCount: profileIds.length, readProfileCount: profileIds.length };
             },
@@ -555,7 +553,7 @@ describe('createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator', () =
                 },
             });
         const scheduler = new RuntimeAuthRecoveryScheduler({
-            nowMs: () => recoveringAtMs, recover: ({ sessionId, classification }) => recover(sessionId, classification, true),
+            nowMs: () => now, recover: ({ sessionId, classification }) => recover(sessionId, classification, true),
         });
         const controlToken = 'fixture-control-token';
         const app = createDaemonControlApp({
@@ -633,13 +631,7 @@ describe('createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator', () =
             }
         })();
         if ('transient' in test) {
-            const waiting = scheduler.read('session-0');
-            expect(waiting?.status).toBe('waiting');
-            expect(pool.activeConnectedAccountId).toBe('primary');
-            expect(pool.runtimeStateRevision).toBe(3);
-            transient = false;
-            recoveringAtMs = Math.max(now, waiting?.nextRetryAtMs ?? 0);
-            await scheduler.wake({ sessionId: 'session-0', reason: 'manual' });
+            expect(results).toMatchObject([{ status: 'switch_attempted', result: { status: 'switched', activeProfileId: 'backup' } }]);
         }
         scheduler.dispose();
         const memberState = (profileId: string) => pool.members.find(member =>
@@ -658,9 +650,9 @@ describe('createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator', () =
             primaryMarked: test.move,
             backupMarked: false,
             probes: former || staleAuth || test.scope === 'organization' || test.scope === 'workspace' ? []
-                : 'transient' in test ? [['primary'], ['primary']] : [['primary']],
+                : [['primary']],
         });
-        if (!test.move && !former && !staleAuth && test.scope !== 'unknown' && !('transient' in test)) {
+        if (!test.move && !former && !staleAuth && test.scope !== 'unknown') {
             expect(results).toHaveLength(test.reports);
             for (const result of results) expect(result).toMatchObject({
                 status: 'switch_attempted', result: { status: 'observed_generation', quotaRecovery: { quotaSnapshot: { capturedAtMs: now } } },

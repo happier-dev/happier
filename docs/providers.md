@@ -2648,8 +2648,10 @@ In that pipeline, a proactive `soft_threshold` switch requires fresh, non-exhaus
 quota above the configured threshold on the replacement while the current member
 remains usable. When admission excludes the current member, a replacement with
 fresh positive quota can restore admission even below that threshold. The quota
-precheck and switch pipeline use the same selector. Outside an incomplete probe,
-failure-driven usage-limit recovery still allows unknown quota evidence.
+precheck and switch pipeline use the same selector. In 0.3 development, initial
+recovery from an attributed account limit can select an eligible replacement with
+unknown quota. A current reading that shows room on the refused allowance keeps
+the current account. A spent or unavailable reading lets pool selection proceed.
 The daemon skips a precautionary switch for a Session while recovery is handling
 a refusal from that Session's current pool member. A later eligible quota
 reading may request the switch after recovery releases that attempt.
@@ -2781,9 +2783,10 @@ its dispatch admission checks. A distinct report can rearm a settled attempt,
 while replaying the identical settled report does not run it again.
 During recovery, provider-directed quota-probe backoff applies per member.
 Selection excludes only the deferred member and can use a proven alternative.
-If no alternative is usable, recovery waits until the earliest relevant provider
-boundary. After an incomplete recovery probe, the selector admits only members
-with fresh positive quota. An unproven sticky member cannot displace a proven
+If a selection probe finds no usable member, recovery waits until the earliest
+relevant provider boundary. The initial reading of a refused account can fail or
+be deferred while other pool members are still eligible. After an incomplete
+selection probe, the selector admits only members with fresh positive quota. An unproven sticky member cannot displace a proven
 replacement. When no member has that proof, classified, pre-turn and
 current-generation recovery use the existing retryable quota-proof wait.
 Requester retirement does not discard shared Account usage observations.

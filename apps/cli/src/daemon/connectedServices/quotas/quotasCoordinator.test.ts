@@ -1992,7 +1992,7 @@ it.each(['absolute', 'percentage-only', 'credit-percentage'] as const)('refreshe
   await expect(readFile(fixture.marker, 'utf8')).resolves.toBe('parked-member\nparked-member\n');
 });
 
-it.each([true, false])('checks a dated usage refusal during quota backoff (no reader: %s)', async withoutQuotaReader => {
+it.each(['no reader', 'backoff', 'provider failure', 'retry during backoff'] as const)('checks a dated usage refusal with %s', async scenario => {
   const now = 1_000_000;
   const service = { pluginId: 'example.no-usage-reader', localId: 'account' };
   const profiles = ['spent', 'spare'].map((accountId): QualifiedConnectedAccountProfileV4 => ({
@@ -2000,7 +2000,11 @@ it.each([true, false])('checks a dated usage refusal during quota backoff (no re
     credentialRevision: 'csr_abcdefghijklmnopqrstuv', configurationRevision: null, configurationReady: true,
     providerIdentity: { accountId: `provider-${accountId}` }, scopes: [],
   }));
-  const fixture = await createQualifiedQuotaRuntimeFixture(profiles[0]!, now, { profiles, ...(withoutQuotaReader ? { withoutQuotaReader: true } : {}) });
+  const fixture = await createQualifiedQuotaRuntimeFixture(profiles[0]!, now, {
+    profiles,
+    ...(scenario === 'no reader' ? { withoutQuotaReader: true } : {}),
+    ...(scenario === 'provider failure' ? { nativeFailure: { status: 503, quotaFetchErrorCode: 'provider_backoff' } } : {}),
+  });
   const quotas = createQuotaCoordinatorFixture({
     api: { getAccountEncryptionMode: async () => 'plain', getConnectedServiceQuotaSnapshotSealed: async () => null,
       getConnectedServiceCredentialSealed: async () => null } satisfies QuotaApi,
@@ -2020,10 +2024,11 @@ it.each([true, false])('checks a dated usage refusal during quota backoff (no re
     members: ['spent', 'spare'].map((profileId, priority) => ({ profileId, priority, createdAtMs: priority, enabled: true })),
     memberStatesByProfileId: new Map(['spent', 'spare'].map(id => [id, { credentialHealthStatus: 'connected' as const }])),
   };
-  const { nextAllowedAtMs } = quotas.recordQualifiedRequestAuthProviderBackoff({
+  const retrying = scenario === 'retry during backoff';
+  const backoff = scenario === 'backoff' || retrying ? quotas.recordQualifiedRequestAuthProviderBackoff({
     account: profiles[0]!.ref, groupId: 'team', groupGeneration: 1,
     limitCategory: 'rate_limit', quotaScope: 'account', retryAfterMs: null, resetAtMs: null, providerCode: null,
-  });
+  }) : null;
   const switcher = new ConnectedServiceAuthGroupSwitchCoordinator({
     leases: new InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry(), nowMs: () => now, loadState: async () => current,
     probeQuotaSnapshotsForGroup: input => quotas.probeGroupQuotaSnapshots(input),
@@ -2033,10 +2038,18 @@ it.each([true, false])('checks a dated usage refusal during quota backoff (no re
   const result = await switcher.switchAfterClassifiedFailure({
     serviceId, groupId: 'team', reason: 'usage_limit', observedProfileId: 'spent',
     quotaScope: 'account', refusalObservedAtMs: now - 1,
+    ...(retrying ? { allowCurrentProfileRetry: true } : {}),
   });
-  await expect(readFile(fixture.marker, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
-  if (!withoutQuotaReader) {
-    expect(result).toMatchObject({ status: 'quota_proof_unavailable', activeProfileId: 'spent', generation: 1, retryAtMs: nextAllowedAtMs });
+  if (scenario === 'provider failure') {
+    await expect(readFile(fixture.marker, 'utf8')).resolves.toBe('spent\n');
+  } else {
+    await expect(readFile(fixture.marker, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+  }
+  if (retrying) {
+    expect(backoff).not.toBeNull();
+    expect(result).toMatchObject({
+      status: 'quota_proof_unavailable', activeProfileId: 'spent', generation: 1, retryAtMs: backoff?.nextAllowedAtMs,
+    });
     return;
   }
   expect(result).toMatchObject({ status: 'switched', activeProfileId: 'spare', generation: 2 });

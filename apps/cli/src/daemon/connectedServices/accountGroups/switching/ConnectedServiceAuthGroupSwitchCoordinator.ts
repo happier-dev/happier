@@ -2090,8 +2090,12 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
                             || loaded.credentialRevision !== credentialRevision) {
                             return this.completeSupersededFailure(lease, input, loaded);
                         }
-                        const wait = resolveConnectedServiceAuthGroupQuotaProbeWait({ probeResult: probe || undefined,
-                            hasSelectedProfile: false, nowMs: this.deps.nowMs() });
+                        // On initial account refusal, this read can refute the limit. A missing
+                        // reading still lets selection consider other eligible accounts.
+                        const needsQuotaProof = refusedAccount !== profileId || input.allowCurrentProfileRetry === true;
+                        const wait = needsQuotaProof ? resolveConnectedServiceAuthGroupQuotaProbeWait({
+                            probeResult: probe || undefined, hasSelectedProfile: false, nowMs: this.deps.nowMs(),
+                        }) : null;
                         if (wait) {
                             const result = { status: 'quota_proof_unavailable' as const, activeProfileId: profileId, generation, ...wait };
                             lease.completeResult(result, loaded);
