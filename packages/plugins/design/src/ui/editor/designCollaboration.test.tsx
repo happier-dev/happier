@@ -313,6 +313,24 @@ describe('Design collaboration', () => {
         expect(writingToAgent ? onComment : onAskAgent).not.toHaveBeenCalled();
     });
 
+    it('names the Session\'s Agent under the note once its name is known', async () => {
+        const work = createPricingWork();
+        const frameId = 'pricing-page';
+        let named!: (name: string) => void;
+        const readTellAgentName = vi.fn(() => new Promise<string>(resolve => { named = resolve; }));
+        const editor = await mount({
+            work, chrome: 'studio', onComment: async () => ({ accepted: true }), onAskAgent: async () => ({ accepted: true }),
+            tellsThisSession: true, readTellAgentName,
+            initialFeedback: { frameId, layerId: layerIdByName(work, frameId, 'Start a Team'), audience: 'agent' },
+        });
+        onTestFinished(editor.unmount);
+        const note = () => editor.container.querySelector('.dce-thread')!.textContent;
+        expect(note()).toContain('Goes to this session');
+        await act(async () => named('Codex'));
+        expect(note()).toContain('Goes to Codex in this session');
+        expect(readTellAgentName).toHaveBeenCalledTimes(1);
+    });
+
     it.each(['reopens the same pin', 'loses edit access'] as const)('keeps the feedback route when the editor %s mid-draft', async scenario => {
         const work = createPricingWork();
         const frameId = 'pricing-page';

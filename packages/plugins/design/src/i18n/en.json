@@ -1195,6 +1195,7 @@
   "plugins.design.ui.everyoneWhoCanOpenThis": "Everyone who can open this design can read it. Agents following the discussion can see it.",
   "plugins.design.ui.opensASideChatAbout": "Opens a Side Chat about this thread. It doesn’t ask for a new design.",
   "plugins.design.ui.goesToThisSessionAnd": "Goes to this session and everyone it’s shared with. It doesn’t ask for a new design.",
+  "plugins.design.ui.goesToAgentInThisSession": "Goes to {agent} in this session and to everyone the session is shared with. It doesn’t ask for a new design.",
   "plugins.design.ui.opensADraftInA": "Opens a draft in a new Session. It doesn’t ask for a new design.",
   "plugins.design.ui.couldntSendIt": "Couldn’t send it.",
   "plugins.design.ui.yourNoteIsKept": "Your note is kept.",

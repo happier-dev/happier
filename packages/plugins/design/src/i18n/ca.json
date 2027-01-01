@@ -1195,6 +1195,7 @@
   "plugins.design.ui.everyoneWhoCanOpenThis": "Ho pot llegir tothom qui pugui obrir aquest disseny. Els agents que segueixen la discussió ho poden veure.",
   "plugins.design.ui.opensASideChatAbout": "Obre un Side Chat sobre aquest fil. No demana cap disseny nou.",
   "plugins.design.ui.goesToThisSessionAnd": "Va a aquesta sessió i a tothom amb qui està compartida. No demana cap disseny nou.",
+  "plugins.design.ui.goesToAgentInThisSession": "Va a {agent} en aquesta sessió i a tothom amb qui està compartida. No demana cap disseny nou.",
   "plugins.design.ui.opensADraftInA": "Obre un esborrany en una sessió nova. No demana cap disseny nou.",
   "plugins.design.ui.couldntSendIt": "No s’ha pogut enviar.",
   "plugins.design.ui.yourNoteIsKept": "La teva nota s’ha conservat.",

@@ -156,6 +156,7 @@ import {
   type DesignCommentThread,
   type DesignPresenceViewer,
   type DesignProposalReviewItem,
+  type ReadDesignTellAgentName,
 } from './designCollaboration.js';
 import {
   designFrameForLevel,
@@ -315,6 +316,7 @@ export type DesignCanvasEditorProps = Readonly<{
   onAskLinkReviewAgent?: DesignCanvasEditorProps['onAskAgent'];
   /** Telling the agent reaches the Session this design is open in, rather than a draft in a new one. */
   tellsThisSession?: boolean;
+  readTellAgentName?: ReadDesignTellAgentName | undefined;
   /** Agent edit proposals waiting for a person. */
   proposals?: readonly DesignProposalReviewItem[];
   initialProposalId?: string;
@@ -1897,7 +1899,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
         top: threadTop,
         maxHeight: `calc(100% - ${threadTop} - 8px)`,
       }}
-      {...(askThreadAgent ? { tell: { inSession: props.tellsThisSession === true } } : {})}
+      {...(askThreadAgent ? { tell: { inSession: props.tellsThisSession === true, readAgentName: props.readTellAgentName } } : {})}
       canComment={Boolean(commentOnThread)}
       expressionHost={props.expressionHost}
       itemEncryptionMode={props.commentItemEncryptionMode} accountEncryptionMode={props.commentAccountEncryptionMode}

@@ -1195,6 +1195,7 @@
   "plugins.design.ui.everyoneWhoCanOpenThis": "能開啟此設計的任何人都可以閱讀。關注該討論的代理也能看到。",
   "plugins.design.ui.opensASideChatAbout": "開啟關於此留言串的 Side Chat。不會要求新設計。",
   "plugins.design.ui.goesToThisSessionAnd": "傳送到此工作階段以及共用它的所有人。不會要求新設計。",
+  "plugins.design.ui.goesToAgentInThisSession": "傳送給此工作階段中的 {agent} 以及共用它的所有人。不會要求新設計。",
   "plugins.design.ui.opensADraftInA": "在新工作階段中開啟草稿。不會要求新設計。",
   "plugins.design.ui.couldntSendIt": "無法傳送。",
   "plugins.design.ui.yourNoteIsKept": "你的備註已保留。",

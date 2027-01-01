@@ -641,11 +641,18 @@ function readFeedbackDraft(stored: Record<string, unknown> | undefined, linkThre
         outcomeUnknown: localId && stored?.outcomeUnknown === true ? true : undefined, tellApproval };
 }
 /** Who reads it, always true and read from nowhere: no share list, no counts. */
-function designFeedbackAudience(target: DesignFeedbackTarget, inSession: boolean, thread: DesignCommentThread | null) {
+function designFeedbackAudience(target: DesignFeedbackTarget, inSession: boolean, thread: DesignCommentThread | null, agent?: string) {
     if (target === 'comment') return thread?.source === 'link' ? say('plugins.design.ui.everyoneWithThePreviewLink', 'This guest can read it. Everyone else with the link can too, if the link shows everyone’s comments.')
         : say('plugins.design.ui.everyoneWhoCanOpenThis', 'Everyone who can open this design can read it. Agents following the discussion can see it.');
     if (thread) return say('plugins.design.ui.opensASideChatAbout', 'Opens a Side Chat about this thread. It doesn’t ask for a new design.');
+    if (inSession && agent) return say('plugins.design.ui.goesToAgentInThisSession', 'Goes to {agent} in this session and to everyone the session is shared with. It doesn’t ask for a new design.', { agent });
     return inSession ? say('plugins.design.ui.goesToThisSessionAnd', 'Goes to this session and everyone it’s shared with. It doesn’t ask for a new design.') : say('plugins.design.ui.opensADraftInA', 'Opens a draft in a new Session. It doesn’t ask for a new design.');
+}
+/** The name of the Agent this Session runs, for the words under "Tell the agent". */
+export type ReadDesignTellAgentName = (signal: AbortSignal) => Promise<string | undefined>;
+export function designTellAgentNameReader(hostApi: Partial<Pick<PluginUiHostApi, 'readSession'>> | undefined, sessionId: string | null | undefined): ReadDesignTellAgentName | undefined {
+    if (!sessionId || !hostApi?.readSession) return undefined;
+    return async signal => (await hostApi.readSession!(sessionId, { includeActivity: false, signal }))?.agent?.displayName;
 }
 type DesignTellStatus = Readonly<{ tone: 'busy' | 'done' | 'waiting' | 'failed'; text: string; approvalPending?: true }>;
 function designTellStatus(result: DesignCommentSubmissionResult | undefined, inSession: boolean, inThread: boolean): DesignTellStatus | null {
@@ -678,7 +685,7 @@ export function DesignCommentPopover(props: {
     recipient?: Readonly<{ value: DesignFeedbackTarget; onChange(next: DesignFeedbackTarget): void }>;
     style: React.CSSProperties;
     /** The agent can be told from here, and where that goes: this Session, or a draft in a new one. */
-    tell?: Readonly<{ inSession: boolean }>;
+    tell?: Readonly<{ inSession: boolean; readAgentName?: ReadDesignTellAgentName | undefined }>;
     tellDrawing?: DesignTellDrawing;
     /** Only people with a shared discussion can comment; without one the note can only go to the agent. */
     canComment: boolean;
@@ -896,6 +903,16 @@ export function DesignCommentPopover(props: {
     const linkRecipient = linkReplyTo ? linkRecipients?.find(recipient => recipient.messageId === linkReplyTo) : linkRecipients?.[0];
     const commentMode = props.thread ? props.thread.encryptionMode : itemEncryptionMode;
     const inSession = props.tell?.inSession === true;
+    const [agentName, setAgentName] = useState<string>();
+    const readAgentName = useRef(props.tell?.readAgentName);
+    useLayoutEffect(() => { readAgentName.current = props.tell?.readAgentName; });
+    useEffect(() => {
+        if (!inSession) return;
+        const reading = new AbortController();
+        // Without the name the words stay true, so a failed read needs no message.
+        readAgentName.current?.(reading.signal).then(name => { if (!reading.signal.aborted) setAgentName(name); }, () => {});
+        return () => reading.abort();
+    }, [inSession]);
     const canCompose = !props.thread?.resolved && (props.canComment || Boolean(props.tell));
     const audience = useId();
     const [submittedStatus, setStatus] = useState<DesignTellStatus | null>(null);
@@ -1231,7 +1248,7 @@ export function DesignCommentPopover(props: {
                         if (current.text || current.expressions?.length) updateDraft(current, next);
                         clearStatus();
                     }} /> : null}
-                <p id={audience}><DesignIcon name="users" size={13} /><span>{designFeedbackAudience(target, inSession, props.thread)}</span></p>
+                <p id={audience}><DesignIcon name="users" size={13} /><span>{designFeedbackAudience(target, inSession, props.thread, agentName)}</span></p>
             </div> : null}
             {!telling && linkRecipients && (linkRecipients.length > 1 || (linkReplyTo && !linkRecipient)) ? (
                 <div className="aud">

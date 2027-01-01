@@ -1195,6 +1195,7 @@
   "plugins.design.ui.everyoneWhoCanOpenThis": "このデザインを開ける人は全員読めます。ディスカッションをフォローしているエージェントにも見えます。",
   "plugins.design.ui.opensASideChatAbout": "このスレッドについて Side Chat を開きます。新しいデザインは依頼しません。",
   "plugins.design.ui.goesToThisSessionAnd": "このセッションと、共有している全員に送られます。新しいデザインは依頼しません。",
+  "plugins.design.ui.goesToAgentInThisSession": "このセッションの {agent} と、共有している全員に送られます。新しいデザインは依頼しません。",
   "plugins.design.ui.opensADraftInA": "新しいセッションで下書きを開きます。新しいデザインは依頼しません。",
   "plugins.design.ui.couldntSendIt": "送信できませんでした。",
   "plugins.design.ui.yourNoteIsKept": "メモは残っています。",

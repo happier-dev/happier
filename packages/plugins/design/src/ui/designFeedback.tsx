@@ -11,7 +11,7 @@ import { PluginUiProvider } from '@happier-dev/plugin-ui/advanced';
 import type { DesignRepoRef, DesignRepoSaveBasis } from '../actions/designRepoContracts.js';
 import type { DesignWorkV1 } from '../artifacts/designWorkV1.js';
 import { buildDesignCommentParts, DESIGN_COLLABORATION_CSS, DesignCommentPopover, designCommentInputText,
-  type DesignCommentExpressionHost, type DesignCommentInput, type DesignCommentSubmissionResult, type DesignCommentThread, type DesignTellDrawing } from './editor/designCollaboration.js';
+  type DesignCommentExpressionHost, type DesignCommentInput, type DesignCommentSubmissionResult, type DesignCommentThread, type DesignTellDrawing, type ReadDesignTellAgentName, designTellAgentNameReader } from './editor/designCollaboration.js';
 import { DESIGN_EDITOR_CSS } from './editor/designEditorCss.js';
 import { DesignIcon } from './editor/designIcons.js';
 import { designFeedbackDraftKey, designFeedbackDraftTarget, designMarkupDraftKey, designPanelMarkupScene, readDesignMarkupDraft, reconcileDesignMarkupApproval, reconcileDesignMarkupHandoff, sameDesignMarkupDrawing, type DesignDraftDevice } from './editor/designMarkupDrafts.js';
@@ -253,7 +253,7 @@ export function DesignFeedbackSheet(props: Readonly<{
   }
   return <DesignCommentSheet presentation={props.presentation} where={where} target={target}
     itemEncryptionMode={subject.storageMode} executeAction={props.executeAction} signal={signal}
-    presentFailure={props.presentFailure} tellDrawing={tellDrawing} onTellAgent={tell}
+    presentFailure={props.presentFailure} tellDrawing={tellDrawing} onTellAgent={tell} readTellAgentName={designTellAgentNameReader(hostApi, props.sessionId)}
     observeTellApproval={observeTellApproval} onPosted={props.onPosted} onClose={props.onClose} />;
 }
 
@@ -291,6 +291,7 @@ type DesignCommentComposerProps = Readonly<{
   signal: AbortSignal;
   tellDrawing?: DesignTellDrawing;
   onTellAgent?(draft: DesignCommentInput): Promise<DesignCommentSubmissionResult>;
+  readTellAgentName?: ReadDesignTellAgentName | undefined;
   observeTellApproval?: TellApprovalObserver;
   onCommitted?(result: CommittedComment): void;
   canComment?: boolean;
@@ -340,7 +341,7 @@ export function DesignCommentComposer(props: DesignCommentComposerProps) {
   return (
     <>
       <DesignCommentPopover thread={thread ?? null} where={where} placement="sheet" style={{}} canComment={props.canComment ?? true}
-        {...(props.onTellAgent ? { tell: { inSession: true }, onAskAgent: props.onTellAgent, tellDrawing: props.tellDrawing } : {})}
+        {...(props.onTellAgent ? { tell: { inSession: true, readAgentName: props.readTellAgentName }, onAskAgent: props.onTellAgent, tellDrawing: props.tellDrawing } : {})}
         expressionHost={props.presentation.expressionHost}
         observeTellApproval={props.observeTellApproval}
         itemEncryptionMode={props.itemEncryptionMode} accountEncryptionMode={props.presentation.surface.accountEncryptionMode}

@@ -1195,6 +1195,7 @@
   "plugins.design.ui.everyoneWhoCanOpenThis": "Cualquiera que pueda abrir este diseño puede leerlo. Los agentes que siguen la conversación pueden verlo.",
   "plugins.design.ui.opensASideChatAbout": "Abre un Side Chat sobre este hilo. No pide un diseño nuevo.",
   "plugins.design.ui.goesToThisSessionAnd": "Va a esta sesión y a todas las personas con las que se comparte. No pide un diseño nuevo.",
+  "plugins.design.ui.goesToAgentInThisSession": "Va a {agent} en esta sesión y a todas las personas con las que se comparte. No pide un diseño nuevo.",
   "plugins.design.ui.opensADraftInA": "Abre un borrador en una sesión nueva. No pide un diseño nuevo.",
   "plugins.design.ui.couldntSendIt": "No se pudo enviar.",
   "plugins.design.ui.yourNoteIsKept": "Tu nota se conserva.",

@@ -1195,6 +1195,7 @@
   "plugins.design.ui.everyoneWhoCanOpenThis": "Прочитать может каждый, кто может открыть этот дизайн. Агенты, следящие за обсуждением, это видят.",
   "plugins.design.ui.opensASideChatAbout": "Открывает Side Chat об этой ветке. Новый дизайн не запрашивается.",
   "plugins.design.ui.goesToThisSessionAnd": "Отправляется в эту сессию и всем, у кого есть к ней доступ. Новый дизайн не запрашивается.",
+  "plugins.design.ui.goesToAgentInThisSession": "Отправляется в эту сессию (агент: {agent}) и всем, у кого есть к ней доступ. Новый дизайн не запрашивается.",
   "plugins.design.ui.opensADraftInA": "Открывает черновик в новой сессии. Новый дизайн не запрашивается.",
   "plugins.design.ui.couldntSendIt": "Не удалось отправить.",
   "plugins.design.ui.yourNoteIsKept": "Ваша заметка сохранена.",

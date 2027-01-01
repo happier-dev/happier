@@ -112,6 +112,7 @@ import {
   type DesignCommentThread,
   type DesignPresenceSnapshot,
   type DesignReactionChange,
+  designTellAgentNameReader,
 } from './editor/designCollaboration.js';
 import {
   loadDesignStudioPreviousLinkReviews,
@@ -3707,10 +3708,12 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
           } : {})}
           {...(linkReviewDemand.openLinkReview ? { onModerateComment: moderateLinkComment } : {})}
           {...(repo && linkReviewDemand.openLinkReview && input.hostApi ? { onAskLinkReviewAgent: askAgent } : {})}
-          {...(repo && input.hostApi && !input.frozenPreview ? { onAskAgent: askAgent, tellsThisSession: Boolean(input.sessionId) } : {})}
+          {...(repo && input.hostApi && !input.frozenPreview ? { onAskAgent: askAgent, tellsThisSession: Boolean(input.sessionId),
+              readTellAgentName: designTellAgentNameReader(input.hostApi, input.sessionId) } : {})}
           {...(artifact ? {
             onResolveThread: resolveThread,
-            ...(input.hostApi ? { onAskAgent: askAgent, tellsThisSession: Boolean(input.sessionId) } : {}),
+            ...(input.hostApi ? { onAskAgent: askAgent, tellsThisSession: Boolean(input.sessionId),
+              readTellAgentName: designTellAgentNameReader(input.hostApi, input.sessionId) } : {}),
             ...(input.onRefineNote ? { onRefineNote: (thread: DesignCommentThread) => {
               const parent = DiscussionMessageRefV1Schema.safeParse(thread.parent);
               if (!thread.reviewNote || !parent.success) return;
