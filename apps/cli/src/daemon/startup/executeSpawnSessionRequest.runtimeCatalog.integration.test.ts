@@ -3818,7 +3818,13 @@ describe('executeSpawnSessionRequest', () => {
     if (managed) {
       const scmActivations = registry.activateContributionsOnDemand.mock.calls.flatMap(([demands]) =>
         demands.filter(({ family }) => family === 'scmHostingProviders' || family === 'scmBackends').map(({ family }) => family));
-      expect(scmActivations).toEqual(placement === 'managed' ? ['scmHostingProviders', 'scmBackends'] : localSeed ? ['scmBackends'] : []);
+      const expectedScmActivations = placement === 'managed'
+        ? ['scmHostingProviders', 'scmBackends']
+        : localSeed
+          // Seed planning and the retained-copy observation each read the SCM backend.
+          ? ['scmBackends', 'scmBackends']
+          : [];
+      expect(scmActivations).toEqual(expectedScmActivations);
       if (byGuest) {
         // The owner's Git account is not the guest's, so nothing starts, least of all on the owner's Machine.
         expect(result).toMatchObject({ type: 'error', errorDetail: { kind: 'launch_error',
