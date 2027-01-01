@@ -1,3 +1,4 @@
+import { createRequire } from 'node:module';
 import { existsSync } from 'node:fs';
 import { createElement } from 'react';
 import { createDeferred, createMachineFixture, renderScreen } from '@/dev/testkit';
@@ -719,6 +720,104 @@ describe.runIf(existsSync(new URL('../../../../../packages/voice-visual', import
             stopControl();
             attempt.abort();
             machineRpc.mockReset();
+        }
+    });
+
+    it('sends a covered Browser picture to Hosted within the control limit and keeps a full-size Session PNG', async () => {
+        const { feature, selection, attempt } = await mountedBrowser('see');
+        const { stopControl, readView } = await mountBrowserControl(selection);
+        const { default: sharp } = await import('sharp');
+        const requireSkia = createRequire(import.meta.url);
+        const { LoadSkiaWeb }: typeof import('@shopify/react-native-skia/lib/typescript/src/web/LoadSkiaWeb') =
+            requireSkia('@shopify/react-native-skia/lib/commonjs/web/LoadSkiaWeb');
+        await LoadSkiaWeb({ locateFile: file => requireSkia.resolve(`canvaskit-wasm/bin/full/${file}`) });
+        const canvasKit = globalThis.CanvasKit;
+        const decoder = canvasKit.MakeCanvas(1, 1);
+        // Substitute only the browser's raster interfaces. The drawing and preparation owners run on real pixels.
+        vi.stubGlobal('OffscreenCanvas', class {
+            constructor(width: number, height: number) {
+                const canvas = canvasKit.MakeCanvas(width, height);
+                return Object.assign(canvas, {
+                    async convertToBlob({ type, quality }: ImageEncodeOptions) {
+                        const png = Buffer.from(canvas.toDataURL().split(',')[1]!, 'base64');
+                        const bytes = type === 'image/webp'
+                            ? await sharp(png).webp({ quality: Math.round((quality ?? 0.8) * 100) }).toBuffer() : png;
+                        return new Blob([new Uint8Array(bytes)], { type });
+                    },
+                });
+            }
+        });
+        vi.stubGlobal('createImageBitmap', async (blob: Blob) => {
+            const bytes = new Uint8Array(await blob.arrayBuffer());
+            const { width, height } = await sharp(bytes).metadata();
+            return Object.assign(decoder.decodeImage(bytes), { width, height, close() {} });
+        });
+        const width = 720;
+        const height = 540;
+        const noise = Buffer.alloc(width * height * 3);
+        let seed = 0x4ab781;
+        for (let index = 0; index < noise.length; index++) {
+            seed ^= seed << 13;
+            seed ^= seed >>> 17;
+            seed ^= seed << 5;
+            noise[index] = seed & 255;
+        }
+        const png = await sharp(noise, { raw: { width, height, channels: 3 } }).png().toBuffer();
+        vi.stubGlobal('Image', class {
+            constructor() {
+                const image = Object.assign(decoder.decodeImage(png), { onload: null as (() => void) | null });
+                Object.defineProperty(image, 'src', { set: () => queueMicrotask(() => image.onload?.()) });
+                return image;
+            }
+        });
+        const { adapter, stopAnnotation } = await mountBrowserDraft(selection, readView,
+            { uri: `data:image/png;base64,${png.toString('base64')}`, width, height, scale: 1 });
+        const { createSdkHandleConnection } = await import('@/voice/runtime/connection/VoiceRealtimeConnection');
+        const driver = { open: async () => {}, sendControl: vi.fn(async (_event: unknown) => {}), close: async () => {} };
+        const connection = createSdkHandleConnection({ driver });
+        try {
+            await connection.connect(attempt.signal);
+            await adapter.applyOperations?.({ operations: [{ kind: 'mark.add', mark: {
+                id: 'hidden', kind: 'blur', rect: { x: 0, y: 0, width: width / 2, height }, size: 's',
+            } }] });
+            const attachment = await feature.readSharedObservation('Browser', 'session_attachment')?.readImage(attempt.signal);
+            if (!attachment) throw new Error('Expected the Session attachment');
+            expect(attachment.mimeType).toBe('image/png');
+            expect(await sharp(attachment.bytes).metadata()).toMatchObject({ width, height });
+            const assertCovered = async (bytes: Uint8Array) => {
+                const { data, info } = await sharp(bytes).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+                const sample = (x: number) => {
+                    const offset = (Math.floor(info.height / 2) * info.width + Math.floor(info.width * x)) * 4;
+                    return [...data.subarray(offset, offset + 4)];
+                };
+                expect(sample(0.25)).toEqual([0, 0, 0, 255]);
+                expect(sample(0.75).slice(0, 3).some(value => value > 20)).toBe(true);
+            };
+            await assertCovered(attachment.bytes);
+            const { encodeOpenAiInputImage, encodeOpenAiRealtimeClientEvent } =
+                await import('../../../../../packages/plugins/openai/src/ui/voice/protocol');
+            const controlFor = (picture: Parameters<typeof encodeOpenAiInputImage>[0]) => encodeOpenAiRealtimeClientEvent({
+                type: 'conversation.item.create', item: { type: 'message', role: 'user', content: [encodeOpenAiInputImage(picture)] },
+            });
+            await expect(connection.sendControl(controlFor(attachment))).rejects.toMatchObject({
+                code: 'voice_connection_outbound_control_oversized',
+            });
+            const spoken = await feature.prepareSharedSpokenTurn('question', 'Happier Voice', attempt.signal);
+            const spokenImage = spoken?.status === 'sent' ? spoken.result.images[0] : undefined;
+            const typedImage = await feature.readSharedObservation('Browser')?.readImage(attempt.signal);
+            if (!spokenImage || !typedImage) throw new Error('Expected the covered Browser view for both Voice inputs');
+            for (const picture of [spokenImage, typedImage]) {
+                await connection.sendControl(controlFor(picture));
+                await assertCovered(picture.bytes);
+            }
+            expect(driver.sendControl).toHaveBeenCalledTimes(2);
+        } finally {
+            await connection.close({ code: 'aborted' });
+            vi.unstubAllGlobals();
+            stopAnnotation();
+            stopControl();
+            attempt.abort();
+            decoder.dispose();
         }
     });
 

@@ -290,7 +290,11 @@ function readSharedBrowserObservation(
                 const result = await flattenAnnotatedImage(source, flatten ? omitCoveredWords(composite) : composite, { opaqueRedaction: flatten });
                 if (!result.ok || signal.aborted || !isCurrent()) return null;
                 const image = { kind: 'image', mimeType: 'image/png', bytes: result.png } as const;
-                if (flatten) return image;
+                if (sessionAttachment) return image;
+                if (flatten) {
+                    const picture = await prepareVoicePicture(image);
+                    return signal.aborted || !isCurrent() ? null : picture;
+                }
                 return preparePicture(image, { width: result.width, height: result.height, scale },
                     target.navigationGeneration, signal, concealment ? undefined : uri);
             }
