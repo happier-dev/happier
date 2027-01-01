@@ -13,7 +13,6 @@ import {
   installHomeGovernanceBoundaries,
 } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { ActionExecuteResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { SessionInputHandoffResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputHandoffV1';
 import { t } from '@/text';
 import { presentActionExecutionFailure } from './resolveActionExecutionFailureMessage';
 import { decideApprovalAsInbox } from '@/dev/testkit/harness/approvalInbox';
@@ -331,15 +330,14 @@ describe('session.authoring.open: one owner reads and presents the result', () =
         expect(observed.settled).toBe(true);
         const settled = ActionExecuteResultSchema.parse(observed.result);
         if (inbox === 'available') return settled;
-        expect(settled).toMatchObject({ ok: true, result: { kind: 'failed', phase: 'compose', failure: {
+        // A draft that could not take the picture is a failure with its own reason, never a finished approval.
+        expect(settled).toMatchObject({
           ok: false, errorCode: 'attachment_persistence_failed', effectAttempted: false,
           failureCause: { phase: inbox === 'restoreFailure' ? 'attachment.draft.restore' : 'attachment.draft.persist' },
-        } } });
-        if (!settled.ok) throw new Error('The handoff failure was lost in the approval settlement');
-        const handoff = SessionInputHandoffResultV1Schema.parse(settled.result);
-        if (handoff.kind !== 'failed') throw new Error('Studio did not receive the failed compose result');
+        });
+        if (settled.ok) throw new Error('The handoff failure was lost in the approval settlement');
         if (inbox === 'restoreFailure') {
-          expect(presentActionExecutionFailure(handoff.failure, undefined, { pluginId }).reason)
+          expect(presentActionExecutionFailure(settled, undefined, { pluginId }).reason)
             .toBe(t('attachments.alerts.recoveryFailedBody'));
         }
         expect(existing.read().document.text).toBe('Prior notes');
