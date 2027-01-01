@@ -8,6 +8,7 @@ import {
   projectBundledPluginUiDeclaration, projectBundledPluginUiTargetDeclarations, projectBundledPluginUiFirstPaintDeclaration,
 } from '../../cli/scripts/build-owned/bundledPlugins/uiDeclarations.mjs';
 import { PLUGIN_PACKAGE_PREFIX, pluginPackageNameToPackageId, readBundledPluginPackageNames } from '../../cli/scripts/build-owned/bundledPluginMembership.ts';
+import { SUPPORTED_LANGUAGE_CODES as DEFAULT_SUPPORTED_LANGUAGE_CODES } from '../sources/text/_all.ts';
 import { readBundledPluginUiDeclarationSource, renderBundledPluginUiDeclarationSource } from './bundledPluginUiDeclarationSource.mjs';
 import { nativeBundledPluginUiInventoryPath } from './bundledPluginUiInventoryPaths.cjs';
 import { resolveBrandMarkOpticalScale } from './brandMarkOpticalScale.mjs';
@@ -389,11 +390,12 @@ export async function collectBundledPluginUiArtifactSources(repoRoot, initialPlu
     }
   };
 
-  const supportedLocalePath = existsSync(resolve(repoRoot, 'apps/ui/sources/text/_all.ts'))
-    ? resolve(repoRoot, 'apps/ui/sources/text/_all.ts')
-    : fileURLToPath(new URL('../sources/text/_all.ts', import.meta.url));
-  const { SUPPORTED_LANGUAGE_CODES } = await import(pathToFileURL(supportedLocalePath).href);
-  const supportedLocales = new Set(SUPPORTED_LANGUAGE_CODES);
+  const defaultSupportedLocalePath = fileURLToPath(new URL('../sources/text/_all.ts', import.meta.url));
+  const repoSupportedLocalePath = resolve(repoRoot, 'apps/ui/sources/text/_all.ts');
+  const supportedLanguageCodes = repoSupportedLocalePath === defaultSupportedLocalePath || !existsSync(repoSupportedLocalePath)
+    ? DEFAULT_SUPPORTED_LANGUAGE_CODES
+    : (await import(pathToFileURL(repoSupportedLocalePath).href)).SUPPORTED_LANGUAGE_CODES;
+  const supportedLocales = new Set(supportedLanguageCodes);
 
   for (const pluginDirectory of pluginDirectories) {
     const candidatePackageName = `${PLUGIN_PACKAGE_PREFIX}${pluginDirectory}`;

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import test from 'node:test';
 
 import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
@@ -59,4 +59,13 @@ test('daemon capture follows the relative imports of the Plugin UI compiler tool
   assert.equal(captured.encode(), 7);
   await writeFile(fixture.path(data), '{"version":8}\n');
   assert.notEqual(await readIdentity(inputs), initial, 'a real compiler input still changes the daemon identity');
+});
+
+test('real repo daemon capture includes apps/ui/sources/text/_all.ts reached by generateBundledPluginUiArtifacts', async () => {
+  const repoDir = join(dirname(fileURLToPath(import.meta.url)), '../../../../..');
+  const inputs = await readSourceComponentBuildInputs({ repoDir, component: 'daemon' });
+  assert.ok(
+    inputs.files.includes('apps/ui/sources/text/_all.ts'),
+    'daemon capture must include apps/ui/sources/text/_all.ts for guest-package builds',
+  );
 });
