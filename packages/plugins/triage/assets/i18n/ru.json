@@ -179,6 +179,7 @@
   "plugins.triage.surface.actions.field.label": "Название",
   "plugins.triage.surface.actions.field.enabled": "Предлагать это действие",
   "plugins.triage.surface.actions.field.takesTask": "Берёт задачу",
+  "plugins.triage.surface.actions.field.takesTaskDetail": "В задаче видно, кто над ней работает, и никто другой её не начнёт. Если выключено, сессия только привязывается.",
   "plugins.triage.surface.actions.handoverDefaults": "Что следующий агент узнает первым. Это можно менять каждый раз.",
   "plugins.triage.surface.actions.changesDefaults": "С чего начинается просьба о правке. Это можно менять каждый раз.",
   "plugins.triage.surface.actions.field.appliesTo": "Предлагать для",

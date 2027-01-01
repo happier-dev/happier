@@ -177,6 +177,7 @@
   "plugins.triage.surface.actions.field.label": "Nom",
   "plugins.triage.surface.actions.field.enabled": "Ofereix aquesta acció",
   "plugins.triage.surface.actions.field.takesTask": "Assumeix la tasca",
+  "plugins.triage.surface.actions.field.takesTaskDetail": "La issue mostra qui hi treballa i ningú més la comença. Si està desactivat, la sessió només s’enllaça.",
   "plugins.triage.surface.actions.handoverDefaults": "El primer que se li diu a l’agent següent. Ho pots canviar cada vegada.",
   "plugins.triage.surface.actions.changesDefaults": "Com comença una petició de canvi. Ho pots canviar cada vegada.",
   "plugins.triage.surface.actions.field.appliesTo": "Ofereix-la a",

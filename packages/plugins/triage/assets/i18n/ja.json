@@ -177,6 +177,7 @@
   "plugins.triage.surface.actions.field.label": "名前",
   "plugins.triage.surface.actions.field.enabled": "このアクションを表示する",
   "plugins.triage.surface.actions.field.takesTask": "タスクを引き受ける",
+  "plugins.triage.surface.actions.field.takesTaskDetail": "イシューに担当者が表示され、ほかの人は開始しません。オフの場合、セッションはリンクされるだけです。",
   "plugins.triage.surface.actions.handoverDefaults": "次のエージェントに最初に伝える内容です。毎回変更できます。",
   "plugins.triage.surface.actions.changesDefaults": "変更を頼むときの最初の文です。毎回変更できます。",
   "plugins.triage.surface.actions.field.appliesTo": "表示する対象",

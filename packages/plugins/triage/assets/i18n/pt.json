@@ -177,6 +177,7 @@
   "plugins.triage.surface.actions.field.label": "Nome",
   "plugins.triage.surface.actions.field.enabled": "Oferecer esta ação",
   "plugins.triage.surface.actions.field.takesTask": "Assume a tarefa",
+  "plugins.triage.surface.actions.field.takesTaskDetail": "A issue mostra quem está a trabalhar nela e mais ninguém a começa. Quando desativado, a sessão é apenas ligada.",
   "plugins.triage.surface.actions.handoverDefaults": "O que o próximo agente fica a saber primeiro. Pode alterá-lo sempre.",
   "plugins.triage.surface.actions.changesDefaults": "Como começa um pedido de alteração. Pode alterá-lo sempre.",
   "plugins.triage.surface.actions.field.appliesTo": "Oferecê-la em",

@@ -500,12 +500,6 @@ export function TriageActionsEditor(props: TriageActionsEditorPropsV1): React.Re
                 />
               )}
             />
-            {canTriageActionTakeTaskV1(draft) ? <Item
-              title={takesTaskLabel}
-              accessoryOutsidePressable
-              accessory={<Toggle label={takesTaskLabel} value={shippedTake || draft.takesTask === true} disabled={shippedTake}
-                onChange={(takesTask) => { setDraft({ ...draft, takesTask }); }} />}
-            /> : null}
             <FieldRow title={translate('plugins.triage.surface.actions.field.appliesTo', 'Offer it on')}>
               <Select
                 presentation="field"
@@ -644,6 +638,14 @@ export function TriageActionsEditor(props: TriageActionsEditorPropsV1): React.Re
                 />
               </FieldRow>
             )}
+            {canTriageActionTakeTaskV1(draft) ? <Item
+              title={takesTaskLabel}
+              subtitle={translate('plugins.triage.surface.actions.field.takesTaskDetail',
+                'The issue shows who works on it, and nobody else starts it. When off, the session is only linked.')}
+              accessoryOutsidePressable
+              accessory={<Toggle label={takesTaskLabel} value={shippedTake || draft.takesTask === true} disabled={shippedTake}
+                onChange={(takesTask) => { setDraft({ ...draft, takesTask }); }} />}
+            /> : null}
           </ItemGroup>
           {blocker === null ? null : (
             <Status

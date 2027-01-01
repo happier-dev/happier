@@ -177,6 +177,7 @@
   "plugins.triage.surface.actions.field.label": "名稱",
   "plugins.triage.surface.actions.field.enabled": "提供此操作",
   "plugins.triage.surface.actions.field.takesTask": "接手任務",
+  "plugins.triage.surface.actions.field.takesTaskDetail": "議題會顯示誰在處理，其他人不會再開始。關閉時，工作階段只會被連結。",
   "plugins.triage.surface.actions.handoverDefaults": "下一個代理最先得知的內容。每次仍可修改。",
   "plugins.triage.surface.actions.changesDefaults": "請求修改時的開頭內容。每次仍可修改。",
   "plugins.triage.surface.actions.field.appliesTo": "提供於",

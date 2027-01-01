@@ -177,6 +177,7 @@
   "plugins.triage.surface.actions.field.label": "Name",
   "plugins.triage.surface.actions.field.enabled": "Offer this action",
   "plugins.triage.surface.actions.field.takesTask": "Takes the task",
+  "plugins.triage.surface.actions.field.takesTaskDetail": "The issue shows who works on it, and nobody else starts it. When off, the session is only linked.",
   "plugins.triage.surface.actions.handoverDefaults": "What the next agent is told first. You can still change it each time.",
   "plugins.triage.surface.actions.changesDefaults": "What a request for a change starts with. You can still change it each time.",
   "plugins.triage.surface.actions.field.appliesTo": "Offer it on",

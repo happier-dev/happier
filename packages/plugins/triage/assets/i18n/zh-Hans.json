@@ -177,6 +177,7 @@
   "plugins.triage.surface.actions.field.label": "名称",
   "plugins.triage.surface.actions.field.enabled": "提供该操作",
   "plugins.triage.surface.actions.field.takesTask": "接手任务",
+  "plugins.triage.surface.actions.field.takesTaskDetail": "议题会显示谁在处理，其他人不会再开始。关闭时，会话只会被关联。",
   "plugins.triage.surface.actions.handoverDefaults": "下一个智能体最先得知的内容。每次仍可修改。",
   "plugins.triage.surface.actions.changesDefaults": "请求修改时的开头内容。每次仍可修改。",
   "plugins.triage.surface.actions.field.appliesTo": "提供于",
