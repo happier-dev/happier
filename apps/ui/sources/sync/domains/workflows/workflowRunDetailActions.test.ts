@@ -1,7 +1,7 @@
 import { DEPLOYMENT_VERSION_STOP_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
-import { WorkflowInvocationListResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { WorkflowInvocationListResultV1Reader } from '@happier-dev/protocol/workflows/actionsV1';
 import { WorkflowProgressEnvelopeV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createWorkflowDefinitionFixture, createWorkflowInvocationIndexFixture, createWorkflowRunListStorageFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
@@ -220,7 +220,7 @@ describe('workflow Run detail Actions through Account HTTP and native RPC', () =
         if (!entry) throw new Error('Expected the mounted Workflow host read');
         const expectContent = (parentRevision: number, contentRevision: string, result: string) => {
             const bytes = entry.getSnapshot().value?.bytes;
-            expect(bytes && WorkflowInvocationListResultV1Schema.parse(JSON.parse(new TextDecoder().decode(bytes))))
+            expect(bytes && WorkflowInvocationListResultV1Reader.parse(JSON.parse(new TextDecoder().decode(bytes))))
                 .toMatchObject({ parentRevision, invocationDetails: [{ index: { id: first.id, contentRevision }, progress: { result } }] });
         };
 
@@ -549,7 +549,7 @@ describe('workflow Run detail Actions through Account HTTP and native RPC', () =
         ]);
     });
 
-    it('W3-08: parses workflow.run.invocations.list output once (3x -> 1x) across protocol + UI while preserving injected-executor validation', async () => {
+    it('W3-08: decodes the Workflow invocation page once in the Workflow owner and rejects malformed injected results', async () => {
         const index = createWorkflowInvocationIndexFixture({ runId: 'run-1', id: 'inv-1', lifecycle: 'completed', contentRevision: '1' });
         const progress = WorkflowProgressEnvelopeV1Schema.parse({
             kind: 'happier.workflow-progress.v1',
@@ -594,7 +594,7 @@ describe('workflow Run detail Actions through Account HTTP and native RPC', () =
             },
         });
 
-        const parseSpy = vi.spyOn(WorkflowInvocationListResultV1Schema, 'parse');
+        const parseSpy = vi.spyOn(WorkflowInvocationListResultV1Reader, 'parse');
         try {
             const result = await actions.listInvocations({ runId: 'run-1', includeContent: true });
             expect(result.invocations).toHaveLength(1);
