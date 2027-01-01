@@ -1508,7 +1508,7 @@ describe('createSessionProviderInputConsumer', () => {
         metadata = updater(metadata);
       },
       getMetadataSnapshot: () => metadata,
-      getCommittedUserMessageSeq: (localId: string) => claims.find(message => message.localId === localId)?.seq,
+      getCommittedUserMessageSeq: (localId: string) => claims.find(message => message.localId === localId)?.seq ?? null,
       hasCanonicalPendingDeliveryLocalId: (localId: string) => claims.some(message => message.localId === localId),
       waitForMetadataUpdate: async () => false,
       shouldAttemptPendingMaterialization: () => true,

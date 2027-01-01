@@ -14,6 +14,7 @@ import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessi
 import { SessionManagerSetResultV1Schema } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
 import { SessionMessageSendResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { SessionNeedsYouRaiseOutputV1Schema } from '@happier-dev/protocol/sessions/permissions/questionV1';
+import { SessionPersonalEventEphemeralV1Schema } from '@happier-dev/protocol/updates';
 
 import { startProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
 import { startActivityWebhookCaptureServer, type CapturedActivityWebhookRequest } from '../../src/testkit/activityWebhookCapture';
@@ -455,9 +456,11 @@ it('routes Child questions and finishes to a live Parent with zero premature hum
     });
 
     const scenarioCEventOffset = personEvents.getEvents().length;
-    const childFinishedForPerson = () => personEvents.getEvents().slice(scenarioCEventOffset).flatMap(event =>
-      event.kind === 'ephemeral' && event.payload.type === 'session-personal-event'
-        && event.payload.event === 'ready' && event.payload.sessionId === childSessionId ? [event.payload] : []);
+    const childFinishedForPerson = () => personEvents.getEvents().slice(scenarioCEventOffset).flatMap((event) => {
+      if (event.kind !== 'ephemeral' || event.payload.type !== 'session-personal-event') return [];
+      const personal = SessionPersonalEventEphemeralV1Schema.parse(event.payload);
+      return personal.event === 'ready' && personal.sessionId === childSessionId ? [personal] : [];
+    });
 
     checkpoint = 'Scenario C: later Child turn settles while Q2 still needs the person';
     const q2WaitingChild = await account.readSessionCrypto(childSessionId, { includeAgentState: true });
@@ -537,7 +540,7 @@ it('routes Child questions and finishes to a live Parent with zero premature hum
         if (current.latestTurnId !== settledChild.latestTurnId || typeof current.latestReadyEventSeq !== 'number'
           || current.latestReadyEventSeq === beforeAnswerSeq) return false;
         readySeq = current.latestReadyEventSeq;
-        return childFinishedForPerson().some(event => event.occurrence?.messageSeq === readySeq);
+        return childFinishedForPerson().some(event => event.occurrence.messageSeq === readySeq);
       }, { context: 'Offline Parent passes the settled Child Finished to the person', timeoutMs: nativeTurnWaitMs });
     } catch (error) {
       console.info('Scenario C after answer, missing Finished:', JSON.stringify({
@@ -552,7 +555,7 @@ it('routes Child questions and finishes to a live Parent with zero premature hum
     })]);
     console.info('Scenario C after answer:', JSON.stringify({
       answeredTurnReadySeq: readySeq,
-      personalFinishedSequences: childFinishedForPerson().map(event => event.occurrence?.messageSeq),
+      personalFinishedSequences: childFinishedForPerson().map(event => event.occurrence.messageSeq),
     }));
     checkpoint = 'Scenario C: the configured webhook receives Child Finished while Parent stays stopped';
     const finishedWebhook = await webhook.nextPayload(nativeTurnWaitMs);
