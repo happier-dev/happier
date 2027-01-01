@@ -17,11 +17,13 @@ it('says where each Task stands in the words of the Task lists, and one press ta
         { task: task('a'), title: 'Same title', facts: { state: 'started', updatedAt: now - 2 * 3_600_000, createdAt: now - 9 * DAY } },
         { task: task('b'), title: 'Same title', facts: { state: 'unstarted', updatedAt: now - DAY, createdAt: now - 9 * DAY } },
         { task: task('c'), title: 'Unread' },
+        { task: task('d'), title: 'Same title', facts: { state: 'ready_for_review', updatedAt: now - DAY, createdAt: now - 9 * DAY } },
     ]} />);
     const label = (id: string) => screen.findByTestId(`choice:${id}`)!.props.accessibilityLabel;
     expect(label('a')).toBe('Same title, In progress · 2 hours ago');
     expect(label('b')).toBe('Same title, To do · yesterday');
     expect(label('c')).toBe('Unread');
+    expect(label('d')).toBe('Same title, Ready for review · yesterday');
     // In the App's own font, also in a transcript that brings no presentation scope.
     const title = screen.findByTestId('choice:a')!.findAll(node => (node.type as unknown) === 'Text' && node.props.children === 'Same title')[0]!;
     expect(StyleSheet.flatten(title.props.style)).toMatchObject({ fontFamily: expect.stringMatching(/^Inter/) });

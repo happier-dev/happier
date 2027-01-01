@@ -5,9 +5,7 @@ export type PlanTaskChoice = Readonly<{
     task: Readonly<{ ownerAccountId: string; taskId: string }>;
     title: string;
     /** What tells it from the others; missing where it couldn't be read. */
-    facts?: Readonly<{ state: NonNullable<PieceGroupInput['state']>; readiness?: PieceGroupInput['readiness']; updatedAt: number; createdAt: number; sessionId?: string;
-        /** That Session took the Task, so what it finished is ready for review. */
-        atWork?: true }>;
+    facts?: Readonly<{ state: NonNullable<PieceGroupInput['state']>; updatedAt: number; createdAt: number; sessionId?: string }>;
 }>;
 
 /** One phase of the job as it would stand. A job without phases has one without a title. */
