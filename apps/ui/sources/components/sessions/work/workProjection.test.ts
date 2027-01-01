@@ -162,7 +162,7 @@ describe('projectWork', () => {
         // What came back waits for a look; looked at, it is done. Only who takes a message can be chosen.
         const unread = readSessionWorkStatusFacts(createSessionListRenderableSessionFixture({ active: true, activeAt: fixtureNow, latestTurnStatus: 'completed', latestTurnStatusObservedAt: fixtureNow,
             viewer: createSessionViewerFixture({ attention: { needsAttention: true, reasons: ['unread'], primary: 'unread', presentation: 'full' } }) }), fixtureNow);
-        expect(read([report({ sessionId: 'back', statusFacts: unread, canSend: true }), report({ sessionId: 'read', statusFacts: settledFacts }), report({ sessionId: 'busy', statusFacts: workingFacts, canSend: true })])
+        expect(read([report({ sessionId: 'back', managerSessionId: null, statusFacts: unread, canSend: true }), report({ sessionId: 'read', managerSessionId: null, statusFacts: settledFacts }), report({ sessionId: 'busy', managerSessionId: null, statusFacts: workingFacts, canSend: true })])
             .pieces.map(({ key, group, canChoose }) => [key, group, canChoose])).toEqual([
             ['session:back', 'ready_for_review', true], ['session:read', 'done', false], ['session:busy', 'working', true],
         ]);

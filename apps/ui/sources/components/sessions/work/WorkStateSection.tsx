@@ -72,7 +72,8 @@ export function useWorkListGroups(projection: WorkProjection | null, show: WorkP
 
 /** What a state section needs to draw each item through its own row. */
 export type WorkRoster = Readonly<{
-    sessionId: string;
+    /** Null in a folder, which no Session owns: it has no helpers of its own. */
+    sessionId: string | null;
     serverId: string | null;
     session: Session | null;
     sessionAgentId: string | null;
@@ -180,7 +181,7 @@ export const WorkStateRows = React.memo(function WorkStateRows(props: Readonly<{
     const { collapsedRows, expanded, items, roster } = props;
     const visibleItems = React.useMemo(() => readVisibleWorkItems(items, collapsedRows, expanded), [items, collapsedRows, expanded]);
     const hiddenCount = items.length - visibleItems.length;
-    const { rowByEntryId } = roster;
+    const { rowByEntryId, sessionId: ownerId } = roster;
     const segments = React.useMemo(
         () => segmentWorkItems(visibleItems, rowByEntryId),
         [rowByEntryId, visibleItems],
@@ -201,10 +202,10 @@ export const WorkStateRows = React.memo(function WorkStateRows(props: Readonly<{
                         onOpen={roster.onOpenItem}
                         onShowInTranscript={roster.onShowItemInTranscript}
                     />
-                ) : groupSessionSubagents(segment.rows).map((group) => (
+                ) : ownerId === null ? null : groupSessionSubagents(segment.rows).map((group) => (
                     <SessionSubagentGroup
                         key={`${segment.key}:${group.key}`}
-                        sessionId={roster.sessionId}
+                        sessionId={ownerId}
                         serverId={roster.serverId}
                         session={roster.session}
                         sessionAgentId={roster.sessionAgentId}

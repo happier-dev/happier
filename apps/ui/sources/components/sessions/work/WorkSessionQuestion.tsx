@@ -24,7 +24,7 @@ export const WorkSessionQuestion = React.memo(function WorkSessionQuestion({ ite
 }>) {
     const sessionId = item.open.kind === 'session' ? item.open.sessionId : '';
     useWorkReportContentDemand(React.useMemo(() => [item], [item]), serverId, true, true);
-    const address = React.useMemo(() => ({ serverId, sessionId }), [serverId, sessionId]);
+    const address = React.useMemo(() => ({ serverId: serverId ?? '', sessionId }), [serverId, sessionId]);
     const { session, prompts } = useSessionPendingPrompts(address);
     // One request can be answered here; several are read in the chat.
     const request = prompts?.permissions.length === 0 && prompts.userActions.length === 1 ? prompts.userActions[0]! : null;

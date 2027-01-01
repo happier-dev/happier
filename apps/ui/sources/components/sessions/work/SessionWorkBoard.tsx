@@ -97,7 +97,10 @@ export const SessionWorkBoard = React.memo(function SessionWorkBoard(props: Read
         columnTitles: { title: '' },
         card: {
             age: entry => renderWorkTime(entry.group, entry.item, entry.item === undefined ? entry.workers[0] : entry.item, true),
-            ...(folder ? { headerRight: ({ workers }: BoardEntry) => workers?.[0]?.folderSession ? <WorkRowEnd item={workers[0]} size={phone ? 34 : 24} onOpen={() => onOpenItem(workers[0]!)} /> : null } : {}),
+            ...(folder ? { headerRight: (entry: BoardEntry) => {
+                const session = entry.item === undefined ? entry.workers[0] : undefined;
+                return session?.folderSession ? <WorkRowEnd item={session} size={phone ? 34 : 24} onOpen={() => onOpenItem(session)} /> : null;
+            } } : {}),
             help: entry => describeExactWorkTime(entry.group, entry.item === undefined ? entry.workers[0] : entry.item),
             // The column says the state: the line says who is on it and what goes on, and a state's own word where that says more.
             facts: entry => {

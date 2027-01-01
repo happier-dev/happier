@@ -15,7 +15,8 @@ const NO_FULL_PRESS = () => null;
 
 /** The List over the whole width: one column of the pane's own groups and rows, in the middle. */
 export const SessionWorkList = React.memo(function SessionWorkList(props: Readonly<{
-    sessionId: string; serverId: string | null; projection: WorkProjection; groups: WorkStateGroups; show: WorkPieceFilter; onOpenItem: (item: WorkItem) => void;
+    /** Null in a folder, which no Session owns. */
+    sessionId: string | null; serverId: string | null; projection: WorkProjection; groups: WorkStateGroups; show: WorkPieceFilter; onOpenItem: (item: WorkItem) => void;
 }>) {
     const { groups, onOpenItem, projection, serverId, sessionId, show } = props;
     const { stateGroups, agentsByColumn, titleTailStartByKey } = useWorkListGroups(projection, show, groups, false);
