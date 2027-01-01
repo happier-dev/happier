@@ -278,12 +278,14 @@ const HOME_DOMAIN_ERROR_SCHEMAS_V1 = [
   TeamSeatPaymentFailedV1Schema,
   TeamIdentityErrorV1Schema,
   TeamDirectoryErrorV1Schema,
+  // Read the exact Saved Secret reason before the additive Team Credential
+  // reader can discard it from a shared broker_operation_unavailable code.
+  SavedSecretResourceActionErrorV1Schema,
   TeamCredentialResourceErrorV1Schema,
   ManagedIdentityProviderErrorV1Schema,
   ManagedGitHubAppErrorV1Schema,
   ManagedGitHubAppCloneSourcesErrorV1Schema,
   AccountDirectoryRouteErrorResponseV1Schema,
-  SavedSecretResourceActionErrorV1Schema,
   DeploymentActionFailureV1Schema,
   ProjectDeploymentDefaultsFailureV1Schema,
   ProjectSourcesFailureV1Schema,
