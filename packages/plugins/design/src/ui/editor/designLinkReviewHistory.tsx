@@ -2,7 +2,7 @@ import { useState, type ReactNode } from 'react';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { DiscussionReadResultV1Schema, type DiscussionOpenedMessageV1 } from '@happier-dev/plugin-sdk/actions';
 import type { DiscussionMessagePartV1 } from '@happier-dev/plugin-sdk/protocol';
-import { projectDesignCommentParts } from '../../actions/designCommentActions.js';
+import { projectDesignCommentParts } from '../../actions/designCommentProjection.js';
 import { formatDesignTime } from '../designIntlCache.js';
 import type { DesignCommentMessage, DesignCommentPart, DesignCommentThread } from './designCollaboration.js';
 import { say, sayCount } from '../designText.js';

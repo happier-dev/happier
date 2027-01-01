@@ -322,6 +322,12 @@ export const DesignPanelSummarySchema = z.strictObject({
     ]).optional(),
 });
 
+export const DesignPanelVariantDraftSchema = z.strictObject({
+    title: z.string().trim().min(1),
+    html: z.string().trim().min(1),
+    hypothesis: DesignPanelCandidateSchema.shape.hypothesis.unwrap(),
+});
+
 export const designPanelJsonSchema = (schema: z.ZodType) => PluginJsonSchemaV2Schema.parse(
     designActionJsonSchema(schema),
 );

@@ -5,10 +5,9 @@ import { document, input, literal, result } from '@happier-dev/plugin-sdk/automa
 
 import { designRepoMarkup } from '../artifacts/designMarkup.js';
 import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from '../actions/designActionIds.js';
-import { DesignPanelVariantDraftSchema } from '../actions/designPanelResultActions.js';
 import { DESIGN_PANEL_CARD_ID, DESIGN_PANEL_CARD_TITLE } from '../ui/designPage.js';
 import { DEFAULT_DESIGN_EXPLORATION_MODE, DESIGN_PANEL_IMPROVE_DRAFT_ID, DESIGN_PANEL_IMPROVE_JUDGE_ID, DESIGN_PANEL_IMPROVE_LOOP_ID, DESIGN_PANEL_KEEP_BEST_ID,
-    DESIGN_PANEL_PREPARE_DRAFT_ID, DesignPanelJudgeNotesSchema, DesignPanelImproveReviewSchema,
+    DESIGN_PANEL_PREPARE_DRAFT_ID, DesignPanelJudgeNotesSchema, DesignPanelImproveReviewSchema, DesignPanelVariantDraftSchema,
     designPanelJsonSchema, designPanelPublishJudgeNoteBlockId, type DesignExplorationMode } from './designPanelResults.js';
 
 type DesignPanelBoardItem = Extract<PluginActionInputById['session.board.item.upsert'], { item: unknown }>['item'];

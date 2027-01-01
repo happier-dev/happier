@@ -14,8 +14,8 @@ import type { WorkflowRunSummaryV1 } from '@happier-dev/plugin-sdk/automations';
 import type { z } from 'zod';
 
 import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from '../actions/designActionIds.js';
-import { projectDesignDiscussionMessage, readDesignCanvasDiscussions } from '../actions/designCommentActions.js';
-import { designPanelRegenerationInput, readDesignPanelAcceptedInput, readDesignPanelGeneration, readDesignPanelRunResult } from '../actions/designPanelActions.js';
+import { projectDesignDiscussionMessage, readDesignCanvasDiscussions } from '../actions/designCommentProjection.js';
+import { designPanelRegenerationInput, readDesignPanelAcceptedInput, readDesignPanelGeneration, readDesignPanelRunResult } from '../actions/designPanelInput.js';
 import { DESIGN_PANEL_WORKFLOW, designPanelDirection } from '../workflows/designPanel.js';
 import { DesignExploreAttachmentValueSchema, DesignPinnedFrameSchema, type DesignExploreAttachmentValue } from '../artifacts/designExplore.js';
 import {

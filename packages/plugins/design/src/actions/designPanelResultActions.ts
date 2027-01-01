@@ -11,7 +11,7 @@ import { DesignBreakpointProjectionSchema, DesignBreakpointsV1Schema, resolveDes
 import { prepareDesignRepoDraftCopy } from '../artifacts/designWorkCreation.js';
 import { designFrameViewports } from '../ui/editor/designWorkProjection.js';
 import { resolveDesignRenderScene } from '../render/resolveDesignRenderScene.js';
-import { designId, importDesignHtml, type DesignStylesV1 } from '../artifacts/designMarkup.js';
+import { importDesignHtml, type DesignStylesV1 } from '../artifacts/designMarkup.js';
 import {
     DesignPanelCandidateSchema,
     DesignPanelJudgeCandidatesResultSchema,
@@ -27,6 +27,7 @@ import {
     DesignPanelRenderTargetSchema,
     DesignPanelSummarySchema,
     DesignPanelVariantOutcomesSchema,
+    DesignPanelVariantDraftSchema,
     DesignPanelVariantRefSchema,
     designPanelVariantRevisionKey,
     designImprovementMediaSource,
@@ -38,16 +39,9 @@ import {
 import { DESIGN_ACTION_IDS } from './designActionIds.js';
 import { conflict, createDesignWork, defineDesignAccountAction, designArtifactRef, designArtifactRevision, emptyWork, openDesignArtifactRef, openDesignWorkRevision, readDesignCopyProject, readWorkBaseWidths, readWorkBreakpoints, writeDesignFrame } from './designActions.js';
 
-export const DesignPanelVariantDraftSchema = z.strictObject({
-    title: z.string().trim().min(1),
-    html: z.string().trim().min(1),
-    hypothesis: DesignPanelCandidateSchema.shape.hypothesis.unwrap(),
-});
-
-export const DesignPanelTargetSchema = z.strictObject({
-    ref: designArtifactRef.omit({ kind: true }), revision: designArtifactRevision,
-    frames: z.array(z.strictObject({ frameId: designId, frameRevision: z.number().int().positive() })).min(1),
-});
+import { DesignPanelTargetSchema } from './designPanelInput.js';
+export { DesignPanelTargetSchema } from './designPanelInput.js';
+export { DesignPanelVariantDraftSchema } from '../workflows/designPanelResults.js';
 
 const variantSaveInput = DesignPanelVariantDraftSchema.extend({
     hypothesis: DesignPanelCandidateSchema.shape.hypothesis,

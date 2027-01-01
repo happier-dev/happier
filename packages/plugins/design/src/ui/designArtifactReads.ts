@@ -15,8 +15,8 @@ import {
   type ArtifactRevisionV1,
 } from '@happier-dev/plugin-sdk/resources';
 
-import { readDesignCanvasDiscussions } from '../actions/designCommentActions.js';
-import { decodeDesignWorkContent } from '../actions/designActions.js';
+import { readDesignCanvasDiscussions } from '../actions/designCommentProjection.js';
+import { decodeDesignWorkContent } from '../artifacts/decodeDesignWorkContent.js';
 import { readOpenedDesignBreakpoints } from '../actions/designWorkBreakpoints.js';
 import { withoutRepoBuildHistory } from '../artifacts/designRepoBuildSource.js';
 import { DESIGN_PACKAGE_MIME_V1 } from '../artifacts/designPackageV1.js';

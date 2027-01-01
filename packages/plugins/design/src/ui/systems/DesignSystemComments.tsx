@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ComponentProps } from 'react';
 import { DiscussionDetailsResultV1Schema, type DiscussionOpenedMessageV1 } from '@happier-dev/plugin-sdk/actions';
 
-import { projectDesignDiscussionMessage, readDesignCanvasDiscussions, readDesignDiscussionMessages } from '../../actions/designCommentActions.js';
+import { projectDesignDiscussionMessage, readDesignCanvasDiscussions, readDesignDiscussionMessages } from '../../actions/designCommentProjection.js';
 import { DesignCommentComposer, DesignFeedbackFlowSheet } from '../designFeedback.js';
 import { failureText } from '../designMessages.js';
 import { say } from '../designText.js';
