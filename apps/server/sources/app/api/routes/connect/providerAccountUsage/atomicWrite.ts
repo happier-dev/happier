@@ -1,4 +1,4 @@
-import { inTx } from "@/storage/inTx";
+import { inAccountWriteTx } from "@/storage/inAccountWriteTx";
 import type { ConnectedServiceUsageSourceV1 } from "@happier-dev/protocol";
 
 import { readProviderAccountUsageRecord } from "./recordStorage";
@@ -34,7 +34,7 @@ export async function writeProviderAccountUsageRecordAndLinkConnectedServiceUsag
         serviceId: params.source.serviceId,
     });
 
-    return await inTx(async (tx) => {
+    return await inAccountWriteTx(params.accountId, async (tx) => {
         await writeProviderAccountUsageRecordWithPolicy({
             accountId: params.accountId,
             recordId: params.recordId,

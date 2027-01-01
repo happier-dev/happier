@@ -16,8 +16,6 @@ import {
     CONNECTED_SERVICE_AUTH_GROUP_SWITCH_REASON_HEADER,
     type ConnectedServiceAuthGroupV1,
     type ConnectedServiceAuthGroupReaderCapabilitiesQueryV1,
-    readConnectedServiceManualActiveProfileRuntimeBlocker,
-    type ConnectedServiceManualActiveProfileRuntimeBlocker,
 } from "@happier-dev/protocol";
 
 import type { Fastify } from "../../../types";
@@ -58,11 +56,13 @@ import {
     encodePolicyForStorage,
     encodeAuthGroupStateForActiveProfile,
     findAuthGroupForAccount,
-    findAuthGroupWithStoredActiveProfileForAccount,
     hasConnectedServiceProfile,
     listAuthGroupsForAccount,
+    parseAuthGroupMemberStateJson,
+    parseAuthGroupStateJson,
     stringifyAuthGroupMemberState,
     stringifyAuthGroupState,
+    updateAuthGroup,
     updateAuthGroupMemberAndBumpGenerationInTx,
 } from "./authGroupRepository";
 
@@ -70,7 +70,6 @@ const NotFoundResponseSchema = z.object({ error: z.literal("not_found") });
 type AuthGroupEnvelopeResponse = z.infer<typeof AuthGroupEnvelopeResponseSchema>;
 type ConnectedServiceAuthGroupState = z.infer<typeof ConnectedServiceAuthGroupStateSchema>;
 type ConnectedServiceAuthGroupMemberState = z.infer<typeof ConnectedServiceAuthGroupMemberStateSchema>;
-type ManualActiveProfileRuntimeBlocker = ConnectedServiceManualActiveProfileRuntimeBlocker;
 
 function isUniqueConflict(error: unknown): boolean {
     return isPrismaErrorCode(error, "P2002");
@@ -116,26 +115,6 @@ function parsePolicyPatchForRequest(policy: unknown, serviceId: string): Connect
     return parsed.success ? parsed.data : null;
 }
 
-function parseMemberRuntimeStateJson(stateJson: string | null): ConnectedServiceAuthGroupMemberState {
-    if (!stateJson) return ConnectedServiceAuthGroupMemberStateSchema.parse({});
-    try {
-        const parsed = ConnectedServiceAuthGroupMemberStateSchema.safeParse(JSON.parse(stateJson));
-        return parsed.success ? parsed.data : ConnectedServiceAuthGroupMemberStateSchema.parse({});
-    } catch {
-        return ConnectedServiceAuthGroupMemberStateSchema.parse({});
-    }
-}
-
-function parseGroupRuntimeStateJson(stateJson: string | null): ConnectedServiceAuthGroupState {
-    if (!stateJson) return ConnectedServiceAuthGroupStateSchema.parse({});
-    try {
-        const parsed = ConnectedServiceAuthGroupStateSchema.safeParse(JSON.parse(stateJson));
-        return parsed.success ? parsed.data : ConnectedServiceAuthGroupStateSchema.parse({});
-    } catch {
-        return ConnectedServiceAuthGroupStateSchema.parse({});
-    }
-}
-
 function hasRuntimeStateChanged<T>(current: T, next: T): boolean {
     return JSON.stringify(current) !== JSON.stringify(next);
 }
@@ -145,7 +124,7 @@ function hasGroupRuntimeStateChanged(
     nextState: ConnectedServiceAuthGroupState,
 ): boolean {
     return hasRuntimeStateChanged(
-        parseGroupRuntimeStateJson(stateJson),
+        parseAuthGroupStateJson(stateJson),
         ConnectedServiceAuthGroupStateSchema.parse(nextState),
     );
 }
@@ -155,27 +134,25 @@ function hasMemberRuntimeStateChanged(
     nextState: ConnectedServiceAuthGroupMemberState,
 ): boolean {
     return hasRuntimeStateChanged(
-        parseMemberRuntimeStateJson(stateJson),
+        parseAuthGroupMemberStateJson(stateJson),
         ConnectedServiceAuthGroupMemberStateSchema.parse(nextState),
     );
 }
 
-function readManualActiveProfileRuntimeBlockerFromState(
-    state: ConnectedServiceAuthGroupMemberState,
-    nowMs: number,
-): ManualActiveProfileRuntimeBlocker | null {
-    return readConnectedServiceManualActiveProfileRuntimeBlocker(state, nowMs);
-}
-
-function readManualActiveProfileRuntimeBlocker(stateJson: string | null, nowMs: number): ManualActiveProfileRuntimeBlocker | null {
-    return readManualActiveProfileRuntimeBlockerFromState(parseMemberRuntimeStateJson(stateJson), nowMs);
-}
-
-function buildManualActiveProfileRuntimeBlockerResponse(blocker: ManualActiveProfileRuntimeBlocker) {
-    return {
-        error: "connect_group_profile_runtime_cooldown" as const,
-        ...(blocker.resetAtMs === undefined ? {} : { resetAtMs: blocker.resetAtMs }),
-    };
+function authGroupUpdateError(failure: NonNullable<Awaited<ReturnType<typeof updateAuthGroup>>>) {
+    switch (failure.type) {
+        case "not_found":
+            return { status: 404, body: { error: "connect_group_not_found" } } as const;
+        case "invalid_active_member":
+            return { status: 400, body: { error: "connect_group_active_profile_not_member" } } as const;
+        case "runtime_cooldown":
+            return {
+                status: 409,
+                body: { error: "connect_group_profile_runtime_cooldown", resetAtMs: failure.blocker.resetAtMs },
+            } as const;
+        case "generation_conflict":
+            return { status: 409, body: { error: "connect_group_generation_conflict", generation: failure.generation } } as const;
+    }
 }
 
 async function allProfilesExist(params: {
@@ -203,16 +180,6 @@ function resolveCreateActiveProfileId(params: {
         return requestedMember?.enabled !== false ? params.requestedActiveProfileId : "invalid";
     }
     return params.members.find((member) => member.enabled !== false)?.profileId ?? null;
-}
-
-function resolveStoredActiveProfileMutation(params: {
-    storedActiveProfileId: string | null;
-    requestedActiveProfileId: string | null;
-}): { nextActiveProfileId: string | null; changesActiveProfile: boolean } {
-    return {
-        nextActiveProfileId: params.requestedActiveProfileId,
-        changesActiveProfile: params.storedActiveProfileId !== params.requestedActiveProfileId,
-    };
 }
 
 function canReadAutomaticQuotaResetPolicy(headers: Record<string, string | string[] | undefined>): boolean {
@@ -416,14 +383,10 @@ export function registerConnectedServiceAuthGroupRoutesV3(app: Fastify): void {
         },
     }, async (request, reply) => {
         const { serviceId, groupId } = request.params;
-        const existingRecord = await findAuthGroupWithStoredActiveProfileForAccount({ accountId: request.userId, serviceId, groupId });
-        if (!existingRecord) return reply.code(404).send({ error: "connect_group_not_found" });
-        const existing = existingRecord.group;
         const policyPatch = parsePolicyPatchForRequest(request.body.policy, serviceId);
         if (policyPatch === null) {
             return reply.code(400).send({ error: "connect_group_invalid" });
         }
-        const policy = mergeConnectedServiceAuthGroupPolicyPatch(existing.policy, policyPatch);
         const generationSensitivePatch = request.body.activeProfileId !== undefined || request.body.policy !== undefined;
         if (generationSensitivePatch && !runtimeFallbackSupportedForService(serviceId)) {
             return reply.code(400).send({ error: "connect_group_runtime_fallback_unsupported" });
@@ -437,87 +400,22 @@ export function registerConnectedServiceAuthGroupRoutesV3(app: Fastify): void {
         if (generationSensitivePatch && request.body.expectedGeneration === undefined) {
             return reply.code(400).send({ error: "connect_group_generation_required" });
         }
-        if (request.body.activeProfileId !== undefined && request.body.activeProfileId !== null) {
-            const activeProfileMember = existing.members.find(
-                (member) => member.profileId === request.body.activeProfileId && member.enabled,
-            );
-            if (!activeProfileMember) {
-                return reply.code(400).send({ error: "connect_group_active_profile_not_member" });
-            }
-            if (request.body.overrideRuntimeCooldown !== true) {
-                const blocker = readManualActiveProfileRuntimeBlockerFromState(activeProfileMember.state, Date.now());
-                if (blocker !== null) {
-                    return reply.code(409).send(buildManualActiveProfileRuntimeBlockerResponse(blocker));
-                }
-            }
-        }
-        const changesDisplayName = request.body.displayName !== undefined
-            && existing.displayName !== request.body.displayName;
-        const activeProfileMutation = request.body.activeProfileId !== undefined
-            ? resolveStoredActiveProfileMutation({
-                storedActiveProfileId: existingRecord.storedActiveProfileId,
-                requestedActiveProfileId: request.body.activeProfileId,
-            })
-            : null;
-        const changesActiveProfile = activeProfileMutation?.changesActiveProfile === true;
-        const nextActiveStateJson = activeProfileMutation === null ? null : encodeAuthGroupStateForActiveProfile({
-            currentStateJson: stringifyAuthGroupState(existing.state),
-            previousActiveProfileId: existingRecord.storedActiveProfileId,
-            nextActiveProfileId: activeProfileMutation.nextActiveProfileId,
-            switchReason: "manual",
+        const failure = await updateAuthGroup({
+            accountId: request.userId,
+            serviceId,
+            groupId,
+            displayName: request.body.displayName,
+            policyPatch,
+            expectedGeneration: request.body.expectedGeneration,
+            activeProfile: request.body.activeProfileId === undefined ? undefined : {
+                profileId: request.body.activeProfileId,
+                switchReason: "manual",
+                overrideRuntimeCooldown: request.body.overrideRuntimeCooldown,
+            },
         });
-        const changesSwitchProvenance = nextActiveStateJson !== null
-            && activeProfileMutation?.nextActiveProfileId !== null
-            && existing.state.lastSwitchReason !== "manual";
-        const existingPolicyJson = encodePolicyForStorage(existing.policy);
-        const nextPolicyJson = encodePolicyForStorage(policy);
-        const changesPolicy = request.body.policy !== undefined
-            && existingPolicyJson !== nextPolicyJson;
-        const changesGeneration = changesActiveProfile || changesPolicy || changesSwitchProvenance;
-        if (
-            generationSensitivePatch
-            && request.body.expectedGeneration !== existing.generation
-        ) {
-            return reply.code(409).send({ error: "connect_group_generation_conflict", generation: existing.generation });
-        }
-        const patchResult = await inAccountWriteTx(request.userId, async (tx) => {
-            const data = {
-                ...(request.body.displayName !== undefined ? { displayName: request.body.displayName } : {}),
-                ...(request.body.policy !== undefined ? { policyJson: nextPolicyJson } : {}),
-                ...(changesActiveProfile && activeProfileMutation !== null ? { activeProfileId: activeProfileMutation.nextActiveProfileId } : {}),
-                ...((changesActiveProfile || changesSwitchProvenance) && nextActiveStateJson !== null ? { stateJson: nextActiveStateJson } : {}),
-                ...(changesGeneration ? { generation: { increment: 1 } } : {}),
-            };
-            if (changesGeneration) {
-                const update = await tx.connectedServiceAuthGroup.updateMany({
-                    where: {
-                        accountId: request.userId,
-                        vendor: serviceId,
-                        groupId,
-                        generation: request.body.expectedGeneration,
-                    },
-                    data,
-                });
-                if (update.count !== 1) {
-                    const current = await tx.connectedServiceAuthGroup.findUnique({
-                        where: { accountId_vendor_groupId: { accountId: request.userId, vendor: serviceId, groupId } },
-                        select: { generation: true },
-                    });
-                    return { type: "generation-conflict" as const, generation: current?.generation ?? existing.generation };
-                }
-            } else if (request.body.displayName !== undefined || request.body.policy !== undefined) {
-                await tx.connectedServiceAuthGroup.update({
-                    where: { accountId_vendor_groupId: { accountId: request.userId, vendor: serviceId, groupId } },
-                    data,
-                });
-            }
-            if (changesDisplayName || changesGeneration) {
-                await recordConnectedServiceAccountProfileChange(tx, { accountId: request.userId });
-            }
-            return { type: "success" as const };
-        });
-        if (patchResult.type === "generation-conflict") {
-            return reply.code(409).send({ error: "connect_group_generation_conflict", generation: patchResult.generation });
+        if (failure) {
+            const error = authGroupUpdateError(failure);
+            return reply.code(error.status).send(error.body);
         }
         const envelope = await loadGroupEnvelope({ headers: request.headers, query: request.query, accountId: request.userId, serviceId, groupId });
         if (!envelope) return reply.code(404).send({ error: "connect_group_not_found" });
@@ -532,19 +430,20 @@ export function registerConnectedServiceAuthGroupRoutesV3(app: Fastify): void {
         },
     }, async (request, reply) => {
         const { serviceId, groupId } = request.params;
-        const existing = await findAuthGroupForAccount({ accountId: request.userId, serviceId, groupId });
-        if (!existing) return reply.code(404).send({ error: "connect_group_not_found" });
-        await inAccountWriteTx(request.userId, async (tx) => {
+        const deleted = await inAccountWriteTx(request.userId, async (tx) => {
+            const result = await tx.connectedServiceAuthGroup.deleteMany({
+                where: { accountId: request.userId, vendor: serviceId, groupId },
+            });
+            if (result.count === 0) return false;
             await deleteConnectedServiceUsageSourcesForGroup({
                 accountId: request.userId,
                 serviceId,
                 groupId,
             }, tx);
-            await tx.connectedServiceAuthGroup.delete({
-                where: { accountId_vendor_groupId: { accountId: request.userId, vendor: serviceId, groupId } },
-            });
             await recordConnectedServiceAccountProfileChange(tx, { accountId: request.userId });
+            return true;
         });
+        if (!deleted) return reply.code(404).send({ error: "connect_group_not_found" });
         return reply.send({ success: true });
     });
 
@@ -844,73 +743,20 @@ export function registerConnectedServiceAuthGroupRoutesV3(app: Fastify): void {
         if (request.body.expectedGeneration === undefined) {
             return reply.code(400).send({ error: "connect_group_generation_required" });
         }
-        const expectedGeneration = request.body.expectedGeneration;
-        const result = await inAccountWriteTx(request.userId, async (tx) => {
-            const group = await tx.connectedServiceAuthGroup.findUnique({
-                where: { accountId_vendor_groupId: { accountId: request.userId, vendor: serviceId, groupId } },
-                select: { id: true, activeProfileId: true, generation: true, stateJson: true },
-            });
-            if (!group) return { type: "not-found" as const };
-            const member = await tx.connectedServiceAuthGroupMember.findUnique({
-                where: { accountId_vendor_groupId_profileId: { accountId: request.userId, vendor: serviceId, groupId, profileId: request.body.profileId } },
-                select: { enabled: true, stateJson: true },
-            });
-            if (!member?.enabled) return { type: "invalid-active-member" as const };
-            if (request.body.overrideRuntimeCooldown !== true) {
-                const blocker = readManualActiveProfileRuntimeBlocker(member.stateJson, Date.now());
-                if (blocker !== null) {
-                    return { type: "runtime-cooldown" as const, blocker };
-                }
-            }
-            if (expectedGeneration !== group.generation) {
-                return { type: "generation-conflict" as const, generation: group.generation };
-            }
-
-            const activeProfileMutation = resolveStoredActiveProfileMutation({
-                storedActiveProfileId: group.activeProfileId,
-                requestedActiveProfileId: request.body.profileId,
-            });
-            const requestedReason = request.headers[CONNECTED_SERVICE_AUTH_GROUP_SWITCH_REASON_HEADER];
-            const switchReason = typeof requestedReason === "string"
-                && ["usage_limit", "rate_limit", "capacity", "temporary_throttle", "soft_threshold", "same_provider_account_exhausted", "auth_expired", "account_changed", "refresh_failed"].includes(requestedReason)
-                ? requestedReason : "manual";
-            const nextStateJson = encodeAuthGroupStateForActiveProfile({
-                currentStateJson: group.stateJson,
-                previousActiveProfileId: group.activeProfileId,
-                nextActiveProfileId: activeProfileMutation.nextActiveProfileId,
-                switchReason,
-            });
-            if (!activeProfileMutation.changesActiveProfile && group.stateJson === nextStateJson) {
-                return { type: "success" as const };
-            }
-
-            const update = await tx.connectedServiceAuthGroup.updateMany({
-                where: { id: group.id, generation: expectedGeneration },
-                data: { activeProfileId: activeProfileMutation.nextActiveProfileId, stateJson: nextStateJson, generation: { increment: 1 } },
-            });
-            if (update.count !== 1) {
-                const current = await tx.connectedServiceAuthGroup.findUnique({
-                    where: { id: group.id },
-                    select: { generation: true },
-                });
-                return {
-                    type: "generation-conflict" as const,
-                    generation: current?.generation ?? group.generation,
-                };
-            }
-            await recordConnectedServiceAccountProfileChange(tx, { accountId: request.userId });
-            return { type: "success" as const };
+        const requestedReason = request.headers[CONNECTED_SERVICE_AUTH_GROUP_SWITCH_REASON_HEADER];
+        const switchReason = typeof requestedReason === "string"
+            && ["usage_limit", "rate_limit", "capacity", "temporary_throttle", "soft_threshold", "same_provider_account_exhausted", "auth_expired", "account_changed", "refresh_failed"].includes(requestedReason)
+            ? requestedReason : "manual";
+        const failure = await updateAuthGroup({
+            accountId: request.userId,
+            serviceId,
+            groupId,
+            expectedGeneration: request.body.expectedGeneration,
+            activeProfile: { profileId: request.body.profileId, switchReason, overrideRuntimeCooldown: request.body.overrideRuntimeCooldown },
         });
-
-        if (result.type === "not-found") return reply.code(404).send({ error: "connect_group_not_found" });
-        if (result.type === "invalid-active-member") {
-            return reply.code(400).send({ error: "connect_group_active_profile_not_member" });
-        }
-        if (result.type === "runtime-cooldown") {
-            return reply.code(409).send(buildManualActiveProfileRuntimeBlockerResponse(result.blocker));
-        }
-        if (result.type === "generation-conflict") {
-            return reply.code(409).send({ error: "connect_group_generation_conflict", generation: result.generation });
+        if (failure) {
+            const error = authGroupUpdateError(failure);
+            return reply.code(error.status).send(error.body);
         }
 
         const envelope = await loadGroupEnvelope({ headers: request.headers, query: request.query, accountId: request.userId, serviceId, groupId });

@@ -399,9 +399,18 @@ exhaust the retry budget. Session deletion takes the same Session lock but stays
 Session creation, archive, organization, Agent transition, share, and most account-level mutations
 also stay Serializable.
 
-Connected-service credential, credential health, and account pool writes use `inAccountWriteTx`.
-It locks the Account before the first read and runs under Read Committed. Credential writes also
-lock the credential row, because refresh leases change it without updating the Account.
+On PostgreSQL, connected-service credential, credential health, account pool, and linked
+usage writes use `inAccountWriteTx`. The transaction locks the Account before reading the
+credential or pool state and runs at Read Committed. Credential replacement and health updates
+also lock the credential row because refresh leases can change without locking the Account.
+Both active-profile endpoints check membership and cooldown inside the Account transaction.
+A linked usage write checks its binding under the same lock as credential and pool changes.
+Standalone usage observations keep their existing transaction policy.
+
+During a rolling upgrade, older servers can hold a credential or pool row while waiting for
+the Account cursor. PostgreSQL may abort one of the writers on such a deadlock. The existing
+transaction retry policy replays recognized deadlocks, and a request can fail if its retry
+budget is exhausted.
 
 New-session draft saves use Read Committed on PostgreSQL. They compare and set the
 draft revision in the KV write, then advance the Account cursor in the same transaction.

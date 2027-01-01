@@ -7,6 +7,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { mutateAccountScopedKvRowsInTx } from "@/app/kv/accountScopedKv";
 import { db, initDbPostgres } from "@/storage/db";
+import { waitForBlockedBy } from "@/storage/dbcontract/waitForBlockedBy";
 import { inTx, type Tx } from "@/storage/inTx";
 import { getDbProviderFromEnv } from "@/storage/prisma";
 import { registerSessionDraftRoutes } from "./registerSessionDraftRoutes";
@@ -60,16 +61,9 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("P
         let pending!: Promise<T>;
         await inTx(async (tx) => {
             await hold(tx);
-            const [{ pid }] = await tx.$queryRaw<{ pid: number }[]>`SELECT pg_backend_pid() AS pid`;
             pending = write();
             pending.catch(() => {});
-            await expect.poll(async () => {
-                const [blocked] = await db.$queryRaw<{ count: bigint }[]>`
-                    SELECT COUNT(*) AS count FROM pg_stat_activity
-                    WHERE datname = current_database() AND ${pid}::int = ANY(pg_blocking_pids(pid))
-                `;
-                return Number(blocked.count);
-            }, { timeout: 10_000 }).toBeGreaterThan(0);
+            await waitForBlockedBy(tx);
             await whenBlocked?.(tx);
         });
         return await pending;
