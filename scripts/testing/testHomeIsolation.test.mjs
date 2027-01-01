@@ -69,7 +69,8 @@ test('test Home clears inherited Session MCP inputs before tests can opt in', ()
       assert.equal(sessionKeys.some(key => Boolean(configEnv[key])), false, 'configuration inherited a Session');
       const workerHome = installTestHomeEnvironment();
       try {
-        assert.equal(sessionKeys.some(key => Boolean(process.env[key])), false, 'worker inherited a Session');
+        // Left out, not empty: a real relay refuses an empty context file.
+        assert.equal(sessionKeys.some(key => key in process.env), false, 'worker inherited a Session');
       } finally { workerHome.cleanup(); }
     } finally {
       configHome.cleanup();

@@ -72,7 +72,9 @@ export function applyTestHomeEnvironment(env, root) {
   Object.assign(env, resolveTestHomeEnvironment(root));
   // Config-time env guards an early import, but a worker's safe default user
   // Home must not shadow a fixture's explicit Home via an optional override.
-  for (const key of ['HAPPIER_SELF_HOST_INSTALL_ROOT', 'HAPPIER_SELF_HOST_CONFIG_DIR', 'HAPPIER_SELF_HOST_LOG_DIR']) {
+  // A relay a test starts reads an empty Session input as a broken one.
+  for (const key of ['HAPPIER_SELF_HOST_INSTALL_ROOT', 'HAPPIER_SELF_HOST_CONFIG_DIR', 'HAPPIER_SELF_HOST_LOG_DIR',
+    SESSION_MCP_CONTEXT_FILE_ENV, SESSION_MCP_BEARER_ENV, SESSION_MCP_REGISTRATION_ENV]) {
     delete env[key];
   }
 }
