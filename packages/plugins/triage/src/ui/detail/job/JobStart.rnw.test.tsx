@@ -194,12 +194,12 @@ it('shows only the refused Task with its reason and offers the supplied retry', 
       actions, count: 2, running: null, computer: null, chooseComputer: null, start: vi.fn(), cancel: vi.fn(), retry,
       results: {
         [started!.key]: { status: 'started', sentence: 'Started' },
-        [refused!.key]: { status: 'notStarted', sentence: 'The review workspace could not be prepared just now. Nothing was created.' },
+        [refused!.key]: { status: 'notStarted', sentence: 'The workspace could not be prepared just now, so nothing was started. Try again.' },
       },
     }} />;
   });
   expect(document.body.textContent).toContain(refused!.title);
-  expect(document.body.textContent).toContain('The review workspace could not be prepared just now.');
+  expect(document.body.textContent).toContain('The workspace could not be prepared just now');
   expect(document.body.textContent).not.toContain(started!.title);
   await pressButton('Try again');
   expect(retry).toHaveBeenCalledOnce();

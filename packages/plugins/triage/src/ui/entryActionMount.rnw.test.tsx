@@ -1310,7 +1310,7 @@ describe('the entry action controls on the mounted detail header', () => {
         await openTheRow(shell);
 
         await pressAction(shell, 'Formal review');
-        expect(document.body.textContent).toMatch(/review workspace could not be prepared just now/);
+        expect(document.body.textContent).toMatch(/The workspace could not be prepared just now, so nothing was started\. Try again\./);
         expect(source.calls).toHaveLength(1);
         expect(invoker.callsFor('session.spawn_new')).toHaveLength(0);
         await pressAction(shell, 'Details');

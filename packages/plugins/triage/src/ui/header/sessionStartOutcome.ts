@@ -255,13 +255,13 @@ function settledNotice(
         ? notice(
           'warning',
           'plugins.triage.surface.session.workspaceUnavailable',
-          'The review workspace could not be prepared just now. Nothing was created.',
+          'The workspace could not be prepared just now, so nothing was started. Try again.',
           result.failure,
         )
         : notice(
           'warning',
           'plugins.triage.surface.session.workspaceRefused',
-          'A review workspace could not be prepared for this entry, so nothing was created.',
+          'No workspace could be prepared for this entry, so nothing was started.',
           result.failure,
         );
     case 'rejected':
