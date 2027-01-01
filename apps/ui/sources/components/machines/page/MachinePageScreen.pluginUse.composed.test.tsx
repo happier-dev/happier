@@ -18,8 +18,7 @@ import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } 
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { pluginArtifactTransferDaemonState } from '@/dev/testkit/harness/pluginArtifactTransferBoundary';
 import { installReactDomPortalBoundaryForTests } from '@/dev/testkit/mocks/reactDom';
-import { getVitestNodeBuiltin } from '@/dev/vitestNodeBuiltins';
-import { loadVitestModuleForNodeRequire } from '@/dev/vitestRnShim';
+import { loadVitestPackageForNodeRequire } from '@/dev/vitestRnShim';
 
 const boundary = vi.hoisted(() => ({ rpc: vi.fn(), tab: 'plugin' }));
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({
@@ -73,15 +72,8 @@ it.each([
     boundary.tab = tab;
     if (tab === 'plugin') {
         installReactDomPortalBoundaryForTests();
-        // Metro's call-time host require and the mounted provider use one real plugin-ui instance.
-        // Resolve the Node require here and bridge it to the same Vite-transformed package instance.
-        const { createRequire } = getVitestNodeBuiltin<typeof import('node:module')>('node:module');
-        const { pathToFileURL } = getVitestNodeBuiltin<typeof import('node:url')>('node:url');
-        const requireFromUi = createRequire(import.meta.url);
-        const bridge = await loadVitestModuleForNodeRequire(
-            pathToFileURL(requireFromUi.resolve('@happier-dev/plugin-ui')), () => import('@happier-dev/plugin-ui'),
-        );
-        disposePluginUiBridge = bridge.dispose;
+        // Metro's call-time require shares Vitest's source-loaded Plugin UI instance.
+        disposePluginUiBridge = await loadVitestPackageForNodeRequire('@happier-dev/plugin-ui');
     }
     await prepareSessionDraftPersistenceStorage();
     const serverIdentityId = 'srv_machine_plugin_use';
