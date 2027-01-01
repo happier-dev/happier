@@ -25,6 +25,7 @@ type RawProcessInfo = {
   pid: number;
   name?: string;
   cmd?: string;
+  executablePath?: string;
   daemonOwnershipEnvironmentVariables?: DaemonOwnershipEnvironmentVariables;
 };
 
@@ -34,6 +35,7 @@ function projectDoctorProcessInfo(row: ProcessCensusRow): RawProcessInfo {
     pid: row.pid,
     name: fact.name,
     cmd: fact.command,
+    executablePath: fact.executablePath,
     ...(row.ownershipEnvironment ? { daemonOwnershipEnvironmentVariables: row.ownershipEnvironment } : {}),
   };
 }
@@ -64,6 +66,8 @@ export function classifyHappyProcess(proc: RawProcessInfo): HappyProcessInfo | n
   // Any JavaScript runtime that hosts the CLI bundle (Node, Bun, the packaged runtime): the one list
   // the daemon's runtime target owns. A census may report Node's main thread name instead.
   const isNodeHostProcess = isJavaScriptHostProcessName(normalizedName);
+  // An installed SEA has no script path in argv, and the OS can report its Node thread name.
+  const isInstalledCliExecutable = isNodeHostProcess && HAPPY_CLI_PROCESS_NAMES.has(normalizeProcessName(proc.executablePath));
   const isCliSourceSnapshot = isCliSourceSnapshotCommand(normalizedCommand);
   // The canonical source registration imports tsx internally, so its name need
   // not appear in argv. Recognize the CLI entrypoint for both source and builds.
@@ -89,7 +93,8 @@ export function classifyHappyProcess(proc: RawProcessInfo): HappyProcessInfo | n
     normalizedCommand.includes('happier.mjs') ||
     normalizedCommand.includes('@happier-dev/cli') ||
     normalizedCommand.includes('package-dist/index.mjs') ||
-    HAPPY_CLI_PROCESS_NAMES.has(normalizedName);
+    HAPPY_CLI_PROCESS_NAMES.has(normalizedName) ||
+    isInstalledCliExecutable;
 
   if (!isHappy) return null;
 
@@ -188,7 +193,9 @@ function classifyCensusProcess(row: ProcessCensusRow | undefined): ProcessByPidC
 async function classifyProcessesByPid(pids: readonly number[]): Promise<ReadonlyMap<number, ProcessByPidClassification>> {
   const requested = [...new Set(pids.filter(pid => Number.isSafeInteger(pid) && pid > 0))];
   if (requested.length === 0) return new Map();
-  const snapshot = await readProcessCensus({ freshness: 'fresh', pids: requested, fields: ['argv', 'ownershipEnvironment'] });
+  const snapshot = await readProcessCensus({
+    freshness: 'fresh', pids: requested, fields: ['argv', 'executablePath', 'ownershipEnvironment'],
+  });
   if (snapshot.status !== 'ok') return new Map();
   const rows = new Map(snapshot.rows.map(row => [row.pid, row] as const));
   return new Map(requested.map(pid => [pid, classifyCensusProcess(rows.get(pid))] as const));
