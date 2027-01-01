@@ -134,19 +134,43 @@ it.each(['machine_unavailable', 'RPC_FORBIDDEN', 'invalid_input'] as const)(
     expect(teardownDispatches).toBe(1);
   });
 
-it('records a scheduled Deploy admission refusal as a failed step', async () => {
+it.each([
+  { name: 'unavailable Environment', errorCode: 'deployment_unavailable', hosted: false, state: 'interrupted', lifecycle: 'failed' },
+  { name: 'a Team-hosted Environment with a shared key', errorCode: 'deployment_access_denied', hosted: true,
+    state: 'interrupted', lifecycle: 'failed' },
+  { name: 'a Team-hosted Environment when Home does not answer', errorCode: 'outcome_unknown', hosted: true,
+    state: 'outcome_uncertain', lifecycle: 'outcome_uncertain' },
+])('settles a scheduled Deploy for $name', async ({ errorCode, hosted, state, lifecycle }) => {
   const machineId = 'runner';
   const serverId = 'srv_deployment_home';
   const accountId = 'runner-account';
   const environmentId = 'private-environment';
+  const targetLinkId = 'selected-target';
+  const hostedCredential = { resourceId: 'broker:shared-saved-secret', resourceRevision: 1 };
+  const path = `/v1/deployments/environments/${environmentId}`;
   const token = `header.${Buffer.from(JSON.stringify({ sub: accountId, tokenEpoch: 1,
     provenance: { v: 1, kind: 'account', authority: 'account_automation' },
   })).toString('base64url')}.signature`;
-  const home = vi.spyOn(axios, 'request').mockImplementation(async ({ url, method }) => {
-    const path = new URL(String(url)).pathname;
+  const submissions: unknown[] = [];
+  const hostedEnvironment = hosted ? createDeploymentEnvironmentHeaderV1({ id: environmentId, serverId,
+    owner: { kind: 'team', teamId: 'team' }, controllerMachineId: null, buildMachineId: undefined, runtimeTargetLinkId: targetLinkId }) : undefined;
+  const targetLinks = hosted ? [createDeploymentTargetLinkHeaderV1({ id: targetLinkId, environmentId,
+    targetKind: 'vercel', state: 'configured', machines: [], members: [], activeDeploymentId: undefined,
+    source: { kind: 'plugin', contribution: { pluginId: 'happier.deploy.vercel', localId: 'runtime' } } })] : [];
+  const home = vi.spyOn(axios, 'request').mockImplementation(async ({ url, method, data }) => {
+    const requestedPath = new URL(String(url)).pathname;
+    if (method?.toUpperCase() === 'POST' && hosted) {
+      expect(requestedPath).toBe(path + '/deploy');
+      submissions.push(data);
+      if (state === 'outcome_uncertain') throw new axios.AxiosError('socket hang up', 'ECONNRESET');
+      return { status: 403, data: { ok: false, error: 'deployment_access_denied' } };
+    }
     expect(method?.toUpperCase()).toBe('GET');
-    expect(path).toBe(`/v1/deployments/environments/${environmentId}`);
-    return { status: 404, data: { ok: false, error: 'deployment_unavailable' } };
+    expect(requestedPath).toBe(path);
+    if (!hosted) return { status: 404, data: { ok: false, error: 'deployment_unavailable' } };
+    return { status: 200, data: {
+      ok: true, environment: hostedEnvironment, targetLinks,
+    } };
   });
   const reads = vi.spyOn(axios, 'get').mockImplementation(async url => {
     const path = new URL(url).pathname;
@@ -179,7 +203,11 @@ it('records a scheduled Deploy admission refusal as a failed step', async () => 
       blocks: [{ kind: 'action' as const, id: 'deploy', actionId: 'deployments.deploy', input: {
         serverId: { kind: 'literal' as const, value: serverId },
         environmentId: { kind: 'literal' as const, value: environmentId },
-        targetLinkId: { kind: 'literal' as const, value: 'selected-target' },
+        targetLinkId: { kind: 'literal' as const, value: targetLinkId },
+        ...(hosted ? {
+          hostedCredential: { kind: 'literal' as const, value: hostedCredential },
+          commitSha: { kind: 'literal' as const, value: 'a'.repeat(40) },
+        } : {}),
       } }],
     },
     inputs: {},
@@ -188,12 +216,15 @@ it('records a scheduled Deploy admission refusal as a failed step', async () => 
     executionTarget: { kind: 'detached_run' as const },
     authorization: { principal: { kind: 'host' as const }, admittedPermissionCeiling: 'default' as const },
   };
-  await expect(coordinator.run(run)).resolves.toMatchObject({ state: 'interrupted', reason: 'deployment_unavailable' });
+  await expect(coordinator.run(run)).resolves.toMatchObject({ state, reason: errorCode });
   expect(store.list().find(row => row.blockId === 'deploy')).toMatchObject({
-    lifecycle: 'failed', reason: 'deployment_unavailable',
+    lifecycle, reason: errorCode,
   });
-  await expect(coordinator.run(run)).resolves.toMatchObject({ state: 'interrupted', reason: 'deployment_unavailable' });
-  expect(home).toHaveBeenCalledTimes(1);
+  const requests = home.mock.calls.length;
+  if (!hosted) expect(requests).toBe(1);
+  await expect(coordinator.run(run)).resolves.toMatchObject({ state, reason: errorCode });
+  expect(home).toHaveBeenCalledTimes(requests);
+  expect(submissions).toEqual(hosted ? [expect.objectContaining({ environmentId, targetLinkId, hostedCredential })] : []);
 });
 
 it('settles pre-effect deployments.deploy target refusal as failed/interrupted without replay instead of outcome_uncertain', async () => {
