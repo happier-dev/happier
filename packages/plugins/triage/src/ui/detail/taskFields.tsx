@@ -265,7 +265,7 @@ export function TriageTaskRowStatusControl(props: Readonly<{
   const menu = taskStatusMenu(transitions, { label: storedStatusLabel, state: transitionRead?.state }, transitionLabel, workflow.action<string>, text,
     internal && task.relations?.children?.total !== 0);
   const statusControlLabel = `${transitionLabel}, ${statusWord}`;
-  const statusAccessibilityLabel = transitionRead === null ? statusControlLabel
+  const statusAccessibilityLabel = transitionRead?.fieldsUnconfirmed !== true ? statusControlLabel
     : `${statusControlLabel}. ${taskTransitionFieldsUnconfirmed(text)}`;
   return <Menu open={open && !disabled} onOpenChange={(next) => setOpen(next && !disabled)} disabled={disabled}
     trigger={statusWord} triggerTaskStatus={category} triggerAccessibilityLabel={statusAccessibilityLabel}
@@ -1638,7 +1638,7 @@ export function TriageEditTaskScope(props: Readonly<{
     {write.createdTaskNotAsked !== null && !linkOpen ? null :
       <TaskWriteNotice result={writeSaid} sessionLink={write.sessionLink} sessionLinkFailure={write.sessionLinkFailure}
         checking={write.checking} onCheckAgain={write.checkAgain}
-        context={{ sourceName: descriptor?.displayName, operation: 'edit', target: write.progress, transitionObserved: transitionRead !== null }}
+        context={{ sourceName: descriptor?.displayName, operation: 'edit', target: write.progress, transitionObserved: transitionRead?.fieldsUnconfirmed === true }}
         sourceUrl={selected.observation.locator.webUrl} />}
     {showAccessWarning
       ? <Banner tone="warning" title={accessWarning.message} testID="triage-task-access-refused" /> : null}

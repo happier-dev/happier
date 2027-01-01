@@ -217,7 +217,7 @@ it('retains an uncertain move target across remounts until a source reread confi
   expect(write.progress).toBeNull();
 });
 
-it('does not confirm marking a job Done when the write was lost before commit and only its child finished', async () => {
+it.each([7, 8])('confirms marking a job Done only from its own new edition, and otherwise lets the person move it again (edition read: %i)', async jobVersion => {
   const entryRef = testkitEntryRef({ kindId: 'task', collisionScope: 'personal', entryId: 'job' });
   const observation = testkitObservation();
   const scope = createTriageEphemeralSharedScopeOriginFixture().forExecutionOrigin('surface');
@@ -225,7 +225,6 @@ it('does not confirm marking a job Done when the write was lost before commit an
   let write!: ReturnType<typeof useTriageTaskCommit>;
   let show!: React.Dispatch<React.SetStateAction<boolean>>;
   let childFinished = false;
-  let jobVersion = 7;
   const target = { presentation: 'resolved', completionReason: 'completed', nativeLabel: 'Done' } as const;
   function Task() {
     write = useTriageTaskCommit(async () => undefined, address);
@@ -262,12 +261,11 @@ it('does not confirm marking a job Done when the write was lost before commit an
   expect(write.progress).toBe('Done');
   childFinished = true;
   await act(async () => { await write.checkAgain(); });
-  expect(write.result?.kind).toBe('uncertain');
-  expect(write.progress).toBe('Done');
-  jobVersion = 8;
-  await act(async () => { await write.checkAgain(); });
-  expect(write.result?.kind).toBe('applied');
+  expect(write.result?.kind).toBe(jobVersion === 8 ? 'applied' : undefined);
   expect(write.progress).toBeNull();
+  await act(async () => {
+    expect(write.prepare('tasks/transition-v1', { v: 1, ...address, transitionId: 'completed' })).not.toBeNull();
+  });
 });
 
 it.each([false, true])('recovers a lost Accept response from the returned edition, even if merge changed its status (accepted: %s)', async accepted => {

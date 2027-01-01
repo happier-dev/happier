@@ -2074,6 +2074,19 @@ it('names the source and attempted move target in recovery and opens only its kn
   expect(opened).toEqual([sourceUrl]);
 });
 
+it('does not call a status confirmed when a check finds the Task where it was', async () => {
+  const { fixture, transitioned } = await mountEditor({ uncertain: true, transitions: [
+    { id: 'review', label: 'Review queue', state: { presentation: 'active', nativeLabel: 'Review queue' } },
+  ] });
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Change status, Open' })); });
+  await act(async () => { await fixture.press(await fixture.getByRole('menuitemradio', { name: 'Review queue' })); });
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Check again' })); });
+  await vi.waitFor(async () => expect((await fixture.getByRole('button', { name: 'Change status, Open' })).state?.disabled).toBeFalsy());
+  expect(document.body.textContent).toContain('may have moved this task to Review queue');
+  expect(document.body.textContent).not.toContain('The status is confirmed.');
+  expect(transitioned).toHaveLength(1);
+});
+
 it('rebases a deliberate title and due-date edit on fresh values while retaining the unknown-write notice', async () => {
   const { fixture, saved } = await mountEditor({ uncertain: true, fields: ['title', 'body', 'dueDate'],
     values: { title: 'Original title', body: 'Original notes', dueDate: null },

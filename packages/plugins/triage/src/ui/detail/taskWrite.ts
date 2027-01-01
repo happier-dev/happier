@@ -45,7 +45,10 @@ export type TaskEditRead = Readonly<{ fields: TriageTaskFieldsV1; version?: numb
 type TaskTransitionRead = Readonly<{
   sourceInstanceId: string;
   state: TriageEntryStateV1;
-  transitions: NonNullable<TriageTaskCapabilitiesV1['transitions']>;
+  /** Absent when the source names its moves for the whole kind. */
+  transitions?: TriageTaskCapabilitiesV1['transitions'];
+  /** The status arrived; whether the values sent with it did stays unknown. */
+  fieldsUnconfirmed?: true;
 }>;
 type CreatedTaskPerson = Readonly<{
   scope: PluginActionInputById['tasks.internal.share']['scope'];
@@ -551,7 +554,7 @@ function createTaskWriteOperation(onProjection?: (read: () => TaskWriteSnapshot)
         if (stateMatches && (transition.data.fieldValues?.length ?? 0) > 0) {
           // The source confirmed the status. The submitted native field values remain unknown.
           publish({ ...snapshot, rebase: { sourceInstanceId: address.sourceInstanceId, state: outcome.snapshot.state,
-            transitions: outcome.snapshot.taskCapabilities?.transitions ?? [] }, checking: false });
+            transitions: outcome.snapshot.taskCapabilities?.transitions, fieldsUnconfirmed: true }, checking: false });
           return false;
         }
         const matches = edit?.success
@@ -562,10 +565,13 @@ function createTaskWriteOperation(onProjection?: (read: () => TaskWriteSnapshot)
         if (conflict || !matches) {
           if (edit?.success && result.taskFields !== undefined) {
             publish({ ...snapshot, rebase: { fields: result.taskFields, version: outcome.snapshot.version }, checking: false });
-          } else if (transition?.success && (accept !== undefined
-            || (expectedVersion === undefined && (transition.data.fieldValues?.length ?? 0) === 0))) {
+          } else if (transition?.success && expectedVersion !== undefined) {
+            // The move names its edition, so a late arrival and a second press can't both count: show what is there now.
+            intent = null;
+            publish({ ...snapshot, result: null, rebase: null, progress: null, checking: false });
+          } else if (transition?.success && (accept !== undefined || (transition.data.fieldValues?.length ?? 0) === 0)) {
             publish({ ...snapshot, rebase: { sourceInstanceId: address.sourceInstanceId, state: outcome.snapshot.state,
-              transitions: outcome.snapshot.taskCapabilities?.transitions ?? [] }, checking: false });
+              transitions: outcome.snapshot.taskCapabilities?.transitions }, checking: false });
           }
           return false;
         }
@@ -744,7 +750,7 @@ export function useTriageTaskCommit(onApplied: TriageDetailRefresh, address?: Ta
         if (address !== undefined && 'entryRef' in address) resolved = TriageMountedUiResultV1Schema.parse(await host.executeAction(TRIAGE_TASKS_CHECK_WRITE_ACTION_LOCAL_ID_V1,
           { v: 1, entryRef: address.entryRef })).status === 'applied';
       } catch { /* Read failure cannot resolve the preceding write. */ }
-      if (resolved) void reobserve(reason).catch(() => {});
+      if (resolved || operation()?.snapshot().result === null) void reobserve(reason).catch(() => {});
       const latest = operation()?.snapshot().rebase;
       return { applied: resolved, rebase: latest != null && 'fields' in latest ? latest : null };
     },
