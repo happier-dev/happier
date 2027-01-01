@@ -203,6 +203,8 @@ export async function readExecutionRunInputTranscriptOutcome(params: Readonly<{
   }
 }
 
+type TurnAnswerObserver = (seq: number, text: string) => void;
+
 export async function scanAssistantTurnAfterCurrentUserTurn(params: Readonly<{
   transcript: AssistantTurnTranscriptReader;
   localId: string;
@@ -211,6 +213,7 @@ export async function scanAssistantTurnAfterCurrentUserTurn(params: Readonly<{
   /** Host-owned correspondence takes precedence over transcript adjacency. */
   turn?: SessionTurnV1;
   precedingTurnEndSeq?: number;
+  onTurnAnswer?: TurnAnswerObserver;
   sidechainId?: string;
 }>): Promise<Readonly<{
   failure: AssistantTurnFailure | null;
@@ -336,6 +339,11 @@ export async function scanAssistantTurnAfterCurrentUserTurn(params: Readonly<{
       addTurnUsage(decrypted, meta);
       const committedTurnText = readCommittedTurnText && hasCommittedAssistantMessageMeta(meta);
       if (isTranscriptAssistantReply(decoded) && decoded.sidechainId === undefined) {
+        if (params.onTurnAnswer && params.turn?.status === 'completed' && row.seq > currentUserSeq
+          && (!readCommittedTurnText || committedTurnText) && meta?.phase !== 'commentary'
+          && asRecord(asRecord(asRecord(decrypted)?.content)?.data)?.phase !== 'commentary') {
+          params.onTurnAnswer(row.seq, decoded.text);
+        }
         // A failed Workflow tester may have written a selection before trying the app.
         // Only a reply explicitly tagged with its exact accepted turn can supply that text.
         if (params.turn?.status === 'failed' && params.turn.workflowInvocation
@@ -397,6 +405,7 @@ export async function readAssistantTurnOutcomeAfterCurrentUserTurn(params: Reado
   signal?: AbortSignal;
   materializedContent?: SessionStoredMessageContent;
   sidechainId?: string;
+  onTurnAnswer?: TurnAnswerObserver;
   /** Original input custody, never supplied by transcript content. */
   acceptedTurnId?: string;
   /** Exact admitted server snapshot, never a message-authored turn claim. */

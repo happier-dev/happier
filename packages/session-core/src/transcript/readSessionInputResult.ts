@@ -60,6 +60,7 @@ function projectWithdrawnInputResult({ reason, runtimeIssueV1 }: SessionMessageN
 /** Read one admitted original. A Session grant alone supplies no proof of plugin authorship. */
 export async function readSessionInputResult(params: Readonly<{
     localId: string; projection?: 'reply'; callerPluginId?: string; signal?: AbortSignal;
+    onTurnAnswer?: Parameters<typeof readAssistantTurnOutcomeAfterCurrentUserTurn>[0]['onTurnAnswer'];
 }>, ports: InputResultReadPorts): Promise<SessionInputResultGetResultV1> {
     const localId = readPendingLocalId(params.localId);
     if (!localId) return { ok: false, code: 'invalid_local_id' };
@@ -113,7 +114,9 @@ export async function readSessionInputResult(params: Readonly<{
         const result = !turn && inputDeliveryIssue ? projectBlockedInputResult('team_access_removed', inputDeliveryIssue)
             : !turn && notDelivered ? projectWithdrawnInputResult(notDelivered)
             : resultFromAssistantTurnOutcome(turn
-                ? await readAssistantTurnOutcomeAfterCurrentUserTurn({ ...transcriptRead, materializedContent: message.content, hostTurn: turn })
+                ? await readAssistantTurnOutcomeAfterCurrentUserTurn({
+                    ...transcriptRead, materializedContent: message.content, hostTurn: turn, onTurnAnswer: params.onTurnAnswer,
+                })
                 : sidechainId && acceptedTurnId ? await readExecutionRunInputTranscriptOutcome({ ...transcriptRead, sidechainId, acceptedTurnId })
                 : { kind: 'missing' }, target.address);
         params.signal?.throwIfAborted();

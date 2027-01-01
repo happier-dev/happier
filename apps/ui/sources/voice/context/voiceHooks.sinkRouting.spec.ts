@@ -355,7 +355,7 @@ describe('voiceHooks sink routing', () => {
       .toEqual(['Session summary: Done.', 'Other session summary: Done.']));
   });
 
-  it('reads each of three owed inputs once across overlapping Ready events', async () => {
+  it('reads each owed input once and reports their shared turn once across overlapping Ready events', async () => {
     const sendTextMessage = vi.fn<(text: string) => void>();
     realtimeState.started = true;
     realtimeState.session = { sendContextualUpdate: vi.fn(), sendTextMessage };
@@ -373,7 +373,7 @@ describe('voiceHooks sink routing', () => {
     }
     await Promise.all(inputIds.map(() => voiceHooks.onReady(address)));
     expect(lateReplyReads).toEqual(inputIds);
-    expect(sendTextMessage).toHaveBeenCalledTimes(3);
+    expect(sendTextMessage.mock.calls.map(([text]) => text)).toEqual([expect.stringContaining('Finished.')]);
   });
 
   it('does not route ready updates when local agent mode is selected without a canonical binding', async () => {

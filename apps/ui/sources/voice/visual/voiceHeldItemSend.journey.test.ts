@@ -87,7 +87,7 @@ const TARGET_TITLE = 'Blue notes';
 const SOURCE_MACHINE = 'source-machine', TARGET_MACHINE = 'target-machine';
 
 async function startCall({ recordingAsks = false, captureAsks = false, useComputer = false, answerIsLost = false,
-    targetSleeps = false, unnamed = true, secondHome = false } = {}) {
+    targetSleeps = false, unnamed = true, secondHome = false, announceAnswers = false } = {}) {
     const { createComputerRoutes } = await import('../../../../cli/src/daemon/computer/routes');
     const { createComputerRecording } = await import('../../../../cli/src/daemon/computer/recording');
     const { createComputerCaptureSource } = await import('../../../../cli/src/daemon/computer/source');
@@ -425,7 +425,9 @@ async function startCall({ recordingAsks = false, captureAsks = false, useComput
     const ledger = createVoiceSpokenDecisionLedger();
     const unregister = registerActiveVoiceDecisionLedger(ledger);
     const told: { text: string; continues: boolean }[] = []; // What the call's model hears later, after its tool call was answered.
+    const announced: string[] = [];
     registerVoiceAdapters([{ id: snapshot.adapterId, engineKind: 'local', resolveContextChannel: () => ({ hostAuthoredContext: 'session_context',
+        ...(announceAnswers ? { announceAssistantText(text: string) { announced.push(text); } } : {}),
         sendContextualUpdate() {}, sendTextMessage(message: string | (() => Readonly<{ text: string; continuesPersonTurn: boolean }>), _context?: string, admit?: () => boolean) {
             if (admit?.() === false) return;
             const { text, continuesPersonTurn } = readVoiceHostText(message);
@@ -589,7 +591,7 @@ async function startCall({ recordingAsks = false, captureAsks = false, useComput
         stop: (recordingId: string) => presses(recordingIds.stop, recordingId),
         /** Holds the Machine's start until released, as a slow capture does. */
         holdStart() { let release = () => {}; beforeStart = new Promise(resolve => { release = resolve; }); return () => release(); },
-        scope, serverId, otherServerId, otherTitle, otherIdentityId, otherAccountId, share, started, received, receivedByHome, spoken, told, waiting,
+        scope, serverId, otherServerId, otherTitle, otherIdentityId, otherAccountId, share, started, received, receivedByHome, spoken, told, announced, waiting,
         holdSessionReplyTimeout(sessionId: string, localId = `input-${sessionId}`) {
             const release = createDeferred<void>();
             timeouts.set(sessionId, async () => {
@@ -1068,7 +1070,16 @@ describe.runIf(visualPackage)('Voice sends what the person shares to a Session',
         },
     );
 
-    it('reads both admitted replies when two Hosted waits in one Session time out in reverse order', async () => {
+    it.each([
+        ['one turn', 'text context', false],
+        ['one turn', 'announcement', false],
+        ['one turn', 'text context', true],
+        ['two turns', 'text context', false],
+    ] as const)('delivers late answers from %s through %s (first question stopped: %s)', async (turns, channel, stopFirst) => {
+        if (channel === 'announcement') {
+            await held.end();
+            held = await startCall({ announceAnswers: true });
+        }
         await home.setActionPolicy(held.serverId, 'session.message.send', 'voice', 'allowed');
         const address = { serverId: held.serverId, sessionId: TARGET };
         const first = held.holdSessionReplyTimeout(TARGET, 'two-waits-first');
@@ -1079,19 +1090,60 @@ describe.runIf(visualPackage)('Voice sends what the person shares to a Session',
         try {
             const secondReply = await send('Second question');
             expect(await secondReply.answer).toMatchObject({ status: 'success', output: { status: 'awaiting_reply' } });
-            const firstPath = holdLateAnswer(first.localId, 'The first reply.');
-            const secondPath = holdLateAnswer(second.localId, 'The second reply.', 3, ['The first reply.']);
+            const firstAnswer = 'The first reply.';
+            const secondAnswer = 'The second reply.';
+            const firstPath = holdLateAnswer(first.localId, firstAnswer);
+            const secondPath = holdLateAnswer(second.localId, secondAnswer, 3, [firstAnswer]);
+            if (turns === 'one turn') {
+                const turnId = 'incumbent-turn';
+                const turn = { turnId, status: 'completed', startedAt: 1, updatedAt: 2, terminalAt: 2,
+                    transcriptAnchors: { startUserMessageSeq: 62, userMessageSeqs: [62, 64],
+                        endSeqInclusive: 69, finalAssistantMessageSeq: 68 } };
+                for (const [seq, localId, path, acceptedTurnKind] of [
+                    [62, first.localId, firstPath, 'start'], [64, second.localId, secondPath, 'steer'],
+                ] as const) {
+                    home.answer(held.serverId, path, { body: { message: {
+                        id: localId, seq, localId, createdAt: 1, updatedAt: 1, acceptedTurnId: turnId, acceptedTurnKind, turn,
+                        content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Tell me the result' } } },
+                    } } });
+                }
+                const row = (seq: number, content: Record<string, unknown>, meta?: Record<string, unknown>) => ({
+                    id: `row-${seq}`, seq, localId: null, sidechainId: null, createdAt: 2, updatedAt: 2,
+                    content: { t: 'plain', v: { role: 'agent', content, ...(meta ? { meta } : {}) } },
+                });
+                const acp = (data: Record<string, unknown>) => ({ type: 'acp', agentId: 'claude', data });
+                home.answer(held.serverId, `/v1/sessions/${TARGET}/messages`, { body: {
+                    hasMore: false, nextAfterSeq: null, messages: [
+                        row(63, acp({ type: 'text', text: `${firstAnswer} See /private/voice/notes.txt` })),
+                        row(65, acp({ type: 'message', message: 'Progress should stay in the Session.', phase: 'commentary' })),
+                        row(66, acp({ type: 'thinking', text: 'Thinking should stay in the Session.' })),
+                        row(67, acp({ type: 'tool-result', output: 'Tool output should stay in the Session.' })),
+                        row(68, acp({ type: 'text', text: secondAnswer })),
+                        row(69, { type: 'event', data: { type: 'task_complete' } }),
+                        row(71, acp({ type: 'text', text: 'The next turn should stay in the Session.' })),
+                    ],
+                } });
+            }
             second.release();
             expect(await secondReply.settlement).toMatchObject({ status: 'error', errorCode: 'session_reply_timeout' });
             first.release();
             expect(await firstReply.settlement).toMatchObject({ status: 'error', errorCode: 'session_reply_timeout' });
+            if (stopFirst) firstReply.stop();
             await voiceHooks.onReady(address);
-            expect(home.requestsFor(firstPath)).toHaveLength(1);
+            expect(home.requestsFor(firstPath)).toHaveLength(stopFirst ? 0 : 1);
             expect(home.requestsFor(secondPath)).toHaveLength(1);
-            expect(held.told.map(report => report.text)).toEqual(expect.arrayContaining([
-                expect.stringContaining('The first reply.'), expect.stringContaining('The second reply.'),
-            ]));
-            expect(held.told).toHaveLength(2);
+            const reports = channel === 'announcement' ? held.announced : held.told.map(report => report.text);
+            if (channel === 'announcement') expect(held.told).toEqual([]);
+            expect(reports).toHaveLength(turns === 'one turn' ? 1 : 2);
+            const sent = reports.join('\n');
+            expect(sent.split(secondAnswer)).toHaveLength(2);
+            expect(sent.split(firstAnswer)).toHaveLength(stopFirst ? 1 : 2);
+            if (turns === 'one turn' && !stopFirst) {
+                expect(sent).toMatch(/The first reply\.[^]*The second reply\./);
+                expect(sent).toContain(TARGET_TITLE);
+                expect(sent).not.toContain('/private/voice/notes.txt');
+                expect(sent).not.toContain('should stay in the Session');
+            }
             expect(held.received).toHaveLength(2);
         } finally {
             first.release();

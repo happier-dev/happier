@@ -11,7 +11,8 @@ import { runWithServerAccountScopeRequestGuard } from '@/sync/runtime/orchestrat
 import { readSessionMessageReply } from './sessionMessageReplyApi';
 
 type Input = Pick<Parameters<NonNullable<ActionExecutorDeps['sessionInputResultGet']>>[0],
-    'sessionId' | 'localId' | 'projection' | 'callerPluginId' | 'signal'>;
+    'sessionId' | 'localId' | 'projection' | 'callerPluginId' | 'signal'>
+    & Pick<Parameters<typeof readSessionInputResult>[0], 'onTurnAnswer'>;
 const unavailable = { ok: false, code: 'result_read_failed' } as const;
 
 export async function readSessionInputResultForAction(input: Input, scope: ServerAccountScope): Promise<SessionInputResultGetResultV1> {

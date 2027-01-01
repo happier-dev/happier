@@ -74,9 +74,9 @@ const voiceAttemptAnnouncedPermissionRequests = new Set<string>();
  * inform Voice. `told` lasts until the Session gets new input: its last answer and Ready often arrive after the end.
  */
 type VoiceSessionWatch = { runs: Set<string>; session: boolean; told: boolean };
-type OwedSessionAnswer = { localId: string; account: ServerAccountScopeLifetime; stopSignal?: AbortSignal; reporting?: Promise<boolean> };
+type OwedSessionAnswer = { localId: string; account: ServerAccountScopeLifetime; stopSignal?: AbortSignal };
 type AwaitingSessionAnswer = { ready: boolean };
-type SessionReplies = { awaiting: Set<AwaitingSessionAnswer>; owed: Map<string, OwedSessionAnswer>; answered: boolean };
+type SessionReplies = { awaiting: Set<AwaitingSessionAnswer>; owed: Map<string, OwedSessionAnswer>; answered: boolean; reporting?: Promise<boolean> };
 type VoiceSessionState = { watch?: VoiceSessionWatch; replies?: SessionReplies };
 const voiceAttemptSessions = new Map<string, VoiceSessionState>();
 
@@ -383,63 +383,108 @@ function consumeDeliveredSessionAnswer(key: string): boolean {
   return consumed;
 }
 
-async function reportOwedSessionAnswer(address: SessionAddress, key: string, replies: SessionReplies, owed: OwedSessionAnswer): Promise<boolean> {
-  // Join a running exact read. If it found a pending result, a later Ready can try again.
-  while (owed.reporting) {
-    if (await owed.reporting) return true;
-    if (replies.owed.get(owed.localId) !== owed) return false;
+async function reportOwedSessionAnswers(address: SessionAddress, key: string, replies: SessionReplies): Promise<boolean> {
+  const requested = [...replies.owed.values()];
+  let reported = false;
+  // Ready and a late timeout can overlap. Let the active batch publish before checking what is still owed.
+  while (replies.reporting) {
+    reported = await replies.reporting || reported;
+    if (!requested.some(owed => replies.owed.get(owed.localId) === owed)) return reported;
   }
-  const reporting = readAndReportOwedSessionAnswer(address, key, replies, owed);
-  owed.reporting = reporting;
+  if (!requested.length) return false;
+  const reporting = readAndReportOwedSessionAnswers(address, key, replies);
+  replies.reporting = reporting;
   try {
-    return await reporting;
+    return await reporting || reported;
   } finally {
-    delete owed.reporting;
+    delete replies.reporting;
   }
 }
 
-async function readAndReportOwedSessionAnswer(address: SessionAddress, key: string, replies: SessionReplies, owed: OwedSessionAnswer): Promise<boolean> {
+async function readAndReportOwedSessionAnswers(address: SessionAddress, key: string, replies: SessionReplies): Promise<boolean> {
   const state = voiceAttemptSessions.get(key);
-  if (!state) return true;
-  const isOwed = () => voiceAttemptSessions.get(key) === state && state.replies === replies
-    && replies.owed.get(owed.localId) === owed;
-  const forget = () => {
+  if (!state || state.replies !== replies) return true;
+  const isCurrentAttempt = () => voiceAttemptSessions.get(key) === state && state.replies === replies;
+  const forget = (owed: OwedSessionAnswer) => {
     replies.owed.delete(owed.localId);
     forgetEmptySessionState(key, state);
   };
-  if (!isOwed()) return true;
-  if (owed.stopSignal?.aborted) {
-    forget();
-    return true;
-  }
-  if (VOICE_CONFIG.DISABLE_READY_EVENTS || !owed.account.isCurrent()
-    || !readVoicePrivacySettings(storage.getState().settings).shareRecentMessages) return false;
-  const result = await readSessionInputResultForAction({
-    sessionId: address.sessionId, localId: owed.localId, signal: owed.stopSignal,
-  }, owed.account.scope);
-  if (!isOwed() || !owed.account.isCurrent()) return true;
-  if (owed.stopSignal?.aborted) {
-    forget();
-    return true;
-  }
-  if (!result.ok || !('result' in result) || result.result.kind === 'pending') return false;
-  if (result.result.kind !== 'final_text') {
-    forget();
-    return false;
+  const canRead = () => readVoicePrivacySettings(storage.getState().settings).shareRecentMessages;
+  type Answer = { owed: OwedSessionAnswer; text: string; rows: Map<number, string> };
+  const turns = new Map<string | OwedSessionAnswer, Answer[]>();
+  let reported = false;
+  for (const owed of replies.owed.values()) {
+    if (!isCurrentAttempt()) return true;
+    if (owed.stopSignal?.aborted) {
+      forget(owed);
+      reported = true;
+      continue;
+    }
+    if (VOICE_CONFIG.DISABLE_READY_EVENTS || !owed.account.isCurrent() || !canRead()) continue;
+    const rows = new Map<number, string>();
+    const result = await readSessionInputResultForAction({
+      sessionId: address.sessionId, localId: owed.localId, signal: owed.stopSignal,
+      onTurnAnswer: (seq, text) => { rows.set(seq, text); },
+    }, owed.account.scope);
+    if (!isCurrentAttempt()) return true;
+    if (replies.owed.get(owed.localId) !== owed || !owed.account.isCurrent()) {
+      reported = true;
+      continue;
+    }
+    if (owed.stopSignal?.aborted) {
+      forget(owed);
+      reported = true;
+      continue;
+    }
+    if (!result.ok || !('result' in result) || result.result.kind === 'pending') continue;
+    if (result.result.kind !== 'final_text') {
+      forget(owed);
+      continue;
+    }
+    const turn = result.turnStartWitnessId ?? result.acceptedTurnId ?? owed;
+    const answer = { owed, text: result.result.text, rows };
+    const group = turns.get(turn);
+    if (group) group.push(answer);
+    else turns.set(turn, [answer]);
   }
 
-  const sink = getVoiceContextSinkForSession(address.sessionId);
-  if (!sink || !sinkAcceptsHostAuthoredContext(sink, 'session_context')
-    || !readVoicePrivacySettings(storage.getState().settings).shareRecentMessages) return false;
-  const prefs = getVoiceRequestedPrefs();
-  const answer = prefs.voiceShareFilePaths ? result.result.text : redactVoicePathLikeString(result.result.text);
-  forget();
-  if (sink.announceAssistantText) {
-    // This answer comes long after the question, and others may be due too: it says whose it is.
-    const name = resolveVoiceSessionLabel(address, prefs, { fallbackLabel: '' });
-    sink.announceAssistantText(address.sessionId, name ? `${name}: ${answer}` : answer, undefined, { address, localId: owed.localId });
-  } else reportAnnouncedSessionUpdate(sink, address.sessionId, formatReadyAnswer(address, answer, prefs));
-  return true;
+  for (const group of turns.values()) {
+    if (!isCurrentAttempt()) return true;
+    const current = group.filter(({ owed }) => {
+      if (replies.owed.get(owed.localId) !== owed || !owed.account.isCurrent()) {
+        reported = true;
+        return false;
+      }
+      if (!owed.stopSignal?.aborted) return true;
+      forget(owed);
+      reported = true;
+      return false;
+    });
+    const first = current[0];
+    if (!first) continue;
+    const sink = getVoiceContextSinkForSession(address.sessionId);
+    if (!sink || !sinkAcceptsHostAuthoredContext(sink, 'session_context') || !canRead()) continue;
+    let text = first.text;
+    if (current.length > 1) {
+      // The exact reads overlap. Merge by transcript position so each row is spoken once.
+      const rows = new Map<number, string>();
+      for (const answer of current) {
+        for (const [seq, value] of answer.rows) rows.set(seq, value);
+      }
+      text = [...rows].sort(([left], [right]) => left - right).map(([, value]) => value).join('\n') || first.text;
+    }
+    for (const entry of current) forget(entry.owed);
+    reported = true;
+    if (!text) continue;
+    const prefs = getVoiceRequestedPrefs();
+    const answer = prefs.voiceShareFilePaths ? text : redactVoicePathLikeString(text);
+    if (sink.announceAssistantText) {
+      // This answer comes long after the question, and others may be due too: it says whose it is.
+      const name = resolveVoiceSessionLabel(address, prefs, { fallbackLabel: '' });
+      sink.announceAssistantText(address.sessionId, name ? `${name}: ${answer}` : answer, undefined, { address, localId: first.owed.localId });
+    } else reportAnnouncedSessionUpdate(sink, address.sessionId, formatReadyAnswer(address, answer, prefs));
+  }
+  return reported;
 }
 
 function canInterruptForAssistantReply(
@@ -622,7 +667,7 @@ export const voiceHooks = {
         && areServerProfileIdentifiersEquivalent(delivered.serverId, address.serverId);
       if (hasAnswer && !awaiting.ready) replies.answered = true;
       const owed = timeoutLocalId === undefined ? undefined : replies.owed.get(timeoutLocalId);
-      if (owed && awaiting.ready) fireAndForget(reportOwedSessionAnswer(address, key, replies, owed),
+      if (owed && awaiting.ready) fireAndForget(reportOwedSessionAnswers(address, key, replies),
         { tag: 'voice.owedSessionAnswer', logError: false });
       forgetEmptySessionState(key, state);
     };
@@ -760,11 +805,7 @@ export const voiceHooks = {
     let reported = !admit();
     const toldByWatch = readTurnEndWatch(key, messages);
     const replies = voiceAttemptSessions.get(key)?.replies;
-    if (replies) {
-      for (const owed of [...replies.owed.values()]) {
-        if (await reportOwedSessionAnswer(address, key, replies, owed)) reported = true;
-      }
-    }
+    if (replies?.owed.size && await reportOwedSessionAnswers(address, key, replies)) reported = true;
     if (reported || toldByWatch) return;
     const admitted = await admitTurnEnd(address, admit);
     if (!admitted) return;
