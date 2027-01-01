@@ -6774,6 +6774,39 @@ describe('WorkflowRunScreen', () => {
         expect(detailActions.retryInvocation).not.toHaveBeenCalled();
     });
 
+    it.each([
+        { viewer: 'the owner', ownerAccountId: 'account-a', headline: 'session.startFailure.poolWithoutAccount' },
+        { viewer: 'another reader', ownerAccountId: 'account-b', headline: 'connectedServices.diagnostics.body.no_eligible_group_member' },
+    ])('says to $viewer why a background step whose pool has no usable account was refused', async ({ ownerAccountId, headline }) => {
+        const root = createWorkflowInvocationIndexFixture({ id: '33333333-3333-4333-8333-333333333333', lifecycle: 'failed' });
+        const step = createWorkflowInvocationIndexFixture({ id: '44444444-4444-4444-8444-444444444444',
+            parentRecordId: root.id, sequence: '1', lifecycle: 'failed' });
+        const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
+        const progress = WorkflowProgressEnvelopeV1Schema.parse({
+            kind: 'happier.workflow-progress.v1', blockKind: 'step', attempt: step.attempt, logicalInvocationRecordId: step.id,
+            invocationPath: { blockId: DEFINITION.blocks[0]!.id, scope: [] },
+            reason: { code: 'no_eligible_member', message: 'This pool has no account that can be used. Add or reconnect an account in it, then try again.' },
+            execution: { kind: 'detached_run', runId: 'refused', localInputId: 'refused-input', runtimeSelection: {
+                connectedServices: { v: 2, bindingsByServiceId: { 'happier.agent.codex/openai-codex': {
+                    source: 'connected', selection: 'group', groupId: 'own-pool' } } } } },
+        });
+        detailActions.getInvocation.mockResolvedValue({ invocation: { index: step, parentRevision: 1, progress } });
+        keyInvocationReads([root, step], new Map([[step.id, progress]]));
+        await renderRunScreen({ invocations: [root, step], run: createWorkflowRunSummaryFixture({ state: 'failed', ownerAccountId }) });
+        await act(async () => {
+            const { profileScope, profile, applyProfileForScope } = getStorage().getState();
+            const scope = requireDefined(profileScope ?? undefined, 'Account scope');
+            applyProfileForScope(scope, { ...profile, id: scope.accountId, connectedAccountGroupsV4: [{
+                v: 1, ref: { service, groupId: 'own-pool' }, incarnation: 'own-pool-row', displayName: 'Night shift',
+                policy: { v: 2 }, activeConnectedAccountId: null, generation: 1, runtimeStateRevision: 1, state: { v: 1 },
+                createdAt: 1, updatedAt: 1, members: [],
+            }] });
+        });
+        await act(async () => readContentProps()?.onSelectInvocation(step.id));
+        await act(async () => {});
+        expect(readContentProps()?.failurePresentation?.recovery.failureCause).toMatchObject({ kind: 'reported_failure', headline });
+    });
+
     it.each(['unknown', 'not_active', 'misbound', 'offline'] as const)(
         'uses the execution owner recovery projection before offering a failed-before-admission leaf (%s)', async (activity) => {
         const root = createWorkflowInvocationIndexFixture({ id: '33333333-3333-4333-8333-333333333333', lifecycle: 'failed' });

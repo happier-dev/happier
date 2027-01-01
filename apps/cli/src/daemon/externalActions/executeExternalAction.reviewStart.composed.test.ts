@@ -1337,9 +1337,11 @@ async function startReview(request: ReviewRequest = {}) {
             output.restore();
           }
         };
-        expect(await renderRun(requesterId, observed)).toContain('Review pool');
+        expect(await renderRun(requesterId, observed))
+          .toContain('The pool “Review pool” has no account that can be used. Add or reconnect an account in it, then try again.');
         const collaboratorText = await renderRun(collaboratorAccountId, collaboratorRead);
         expect(collaboratorText).toContain('no_eligible_member');
+        expect(collaboratorText).toContain('This pool has no account that can be used. Add or reconnect an account in it, then try again.');
         expect(collaboratorText).not.toContain('Review pool');
         expect(collaboratorText).not.toContain('Collaborator pool');
         expect(findingPrepares).toHaveLength(0);

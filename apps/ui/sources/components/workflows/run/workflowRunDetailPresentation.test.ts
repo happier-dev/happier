@@ -1106,6 +1106,21 @@ describe('managed workflow Run presentation', () => {
         expect(read('no_eligible_member', 'Night shift')).toBe(words);
         expect(read('connected_account_not_lendable')).toBe(t('session.startFailure.cause.connected_account_not_lendable'));
     });
+    it('names the Pool of a refused background step only for the person whose accounts it holds', () => {
+        const message = 'This pool has no account that can be used. Add or reconnect an account in it, then try again.';
+        const run = createWorkflowRunSummaryFixture({ state: 'failed' });
+        const invocation = createWorkflowInvocationIndexFixture({ lifecycle: 'failed' });
+        const progress = WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1', blockKind: 'step',
+            invocationPath: { blockId: 'a', scope: [] }, attempt: '0', logicalInvocationRecordId: invocation.id,
+            reason: { code: 'no_eligible_member', message, runtimeIssueV1: { v: 1, scope: 'primary_session', status: 'failed',
+                code: 'no_eligible_member', source: 'unknown', occurredAt: 1, sanitizedPreview: message } },
+            execution: { kind: 'detached_run', runId: 'refused', localInputId: 'refused-input', runtimeSelection: {} } });
+        const read = (ownPoolName?: string) => formatWorkflowRunFailureCauseLine({ invocationId: invocation.id,
+            invocationLifecycle: invocation.lifecycle, step: { name: 'Draft', ordinal: '1' },
+            recovery: projectWorkflowInvocationRecovery({ run, invocation, progress, machineHomeDirectory: null, ownPoolName }) });
+        expect(read()).toBe(message);
+        expect(read('Night shift')).toBe(t('session.startFailure.poolWithoutAccount', { pool: 'Night shift' }));
+    });
     it.each(['provider_connection_not_found', 'provider_connection_disabled', 'provider_not_enabled_on_machine', 'provider_secret_unavailable', 'placement_cannot_use_provider',
     ])('names the Provider connection that stopped a step and says why (%s)', (code) => {
         const message = describeWorkflowStepProviderRefusalV1({ code, label: 'My connection' });

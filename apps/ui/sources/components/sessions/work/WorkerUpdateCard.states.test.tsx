@@ -431,6 +431,14 @@ describe('WorkerUpdateCard states (lab cards-T1/T2)', () => {
             expect(card.getTextContent().split(wrote).length - 1).toBe(1);
         }
     });
+    it('says that the pool of a refused Run has no account to use', async () => {
+        const update: WorkerUpdateV1 = { v: 1, workerKind: 'execution_run', workerId: 'refused-pool', ownerState: 'failed',
+            wake: 'needs_you', headline: 'Background run failed', canInspect: true,
+            runtimeIssueV1: { v: 1, scope: 'primary_session', status: 'failed', code: 'no_eligible_member',
+                source: 'unknown', occurredAt: 1000 } };
+        const card = await renderCard(update, getActiveServerSnapshot().serverId);
+        expect(card.findByTestId('worker-update-issue')?.props.children).toBe('This pool has no account that can be used. Add or reconnect an account in it, then try again.');
+    });
     it('explains a Run credential refusal even when it carries only the typed code', async () => {
         const update: WorkerUpdateV1 = { v: 1, workerKind: 'execution_run', workerId: 'refused-credential', ownerState: 'failed',
             wake: 'needs_you', headline: 'Background run failed', canInspect: true,

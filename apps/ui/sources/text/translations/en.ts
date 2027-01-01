@@ -5572,7 +5572,7 @@ const enConnectedServices = {
       metadata_update_failed:
         'The session could not save the new authentication selection. Try again after the session finishes syncing.',
       no_eligible_group_member:
-        'No account in this pool is currently eligible for fallback. Review connected accounts and reconnect a profile if needed.',
+        'This pool has no account that can be used. Add or reconnect an account in it, then try again.',
       recovery_retry_scheduled:
         'Happier scheduled a provider recovery retry. You can retry now or review connected accounts.',
       recovery_dead_lettered:
@@ -11247,8 +11247,6 @@ const enSession = {
       lease_unavailable: "The time reserved for this cloud computer ended before it was ready. Try again.",
       resource_mismatch: "The request does not match the current resource. Review the selection before retrying.",
       action_outcome_unknown: "The external operation could not be confirmed. Check its status before retrying.",
-      no_eligible_member: "No eligible Connected Account is available. Review Connected Accounts, then retry the session.",
-      no_eligible_group_member: "No eligible Connected Account is available. Review Connected Accounts, then retry the session.",
       broker_unavailable: "The machine this Team credential runs through couldn’t be reached for this start. Try again shortly or ask the credential’s owner for help.",
       provider_incompatible_with_agent: "This Agent can’t use the account or Provider chosen for this model. Choose another one, use your own login, or choose an Agent that works with it.",
       teamCredential: 'The shared Team credential refused the request.',
@@ -11258,10 +11256,11 @@ const enSession = {
       access_only_expired: 'The sign-in you picked has expired. Reconnect it in Connected Accounts, then start again.',
       access_only_expiry_unavailable: 'This sign-in doesn’t record when it ends, so it can’t be lent to another person’s Machine. Reconnect it in Connected Accounts, then start again.',
       // Isolation causes share errors.agentIsolationUnavailable in the presentation owner, a read-only Role errors.rolePolicyUnenforceable,
-      // an unreachable conversation workflows.problem.conversationUnavailable, unread Project rows workflows.readState.storageBody.
+      // an unreachable conversation workflows.problem.conversationUnavailable, unread Project rows workflows.readState.storageBody,
+      // a pool without a usable account connectedServices.diagnostics.body.no_eligible_group_member.
     } satisfies Record<Exclude<AgentStartupFailureCode, 'role_policy_unenforceable' | 'codex_continuation_unreachable'> | RequesterSessionRuntimeRefusalCode
       | Exclude<keyof typeof SESSION_PREPARATION_FAILURE_PREVIEWS,
-        'connected_service_credential_reconnect_required' | 'agent_isolation_unavailable' | 'filesystem_identity_custody_unavailable' | 'project_account_rows_unavailable' | AgentIsolationLaunchMaterialFailureCode>, string> & Record<string, string>,
+        'connected_service_credential_reconnect_required' | 'no_eligible_member' | 'no_eligible_group_member' | 'agent_isolation_unavailable' | 'filesystem_identity_custody_unavailable' | 'project_account_rows_unavailable' | AgentIsolationLaunchMaterialFailureCode>, string> & Record<string, string>,
     cloudAccountRequired: ({ connect }: Readonly<{ connect: string }>) => `No account is chosen for this Agent in the cloud, and one chosen for your computer isn’t used there. In Settings, open the Agent and use “${connect}” in its cloud row. You can take the same account.`,
     /** Why a Team credential binding was refused, by its closed reason; the reused reasons keep the start-failure cause. */
     teamReasoningEffortRefused: ({ allowed, runnable }: { allowed: string; runnable: string }) =>

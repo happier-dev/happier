@@ -1,4 +1,6 @@
 import type { ConnectedAccountPoolStartMemberV4, ActiveConnectedAccountPoolMemberV4, QualifiedConnectedAccountGroupRef, QualifiedConnectedAccountCredentialSnapshotV4 } from '../connect/qualifiedConnectedAccountsV4.js';
+import { describePoolWithoutAccountV1, POOL_WITHOUT_ACCOUNT } from '../connect/connectedServiceAuthGroupMemberRuntimeStatePolicy.js';
+export { POOL_WITHOUT_ACCOUNT };
 import { StartSkillV1Schema, type StartSkillV1 } from '../deployments/machineSessionSecretGrantContentV1.js';
 import { projectAgentConnectedAccountPurposeDefaultsToSessionBindings } from '../account/settings/connectedServicesSettings.js';
 import { createActionExecuteFailureError, isActionExecuteFailure, type ActionExecuteFailure } from '../actions/actionExecutionResult.js';
@@ -370,7 +372,7 @@ export function readPressedWorkflowOwnMachineRefusalV1(signIns: WorkflowRunSignI
 /** Which account a step was stopped for, by its own name. */
 export function describeWorkflowStepSignInRefusalV1({ code, label }: Readonly<{ code: string; label?: string }>): string {
   if (code === CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED) return CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED_MESSAGE;
-  if (code === POOL_WITHOUT_ACCOUNT && label) return describePoolWithoutAccount(label);
+  if (code === POOL_WITHOUT_ACCOUNT && label) return describePoolWithoutAccountV1(label);
   return label ? `Connected account: ${label}` : code;
 }
 
@@ -421,15 +423,8 @@ function describeSharedPoolRunSignInRefusal(poolName: string): string {
   return `The pool “${poolName}” is using an account that somebody shares with you, and this start can't use it. Choose one of your own accounts.`;
 }
 
-/** The reason every start gives for a Pool in which no account can be used. */
-export const POOL_WITHOUT_ACCOUNT = 'no_eligible_member';
-
-function describePoolWithoutAccount(poolName: string): string {
-  return `The pool “${poolName}” has no account that can be used. Add or reconnect an account in it, then try again.`;
-}
-
 export function createPoolWithoutAccountRefusalV1(poolName: string) {
-  return createActionExecuteFailureError({ ok: false, errorCode: POOL_WITHOUT_ACCOUNT, error: describePoolWithoutAccount(poolName),
+  return createActionExecuteFailureError({ ok: false, errorCode: POOL_WITHOUT_ACCOUNT, error: describePoolWithoutAccountV1(poolName),
     details: { poolName }, effectAttempted: false });
 }
 

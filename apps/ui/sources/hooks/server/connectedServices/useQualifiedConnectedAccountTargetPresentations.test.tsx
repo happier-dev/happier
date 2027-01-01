@@ -72,8 +72,9 @@ describe('captured Home qualified Account presentation', () => {
             await home.reset();
         }
     });
-    it('names the refused Review pool from the starter’s own Home inventory', async () => {
-        const { useExecutionRunEmptyPoolName } = await import('@/components/sessions/runs/useExecutionRunEmptyPoolName');
+    it('names the refused pool of a Run and of a Workflow step from the starter’s own Home inventory', async () => {
+        const { useExecutionRunEmptyPoolName, useWorkflowStepEmptyPoolName } = await import('@/components/sessions/runs/useExecutionRunEmptyPoolName');
+        const { WorkflowProgressEnvelopeV1Schema } = await import('@happier-dev/protocol/workflows/workflowProgressV1');
         const { QualifiedConnectedAccountGroupV4Schema } = await import('@happier-dev/protocol/connect/qualified-connected-account-projections');
         const home = createHomeGovernanceHarness();
         installHomeGovernanceBoundaries(home);
@@ -91,13 +92,16 @@ describe('captured Home qualified Account presentation', () => {
             generation: 1, runtimeStateRevision: 1, state: { v: 1 }, createdAt: 1, updatedAt: 1, members: [],
         });
         const run: Parameters<typeof useExecutionRunEmptyPoolName>[0] = {
-            intent: 'review',
             startedByAccountId: owner,
             resolvedSelection: { source: 'explicit' as const, connectedServices: { v: 2 as const, bindingsByServiceId: {
                 'custom.safe-profile/compute': { source: 'connected' as const, selection: 'group' as const, groupId: group.ref.groupId },
             } } },
             error: { code: 'no_eligible_member' },
         };
+        const progress = WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1', blockKind: 'step',
+            attempt: '0', logicalInvocationRecordId: '44444444-4444-4444-8444-444444444444', invocationPath: { blockId: 'a', scope: [] },
+            reason: { code: 'no_eligible_member' }, execution: { kind: 'detached_run', runId: 'refused', localInputId: 'refused-input',
+                runtimeSelection: { connectedServices: run.resolvedSelection?.connectedServices } } });
         let hook: Readonly<{ unmount(): Promise<void> }> | undefined;
         try {
             storage.getState().activateProfileScope(scope);
@@ -108,11 +112,14 @@ describe('captured Home qualified Account presentation', () => {
             const rendered = await renderHook(() => ({
                 owner: useExecutionRunEmptyPoolName(run, scope.serverId, true),
                 reader: useExecutionRunEmptyPoolName(run, readerServerId, true),
+                stepOwner: useWorkflowStepEmptyPoolName({ ownerAccountId: owner }, progress, scope.serverId),
+                stepReader: useWorkflowStepEmptyPoolName({ ownerAccountId: owner }, progress, readerServerId),
             }), { flushOptions: { cycles: 30 } });
             hook = rendered;
             await waitForHomeGovernance(async () => {
                 await flushHookEffects();
-                expect(rendered.getCurrent()).toEqual({ owner: 'Review pool', reader: undefined });
+                expect(rendered.getCurrent()).toEqual({ owner: 'Review pool', reader: undefined,
+                    stepOwner: 'Review pool', stepReader: undefined });
             });
         } finally {
             await hook?.unmount();

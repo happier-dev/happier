@@ -44,6 +44,7 @@ it('names the empty Pool the computer refused in both views of the failed Run', 
     expect(presentExecutionRunFailure(error, undefined, 'Review pool')?.message).toBe(copy);
     expect(presentExecutionRunFailureSummary(error, undefined, 'Review pool')?.summary).toBe(copy);
     const fallback = t('connectedServices.diagnostics.body.no_eligible_group_member');
+    expect(fallback).toBe('This pool has no account that can be used. Add or reconnect an account in it, then try again.');
     expect(presentExecutionRunFailure(error)?.message).toBe(fallback);
     expect(presentExecutionRunFailureSummary(error)?.summary).toBe(fallback);
 });

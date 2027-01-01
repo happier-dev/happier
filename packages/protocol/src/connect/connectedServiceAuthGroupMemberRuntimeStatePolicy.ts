@@ -1,5 +1,16 @@
 import type { ConnectedServiceAuthGroupMemberStateV1 } from './connectedServiceSchemas.js';
 
+/** The reason every start gives for a Pool in which no account can be used. */
+export const POOL_WITHOUT_ACCOUNT = 'no_eligible_member';
+
+/**
+ * The one sentence for that reason. Only the person who started the work may read the Pool's name, so a stored or
+ * shared error says it without one; their own account inventory supplies the name where it is shown.
+ */
+export function describePoolWithoutAccountV1(poolName?: string): string {
+  return `${poolName ? `The pool “${poolName}”` : 'This pool'} has no account that can be used. Add or reconnect an account in it, then try again.`;
+}
+
 export type ConnectedServiceManualActiveProfileRuntimeBlocker = Readonly<{
     resetAtMs?: number;
 }>;

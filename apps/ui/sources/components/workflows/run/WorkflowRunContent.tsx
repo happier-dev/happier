@@ -93,6 +93,7 @@ import {
 } from '@/components/workflows/presentation/workflowLifecyclePresentation';
 import { formatWorkflowWaitTime } from '@/sync/domains/workflows/workflowWaitDate';
 import { t } from '@/text';
+import { useWorkflowStepEmptyPoolName } from '@/components/sessions/runs/useExecutionRunEmptyPoolName';
 import { useStableValueBySignature } from '@/components/sessions/transcript/items/stableValueBySignature';
 import { projectWorkflowFlow, resolveWorkflowFlowScopedNodeId, type WorkflowFlowProjection } from '@/components/workflows/flow/workflowFlowProjection';
 import { WorkflowFlowView } from '@/components/workflows/flow/WorkflowFlowView';
@@ -1562,13 +1563,14 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
             ?? executableRows.find((row) => row.lifecycle === 'waiting_for_review' && row.waitDateOnly === true)
             ?? null;
     }, [derivedStructure, props.invocations, props.run.state, props.cancelRequested]);
+    const selectedPoolName = useWorkflowStepEmptyPoolName(props.run, props.selectedInvocationProgress, navigationScope?.serverId);
     const recovery = React.useMemo(() => {
         const projected = selectedInvocation !== null && selectedInvocation.id === failurePresentation?.invocationId
             ? failurePresentation.recovery : projectWorkflowInvocationRecovery({
             run: props.run,
             invocation: selectedInvocation,
             progress: props.selectedInvocationProgress ?? null,
-            readConfiguredAgentTitle,
+            readConfiguredAgentTitle, ownPoolName: selectedPoolName,
             recoveryAvailability: props.selectedInvocationRecoveryAvailability ?? null,
             recoveryReadPending: props.selectedInvocationRecoveryReadPending === true,
             machineName: props.machineName,
@@ -1596,7 +1598,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
             ? projected
             : { ...projected, preparedRecovery: props.preparedRecovery };
     }, [failurePresentation, props.invocationHistoryComplete, props.invocations, props.machineLastSeenAt, machineLabel, props.machineName, props.machineReachable, props.preparedRecovery, props.run, selectedInvocation, props.selectedInvocationProgress, props.selectedInvocationRecoveryAvailability,
-        props.selectedInvocationRecoveryReadPending, props.workspaceHomeDirectory, purpose, suiteTests, structureProgressById, derivedStructure, flowProjection, readConfiguredAgentTitle]);
+        props.selectedInvocationRecoveryReadPending, props.workspaceHomeDirectory, purpose, suiteTests, structureProgressById, derivedStructure, flowProjection, readConfiguredAgentTitle, selectedPoolName]);
     // A group can explain why the Run stopped while its selected held step owns the way forward.
     const selectedChoices = props.run.state === 'interrupted' && failureChoices?.noChoices === true
         && failureChoices.waitLine === null && selectedInvocation !== null

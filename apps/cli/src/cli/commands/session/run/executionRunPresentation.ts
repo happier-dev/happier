@@ -2,6 +2,7 @@ import chalk from 'chalk';
 import { ExecutionRunGetResponseAnswerSchema, ExecutionRunListResponseSchema, ExecutionRunStartResponseSchema, ExecutionRunStopResponseSchema, ExecutionRunWaitResultSchema, type ExecutionRunPublicState } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { ExecutionRunTurnStreamCancelResponseSchema, ExecutionRunTurnStreamReadResponseSchema, ExecutionRunTurnStreamStartResponseSchema } from '@happier-dev/protocol/execution/runs/streaming';
 import { readExecutionRunEmptyPoolRef } from '@happier-dev/protocol/execution/runs/requestedConfiguration';
+import { describePoolWithoutAccountV1 } from '@happier-dev/protocol/connect/connectedServiceAuthGroupMemberRuntimeStatePolicy';
 import { sameQualifiedConnectedAccountGroupRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountProjectionsV4';
 import { isExecutionRunTerminalStatus } from '@happier-dev/protocol/execution/runs/waitForTerminal';
 
@@ -72,10 +73,7 @@ export const EXECUTION_RUN_GET_PRESENTATION: ActionCliPresentation = {
       const poolName = profile && profile.id === result.run.startedByAccountId
         ? profile.connectedAccountGroupsV4.find(group => sameQualifiedConnectedAccountGroupRef(group.ref, pool))?.displayName
         : undefined;
-      if (poolName) {
-        const message = result.run.error?.message;
-        console.log(chalk.yellow('!'), terminalText(message ? `${poolName} · ${message}` : poolName));
-      }
+      if (poolName) console.log(chalk.yellow('!'), terminalText(describePoolWithoutAccountV1(poolName)));
     }
     await writeJsonStdout(result, { pretty: true });
     return true;

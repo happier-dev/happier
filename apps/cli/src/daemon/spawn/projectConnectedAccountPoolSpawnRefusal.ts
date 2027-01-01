@@ -1,3 +1,4 @@
+import { describePoolWithoutAccountV1 } from '@happier-dev/protocol/connect/connectedServiceAuthGroupMemberRuntimeStatePolicy';
 import type { SessionSpawnLaunchErrorV1 } from '@happier-dev/protocol/spawnSession';
 
 import type { ConnectedServiceSpawnNoEligibleMemberError } from '@/daemon/connectedServices/resolveConnectedServiceAuthForSpawn';
@@ -15,7 +16,7 @@ export function projectConnectedAccountPoolSpawnRefusal(
             code: error.failureCause?.code ?? error.code,
             ...(error.failureCause ? { failureCause: error.failureCause } : {}),
             message: error.failureCause?.code === 'usage_limit' ? 'The selected pool has reached its usage limits.'
-                : 'No connected account in the selected pool is available.',
+                : describePoolWithoutAccountV1(),
             connectedAccountPool: { serviceId: error.serviceId, excluded: [...error.excluded] },
         },
     };

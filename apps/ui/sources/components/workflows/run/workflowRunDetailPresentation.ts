@@ -35,7 +35,7 @@ import type { WorkStatusPresentation } from '@/components/work/status/resolveWor
 import { workflowRunEndShowsFailedSteps } from '@/components/work/status/workflowWorkStatusFacts';
 import { formatWorkflowWaitTime } from '@/sync/domains/workflows/workflowWaitDate';
 import { formatPathRelativeToHome } from '@/utils/sessions/formatPathRelativeToHome';
-import { hasSessionUsageLimitResetElapsed, presentSessionRuntimeIssue, presentSessionStartupFailureCause, presentSessionStartupFailureRecovery } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
+import { hasSessionUsageLimitResetElapsed, presentPoolWithoutAccount, presentSessionRuntimeIssue, presentSessionStartupFailureCause, presentSessionStartupFailureRecovery } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { isMachineAgentStartRefusalCode } from '@/components/machines/agents/machineAgentStartRefusalCode';
 import { describeMachineRestartBlockedFailure } from '@/sync/domains/machines/restartBlockedCopy';
 import { describeActionAccountSettingsRefusal, describeDeploymentMoveStorageFailure, isMachineUnreachableFailureCode, resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
@@ -300,6 +300,8 @@ export function projectWorkflowInvocationRecovery(input: Readonly<{
     machineName?: string | null;
     nowMs?: number;
     readConfiguredAgentTitle?: (targetKey: string) => string | undefined;
+    /** The step's Pool by name, known only to the person whose accounts it holds. */
+    ownPoolName?: string;
 }>): WorkflowInvocationRecoveryPresentation {
     // Every one of those offers goes on on this computer; once it is gone there is none left, and no order is placed quietly.
     const params = input.machine?.gone ? { ...input, recoveryAvailability: null } : input;
@@ -424,6 +426,7 @@ export function projectWorkflowInvocationRecovery(input: Readonly<{
             ?? describeWorkflowResultContractFailure(params.progress.reason.code)
             ?? readOtherPersonRefusalForViewV1(params.progress.reason.message)
             ?? describeWorkflowStepSignInRefusal(params.progress.reason.code, params.progress.reason.message)
+            ?? presentPoolWithoutAccount(params.progress.reason.code, params.ownPoolName)
             ?? (params.run.origin.kind === 'direct' && params.progress.blockKind === 'step' && execution?.kind !== 'action'
                 && params.progress.reason.code === 'content_unreadable' ? describeUnavailableWorkflowArtifactReference('skill') : null)
             ?? preparationFailure ?? (reviewSettingsRefusal ? t(reviewSettingsRefusal.messageKey) : null)

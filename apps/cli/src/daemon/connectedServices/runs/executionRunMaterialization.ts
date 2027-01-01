@@ -1,6 +1,7 @@
 import { BrokerConnectedAccountCredentialDeliveryError } from '@happier-dev/cli-common/connectedAccounts';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionIdentity';
 import { refreshHeldRunBrokerCredential } from '../brokerMachineCredential';
+import { describePoolWithoutAccountV1 } from '@happier-dev/protocol/connect/connectedServiceAuthGroupMemberRuntimeStatePolicy';
 import { createSharedPoolRunSignInRefusalV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import { readSessionRuntimeFailureCause } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import type { UsageLimitRecoveryAdmissionV1 } from '@happier-dev/protocol/teams/managedDefaults';
@@ -1320,7 +1321,8 @@ export function createExecutionRunConnectedServicesBridge(
                         error: safeResolutionFailure,
                     });
                     return error instanceof ConnectedServiceSpawnNoEligibleMemberError
-                        ? { ok: false, errorCode: error.code, errorMessage: safeResolutionFailure,
+                        ? { ok: false, errorCode: error.code,
+                            errorMessage: error.failureCause?.code === 'usage_limit' ? safeResolutionFailure : describePoolWithoutAccountV1(),
                             ...(error.failureCause ? { failureCause: error.failureCause } : {}) }
                         : { ...blocked(safeResolutionFailure), ...(uxDiagnostic ? { uxDiagnostic } : {}),
                             ...(failureCause ? { failureCause } : {}) };

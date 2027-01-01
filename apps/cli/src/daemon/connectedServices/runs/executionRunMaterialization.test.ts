@@ -1,3 +1,5 @@
+import { ExecutionRunConnectedServicesError } from '@/agent/runtime/bridges/executionRun/runtime/connectedServicesEnv';
+import { projectExecutionRunError } from '@/agent/runtime/bridges/executionRun/errors';
 import { assertQualifiedConnectedAccountLaunchUsesProduced } from '../materialize/materializeQualifiedConnectedAccountLaunchUses';
 import { randomUUID } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
@@ -860,7 +862,10 @@ describe('createExecutionRunConnectedServicesBridge', () => {
             const refused = await replacement.materialize({ ...request, activationId: randomUUID(),
                 recovery: { activationId: resumed.activationId, nativeResumeId: 'native-checkpoint' },
             });
-            expect(refused).toMatchObject({ ok: false });
+            if (refused.ok) throw new Error('Expected a pool refusal');
+            // What the computer answers is what the refused Run stores, for everybody who can read it.
+            expect(projectExecutionRunError(new ExecutionRunConnectedServicesError(refused.errorMessage, refused.errorCode)))
+                .toMatchObject({ code: 'no_eligible_member', message: 'This pool has no account that can be used. Add or reconnect an account in it, then try again.' });
             expect(registry.getRunTargetByRunKey(runId)).toBeNull();
         } finally {
             home.mockRestore();

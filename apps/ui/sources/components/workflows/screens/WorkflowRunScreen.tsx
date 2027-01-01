@@ -167,6 +167,7 @@ import { createRepositoryWorkflowEditorRoute } from '@/sync/domains/workflows/wo
 import { findWorkflowBlock, walkWorkflowBlocks } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { WorkflowRunAgentOverrideField, type WorkflowRunAgentChoice } from '../run/WorkflowRunAgentOverrideField';
 import { WorkflowStartRefusal } from '../run/WorkflowStartRefusal';
+import { useWorkflowStepEmptyPoolName } from '@/components/sessions/runs/useExecutionRunEmptyPoolName';
 import { useOpenExecutionRunDetails } from '@/components/sessions/runs/useOpenExecutionRunDetails';
 import { useDeviceType } from '@/utils/platform/responsive';
 import {
@@ -1666,9 +1667,11 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
     const failureInvocation = selectWorkflowRunFailureInvocation({ invocations: allInvocations, structure: invocationStructure,
         firstFailedInvocationId: visibleFirstFailedInvocation?.id ?? historyFailureId ?? null, runState: summary?.state })
         ?? visibleAttentionInvocations[0] ?? null;
+    const failureProgress = failureInvocation === null ? null : visibleProgressByInvocationId.get(failureInvocation.id) ?? null;
+    const failurePoolName = useWorkflowStepEmptyPoolName(summary, failureProgress, routeServerId);
     const failurePresentation = React.useMemo(() => summary === null ? null : projectWorkflowRunFailure({
         run: summary, invocation: failureInvocation,
-        progress: failureInvocation === null ? null : visibleProgressByInvocationId.get(failureInvocation.id) ?? null,
+        progress: failureProgress, ownPoolName: failurePoolName,
         recoveryAvailability: failureInvocation === null ? null : recoveryAvailabilityByInvocationId.get(failureInvocation.id) ?? null,
         recoveryReadPending: failureInvocation?.id === selectedInvocationId && selectedRecoveryReadPending,
         structure: invocationStructure, projection: announcementProjection,
@@ -1680,7 +1683,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
         } }),
         invocations: allInvocations,
         invocationHistoryComplete: invocationWindow?.loaded === true && invocationWindow.nextCursor == null,
-    }), [summary, failureInvocation, visibleProgressByInvocationId, recoveryAvailabilityByInvocationId, selectedInvocationId,
+    }), [summary, failureInvocation, failureProgress, failurePoolName, recoveryAvailabilityByInvocationId, selectedInvocationId,
         selectedRecoveryReadPending, invocationStructure, readConfiguredAgentTitle,
         announcementProjection, runMachineName, runMachineHomeDir, runMachineReachable, runMachineGone, runMachineLastSeenAt, allInvocations, invocationWindow?.loaded, invocationWindow?.nextCursor]);
     // Open the same exact outcome/attention identity the Run already presents. Wait for terminal

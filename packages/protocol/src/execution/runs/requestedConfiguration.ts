@@ -3,6 +3,7 @@ import { z } from '../../zodRuntimePolicy.js';
 
 import type { ExecutionRunPublicState } from './responseSchemas.js';
 import type { QualifiedConnectedAccountGroupRef } from '../../connect/qualifiedConnectedAccountProjectionsV4.js';
+import { POOL_WITHOUT_ACCOUNT } from '../../connect/connectedServiceAuthGroupMemberRuntimeStatePolicy.js';
 import { parseQualifiedPluginContributionKey } from '../../plugins/contributionIdentity.js';
 import type { AcpConfigOptionOverridesV1 } from '../../sessions/metadata/metadataOverridesV1.js';
 import { PersonalSessionModelRefSchema, type PersonalSessionModelRef } from '../../providers/selection/v2.js';
@@ -46,11 +47,14 @@ export function projectExecutionRunResolvedSelection(params: Readonly<{
   return parsed.success ? parsed.data : undefined;
 }
 
-/** A Review's failed pool can be named from its starter's inventory when its recorded choice is unambiguous. */
+/** The failed pool of a Run or a Workflow step can be named from its starter's inventory when its recorded choice is unambiguous. */
 export function readExecutionRunEmptyPoolRef(
-  run: Pick<ExecutionRunPublicState, 'intent' | 'startedByAccountId' | 'resolvedSelection' | 'error'> | undefined,
+  run: Pick<ExecutionRunPublicState, 'startedByAccountId'> & Readonly<{
+    resolvedSelection?: Pick<ExecutionRunResolvedSelection, 'connectedServices'>;
+    error?: Pick<NonNullable<ExecutionRunPublicState['error']>, 'code'>;
+  }> | undefined,
 ): QualifiedConnectedAccountGroupRef | undefined {
-  if (run?.intent !== 'review' || !run.startedByAccountId || run.error?.code !== 'no_eligible_member') return undefined;
+  if (!run?.startedByAccountId || run.error?.code !== POOL_WITHOUT_ACCOUNT) return undefined;
   let pool: QualifiedConnectedAccountGroupRef | undefined;
   for (const [key, binding] of Object.entries(run.resolvedSelection?.connectedServices?.bindingsByServiceId ?? {})) {
     if (binding.source !== 'connected' || binding.selection !== 'group') continue;

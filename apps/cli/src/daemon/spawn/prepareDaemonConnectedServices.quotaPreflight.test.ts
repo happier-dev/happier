@@ -221,7 +221,7 @@ describe('connected-service quota spawn preflight', () => {
             }
             if (emptyPool || (refusal === 'usage_limit' && !meterModel)) {
                 const expected = { code: refusal, message: emptyPool
-                    ? 'No connected account in the selected pool is available.'
+                    ? 'This pool has no account that can be used. Add or reconnect an account in it, then try again.'
                     : 'The selected pool has reached its usage limits.' };
                 const { options, ...dependencies } = request;
                 const spawnSession = async (launchOptions: SpawnSessionOptions) => {
