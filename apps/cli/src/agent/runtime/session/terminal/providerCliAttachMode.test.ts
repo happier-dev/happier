@@ -445,6 +445,10 @@ it.skipIf(process.platform === 'win32').for([false, true, 'client', 'command', '
             });
             if (restoredPreparation === 'unbound' || restoredPreparation === 'concurrent-detach') {
                 await expect(Promise.race([observed, externalAttach.then(() => false)])).resolves.toBe(false);
+                if (restoredPreparation === 'concurrent-detach') {
+                    // The switch receipt precedes the terminal pass's detached-state publication.
+                    await expect(terminal).resolves.toMatchObject({ type: 'switch' });
+                }
                 expect(session.getAgentStateSnapshot()?.localControl?.attached).not.toBe(true);
                 await expect(externalAttach).resolves.toMatchObject({ ok: false });
                 expect(await readTerminalHostAttachmentInfo({ happyHomeDir: root, sessionId: session.sessionId })).toBeNull();
