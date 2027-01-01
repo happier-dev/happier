@@ -5451,8 +5451,8 @@ describe('Studio tools on a brand-new Work', () => {
             storage: { account: { kv: { async get() { return null; } } } } as PluginAccountActionContext['services']['storage'],
         } });
         onTestFinished(() => account.dispose());
-        const invoke = (id: string, value: JsonValue) => account.invokeAction(
-            id, value, { surface: 'ui', accountScope: { serverId: 'home', accountId } },
+        const invoke = (id: string, value: JsonValue, surface: 'ui' | 'agent' = 'ui') => account.invokeAction(
+            id, value, { surface, accountScope: { serverId: 'home', accountId } },
         );
         const opened = await readRepoDesignEditor(invoke, ref, lifetime.signal);
         const read = async () => DesignRepoWorkReadResultSchema.parse(
@@ -5465,6 +5465,79 @@ describe('Studio tools on a brand-new Work', () => {
         Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aezQAAAAASUVORK5CYII='), char => char.charCodeAt(0)),
         Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLttAAAAABJRU5ErkJggg=='), char => char.charCodeAt(0)),
     ];
+
+    const checkoutLayer = (host: HTMLElement, frameId: string, selector: string) =>
+        [...host.querySelectorAll(`[data-dce-placement^="${frameId}:"]`)]
+            .map(placement => placement.shadowRoot?.querySelector<HTMLElement>(selector)).find(Boolean)!;
+
+    const typeCheckoutHeading = (heading: HTMLElement, text: string) => act(async () => {
+        heading.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, composed: true }));
+        expect(heading.getAttribute('contenteditable')).toBe('plaintext-only');
+        heading.textContent = text;
+        heading.dispatchEvent(new FocusEvent('blur'));
+    });
+
+    it.each([true, false])('keeps waiting checkout text safe after adopting an Agent edit (overlap: %s)', async overlaps => {
+        const { ref, opened, read, invoke, editFrameFile, frameId, siblingId } = await checkoutStudioFixture();
+        const reading = Promise.withResolvers<void>();
+        const release = Promise.withResolvers<void>();
+        onTestFinished(() => release.resolve());
+        let receive!: Parameters<NonNullable<PluginUiHostApi['watchCurrentUiAction']>>[0];
+        let held = false;
+        const status = vi.fn<DesignEditorMountInput['onStatus']>();
+        const studio = await mountBlank({ opened, onStatus: status, executeAction: async (id, value) => {
+            if (id === 'discussion.list') return emptyDiscussions;
+            if (id === DESIGN_ACTION_IDS.read && !held) {
+                held = true;
+                reading.resolve();
+                await release.promise;
+            }
+            return invoke(id, value);
+        }, hostApi: { publishCurrentUiContext() {}, openSideChat: async () => {},
+            watchCurrentUiAction: async listener => { receive = listener; return { dispose() {} }; },
+        } });
+        const frame = opened.work.frames[frameId]!;
+        const heading = frame.layerTree.nodes[frame.layerTree.roots[0]!];
+        if (heading?.kind !== 'element') throw new Error('Expected the pricing heading.');
+        const input = { ref, frameId, repoSaveBasis: opened.repoSaveBasis, expectedFrameRevision: frame.frameRevision,
+            mutationId: 'agent-pricing', operations: [{ op: 'set_text', nodeId: heading.children[0]!, text: 'Agent pricing' }] };
+        const result = await invoke(DESIGN_ACTION_IDS.edit, input, 'agent');
+        await act(async () => receive({ action: DESIGN_ACTION_IDS.edit, input, result: result! }));
+        await reading.promise;
+        const sibling = () => checkoutLayer(studio.host, siblingId, 'h1[data-sc-layer]');
+        await typeCheckoutHeading(sibling(), 'Local checkout');
+        if (overlaps) {
+            const peer = structuredClone(opened.work.frames[siblingId]!.layerTree);
+            const text = Object.values(peer.nodes).find(node => node.kind === 'text')!;
+            text.text = 'Peer checkout';
+            await editFrameFile(siblingId, peer);
+        }
+        await act(async () => release.resolve());
+
+        const stored = async (id: string) => Object.values((await read()).work.frames[id]!.layerTree.nodes)
+            .find(node => node.kind === 'text');
+        expect(await stored(frameId)).toMatchObject({ text: 'Agent pricing' });
+        if (!overlaps) {
+            await vi.waitFor(async () => expect(await stored(siblingId)).toMatchObject({ text: 'Local checkout' }));
+            return;
+        }
+        await vi.waitFor(async () => {
+            if (!studio.button('Refresh')) expect(await stored(siblingId)).toMatchObject({ text: 'Local checkout' });
+        });
+        expect(await stored(siblingId)).toMatchObject({ text: 'Peer checkout' });
+        await vi.waitFor(() => expect(studio.button('Refresh')?.disabled).toBe(false));
+        expect(sibling().textContent).toBe('Local checkout');
+        await act(async () => studio.button('Refresh').click());
+        expect(await stored(siblingId)).toMatchObject({ text: 'Peer checkout' });
+        await vi.waitFor(() => expect(sibling().textContent).toBe('Peer checkout'));
+        await act(async () => studio.button('Undo').click());
+        expect(sibling().textContent).toBe('Local checkout');
+        expect(await stored(siblingId)).toMatchObject({ text: 'Peer checkout' });
+        const save = status.mock.lastCall?.[1];
+        expect(save?.label).toBe('Save draft');
+        await act(async () => save!.run());
+        expect(await stored(siblingId)).toMatchObject({ text: 'Local checkout' });
+    });
 
     it('retries the checkout read after New page and then saves the waiting sibling edit', async () => {
         const { DesignRepoPagesResultSchema, DesignRepoWorkReadResultSchema } = await import('../actions/designRepoContracts.js');

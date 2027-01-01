@@ -2269,7 +2269,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       const read = async () => {
         const current = await readRepoDesignEditor(input.executeAction, checkout.ref, input.signal);
         if (stopped()) return;
-        markOverlaps(current.work);
+        markPendingCheckoutOverlaps(checkout, current.work);
         const matches = matchesRepoSceneBasis(basis, current.repoSaveBasis);
         installRepoWork(current, undefined, matches ? basis : undefined);
         if (matches) acceptRepoSave(basis, result.workspaceFileWrite, current.diagnostics);
@@ -2277,18 +2277,18 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       if (keepReopen) keepReopen(read);
       else await read();
     } else {
-      markOverlaps(next);
+      markPendingCheckoutOverlaps(checkout, next);
       layerHistory.invalidate(entry => historyLost(entry, committed, next));
       committed = next;
     }
     return !stopped();
+  }
 
-    function markOverlaps(nextWork: DesignWorkV1) {
-      if (checkout.draft) return;
-      // A queued edit still belongs to the scene the person saw before this receipt.
-      for (const [entry, overlapped] of checkout.pendingEdits) {
-        if (!overlapped && historyLost(entry, committed, nextWork)) checkout.pendingEdits.set(entry, true);
-      }
+  function markPendingCheckoutOverlaps(checkout: NonNullable<typeof repo>, next: DesignWorkV1, acceptedFrameId?: string) {
+    if (checkout.draft) return;
+    // A queued edit still belongs to the scene the person saw before this receipt.
+    for (const [entry, overlapped] of checkout.pendingEdits) {
+      if (!overlapped && historyLost(entry, committed, next, acceptedFrameId)) checkout.pendingEdits.set(entry, true);
     }
   }
 
@@ -4623,7 +4623,9 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
           // Sibling files may have advanced while this saved frame and its shared inputs stayed the same.
           const matches = current.work.frames[frameId]?.frameRevision === frameRevision
             && matchesRepoSharedBasis(nextBasis, current.repoSaveBasis);
-          installRepoWork(current, matches ? frameId : undefined, matches ? nextBasis : undefined);
+          const acceptedFrameId = matches ? frameId : undefined;
+          markPendingCheckoutOverlaps(checkout, current.work, acceptedFrameId);
+          installRepoWork(current, acceptedFrameId, matches ? nextBasis : undefined);
           if (!matches) return false;
           acceptRepoSave(checkout.basis, result.workspaceFileWrite);
           return finish();
