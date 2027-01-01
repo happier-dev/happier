@@ -12627,7 +12627,17 @@ export async function startDaemonSessionControlRuntime(
           current.generation !== adopted.generation
         )
           throw new Error('provider_adoption_authoritative_fence_superseded');
-        if (admission && !sessionRuntimeRegistry.resolveExactSessionGroupApplicationTarget(admission.target)) {
+        const registeredTarget = sessionRuntimeRegistry.getBySessionId(pending.sessionId);
+        const retiredGenerationAdmission = admission?.kind === 'generation_pending'
+          && adopted.proof.source === 'spawn_materialization'
+          && registeredTarget !== null
+          && (registeredTarget.pid !== admission.target.pid ||
+            (registeredTarget.spawnTrackingKey && admission.target.spawnTrackingKey &&
+              registeredTarget.spawnTrackingKey !== admission.target.spawnTrackingKey))
+          ? admission
+          : undefined;
+        if (admission && !retiredGenerationAdmission &&
+          !sessionRuntimeRegistry.resolveExactSessionGroupApplicationTarget(admission.target)) {
           return { status: 'superseded' as const };
         }
         const settledRuntimeTarget =
@@ -12641,6 +12651,18 @@ export async function startDaemonSessionControlRuntime(
           });
         if (!settledRuntimeTarget) {
           throw new Error('provider_adoption_runtime_binding_unavailable');
+        }
+        if (retiredGenerationAdmission) {
+          // Spawn proved the current generation. The ended occurrence's input
+          // epoch cannot block this one or be cleared on its runner.
+          generationAdmissions.delete(retiredGenerationAdmission);
+          if (scopedAdmission === retiredGenerationAdmission) {
+            enforcedProviderInputAdmissions.delete(admissionKey);
+          }
+          if (recordedAdmission === retiredGenerationAdmission) {
+            providerInputAdmissionRecords.delete({ sessionId: pending.sessionId, adoptedTarget: adopted });
+          }
+          admission = unavailableAdmission;
         }
         try {
           await persistSessionConnectedServiceBindings({
@@ -14525,8 +14547,14 @@ export async function startDaemonSessionControlRuntime(
         }));
         return;
       }
-      if (isConnectedServiceGenerationReconciliationNotAcknowledgeableError(error) && error.errorCode) {
-        reply.resolve(refused(error.errorCode));
+      if (isConnectedServiceGenerationReconciliationNotAcknowledgeableError(error)) {
+        const code = error.errorCode ?? error.reason;
+        reply.resolve(refused(code, {
+          phase: 'model_transition.pool_reconciliation',
+          errorClass: 'Error',
+          errorCode: code,
+          httpStatus: null,
+        }));
         return;
       }
       const provider = ProviderErrorV1Schema.safeParse(error);

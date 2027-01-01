@@ -1879,7 +1879,7 @@ async function maybeMaterializeRuntimeAuthSelection(input: Readonly<{
   next: EffectiveBinding;
   previousBindings: ConnectedServiceBindingsV2;
   normalizedBindings: ConnectedServiceBindingsV2;
-  groupMetadataByServiceId?: ReadonlyMap<ConnectedServiceId, ConnectedServiceGroupRuntimeMetadata>;
+  groupMetadataByServiceId: ReadonlyMap<ConnectedServiceId, ConnectedServiceGroupRuntimeMetadata>;
   mode: SessionConnectedServiceRuntimeAuthSelectionMaterializerMode;
   runtimeAuthApplyReason?: ConnectedServiceRuntimeAuthApplyReason;
 }>): Promise<unknown | null> {
@@ -1896,8 +1896,16 @@ async function maybeMaterializeRuntimeAuthSelection(input: Readonly<{
     previous: input.previous,
     next: input.next,
     previousBindings: input.previousBindings,
-    normalizedBindings: input.normalizedBindings,
-    groupMetadata: input.groupMetadataByServiceId?.get(input.serviceId),
+    normalizedBindings: {
+      v: 2,
+      // Only groups resolved for local materialization can supply credential
+      // purposes here. Retained missing groups keep their saved binding and
+      // generation, and brokered groups are opened by the launch owner.
+      bindingsByServiceId: Object.fromEntries(Object.entries(input.normalizedBindings.bindingsByServiceId)
+        .filter(([serviceId, binding]) => binding.source !== 'connected' || binding.selection !== 'group'
+          || input.groupMetadataByServiceId.has(ConnectedAccountServiceKeySchema.parse(serviceId)))),
+    },
+    groupMetadata: input.groupMetadataByServiceId.get(input.serviceId),
   });
 }
 
