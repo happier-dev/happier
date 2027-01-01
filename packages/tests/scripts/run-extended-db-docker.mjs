@@ -211,7 +211,7 @@ export async function main(argv = process.argv) {
   const cleanup = () => {
     if (!shouldCleanup || !containerId) return;
     try {
-      // Forced removal bypasses `--rm` volume cleanup; remove our anonymous DB volumes too.
+      // Started without `--rm`, so that a container that stopped by itself still has its log.
       spawnSync('docker', ['rm', '-f', '-v', containerId], { stdio: 'ignore', env: dockerEnv(), timeout: dockerCommandTimeoutMs });
     } catch {
       // ignore
@@ -239,7 +239,6 @@ export async function main(argv = process.argv) {
       [
       'run',
       '-d',
-      '--rm',
       '--label',
       `${EXTENDED_DB_OWNER_LABEL}=${extendedDbOwnerToken()}`,
       '--name',
@@ -301,7 +300,7 @@ export async function main(argv = process.argv) {
       const { stdout, stderr } = spawnSync('docker', ['logs', '--tail', '5000', containerId],
         { encoding: 'utf8', env: dockerEnv(), timeout: dockerCommandTimeoutMs, maxBuffer: 1 << 26 });
       const lines = `${stdout ?? ''}${stderr ?? ''}`.split('\n')
-        .filter(line => /PANIC|FATAL|terminated by signal|exited with|shared memory|No space|out of memory|recovery/iu.test(line));
+        .filter(line => /PANIC|FATAL|\[ERROR\]|terminated by signal|exited with|shared memory|No space|out of memory|recovery/iu.test(line));
       console.error(`[extended-db] What the database said:\n${lines.slice(0, 40).join('\n')}`);
     }
     throw error;
