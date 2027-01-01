@@ -143,6 +143,16 @@ export function isVerifiedRunPersonInput(receipt: SessionInputAdmissionReceiptV1
   return receipt?.verifiedPresentUser === true;
 }
 
+export function isPersonStopTranscriptEvent(opened: unknown): boolean {
+  const content = readRecordProperty(opened, 'content');
+  const type = readRecordProperty(content, 'type');
+  if (type !== 'acp' && type !== 'codex') return false;
+  const body = readRecordProperty(content, 'data');
+  return readRecordProperty(body, 'type') === 'turn_cancelled' && readRecordProperty(body, 'cause') === 'user'
+    && readRecordProperty(readRecordProperty(opened, 'meta'), 'runtimeEventKind') === 'turn-cancelled'
+    && readRecordProperty(readRecordProperty(opened, 'meta'), 'source') === 'runtime';
+}
+
 /** Restore the reporting posture of this Session or its exact Run from its transcript. */
 export async function readWhetherPersonStoppedSinceInput(
   params: StoredMessagesReadParams, scope?: Readonly<{ sidechainId: string; acceptingLocalId?: string }>,
@@ -155,13 +165,7 @@ export async function readWhetherPersonStoppedSinceInput(
     if (row.messageRole === 'user' && (scope ? isVerifiedRunPersonInput(row.inputAdmissionReceipt)
       : readTypedSender(readStoredInput(row, readRecordProperty(opened, 'meta'), null), ownAccountId))) return false;
     if (row.messageRole !== 'event') continue;
-    const content = readRecordProperty(opened, 'content');
-    const type = readRecordProperty(content, 'type');
-    if (type !== 'acp' && type !== 'codex') continue;
-    const body = readRecordProperty(content, 'data');
-    if (readRecordProperty(body, 'type') === 'turn_cancelled' && readRecordProperty(body, 'cause') === 'user'
-      && readRecordProperty(readRecordProperty(opened, 'meta'), 'runtimeEventKind') === 'turn-cancelled'
-      && readRecordProperty(readRecordProperty(opened, 'meta'), 'source') === 'runtime') return true;
+    if (isPersonStopTranscriptEvent(opened)) return true;
   }
   return false;
 }

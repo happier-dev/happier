@@ -141,6 +141,7 @@ function isRequiredTurnBegin(mutation: OutboxMutation, turnId: string | undefine
 type GenericSessionClientDurableMutationOutbox = Readonly<{
     enqueueStopHold(mutation: DaemonSessionStopHoldMutation): Promise<void>;
     hasPendingStopHold(): boolean;
+    hasPendingTranscriptMessage(matches: (message: TranscriptMessageAppendMutationV1) => boolean): Promise<boolean>;
     enqueueAcceptedPendingSettlement(operation: AcceptedPendingSettlement): Promise<void>;
     enqueueAgentStateRequestSettlement(mutation: AgentStateRequestSettlementMutationV1, onPersisted?: () => void): Promise<Readonly<{ persisted: boolean; delivered: boolean }>>;
     enqueueSessionTurnMutation(mutation: SessionTurnMutationV1, options?: Readonly<{
@@ -907,6 +908,9 @@ function createGenericSessionClientDurableMutationOutbox(
                 await handle.enqueueStopHold(mutation);
             },
             hasPendingStopHold: () => reopenedHandle?.hasPendingStopHold() ?? false,
+            hasPendingTranscriptMessage: async (matches) => (
+                await (await resolveReopened())?.hasPendingTranscriptMessage(matches) ?? false
+            ),
             enqueueSessionEnd: async (mutation) => { await (await resolveReopened())?.enqueueSessionEnd(mutation); },
             enqueueTranscriptMessage: async (mutation, opts) => (
                 await (await resolveReopened())?.enqueueTranscriptMessage(mutation, opts)
@@ -1104,6 +1108,7 @@ function createGenericSessionClientDurableMutationOutbox(
             await sharedEntry.outbox.enqueueStopHold(mutation);
         },
         hasPendingStopHold: () => sharedEntry.outbox.hasPendingStopHold(),
+        hasPendingTranscriptMessage: async (matches) => !handleClosed && await sharedEntry.outbox.hasPendingTranscriptMessage(matches),
         enqueueAgentStateRequestSettlement: async (mutation, onPersisted) => {
             if (handleClosed) return { persisted: false, delivered: false };
             return await sharedEntry.outbox.enqueueAgentStateRequestSettlement(mutation, onPersisted);
@@ -1171,6 +1176,7 @@ function createGenericSessionClientDurableMutationOutbox(
 export type { RuntimeSessionTurnMutationV1 } from '@happier-dev/agent-session-host/sessionTurnPublication';
 
 export type RuntimeSessionClientDurableMutationOutbox = Readonly<{
+    hasPendingTranscriptMessage(matches: (message: TranscriptMessageAppendMutationV1) => boolean): Promise<boolean>;
     enqueueAcceptedPendingSettlement(operation: AcceptedPendingSettlement): Promise<void>;
     enqueueAgentStateRequestSettlement(mutation: AgentStateRequestSettlementMutationV1, onPersisted?: () => void): Promise<Readonly<{ persisted: boolean; delivered: boolean }>>;
     enqueueSessionTurnMutation(mutation: RuntimeSessionTurnMutationV1, options?: Readonly<{ awaitDelivery?: boolean; onPersisted?: () => void }>): Promise<void>;
@@ -1333,6 +1339,7 @@ export function createRuntimeSessionClientDurableMutationOutbox(params: Readonly
         waitForRuntimeActivitySnapshotTailChange: (sequence, signal) => (
             journal.waitForRuntimeActivitySnapshotTailChange(sequence, signal)
         ),
+        hasPendingTranscriptMessage: (matches) => journal.hasPendingTranscriptMessage(matches),
         awaitReady: () => journal.awaitReady(),
         flush: (reason) => journal.flush(reason),
         close: () => journal.close(),
@@ -3509,6 +3516,12 @@ function createGenericSessionClientDurableMutationOutboxInstance(
         },
         hasPendingStopHold: () => mutations.some(mutation => mutation.kind === 'daemon_session_stop_hold')
             || inFlightMutations.some(mutation => mutation.kind === 'daemon_session_stop_hold'),
+        async hasPendingTranscriptMessage(matches) {
+            await ready;
+            const matchesAppend = (mutation: OutboxMutation) =>
+                mutation.kind === 'transcript_message_append' && matches(mutation.payload);
+            return mutations.some(matchesAppend) || inFlightMutations.some(matchesAppend);
+        },
         async enqueueAgentStateRequestSettlement(mutation, onPersisted) {
             if (mutation.sessionId !== params.sessionId) throw new Error('Request settlement belongs to another Session');
             return await enqueue({ kind: 'agent_state_request_settlement', mutationId: mutation.mutationId,

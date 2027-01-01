@@ -44,7 +44,7 @@ import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
 import { deriveSessionGitIdentityKeyV1 } from '@happier-dev/protocol/scm/sessionGitIdentityV1';
 import { createSessionRpcAuthorization } from './client/sessionRpcAuthorization';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
-import { readLastStoredOtherSender, readLastStoredTypedSender, readWhetherPersonStoppedSinceInput, readRelayedSender, readTypedSender, readWhetherOthersWrote } from '@/session/services/transcript/typedSender';
+import { isPersonStopTranscriptEvent, readLastStoredOtherSender, readLastStoredTypedSender, readWhetherPersonStoppedSinceInput, readRelayedSender, readTypedSender, readWhetherOthersWrote } from '@/session/services/transcript/typedSender';
 import { readActiveForegroundAgentRequests, readForegroundAgentRequestFollowEvent } from '@/agent/permissions/activeForegroundRequests';
 import type { SessionActivityChangedResult } from '@/daemon/sessions/sessionActivityChangedContract';
 import type { SessionPersonalFollowCommit, SessionProviderInputConsumer } from './sessionClientPort';
@@ -4454,7 +4454,13 @@ export class ApiSessionClient extends EventEmitter {
     async readWhetherPersonStoppedSinceInput(signal: AbortSignal,
         scope?: Readonly<{ sidechainId: string; acceptingLocalId?: string }>): Promise<boolean> {
         if (this.createdHere && !scope) return false;
-        return await this.runSessionRequest(() => readWhetherPersonStoppedSinceInput(this.storedSenderQuery(signal), scope));
+        const query = this.storedSenderQuery(signal);
+        // A stopped Run hands its marker to the journal before Home assigns a transcript sequence.
+        if (scope && await this.durableMutationOutbox.hasPendingTranscriptMessage(message =>
+            message.sidechainId === scope.sidechainId && message.messageRole === 'event'
+            && isPersonStopTranscriptEvent(openSessionMessageContent({ ...query, content: message.content }))
+        )) return true;
+        return await this.runSessionRequest(() => readWhetherPersonStoppedSinceInput(query, scope));
     }
 
     /** Whether anybody but the Session's own Account ever wrote in this Session, from its stored messages. */

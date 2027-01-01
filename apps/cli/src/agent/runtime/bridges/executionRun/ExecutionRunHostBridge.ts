@@ -1722,45 +1722,9 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         },
       }),
       preparePersonInputReports: async (localId, receipt) => {
-        if (!isVerifiedRunPersonInput(receipt)) return undefined;
         const run = this.runs.get(runId);
-        if (!run) return undefined;
-        try {
-          if (!await this.readRunWorkerReportHold(run, { acceptingLocalId: localId })) return undefined;
-          const stoppedTurn = controller.personStopTurnId;
-          await this.workerUpdateAcknowledgements;
-          let reportUnavailable = false;
-          const pending = await readPendingExecutionRunWorkerUpdates(
-            () => { reportUnavailable = true; }, this.workerUpdates.values(),
-          );
-          if (reportUnavailable) return undefined;
-          const reports: RetainedExecutionRunWorkerUpdate[] = [];
-          for (const report of pending) {
-            if (report.parentRunId !== runId || report.sessionId !== run.sessionId || report.update.ownerState === 'running'
-              || this.takenWorkerUpdateWakes.has(report.localId)) continue;
-            const source = this.runs.get(report.update.workerId) ?? (await readRetainedExecutionRunRecord(report.update.workerId))?.state;
-            if (!this.sameWorkerReturnRequester(run, source, report.actionRequestAttributionV1?.requester?.accountId)) continue;
-            const retained = this.workerUpdates.get(report.localId) ?? report;
-            this.workerUpdates.set(retained.localId, retained);
-            if (!await this.publishWorkerUpdateCard(retained)) return undefined;
-            reports.push(retained);
-          }
-          reports.sort((left, right) => (left.finishedAtMs ?? 0) - (right.finishedAtMs ?? 0));
-          return {
-            text: reports.map(report => renderWorkerUpdatePromptBlockV1(report.update)).join('\n\n'),
-            acknowledgeAccepted: () => {
-              if (controller.personStopTurnId === stoppedTurn) controller.personStopTurnId = null;
-              for (const report of reports) this.projectWorkerUpdate(report).acknowledgeAccepted();
-              // Results of Sessions and Workflows waited for the same message.
-              void this.recoverWorkerUpdates({ startedSessionSourceReconnected: true }).catch(() =>
-                logger.warn('[EXECUTION RUN] Held returns could not be retried', { runId }));
-              if (run.sessionId !== null) publishSessionWorkflowOriginInvalidation(run.sessionId);
-            },
-          };
-        } catch {
-          logger.warn('[EXECUTION RUN] Held completion context unavailable', { runId });
-          return undefined;
-        }
+        return run && isVerifiedRunPersonInput(receipt)
+          ? this.preparePersonInputReports(run, controller, localId) : undefined;
       },
       beforeNativeInputDispatch: (localId, steer, afterAcceptance) => {
         const incumbentAcceptance = controller.pendingInputAcceptance ?? 'accepted';
@@ -4717,6 +4681,46 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     }
   }
 
+  private async preparePersonInputReports(run: ExecutionRunState, controller: ExecutionRunBackendController, localId: string) {
+    const { runId } = run;
+    try {
+      if (!await this.readRunWorkerReportHold(run, { acceptingLocalId: localId })) return undefined;
+      const stoppedTurn = controller.personStopTurnId;
+      await this.workerUpdateAcknowledgements;
+      let reportUnavailable = false;
+      const pending = await readPendingExecutionRunWorkerUpdates(
+        () => { reportUnavailable = true; }, this.workerUpdates.values(),
+      );
+      if (reportUnavailable) return undefined;
+      const reports: RetainedExecutionRunWorkerUpdate[] = [];
+      for (const report of pending) {
+        if (report.parentRunId !== runId || report.sessionId !== run.sessionId || report.update.ownerState === 'running'
+          || this.takenWorkerUpdateWakes.has(report.localId)) continue;
+        const source = this.runs.get(report.update.workerId) ?? (await readRetainedExecutionRunRecord(report.update.workerId))?.state;
+        if (!this.sameWorkerReturnRequester(run, source, report.actionRequestAttributionV1?.requester?.accountId)) continue;
+        const retained = this.workerUpdates.get(report.localId) ?? report;
+        this.workerUpdates.set(retained.localId, retained);
+        if (!await this.publishWorkerUpdateCard(retained)) return undefined;
+        reports.push(retained);
+      }
+      reports.sort((left, right) => (left.finishedAtMs ?? 0) - (right.finishedAtMs ?? 0));
+      return {
+        text: reports.map(report => renderWorkerUpdatePromptBlockV1(report.update)).join('\n\n'),
+        acknowledgeAccepted: () => {
+          if (controller.personStopTurnId === stoppedTurn) controller.personStopTurnId = null;
+          for (const report of reports) this.projectWorkerUpdate(report).acknowledgeAccepted();
+          // Results of Sessions and Workflows waited for the same message.
+          void this.recoverWorkerUpdates({ startedSessionSourceReconnected: true }).catch(() =>
+            logger.warn('[EXECUTION RUN] Held returns could not be retried', { runId }));
+          if (run.sessionId !== null) publishSessionWorkflowOriginInvalidation(run.sessionId);
+        },
+      };
+    } catch {
+      logger.warn('[EXECUTION RUN] Held completion context unavailable', { runId });
+      return undefined;
+    }
+  }
+
   private readCurrentRunWorkerReportHold(runId: string): boolean | undefined {
     const controller = this.controllers.get(runId);
     return controller?.kind === 'backend' && controller.personStopTurnId !== undefined
@@ -4727,7 +4731,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     run: ExecutionRunState, { acceptingLocalId, claimedReport }: Readonly<{ acceptingLocalId?: string; claimedReport?: true }> = {},
   ): Promise<boolean> {
     const session = this.sessionInteractionHost?.session;
-    const stopped = await resolveWorkerReportHold(() => this.readCurrentRunWorkerReportHold(run.runId), () => run.terminalOccurrenceId
+    const stopped = await resolveWorkerReportHold(() => this.readCurrentRunWorkerReportHold(run.runId), () => run.terminalOccurrenceId || run.status === 'cancelled'
       ? session?.readWhetherPersonStoppedSinceInput?.(
         this.reportPublicationShutdown.signal, { sidechainId: run.sidechainId, acceptingLocalId },
       ) : undefined);
@@ -4800,17 +4804,23 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         if (!run || run.sessionId !== starter.sessionId) {
           return recovery === 'absent' ? { kind: 'ended', startedBy: sessionStarter } : { kind: 'unavailable' };
         }
-        if (run.status === 'cancelled' && !workflowReturn) return { kind: 'stopped' };
         if (!this.sameWorkerReturnRequester(run, source, requesterAccountId)) {
           // This Run cannot receive the report or lend its own ancestry to the requester.
+          if (run.status === 'cancelled' && !workflowReturn) return { kind: 'stopped' };
           return workflowReturn ? { kind: 'ended' } : { kind: 'ended', startedBy: sessionStarter };
         }
         if (!isTerminal && run.status !== 'running') return { kind: 'ended' };
-        // A person stopped it: whatever it started waits for that person's next message.
-        if (isTerminal && run.status !== 'cancelled' && await this.readRunWorkerReportHold(run)) return { kind: 'accepts_return' };
-        const controller = this.controllers.get(runId);
-        const delivery = resolveExecutionRunReturnAction(run, controller ?? null);
-        if (delivery.kind === 'recovering') {
+        const controller = this.controllers.get(runId) ?? null;
+        const stoppedByPerson = isTerminal && await this.readRunWorkerReportHold(run);
+        const lifecycle = run.status === 'cancelled' && stoppedByPerson
+          ? resolveExecutionRunLifecycle(run, controller).projection.state : undefined;
+        // Hold the result without delivering it or letting it walk past this starter.
+        if (stoppedByPerson && (run.status !== 'cancelled'
+          || lifecycle === 'recoverable_with_input' || lifecycle === 'recoverable')) {
+          return { kind: 'accepts_return' };
+        }
+        const delivery = resolveExecutionRunReturnAction(run, controller);
+        if (lifecycle === 'recovering' || delivery.kind === 'recovering') {
           if (controller && isTerminal) {
             void controller.terminalPromise.then(async () => {
               if (!this.disposePromise && this.controllers.get(runId) !== controller) await retry();
@@ -4818,6 +4828,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
           }
           return { kind: 'unavailable' };
         }
+        if (run.status === 'cancelled' && !workflowReturn) return { kind: 'stopped' };
         if (delivery.kind === 'closed' || run.status === 'cancelled') {
           return { kind: 'ended', startedBy: readRetainedExecutionRunStarter(run) ?? sessionStarter };
         }
@@ -6182,10 +6193,15 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
             return { ok: false, errorCode: 'execution_run_not_allowed', error: 'Run is unavailable' };
           }
           const pendingInput = params.pendingInput;
+          const personInput = isVerifiedRunPersonInput(pendingInput.input.inputAdmissionReceipt);
+          const reports = personInput && localInputId
+            ? await this.preparePersonInputReports(run, controller, localInputId) : undefined;
+          if (reports?.text) prompt = [prompt, reports.text].join('\n\n');
           controller.pendingInputAcceptance = pendingInput.acceptance.then(outcome => {
-            if (outcome === 'accepted' && isVerifiedRunPersonInput(pendingInput.input.inputAdmissionReceipt)) {
+            if (outcome === 'accepted' && personInput) {
               // This recovery is the person's next turn. A later Stop still wins.
-              controller.personStopTurnId ??= null;
+              if (reports) reports.acknowledgeAccepted();
+              else controller.personStopTurnId ??= null;
             }
             return outcome;
           });
@@ -7126,19 +7142,19 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       if (stopped.errorCode !== 'execution_run_cancel_unsupported') return stopped;
     }
     const stopWaitedRuns = options?.stoppedByPerson ? this.captureCurrentRunWaits(runId) : undefined;
-    const result = await this.stopWithIntent(runId, 'explicit_stop', admittedRun);
+    const result = await this.stopWithIntent(runId, 'explicit_stop', admittedRun, options?.stoppedByPerson);
     if (result.ok) stopWaitedRuns?.();
     return result;
   }
 
   private async stopWithIntent(
-    runId: string, intent: 'explicit_stop' | 'dispose' | 'session_closed', admittedRun?: ExecutionRunState,
+    runId: string, intent: 'explicit_stop' | 'dispose' | 'session_closed', admittedRun?: ExecutionRunState, stoppedByPerson?: boolean,
   ): ReturnType<typeof stopExecutionRun> {
-    return await runInExecutionRunTranscriptSecretScope(this.readRunTranscriptSecrets(runId), () => this.stopInRunSecretScope(runId, intent, admittedRun));
+    return await runInExecutionRunTranscriptSecretScope(this.readRunTranscriptSecrets(runId), () => this.stopInRunSecretScope(runId, intent, admittedRun, stoppedByPerson));
   }
 
   private async stopInRunSecretScope(
-    runId: string, intent: 'explicit_stop' | 'dispose' | 'session_closed', admittedRun?: ExecutionRunState,
+    runId: string, intent: 'explicit_stop' | 'dispose' | 'session_closed', admittedRun?: ExecutionRunState, stoppedByPerson?: boolean,
   ): ReturnType<typeof stopExecutionRun> {
     if (!admittedRun) await this.recoverRetainedRun(runId);
     if (admittedRun && this.runs.get(runId) !== admittedRun) {
@@ -7186,6 +7202,22 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       const result = await stopExecutionRun({
         runId,
         intent: intent === 'session_closed' ? 'explicit_stop' : intent,
+        ...(stoppedByPerson ? {
+          recordPersonStop: async (run, turnId, emittedAtMs) => {
+            const session = this.sessionInteractionHost?.session;
+            if (session?.sessionId !== run.sessionId) return;
+            await commitRuntimeTurnCancellationMarker({
+              session: {
+                sessionId: session.sessionId,
+                enqueueAgentMessageCommitted: (provider, body, options) => session.enqueueAgentMessageCommitted(
+                  provider, { ...body, sidechainId: run.sidechainId }, { ...options, awaitDelivery: false },
+                ),
+              },
+              provider: this.parentProvider,
+              event: { kind: 'turn-cancelled', turnId, cause: 'user', emittedAtMs },
+            });
+          },
+        } : {}),
         reportStopRun,
         runs: this.runs,
         controllers: this.controllers,

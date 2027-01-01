@@ -147,6 +147,7 @@ type AdmittedSessionRunOptions = Readonly<{
   machineId?: string;
   profileIntent?: 'memory_hints' | 'review';
   directOwner?: boolean;
+  nativeTurnCancellation?: boolean;
   onWorkflowReturnAccepted?: (work: { workflowRunId: string }) => void;
   onSessionPending?: (request: Extract<import('@happier-dev/protocol').SessionPendingEnqueueByMachineRequestV1, { v: 1 }>) => void;
   sharedWorktreeFilesystemEffect?: import('@/rpc/handlers/fileSystem/sessionDirectoryEffect').OpenSessionDirectoryEffect;
@@ -179,6 +180,7 @@ type AdmittedSessionRunOptions = Readonly<{
   runReportPolicy?: import('@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1').FollowPolicyV1;
   runReportPreferencesUnavailable?: boolean | 'present_user_required';
   beforeRunReportPreferencesRead?: () => Promise<void>;
+  beforeTranscriptSave?: (observation: ReturnType<typeof SessionTranscriptObservationInputSchema.parse>) => Promise<void> | undefined;
   beforeTranscriptAck?: () => Promise<void>;
   beforeRunPendingClaimAck?: () => Promise<void>;
   beforeRunPendingList?: (localIds: readonly string[]) => Promise<void>;
@@ -331,7 +333,7 @@ const createTestAgentPlugin = (skills: boolean, options?: Omit<AdmittedSessionRu
   agents: {
     agent: {
       declaration: { title: 'Attribution test Agent', runtime: { kind: 'custom' }, primary: 'sessions',
-        capabilities: { sessions: { open: ['create', ...(options?.resume ? ['resume' as const] : []), ...(options?.fork ? ['fork' as const] : [])], delivery: ['newTurn', ...(options?.steer ? ['steer' as const] : [])], cancel: true,
+        capabilities: { sessions: { open: ['create', ...(options?.resume ? ['resume' as const] : []), ...(options?.fork ? ['fork' as const] : [])], delivery: ['newTurn', ...(options?.steer ? ['steer' as const] : [])], cancel: options?.nativeTurnCancellation !== false,
           // This external SDK leaf emits observations only; it has no workspace effects.
           workspaceWrites: 'deny',
           executionRunContext: { versions: [1] } },
@@ -623,6 +625,7 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
         ? createSessionTurnMutationAppliedSocketAck(SessionTurnMutationV1Schema.parse(args[0]))
         : pendingHome.answer(event, args[0]) ?? activityHome.answer(event, args[0]) ?? transcriptHome.answer(event, args[0]);
       for (const observation of observations) {
+        await options?.beforeTranscriptSave?.(observation);
         const saved = savedTranscript.get(observation.localId);
         savedTranscript.set(observation.localId, { ...observation, id: saved?.id ?? randomUUID(), seq: saved?.seq ?? ++transcriptSeq });
         options?.observeTranscriptObservation?.(observation);
