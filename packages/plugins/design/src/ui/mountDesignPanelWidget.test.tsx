@@ -2442,6 +2442,9 @@ describe('mounted Design panel result', () => {
         }
         await act(async () => button('Build this')!.click());
         expect(await deliveredFrame(home)).toMatchObject({ destination: { ref, revision: wanted } });
+        const description = home.sends.at(-1)?.input.attachments?.[0]?.value.presentation.description;
+        if (state === 'original retained') expect(description).toContain('As drawn');
+        if (state === 'offline') expect(description).toContain('Your refinement');
     });
 
 

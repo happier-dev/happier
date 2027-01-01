@@ -463,9 +463,10 @@ export function designImplementMessage(references: MixReferences, composed: Read
         ...(words.selection === undefined ? {} : { displayedSelection: words.selection }),
         ...(words.instructions ? { authoredInstructions: words.instructions } : {}),
     };
-    const version = ` · version ${references.destination.revision.bodyVersion}`;
+    const selection = words.selection ? ` · ${displayedSelectionLabels[words.selection].fallback}` : '';
+    const descriptionSuffix = ` · version ${references.destination.revision.bodyVersion}${selection}`;
     const title = Array.from(work.nodes[frame.frameId]?.title.trim() || frame.frameId);
-    const maxTitleLength = MAX_COMPOSER_ATTACHMENT_DESCRIPTION_CODE_POINTS_V1 - version.length;
+    const maxTitleLength = MAX_COMPOSER_ATTACHMENT_DESCRIPTION_CODE_POINTS_V1 - descriptionSuffix.length;
     const page = title.length > maxTitleLength ? title.slice(0, maxTitleLength - 1).join('') + '…' : title.join('');
     const unsaved = draftFrame !== undefined || references.variants.length > 0;
     const attachment = {
@@ -473,7 +474,7 @@ export function designImplementMessage(references: MixReferences, composed: Read
         key: computeCanonicalDomainSeparatedDigest('design.mix.attachment.v1', [
             JSON.stringify(identity), ...(draftFrame ? [JSON.stringify(draftFrame)] : []), JSON.stringify({ viewports, modeIds }),
         ]),
-        presentation: { label: 'Design selection', description: page + version, icon: 'preview' as const },
+        presentation: { label: 'Design selection', description: page + descriptionSuffix, icon: 'preview' as const },
     };
     const inline = ProtocolComposerAttachmentAuthorValueV1Schema.safeParse(attachment).success;
     if (!inline && draftFrame) {
