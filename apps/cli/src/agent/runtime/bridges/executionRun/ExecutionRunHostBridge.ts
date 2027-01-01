@@ -5463,7 +5463,9 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
           if (detached && !params.workflowRunId && !heldRun && admitsOwnUsageLimitRecoveryPreference) {
             detachedUsageLimitRecoveryContext = defaults && 'leveledSettingsContext' in defaults
               ? defaults.leveledSettingsContext : undefined;
-            if (defaults === null || params.retainedProjectContext) {
+            // The loaded places can lack the person's own choice, which the start then brings in its settings.
+            const lacksOwnChoices = params.accountSettings && !detachedUsageLimitRecoveryContext?.memberDefaults?.settings;
+            if (defaults === null || params.retainedProjectContext || lacksOwnChoices) {
               const recoveryContext: ManagedSessionDefaultsContext = detachedUsageLimitRecoveryContext ?? {
                 policyDefaults: getOrganizationPolicySessionDefaults(configuration.organizationPolicy),
               };
