@@ -5527,7 +5527,8 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         ...(profileId === undefined ? {} : { profileId }),
       };
     }
-    if (viewport && (!open || viewport.sequence > open.sequence)) capture.browserViewport = viewport.request.emulation;
+    const emulation = viewport && (!open || viewport.sequence > open.sequence) ? viewport.request.emulation : open?.request.emulation;
+    if (emulation) capture.browserViewport = emulation;
     return capture;
   }
 

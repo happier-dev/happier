@@ -37,8 +37,13 @@ ${ledger.saveButton === 'duplicate' ? '<button id="save-filter-copy" type="butto
   <input id="invoice-name" required>
   <button id="add-invoice" type="submit">Add invoice</button>
 </form>
+<output id="viewport-width"></output>
 <script>
   const ledger = ${data};
+  const width = document.querySelector('#viewport-width');
+  const showWidth = () => { width.textContent = String(window.innerWidth); };
+  window.addEventListener('resize', showWidth);
+  showWidth();
   const status = document.querySelector('#invoice-status');
   const summary = document.querySelector('#filter-summary');
   const list = document.querySelector('#invoices');

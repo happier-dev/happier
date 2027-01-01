@@ -1,5 +1,5 @@
 import { BrowserAutomationErrorCodeV1Schema } from '../browser/automation/errors.js';
-import { BrowserEvidenceSessionMediaReferenceV1Schema } from '../browser/recording/v1.js';
+import { BrowserEvidenceSessionMediaReferenceV1Schema, readBrowserRecordingChapterStillOffsetMsV1 } from '../browser/recording/v1.js';
 import { BrowserHttpUrlV1Schema } from '../browser/url.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { BinaryBlobReferenceV1Schema } from '../storage/binaryBlobV1.js';
@@ -114,7 +114,7 @@ export function projectReviewBeforeAfterV1(
       const after = moment?.recording.sessionId && moment.recording.mediaRef
         ? { kind: 'session_recording' as const, sessionId: moment.recording.sessionId, recordingId: moment.recording.recordingId,
             mediaRef: moment.recording.mediaRef,
-            startMs: moment.startMs, atMs: moment.atMs }
+            startMs: moment.startMs, atMs: moment.stillAtMs }
         : unavailable(step.verdict === 'not_run' ? 'not_run' : 'capture_unavailable');
       return { address, before: before(address), after };
     }),
@@ -133,7 +133,7 @@ function readBaseMoments({ invocationId, film, reached, setupFailure }: OpenedCo
     for (const requestId of [...step.requestIds].reverse()) {
       const chapter = chapters?.get(requestId);
       if (chapter) return { kind: 'workflow_film', invocationId, download: film.download,
-        startMs: chapter.startOffsetMs, atMs: chapter.endOffsetMs };
+        startMs: chapter.startOffsetMs, atMs: readBrowserRecordingChapterStillOffsetMsV1(chapter) };
     }
     return unavailable(step.reason ?? 'capture_unavailable');
   };

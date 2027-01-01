@@ -32,7 +32,7 @@ export type RecordingStartInput = Pick<BrowserRecordingRuntimeStartInput,
 type BrowserRecordingTarget = Readonly<{ browserSessionId: string; viewId: string }>;
 
 export type TimedRecordingActionChapter = Readonly<{
-  chapter: Omit<BrowserRecordingActionChapterV1, 'startOffsetMs' | 'endOffsetMs' | 'targetSummary'>;
+  chapter: Omit<BrowserRecordingActionChapterV1, 'startOffsetMs' | 'endOffsetMs' | 'stillOffsetMs' | 'targetSummary'>;
   automationRequestId?: string;
   startedAtMs: number;
   finishedAtMs: number;
@@ -557,10 +557,18 @@ export function createRecordingDaemonService<R extends RecordingSession, S exten
       const capturedChapters = active?.chapters
         ?.filter(({ startedAtMs, finishedAtMs }) => finishedAtMs >= originMs && startedAtMs <= lastPictureAtMs)
         .sort((a, b) => a.startedAtMs - b.startedAtMs)
-        .map(({ chapter, automationRequestId, startedAtMs, finishedAtMs }) => ({
-          chapter: { ...chapter, startOffsetMs: offset(startedAtMs), endOffsetMs: offset(finishedAtMs) },
-          automationRequestId,
-        }));
+        .map(({ chapter, automationRequestId, startedAtMs, finishedAtMs }, index, actions) => {
+          const endOffsetMs = offset(finishedAtMs);
+          const next = actions[index + 1];
+          // Action settlement can precede paint. Keep the rest of the step's pictures up to
+          // the next action's first millisecond. Overlapping actions retain the settlement moment.
+          const stillOffsetMs = next ? offset(next.startedAtMs - 1) : lastOffsetMs;
+          return {
+            chapter: { ...chapter, startOffsetMs: offset(startedAtMs), endOffsetMs,
+              ...(stillOffsetMs > endOffsetMs ? { stillOffsetMs } : {}) },
+            automationRequestId,
+          };
+        });
       const actionChapters = capturedChapters?.map(({ chapter }) => chapter) ?? recording.actionChapters;
       // Capture has ended. Decide its cause once, before persistence can outlive a later hold.
       const stopped = { ...recording, actionChapters, stoppedAtMs, outcomeReason: control?.hasConfidentialityHold() ? 'policy_revoked' as const

@@ -200,6 +200,9 @@ function dispatchOpenViewCommand(
             effects: [{ kind: 'commandRejected', command, reasonCode: 'adapter_unavailable' }],
         };
     }
+    if (command.emulation && selectedAdapter.outcome !== 'managedBrowser') {
+        return { state, effects: [{ kind: 'commandRejected', command, reasonCode: 'unsupported_command' }] };
+    }
     // Fulfill the selector's OS handoff below Action admission; it never materializes a view.
     if (selectedAdapter.outcome === 'openExternalTab') {
         return { state, effects: [{ kind: 'openExternalTab', selection: selectedAdapter, command }] };

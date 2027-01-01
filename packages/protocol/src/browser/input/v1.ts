@@ -102,6 +102,16 @@ export const BrowserViewportEmulationV1Schema = z.discriminatedUnion('kind', [
 ]);
 export type BrowserViewportEmulationV1 = z.infer<typeof BrowserViewportEmulationV1Schema>;
 
+export function browserViewportEmulationForSizeV1(
+  { width, height }: Readonly<{ width: number; height: number }>,
+): BrowserViewportEmulationV1 {
+  const presetId = BrowserViewportPresetIdV1Schema.options.find(id => {
+    const preset = BROWSER_VIEWPORT_PRESETS[id];
+    return preset.width === width && preset.height === height;
+  });
+  return presetId ? { kind: 'preset', presetId } : { kind: 'custom', width, height };
+}
+
 export const BrowserViewportV1Schema = z.strictObject({
   width: z.number().check(z.int(), z.positive()),
   height: z.number().check(z.int(), z.positive()),

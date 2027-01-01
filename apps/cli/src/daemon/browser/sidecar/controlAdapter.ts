@@ -942,7 +942,8 @@ export function createBrowserSidecarCdpControlAdapter(
 
     async function openView(
         command: Readonly<{ commandId: string; browserSessionId: string; viewId: string; target: SidecarViewTarget;
-            platform: BrowserPlatformV1; focus?: boolean; retireOnAbort?: true }>,
+            platform: BrowserPlatformV1; focus?: boolean; retireOnAbort?: true;
+            emulation?: Extract<BrowserCommandV1, { kind: 'openView' }>['emulation'] }>,
         url: string,
         scope: BrowserSidecarCdpCommandScope = {},
     ): Promise<BrowserCommandDispatchResultV1> {
@@ -966,12 +967,16 @@ export function createBrowserSidecarCdpControlAdapter(
         let detachOutsideServices: (() => void) | undefined;
         const observeOrigin = scope.observeOutsideServiceOrigin;
         const appOrigin = observeOrigin ? URL.parse(url)?.origin : undefined;
+        const emulation = command.emulation;
+        let commitEmulation: Awaited<ReturnType<BrowserViewportOwner['prepareOpenEmulation']>> | undefined;
         try {
             const page = await input.transport.openPage({
                 ...scope,
                 url,
                 focus: command.focus ?? true,
-                ...(!lifetime && (beforeNavigation.size || observeOrigin) ? { beforeNavigate: async (handle, navigationScope) => {
+                ...(emulation || (!lifetime && (beforeNavigation.size || observeOrigin)) ? { beforeNavigate: async (handle, navigationScope) => {
+                    if (emulation) commitEmulation = await viewportOwner.prepareOpenEmulation(handle, emulation, navigationScope);
+                    if (lifetime) return;
                     if (observeOrigin && handle.sessionId) {
                         detachOutsideServices = input.transport.subscribeCdpEvents?.(event => {
                             if (event.sessionId !== handle.sessionId || event.method !== 'Network.requestWillBeSent'
@@ -1052,6 +1057,7 @@ export function createBrowserSidecarCdpControlAdapter(
                 lifetime.addEventListener('abort', retire, { once: true });
             }
             emitLifecycle({ type: 'bound', browserSessionId: command.browserSessionId, viewId: command.viewId });
+            commitEmulation?.(openedView);
             const opened = openedViewEvent(openedView);
             publishEvent(opened);
             publishEvent(stateEvent(openedView));

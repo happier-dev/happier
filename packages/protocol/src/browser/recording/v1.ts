@@ -149,6 +149,8 @@ export const BrowserRecordingActionChapterV1Schema = lazyZodSchema(() => z.stric
     actionId: z.optional(IdSchema),
     startOffsetMs: NonNegativeIntSchema,
     endOffsetMs: NonNegativeIntSchema,
+    /** Latest retained picture before the next action, or at the end of the film. */
+    stillOffsetMs: z.optional(NonNegativeIntSchema),
     actionKind: z.string().check(z.trim(), z.minLength(1)),
     status: z.enum(['queued', 'running', 'succeeded', 'failed', 'interrupted', 'canceled']),
     requesterClass: z.enum(['human', 'agent', 'system']),
@@ -165,6 +167,10 @@ export const BrowserRecordingActionChapterV1Schema = lazyZodSchema(() => z.stric
     }
   })));
 export type BrowserRecordingActionChapterV1 = z.infer<typeof BrowserRecordingActionChapterV1Schema>;
+
+export function readBrowserRecordingChapterStillOffsetMsV1(chapter: BrowserRecordingActionChapterV1): number {
+  return chapter.stillOffsetMs ?? chapter.endOffsetMs;
+}
 
 /** A private Workflow film can join back to the admitted Browser Action that made a chapter. */
 export const BrowserWorkflowFilmActionChapterV1Schema = lazyZodSchema(() => z.safeExtend(BrowserRecordingActionChapterV1Schema, {

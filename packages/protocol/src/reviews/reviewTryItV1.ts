@@ -1,4 +1,4 @@
-import { BrowserEvidenceSessionMediaReferenceV1Schema, BrowserRecordingActionChapterV1Schema, BrowserRecordingOutcomeReasonV1Schema } from '../browser/recording/v1.js';
+import { BrowserEvidenceSessionMediaReferenceV1Schema, BrowserRecordingActionChapterV1Schema, BrowserRecordingOutcomeReasonV1Schema, readBrowserRecordingChapterStillOffsetMsV1 } from '../browser/recording/v1.js';
 import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
@@ -299,6 +299,7 @@ export type ReviewTryItMomentV1 = Readonly<{
   recording: ReviewTryItRecordingV1;
   startMs: number;
   atMs: number;
+  stillAtMs: number;
 }>;
 
 /** The latest retained chapter for the original Browser or other recorded target. */
@@ -306,7 +307,8 @@ export function readReviewTryItMomentV1(report: ReviewTryItReportV1, step: Revie
   for (const moment of [...step.moments].reverse()) {
     const recording = report.recordings.find(item => item.recordingId === moment.recordingId && item.targetId === step.targetId);
     const chapter = recording?.mediaRef && recording.chapters.find(item => item.chapterId === moment.chapterId);
-    if (recording && chapter) return { recording, startMs: chapter.startOffsetMs, atMs: chapter.endOffsetMs };
+    if (recording && chapter) return { recording, startMs: chapter.startOffsetMs, atMs: chapter.endOffsetMs,
+      stillAtMs: readBrowserRecordingChapterStillOffsetMsV1(chapter) };
   }
   return null;
 }

@@ -1,6 +1,7 @@
 import { BROWSER_AUTOMATION_CHECK_ACTION_ID_V1, BROWSER_VIEW_OPEN_ACTION_ID_V1, readBrowserVoiceActionBindingV1 } from '../actions/actionIdsBrowser.js';
 import { BROWSER_RUNTIME_ACTION_INPUT_SCHEMAS } from '../actions/specs/browser.js';
 import { BrowserAutomationActionRequestV1Schema, BrowserCheckPayloadV1Schema, hasPortableBrowserAutomationOperandsV1, readBrowserPrintablePressKey, type BrowserAutomationActionRequestV1 } from '../browser/automation/v1.js';
+import { browserViewportEmulationForSizeV1 } from '../browser/input/v1.js';
 import { readRecord } from '../inputs/inputRecords.js';
 import { type JsonObject, type JsonValue, StrictJsonValueSchema } from '../json/strictJsonValue.js';
 import { sha256 } from '@noble/hashes/sha2.js';
@@ -172,14 +173,15 @@ function replayBrowserStep(step: ReviewTryItStepResultV1, inputs: WorkflowInputD
 export function captureWorkflowReviewV1(request: Pick<WorkflowReviewCaptureRequestV1, 'scenarios'>, report: ReviewTryItReportV1,
   recoveredRequests: ReviewCapturedRequests = new Map(), comparison?: ComparisonCapture): WorkflowReviewCaptureResultV1 {
   const titles = new Map(report.scenarios.map(scenario => [scenario.scenarioId, scenario.title]));
-  const targets = new Map(report.targets.map(target => [target.targetId, target.kind]));
+  const targets = new Map(report.targets.map(target => [target.targetId, target]));
   const steps = new Map(request.scenarios.map(scenario => [reviewCaptureScenarioKey(scenario), [] as ReviewTryItStepResultV1[]]));
   for (const step of report.steps) steps.get(reviewCaptureScenarioKey(step))?.push(step);
 
   return { kind: 'review', drafts: request.scenarios.map(scenario => {
     const name = titles.get(scenario.scenarioId) ?? scenario.scenarioId;
     const selected = steps.get(reviewCaptureScenarioKey(scenario)) ?? [];
-    if (targets.get(scenario.targetId) !== 'browser' || !selected.length) {
+    const target = targets.get(scenario.targetId);
+    if (target?.kind !== 'browser' || !selected.length) {
       return { scenario, name, definition: null, unresolved: [{ name, reason: selected.length ? 'unsupported_target' : 'missing_steps' }] };
     }
     const inputs = [stringInput('app_url', 'Address to open for this test')];
@@ -226,6 +228,7 @@ export function captureWorkflowReviewV1(request: Pick<WorkflowReviewCaptureReque
         { kind: 'action', id: 'open_page', name: 'Open test browser view', actionId: BROWSER_VIEW_OPEN_ACTION_ID_V1, input: {
           kind: literal('openView'), platform: literal('web'), engineOverride: literal('managed'), focus: literal(false),
           retireOnAbort: literal(true),
+          ...(target.viewport ? { emulation: literal(browserViewportEmulationForSizeV1(target.viewport)) } : {}),
           target: { kind: 'object', fields: { kind: literal('externalUrl'), targetId: literal('app-under-test'), url: input('app_url') } },
         } },
       ] }, ...actions],

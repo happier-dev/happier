@@ -91,7 +91,9 @@ it.each(['plain', 'e2ee'] as const)('keeps Ledger checks, recording and finding 
       instructions: 'Try the saved filter before and after reload.', reviewers, reviewCommentAuthorIntent: 'open',
       steps: [{ kind: 'try', instructions: 'Check the filter after saving and after reloading Ledger.',
         reviewers: reviewers.map(reviewer => ({ ...reviewer, targetIds: ['ledger'] })),
-        tryIt: { app: { url: ledger.url }, targets: [{ targetId: 'ledger', kind: 'browser' }] },
+        tryIt: { app: { url: ledger.url }, targets: [
+          { targetId: 'ledger', kind: 'browser', viewport: { width: 1280, height: 799 } },
+        ] },
       }],
     }));
     if (!started?.reviewRound) throw new Error('Try it start did not admit its Review round');
@@ -117,7 +119,7 @@ it.each(['plain', 'e2ee'] as const)('keeps Ledger checks, recording and finding 
     const report = outcomes?.find(item => item.reviewerId === 'step-1-reviewer-1')?.tryIt;
     expect(report).toMatchObject({
       appOrigin: new URL(ledger.url).origin,
-      targets: [{ targetId: 'ledger', machineId: machine.target.machineId }],
+      targets: [{ targetId: 'ledger', machineId: machine.target.machineId, viewport: { width: 1280, height: 799 } }],
       steps: [
         { stepId: 'save', verdict: 'passed', actions: expect.arrayContaining([expect.objectContaining({ actionId: 'browser.automation.check' })]) },
         { stepId: 'reload', verdict: 'failed', observed: expect.stringContaining('All invoice statuses'),
@@ -130,6 +132,7 @@ it.each(['plain', 'e2ee'] as const)('keeps Ledger checks, recording and finding 
         { stepId: 'invoices', verdict: 'passed' },
         { stepId: 'protected-pin', verdict: 'passed' },
         { stepId: 'after-protected-pin', verdict: 'passed' },
+        { stepId: 'viewport-width', verdict: 'passed' },
         { stepId: 'private-pin', verdict: 'passed' },
         { stepId: 'private-input', verdict: 'passed' },
       ],
@@ -277,9 +280,8 @@ it.each(['plain', 'e2ee'] as const)('keeps Ledger checks, recording and finding 
     expect(replayed, JSON.stringify(replayHistory.invocationDetails?.map(({ progress }) => ({
       block: progress.invocationPath.blockId, reason: progress.reason?.code,
     })))).toMatchObject({ observation: 'terminal', run: { state: 'succeeded' } });
-    // Both Checks run against the exact entered values before redacting their diagnostic text.
     const replayChecks = definition.blocks.filter(block => block.kind === 'action' && block.actionId === 'browser.automation.check');
-    expect(replayChecks.map(block => block.name)).toEqual(['Enter the PIN', 'Enter form values']);
+    expect(replayChecks.map(block => block.name)).toEqual(['Check the page width', 'Enter the PIN', 'Enter form values']);
     for (const block of replayChecks) {
       expect(replayHistory.invocationDetails?.find(({ progress }) =>
         progress.invocationPath.blockId === block.id)?.progress.result).toMatchObject({ check: { met: true } });
@@ -366,6 +368,10 @@ it.each(['plain', 'e2ee'] as const)('keeps Ledger checks, recording and finding 
     expect(history.invocationDetails?.find(row => row.progress.invocationPath.blockId === replayedType?.id))
       .toMatchObject({ index: { lifecycle: 'completed' },
         progress: { execution: { kind: 'action', actionId: 'browser.automation.type' } } });
+    const viewportCheck = authoredChecks.find(block => block.name === 'Check the page width');
+    expect(viewportCheck).toBeDefined();
+    expect(history.invocationDetails?.find(row => row.progress.invocationPath.blockId === viewportCheck?.id))
+      .toMatchObject({ index: { lifecycle: 'completed' }, progress: { result: { check: { met: true } } } });
     const compareReloadCheck = authoredChecks.find(block => block.name === 'Check the reloaded list');
     const compareReloadWait = authoredActions.find(block => block.name === 'Check the reloaded list'
       && block.actionId === 'browser.automation.waitFor');

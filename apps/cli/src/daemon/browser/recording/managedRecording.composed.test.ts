@@ -293,8 +293,10 @@ describe('managed recording Action → private daemon IPC → capture → Sessio
             const [first, second] = runtime.automation.getTimeline({ browserSessionId: 'session', viewId: 'view' }).entries;
             const film = await handle.finish();
             expect(film).toMatchObject({ kind: 'captured', chapters: [
-                { chapterId: first?.timelineEntryId, automationRequestId: 'run-request-one', startOffsetMs: 200 },
-                { chapterId: second?.timelineEntryId, automationRequestId: 'run-request-two', startOffsetMs: 300 },
+                { chapterId: first?.timelineEntryId, automationRequestId: 'run-request-one',
+                    startOffsetMs: 200, endOffsetMs: 220, stillOffsetMs: 299 },
+                { chapterId: second?.timelineEntryId, automationRequestId: 'run-request-two',
+                    startOffsetMs: 300, endOffsetMs: 320, stillOffsetMs: 400 },
             ] });
             expect(runtime.attachments).toEqual([]);
             if (film.kind === 'captured') await film.discard();

@@ -12,7 +12,7 @@ import { zodSchemaToJsonSchemaObject } from '@happier-dev/protocol/actions/actio
 import { ReviewModelOutputV1Schema, ReviewTryItModelOutputV1Schema } from '@happier-dev/protocol/reviews/reviewModelOutputV1';
 import type { ReviewVerificationScopeV1 } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
 import { reviewTryItViewIdV1 } from '@happier-dev/protocol/reviews/reviewTryItViewIdV1';
-import { BROWSER_VIEWPORT_PRESETS, type BrowserViewportEmulationV1, type BrowserViewportPresetIdV1 } from '@happier-dev/protocol/browser/input/v1';
+import { browserViewportEmulationForSizeV1, type BrowserViewportEmulationV1 } from '@happier-dev/protocol/browser/input/v1';
 import { BROWSER_AUTOMATION_CHECK_ACTION_ID_V1, BROWSER_VIEW_OPEN_ACTION_ID_V1, BROWSER_VIEW_SET_VIEWPORT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
 import { workflowLocatorRepairSearchRunIdV1, workflowLocatorRepairViewIdV1 } from '@happier-dev/protocol/workflows/workflowLocatorRepairV1';
 import { BROWSER_RECORDING_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/recordingActionIds';
@@ -767,8 +767,7 @@ function resolveWorkflowTryItViews(
   if (!review?.tryIt || !invocationRecordId) return undefined;
   return review.tryIt.targets.map(target => ({
     ...target, viewId: reviewTryItViewIdV1(review.prepared.reviewRound, review.reviewerId, target.targetId, invocationRecordId),
-    ...(target.viewport ? { presetId: Object.entries(BROWSER_VIEWPORT_PRESETS)
-      .find(([, size]) => size.width === target.viewport?.width && size.height === target.viewport?.height)?.[0] as BrowserViewportPresetIdV1 | undefined } : {}),
+    ...(target.viewport ? { emulation: browserViewportEmulationForSizeV1(target.viewport) } : {}),
   }));
 }
 
@@ -860,8 +859,7 @@ Try only these expectations on this retry. This list overrides any earlier list 
 Make these calls as they stand, in this order, with this Session's own ID as browserSessionId. Opening answers once the page is open. On a new computer that can take a minute, because the browser is installed first. If it reports a failure, open once more, then report could_not_do. Judge the app by what its page shows. Reading the source never replaces a step. If a requested size is unavailable, explain the missing coverage.
 ${targets.flatMap(target => describeTryItViewCalls({
   viewId: target.viewId, targetId: target.targetId, url: tryIt.app.url, profileId: tryIt.signIn?.profileId,
-  emulation: target.presetId ? { kind: 'preset', presetId: target.presetId as keyof typeof BROWSER_VIEWPORT_PRESETS }
-    : target.viewport ? { kind: 'custom', width: target.viewport.width, height: target.viewport.height } : undefined,
+  emulation: target.emulation,
 }, true)).join('\n')}
 ${tryIt.signIn ? "Follow the Browser's ordinary sign-in and approval controls.\n" : ''}Keep the Browser open until you return the report and keep workspace files read-only.
 Every browser.automation call except status and cancelActive also takes ${JSON.stringify(TRY_IT_AUTOMATION_FIELDS)}, with actionKind the last part of its Action ID and a new automationRequestId each time. Pass input as an object, never as a string.

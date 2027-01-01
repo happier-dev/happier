@@ -26,7 +26,9 @@ const report: ReviewTryItReportV1 = {
   steps: steps.map((step, index): ReviewTryItStepResultV1 => ({ ...step, title: 'Reload',
     verdict: 'passed', actions: [], moments: [{ recordingId: 'head-recording', chapterId: `head-${index}` }] })),
   recordings: [{ recordingId: 'head-recording', targetId: 'desktop', coverage: 'complete',
-    sessionId: 'tester-session', mediaRef: sessionVideo, chapters: steps.map((_, index) => chapter(`head-${index}`, 10 * (index + 1))) }],
+    sessionId: 'tester-session', mediaRef: sessionVideo, chapters: steps.map((_, index) => ({
+      ...chapter(`head-${index}`, 10 * (index + 1)), ...(index === 0 ? { stillOffsetMs: 14 } : {}),
+    })) }],
 };
 
 const base = { url: 'https://base.example', revision: null, run: { id: 'base-run', state: 'failed' as const } };
@@ -38,7 +40,7 @@ function filmChapter(chapterId: string, automationRequestId: string, at: number,
 const film = { status: 'kept' as const, download, chapters: [
   filmChapter('run-timeline-two', 'second-request', 120, 'failed'),
   chapter('second-request', 400),
-  filmChapter('run-timeline-one', 'first-request', 80),
+  { ...filmChapter('run-timeline-one', 'first-request', 80), stillOffsetMs: 114 },
 ] };
 
 function reached(address: ReviewTryItStepAddressV1, requestId: string) {
@@ -50,8 +52,8 @@ describe('Review before and after moments', () => {
     const actual = projectReviewBeforeAfterV1(report, { base, invocationId: 'base-run', film,
       reached: [reached(first, 'first-request'), reached(second, 'second-request')] });
     expect(actual.steps).toEqual([
-      { address: first, before: { kind: 'workflow_film', invocationId: 'base-run', download, startMs: 75, atMs: 80 },
-        after: { kind: 'session_recording', sessionId: 'tester-session', recordingId: 'head-recording', mediaRef: sessionVideo, startMs: 5, atMs: 10 } },
+      { address: first, before: { kind: 'workflow_film', invocationId: 'base-run', download, startMs: 75, atMs: 114 },
+        after: { kind: 'session_recording', sessionId: 'tester-session', recordingId: 'head-recording', mediaRef: sessionVideo, startMs: 5, atMs: 14 } },
       { address: second, before: { kind: 'workflow_film', invocationId: 'base-run', download, startMs: 115, atMs: 120 },
         after: { kind: 'session_recording', sessionId: 'tester-session', recordingId: 'head-recording', mediaRef: sessionVideo, startMs: 15, atMs: 20 } },
       { address: differentRow, before: { kind: 'unavailable', reason: 'not_run' }, after: expect.objectContaining({ atMs: 30 }) },
@@ -110,6 +112,40 @@ describe('capturing a comparison Run', () => {
     [typeAction, { request: typing, operand: { field: 'text', value: 'Recovered name' } }],
     [navigationAction, { request: navigating, operand: { field: 'url', value: 'https://head.example//settings?tab=saved' } }],
   ]);
+
+  it.each([
+    { viewport: { width: 412, height: 839 }, emulation: { kind: 'preset', presetId: 'phone' } },
+    { viewport: { width: 1280, height: 799 }, emulation: { kind: 'custom', width: 1280, height: 799 } },
+    { viewport: undefined, emulation: undefined },
+  ])('opens saved tests and comparisons at the reported viewport $viewport', ({ viewport, emulation }) => {
+    const source = { ...report, targets: [{ targetId: first.targetId, kind: 'browser' as const, viewport }],
+      steps: [step('same step', [reload]), step('same step', [reload], 'elsewhere')] };
+    const saved = capture.captureWorkflowReviewV1({ scenarios: capture.selectReviewComparisonScenariosV1(source) }, source);
+    const open = expect.objectContaining({ kind: 'action', id: 'open_page', input: expect.any(Object) });
+    for (const draft of saved.drafts) {
+      expect(draft.definition?.blocks[0]).toMatchObject({ kind: 'group', body: [open] });
+      const setup = draft.definition?.blocks[0];
+      const page = setup?.kind === 'group' ? setup.body[0] : undefined;
+      const fields = page?.kind === 'action' ? page.input : undefined;
+      if (emulation) expect(fields?.emulation).toEqual({ kind: 'literal', value: emulation });
+      else expect(fields).not.toHaveProperty('emulation');
+    }
+    const comparison = capture.captureReviewComparisonWorkflowV1(source, new Map(), appUrl);
+    const parallel = comparison?.definition.blocks[0];
+    expect(parallel?.kind).toBe('parallel');
+    const pageIds = parallel?.kind === 'parallel' ? parallel.branches.map(({ blocks }) => {
+      const setup = blocks[0];
+      const page = setup?.kind === 'group' ? setup.body[0] : undefined;
+      expect(page?.kind).toBe('action');
+      const fields = page?.kind === 'action' ? page.input : undefined;
+      if (emulation) expect(fields?.emulation).toEqual({ kind: 'literal', value: emulation });
+      else expect(fields).not.toHaveProperty('emulation');
+      return page?.id;
+    }) : [];
+    expect(pageIds).toHaveLength(2);
+    expect(new Set(pageIds).size).toBe(2);
+    expect(validateWorkflowDefinition(comparison!.definition).valid).toBe(true);
+  });
 
   it('uses recovered operands privately and keeps a non-root navigation on the base origin', () => {
     const source = { ...report, appOrigin: 'https://head.example',

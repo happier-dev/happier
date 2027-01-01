@@ -451,6 +451,57 @@ describe('daemon browser runtime action executor', () => {
     }
   });
 
+  it.each([false, true])('applies the viewport before navigation and film start (CDP refusal: %s)', async (refused) => {
+    const lifecycle: Array<{ phase: string; width: unknown }> = [];
+    let width: unknown;
+    const control = createBrowserSidecarCdpControlAdapter({
+      browserSessionId: browserAutomationView.browserSessionId, sidecarId: 'sidecar',
+      transport: {
+        async openPage(open) {
+          const handle = { targetId: 'target', sessionId: 'tab-session' };
+          await open.beforeNavigate?.(handle, open);
+          lifecycle.push({ phase: 'navigate', width });
+          return handle;
+        },
+        async dispatchBrowserCommand() { return {}; },
+        async dispatchPageCommand({ method, params }) {
+          if (method === 'Emulation.setDeviceMetricsOverride') {
+            if (refused) throw new Error('device metrics refused');
+            width = params?.width;
+          }
+          return {};
+        },
+      },
+    });
+    const broker = createBrowserDaemonControlBroker();
+    broker.registerAdapter(control);
+    const execute = createBrowserDaemonRuntimeActionExecutor({
+      control: createBrowserDaemonControlRoutes({ broker }), featureGate: allowAllBrowserGate(),
+      resolveRunFilmRecorder: () => async () => {
+        lifecycle.push({ phase: 'film', width });
+        return { finish: async () => ({ kind: 'unavailable', reason: 'capture_unavailable' }), discard: async () => {} };
+      },
+    });
+    try {
+      const result = await execute(runtimeArgs({ actionId: 'browser.view.open',
+        input: { ...browserAutomationView, kind: 'openView', commandId: 'sized-open', platform: 'web',
+          engineOverride: 'managed', focus: false, emulation: { kind: 'custom', width: 1281, height: 799 },
+          target: { kind: 'externalUrl', targetId: 'website', url: 'https://example.test' } },
+        context: { browserRequestRulesRun: {
+          workspace: { directory: '/workspace', machineId: 'machine' }, retain: () => {},
+          automaticBrowser: { pendingOpens: new Set(), film: { requesterAccountId: 'requester', retainFinish: () => {} } },
+        } },
+      }));
+      if (refused) {
+        expect(result).toMatchObject({ status: 'failed', error: { code: 'adapter_unavailable' } });
+        expect(lifecycle).toEqual([]);
+      } else {
+        expect(result).toMatchObject({ status: 'dispatched' });
+        expect(lifecycle).toEqual([{ phase: 'navigate', width: 1281 }, { phase: 'film', width: 1281 }]);
+      }
+    } finally { control.dispose(); }
+  });
+
   it.each(['extracted', 'stopped'] as const)('retires the capture page when its operation is %s', async (outcome) => {
     const nativePages = new Set<string>();
     let nextTarget = 0;

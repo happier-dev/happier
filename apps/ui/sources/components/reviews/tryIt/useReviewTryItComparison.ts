@@ -129,7 +129,7 @@ export function useTryItBeforeAfter(input: Readonly<{
   } : NO_FILM, [blobId, lifetime, readFilm, runId]);
   const film = useRecordingMedia(source, { cacheKey: download?.sha256 ?? null, mimeType: download?.mime ?? null, sizeBytes: download?.sizeBytes ?? null }, active);
   const beforeStill = useStill(active ? film.uri : null, before?.kind === 'workflow_film' ? before.atMs : null);
-  const afterStill = useStill(active ? media.uri : null, moment?.atMs ?? null);
+  const afterStill = useStill(active ? media.uri : null, moment?.stillAtMs ?? null);
 
   const side = (still: Still | null, recording: ReturnType<typeof useRecordingMedia>): ImageCompareSide => recording.failed || still?.picture === null
     ? { kind: 'without', state: 'error', words: t('reviewWalkthrough.detail.tryIt.compare.noPicture'), ...(recording.failed ? { onRetry: recording.retry } : {}) }

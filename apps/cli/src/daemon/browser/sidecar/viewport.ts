@@ -2,7 +2,7 @@ import { BrowserEditableTargetV1Schema, type BrowserEditableTargetV1, type Brows
 import { browserViewKey } from '@happier-dev/protocol/browser/view/key';
 import { BROWSER_VIEWPORT_PRESETS, type BrowserViewportEmulationV1 } from '@happier-dev/protocol/browser/control/v1';
 
-import type { BrowserSidecarCdpCommandScope, BrowserSidecarContextCaptureSurface } from './controlAdapter';
+import type { BrowserSidecarCdpCommandScope, BrowserSidecarCdpPageHandle, BrowserSidecarContextCaptureSurface } from './controlAdapter';
 
 type View = Readonly<{ browserSessionId: string; viewId: string }>;
 type Viewport = BrowserViewportV1;
@@ -11,6 +11,8 @@ type Point = Pick<Extract<BrowserInputEventV1, { kind: 'editableProbe' }>, 'x' |
 export type BrowserViewportOwner = Readonly<{
     setViewport(view: View, viewport: Viewport, scope?: BrowserSidecarCdpCommandScope): Promise<void>;
     setEmulation(view: View, emulation: BrowserViewportEmulationV1, scope?: BrowserSidecarCdpCommandScope): Promise<void>;
+    prepareOpenEmulation(handle: BrowserSidecarCdpPageHandle, emulation: BrowserViewportEmulationV1,
+        scope?: BrowserSidecarCdpCommandScope): Promise<(view: View) => void>;
     getViewport(view: View): Viewport | undefined;
     subscribe(listener: (view: View) => void): () => void;
     probeEditableAtPoint(view: View, point: Point, scope?: BrowserSidecarCdpCommandScope): Promise<BrowserEditableTargetV1>;
@@ -32,15 +34,64 @@ export function createBrowserViewportOwner(context: BrowserSidecarContextCapture
         applied.set(browserViewKey(view), viewport);
         for (const listener of listeners) listener(view);
     };
-    async function apply(view: View, viewport: Viewport, emulation: BrowserViewportEmulationV1 | undefined, scope?: BrowserSidecarCdpCommandScope) {
-        const handle = context.resolvePageHandle(view);
-        if (!handle) throw new Error('capture_source_unavailable');
+    async function applyMetrics(handle: BrowserSidecarCdpPageHandle, viewport: Viewport,
+        emulation: BrowserViewportEmulationV1 | undefined, scope?: BrowserSidecarCdpCommandScope): Promise<Viewport> {
         const preset = emulation?.kind === 'preset' ? BROWSER_VIEWPORT_PRESETS[emulation.presetId] : undefined;
         const geometry = { width: viewport.width, height: viewport.height, deviceScaleFactor: viewport.deviceScaleFactor };
         await context.transport.dispatchPageCommand({ ...handle, ...scope,
             method: 'Emulation.setDeviceMetricsOverride', params: { ...geometry, mobile: preset?.mobile ?? false } });
-        publish(view, { ...geometry, ...(emulation ? { emulation } : {}) });
+        return { ...geometry, ...(emulation ? { emulation } : {}) };
     }
+
+    async function prepareEmulation(handle: BrowserSidecarCdpPageHandle, emulation: BrowserViewportEmulationV1,
+        scope?: BrowserSidecarCdpCommandScope, viewer?: Viewport, version?: string): Promise<(view: View) => void> {
+        // An explicit selection reapplies the whole policy: a failed prior transition may
+        // have changed UA or touch before metrics failed. Resize deduplication stays above.
+        const preset = emulation.kind === 'preset' ? BROWSER_VIEWPORT_PRESETS[emulation.presetId] : undefined;
+        if (preset && 'model' in preset) {
+            if (!version) {
+                const response = await context.transport.dispatchPageCommand({ ...handle, ...scope,
+                    method: 'Runtime.evaluate', params: { expression: 'navigator.userAgent', returnByValue: true } });
+                const result = response && typeof response === 'object' && 'result' in response ? response.result : null;
+                const ua = result && typeof result === 'object' && 'value' in result ? result.value : null;
+                version = typeof ua === 'string' ? /(?:HeadlessChrome|Chrome)\/([\d.]+)/.exec(ua)?.[1] : undefined;
+                if (!version) throw new Error('capture_source_unavailable');
+            }
+            const major = version.split('.')[0];
+            const brands = [{ brand: 'Chromium', version: major }, { brand: 'Google Chrome', version: major }];
+            await context.transport.dispatchPageCommand({ ...handle, ...scope, method: 'Emulation.setUserAgentOverride', params: {
+                userAgent: `Mozilla/5.0 (Linux; Android ${preset.androidVersion}; ${preset.model}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${version}${preset.mobileUserAgent ? ' Mobile' : ''} Safari/537.36`,
+                platform: 'Linux armv8l', userAgentMetadata: { brands,
+                    fullVersionList: brands.map(brand => ({ ...brand, version })), fullVersion: version,
+                    platform: 'Android', platformVersion: preset.androidVersion, architecture: '', model: preset.model,
+                    mobile: preset.mobileUserAgent, bitness: '', wow64: false },
+            } });
+        } else {
+            // An empty UA clears CDP's override, restoring the engine's ordinary UA and client hints.
+            await context.transport.dispatchPageCommand({ ...handle, ...scope,
+                method: 'Emulation.setUserAgentOverride', params: { userAgent: '' } });
+        }
+        await context.transport.dispatchPageCommand({ ...handle, ...scope,
+            method: 'Emulation.setTouchEmulationEnabled', params: preset?.touch ? { enabled: true, maxTouchPoints: 5 } : { enabled: false } });
+        const viewport = emulation.kind === 'custom'
+            ? { width: emulation.width, height: emulation.height, deviceScaleFactor: 1 }
+            : preset ?? viewer;
+        const metrics = viewport ? await applyMetrics(handle, viewport, emulation, scope) : undefined;
+        if (!metrics) await context.transport.dispatchPageCommand({ ...handle, ...scope, method: 'Emulation.clearDeviceMetricsOverride' });
+
+        // An open prepares a native page before it takes over the logical view binding.
+        return view => {
+            const key = browserViewKey(view);
+            if (version) chromeVersions.set(key, version);
+            emulations.set(key, emulation);
+            if (metrics) publish(view, metrics);
+            else {
+                applied.delete(key);
+                for (const listener of listeners) listener(view);
+            }
+        };
+    }
+
     return {
         getViewport: view => applied.get(browserViewKey(view)),
         subscribe(listener) { listeners.add(listener); return () => { listeners.delete(listener); }; },
@@ -52,53 +103,18 @@ export function createBrowserViewportOwner(context: BrowserSidecarContextCapture
             const previous = applied.get(key);
             if (previous?.width === viewport.width && previous.height === viewport.height
                 && previous.deviceScaleFactor === viewport.deviceScaleFactor) return;
-            await apply(view, viewport, emulation, scope);
+            const handle = context.resolvePageHandle(view);
+            if (!handle) throw new Error('capture_source_unavailable');
+            publish(view, await applyMetrics(handle, viewport, emulation, scope));
         },
         async setEmulation(view, emulation, scope) {
             const handle = context.resolvePageHandle(view);
             if (!handle) throw new Error('capture_source_unavailable');
             const key = browserViewKey(view);
-            // An explicit selection reapplies the whole policy: a failed prior transition may
-            // have changed UA or touch before metrics failed. Resize deduplication stays above.
-            const preset = emulation.kind === 'preset' ? BROWSER_VIEWPORT_PRESETS[emulation.presetId] : undefined;
-            if (preset && 'model' in preset) {
-                let version = chromeVersions.get(key);
-                if (!version) {
-                    const response = await context.transport.dispatchPageCommand({ ...handle, ...scope,
-                        method: 'Runtime.evaluate', params: { expression: 'navigator.userAgent', returnByValue: true } });
-                    const result = response && typeof response === 'object' && 'result' in response ? response.result : null;
-                    const ua = result && typeof result === 'object' && 'value' in result ? result.value : null;
-                    version = typeof ua === 'string' ? /(?:HeadlessChrome|Chrome)\/([\d.]+)/.exec(ua)?.[1] : undefined;
-                    if (!version) throw new Error('capture_source_unavailable');
-                    chromeVersions.set(key, version);
-                }
-                const major = version.split('.')[0];
-                const brands = [{ brand: 'Chromium', version: major }, { brand: 'Google Chrome', version: major }];
-                await context.transport.dispatchPageCommand({ ...handle, ...scope, method: 'Emulation.setUserAgentOverride', params: {
-                    userAgent: `Mozilla/5.0 (Linux; Android ${preset.androidVersion}; ${preset.model}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${version}${preset.mobileUserAgent ? ' Mobile' : ''} Safari/537.36`,
-                    platform: 'Linux armv8l', userAgentMetadata: { brands,
-                        fullVersionList: brands.map(brand => ({ ...brand, version })), fullVersion: version,
-                        platform: 'Android', platformVersion: preset.androidVersion, architecture: '', model: preset.model,
-                        mobile: preset.mobileUserAgent, bitness: '', wow64: false },
-                } });
-            } else {
-                // An empty UA clears CDP's override, restoring the engine's ordinary UA and client hints.
-                await context.transport.dispatchPageCommand({ ...handle, ...scope,
-                    method: 'Emulation.setUserAgentOverride', params: { userAgent: '' } });
-            }
-            await context.transport.dispatchPageCommand({ ...handle, ...scope,
-                method: 'Emulation.setTouchEmulationEnabled', params: preset?.touch ? { enabled: true, maxTouchPoints: 5 } : { enabled: false } });
-            const viewport = emulation.kind === 'custom'
-                ? { width: emulation.width, height: emulation.height, deviceScaleFactor: 1 }
-                : preset ?? viewers.get(key);
-            if (viewport) await apply(view, viewport, emulation, scope);
-            else {
-                await context.transport.dispatchPageCommand({ ...handle, ...scope, method: 'Emulation.clearDeviceMetricsOverride' });
-                applied.delete(key);
-                for (const listener of listeners) listener(view);
-            }
-            emulations.set(key, emulation);
+            const commit = await prepareEmulation(handle, emulation, scope, viewers.get(key), chromeVersions.get(key));
+            commit(view);
         },
+        prepareOpenEmulation: prepareEmulation,
         async probeEditableAtPoint(view, point, scope) {
             const handle = context.resolvePageHandle(view);
             if (!handle) throw new Error('capture_source_unavailable');

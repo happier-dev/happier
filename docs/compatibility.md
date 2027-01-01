@@ -13,6 +13,14 @@ Current readers accept captures without it and show their reason as before.
 Earlier strict 0.3 development readers reject a capture that carries it, so load
 matching App and daemon builds. There is no database change.
 
+## Review Browser replay and stills (unreleased 0.3)
+
+Browser open requests can carry optional `emulation`. Recording chapters can
+carry optional `stillOffsetMs` for the step's result picture. Current readers
+accept requests and recordings that omit these fields and use the action end for
+older stills. Earlier strict development readers reject records that carry the
+added fields. Use matching 0.3 App and daemon builds. No database migration is needed.
+
 ## Crew starts with a missing folder (unreleased 0.3)
 
 Crew Session and Subagent start refusals reuse `invalid_parameters` with

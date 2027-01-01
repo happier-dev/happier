@@ -1,3 +1,4 @@
+import { logger } from '@/ui/logger';
 import { isAuthenticationError } from '@/api/client/httpStatusError';
 import type {
   BrowserCommandDispatchResultV1,
@@ -657,6 +658,17 @@ export function createExtensionBridgeControlAdapter(input: Readonly<{
           browserSessionId: command.browserSessionId,
           viewId: command.viewId,
         });
+        const commitEmulation = command.emulation
+          ? await viewportOwner.prepareOpenEmulation(handle, command.emulation, scope).catch(async (error: unknown) => {
+            try {
+              await input.bridge.closeTab({ ...scope, ...handle, signal: undefined, deadlineMs: undefined });
+            } catch (cleanupError) {
+              logger.warn('[browser] Could not close a tab after viewport setup failed', {
+                code: mapBridgeErrorToCommandFailure(command.commandId, cleanupError).error.code,
+              });
+            }
+            throw error;
+          }) : undefined;
         const replaced = viewsByKey.get(browserViewKey(command));
         const replacedHold = replaced && input.resolveInputControl?.(replaced)?.hasConfidentialityHold();
         if (replaced) unbindView(replaced);
@@ -668,6 +680,7 @@ export function createExtensionBridgeControlAdapter(input: Readonly<{
           handle,
           navigationGeneration: replaced ? replaced.navigationGeneration + 1 : 0,
         });
+        commitEmulation?.(bound);
         let cleanupFailure: Extract<BrowserCommandDispatchResultV1, { status: 'dispatched' }>['cleanupFailure'];
         if (replaced) {
           try {
