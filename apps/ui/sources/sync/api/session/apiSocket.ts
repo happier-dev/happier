@@ -185,7 +185,7 @@ class ApiSocket {
 
     // State
     private socket: Socket | null = null;
-    private readonly pendingSocketAcks = new Set<() => void>();
+    private readonly pendingSocketAcks = new Set<(reason: Error) => void>();
     private socketTransportKey: string | null = null;
     private config: SyncSocketConfig | null = null;
     private encryption: Encryption | null = null;
@@ -455,10 +455,10 @@ class ApiSocket {
             throw new Error('Socket not connected');
         }
         const timeoutMs = opts?.timeoutMs;
-        let cancel!: () => void;
+        let cancel!: (reason: Error) => void;
         try {
             const ack = new Promise<T>((resolve, reject) => {
-                cancel = () => reject(new Error('socket has been disconnected'));
+                cancel = reject;
                 this.pendingSocketAcks.add(cancel);
                 opts?.onIssued?.();
                 if (!this.pendingSocketAcks.has(cancel)) return;
@@ -671,7 +671,11 @@ class ApiSocket {
     }
 
     private cancelPendingSocketAcks(): void {
-        for (const cancel of this.pendingSocketAcks) cancel();
+        if (this.pendingSocketAcks.size === 0) return;
+        const reason = this.currentConnectionState.phase === 'auth_failed'
+            ? createNotAuthenticatedError()
+            : new Error('socket has been disconnected');
+        for (const cancel of this.pendingSocketAcks) cancel(reason);
         this.pendingSocketAcks.clear();
     }
 

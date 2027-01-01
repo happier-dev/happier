@@ -6,6 +6,8 @@ import { act } from 'react-test-renderer';
 import { createSessionFixture, createDeferred, renderHook, standardCleanup } from '@/dev/testkit';
 import { getActiveServerId, removeServerProfile, setActiveServerId, upsertServerProfile } from '@/sync/domains/server/serverProfiles';
 import { storage } from '@/sync/domains/state/storageStore';
+import { invalidateServerReachabilitySupervisor, reportServerUnreachable, startServerReachabilitySupervisor, stopServerReachabilitySupervisor } from '@/sync/runtime/connectivity/serverReachabilitySupervisorPool';
+import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
 
 import { useSessionImagePreview } from './useSessionImagePreview';
 
@@ -14,10 +16,6 @@ const downloadDaemonSessionFileToDestination = vi.hoisted(() => vi.fn());
 const createObjectURL = vi.hoisted(() => vi.fn(() => 'blob:happier-preview-1'));
 const revokeObjectURL = vi.hoisted(() => vi.fn<(url: string) => void>());
 const socket = vi.hoisted(() => ({ lastConnectedAt: 1 }));
-const scopedReachability = vi.hoisted(() => ({
-    states: new Map<string, { lastConnectedAt: number }>(),
-    listeners: new Map<string, () => void>(),
-}));
 const settings = vi.hoisted(() => ({ maxEntries: 32, maxPreviewBytes: 3 * 1024 * 1024 }));
 const originalPlatformOS = Platform.OS;
 
@@ -38,15 +36,6 @@ vi.mock('@/sync/domains/state/storage', () => ({
     },
     useActiveServerAccountScope: () => null,
     useSocketLastConnectedAt: (enabled = true) => enabled ? socket.lastConnectedAt : null,
-}));
-
-vi.mock('@/sync/runtime/connectivity/serverReachabilitySupervisorPool', async (importOriginal) => ({
-    ...await importOriginal<typeof import('@/sync/runtime/connectivity/serverReachabilitySupervisorPool')>(),
-    peekServerReachabilityState: (url: string) => scopedReachability.states.get(url) ?? null,
-    subscribeServerReachabilityState: (url: string, listener: () => void) => {
-        scopedReachability.listeners.set(url, listener);
-        return () => scopedReachability.listeners.delete(url);
-    },
 }));
 
 vi.mock('@/text', async () => {
@@ -86,7 +75,7 @@ describe('useSessionImagePreview', () => {
         createObjectURL.mockClear();
         revokeObjectURL.mockClear();
         socket.lastConnectedAt = 1;
-        scopedReachability.states.clear();
+        resetRuntimeFetch();
         settings.maxEntries = 32;
         settings.maxPreviewBytes = 3 * 1024 * 1024;
         Object.defineProperty(Platform, 'OS', { value: originalPlatformOS, configurable: true });
@@ -241,7 +230,9 @@ describe('useSessionImagePreview', () => {
         setActiveServerId(active.id);
         const sessionId = 'scoped-preview-session';
         storage.getState().applySessions([createSessionFixture({ id: sessionId, serverId: owner.id })]);
-        scopedReachability.states.set(owner.serverUrl, { lastConnectedAt: 1 });
+        const ownerReachability = { serverUrl: owner.serverUrl, token: null };
+        setRuntimeFetch(async () => new Response(null, { status: 200 }));
+        await startServerReachabilitySupervisor(ownerReachability);
         downloadDaemonSessionFileToDestination.mockResolvedValueOnce(CUT_OFF);
         try {
             const hook = await renderPhotoPreview('scoped.jpg', 3, sessionId);
@@ -253,13 +244,14 @@ describe('useSessionImagePreview', () => {
 
             downloadDaemonSessionFileToDestination.mockImplementationOnce(completeDownload);
             await act(async () => {
-                scopedReachability.states.set(owner.serverUrl, { lastConnectedAt: 2 });
-                scopedReachability.listeners.get(owner.serverUrl)?.();
+                reportServerUnreachable(owner.serverUrl, new TypeError('Network request failed'));
+                await invalidateServerReachabilitySupervisor(ownerReachability);
             });
             await vi.waitFor(() => expect(hook.getCurrent().status).toBe('loaded'));
             expect(downloadDaemonSessionFileToDestination).toHaveBeenCalledTimes(2);
             await hook.unmount();
         } finally {
+            await stopServerReachabilitySupervisor(owner.serverUrl);
             if (previousServer) setActiveServerId(previousServer);
             removeServerProfile(owner.id);
             removeServerProfile(active.id);
