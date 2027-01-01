@@ -139,6 +139,11 @@ const OTHER_PERSON_COMMIT_NAME_ERROR_V1 = `${OTHER_PERSON_COMMIT_NAME_CAUSE_V1} 
 const OTHER_PERSON_OWNER_APP_CAUSE_V1 = 'This acts in the Session owner\u2019s open Happier app, so it runs only for a message the Session owner sent.';
 const OTHER_PERSON_OWNER_APP_ERROR_V1 = `${OTHER_PERSON_OWNER_APP_CAUSE_V1} Ask the Session owner to send this request. An ordinary message in the Session is enough.${ASKED_ANEW_V1}`;
 
+const OTHER_PERSON_RUN_STEPS_CAUSE_V1 = 'An agent changes the steps of a running Workflow only for the person it was started for.';
+const OTHER_PERSON_RUN_STEPS_ERROR_V1 = `${OTHER_PERSON_RUN_STEPS_CAUSE_V1} Tell the person who asked that they can make the change themselves if they may edit this Workflow: open the run in Happier and choose \u201cChange steps in this Run\u201d. Otherwise ask the Session owner to send this request as an ordinary message in the Session.${ASKED_ANEW_V1}`;
+/** The App changes the steps under the editor's own access; an agent of somebody else's Account can't. */
+export const RUN_STEPS_CHANGE_REFUSAL_V1 = { ok: false as const, errorCode: 'permission_denied', error: OTHER_PERSON_RUN_STEPS_ERROR_V1 };
+
 /** Work that acts in the owner's open App runs only for the owner. */
 export const OWNER_APP_REFUSAL_V1 = { ok: false as const, errorCode: 'client_not_available', error: OTHER_PERSON_OWNER_APP_ERROR_V1 };
 
@@ -179,6 +184,7 @@ const OTHER_PERSON_CAUSES_V1 = new Map<unknown, string>([
   [OTHER_PERSON_COMMIT_NAME_ERROR_V1, OTHER_PERSON_COMMIT_NAME_CAUSE_V1],
   [OTHER_PERSON_MACHINE_REACH_ERROR_V1, OTHER_PERSON_MACHINE_REACH_CAUSE_V1],
   [OTHER_PERSON_OWNER_APP_ERROR_V1, OTHER_PERSON_OWNER_APP_CAUSE_V1],
+  [OTHER_PERSON_RUN_STEPS_ERROR_V1, OTHER_PERSON_RUN_STEPS_CAUSE_V1],
 ]);
 
 /** The refusal speaks to the Agent; this is what a view shows a person, usually the owner. Null: the failure is another one. */

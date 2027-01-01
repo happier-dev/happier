@@ -1,6 +1,6 @@
 import { deriveSessionInputActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { readHappierStructuredInputV1FromMeta } from '@happier-dev/protocol/runtime/input/structuredInputV1';
-import { readSessionInputAuthority, SessionInputAdmissionReceiptV1Schema, SessionMessageSendActionResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { buildProtectedSessionInputTextRecordV1, buildTrustedHostSessionInputAdmissionV1, readSessionInputAuthority, SessionInputAdmissionReceiptV1Schema, SessionMessageSendActionResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { createConfirmedSessionSendClaimV1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { deliverSessionInputV1 } from '@happier-dev/plugin-sdk/sessions';
 import { PluginError } from '@happier-dev/cli-common/plugins/errors';
@@ -71,8 +71,12 @@ import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { DISCUSSION_AGENT_POST_EVENT_V1, DiscussionAgentPublisherPublicationV1Schema, DiscussionAgentPublisherResponseV1Schema } from '@happier-dev/protocol/discussions/api';
 import { DiscussionSecondOpinionStartResultV1Schema } from '@happier-dev/protocol/discussions/secondOpinionActions';
 import { SessionTurnMutationV1Schema } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
-import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { ACCOUNT_CHANGE_REFUSAL_V1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
+import { ACTION_INVOKE_ACTION_ID_V1, WORKFLOW_RUN_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { WORKFLOW_RUN_STORAGE_HTTP_PATH } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
+import { sealWorkflowRunAcceptedEnvelopesV1, WorkflowDefinitionV1Schema } from '@happier-dev/protocol/workflows';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol';
+import { materializeWorkflowAcceptedSnapshotFixture } from '../../../../server/sources/testkit/workflowAcceptedSnapshot';
+import { ACCOUNT_CHANGE_REFUSAL_V1, RUN_STEPS_CHANGE_REFUSAL_V1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { resolvePluginActionCaller } from '@/plugins/runtime/invocation/services/actionCaller';
 import { InternalTaskMutationOutputSchema, InternalTaskReadOutputSchema } from '@happier-dev/protocol/actions/internalTaskActions';
 import { INTERNAL_TASK_READ_ACTION_ID_V1, INTERNAL_TASK_TRANSITION_ACTION_ID_V1 } from '@happier-dev/protocol/actions/internalTaskActionIdsV1';
@@ -251,7 +255,7 @@ const computerRuns = { externalActionExecutionAuthorization: { protocolVersions:
   sessionInputAdmission: { protocolVersions: [1, 2, 3] }, sessionMessageReply: { protocolVersions: [1] } } satisfies MachineOperationProtocolCapabilitiesV1;
 
 async function openHome(startTransport?: { drop: 'before' | 'after' | null }, configureReviewComments = false, encrypted = false, workflows = false,
-  observeWorkflowStorage?: (operation: unknown, status: number, authenticated: boolean, publisher: boolean) => void,
+  observeWorkflowStorage?: (operation: unknown, status: number, authenticated: boolean, publisher: boolean, actorAccountId: string) => void,
   configurePluginData = false) {
   const signatures: string[] = [];
   const home = await createDeploymentSocketHome({ ...(encrypted ? {
@@ -281,11 +285,11 @@ async function openHome(startTransport?: { drop: 'before' | 'after' | null }, co
       app.addHook('onResponse', async (request, reply) => {
         const custodyReport = /^\/v3\/automations\/runs\/([^/]+)\/requester-custody-unavailable$/.exec(request.url);
         if (custodyReport) observeWorkflowStorage({ kind: 'requester-custody-unavailable', runId: custodyReport[1] },
-          reply.statusCode, request.externalActionExecutionAuthorized === true, false);
+          reply.statusCode, request.externalActionExecutionAuthorized === true, false, request.userId);
         if (request.url === '/v3/automations/runs/workflow-storage') {
           const body = request.body;
           observeWorkflowStorage(body && typeof body === 'object' && 'operation' in body ? body.operation : null, reply.statusCode,
-            request.externalActionExecutionAuthorized === true, !!request.headers['x-happier-plugin-installation-manifest-publisher']);
+            request.externalActionExecutionAuthorized === true, !!request.headers['x-happier-plugin-installation-manifest-publisher'], request.userId);
         }
       });
     }
@@ -1152,9 +1156,11 @@ async function runAgent(fixture: Home, { sessionId, execute, socket, turn }: Awa
       providerPrompts.push(request.input.text);
       emit({ kind: 'input-accepted', inputIds: request.inputIds, delivery: request.delivery });
       emit({ kind: 'turn-start', turnId: request.delivery.turnId, startedBy: 'host' });
-      emit({ kind: 'tool-call', turnId: 'asked', toolCallId: 'call', toolName: 'Bash', input: {} });
-      emit({ kind: 'provider-continuation-registered', continuationId: 'work', parentTurnId: 'asked', parentToolCallId: 'call' });
-      emit({ kind: 'turn-complete', turnId: 'asked' });
+      if (request.delivery.turnId === 'asked') {
+        emit({ kind: 'tool-call', turnId: 'asked', toolCallId: 'call', toolName: 'Bash', input: {} });
+        emit({ kind: 'provider-continuation-registered', continuationId: 'work', parentTurnId: 'asked', parentToolCallId: 'call' });
+        emit({ kind: 'turn-complete', turnId: 'asked' });
+      }
       return { status: 'admitted' };
     },
     watch(listener) { listeners.add(listener); return { dispose: () => { listeners.delete(listener); } }; },
@@ -1209,8 +1215,11 @@ async function runAgent(fixture: Home, { sessionId, execute, socket, turn }: Awa
     fixture.cleanups.push(() => client.close());
     return client;
   };
-  const askFromHome = async (input: Readonly<{ token: string; key?: Uint8Array; taskTitle: string; issueTitle: string }>) =>
+  const askFromHome = async (input: Readonly<{ token: string; key?: Uint8Array } & (
+    { taskTitle: string; issueTitle: string } | { writerAccountId: string; text: string }
+  )>) =>
     runWithServerHttpBaseUrl(home.baseUrl, async () => {
+      const turnId = 'writerAccountId' in input ? 'shared-input' : 'asked';
       const pending = await materializeNextPendingQueueV2Message({ socket, sessionId, token: input.token,
         deliveryStateOptIn: true, deliveryTiming: 'after_foreground_ready', foregroundState: 'ready' });
       const row = pending.message;
@@ -1236,26 +1245,35 @@ async function runAgent(fixture: Home, { sessionId, execute, socket, turn }: Awa
         inputAdmissionReceipt: settled.inputAdmissionReceipt, inputAuthority: readSessionInputAuthority(message.meta, 'stored'),
         origin: { kind: 'session', session: persona, messageId: settled.id } });
       if (!attribution) throw new Error('Pending input has no request attribution');
-      expect(attribution.requester?.accountId).toBe(accountId);
+      const requestedBy = await turnRequester.resolve({ text: message.content.text, localId,
+        actionRequestAttributionV1: attribution });
+      expect(requestedBy?.requester?.accountId).toBe('writerAccountId' in input ? input.writerAccountId : accountId);
       const structuredInput = readHappierStructuredInputV1FromMeta(message.meta);
-      expect(structuredInput?.composerAttachments).toHaveLength(2);
+      if ('taskTitle' in input) expect(structuredInput?.composerAttachments).toHaveLength(2);
       const dispatch = await prepareSessionInputForProviderDispatch({
         prompt: { text: message.content.text, localId: row.localId, ...(structuredInput ? { structuredInput } : {}) },
         transformedUserText: message.content.text, providerNativeCommand: false, signal: lifetime.signal, localId: row.localId,
       });
-      // The lent host must render the retained requester-side context without opening the guest’s Accounts.
-      await publishTurn('asked', { sessionWorkDepth: 0 });
-      await native.sendTurnPrompt(dispatch.renderPrompt(), { localId: row.localId, turnId: 'asked',
+      await publishTurn(turnId, { sessionWorkDepth: 0 });
+      await native.sendTurnPrompt(dispatch.renderPrompt(), { localId, turnId,
         ...(settled.seq === null ? {} : { userMessageSeq: settled.seq, userMessageSeqs: [settled.seq] }),
         agentStartCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 },
         causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'yolo' },
-        actionRequestAttributionV1: attribution });
+        actionRequestAttributionV1: requestedBy });
       const providerPrompt = providerPrompts.join('\n');
-      expect(providerPrompt).toContain(input.taskTitle);
-      expect(providerPrompt).toContain(input.issueTitle);
-      expect(providerPrompt).not.toContain('The lender’s separate Task');
-      expect(await resolveAcceptedPendingQueueV2Delivery({ socket, sessionId, localId: row.localId,
-        acceptedTurn: { kind: 'newTurn', turnId: 'asked' } })).toMatchObject({ didResolve: true });
+      if ('taskTitle' in input) {
+        // The lent host renders the retained requester-side context without opening the guest’s Accounts.
+        expect(providerPrompt).toContain(input.taskTitle);
+        expect(providerPrompt).toContain(input.issueTitle);
+        expect(providerPrompt).not.toContain('The lender’s separate Task');
+      } else {
+        expect(providerPrompt).toContain(input.text);
+        expect(readWitness().actionRequestAttributionV1?.requester).toMatchObject({
+          serverId: home.serverId, accountId: input.writerAccountId,
+        });
+      }
+      expect(await resolveAcceptedPendingQueueV2Delivery({ socket, sessionId, localId,
+        acceptedTurn: { kind: 'newTurn', turnId } })).toMatchObject({ didResolve: true });
       return client;
     });
   const begin = async (begins: Begins) => {
@@ -1290,6 +1308,80 @@ async function runAgent(fixture: Home, { sessionId, execute, socket, turn }: Awa
   };
   return { ask, askFromHome, begin, act, callTool, publishTurn, reply, observe: (observer: (event: AgentSessionRuntimeEvent) => void) => native.subscribeRuntimeEvents(observer) };
 }
+
+it("refuses a Run edit from another person's turn", async () => {
+  const storage: { operation: unknown; status: number; actorAccountId: string }[] = [];
+  const fixture = await openHome(undefined, false, false, true, (operation, status, _authenticated, _publisher, actorAccountId) => {
+    storage.push({ operation, status, actorAccountId });
+  });
+  const { home } = fixture;
+  const session = await openSessionActions(fixture);
+  const { sessionId } = session;
+  const agent = await runAgent(fixture, session, home.accountId);
+  const editor = await db.account.create({ data: { encryptionMode: 'plain' } });
+  await makeShareEligibleForTest(home.accountId, editor.id);
+  await db.sessionGrant.create({ data: { principalKind: 'account', sessionId,
+    accountId: editor.id, createdByAccountId: home.accountId, accessLevel: 'edit' } });
+  const editorToken = await auth.createToken(editor.id, undefined, { kind: 'account', authority: 'present_user',
+    signIn: 'new', authenticationEvidence: [{ kind: 'home_method', methodId: 'key_challenge' }] });
+
+  const team = await db.team.create({ data: { name: 'Workflow editors' } });
+  await db.teamMembership.create({ data: { teamId: team.id, accountId: editor.id, role: 'member' } });
+  const artifact = await db.artifact.create({ data: { id: randomUUID(), accountId: home.accountId,
+    header: decodeBase64(encodePlainArtifactStoredContent({ kind: 'workflow-definition.v1' })),
+    body: decodeBase64(encodePlainArtifactStoredContent({})),
+    dataEncryptionKey: decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) } });
+  await db.artifactGrant.create({ data: { principalKind: 'team', artifactId: artifact.id,
+    teamId: team.id, accessLevel: 'edit', createdByAccountId: home.accountId } });
+
+  const runId = randomUUID();
+  const definition = WorkflowDefinitionV1Schema.parse({ version: 1, inputs: [], defaults: {
+    agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+  }, blocks: [
+    { kind: 'wait', id: 'first', document: { text: 'Start here', references: [], attachments: [] } },
+    { kind: 'step', id: 'second', document: { text: 'Then do the work', references: [], attachments: [] },
+      retry: { maxAttempts: 2, allowSideEffects: true } },
+  ] });
+  const acceptedSnapshot = await materializeWorkflowAcceptedSnapshotFixture({ definition, context: {
+    source: { kind: 'inline', sourceArtifactId: artifact.id }, inputs: {},
+    machineId: home.machineId, executionTarget: { kind: 'session' },
+    workspaceTarget: { project: { machineId: home.machineId, directory: home.baseDir, checkoutRootPath: home.baseDir } },
+    origin: { kind: 'direct', originSessionId: sessionId }, authorization: { principal: { kind: 'session', sessionId } },
+  } });
+  const { acceptedEnvelope } = sealWorkflowRunAcceptedEnvelopesV1({
+    mode: 'plain', accountId: home.accountId, runId, acceptedSnapshot,
+  });
+  await db.automationRun.create({ data: { id: runId, accountId: home.accountId, linkedAccountId: home.accountId,
+    originKind: 'direct', causeKind: null, originSessionId: sessionId, sourceArtifactId: artifact.id, visibleTeamId: team.id,
+    state: 'running', scheduledAt: new Date(), dueAt: new Date(), workflowAcceptedSnapshotEnvelope: acceptedEnvelope,
+    workflowCustodyState: 'pending', assignments: { create: { machineId: home.machineId, priority: 0 } } } });
+
+  const headers = { authorization: `Bearer ${editorToken}`, 'x-happier-account-stored-content-protocol': '4' };
+  const editorRead = await axios.post(`${home.baseUrl}${WORKFLOW_RUN_STORAGE_HTTP_PATH}`, { operation: 'get', runId }, { headers });
+  expect(editorRead.data).toMatchObject({ keyCensus: { access: 'edit', ownerAccountId: home.accountId } });
+  expect(storage).toContainEqual({ operation: 'get', status: 200, actorAccountId: editor.id });
+
+  const text = 'Raise the tries of the second step to three.';
+  const sent = await axios.post(`${home.baseUrl}/v2/sessions/${sessionId}/pending`, { localId: randomUUID(), messageRole: 'user',
+    targetMachineId: home.machineId, usageTimingV1: null, requestedAction: { v: 1, kind: 'enqueue' },
+    content: { t: 'plain', v: buildProtectedSessionInputTextRecordV1({ text,
+      admission: buildTrustedHostSessionInputAdmissionV1('ui') }) },
+  }, { headers });
+  expect(sent.data).toMatchObject({ didWrite: true });
+  await agent.askFromHome({ token: home.daemonToken, writerAccountId: editor.id, text });
+
+  const beforeAction = storage.length;
+  const edited = await agent.callTool(WORKFLOW_RUN_UPDATE_ACTION_ID_V1, {
+    runId, requestId: randomUUID(), expectedRevision: 1,
+    definition: { ...definition, blocks: definition.blocks.map(block => block.id === 'second'
+      ? { ...block, retry: { maxAttempts: 3, allowSideEffects: true } } : block) },
+  }).result;
+  expect(storage.slice(beforeAction)).toContainEqual({ operation: 'get', status: 200, actorAccountId: home.accountId });
+  expect(edited).toMatchObject({
+    ...RUN_STEPS_CHANGE_REFUSAL_V1,
+    failureCause: { phase: WORKFLOW_RUN_UPDATE_ACTION_ID_V1 },
+  });
+});
 
 it("returns a plain guest's Task without the App and refuses a superseded return on the lent computer", async () => {
   const fixture = await openHome(undefined, false, false, true);

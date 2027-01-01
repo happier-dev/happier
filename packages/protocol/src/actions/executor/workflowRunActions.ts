@@ -64,7 +64,7 @@ import { projectWorkflowProducerResultApprovalStep } from './workflowTriggerCons
 export { projectWorkflowTriggerConsentSteps } from './workflowTriggerConsent.js';
 export { prepareApiTokenDeploymentAuthoring, type ApiTokenDeploymentAuthoringHost } from './apiTokenDeploymentAuthoring.js';
 import { deriveBackupReceiverSetupRunIdV1, deriveReviewContinuationRunIdV1, deriveWorkflowReplacementId } from '../../workflows/workflowInvocationIdentityV1.js';
-import { isSharedRequesterActionV1, readAccountChangeRefusalV1, readActionPrincipalAccountIdV1, readAuthenticatedActionRequesterAccountIdV1 } from '../actionRequestAttributionV1.js';
+import { isSharedRequesterActionV1, readAccountChangeRefusalV1, RUN_STEPS_CHANGE_REFUSAL_V1, readActionPrincipalAccountIdV1, readAuthenticatedActionRequesterAccountIdV1 } from '../actionRequestAttributionV1.js';
 import { readWorkflowRunDisplayMetadataV1, readWorkflowRunSourceSavedByV1 } from '../../workflows/workflowRunDisplayMetadataV1.js';
 import { z as zodMiniCore0 } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
@@ -951,9 +951,11 @@ async function assertRunControllerAuthority(
 }
 
 /** Text, a result or a yes given to a Run speaks for the person the Run was accepted for. Another person's is refused. */
-function assertRunTextFromItsPerson(context: ActionExecutorContext, accepted: WorkflowRunAcceptedContentV1): void {
-  const refusal = readAccountChangeRefusalV1(context);
-  if (!refusal) return;
+function assertRunTextFromItsPerson(context: ActionExecutorContext, accepted: WorkflowRunAcceptedContentV1,
+  words?: typeof RUN_STEPS_CHANGE_REFUSAL_V1): void {
+  const accountRefusal = readAccountChangeRefusalV1(context);
+  if (!accountRefusal) return;
+  const refusal = words ?? accountRefusal;
   const origin = 'origin' in accepted ? accepted.origin : undefined;
   const person = (origin?.actionRequestAttributionV1 ?? origin?.authenticatedStarterV1)?.requester;
   if (person && person.accountId === context.actionRequestAttributionV1?.requester?.accountId) return;
@@ -6661,7 +6663,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     if (args.actionId === WORKFLOW_RUN_UPDATE_ACTION_ID_V1) {
       const opened = await readAccepted(args.input.runId, args.context.signal, undefined, preopenedSnapshot, { write: true })
         .catch(error => translateStorageError(error));
-      assertRunTextFromItsPerson(args.context, opened.accepted);
+      assertRunTextFromItsPerson(args.context, opened.accepted, RUN_STEPS_CHANGE_REFUSAL_V1);
       try {
         return await updateRun(args, opened, ingressContext);
       } catch (error) {
