@@ -825,7 +825,8 @@ export function DeploymentPlatformTargetEditor(
             ),
           ),
     );
-    resetFrom();
+    // An unchanged automatic choice keeps its settled check. The automatic reader already handled this draft.
+    if (!autoCheck || changed !== -1 || createdScope) resetFrom();
   };
   const applySoleChoice = useEventCallback(() => { if (soleChoice) patch(setValueAtTopLevelPatch(values, soleChoice.path, soleChoice.value)); });
   // The choice is rebuilt each render; its serialized form says when it changed.
@@ -1587,7 +1588,8 @@ export function DeploymentPlatformTargetEditor(
             />
           ) : null}
           {/* In a card the platform's Check closes its rows, as the section title's action would. */}
-          {embedded && props.presentation === 'card' && !autoCheck && primary && (!primary.disabled || primary.loading)
+          {embedded && props.presentation === 'card' && (!autoCheck || outcome?.kind === 'refused')
+            && primary && (!primary.disabled || primary.loading)
             ? <View style={styles.cardAction}><SectionActionButton {...primary} /></View> : null}
         </PlatformRowsSection>
         {/* In Setup's card the footer already says what is still needed; one message per state. */}

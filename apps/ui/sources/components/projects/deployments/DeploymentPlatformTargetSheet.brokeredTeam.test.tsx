@@ -47,6 +47,7 @@ installHomeGovernanceBoundaries(homes);
 const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
 const { installPortableAccountPluginReleaseForTest } = await import('@/dev/testkit/harness/portableAccountPlugin');
 const { createDeploymentActions } = await import('./deploymentActions');
+const { readPlatformInspectOutcome } = await import('./platformTargetLink');
 const { DeploymentPlatformTargetEditor } = await import('./DeploymentPlatformTargetSheet');
 const { ConnectedAccountPurposeTargetChooser } = await import('@/components/settings/connectedServices/account/ConnectedAccountPurposeTargetChooser');
 const { ActionInputFields } = await import('@/components/sessions/actions/ActionInputFields');
@@ -56,7 +57,7 @@ afterEach(() => {
   standardCleanup();
 });
 
-it('shows the entitled broker-only Team credential when the user has 0 personal connections, resolves options/check with the Team ref, and produces a team credentialPrincipal draft', async () => {
+it('shows the entitled broker-only Team credential when the user has 0 personal connections, retries a failed check with the Team ref, and preserves the prepared draft when the same project is selected', async () => {
   await homes.reset();
   const pluginId = 'com.example.railway-brokered';
   const service = DEPLOYMENT_TARGETS_TEST_SERVICE;
@@ -191,6 +192,7 @@ it('shows the entitled broker-only Team credential when the user has 0 personal 
       ...baseActions,
       checkPlatformTarget: vi.fn(async (input: Parameters<typeof baseActions.checkPlatformTarget>[0]) => {
         checkCalls.push(input);
+        if (checkCalls.length === 1) return readPlatformInspectOutcome({ ok: false, code: 'plugin_ui_action_read_failed' });
         return {
           kind: 'ready' as const,
           provider: {
@@ -224,7 +226,7 @@ it('shows the entitled broker-only Team credential when the user has 0 personal 
         actions={actions}
         sourceMethod="gitIntegration"
         presentation="card"
-        onPrepared={prepared => { if (prepared) preparedCalls.push(prepared); }}
+        onPrepared={prepared => { preparedCalls.push(prepared); }}
         onClose={() => {}}
         onApproval={() => {}}
       />,
@@ -286,9 +288,18 @@ it('shows the entitled broker-only Team credential when the user has 0 personal 
     expect(checkCalls[0]).toMatchObject({
       credentialRef: brokeredRef,
     });
+    expect(screen.findHostByTestId('project-deployments.platform.refused')).not.toBeNull();
+    expect(preparedCalls.at(-1)).toBeNull();
+
+    await screen.pressByTestIdAsync('project-deployments.platform.check');
     await vi.waitFor(() => {
-      expect(preparedCalls.length).toBeGreaterThan(0);
+      expect(preparedCalls.at(-1)).toMatchObject({ kind: 'existing' });
     }, { timeout: 4_000 });
+    expect(checkCalls[1]).toEqual(checkCalls[0]);
+
+    await act(async () => {
+      field('providerAccountId')!.props.onPatch({ providerAccountId: 'proj-team-1' });
+    });
     expect(preparedCalls.at(-1)).toMatchObject({
       kind: 'existing',
       provider: {
