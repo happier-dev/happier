@@ -33,7 +33,7 @@ export type StartAsFact = Readonly<{
     chosenHere?: boolean;
     glyph?: React.ReactNode;
     /** The account this line names; what is left of its plan follows it while this launch has read that. */
-    usageOf?: Readonly<{ account: NonNullable<SessionStartAccount['usageRef']>; serverId: string | null | undefined }>;
+    usageOf?: Readonly<{ account: NonNullable<SessionStartAccount['usageRef']>; serverId: string | null | undefined; modelId: string | null }>;
 }>;
 
 /** The folder a start works in, as its owner holds it; the lines show its Project's name. */

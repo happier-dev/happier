@@ -24,7 +24,7 @@ export function StartAsFacts(props: FactsProps) {
 
 /** Only a start that names an account of the person's own looks at the usage in hand. */
 function FactsWithUsage(props: FactsProps & Readonly<{ of: NonNullable<StartAsFact['usageOf']> }>) {
-    const usage = useStartAccountUsage(props.of.account, props.of.serverId);
+    const usage = useStartAccountUsage(props.of.account, props.of.serverId, props.of.modelId);
     const { value, asOf } = usage ?? {};
     const facts = React.useMemo(() => value === undefined ? props.facts : props.facts.flatMap((fact): StartAsFact[] => fact.usageOf
         ? [fact, { id: 'accountUsage', label: t('instrument.quota.popoverTitle'), value, source: asOf }] : [fact]), [asOf, props.facts, value]);

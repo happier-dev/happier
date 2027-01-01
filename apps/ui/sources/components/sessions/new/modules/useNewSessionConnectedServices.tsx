@@ -652,7 +652,7 @@ export function useNewSessionConnectedServices(params: Readonly<{
     const decided = bindingsPreview?.sourcesByServiceId;
     const sourcesByServiceId = params.sourceSessionAccounts ? undefined : previewsSetup || params.managedSessionDefaults ? decided
       : { ...decided, ...Object.fromEntries(Object.keys(explicitBindings ?? {}).map(service => [service, 'explicit' as const])) };
-    return readSessionStartAccount({ route: routePresentation, native: nativeRoute, bindings: connectedServicesBindingsPayload, sourcesByServiceId, teamKey });
+    return readSessionStartAccount({ route: routePresentation, modelId: model?.modelId, native: nativeRoute, bindings: connectedServicesBindingsPayload, sourcesByServiceId, teamKey });
   }, [params.modelSelection, params.teamCredentialResources, params.teamNameById, params.teamCredentialDisplayNames, params.sourceSessionAccounts,
     params.managedSessionDefaults, previewsSetup, explicitBindings, bindingsPreview?.sourcesByServiceId, routePresentation, nativeRoute, connectedServicesBindingsPayload]);
 

@@ -51,6 +51,6 @@ export function useSessionStartedAccount(input: Readonly<{
             selectedConnectedAccountBinding: routeBinding,
             connectedAccountTargetLabels: routeTarget ? [{ target: routeBinding.target, label: nameOf(routeTarget.key) }] : undefined,
         });
-        return readSessionStartAccount({ route, native, bindings });
+        return readSessionStartAccount({ route, modelId: selection?.modelId, native, bindings });
     }, [bindings, metadata, ownsSession, presentationsByKey, selection, serviceTitleByKey, targets]);
 }

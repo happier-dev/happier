@@ -91,7 +91,7 @@ export function buildSessionStartFacts(
         ...fact('model', t('newSession.startAs.model'), values.model, provenance?.model),
         ...(account ? fact('account', t(account.paidBy ? 'session.collaboration.discussion.controls.startPaidBy' : 'connectedServices.authChip.popoverTitle'),
             account.value, account.withModel ? provenance?.model : account.source)
-            .map((line) => ({ ...line, ...(account.usageRef ? { usageOf: { account: account.usageRef, serverId } } : {}) })) : []),
+            .map((line) => ({ ...line, ...(account.usageRef ? { usageOf: { account: account.usageRef, serverId, modelId: account.modelId ?? null } } : {}) })) : []),
         ...(values.involvement
             ? [...fact('permission', t('newSession.startAs.permission'), values.involvement.value, values.involvement.source),
                 ...fact('permissionMode', t('agentInput.permissionMode.title'), values.permission, provenance?.permission)]

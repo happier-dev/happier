@@ -31,6 +31,7 @@ import {
     readConnectedServiceQuotaExhaustion,
     type ConnectedServiceQuotaSummaryMeter,
 } from '@/sync/domains/connectedServices/connectedServiceQuotaBadges';
+import { selectQuotaMetersForModel } from '@/sync/domains/connectedServices/projectConnectedServiceQuotaSnapshotForLimitSelection';
 import { shouldHideQuotaForCredentialStatus } from '@/sync/domains/connectedServices/shouldHideQuotaForCredentialStatus';
 import { buildQualifiedPluginContributionKey, type PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import type { ConnectedServiceId } from '@happier-dev/protocol/connect/connected-service-bindings';
@@ -346,6 +347,8 @@ export function useConnectedServiceQuotaSummaries(options?: Readonly<{
     pollAccountKey?: string | null;
     /** When supplied, observe quota only for these exact Accounts. Identity labels remain available. */
     accountRefs?: readonly QualifiedConnectedAccountRef[];
+    /** For one start: only the limits that count for its model (`null`: not known), the tightest first. */
+    modelId?: string | null;
 }>): Readonly<{
     summaries: ReadonlyArray<ConnectedServiceQuotaSummary>;
     /** Profile and last-known catalog identity, independent of whether any quota meters have arrived. */
@@ -418,6 +421,7 @@ export function useConnectedServiceQuotaSummaries(options?: Readonly<{
             || (accountTransport !== 'advertised-v4' && accountTransport !== 'legacy')) return null;
         return new Set(connectedProfiles.map(profile => profile.key));
     }, [accountTransport, connectedProfiles, profile.inventoryReady, quotasEnabled, requestedAccountRefs]);
+    const modelId = options?.modelId;
     const readsAccounts = (options?.fetchPolicy ?? 'poll') !== 'cache_only';
     const { summaries, accountsWithoutUsage, keysWithoutLimits } = React.useMemo(() => {
         const next: ConnectedServiceQuotaSummary[] = [];
@@ -454,10 +458,11 @@ export function useConnectedServiceQuotaSummaries(options?: Readonly<{
             const pinnedMeterIds = resolveConnectedServiceQuotaProfilePreference(
                 entry, quotaSettings.connectedServicesQuotaPinnedMeterIdsByKey,
             ) ?? [];
-            const strategy = resolveConnectedServiceQuotaProfilePreference(
+            const strategy = modelId !== undefined ? 'min_remaining' : resolveConnectedServiceQuotaProfilePreference(
                 entry, quotaSettings.connectedServicesQuotaSummaryStrategyByKey,
             ) ?? 'primary';
-            const meters = buildSummaryMeters(snapshot.meters, pinnedMeterIds, strategy);
+            const limits = modelId === undefined ? snapshot.meters : selectQuotaMetersForModel(snapshot.meters, summaryService.service, modelId);
+            const meters = buildSummaryMeters(limits, pinnedMeterIds, strategy);
             if (meters.length === 0) {
                 withoutUsage.push({
                     key: entry.key, serviceLabel: summaryService.serviceLabel,
@@ -504,6 +509,7 @@ export function useConnectedServiceQuotaSummaries(options?: Readonly<{
         quotasEnabled,
         errorsByKey,
         loadingByKey,
+        modelId,
         readByKey,
         readsAccounts,
         quotaSettings.connectedServicesQuotaPinnedMeterIdsByKey,

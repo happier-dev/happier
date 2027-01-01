@@ -234,11 +234,60 @@ describe('useConnectedServiceQuotaSummaries', () => {
         const reads = boundary.read.mock.calls.length;
         const { useStartAccountUsage } = await import('@/components/sessions/new/startAs/useStartAccountUsage');
         const serverId = getActiveServerSnapshot().serverId;
-        const start = await renderHook((accountId: string) => useStartAccountUsage({ ...ref, accountId }, serverId),
+        const start = await renderHook((accountId: string) => useStartAccountUsage({ ...ref, accountId }, serverId, null),
             { initialProps: 'work', wrapper: Wrapper, flushOptions: { cycles: 30 } });
         expect(start.getCurrent()).toEqual({ value: expect.stringContaining('Weekly'), asOf: expect.any(String) });
         await start.rerender('never-read');
         expect(start.getCurrent()).toBeNull();
+        expect(boundary.read.mock.calls.length).toBe(reads);
+        await start.unmount();
+    });
+
+    it('names the limit a start with this model meets first, not the first one reported', async () => {
+        const ref = { service: { pluginId: 'acme.connected.accounts', localId: 'gateway' }, accountId: 'work' } as const;
+        const fetchedAt = Date.now();
+        const window = (meterId: string, label: string, used: number, extra: object = {}) => ({
+            meterId, label, used, limit: 100, unit: 'count', utilizationPct: null, resetsAt: fetchedAt + 3_600_000,
+            status: 'ok', confidence: 'exact', details: { limitCategory: 'usage_limit' }, ...extra,
+        });
+        const snapshot = QualifiedConnectedAccountQuotaSnapshotV4Schema.parse({
+            v: 1, ref, fetchedAt, staleAfterMs: 60_000, planLabel: 'Max', accountLabel: null, activeAccountId: 'acct_work',
+            meters: [
+                window('short', 'Short window', 10),
+                window('ended', 'Ended window', 100, { resetsAt: fetchedAt - 1 }),
+                window('week', 'Whole week', 88),
+                window('week_large', 'Large model week', 96, { modelId: 'acme-large' }),
+            ],
+        });
+        setQualifiedResponse(QualifiedConnectedAccountQuotaResponseV4Schema.parse({
+            ref,
+            sourceResolution: {
+                source: { ref, bindingKind: 'account' },
+                recordId: buildProviderAccountUsageRecordId({
+                    providerId: 'acme', accountSubjectId: 'acct_work', subjectKind: 'account', quotaScope: 'account',
+                }),
+                providerAccountId: 'acct_work', fetchedAt, staleAfterMs: 60_000,
+            },
+            content: { t: 'plain', v: snapshot },
+            metadata: { fetchedAt, staleAfterMs: 60_000, status: 'ok' },
+        }));
+        advertiseQualifiedAccounts();
+        setProfile({ connectedServicesV2: [], connectedAccountsV4: [{
+            ref, status: 'connected', authenticationModeId: 'oauth', revisionSemantics: 'revisioned',
+            credentialRevision: 'revision-1', configurationReady: true, configurationRevision: null, scopes: [],
+        }] });
+        const { useConnectedServiceQuotaSummaries } = await import('./useConnectedServiceQuotaSummaries');
+        const usagePage = await renderHookAndCollectValues(() => useConnectedServiceQuotaSummaries(), { wrapper: Wrapper });
+        expect(usagePage.at(-1)?.summaries[0]?.primaryMeter?.label).toBe('Short window');
+
+        const reads = boundary.read.mock.calls.length;
+        const { useStartAccountUsage } = await import('@/components/sessions/new/startAs/useStartAccountUsage');
+        const serverId = getActiveServerSnapshot().serverId;
+        const start = await renderHook((modelId: string) => useStartAccountUsage(ref, serverId, modelId),
+            { initialProps: 'acme-small', wrapper: Wrapper, flushOptions: { cycles: 30 } });
+        expect(start.getCurrent()?.value).toContain('Whole week');
+        await start.rerender('acme-large');
+        expect(start.getCurrent()?.value).toContain('Large model week');
         expect(boundary.read.mock.calls.length).toBe(reads);
         await start.unmount();
     });

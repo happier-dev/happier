@@ -13,19 +13,21 @@ import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 
 const NO_ACCOUNTS: readonly QualifiedConnectedAccountRef[] = [];
 
-/** What this launch already read about that account's limits, and when. It never starts a read. */
+/** The limit that a start with this model meets first on that account, as this launch already read it. It never starts a read. */
 export function useStartAccountUsage(
-    account: QualifiedConnectedAccountRef, serverId: string | null | undefined,
+    account: QualifiedConnectedAccountRef, serverId: string | null | undefined, modelId: string | null,
 ): Readonly<{ value: string; asOf: string }> | null {
     const { binding } = useServerCredentialAccountScopeBinding(serverId);
     const activeScope = useActiveServerAccountScope();
     // The usage in hand belongs to the Account in front.
     const readable = binding !== null && areServerAccountScopesEqual(binding.scope, activeScope) ? account : undefined;
     const accountRefs = React.useMemo(() => readable ? [readable] : NO_ACCOUNTS, [readable]);
-    const { summaries } = useConnectedServiceQuotaSummaries({ fetchPolicy: 'cache_only', accountRefs });
+    const { summaries } = useConnectedServiceQuotaSummaries({ fetchPolicy: 'cache_only', accountRefs, modelId });
     const summary = readable && summaries.find(row => row.accountId === readable.accountId
         && buildQualifiedPluginContributionKey(row.service) === buildQualifiedPluginContributionKey(readable.service));
-    const meter = summary?.primaryMeter;
+    const now = Date.now();
+    // Once a window has started again, what was left of the old one says nothing about this start.
+    const meter = summary?.meters.find(({ remainingPct, resetsAt }) => remainingPct !== null && (resetsAt === null || resetsAt > now));
     if (!summary || !meter || meter.remainingPct === null) return null;
     return {
         value: joinHappierFacts(meter.label, t('connectedServices.quota.remaining', { percent: formatPercent(meter.remainingPct) })),

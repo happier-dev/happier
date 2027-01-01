@@ -18,11 +18,14 @@ export type SessionStartAccount = Readonly<{
     withModel?: true;
     /** The person's own single account, whose usage can be known here. A pool or somebody else's account has none. */
     usageRef?: QualifiedConnectedAccountRef;
+    /** The model of the start, when it names one: some limits count for some models only. */
+    modelId?: string;
 }>;
 
 /** Null for the Agent's own sign-in and for a route nothing names: neither is a choice worth a line. */
 export function readSessionStartAccount(input: Readonly<{
     route: ReturnType<typeof resolveSessionRoutePresentation>;
+    modelId: string | null | undefined;
     native: Parameters<typeof presentSessionRouteSource>[1];
     bindings: ConnectedServiceBindingsV2 | null;
     sourcesByServiceId?: Readonly<Record<string, Source | undefined>>;
@@ -49,6 +52,6 @@ export function readSessionStartAccount(input: Readonly<{
         // Several accounts from different places have no one source.
         source: sources.size === 1 ? [...sources][0] : undefined,
         ...(service && only[1].source === 'connected' && only[1].selection === 'profile'
-            ? { usageRef: { service, accountId: only[1].profileId } } : {}),
+            ? { usageRef: { service, accountId: only[1].profileId }, ...(input.modelId ? { modelId: input.modelId } : {}) } : {}),
     };
 }
