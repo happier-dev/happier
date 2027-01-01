@@ -112,7 +112,7 @@ describe('Save as widget placement', () => {
         const fixture = createSessionFixture({ id: sessionId, serverId, encryptionMode: 'plain' });
         storage.getState().applySessions([fixture]);
         const metadata = { path: '/work/project', machineId: 'machine' };
-        harness.answer(serverId, `/v2/sessions/${sessionId}?accessProjectionVersion=1`, { body: { session: {
+        harness.answer(serverId, `/v2/sessions/${sessionId}`, { body: { session: {
             id: sessionId, createdAt: 1, updatedAt: 1, seq: 1, active: false, activeAt: 1,
             encryptionMode: 'plain', dataEncryptionKey: null, metadataLayoutVersion: 1, metadataVersion: 1,
             metadata: JSON.stringify(projectSessionSharedMetadataV1({ metadata, agentState: null })),
@@ -263,7 +263,7 @@ describe('Session widget placement through the destination setup', () => {
         const fixture = createSessionFixture({ id: sessionId, serverId, encryptionMode: 'plain' });
         storage.getState().applySessions([fixture]);
         const metadata = { path: '/work/project', machineId: 'machine' };
-        harness.answer(serverId, `/v2/sessions/${sessionId}?accessProjectionVersion=1`, { body: { session: {
+        harness.answer(serverId, `/v2/sessions/${sessionId}`, { body: { session: {
             id: sessionId, createdAt: 1, updatedAt: 1, seq: 1, active: false, activeAt: 1,
             encryptionMode: 'plain', dataEncryptionKey: null, metadataLayoutVersion: 1, metadataVersion: 1,
             metadata: JSON.stringify(projectSessionSharedMetadataV1({ metadata, agentState: null })),
