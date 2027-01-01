@@ -468,7 +468,8 @@ export function createCliSessionActionTransport(
 
   const readSessionActionRpcOrigin = (method: string, context: ActionExecutorContext): SessionActionRpcOriginV1 => {
     const raisesQuestion = method === SESSION_RPC_METHODS.SESSION_NEEDS_YOU_RAISE;
-    const questionMethod = raisesQuestion || method === RPC_METHODS.SESSION_USER_ACTION_ANSWER;
+    const questionMethod = raisesQuestion || method === RPC_METHODS.SESSION_USER_ACTION_ANSWER
+      || method === SESSION_RPC_METHODS.SESSION_PLAN_OFFER;
     const origin = questionMethod && context.readSessionActionRpcOrigin
       ? context.readSessionActionRpcOrigin()
       : resolveSessionRoleRpcOrigin(context);

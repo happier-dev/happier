@@ -25,7 +25,7 @@ export type RunnerMcpSessionContextAccessors = Readonly<{
   getCurrentResolvedRoles?: () => ResolvedRolesSnapshotV1;
   readRoleSources?: RoleSourceReader;
   getCurrentWorkspaceWrites?: () => RoleWorkspaceWritesV1 | undefined;
-  applySessionPlanConfinement?: (modeId: string) => Promise<boolean | (() => void)>;
+  applySessionPlanConfinement?: (modeId: string, prepareContinuation?: boolean) => Promise<boolean | 'next_turn' | (() => void)>;
   prepareSessionPlanContinuation?: () => (() => void) | undefined;
   prepareWorkspaceWritesPolicy?: WorkspaceWritesPolicyPreparation;
   getPermissionMode?: (() => PermissionMode | null | undefined) | null;

@@ -1,5 +1,6 @@
 import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
-import type { PlanOutputV1 } from '@happier-dev/protocol/messages/structured/planOutputV1';
+import type { SessionPlanOfferV1 } from '@happier-dev/protocol/messages/structured/sessionPlanOfferV1';
+import { parsePlanOutputV1, type AuthoredPlanV1 } from '@happier-dev/protocol/messages/structured/planOutputV1';
 
 import { readConflictingSessionMessageArrival } from '@/sync/api/session/sessionMessageInvocationApi';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -8,34 +9,24 @@ import type { usePlanTaskSave } from './usePlanTaskSave';
 
 type SavedTasks = NonNullable<Awaited<ReturnType<ReturnType<typeof usePlanTaskSave>['save']>>>;
 
-export type PlanAdoption = Readonly<{
+type PlanInput = Readonly<{
     sessionId: string;
     serverId?: string | null;
     accountLifetime?: ServerAccountScopeLifetime;
     localId?: string;
-    plan: Pick<PlanOutputV1, 'summary'> & Partial<PlanOutputV1>;
+}>;
+
+export type PlanAdoption = PlanInput & Readonly<{
+    plan: Pick<AuthoredPlanV1, 'summary'> & Partial<AuthoredPlanV1>;
     saved: SavedTasks | null;
+    opening?: string;
+    begunParts?: SessionPlanOfferV1['begunParts'];
     /** What the conversation shows for this message. */
     displayText: string;
 }>;
 
-function planAdoptionMessage({ plan, saved }: PlanAdoption): string {
-    const wire = {
-        ...plan,
-        kind: 'plan_output.v1',
-        risks: plan.risks ?? [],
-        milestones: plan.milestones ?? [],
-        taskIds: saved?.tasks,
-        jobTaskId: saved?.jobTaskId,
-        taskInstructions: saved?.tasks.length
-            ? 'Read the linked Tasks with tasks.internal.read. Use the returned scope and todo.version as expectedVersion for tasks.internal.transition. Take each ready Task (state started, claim.kind take) unless this Session already holds it. After each Task, read its current version and mark it completed (claim.kind result). Take newly ready Tasks in order.'
-            : undefined,
-    };
-    return `@happier/plan.adopt\n${JSON.stringify(wire)}`;
-}
-
-function submitPlanAdoption({ sessionId, serverId, accountLifetime, localId, displayText }: PlanAdoption, message: string) {
-    return sync.submitMessage(sessionId, message, displayText, undefined, {
+export function sendPlanInput({ sessionId, serverId, accountLifetime, localId }: PlanInput, text: string, label: string) {
+    return sync.submitMessage(sessionId, text, label, undefined, {
         callerSurface: 'plan_output_adopt',
         ...(localId ? { localId } : {}),
         ...(serverId ? { serverId } : {}),
@@ -43,19 +34,56 @@ function submitPlanAdoption({ sessionId, serverId, accountLifetime, localId, dis
     });
 }
 
-export function sendPlanAdoption(adoption: PlanAdoption) {
-    return submitPlanAdoption(adoption, planAdoptionMessage(adoption));
+const planAdoptionPrefix = '@happier/plan.adopt\n';
+
+export function readAdoptedRunPlan(text: string | undefined) {
+    if (!text?.startsWith(planAdoptionPrefix)) return null;
+    try {
+        return parsePlanOutputV1(JSON.parse(text.slice(planAdoptionPrefix.length)));
+    } catch {
+        return null;
+    }
 }
 
-export async function sendNativePlanTaskLinks(
-    adoption: PlanAdoption & Readonly<{ localId: string; accountLifetime: ServerAccountScopeLifetime }>,
-): Promise<void> {
-    const message = planAdoptionMessage(adoption);
+function planAdoptionMessage({ plan, saved, opening, begunParts }: PlanAdoption): string {
+    const committed = new Map(saved?.tasks.map(task => [task.planTaskId, task]));
+    const tasks = plan.tasks?.map(task => {
+        const savedTask = committed.get(task.id);
+        return savedTask ? { ...task, agent: savedTask.agent } : task;
+    });
+    const wire = {
+        ...plan,
+        tasks,
+        kind: 'plan_output.v1',
+        risks: plan.risks ?? [],
+        milestones: plan.milestones ?? [],
+        begunParts,
+        taskIds: saved?.tasks.map(({ planTaskId, taskId }) => ({ planTaskId, taskId })),
+        jobTaskId: saved?.jobTaskId,
+        taskInstructions: saved?.tasks.length
+            ? 'Read the linked Tasks with tasks.internal.read. Use the returned scope and todo.version as expectedVersion for tasks.internal.transition. Take each ready Task (state started, claim.kind take) unless this Session already holds it. After each Task, read its current version and mark it completed (claim.kind result). Take newly ready Tasks in order.'
+            : undefined,
+    };
+    const text = `${planAdoptionPrefix}${JSON.stringify(wire)}`;
+    return opening ? `${opening}\n\n${text}` : text;
+}
+
+export function sendPlanAdoption(adoption: PlanAdoption) {
+    return sendPlanInput(adoption, planAdoptionMessage(adoption), adoption.displayText);
+}
+
+type RetainedPlanInput = PlanInput & Readonly<{ localId: string; accountLifetime: ServerAccountScopeLifetime }>;
+
+export function sendConfirmedPlanAdoption(adoption: PlanAdoption & RetainedPlanInput): Promise<void> {
+    return sendConfirmedPlanInput(adoption, planAdoptionMessage(adoption), adoption.displayText);
+}
+
+export async function sendConfirmedPlanInput(target: RetainedPlanInput, message: string, label: string): Promise<void> {
     try {
-        await submitPlanAdoption(adoption, message);
+        await sendPlanInput(target, message, label);
     } catch (error) {
         if (readActionErrorCodeV1(error) !== 'session_input_idempotency_conflict') throw error;
-        const { sessionId, localId, accountLifetime } = adoption;
+        const { sessionId, localId, accountLifetime } = target;
         const arrival = await readConflictingSessionMessageArrival({
             scope: accountLifetime.scope, sessionId, localId, message, requireDelivered: true, isCurrent: accountLifetime.isCurrent,
         }).catch(() => undefined);

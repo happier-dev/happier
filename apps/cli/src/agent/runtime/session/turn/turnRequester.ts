@@ -4,6 +4,7 @@ import { readSessionWorkStateV1FromMetadata } from '@happier-dev/protocol/sessio
 import { isFromAnotherPersonV1, sameActionRequestPersonV1, type ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { resolveSessionModeKind } from '@happier-dev/agents/sessionModes';
 
+import { hasWaitingSessionPlanOffer } from '@/agent/permissions/sessionPlanOfferState';
 import type { ApiSessionClient } from '@/api/session/sessionClient';
 import { nativePendingVerifiedPresentWriter, type UserMessage } from '@/api/types';
 import type { PermissionModeQueuedPrompt } from '@/agent/runtime/permissions/queuedPrompt';
@@ -11,7 +12,7 @@ import { isContinuationLocalId } from '@/daemon/connectedServices/continuation/c
 import { isWrittenByAnother, keepsItsSender, readRelayedSender, readTypedSender, type TypedSender } from '@/session/services/transcript/typedSender';
 
 type RequesterSession = Pick<ApiSessionClient, 'sessionId' | 'ownAccountId' | 'createdHere' | 'readLastTypedSender' | 'didOthersWrite'>
-  & Partial<Pick<ApiSessionClient, 'getServerIdentityId' | 'hasOwnerMetadataAuthority' | 'getMetadataSnapshot' | 'readSessionAccessGrants'>>;
+  & Partial<Pick<ApiSessionClient, 'getServerIdentityId' | 'hasOwnerMetadataAuthority' | 'getMetadataSnapshot' | 'getAgentStateSnapshot' | 'readSessionAccessGrants'>>;
 
 /**
  * Whose turn it is: the Session's own Account's, or another person's. A turn belongs to the person who sent its message or
@@ -132,7 +133,10 @@ export function createTurnRequester(openedSession: RequesterSession, onPersonInp
   };
   // Stored history still serves ordinary continuations. Only input admitted here can authorize a Goal turn.
   let hasLocallyAdmittedInput = false;
-  const isPlanning = () => resolveSessionModeKind(session.getMetadataSnapshot?.()) === 'plan';
+  const isPlanning = () => {
+    const metadata = session.getMetadataSnapshot?.();
+    return resolveSessionModeKind(metadata) === 'plan' || hasWaitingSessionPlanOffer(session.getAgentStateSnapshot?.(), metadata);
+  };
   const limit: TurnRequester['limit'] = (startedBy, goalSetterAccountId) => {
     if (goalSetterAccountId !== undefined) {
       if (!hasLocallyAdmittedInput || isPlanning()) return null;

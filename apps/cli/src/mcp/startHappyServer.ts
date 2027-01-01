@@ -88,6 +88,7 @@ export type HappyMcpSessionClient = {
     getCurrentWorkspaceWrites?(): RoleWorkspaceWritesV1 | undefined;
     applySessionPlanConfinement?: import('@/mcp/runtime/applyRunnerMcpSessionContext').RunnerMcpSessionContextAccessors['applySessionPlanConfinement'];
     prepareWorkspaceWritesPolicy?: import('@/mcp/runtime/applyRunnerMcpSessionContext').RunnerMcpSessionContextAccessors['prepareWorkspaceWritesPolicy'];
+    getAgentStateSnapshot?: import('@/api/session/sessionClient').ApiSessionClient['getAgentStateSnapshot'];
     sessionId: string;
     /** The Account this Session belongs to. */
     ownAccountId?: string | null;

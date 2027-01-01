@@ -8,7 +8,7 @@ import { useStoreWithEqualityFn } from 'zustand/traditional';
 import { retainAutomationCatalogDemand, retainAutomationRunHistoryDemand } from '../domains/automations/automationReadDemand';
 import { readDeferredWorkflowRunIds, retainWorkflowRunReadDemand } from '../domains/workflows/workflowRunReadDemand';
 import { areServerAccountScopesEqual } from '../domains/scope/serverAccountScope';
-import { isPendingOutboxProjectionVisible } from '../engine/pending/pendingOutboxProjectionIdentity';
+import { isPendingOutboxProjectionForIdentity, isPendingOutboxProjectionVisible } from '../engine/pending/pendingOutboxProjectionIdentity';
 import { readMachineField, type MachineFieldContent } from './machineFieldRead';
 import { subscribeMachineField, subscribeMachineFields, subscribeServerScopedMachineRecords, type ServerScopedMachineRecordTarget } from './machineFieldSubscription';
 import { useSetting, useLocalSetting } from './settingsReadHooks';
@@ -345,6 +345,19 @@ export function useSessionSelector<T>(id: string, serverId: string | null | unde
   const activeServerId = useActiveServerSnapshot(Boolean(normalizedServerId)).serverId;
   return useStorage((state) => select(selectHomeQualifiedSession(state, normalizedSessionId, serverId, activeServerId)),
     { sessions: normalizedSessionId ? [normalizedSessionId] : [] });
+}
+
+/** Project just the matching committed input from the loaded transcript's local-ID index. */
+export function useSessionCommittedInputText(sessionId: string, serverId: string | null | undefined, localId: string | undefined) {
+  const id = normalizeSessionId(sessionId);
+  const activeServerId = useActiveServerSnapshot(Boolean(localId && serverId)).serverId;
+  return useStorage(state => {
+    if (!localId || !selectHomeQualifiedSession(state, id, serverId, activeServerId)) return undefined;
+    const transcript = state.sessionMessages[id];
+    const messageId = transcript?.reducerState.localIds.get(localId);
+    const message = messageId ? transcript?.messagesById[messageId] : undefined;
+    return message?.kind === 'user-text' && !message.notDelivered ? message.text : undefined;
+  }, { sessions: localId ? [id] : [], sessionMessages: localId ? [id] : [] });
 }
 
 /** Select the census owner's accepted checkout; transcript and unrelated Project edits retain identity. */
@@ -3052,6 +3065,17 @@ export function useSessionVisibleReadSeq(
 
 function hasTerminalPrimaryTurnStatus(status: PrimaryTurnStatusV1 | null | undefined): boolean {
   return status === 'completed' || status === 'cancelled' || status === 'failed';
+}
+
+/** Read one Main-queue input from the captured Home and Account. */
+export function useSessionQueuedInputText(sessionId: string, scope: ServerAccountScope | undefined, localId: string | undefined) {
+  const id = normalizeSessionId(sessionId);
+  return useStorage(state => {
+    if (!scope || !localId) return undefined;
+    return state.sessionPending[id]?.messages.find(message =>
+      !message.recipient && isPendingOutboxProjectionForIdentity(message, { sessionId: id, localId, outboxScope: scope })
+      && (message.source === 'server_pending' || message.deliveryStatus === 'accepted'))?.text;
+  }, { sessionPending: scope && localId ? [id] : [] });
 }
 
 export function useSessionPendingMessages(

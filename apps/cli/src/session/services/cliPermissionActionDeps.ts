@@ -31,7 +31,7 @@ import { readSessionAgentState } from '../actions/cliActionDeps/sessionStateRead
 import type { InactiveSessionResumeResult } from './requestInactiveSessionResume';
 
 type ResolvedSessionTransport = Extract<Awaited<ReturnType<typeof resolveSessionTransportContext>>, Readonly<{ ok: true }>>;
-type PermissionActionDeps = Pick<ActionExecutorDeps, 'sessionPermissionRemoteAction' | 'sessionPermissionRespond' | 'sessionPermissionModeSet' | 'sessionNeedsYouRaise' | 'sessionUserActionAnswer'>;
+type PermissionActionDeps = Pick<ActionExecutorDeps, 'sessionPermissionRemoteAction' | 'sessionPermissionRespond' | 'sessionPermissionModeSet' | 'sessionPlanOffer' | 'sessionNeedsYouRaise' | 'sessionUserActionAnswer'>;
 
 
 function permissionRequestNotFoundResult(sessionId: string) {
@@ -516,6 +516,19 @@ export function createCliPermissionActionDeps(
         void (params.serverHttpBaseUrl ? runWithServerHttpBaseUrl(params.serverHttpBaseUrl, tell) : tell());
       }
       return { ok: true, sessionId: res.sessionId, permissionMode: parsed, updatedAt };
+    },
+    sessionPlanOffer: async ({ sessionId, input, context }) => {
+      if (sessionId !== params.sessionId || !params.invokeBoundSessionRpc || context.actionCaller?.kind !== 'session') {
+        return { ok: false, errorCode: 'plan_offer_author_forbidden' };
+      }
+      try {
+        const method = SESSION_RPC_METHODS.SESSION_PLAN_OFFER;
+        const origin = readSessionActionRpcOrigin(method, context);
+        return await params.invokeBoundSessionRpc(method, input, context.signal, origin);
+      } catch (error) {
+        const errorCode = readRpcErrorCode(error) ?? 'plan_offer_publication_failed';
+        return { ok: false, errorCode, errorMessage: error instanceof Error ? error.message : errorCode };
+      }
     },
     sessionNeedsYouRaise: async ({ sessionId, input, context, signal }) => {
       try {

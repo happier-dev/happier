@@ -26,14 +26,19 @@ export function changedPlanAnswer(toolName: string, plan: Readonly<Record<string
 }
 
 /** What the Agent reads after "Don't do this". On a bare refusal a real Claude told the person their plan was still waiting for approval. */
-export function declinedPlanAnswer(): string {
+export function declinedPlanAnswer(offer?: Readonly<{ summary: string; key: string }>): string {
     return `${DECLINED_PLAN_OPENING} This is their answer, not an error, and no work has started. `
-        + "Stop here: don't start the work, and don't offer this plan again unless they ask for it. If they want something else, they will write to you.";
+        + "Stop here: don't start the work, and don't offer this plan again unless they ask for it. If they want something else, they will write to you."
+        + (offer ? `\n\nRefused offer: ${offer.key}\nPlan: ${offer.summary}` : '');
+}
+
+export function isDeclinedPlanAnswer(text: string | undefined): boolean {
+    return text?.startsWith(DECLINED_PLAN_OPENING) ?? false;
 }
 
 /** Whether an answer's words were written for the Agent. The call's own row already says what the person answered. */
 export function isPlanAnswerForAgent(answer: string): boolean {
-    return answer.startsWith(DECLINED_PLAN_OPENING) || isChangedPlan(answer);
+    return isDeclinedPlanAnswer(answer) || isChangedPlan(answer);
 }
 
 /** Select the foreground plan from the Session's unanswered permissions. */

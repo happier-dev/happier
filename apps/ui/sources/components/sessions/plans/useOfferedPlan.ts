@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { PlanOutputV1Schema, type PlanOutputV1 } from '@happier-dev/protocol/messages/structured/planOutputV1';
 
@@ -9,7 +10,9 @@ import { readExitPlanInput } from './exitPlanApproval';
 import { normalizeToolNameForView } from '@/components/tools/normalization/policy/normalizeToolNameForView';
 import { nativePlanTaskSource, type PlanChangeSource } from './planChangeRoute';
 
-export type OfferedPlanVersion = Readonly<{ text: string; tasks: NonNullable<PlanOutputV1['tasks']>; milestones?: PlanOutputV1['milestones'] }>;
+export type OfferedPlanVersion = Readonly<{ text: string; tasks: NonNullable<PlanOutputV1['tasks']>; milestones?: PlanOutputV1['milestones'];
+    version: number | readonly [requestId: string, createdAt?: number | null];
+}>;
 type Read = Readonly<{ kind: 'reading' } | { kind: 'gone' } | { kind: 'read'; plan: OfferedPlanVersion; source: PlanChangeSource }>;
 
 const READING: Read = { kind: 'reading' };
@@ -23,16 +26,17 @@ type NativeOffer = Readonly<{
     sidechainId?: unknown;
 }>;
 type NativeOffers = Readonly<Record<string, NativeOffer>>;
+type SelectedNativeOffer = Readonly<{ requestId: string; offer: NativeOffer }>;
 
 function readNewestNativeOffer(id: string, pending?: NativeOffers | null, completed?: NativeOffers | null) {
     const requested = pending?.[id] ?? completed?.[id];
     const root = nativePlanTaskSource({ id, revisesPlanRequestId: requested?.revisesPlanRequestId });
-    let newest: NativeOffer | undefined;
+    let newest: SelectedNativeOffer | undefined;
     for (const offers of [pending, completed]) {
         for (const [requestId, offer] of Object.entries(offers ?? {})) {
             if (offer.sidechainId || normalizeToolNameForView(offer.tool) !== 'ExitPlanMode'
                 || nativePlanTaskSource({ id: requestId, revisesPlanRequestId: offer.revisesPlanRequestId }).id !== root.id) continue;
-            if (!newest || (offer.createdAt ?? 0) > (newest.createdAt ?? 0)) newest = offer;
+            if (!newest || (offer.createdAt ?? 0) > (newest.offer.createdAt ?? 0)) newest = { offer, requestId };
         }
     }
     return newest ?? null;
@@ -68,12 +72,12 @@ const SHARED_TRANSCRIPT = Symbol();
 /** The Agent's recorded offer in the Session or the Run that wrote the plan. */
 export function useOfferedPlan(sessionId: string, serverId: string | null | undefined, source: PlanChangeSource): Read {
     const native = source.kind === 'native_exit_plan';
-    const ownOffer = useSessionSelector<NativeOffer | typeof SHARED_TRANSCRIPT | null | undefined>(sessionId, serverId, session => {
+    const ownOffer = useSessionSelector<SelectedNativeOffer | typeof SHARED_TRANSCRIPT | null | undefined>(sessionId, serverId, useShallow(session => {
         if (!native || !session) return undefined;
         return session.agentState
             ? readNewestNativeOffer(source.id, session.agentState.requests, session.agentState.completedRequests)
             : SHARED_TRANSCRIPT;
-    });
+    }));
     const { messages, isLoaded } = useSessionMessages(sessionId, { enabled: ownOffer === SHARED_TRANSCRIPT, textUpdates: false });
     const offer = React.useMemo(() => {
         if (ownOffer !== SHARED_TRANSCRIPT) return ownOffer;
@@ -81,9 +85,10 @@ export function useOfferedPlan(sessionId: string, serverId: string | null | unde
     }, [isLoaded, messages, ownOffer, source.id]);
     const asked = React.useMemo((): Read => {
         if (offer === undefined) return READING;
-        const { plan, tasks, milestones } = readExitPlanInput(offer?.arguments);
-        return tasks ? { kind: 'read', plan: { text: plan ?? '', tasks, milestones },
-            source: nativePlanTaskSource({ id: source.id, revisesPlanRequestId: offer?.revisesPlanRequestId }) } : GONE;
+        const { plan, tasks, milestones } = readExitPlanInput(offer?.offer.arguments);
+        return offer && tasks ? { kind: 'read',
+            plan: { text: plan ?? '', tasks, milestones, version: [offer.requestId, offer.offer.createdAt] },
+            source: nativePlanTaskSource({ id: source.id, revisesPlanRequestId: offer.offer.revisesPlanRequestId }) } : GONE;
     }, [offer, source.id]);
     const [run, setRun] = React.useState<Readonly<{ id: string; read: Read }> | null>(null);
     React.useEffect(() => {
@@ -92,7 +97,7 @@ export function useOfferedPlan(sessionId: string, serverId: string | null | unde
         void readNewestRunPlan(sessionId, source.id, { serverId, signal: reading.signal }).then(plan => {
             if (reading.signal.aborted) return;
             setRun({ id: source.id, read: plan?.tasks?.length
-                ? { kind: 'read', source: { kind: 'plan_run', id: source.id }, plan: { text: plan.summary, tasks: plan.tasks, milestones: plan.milestones } } : GONE });
+                ? { kind: 'read', source: { kind: 'plan_run', id: source.id }, plan: { text: plan.summary, tasks: plan.tasks, milestones: plan.milestones, version: plan.generatedAtMs } } : GONE });
         });
         return () => reading.abort();
     }, [native, serverId, sessionId, source.id]);

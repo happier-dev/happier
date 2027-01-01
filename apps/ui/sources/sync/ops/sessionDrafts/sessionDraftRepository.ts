@@ -3,6 +3,7 @@ import { DiscussionLocalIdSchema, DiscussionMessageRefV1Schema } from '@happier-
 import { InternalTaskStartAdmissionV1Schema } from '@happier-dev/protocol/actions/internalTaskActions';
 import { ActionInvokeInputSchema } from '@happier-dev/protocol/actions/actionInvokeInput';
 import { RawIngressStructuredInputV1Schema } from '@happier-dev/protocol/runtime/input/structuredInputV1';
+import { PlanOutputV1Schema, type PlanOutputV1 } from '@happier-dev/protocol/messages/structured/planOutputV1';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
 import { z } from 'zod/mini';
@@ -278,6 +279,8 @@ export type SessionDraftLocalSupplement = Readonly<{
     newSessionLocalState?: NewSessionDraftLocalState;
     /** A selected guest comment belongs only to the drafting Account on this device. */
     discussionGuestPassOn?: DiscussionGuestPassOnSelection;
+    /** The edited result of this Run stays on this device. */
+    runPlan?: PlanOutputV1;
     /** Crash-stable identity for the retired singleton new-session draft adapter. */
     legacyNewSessionDraftV1?: true;
     /** Captured legacy existing-session text/value owners exactly once. */
@@ -1088,7 +1091,7 @@ function hasMeaningfulContent(
 ): boolean {
     const raw = isRecord(document) ? document : null;
     const targetKind = isRecord(raw?.target) ? raw.target.kind : null;
-    if (options?.localSupplement?.submittedComposers || options?.localSupplement?.undeliveredFirstMessage) return true;
+    if (options?.localSupplement?.submittedComposers || options?.localSupplement?.undeliveredFirstMessage || options?.localSupplement?.runPlan) return true;
     const value = (path: DraftFieldPathV1) => getSessionDraftDocumentFieldValue(document, path);
     if (targetKind === 'projectOpen') {
         return value({ kind: 'projectOpen', field: 'selection' }) !== null
@@ -1200,6 +1203,7 @@ function normalizeLocalSupplement(value: unknown, expectedAddress: SessionDraftA
         discussionGuestPassOn?: DiscussionGuestPassOnSelection;
         legacyNewSessionDraftV1?: true;
         legacyExistingSessionDraftV1?: true;
+        runPlan?: PlanOutputV1;
     } = {};
     if (expectedAddress.kind === 'discussion') {
         const selected = discussionGuestPassOnSelectionSchema.safeParse(candidate.discussionGuestPassOn);
@@ -1208,6 +1212,10 @@ function normalizeLocalSupplement(value: unknown, expectedAddress: SessionDraftA
     if (expectedAddress.kind === 'newSession') {
         const tried = botTemplateTryDraftSchema.safeParse(candidate.botTemplateTry);
         if (tried.success) normalized.botTemplateTry = tried.data;
+    }
+    if (expectedAddress.kind === 'run' && candidate.runPlan) {
+        const plan = PlanOutputV1Schema.safeParse(candidate.runPlan);
+        if (plan.success && plan.data.runRef.runId === expectedAddress.runId) normalized.runPlan = plan.data;
     }
     if (launchUserAttemptId) normalized.launchUserAttemptId = launchUserAttemptId;
     const submittedComposers = z.array(submittedComposerDraftSchema).safeParse(candidate.submittedComposers);
@@ -2302,6 +2310,41 @@ export class SessionDraftRepository {
                 && hasMeaningfulContent(existing.localRawDocument, params.address, { localSupplement: nextSupplement });
         this.writeReplica(params.scope, { ...existing, localSupplement: nextSupplement,
             ...(meaningfulContent ? { materialized: true, deleteWhenEmpty: false } : {}),
+        });
+    }
+
+    writeRunPlanDraft(params: Readonly<{
+        scope: SessionDraftRepositoryScope;
+        sessionId: string;
+        runId: string;
+        generatedAtMs: number;
+        plan: PlanOutputV1 | null;
+    }>): void {
+        const { scope, sessionId, runId, generatedAtMs, plan } = params;
+        const address = { kind: 'run' as const, sessionId, runId };
+        const replica = this.readReplica(scope, address);
+        const localSupplement = { ...replica?.localSupplement };
+        if (plan) {
+            localSupplement.runPlan = plan;
+        } else {
+            if (localSupplement.runPlan?.generatedAtMs !== generatedAtMs) return;
+            delete localSupplement.runPlan;
+            if (replica?.baseRevision === 'absent' && !replica.materialized && replica.status === 'clean'
+                && replica.pendingFieldMutations.length === 0 && Object.keys(localSupplement).length === 0) {
+                this.deleteReplica(scope, address);
+                return;
+            }
+        }
+        if (replica) {
+            this.writeReplica(scope, { ...replica, localSupplement });
+            return;
+        }
+        const now = this.now();
+        this.writeReplica(scope, {
+            address, baseRevision: 'absent', baseRawDocument: null,
+            localRawDocument: createEmptyDocument(address, this.randomUUID),
+            pendingFieldMutations: [], status: 'clean', conflict: null, documentRevision: 0,
+            createdAt: now, updatedAt: now, materialized: false, deleteWhenEmpty: false, localSupplement,
         });
     }
 
@@ -4700,6 +4743,7 @@ export const subscribeSessionDraft = singleton.subscribeSessionDraft.bind(single
 export const subscribeSessionDraftList = singleton.subscribeSessionDraftList.bind(singleton);
 export const writeExistingSessionDraft = singleton.writeExistingSessionDraft.bind(singleton);
 export const writeDiscussionGuestPassOn = singleton.writeDiscussionGuestPassOn.bind(singleton);
+export const writeRunPlanDraft = singleton.writeRunPlanDraft.bind(singleton);
 export const writeDiscussionSessionDraft = singleton.writeDiscussionSessionDraft.bind(singleton);
 export const writeNewSessionDraft = singleton.writeNewSessionDraft.bind(singleton);
 export const writeProjectOpenDraft = singleton.writeProjectOpenDraft.bind(singleton);

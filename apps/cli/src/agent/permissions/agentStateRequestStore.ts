@@ -1,3 +1,6 @@
+import { SESSION_PLAN_OFFER_META_KIND_V1 } from '@happier-dev/protocol/messages/structured/sessionPlanOfferV1';
+import type { WaitingSessionPlanOfferV1 } from '@happier-dev/protocol';
+import { formatSessionPlanOfferText } from './sessionPlanOfferState';
 import { readWorkspaceWriteRefusalReasonV1, type WorkspaceWriteRefusalReasonV1 } from '@happier-dev/protocol/sessions/permissions/v1';
 import { buildAgentRequestSemanticSummary } from '@happier-dev/protocol/activity/agentRequestSummary';
 import type { ExecutionRunTranscriptPublisher } from '@/agent/runtime/bridges/executionRun/executionRunTranscriptPublisher';
@@ -714,6 +717,56 @@ export class AgentStateRequestStore {
             ? params.getAgentDisplayName
             : (() => getSessionNotificationAgentDisplayName(() => this.session?.getMetadataSnapshot?.() ?? null));
         this.observeSessionArchive();
+    }
+
+    async publishSessionPlanOffer(next: WaitingSessionPlanOfferV1, signal?: AbortSignal): Promise<void> {
+        const target = this.target;
+        const previous = target.readState()?.waitingSessionPlanOfferV1;
+        await this.writeSessionPlanOfferRow(next, { signal });
+        await target.updateState(state => ({ ...state, waitingSessionPlanOfferV1: next }));
+        if (previous) {
+            const status = previous.offer.status;
+            const settled = status === 'started' || status === 'declined';
+            await this.writeSessionPlanOfferRow({
+                ...previous,
+                offer: { ...previous.offer, status: settled ? status : 'replaced', replacedByOfferId: next.offer.offerId },
+            });
+        }
+    }
+
+    async updateSessionPlanOffer(expected: WaitingSessionPlanOfferV1, next: WaitingSessionPlanOfferV1): Promise<boolean> {
+        const target = this.target;
+        const current = target.readState()?.waitingSessionPlanOfferV1?.offer;
+        if (current?.offerId !== expected.offer.offerId || current.status !== expected.offer.status) return false;
+
+        // The response claim serializes changes to this slot. Give the existing journal
+        // custody of the card revision before ending the wait it represents.
+        await this.writeSessionPlanOfferRow(next, { settlement: true });
+        await target.updateState(state => ({
+            ...state, waitingSessionPlanOfferV1: next,
+        }));
+        return true;
+    }
+
+    private async writeSessionPlanOfferRow(
+        record: WaitingSessionPlanOfferV1,
+        options: Readonly<{ signal?: AbortSignal; settlement?: true }> = {},
+    ): Promise<void> {
+        const { signal, settlement } = options;
+        const write = this.session?.enqueueAgentMessageCommitted;
+        if (!write) throw new Error('plan_offer_transcript_unavailable');
+        const { offer, createdAt } = record;
+        const committed = await write.call(this.session, 'happier', {
+            type: 'message', message: formatSessionPlanOfferText(offer),
+        }, {
+            localId: offer.offerId, createdAt,
+            ...((offer.status === 'waiting' && !settlement) || offer.status === 'continuing' ? {} : { updatedAt: Math.max(Date.now(), createdAt + 1) }),
+            provenance: { kind: 'non_dependent', source: 'external' },
+            meta: { happier: { kind: SESSION_PLAN_OFFER_META_KIND_V1, payload: offer } },
+            ...(signal ? { admission: { signal, requireDelivery: true } } : { awaitDelivery: true }),
+            ...(settlement ? { retainOnPersistenceFailure: false } : {}),
+        });
+        if (!committed.persisted || (!settlement && !committed.delivered)) throw new Error('plan_offer_transcript_unavailable');
     }
 
     updateSession(session: SessionLike): void {

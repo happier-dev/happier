@@ -36,14 +36,15 @@ type SourceTranscriptContext = Readonly<{
     session: Awaited<ReturnType<typeof readSessionSnapshotForAuthority>>['session'];
     mode: 'plain' | 'e2ee'; encryption: ReturnType<Encryption['getSessionEncryption']>;
 }>;
-export async function withSourceTranscript<TResult>(input: SourceTranscriptScope, operation: (context: SourceTranscriptContext) => Promise<TResult>): Promise<TResult> {
+export async function withSourceTranscript<TResult>(input: SourceTranscriptScope, operation: (context: SourceTranscriptContext) => Promise<TResult>, passive = false): Promise<TResult> {
     return runWithServerAccountScopeRequestGuard({ ...input, staleError: () => new Error('Composer submission retired') }, async guard =>
         runWithServerRequestAuthorityForServerAccountScope({ scope: input.scope,
             activeRequest: async () => { throw new Error('Source transcript requires captured Account authority'); },
         }, async authority => {
             guard.check();
             const { session } = await readSessionSnapshotForAuthority({ authority, sessionId: input.sessionId,
-                includeTurns: false, signal: guard.signal, isCurrent: guard.isCurrent });
+                includeTurns: false, signal: guard.signal, isCurrent: guard.isCurrent,
+                ...(passive ? { includeMetadataTupleMutationSnapshot: false, claimUnopenedStepSession: false } : {}) });
             guard.check();
             const encryption = authority.context.encryption?.getSessionEncryption(input.sessionId) ?? null;
             if (session.encryptionMode !== 'plain' && !encryption) throw new Error('Source transcript key unavailable');
@@ -66,6 +67,14 @@ export async function readSourceRow(context: SourceTranscriptContext, sessionId:
     guard.check();
     return { raw: opened?.content, receipt: row.data.inputAdmissionReceipt, messageRole: row.data.messageRole,
         message: row.data, acceptedDelivery: opened?.acceptedDelivery, wire };
+}
+
+export function readCommittedSessionInputText(input: SourceTranscriptScope & Readonly<{ localId: string }>) {
+    return withSourceTranscript(input, async context => {
+        const row = await readSourceRow(context, input.sessionId, input.localId);
+        if (row?.message.pendingOwnsTranscript || row?.message.notDelivered) return undefined;
+        return row?.raw?.role === 'user' && row.raw.content.type === 'text' ? row.raw.content.text : undefined;
+    }, true);
 }
 
 type AddressedInputReadScope = SourceTranscriptScope & Readonly<{
@@ -233,6 +242,24 @@ type SessionInputLookup = Pick<SourceTranscriptScope, 'scope' | 'sessionId'> & R
     isCurrent?: () => boolean;
 }>;
 
+/** Fresh Home check before a caller sends or takes work for the same input identity. */
+export function hasQueuedSessionInputAtHome(input: SessionInputLookup) {
+    return readSessionInputRowsAtHome(input, true).then(rows =>
+        rows.some(row => row.localId === input.localId && row.delivery?.status !== 'discarded'));
+}
+
+function readSessionInputRowsAtHome(input: SessionInputLookup, requireConfirmedAbsence?: boolean) {
+    return runWithServerAccountScopeRequestGuard({ ...input, staleError: () => new Error('Session input lookup retired') }, async guard =>
+        runWithServerRequestAuthorityForServerAccountScope({ scope: input.scope,
+            activeRequest: async () => { throw new Error('Session input lookup requires captured Account authority'); },
+        }, async authority => {
+            guard.check();
+            return readRetainedSessionInputRows(
+                authority, guard, input.sessionId, input.recipient, requireConfirmedAbsence,
+            );
+        }));
+}
+
 /** Check Pending first because an input can move from there to the transcript. */
 export function hasSessionInputAtHome(
     input: SessionInputLookup & { requireConfirmedAbsence: true },
@@ -243,16 +270,7 @@ export function hasSessionInputAtHome(
 export async function hasSessionInputAtHome(
     input: SessionInputLookup & { requireConfirmedAbsence?: boolean },
 ): Promise<boolean | 'pending'> {
-    const waiting = await runWithServerAccountScopeRequestGuard({ ...input, staleError: () => new Error('Session input lookup retired') }, async guard =>
-        runWithServerRequestAuthorityForServerAccountScope({ scope: input.scope,
-            activeRequest: async () => { throw new Error('Session input lookup requires captured Account authority'); },
-        }, async authority => {
-            guard.check();
-            const pending = await readRetainedSessionInputRows(
-                authority, guard, input.sessionId, input.recipient, input.requireConfirmedAbsence,
-            );
-            return pending.some(row => row.localId === input.localId);
-        }));
+    const waiting = (await readSessionInputRowsAtHome(input, input.requireConfirmedAbsence)).some(row => row.localId === input.localId);
     if (waiting) return input.requireConfirmedAbsence ? 'pending' : true;
     return await hasSessionMessageAtHome({
         scope: input.scope,

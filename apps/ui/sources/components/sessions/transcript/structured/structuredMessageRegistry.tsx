@@ -19,6 +19,8 @@ import { VoiceAgentTurnV1Schema } from '@happier-dev/protocol/messages/structure
 import { ConversationTurnV1Schema } from '@happier-dev/protocol/messages/structured/conversationTurnOriginV1';
 import { ReviewFindingsMessageCard, projectReviewFindingsFindText } from '@/components/sessions/reviews/messages/ReviewFindingsMessageCard';
 import { ReviewFollowUpMessageCard, projectReviewFollowUpFindText } from '@/components/sessions/reviews/messages/ReviewFollowUpMessageCard';
+import { SESSION_PLAN_OFFER_META_KIND_V1, SessionPlanOfferV1Schema } from '@happier-dev/protocol/messages/structured/sessionPlanOfferV1';
+import { SessionPlanOfferMessageCard } from '@/components/sessions/plans/messages/SessionPlanOfferMessageCard';
 import { PlanOutputMessageCard, projectPlanOutputFindText } from '@/components/sessions/plans/messages/PlanOutputMessageCard';
 import { DelegateOutputMessageCard, projectDelegateOutputFindText } from '@/components/sessions/delegations/messages/DelegateOutputMessageCard';
 import type { Message } from "@happier-dev/session-core/messages";
@@ -48,6 +50,7 @@ export type StructuredMessageKind =
     | 'review_findings.v2'
     | 'review_follow_up.v1'
     | 'plan_output.v1'
+    | typeof SESSION_PLAN_OFFER_META_KIND_V1
     | 'delegate_output.v1'
     | 'execution_run_completion.v1'
     | typeof WORKER_UPDATE_META_KIND_V1
@@ -202,6 +205,15 @@ const structuredMessageRegistryEntries: readonly (StructuredMessageRegistryEntry
         ...STRUCTURED_TOOL_RESULT_CARDS.reviewFollowUp,
         render: (payload) => <ReviewFollowUpMessageCard payload={payload} />,
         projectFindText: (payload) => projectReviewFollowUpFindText(payload),
+    },
+    {
+        kind: SESSION_PLAN_OFFER_META_KIND_V1,
+        schema: SessionPlanOfferV1Schema,
+        render: (offer, params) => params.message.kind === 'agent-text' ? (
+            <SessionPlanOfferMessageCard offer={offer} sessionId={params.sessionId} serverId={params.serverId}
+                canSendMessages={params.interaction.canSendMessages === true} />
+        ) : null,
+        projectFindText: (offer, params) => params.message.kind === 'agent-text' ? projectPlanOutputFindText(offer.plan, { complete: true }) : null,
     },
     {
         ...STRUCTURED_TOOL_RESULT_CARDS.planOutput,

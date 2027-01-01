@@ -53,6 +53,9 @@ export type PlanTaskSaveState =
 export const canSavePlanTasks = (state: PlanTaskSaveState) =>
     state.kind === 'unsaved' || state.kind === 'absent' || state.kind === 'refused';
 
+/** An older or deleted job can be copied to a new one. */
+export const canCopyPlanTasks = (state: PlanTaskSaveState) => state.kind === 'changed' || state.kind === 'deleted';
+
 /** The Tasks part first needs an answer from the person, so Start waits. */
 export const planTasksHoldStart = (state: PlanTaskSaveState) =>
     state.kind === 'unsure' || state.kind === 'checking' || state.kind === 'changed' || state.kind === 'deleted';

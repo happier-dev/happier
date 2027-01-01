@@ -50,7 +50,7 @@ type SendAnswer = () => Promise<'waiting' | void>;
 export type NativePlanRequest = Readonly<{ id: string; turnId?: string; createdAt?: number | null; requestCreatedAt?: number | null; createdAtIsTranscriptOnly?: true; revisesPlanRequestId?: string }>;
 
 export type ExitPlanApproval = Readonly<{
-    start: (send: SendAnswer) => Promise<boolean>;
+    start: (send: SendAnswer, pressedTasks?: readonly PlanOutputTaskV1[]) => Promise<boolean>;
     /** Saving the Tasks the plan proposes. Absent when it proposes none. */
     taskSave: ReturnType<typeof usePlanTaskSave> | null;
     taskTitles: readonly string[];
@@ -123,8 +123,8 @@ export function useExitPlanApproval(
     const taskLinks = useNativePlanTaskLinks(taskSave.account, occurrence,
         completion ? { status: completion.status, occurrence: settledOccurrence } : null);
     const { start, state } = usePlanStart(offerKey);
-    const answer = (send: SendAnswer, approving: boolean) => start(async () => {
-        const prepared = approving && tasks ? await taskSave.prepareStart() : null;
+    const answer = (send: SendAnswer, approving: boolean, pressedTasks?: readonly PlanOutputTaskV1[]) => start(async () => {
+        const prepared = approving && tasks ? await taskSave.prepareStart(undefined, pressedTasks) : null;
         if (approving && tasks && !prepared) return 'not_released';
         let outcome: Awaited<ReturnType<SendAnswer>>;
         try {
@@ -142,7 +142,7 @@ export function useExitPlanApproval(
         return outcome === 'waiting' ? 'queued_native_answer' : approving ? 'native_answer' : 'revision_requested';
     });
     return {
-        start: send => answer(send, true),
+        start: (send, pressedTasks) => answer(send, true, pressedTasks),
         taskSave: tasks ? taskSave : null,
         taskTitles,
         taskStartApproved: Boolean(tasks && (state.status === 'started' || taskLinks.approved)),

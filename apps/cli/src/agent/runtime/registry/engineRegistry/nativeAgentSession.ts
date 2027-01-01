@@ -4175,14 +4175,15 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
             const appliesNativePlanLive = areSameAgentRoutingIdentity(identity.agentId, 'claude');
             const runnerSession: RunnerMcpSessionWithContext<typeof hostRuntimeParams.session> = hostRuntimeParams.session;
             applyRunnerMcpSessionContext(hostRuntimeParams.session, {
-                async applySessionPlanConfinement(modeId) {
+                async applySessionPlanConfinement(modeId, prepareContinuation = true) {
                     if (signal.aborted || !identity.isCurrent()) return false;
                     if (!appliesNativePlanLive && !appliesNativePlanOnNextTurn) return false;
-                    const continuation = appliesNativePlanOnNextTurn ? runnerSession.prepareSessionPlanContinuation?.() : undefined;
-                    if (appliesNativePlanOnNextTurn && !continuation) return false;
+                    const needsContinuation = prepareContinuation && appliesNativePlanOnNextTurn;
+                    const continuation = needsContinuation ? runnerSession.prepareSessionPlanContinuation?.() : undefined;
+                    if (needsContinuation && !continuation) return false;
                     const outcome = await operations.updateSessionRuntimeConfig({ modeId });
                     if (outcome?.status !== 'applied' || signal.aborted || !identity.isCurrent()) return false;
-                    return continuation ?? true;
+                    return continuation ?? (appliesNativePlanLive ? true : 'next_turn');
                 },
             });
             const enqueueSessionTurnMutation = hostRuntimeParams.session.enqueueSessionTurnMutation?.bind(hostRuntimeParams.session);

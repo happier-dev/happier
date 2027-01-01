@@ -7536,6 +7536,15 @@ export {
   type PlanOutputSectionV1,
   type PlanOutputMilestoneV1,
 } from './messages/structured/planOutputV1.js';
+export {
+  SessionPlanOfferInputV1Schema,
+  SessionPlanOfferOutputV1Schema,
+  SessionPlanOfferV1Schema,
+  WaitingSessionPlanOfferV1Schema,
+  type SessionPlanOfferInputV1,
+  type SessionPlanOfferV1,
+  type WaitingSessionPlanOfferV1,
+} from './messages/structured/sessionPlanOfferV1.js';
 
 export {
   DelegateOutputV1Schema,

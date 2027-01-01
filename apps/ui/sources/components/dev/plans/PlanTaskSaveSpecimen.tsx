@@ -58,7 +58,6 @@ export function PlanTaskSaveSpecimen(props: Readonly<{ scene: string | null }>) 
                                 options: [],
                                 state: { kind: 'waiting' },
                                 primary: 'start',
-                                startSaves: false,
                                 startHeld: planTasksHoldStart(state),
                                 onStart: noop,
                                 ...(saves ? { onSave: noop } : {}),

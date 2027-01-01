@@ -26,7 +26,7 @@ import { readSessionOwnTitle } from '@/utils/sessions/sessionUtils';
 import { createFrontDoorActionExecute, requireActionSuccess } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { recordSessionWorkEvent } from '@/sync/ops/sessions/sessionWorkEvents';
 
-import { canSavePlanTasks, type PlanTaskSaveState, type PlanVersionChange } from './planTaskSaveState';
+import { canCopyPlanTasks, canSavePlanTasks, type PlanTaskSaveState, type PlanVersionChange } from './planTaskSaveState';
 import { takePlanTasks, taskFailure } from './planTaskTakes';
 import { buildPlanChangeRoute } from './planChangeRoute';
 import { projectPlanVersionPicture } from './planVersionPicture';
@@ -39,6 +39,7 @@ type OfferedPlan = Readonly<Omit<PlanInput, 'compare' | 'copy' | 'joins' | 'revi
     visible: boolean;
     /** The plan was answered. Another card or device may have saved its Tasks just before. */
     answered?: boolean;
+    begunTaskIds?: ReadonlySet<string>;
     /** A Work save selects from its pressed offer using the current Task list. */
     selectTasksBeforeSave?: (list: ListedTasks) => readonly PlanInput['tasks'][number][];
 }>;
@@ -146,7 +147,7 @@ type Offer = {
 };
 
 /** Presents the bound Account's Task-owner answers for the offer currently on the card. */
-export function usePlanTaskSave({ sessionId, serverId, source: { kind, id }, title, milestones, tasks, visible, answered, selectTasksBeforeSave }: OfferedPlan) {
+export function usePlanTaskSave({ sessionId, serverId, source: { kind, id }, title, milestones, tasks, visible, answered, begunTaskIds, selectTasksBeforeSave }: OfferedPlan) {
     const home = serverId ?? resolveServerIdForSessionIdFromLocalCache(sessionId);
     const { binding, executeCaptured, executeValue, isCurrent, ready, resolution } = useMountedActionExecution(home);
     const scope = resolution.kind === 'bound' ? resolution.scope : null;
@@ -267,6 +268,7 @@ export function usePlanTaskSave({ sessionId, serverId, source: { kind, id }, tit
 
     const run = React.useCallback((
         operation: Exclude<Operation, 'lookup'>, shownChange?: PlanVersionChange, pressedAccount?: ServerAccountScopeLifetime,
+        pressedTasks?: Readonly<PlanInput['tasks']>, ownsSession?: boolean,
     ): Promise<SavedPlanTasks | null> => {
         const selectTasks = operation === 'save' ? selectTasksBeforeSave : undefined;
         // The press can outlive the view while the Run owner answers. An updated offer still supersedes this view.
@@ -284,7 +286,7 @@ export function usePlanTaskSave({ sessionId, serverId, source: { kind, id }, tit
         let plan: PlanInput;
         if (operation === 'revise') {
             if (state.kind !== 'changed' || !shownChange || state.change !== shownChange || review === undefined) return Promise.resolve(null);
-            plan = { ...makePlan(), revision: { review, remove: shownChange.gone.map(({ id }) => id) } };
+            plan = { ...makePlan(), ...(pressedTasks ? { tasks: [...pressedTasks] } : {}), revision: { review, remove: shownChange.gone.map(({ id }) => id) } };
         } else if (operation === 'compare') {
             if (state.kind !== 'unsaved' && (state.kind !== 'changed' || state.change)) return Promise.resolve(null);
             plan = { ...makePlan(), compare: true };
@@ -293,16 +295,18 @@ export function usePlanTaskSave({ sessionId, serverId, source: { kind, id }, tit
             // Recover the exact input of the unconfirmed write, including a copy or revision.
             plan = offer.lastWrite ?? makePlan();
         } else if (operation === 'copy') {
-            if (state.kind !== 'changed' && state.kind !== 'deleted') return Promise.resolve(null);
+            if (!canCopyPlanTasks(state)) return Promise.resolve(null);
             plan = makePlan(true);
+            if (pressedTasks) plan = { ...plan, tasks: [...pressedTasks] };
         } else {
             if (!canSavePlanTasks(state)) return Promise.resolve(null);
-            plan = offer.lastWrite ?? makePlan();
+            plan = pressedTasks ? { ...makePlan(), tasks: [...pressedTasks] } : offer.lastWrite ?? makePlan();
         }
 
         const comparing = operation === 'compare';
         const reading = comparing || operation === 'check';
-        if (!reading && !selectTasks) offer.lastWrite = plan;
+        const bindBegunTasks = !reading && begunTaskIds?.size && plan !== offer.lastWrite;
+        if (!reading && !selectTasks && !bindBegunTasks) offer.lastWrite = plan;
         const inFlight: Presentation = comparing
             ? { state: { kind: 'changed', look: 'reading' }, openTaskId: prior.openTaskId }
             : { state: { kind: reading ? 'checking' : 'saving' } };
@@ -323,6 +327,14 @@ export function usePlanTaskSave({ sessionId, serverId, source: { kind, id }, tit
                 } catch {
                     return { state: { kind: 'refused', reason: 'task_content_unavailable' } };
                 }
+            }
+            if (bindBegunTasks) {
+                const owned = ownsSession ?? await resolveSessionOwnedByViewer(sessionId, account);
+                if (owned === null) return { state: { kind: 'refused', reason: 'task_scope_mismatch' } };
+                if (owned) plan = { ...plan, tasks: plan.tasks.map(task => begunTaskIds.has(task.id)
+                    ? { ...task, work: { state: 'working', attempt: { sessionId } } }
+                    : task) };
+                offer.lastWrite = plan;
             }
             const reply = await ask(plan, reading, pressedAccount);
             const review = comparing || operation === 'revise'
@@ -354,7 +366,7 @@ export function usePlanTaskSave({ sessionId, serverId, source: { kind, id }, tit
         }).finally(() => { offer.pending = undefined; });
         offer.pending = pending;
         return pending;
-    }, [binding, offer, isCurrent, hasPlan, publish, ask, makePlan, readReview, executeValue, selectTasksBeforeSave]);
+    }, [binding, offer, isCurrent, hasPlan, publish, ask, makePlan, readReview, executeValue, selectTasksBeforeSave, begunTaskIds, sessionId]);
 
     const markTakeUnconfirmed = React.useCallback((check: () => Promise<boolean>) => {
         if (active.current !== offer || !isCurrent()) return;
@@ -362,15 +374,21 @@ export function usePlanTaskSave({ sessionId, serverId, source: { kind, id }, tit
         publish(UNSURE);
     }, [isCurrent, offer, publish]);
 
-    const prepareStart = React.useCallback(async (pressedAccount?: ServerAccountScopeLifetime) => {
+    const prepareStart = React.useCallback(async (
+        pressedAccount?: ServerAccountScopeLifetime, pressedTasks?: Readonly<PlanInput['tasks']>,
+    ) => {
         if (!binding) return null;
         const account = pressedAccount ?? readServerAccountScopeOwnerLifetime(binding);
-        const saved = await run('save', undefined, pressedAccount);
+        const admitsBegun = begunTaskIds?.size ? await resolveSessionOwnedByViewer(sessionId, account) : undefined;
+        if (admitsBegun === null) throw taskFailure('task_scope_mismatch');
+        const saved = await run('save', undefined, pressedAccount, pressedTasks, admitsBegun);
         if (!saved) return null;
-        const owned = await resolveSessionOwnedByViewer(sessionId, account);
+        const owned = admitsBegun ?? await resolveSessionOwnedByViewer(sessionId, account);
         if (owned === null) throw taskFailure('task_scope_mismatch');
         // A recipient keeps the Tasks in their own list without handing their ids to this agent.
         if (!owned) return { forAgent: null, account, release: undefined };
+        const remaining = begunTaskIds ? saved.tasks.filter(task => !begunTaskIds.has(task.planTaskId)) : saved.tasks;
+        if (!remaining.length) return { forAgent: saved, account, release: undefined };
         const read = createFrontDoorActionExecute();
         const signal = new AbortController();
         const retirement = account.onRetire(() => signal.abort());
@@ -384,12 +402,12 @@ export function usePlanTaskSave({ sessionId, serverId, source: { kind, id }, tit
                     : await executeCaptured(account, action, input, { confirmed: true, retainEffectResult: true });
                 requireActionSuccess(result);
                 return result.result;
-            }, sessionId, { kind, id }, saved.tasks.map(({ taskId }) => taskId), markTakeUnconfirmed);
+            }, sessionId, { kind, id }, remaining.map(({ taskId }) => taskId), markTakeUnconfirmed);
             return taken && { ...taken, forAgent: saved, account };
         } finally {
             retirement.dispose();
         }
-    }, [binding, run, sessionId, executeCaptured, kind, id, markTakeUnconfirmed]);
+    }, [binding, run, sessionId, executeCaptured, kind, id, begunTaskIds, markTakeUnconfirmed]);
 
     // Task pages show the App's own Account; a plan on another Home has none to open here.
     const appScope = useActiveServerAccountScope();
@@ -406,15 +424,19 @@ export function usePlanTaskSave({ sessionId, serverId, source: { kind, id }, tit
         account: binding ? readServerAccountScopeOwnerLifetime(binding) : null,
         /** The Account is bound, so a save can be sent. */
         ready,
+        draftAddress: JSON.stringify([sessionId, kind, id]),
         prepareStart,
         openHref,
         taskHref,
         /** Its own page says what a new version does to the saved job. */
-        changeHref: state.kind === 'changed' && kind !== 'session_work' ? buildPlanChangeRoute({ sessionId, serverId: home, source: { kind, id } }) : null,
-        save: React.useCallback((pressedAccount?: ServerAccountScopeLifetime) => run('save', undefined, pressedAccount), [run]),
+        changeHref: state.kind === 'changed' && (kind === 'plan_run' || kind === 'native_exit_plan') ? buildPlanChangeRoute({ sessionId, serverId: home, source: { kind, id } }) : null,
+        save: React.useCallback((pressedAccount?: ServerAccountScopeLifetime, pressedTasks?: Readonly<PlanInput['tasks']>) =>
+            run('save', undefined, pressedAccount, pressedTasks), [run]),
         check: React.useCallback(() => run('check'), [run]),
-        saveAsNew: React.useCallback((pressedAccount?: ServerAccountScopeLifetime) => run('copy', undefined, pressedAccount), [run]),
+        saveAsNew: React.useCallback((pressedAccount?: ServerAccountScopeLifetime, pressedTasks?: Readonly<PlanInput['tasks']>) =>
+            run('copy', undefined, pressedAccount, pressedTasks), [run]),
         compare: React.useCallback(async () => { await run('compare'); }, [run]),
-        useNewVersion: React.useCallback(() => run('revise', shownChange), [run, shownChange]),
+        useNewVersion: React.useCallback((pressedTasks?: Readonly<PlanInput['tasks']>) =>
+            run('revise', shownChange, undefined, pressedTasks), [run, shownChange]),
     };
 }

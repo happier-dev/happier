@@ -7,7 +7,7 @@ import { PlanCard } from '@/components/sessions/plans/PlanCard';
 import { PlanTaskSave } from '@/components/sessions/plans/PlanTaskSave';
 import type { PlanCardContent, PlanCardModel, PlanCardState } from '@/components/sessions/plans/planCardModel';
 
-export const PLAN_CARD_SCENES = ['waiting', 'askMe', 'savesOnStart', 'saveUnsure', 'oneText', 'small', 'overtaken', 'notSent', 'started', 'closed', 'attention', 'readOnly'] as const;
+export const PLAN_CARD_SCENES = ['waiting', 'askMe', 'saveUnsure', 'oneText', 'small', 'overtaken', 'notSent', 'started', 'closed', 'attention', 'readOnly'] as const;
 export type PlanCardScene = typeof PLAN_CARD_SCENES[number];
 
 const SALE: PlanCardContent = {
@@ -47,7 +47,6 @@ function modelFor(scene: PlanCardScene, edited: PlanCardContent | null, onEdit: 
         ],
         state,
         primary: scene === 'askMe' ? 'save' : 'start',
-        startSaves: scene === 'savesOnStart' || scene === 'saveUnsure',
         startHeld: scene === 'saveUnsure',
         onStart: noop,
         ...(structured && scene !== 'saveUnsure' ? { onSave: noop } : {}),

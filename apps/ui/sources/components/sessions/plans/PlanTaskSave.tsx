@@ -9,7 +9,7 @@ import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 import { PlanCardRule } from './PlanCardRule';
-import type { PlanTaskSaveState } from './planTaskSaveState';
+import { canCopyPlanTasks, type PlanTaskSaveState } from './planTaskSaveState';
 
 type Line = Readonly<{ icon: IconName; title: string; detail?: string }>;
 
@@ -68,7 +68,7 @@ export function PlanTaskSave(props: Readonly<{
         ? <RoundButton testID={`${testID}-check`} size="small" display="secondary" title={t('session.planOutput.checkSave')} action={async () => props.onCheck?.()} /> : null;
     const compare = state.kind === 'changed' && props.onCompare
         ? <RoundButton testID={`${testID}-compare`} size="small" display="secondary" loading={comparing} disabled={comparing} title={t('session.planOutput.seeChanges')} onPress={props.onCompare} /> : null;
-    const saveAsNew = !comparing && (state.kind === 'changed' || state.kind === 'deleted') && props.onSaveAsNew
+    const saveAsNew = !comparing && canCopyPlanTasks(state) && props.onSaveAsNew
         ? <RoundButton testID={`${testID}-new`} size="small" display="secondary" title={t('session.planOutput.saveAsNewTasks')} action={async () => props.onSaveAsNew?.()} /> : null;
     const open = (state.kind === 'saved' || state.kind === 'changed') && props.onOpen
         ? <RoundButton testID={`${testID}-open`} size="small" display="secondary" title={t('session.planOutput.openSavedTasks')} onPress={props.onOpen} /> : null;

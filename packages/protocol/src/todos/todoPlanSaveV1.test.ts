@@ -570,6 +570,21 @@ describe('Saving a proposed plan', () => {
     },
   );
 
+  it('keeps the offered Agent on the saved Task and reopens it without changing plan identity', async () => {
+    const home = planHome();
+    const agent = { kind: 'backend', backendId: 'codex' } as const;
+    const authored = plan('choice');
+    const draft = authored.map(task => task.id === 'choice-review' ? { ...task, agent } : task);
+    const { tasks } = await home.saved(draft);
+    const build = tasks.find(task => task.planTaskId === 'choice-build');
+    const review = tasks.find(task => task.planTaskId === 'choice-review');
+    expect(review && home.todo(review.taskId)).toMatchObject({
+      blockedBy: [build?.taskId], planWorker: { baseFromTaskId: build?.taskId, agent },
+    });
+    expect((await home.saved(authored)).tasks).toEqual(tasks);
+    expect(review?.agent).toEqual(agent);
+  });
+
   it('keeps what people did with the Tasks when the plan is saved again', async () => {
     const home = planHome();
     const { jobTaskId, tasks } = await home.saved(plan('a'));

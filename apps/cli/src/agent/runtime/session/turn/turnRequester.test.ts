@@ -34,6 +34,7 @@ function openSession(readLastTypedSender: () => Promise<StoredSender | null> = a
   const state = createPermissionModeQueueState({ session, agentTargetKey: 'agent:happier.agent.codex/codex', initialPermissionMode: 'default' });
   const send = (localId: string, message: Partial<UserMessage>) => receive!({ role: 'user', localId, content: { type: 'text', text: localId }, ...message } as UserMessage);
   return { stored,
+    updateAgentState: session.updateAgentState,
     chooseMode: (modeId: string | null, updatedAt: number) => session.updateMetadata(metadata =>
       applyAcpSessionModeIntentSessionMetadata(metadata, { v: 1, modeId, updatedAt })),
     typed: (accountId: string, localId: string) => send(localId, { actionRequestAttributionV1: askedBy(accountId, localId), meta: {},
@@ -111,6 +112,28 @@ it('holds a Goal continuation through a typed answer and lets separately admitte
   expect.soft(session.goesOnFor(undefined, 'owner')).toBeNull();
   expect(session.goesOnFor(askedBy('guest', 'already-admitted'))).toEqual({ person: askedBy('guest', 'already-admitted') });
   await session.chooseMode(null, 2);
+  expect(session.goesOnFor(undefined, 'owner')).toEqual({ person: undefined });
+});
+
+it('waits for the plan card before continuing a Goal even after the owner types', async () => {
+  const session = openSession();
+  session.typedInTerminal('typed-turn');
+  expect(session.goesOnFor(undefined, 'owner')).toEqual({ person: undefined });
+
+  await session.updateAgentState(current => ({
+    ...current,
+    waitingSessionPlanOfferV1: {
+      offer: { offerId: 'offer-1', mode: 'wait', plan: { summary: 'Plan', sections: [] }, held: false, status: 'waiting' },
+      responseTarget: { sourceTurnId: 'offer-turn' },
+      createdAt: 1,
+    },
+  }));
+  session.typed('owner', 'yes, go');
+  expect.soft(session.goesOnFor(undefined, 'owner')).toBeNull();
+  const admitted = askedBy('guest', 'already-admitted');
+  expect(session.goesOnFor(admitted)).toEqual({ person: admitted });
+
+  await session.updateAgentState(current => ({ ...current, waitingSessionPlanOfferV1: undefined }));
   expect(session.goesOnFor(undefined, 'owner')).toEqual({ person: undefined });
 });
 

@@ -77,6 +77,10 @@ type WorkMapItemProps<TNode extends HappierWorkMapNode> = Readonly<{
     height: number;
     /** Kept free at the card's end for the line the graph draws there. */
     footHeight?: number;
+    /** How many lines of the name the card has room for. */
+    labelLines?: number;
+    /** It stands on the page itself, with a control's edge and low shadow, not on a canvas. */
+    raised?: boolean;
     expanded: boolean | undefined;
     tabIndex: -1 | 0;
     /** Around the card, over its own edge. */
@@ -160,7 +164,7 @@ function WorkMapItemView<TNode extends HappierWorkMapNode>(props: Omit<WorkMapIt
   // On the spine the quiet fact is a card's one small second line (lab `.wc-node .s`), never a second heading.
   const belowRole = 'mapDetailCompact';
   const editingLabel = props.labelEditor !== undefined;
-  const labelLines = node.labelLines ?? (graph === undefined ? undefined : 2);
+  const labelLines = node.labelLines ?? (graph === undefined ? undefined : graph.labelLines ?? 2);
   const onNodeKeyDown = props.onNodeKeyDown;
   const ordinal = presentation.ordinal === undefined ? null : (
     <Text testID={`${testIDPrefix}-node-${node.nodeId}-label-ordinal`} role={graph === undefined && !compact ? 'mapOrdinal' : role}
@@ -172,8 +176,10 @@ function WorkMapItemView<TNode extends HappierWorkMapNode>(props: Omit<WorkMapIt
         props.rowStyle ?? null,
         wrapRow ? styles.rowWrap : null,
         props.keepsControlsRoom ? styles.cardWithControls : null,
+        graph?.raised ? { borderColor: theme.palette.controlBorder, ...theme.palette.segmentThumbLift } : null,
         appearance === 'card' ? cardToneSurface(tone, theme.colors, props.detailBelow === true) : null,
         presentation.muted ? styles.cardMuted : null,
+        presentation.inset ? { borderColor: 'transparent', backgroundColor: theme.colors.inset } : null,
         selected ? appearance === 'card' ? selectedCardRing({ ...theme.colors, surface: surfaceColor }, tone) : styles.rowSelected : null,
         pressed && !disabled && !editingLabel ? styles.rowPressed : null,
         graph === undefined ? null : {

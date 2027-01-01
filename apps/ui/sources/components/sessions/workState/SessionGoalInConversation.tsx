@@ -51,7 +51,7 @@ export const SessionGoalOpeningLine = React.memo(function SessionGoalOpeningLine
     if (!title) return null;
     return (
         <View testID="transcript-session-goal" style={styles.opening}>
-            <Icon name="target" size={ICON_SIZE.sm} color={theme.colors.text.secondary} style={styles.openingIcon} />
+            <Icon name="crosshair" size={ICON_SIZE.sm} color={theme.colors.text.secondary} style={styles.openingIcon} />
             <Text style={styles.openingWords}>{title}</Text>
         </View>
     );

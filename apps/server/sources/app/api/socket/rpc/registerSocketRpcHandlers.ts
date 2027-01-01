@@ -2120,6 +2120,13 @@ export function registerSocketRpcHandlers(params: Readonly<{
                     callback?.(buildForbiddenRpcResponse());
                     return;
                 }
+                const isPlanOfferResponse = sessionAuthorization.method === SESSION_RPC_METHODS.SESSION_PLAN_OFFER_RESPOND_V1;
+                if (isPlanOfferResponse && (!isPresentUserLiveApprovalOriginCaller(params.socket)
+                    || requestAuthentication.authority !== 'present_user' || viewer || params.ephemeralRunnerAdmission
+                    || verifiedExternalAction || rawExternalActionExecution !== undefined || sessionActionOrigin)) {
+                    callback?.(buildForbiddenRpcResponse());
+                    return;
+                }
                 const sessionId = sessionAuthorization.routeToSessionOwnerDaemon
                     ? (separatorIndex > 0 ? method.slice(0, separatorIndex) : null)
                     : sessionAuthorization.serverMintedContext === "session.read"
@@ -2323,13 +2330,18 @@ export function registerSocketRpcHandlers(params: Readonly<{
                         ...(sessionAuthorization.authority === "sessionOwner"
                             || sessionAuthorization.method === SESSION_RPC_METHODS.EXECUTION_RUN_START
                                 && sessionWriteTargetUserId === actorAccountId
-                            || (sessionAuthorization.forwardSessionOwner
+                            || (sessionAuthorization.forwardSessionOwner || isPlanOfferResponse
                                 || sessionAuthorization.method === SESSION_RPC_METHODS.EXECUTION_RUN_SEND
                                 || sessionAuthorization.method === SESSION_RPC_METHODS.SESSION_MODEL_TRANSITION
                                 || isAttachedRunObservationSessionRpc(sessionAuthorization.method))
                                 && decision.access.level === 'owner'
                             ? { authority: "sessionOwner" as const } : {}),
+                        ...(isPlanOfferResponse && decision.access.level !== 'owner' && decision.access.capabilities.approveRuntimePermissions
+                            ? { approveRuntimePermissions: true as const } : {}),
                     };
+                if (isPlanOfferResponse && authorization.kind === 'session.write') {
+                    actingAccountId = actorAccountId;
+                }
                 if (authorization.kind === 'session.write' && sessionAuthorization.method === SESSION_RPC_METHODS.SESSION_GOAL_SET_CONDITIONS
                     && presentGoalAnswerCaller()) actingAccountId = sessionActionRequesterAccountId;
                 if (authorization.kind === 'session.write' && (sharedRunStart && attachedWorkAdmission

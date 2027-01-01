@@ -1,4 +1,5 @@
 import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
+import type { WaitingSessionPlanOfferV1 } from '@happier-dev/protocol/messages/structured/sessionPlanOfferV1';
 import type { NativePendingPresentWriter } from '@happier-dev/agent-session-host/runtimeTurnOperations';
 import { MachineInstallationXWingKeySignatureV1Schema, MachineInstallationXWingPublicKeySchema } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
 import { MachineInstallationStoredBindingSchema } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
@@ -882,6 +883,7 @@ export type Metadata = Readonly<Partial<RuntimeDescriptorMetadataCarrier>> & Rea
 export type InFlightSteerUnavailableReason = 'backend_unsupported' | 'unsafe_window' | 'turn_settling' | 'user_terminal_draft';
 
 export type AgentState = {
+  waitingSessionPlanOfferV1?: WaitingSessionPlanOfferV1
   activeTurnPermissionV1?: Readonly<{
     turnId: string
     permissionMode: import('@happier-dev/protocol/runtime/permissionIntentV1').AgentPermissionIntentV1

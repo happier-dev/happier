@@ -3,12 +3,13 @@ import { requirePluginBindingCaller } from '../pluginPermissions.js';
 import type { ActionSurfaceBindingContext, PreNormalizedActionSpec } from '../definition.js';
 import { lazyZodSchema } from '../../../lazyZodSchema.js';
 import { SessionTargetV1Schema, withSessionTargetFanoutResultV1 } from '../../sessionTargetV1.js';
+import { SessionPlanOfferInputV1Schema, SessionPlanOfferOutputV1Schema } from '../../../messages/structured/sessionPlanOfferV1.js';
 import { SessionAnswerConsentOutcomeV1Schema, type SessionAnswerConsentOutcomeV1, SessionNeedsYouRaiseInputV1Schema, SessionNeedsYouRaiseOutputV1Schema, SessionQuestionHandoverMessageV1Schema } from '../../../sessions/permissions/questionV1.js';
 import { PendingNativeAnswerLocalIdV1Schema } from '../../../sessions/pending/pendingRequestedActionV1.js';
 import { z } from '../../../zodRuntimePolicy.js';
 import { NativePermissionChoiceAnswerV1Schema, SessionPermissionRespondActionDecisionV1Schema, SessionPermissionRespondPayloadV1Schema, SessionQuestionHandoverChangeV1Schema, SessionQuestionRequestCreatedAtSchema, type SessionUserActionDispositionV1 } from '../../../sessions/permissions/respondRpcParamsV1.js';
 import { SESSION_CONNECTED_SERVICE_AUTH_OPTIONS_SOURCE_ID, SessionConnectedServiceAuthSwitchRoutingSchema, SessionConnectedServiceAuthSwitchSuccessSchema } from '../../../connect/sessionConnectedServiceAuthSwitch.js';
-import { SESSION_CONFIG_OPTION_SET_ACTION_ID_V1, SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1, SESSION_TARGET_PRIMARY_SET_ACTION_ID_V1 } from '../../actionIds.js';
+import { SESSION_PLAN_OFFER_ACTION_ID_V1, SESSION_CONFIG_OPTION_SET_ACTION_ID_V1, SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1, SESSION_TARGET_PRIMARY_SET_ACTION_ID_V1 } from '../../actionIds.js';
 import { SESSION_CONFIG_OPTION_IDS_SOURCE_ID, SESSION_CONFIG_OPTION_VALUES_SOURCE_ID, SessionConfigOptionRequestSchema, SessionConfigOptionWriteReceiptSchema } from '../../../sessions/control/sessionConfigOptionV1.js';
 import { SessionPermissionRemoteGrantRevokeInputV1Schema, SessionPermissionRemoteGrantRevokeOutputV1Schema, SessionPermissionRemoteGrantsListInputV1Schema, SessionPermissionRemoteGrantsListOutputV1Schema, SessionPermissionRemotePendingListInputV1Schema, SessionPermissionRemotePendingListOutputV1Schema, SessionPermissionRemoteRespondInputV1Schema, SessionPermissionRemoteRespondOutputV1Schema, SessionUserActionRemoteAnswerInputV1Schema, SessionUserActionRemoteAnswerOutputV1Schema } from '../../../sessions/permissions/v1.js';
 import { VoiceTrackedTargetsActionResultV1Schema } from '../../../sessions/follow/voiceTrackedTargetsCompatibilityV1.js';
@@ -584,6 +585,24 @@ function createSessionInteractionActionSpecs() {
     },
     outputSchema: SessionPermissionRemoteGrantRevokeOutputV1Schema,
     inputSchema: SessionPermissionRemoteGrantRevokeInputV1Schema,
+  } satisfies PreNormalizedActionSpec,
+  {
+    id: SESSION_PLAN_OFFER_ACTION_ID_V1, approval: { result: 'none' },
+    title: 'Offer a plan',
+    description: 'Show or update the plan in your own Session. Use wait when the person or setting asks you to wait. Use continue for very large work when you can go ahead with parts that are right either way. List begun parts with their titles and the plan Task IDs where applicable. Publishing creates no Tasks.',
+    sideEffectClass: 'write', changesAccount: false,
+    executionPlacement: 'session', agentMachineReach: 'outside',
+    safety: 'safe', placements: [],
+    toolExposure: { agent: 'direct', mcp: 'direct' },
+    bindings: { mcpToolName: 'session_plan_offer', rpcMethod: SESSION_PLAN_OFFER_ACTION_ID_V1 },
+    surfaces: { ui: false, voice: false, agent: true, mcp: false, cli: false, rpc: false },
+    inputHints: { fields: [
+      { path: 'mode', title: 'Mode', widget: 'select', options: [{ value: 'wait', label: 'Wait' }, { value: 'continue', label: 'Continue' }] },
+      { path: 'plan', title: 'Plan', widget: 'json' },
+      { path: 'begunParts', title: 'Begun parts', widget: 'json' },
+    ] },
+    inputSchema: SessionPlanOfferInputV1Schema,
+    outputSchema: SessionPlanOfferOutputV1Schema,
   } satisfies PreNormalizedActionSpec,
   {
     id: 'session.needs_you.raise', approval: { result: 'optional', flow: 'deferred' },

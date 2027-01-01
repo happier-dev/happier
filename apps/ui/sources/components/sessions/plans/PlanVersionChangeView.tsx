@@ -17,7 +17,7 @@ import type { PlanVersionChange, PlanVersionPhase } from './planTaskSaveState';
 const SHOWN = 5;
 const MARK_PX = 16;
 
-type Task = Readonly<{ id: string; title: string }>;
+type Task = Readonly<{ id: string; title: string; agent?: React.ReactNode }>;
 
 function groupOf({ key, title, tasks }: PlanVersionPhase, several: boolean): PiecePictureGroup {
     // What falls away is drawn, but no longer counts.
@@ -37,6 +37,7 @@ function groupOf({ key, title, tasks }: PlanVersionPhase, several: boolean): Pie
 export function PlanVersionChangeView(props: Readonly<{
     change: PlanVersionChange;
     onOpenTask: (taskId: string) => void;
+    renderNewTaskAgent: (taskId: string) => React.ReactNode;
     testID: string;
 }>) {
     const styles = stylesheet;
@@ -54,7 +55,7 @@ export function PlanVersionChangeView(props: Readonly<{
     const open = React.useCallback((key: string) => { if (tasks.get(key)?.state !== 'new') onOpenTask(key); }, [onOpenTask, tasks]);
     const phases = new Set(change.added.map(task => task.phase));
     const [only] = phases;
-    const added = [...change.addedPhases.map((title, index) => ({ id: `phase-${index}`, title: t('session.planOutput.versionPhase', { name: title }) })), ...change.added];
+    const added = [...change.addedPhases.map((title, index) => ({ id: `phase-${index}`, title: t('session.planOutput.versionPhase', { name: title }) })), ...change.added.map(task => ({ ...task, agent: props.renderNewTaskAgent(task.id) }))];
     return (
         <View testID={testID} style={styles.page}>
             <Unchanged change={change} testID={`${testID}-note`} />
@@ -113,9 +114,9 @@ function Part(props: Readonly<{
             </View>
             <View style={styles.names}>
                 {props.note ? <Text style={styles.quiet}>{props.note}</Text> : null}
-                {tasks.map(({ id, title }) => onOpen
+                {tasks.map(({ id, title, agent }) => onOpen
                     ? <HappierPressable key={id} accessibilityRole="link" onPress={() => onOpen(id)} style={styles.line}>{name(title)}</HappierPressable>
-                    : <View key={id} style={styles.line}>{name(title)}</View>)}
+                    : <View key={id} style={styles.line}>{name(title)}{agent}</View>)}
                 {more > 0 ? (
                     <HappierPressable testID={`${props.testID}-more`} accessibilityRole="button" expanded={false} onPress={() => setAll(true)} style={styles.line}>
                         <Text style={styles.quiet}>{t('session.planOutput.versionMore', { count: more })}</Text>

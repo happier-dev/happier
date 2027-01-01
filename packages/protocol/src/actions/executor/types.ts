@@ -55,6 +55,7 @@ import type { MemoryWindowRequestV1 } from '../../memory/memoryWindow.js';
 import type { SessionModelMutationExpectedV1 } from '../../sessions/control/modelTransitionV1.js';
 import type { SessionGoalSetRequestV1 } from '../../sessions/work/state/sessionWorkStateRpc.js';
 import type { SessionTasksSetInputV1 } from '../../sessions/work/state/sessionWorkStateV1.js';
+import type { SessionPlanOfferInputV1 } from '../../messages/structured/sessionPlanOfferV1.js';
 import type { SessionNeedsYouRaiseInputV1 } from '../../sessions/permissions/questionV1.js';
 import type { SessionMessageExplicitReplyV1, SessionMessageReplyAccountMutationV1 } from '../../sessions/messages/sessionMessageReplyV1.js';
 import type { DiscussionReplyReturnV1 } from '../../workflows/workflowDiscussionPublicationV1.js';
@@ -3802,6 +3803,11 @@ export type ActionExecutorDeps = Readonly<{
     signal?: AbortSignal;
   }>) => Promise<unknown>;
   sessionPermissionRemoteAction?: (args: SessionPermissionRemoteActionArgs) => Promise<unknown>;
+  sessionPlanOffer?: (args: Readonly<{
+    sessionId: string;
+    input: SessionPlanOfferInputV1;
+    context: ActionExecutorContext;
+  }>) => Promise<unknown>;
   sessionNeedsYouRaise?: (args: Readonly<{
     sessionId: string;
     input: SessionNeedsYouRaiseInputV1;

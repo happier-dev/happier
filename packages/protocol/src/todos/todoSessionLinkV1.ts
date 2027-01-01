@@ -1,4 +1,5 @@
 import type { readInitiatingActionCallerV1 } from '../actions/invocationAuthority.js';
+import { PlanStepAgentV1Schema } from '../messages/structured/planOutputV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
@@ -206,6 +207,7 @@ const TodoItemBodyV1Schema = lazyZodSchema(() => z.strictObject({
   runLink: z.optional(z.strictObject({ sessionId: z.string().check(z.minLength(1)), runId: z.string().check(z.minLength(1)) })),
   report: z.optional(z.string()), branch: z.optional(z.string().check(z.minLength(1))), results: z.optional(asProtocolZod(taskResults)),
   planWorker: z.optional(z.strictObject({
+    agent: z.optional(PlanStepAgentV1Schema),
     baseFromTaskId: z.optional(z.string().check(z.minLength(1))),
   })),
   /** On the root of a saved plan: which offer it came from, and a digest of the work as the agent wrote it. */

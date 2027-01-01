@@ -35,6 +35,7 @@ import { SleepingComputerNotice } from '@/components/tools/shell/permissions/Sle
 import { buildSessionPermissionChoiceActionAnswer, isRefusingPermissionChoice, resolveSessionPermissionChoices, selectPrimaryPermissionChoice, type SessionPermissionChoice } from '@/sync/ops/sessionPermissionChoices';
 import { PlanCard } from '@/components/sessions/plans/PlanCard';
 import type { PlanCardContent, PlanCardModel, PlanCardState } from '@/components/sessions/plans/planCardModel';
+import { usePlanStepAgentDraft } from '@/components/sessions/plans/usePlanStepAgents';
 import { usePlanCardContext } from '@/components/sessions/plans/usePlanCardContext';
 import { getErrorMessage } from '@/utils/errors/getErrorMessage';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
@@ -49,6 +50,8 @@ function resolvePlan(tool: ToolViewProps['tool']) {
     const input = readExitPlanInput(tool.input);
     return { ...input, plan: input.plan ?? t('tools.exitPlanMode.planMissing') };
 }
+
+const nativeTaskStepId = (taskId: string) => `task-${taskId}`;
 
 export const projectExitPlanDisplayText: ToolDisplayTextProjector = (tool) => {
     const { plan, tasks, checks, watchOut } = resolvePlan(tool);
@@ -160,6 +163,12 @@ function useNativePlanCardModel({ tool, sessionId, messageId, interaction, execu
         ? { id: permissionRequestId, turnId: tool.permission?.turnId ?? turnId,
             createdAt: tool.permission?.requestCreatedAt ?? requestCreatedAt } : null, isRunning);
     const canInteract = approval !== null && approval.state.status !== 'overtaken' && approval.state.status !== 'started' && !approval.taskStartApproved && answersHere && isRunning && !isResponded && !waitingAnswer && sessionId === source.sessionId && canApprovePermissions && activeRequest !== null && (!permissionStatus || permissionStatus === 'pending');
+    const taskSave = approval?.taskSave ?? null;
+    const stepAgents = usePlanStepAgentDraft({
+        tasks: tasks ?? undefined, taskSave, serverId: source.serverId, editable: Boolean(canInteract),
+        version: approval ? [approval.occurrence.id, occurrenceFacts.requestCreatedAt] : undefined, stepIdOf: nativeTaskStepId,
+    });
+    const { draftTasks } = stepAgents;
     const answersHeld = source.useAnswersHeld?.(Boolean(canInteract) && executionRun === undefined) === true;
     const currentRequest = React.useRef(activeRequest);
     currentRequest.current = canInteract ? activeRequest : null;
@@ -211,13 +220,13 @@ function useNativePlanCardModel({ tool, sessionId, messageId, interaction, execu
                 setIsResponded(outcome !== 'waiting');
                 return outcome;
             };
-            await approval.start(start);
+            await approval.start(start, draftTasks);
         } catch (error) {
             console.error('Failed to approve plan:', error);
         } finally {
             setIsApproving(false);
         }
-    }, [actions, source, sessionId, canInteract, hasLivePlanRequest, isApproving, isRejecting, turnId, requestCreatedAt, approval, occurrenceFacts, offered]);
+    }, [actions, source, sessionId, canInteract, hasLivePlanRequest, isApproving, isRejecting, turnId, requestCreatedAt, approval, occurrenceFacts, offered, draftTasks]);
 
     const handleApproveOptions = React.useCallback(() => {
         if (!canInteract || isApproving || isRejecting || !hasLivePlanRequest()) return;
@@ -364,14 +373,17 @@ function useNativePlanCardModel({ tool, sessionId, messageId, interaction, execu
 
     const content: PlanCardContent = {
         text: plan,
-        steps: (tasks ?? []).map(task => ({ id: `task-${task.id}`, title: task.title, detail: task.details, howTested: task.howTested ?? '' })),
+        steps: stepAgents.decorate((tasks ?? []).map(task => ({
+            id: nativeTaskStepId(task.id), title: task.title, detail: task.details, howTested: task.howTested ?? '',
+            blockedBy: task.blockedBy?.map(nativeTaskStepId),
+        }))),
         checks: checks.map((check, index) => ({ id: `check-${index}`, name: check.name, measure: check.measure })),
         groups: [],
         watchOut,
     };
     const edit = (next: PlanCardContent) => {
         const { changes: _hostFact, ...original } = readRecord(tool.input);
-        const originalTasks = new Map((tasks ?? []).map(task => [`task-${task.id}`, task]));
+        const originalTasks = new Map((tasks ?? []).map(task => [nativeTaskStepId(task.id), task]));
         const originalChecks = new Map(checks.map((check, index) => [`check-${index}`, check]));
         const nextTasks = next.steps.map(step => {
             const task = originalTasks.get(step.id);
@@ -390,7 +402,6 @@ function useNativePlanCardModel({ tool, sessionId, messageId, interaction, execu
     };
     const context = usePlanCardContext(source.kind === 'app' ? source.sessionId : null, source.serverId, Boolean(canInteract));
     const attempt = approval?.state;
-    const taskSave = approval?.taskSave ?? null;
     const overtaken = attempt?.status === 'overtaken';
     const notSentWords = attempt?.status === 'not_sent' ? getErrorMessage(attempt.error) : '';
     const showAnswer = isResponded || tool.state === 'completed';
@@ -426,19 +437,21 @@ function useNativePlanCardModel({ tool, sessionId, messageId, interaction, execu
         offerKey: approval?.offerKey, primaryAnswerRef, completion,
         folded: state.kind === 'started' || state.kind === 'closed',
         model: {
-            ...context, content, state, primary: 'start', startSaves: Boolean(taskSave && taskSave.state.kind !== 'saved'), startHeld: approval?.startHeld, answersHeld,
+            ...context, content, state, renderStepAgentPicker: stepAgents.renderPicker, primary: 'start', startHeld: approval?.startHeld, answersHeld,
             taskSaveNews: Boolean(taskSave && taskSave.state.kind !== 'unsaved'),
             onStart: hasDecision && (offered === null || offered.start) ? () => handleApprove() : undefined,
             onDecline: hasDecision && (offered === null || offered.decline) ? handleReject : undefined,
             // A plan that isn't here whole can't be sent back as the whole changed plan.
             onEdit: hasDecision && takesChanges && incomplete === undefined ? edit : undefined,
             onSave: hasDecision && taskSave && canSavePlanTasks(taskSave.state) ? () => {
-                if (hasLivePlanRequest()) void taskSave.save();
+                if (hasLivePlanRequest()) void taskSave.save(undefined, draftTasks);
             } : undefined,
         },
         // Tasks that were never saved don't come from a plan that was replaced.
         tasks: taskSave && tasks && (!overtaken || taskSave.state.kind === 'saved')
-            ? <OfferedPlanTasks save={taskSave} titles={tasks.map(task => task.title)} fromEarlierPlan={overtaken && state.kind !== 'started'} /> : null,
+            ? <OfferedPlanTasks save={taskSave} titles={tasks.map(task => task.title)} fromEarlierPlan={overtaken && state.kind !== 'started'} onSaveAsNew={async () => {
+                await taskSave.saveAsNew(undefined, draftTasks);
+            }} /> : null,
         saved: hasDecision ? savedPlanTasks(taskSave) : undefined,
         settlementNotice: approval?.retryTaskLinks ? <PlanTasksNotSent {...approval.retryTaskLinks} /> : null,
         supplement: <>

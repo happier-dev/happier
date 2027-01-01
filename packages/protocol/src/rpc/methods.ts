@@ -634,6 +634,7 @@ export const RPC_METHODS = {
 
 export const SESSION_RPC_METHODS = {
   SESSION_COMPACT: 'session-compact',
+  SESSION_PLAN_OFFER: 'session.plan.offer',
   SESSION_NEEDS_YOU_RAISE: 'session.needs_you.raise',
   /** Lossless structured-answer wire alias retained for supported 0.2 clients. */
   SESSION_STRUCTURED_QUESTION_RESPOND_V1: 'session.structuredQuestion.respond.v1',
@@ -661,6 +662,7 @@ export const SESSION_RPC_METHODS = {
   SESSION_PENDING_MESSAGE_COMPOSER_ADMISSION_ABANDONED_V1: 'session.pendingMessage.composerAdmission.abandoned.v1',
   SESSION_WORK_STATE_GET: 'session.workState.get',
   SESSION_CLOUD_TRANSCRIPT_OBSERVE_V1: 'session.cloudTranscript.observe.v1',
+  SESSION_PLAN_OFFER_RESPOND_V1: 'session.planOffer.respond.v1',
   SESSION_GOAL_GET: 'session.goal.get',
   SESSION_GOAL_SET: 'session.goal.set',
   SESSION_GOAL_SET_IF_CURRENT: 'session.goal.setIfCurrent',

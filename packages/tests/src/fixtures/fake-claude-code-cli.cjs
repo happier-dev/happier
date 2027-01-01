@@ -340,8 +340,8 @@ function readSubmittedPromptText(msg) {
   return parts.length > 0 ? parts.join('') : null;
 }
 
-// Stdin lines in arrival order, except control_responses to this CLI's own control_requests, which settle
-// the waiting request immediately (the real CLI blocks a turn on its hook callbacks while reading stdin).
+// Process live mode changes, queued interrupts, and hook replies while a turn is waiting.
+// Keep the remaining stdin lines in arrival order.
 function createSdkStdinReader(consumeControlRequest) {
   const rl = readline.createInterface({ input: process.stdin });
   const pendingControlResponses = new Map();
@@ -351,7 +351,7 @@ function createSdkStdinReader(consumeControlRequest) {
   rl.on('line', (line) => {
     try {
       const parsed = JSON.parse(String(line || '').trim());
-      if (parsed?.type === 'control_request' && consumeControlRequest(parsed.request)) return;
+      if (parsed?.type === 'control_request' && consumeControlRequest(parsed)) return;
       const requestId = parsed?.type === 'control_response' ? parsed.response?.request_id : null;
       const pending = typeof requestId === 'string' ? pendingControlResponses.get(requestId) : undefined;
       if (pending) {
@@ -396,7 +396,12 @@ function createSdkStdinReader(consumeControlRequest) {
 
 async function runSdkStreamUntilEof() {
   let interruptPoolContinuation;
-  const stdinReader = createSdkStdinReader(request => {
+  const stdinReader = createSdkStdinReader(msg => {
+    if (msg.request?.subtype === 'set_permission_mode') {
+      handleSdkControlRequest(msg);
+      return true;
+    }
+    const request = msg.request;
     if (!interruptPoolContinuation || request?.subtype !== 'interrupt' || request.cancel_queued !== true) return false;
     interruptPoolContinuation();
     return true;
@@ -766,6 +771,28 @@ async function runSdkStreamUntilEof() {
     emitSdk(createResultSuccess());
   }
 
+  function handleSdkControlRequest(msg) {
+    const requestId = typeof msg.request_id === 'string' ? msg.request_id : null;
+    safeAppendJsonl(logPath, {
+      type: 'sdk_stdin',
+      invocationId,
+      ts: Date.now(),
+      messageType: msg?.type ?? null,
+      controlSubtype: msg?.request?.subtype ?? null,
+      requestId,
+      hasUserText: false,
+    });
+    if (msg.request?.subtype === 'initialize') {
+      const matchers = Array.isArray(msg.request?.hooks?.UserPromptSubmit) ? msg.request.hooks.UserPromptSubmit : [];
+      userPromptSubmitCallbackIds = matchers.flatMap((matcher) => (
+        Array.isArray(matcher?.hookCallbackIds) ? matcher.hookCallbackIds.filter((id) => typeof id === 'string') : []
+      ));
+    }
+    if (requestId) {
+      emitSdk(createControlResponse(requestId));
+    }
+  }
+
   for await (const line of stdinReader.lines()) {
     const trimmed = String(line || '').trim();
     if (!trimmed) continue;
@@ -776,27 +803,8 @@ async function runSdkStreamUntilEof() {
       continue;
     }
 
-    // Respond to Agent SDK control requests (initialize, set_permission_mode, etc).
-    if (msg && typeof msg === 'object' && msg.type === 'control_request') {
-      const requestId = typeof msg.request_id === 'string' ? msg.request_id : null;
-      safeAppendJsonl(logPath, {
-        type: 'sdk_stdin',
-        invocationId,
-        ts: Date.now(),
-        messageType: msg?.type ?? null,
-        controlSubtype: msg?.request?.subtype ?? null,
-        requestId,
-        hasUserText: false,
-      });
-      if (msg.request?.subtype === 'initialize') {
-        const matchers = Array.isArray(msg.request?.hooks?.UserPromptSubmit) ? msg.request.hooks.UserPromptSubmit : [];
-        userPromptSubmitCallbackIds = matchers.flatMap((matcher) => (
-          Array.isArray(matcher?.hookCallbackIds) ? matcher.hookCallbackIds.filter((id) => typeof id === 'string') : []
-        ));
-      }
-      if (requestId) {
-        emitSdk(createControlResponse(requestId));
-      }
+    if (msg?.type === 'control_request') {
+      handleSdkControlRequest(msg);
       continue;
     }
 

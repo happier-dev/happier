@@ -24,11 +24,14 @@ import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerS
 import { t } from '@/text';
 import { safeRouterBack } from '@/utils/navigation/safeRouterBack';
 import type { PlanChangeSource } from './planChangeRoute';
+import { PlanSteps } from './PlanCard';
+import { readPlanStepAgent } from './planStepPresentation';
 import { PlanTaskSave } from './PlanTaskSave';
-import type { PlanVersionChange } from './planTaskSaveState';
+import { canCopyPlanTasks, type PlanVersionChange } from './planTaskSaveState';
 import { PlanVersionChangeView } from './PlanVersionChangeView';
 import { useOfferedPlan, type OfferedPlanVersion } from './useOfferedPlan';
 import { usePlanCardContext } from './usePlanCardContext';
+import { planTaskStepId, usePlanStepAgentDraft } from './usePlanStepAgents';
 import { usePlanTaskSave } from './usePlanTaskSave';
 
 /** Below this window width the two answers stand in the page's foot. */
@@ -60,6 +63,15 @@ function PlanChange({ sessionId, serverId, source, plan }: PlanChangePageProps &
     const save = usePlanTaskSave({ sessionId, serverId, source, tasks: plan.tasks, milestones: plan.milestones, visible: true });
     const { state, compare, openHref, taskHref, useNewVersion: changeJob } = save;
     const { lead } = usePlanCardContext(sessionId, serverId, false);
+    const stepAgents = usePlanStepAgentDraft({ tasks: plan.tasks, taskSave: save, serverId, editable: save.ready, version: plan.version });
+    const steps = stepAgents.decorate(plan.tasks.map(({ id, title }) => ({ id: planTaskStepId(id), title })));
+    const byId = new Map(steps.map(step => [step.id, step]));
+    const renderNewTaskAgent = (taskId: string) => {
+        const step = byId.get(planTaskStepId(taskId));
+        if (!step) return null;
+        const { label, mark } = readPlanStepAgent(step, lead?.mark);
+        return label ? stepAgents.renderPicker?.(step.id, label, mark) ?? <Text style={styles.words}>{label}</Text> : null;
+    };
 
     // The page is the comparison, also when it is opened again from its address.
     const unread = state.kind === 'changed' && !state.change && !state.look;
@@ -91,20 +103,23 @@ function PlanChange({ sessionId, serverId, source, plan }: PlanChangePageProps &
             </View> : undefined}
             answers={change ? [
                 <RoundButton key="leave" testID="plan-change-leave" size="small" display="secondary" disabled={using} title={t('session.planOutput.leaveAsIs')} onPress={leave} />,
-                <RoundButton key="use" testID="plan-change-use" size="small" loading={using} disabled={using} title={t('session.planOutput.useNewPlan')} action={async () => { await changeJob(); }} />,
+                <RoundButton key="use" testID="plan-change-use" size="small" loading={using} disabled={using} title={t('session.planOutput.useNewPlan')} action={async () => { await changeJob(stepAgents.draftTasks); }} />,
             ] : undefined}
         >
-            {change ? <PlanVersionChangeView change={change} onOpenTask={openTask} testID="plan-change" />
+            {change ? <PlanVersionChangeView change={change} onOpenTask={openTask} renderNewTaskAgent={renderNewTaskAgent} testID="plan-change" />
                 : state.kind === 'unsaved' && save.known ? <View style={styles.unread}>
                     <Text style={styles.words}>{t('session.planOutput.changesUnavailable')}</Text>
                     <RoundButton testID="plan-change-again" size="small" display="secondary" title={t('common.retry')} action={compare} />
                 </View>
                 : state.kind === 'unsaved' || (state.kind === 'changed' && state.look !== 'failed') || used ? <ActivitySpinner size="small" color={theme.colors.text.secondary} />
-                : <PlanTaskSave flat state={state} count={plan.tasks.length} testID="plan-change-state"
-                    onOpen={openHref ? () => router.push(openHref as never) : undefined}
-                    onCheck={async () => { await save.check(); }}
-                    onSaveAsNew={async () => { await save.saveAsNew(); }}
-                    onCompare={() => void compare()} />}
+                : <>
+                    {canCopyPlanTasks(state) ? <PlanSteps steps={steps} leadMark={lead?.mark} renderAgentPicker={stepAgents.renderPicker} /> : null}
+                    <PlanTaskSave flat state={state} count={plan.tasks.length} testID="plan-change-state"
+                        onOpen={openHref ? () => router.push(openHref as never) : undefined}
+                        onCheck={async () => { await save.check(); }}
+                        onSaveAsNew={async () => { await save.saveAsNew(undefined, stepAgents.draftTasks); }}
+                        onCompare={() => void compare()} />
+                </>}
         </PlanChangeFrame>
     );
 }

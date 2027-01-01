@@ -124,7 +124,7 @@ describe('fake Claude CLI fixture', () => {
     } finally { await rm(dir, { recursive: true, force: true }); }
   });
 
-  it('shows a Session MCP refusal in the Claude SDK stream and saved transcript', async () => {
+  it('updates permission mode without waiting for a Session MCP tool and records its refusal', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'happier-fake-claude-mcp-refusal-'));
     try {
       const fixture = await createIsolatedFakeClaudeControlShim({
@@ -148,15 +148,24 @@ describe('fake Claude CLI fixture', () => {
       const tool = { id: 'start-service', name: 'action_execute', arguments: { actionId: 'localServices.launcher.start' } };
       const input = JSON.stringify({ type: 'user', message: { role: 'user', content: JSON.stringify(tool) } });
       const mcpConfig = JSON.stringify({ mcpServers: { happier: { command: process.execPath, args: [relay] } } });
+      // A host tool can await a mode change before answering its MCP caller.
+      const modeRequest = JSON.stringify({ type: 'control_request', request_id: 'enter-plan',
+        request: { subtype: 'set_permission_mode', mode: 'plan' } });
       const run = spawnSync(process.execPath, [fixture.executablePath, '--input-format', 'stream-json',
         '--output-format', 'stream-json', '--mcp-config', mcpConfig], {
-        cwd: dir, env: process.env, input: `${input}\n`, encoding: 'utf8',
+        cwd: dir, env: process.env, input: `${input}\n${modeRequest}\n`, encoding: 'utf8',
       });
       expect(run.status, run.stderr).toBe(0);
+      const stdout = parseJsonLines(run.stdout);
+      expect(stdout.filter(row => row.type === 'control_response' || row.type === 'assistant' || row.type === 'result')).toEqual([
+        expect.objectContaining({ type: 'control_response', response: { subtype: 'success', request_id: 'enter-plan' } }),
+        expect.objectContaining({ type: 'assistant' }),
+        expect.objectContaining({ type: 'result', subtype: 'success' }),
+      ]);
       expect(parseJsonLines(await readFile(fixture.logPath, 'utf8'))).toContainEqual(expect.objectContaining({
         type: 'session_mcp_tool_outcome', commandId: tool.id, result: refusal,
       }));
-      const conversation = parseJsonLines(run.stdout).filter(row => row.type === 'assistant' || row.type === 'user');
+      const conversation = stdout.filter(row => row.type === 'assistant' || row.type === 'user');
       const toolUse = conversation.find(row => row.type === 'assistant')?.message.content[0];
       expect(toolUse).toMatchObject({
         type: 'tool_use', id: expect.any(String), name: 'mcp__happier__action_execute', input: tool.arguments,

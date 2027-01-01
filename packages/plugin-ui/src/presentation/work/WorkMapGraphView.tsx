@@ -11,7 +11,7 @@ import { useHappierPrecisePointer } from '../interaction/precisePointer.js';
 import type { HappierFocusable, HappierGestureResponderEvent, HappierLayoutChangeEvent } from '../portableTypes.js';
 import { createMapSelection, type MapSelection } from './mapSelection.js';
 import type { HappierWorkMapNode } from './workMap.js';
-import { layoutWorkMapGraph } from './workMapGraphLayout.js';
+import { layoutFittedWorkMapGraph, layoutWorkMapGraph } from './workMapGraphLayout.js';
 import { useWorkMapGraphEditing } from './useWorkMapGraphEditing.js';
 import { WorkMapItem } from './WorkMapItem.js';
 import type { HappierWorkMapViewProps, WorkMapStyles } from './WorkMapView.js';
@@ -25,6 +25,8 @@ const CARD_WIDTH = 176;
 const CARD_HEIGHT = 44;
 const WINDOWED_CARD_COUNT = 60;
 const GRAPH_INSET = 8;
+/** Drawn whole, its lines carry the picture instead of standing behind a canvas of cards. */
+const FITTED_LINE_WIDTH = 1.5;
 const LOOSE_GAP = 46;
 const LOOSE_NOTE_TOP = 18;
 const LOOSE_COLUMN_GAP = 12;
@@ -82,6 +84,7 @@ function WorkMapGraphCard<TNode extends HappierWorkMapNode>(props: Readonly<{
   const status = view.nodeStatus?.get(node.nodeId);
   const grammar = view.presentNode?.(node);
   const label = view.accessibilityLabelForNode(node);
+  const fitted = view.graphFit === 'width';
   const onOpen = (item: TNode, event: HappierGestureResponderEvent) => {
     if (group) view.onToggleGroup?.(item.nodeId);
     else view.onOpen?.(item, event);
@@ -114,7 +117,7 @@ function WorkMapGraphCard<TNode extends HappierWorkMapNode>(props: Readonly<{
         testIDPrefix={view.testIDPrefix}
         compact
         inLane={false}
-        compressed={false}
+        compressed={fitted}
         copyRoom={null}
         leadingGap={0}
         leadingMinWidth={0}
@@ -125,7 +128,7 @@ function WorkMapGraphCard<TNode extends HappierWorkMapNode>(props: Readonly<{
         leading={view.renderLeading?.(node, narrow) ?? (group && button
           ? <HappierDisclosureChevron expanded={expanded} color={theme.colors.secondaryText} size={12} /> : null)}
         rowDecoration={view.renderRowDecoration?.(node)}
-        {...(group ? { labelRole: 'mapGroupHeading' as const, rowStyle: GROUP_ROW_STYLE } : {})}
+        {...(group ? { labelRole: 'mapGroupHeading' as const, rowStyle: GROUP_ROW_STYLE } : fitted ? { labelRole: 'mapLabel' as const } : {})}
         {...(grammar?.quiet === true ? { labelColor: theme.colors.secondaryText } : {})}
         controls={null}
         controlsOnHover={false}
@@ -136,6 +139,8 @@ function WorkMapGraphCard<TNode extends HappierWorkMapNode>(props: Readonly<{
         children={null}
         graph={{
           height: geometry.height,
+          ...(geometry.labelLines === undefined ? {} : { labelLines: geometry.labelLines }),
+          ...(fitted && grammar?.inset !== true ? { raised: true } : {}),
           ...(foot == null ? {} : { footHeight: GROUP_FOOT_HEIGHT }),
           expanded,
           tabIndex: props.tabStop ? 0 : -1,
@@ -171,11 +176,12 @@ export function WorkMapGraphView<TNode extends HappierWorkMapNode>({ view, style
   }, []);
   const frameWidth = measuredWidth ?? window.width;
   const web = Platform.OS === 'web';
-  const narrow = !web || (window.width || frameWidth) < 2 * CARD_WIDTH + 56;
+  const fitted = view.graphFit === 'width';
+  const narrow = !fitted && (!web || (window.width || frameWidth) < 2 * CARD_WIDTH + 56);
   const precisePointer = useHappierPrecisePointer();
   const edges = view.edges ?? NO_EDGES;
   const cardWidth = narrow ? Math.max(CARD_WIDTH, frameWidth - 2 * GRAPH_INSET) : CARD_WIDTH;
-  const layout = useMemo(() => layoutWorkMapGraph(
+  const layout = useMemo(() => fitted ? layoutFittedWorkMapGraph(map.nodes, edges, frameWidth) : layoutWorkMapGraph(
     narrow ? map.nodes.map((node) => ({ ...node, column: 0 })) : map.nodes,
     narrow ? NO_EDGES : edges,
     openGroups,
@@ -194,7 +200,7 @@ export function WorkMapGraphView<TNode extends HappierWorkMapNode>({ view, style
       groupBodyGap: 12,
       visibleWidth: Math.max(cardWidth, frameWidth - 2 * GRAPH_INSET),
     },
-  ), [cardWidth, edges, frameWidth, map.nodes, narrow, openGroups]);
+  ), [cardWidth, edges, fitted, frameWidth, map.nodes, narrow, openGroups]);
   // Phases already stand in order on their spine. A line that ends at a phase card says only that something in it
   // is waited for, so it shows with the card that is pointed at and never crosses the open phase at rest.
   const taskLines = useMemo(() => layout.lines.filter(({ from, to }) =>
@@ -257,13 +263,14 @@ export function WorkMapGraphView<TNode extends HappierWorkMapNode>({ view, style
   const hovered = nearestVisibleId(hoveredId);
   const focused = nearestVisibleId(focusedId);
   const { presentNode, renderLooseNote } = view;
-  const { allLines, strongLines, stepped } = useMemo(() => {
+  const { allLines, arrows, strongLines, stepped } = useMemo(() => {
     const emphasisOf = (id: string) => presentNode?.(map.nodesById.get(id)!).emphasis;
     const stepped = layout.cards.some(({ nodeId }) => emphasisOf(nodeId) === 'back');
     const stands = ({ from, to }: (typeof taskLines)[number]) => stepped
       ? emphasisOf(from) !== 'back' && emphasisOf(to) !== 'back' : emphasisOf(from) === 'strong';
     const paths = (lines: typeof taskLines) => lines.map((line) => line.path).join(' ');
-    return { stepped, strongLines: paths(taskLines.filter(stands)), allLines: paths(taskLines.filter(line => !stands(line))) };
+    return { stepped, strongLines: paths(taskLines.filter(stands)), allLines: paths(taskLines.filter(line => !stands(line))),
+      arrows: taskLines.map((line) => line.arrow ?? '').join('') };
   }, [layout.cards, map.nodesById, presentNode, taskLines]);
   const activeLines = useMemo(() => hovered === null && focused === null ? '' : layout.lines
     .filter(({ from, to }) => from === hovered || from === focused || to === hovered || to === focused)
@@ -271,14 +278,14 @@ export function WorkMapGraphView<TNode extends HappierWorkMapNode>({ view, style
   // One two-dimensional window. Pins keep the actual focused card and its
   // requested destination mounted when a keyboard move crosses the window.
   const cards = useMemo(() => {
-    if (layout.cards.length <= WINDOWED_CARD_COUNT) return layout.cards;
+    if (fitted || layout.cards.length <= WINDOWED_CARD_COUNT) return layout.cards;
     const extraX = CARD_WIDTH;
     const extraY = CARD_HEIGHT * 2;
     return layout.cards.filter((card) =>
       card.nodeId === focusedId || card.nodeId === pendingFocus || card.nodeId === requestedId
       || (card.x + card.width >= offset.left - extraX && card.x <= offset.left + frameWidth + extraX
         && card.y + card.height >= offset.top - extraY && card.y <= offset.top + window.height + extraY));
-  }, [focusedId, frameWidth, layout.cards, offset, pendingFocus, requestedId, window.height]);
+  }, [fitted, focusedId, frameWidth, layout.cards, offset, pendingFocus, requestedId, window.height]);
 
   const enabledIds = useMemo(() => new Set(enabledCards.map(({ nodeId }) => nodeId)), [enabledCards]);
   const preferredTabStop = nearestVisibleId(view.tabStopNodeId ?? focusedId ?? view.selectedNodeId);
@@ -363,7 +370,7 @@ export function WorkMapGraphView<TNode extends HappierWorkMapNode>({ view, style
         <div style={{ minWidth: 0 }}>
           <div
             data-testid={`${testIDPrefix}-graph-scroll`}
-            style={{ overflow: 'auto', maxHeight: window.height, minWidth: 0, padding: GRAPH_INSET }}
+            style={fitted ? { minWidth: 0 } : { overflow: 'auto', maxHeight: window.height, minWidth: 0, padding: GRAPH_INSET }}
             onScroll={(event) => setScrollOffset(event.currentTarget.scrollLeft, event.currentTarget.scrollTop)}
           >
             <div
@@ -377,7 +384,9 @@ export function WorkMapGraphView<TNode extends HappierWorkMapNode>({ view, style
                 style={{ position: 'absolute', inset: 0, overflow: 'visible', pointerEvents: 'none' }}>
                 <g aria-hidden="true" fill="none" stroke={theme.colors.border} strokeWidth={stroke}>
                   <path d={layout.spinePath} />
-                  <path d={allLines} stroke={theme.colors.secondaryText} opacity={stepped ? 0.12 : hovered === null && focused === null ? 0.4 : 0.2} />
+                  <path d={allLines} stroke={theme.colors.secondaryText} opacity={stepped ? 0.12 : hovered === null && focused === null ? fitted ? 1 : 0.4 : 0.2}
+                    strokeWidth={fitted ? FITTED_LINE_WIDTH : undefined} />
+                  {arrows === '' ? null : <path data-testid={`${testIDPrefix}-graph-arrows`} d={arrows} fill={theme.colors.secondaryText} stroke="none" />}
                   {strongLines === '' ? null : <path d={strongLines} stroke={stepped ? theme.colors.text : theme.colors.secondaryText} strokeWidth={stepped ? 2 : 1.5} />}
                   {activeLines !== '' ? <path d={activeLines} stroke={theme.colors.secondaryText} /> : null}
                   {editor.selectedEdgePath === null ? null : <path d={editor.selectedEdgePath} stroke={theme.colors.text} />}
@@ -398,8 +407,9 @@ export function WorkMapGraphView<TNode extends HappierWorkMapNode>({ view, style
       ) : (
         <ScrollView
           nestedScrollEnabled
-          style={{ maxHeight: window.height }}
-          contentContainerStyle={localStyles.scrollContent}
+          scrollEnabled={!fitted}
+          style={fitted ? localStyles.whole : { maxHeight: window.height }}
+          contentContainerStyle={fitted ? null : localStyles.scrollContent}
           onScroll={(event: NativeSyntheticEvent<NativeScrollEvent>) => setScrollOffset(0, event.nativeEvent.contentOffset.y)}
           scrollEventThrottle={16}
         >
@@ -407,6 +417,10 @@ export function WorkMapGraphView<TNode extends HappierWorkMapNode>({ view, style
             <View pointerEvents="none" style={StyleSheet.absoluteFill}>
               <HappierDecorativeSvg width={layout.width} height={layout.height}>
                 <Path d={layout.spinePath} fill="none" stroke={theme.colors.border} strokeWidth={stroke} />
+                {fitted ? <>
+                  <Path d={allLines} fill="none" stroke={theme.colors.secondaryText} strokeWidth={FITTED_LINE_WIDTH} />
+                  <Path d={arrows} fill={theme.colors.secondaryText} />
+                </> : null}
                 {layout.spineDots.map(({ x, y }) => <Circle key={y} cx={x} cy={y} r={SPINE_DOT_RADIUS} fill={theme.colors.secondaryText} />)}
               </HappierDecorativeSvg>
             </View>
@@ -422,5 +436,6 @@ export function WorkMapGraphView<TNode extends HappierWorkMapNode>({ view, style
 
 const localStyles = StyleSheet.create({
   frame: { minWidth: 0, alignSelf: 'stretch' },
+  whole: { overflow: 'visible' },
   scrollContent: { padding: GRAPH_INSET, alignItems: 'center' },
 });

@@ -1,7 +1,7 @@
 import { RPC_INTERNAL_METHOD_FAMILIES } from '../../../../rpc/methodDescriptors.js';
 import { EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1 } from '../../../../rpc/methods.js';
 import { MACHINE_VITALS_HISTORY_GET_ACTION_ID_V1 } from '../../../../actions/specs/machineVitalsActionIdsV1.js';
-import { ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, SESSION_CONFIG_OPTION_SET_ACTION_ID_V1, SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1 } from '../../../../actions/actionIds.js';
+import { ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, SESSION_CONFIG_OPTION_SET_ACTION_ID_V1, SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1, SESSION_PLAN_OFFER_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1 } from '../../../../actions/actionIds.js';
 import { SESSION_WORKSPACE_RETURN_ACTION_IDS_V1, SESSION_WORKSPACE_RETURN_WRITE_SCOPED_ACTION_IDS_V1,
   SESSION_WORKSPACE_RETURN_CAPTURE_ACTION_ID_V1 } from '../../../../actions/sessionWorkspaceReturnActionIdsV1.js';
 import { readSessionActionChildCreationRpcEffectV1 } from '../../../../sessions/creation/sessionCreationActionIdsV1.js';
@@ -790,6 +790,8 @@ export const MACHINE_RPC_ROUTE_POLICIES = Object.freeze([
   serverRequired(SESSION_RPC_METHODS.DISCUSSION_AGENT_POST_V1, 'auth', 'Discussion Agent posts retain the current authenticated Session publisher and original Discussion custody.', 'use', SERVER_REQUIRED_SCOPE),
   serverRequired(SESSION_RPC_METHODS.SESSION_MESSAGE_REPLY_OBSERVE_V1, 'auth', 'Reply observation changes only the original request through the authenticated source Session publisher.', 'use', SERVER_REQUIRED_SCOPE),
   actionSpecServerRequired(SESSION_RPC_METHODS.SESSION_NEEDS_YOU_RAISE, 'durable_session_write', 'Questions are raised by the admitted Session through its canonical request owner.', 'session.needs_you.raise', 'use', SERVER_REQUIRED_SCOPE),
+  actionSpecServerRequired(SESSION_RPC_METHODS.SESSION_PLAN_OFFER, 'durable_session_write', 'The admitted Session publishes its plan through the current Session publisher.', SESSION_PLAN_OFFER_ACTION_ID_V1, 'use', SERVER_REQUIRED_SCOPE),
+  serverRequired(SESSION_RPC_METHODS.SESSION_PLAN_OFFER_RESPOND_V1, 'durable_session_write', 'The present person answers the offer through its current Session publisher.', 'use', SERVER_REQUIRED_SCOPE),
   actionSpecServerRequired(SESSION_RPC_METHODS.SESSION_STRUCTURED_QUESTION_RESPOND_V1, 'durable_session_write', 'Structured question responses retain the authenticated responder and canonical question decision owner.', 'session.user_action.answer', 'use', SERVER_REQUIRED_SCOPE),
   serverRequired(SESSION_RPC_METHODS.SESSION_PLUGIN_CATALOG_INVALIDATE_V1, 'auth', 'Daemon catalog invalidation is an exact Session-owner freshness signal; it grants no executable admission and stays on the authenticated Session route.', 'custodian_only', SERVER_REQUIRED_SCOPE) satisfies MachineRpcRoutePolicyV1,
   actionSpecServerRequired(SESSION_RPC_METHODS.SESSION_MANAGED_HOOKS, 'durable_session_write', 'Managed hooks are read and toggled by the live Session runtime for its own Session owner.', MANAGED_SESSION_HOOKS_ACTION_ID_V1, 'use', SERVER_REQUIRED_SCOPE),

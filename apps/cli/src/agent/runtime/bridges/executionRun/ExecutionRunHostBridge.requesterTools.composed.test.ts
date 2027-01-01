@@ -82,7 +82,7 @@ const call = async (tools: Client, actionId: string, input: unknown) => {
 
 type HomeRoutes = NonNullable<Parameters<typeof withAdmittedSessionRun>[0]['registerHomeRoutes']>;
 /** Home's own answers about the one computer and Session. */
-const homeRoutes = (keepsWhatTheSessionWrites: boolean): HomeRoutes => home => {
+const homeRoutes = (keepsWhatTheSessionWrites: boolean, agentState?: import('@/api/types').AgentState): HomeRoutes => home => {
   const machine = { active: true, activeAt: Date.now(), revokedAt: null, replacedByMachineId: null, ...MachinePublishedRowV1Schema.parse({ id: 'admitted-machine', installationId: 'admitted-installation', metadata: null, metadataVersion: 0,
     daemonState: null, daemonStateVersion: 0, storageMode: 'plain', kind: 'persistent',
     keyBasis: { dataEncryptionKey: null, metadataVersion: 0, daemonStateVersion: 0 },
@@ -90,7 +90,8 @@ const homeRoutes = (keepsWhatTheSessionWrites: boolean): HomeRoutes => home => {
   home.get('/v1/machines/admitted-machine', async () => ({ machine }));
   home.post('/v1/machines/read-batch', async () => ({ results: [{ machineId: machine.id, status: 'found', machine }] }));
   let row = { ...createSessionRecordFixture({ id: 'admitted-session', encryptionMode: 'plain',
-    active: true, share: null, metadata: JSON.stringify(createTestMetadata({ machineId: 'admitted-machine' })) }) };
+    active: true, share: null, metadata: JSON.stringify(createTestMetadata({ machineId: 'admitted-machine' })),
+    ...(agentState ? { agentState: JSON.stringify(agentState) } : {}) }) };
   home.get('/v2/sessions/admitted-session', async () => ({ session: row }));
   if (!keepsWhatTheSessionWrites) return;
   // The Session keeps the questions its Runs ask.
@@ -402,6 +403,50 @@ it('runs a read-only planning helper, returns its plan, and refuses writes or an
         }, { timeout: 15_000 });
         expect(failures).toEqual([]);
         expect(childAnswers).toMatchObject([{ isError: true, text: expect.stringContaining('permission_exceeds_ceiling') }]);
+      } finally {
+        await parent.close();
+      }
+    },
+  });
+});
+
+it('starts a planning helper only after the person starts the open plan offer', { timeout: 60_000 }, async () => {
+  const parentAgentState: import('@/api/types').AgentState = { waitingSessionPlanOfferV1: {
+    offer: { offerId: 'waiting', mode: 'wait', plan: { summary: 'Plan', sections: [] }, held: false, status: 'waiting' },
+    responseTarget: { sourceTurnId: 'offer-turn' },
+    createdAt: 1,
+  } };
+  await withAdmittedSessionRun({ resume: true, tools: accountTools, parentMetadata: { flavor: 'pi' },
+    parentAgentState, registerHomeRoutes: homeRoutes(true, parentAgentState),
+    async run(fixture) {
+      const parent = await openSessionAgent(fixture, 'alice');
+      const start = {
+        backendTargetKeys: [buildBackendTargetKeyV2({ kind: 'agent', identity: fixture.agentIdentity })],
+        instructions: 'Inspect the workspace and propose a plan.',
+        permissionMode: 'read_only',
+      };
+      const failures = serveRunAgents(fixture, async () => {}, { summary: 'Inspect before editing', sections: [] });
+      try {
+        const blocked = await call(parent.client, 'subagents.plan.start', start);
+        expect(blocked).toMatchObject({ isError: true, text: expect.stringContaining('permission_exceeds_ceiling') });
+        expect(blocked.text).toContain('The plan is waiting. The person starts it on the card.');
+        const response = await fixture.rpc.handleRequest({
+          method: `${fixture.session.sessionId}:${SESSION_RPC_METHODS.SESSION_PLAN_OFFER_RESPOND_V1}`,
+          params: { offerId: 'waiting', decision: 'start' },
+          actingAccountId: 'alice', callerAuthority: 'present_user',
+          authorization: { kind: 'session.write', sessionId: fixture.session.sessionId },
+        }, undefined, 'authenticated_home_socket');
+        expect(response, JSON.stringify(response)).toMatchObject({ ok: true });
+        const accepted = await call(parent.client, 'subagents.plan.start', start);
+        expect(accepted, accepted.text).toMatchObject({ isError: false });
+        const output = JSON.parse(accepted.text);
+        expect(output).toMatchObject({ results: [{ ok: true, result: { runId: expect.any(String) } }] });
+        const { runId } = ExecutionRunStartResponseSchema.parse(output.results[0].result);
+        await vi.waitFor(async () => {
+          expect(await fixture.rpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_GET, { runId },
+            { verifiedPeerAuthority: 'present_user' })).toMatchObject({ run: { status: 'succeeded' } });
+        }, { timeout: 15_000 });
+        expect(failures).toEqual([]);
       } finally {
         await parent.close();
       }

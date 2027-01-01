@@ -3319,12 +3319,17 @@ export class ApiSessionClient extends EventEmitter {
         return this.questionWaitTurnId;
     }
 
-    async clearQuestionWaitTurn(sourceTurnIds: readonly string[] = []): Promise<void> {
+    async clearQuestionWaitTurn(
+        sourceTurnIds: readonly string[] = [],
+        options?: Readonly<{ exact?: boolean }>,
+    ): Promise<void> {
         const turnIds = new Set(sourceTurnIds);
-        if (this.questionWaitTurnId) turnIds.add(this.questionWaitTurnId);
-        this.questionWaitTurnId = null;
-        // This is called by explicit question withdrawal, never incidental
-        // runtime cleanup. The exact mutation also settles an already ended wait.
+        const waitingTurnId = this.questionWaitTurnId;
+        if (waitingTurnId) {
+            if (!options?.exact) turnIds.add(waitingTurnId);
+            if (turnIds.has(waitingTurnId)) this.questionWaitTurnId = null;
+        }
+        // The explicit cancellation mutation also settles an already ended wait.
         for (const turnId of turnIds) {
             await this.enqueueSessionTurnMutation({ v: 1, sessionId: this.sessionId,
                 mutationId: randomUUID(), observedAt: Date.now(), action: 'cancel', turnId,

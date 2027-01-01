@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { layoutWorkMapGraph } from './workMapGraphLayout.js';
+import { layoutFittedWorkMapGraph, layoutWorkMapGraph } from './workMapGraphLayout.js';
 
 const metrics = {
   cardWidth: 176,
@@ -163,5 +163,49 @@ describe('layoutWorkMapGraph', () => {
     expect(graph.cards.map(({ nodeId }) => nodeId)).toEqual(['root-task', 'sub-task', 'outer', 'inner']);
     expect(graph.lines).toMatchObject([{ edge, from: 'sub-task', to: 'inner' }]);
     expect(graph.visibleIdByNodeId.get('nested-task')).toBe('inner');
+  });
+});
+
+describe('layoutFittedWorkMapGraph', () => {
+  const nodes = [['offer', 0], ['page', 1], ['pictures', 1], ['article', 1], ['email', 2], ['check', 3]]
+    .map(([nodeId, column]) => ({ nodeId: String(nodeId), label: String(nodeId), column: Number(column) }));
+  const edges = [['offer', 'page'], ['offer', 'pictures'], ['offer', 'article'], ['pictures', 'email'], ['page', 'check'], ['email', 'check'], ['article', 'check']]
+    .map(([from, to]) => ({ from: from!, to: to! }));
+  const cardOf = (graph: ReturnType<typeof layoutFittedWorkMapGraph>, id: string) => graph.cards.find(card => card.nodeId === id)!;
+
+  it('shows every column across inside the given width, and a card level with the one it waits for', () => {
+    const graph = layoutFittedWorkMapGraph(nodes, edges, 674);
+    expect(Math.max(...graph.cards.map(({ x, width }) => x + width))).toBeLessThanOrEqual(674);
+    expect(cardOf(graph, 'offer').x).toBeLessThan(cardOf(graph, 'page').x);
+    expect(cardOf(graph, 'email').y).toBe(cardOf(graph, 'pictures').y);
+    expect(graph.lines.every(({ arrow }) => arrow)).toBe(true);
+  });
+
+  it('stands the cards under each other where the columns would be too narrow, and joins what follows directly', () => {
+    const graph = layoutFittedWorkMapGraph(nodes, edges, 326);
+    expect(new Set(graph.cards.map(({ y }) => y)).size).toBe(nodes.length);
+    expect(graph.cards.every(({ x, width }) => x >= 0 && x + width <= 326)).toBe(true);
+    const [pictures, email] = [cardOf(graph, 'pictures'), cardOf(graph, 'email')];
+    expect(graph.lines.find(({ from }) => from === 'pictures')!.path).toBe(`M163 ${pictures.y + pictures.height}V${email.y}`);
+  });
+
+  it('gives a long name the lines it needs, three across and two going down', () => {
+    const long = [{ nodeId: 'a', label: 'Offer', column: 0 }, { nodeId: 'b', label: 'Email', column: 1 }, { nodeId: 'c', label: 'Page', column: 2 },
+      { nodeId: 'd', label: 'Check that everything says the same', column: 3 }];
+    const across = layoutFittedWorkMapGraph(long, [], 674);
+    expect(cardOf(across, 'd').labelLines).toBe(3);
+    expect(cardOf(across, 'd').height).toBeGreaterThan(cardOf(across, 'a').height);
+    const down = layoutFittedWorkMapGraph(long, [], 326);
+    expect(cardOf(down, 'd').labelLines).toBe(2);
+    expect(down.height).toBe(cardOf(down, 'd').y + cardOf(down, 'd').height);
+  });
+
+  it('leads a line that skips a column past the card between, not behind it', () => {
+    const graph = layoutFittedWorkMapGraph(['a', 'b', 'c'].map((nodeId, column) => ({ nodeId, label: nodeId, column })),
+      [{ from: 'a', to: 'b' }, { from: 'a', to: 'c' }, { from: 'b', to: 'c' }], 674);
+    const { y, height } = cardOf(graph, 'b');
+    const path = graph.lines.find(({ from, to }) => from === 'a' && to === 'c')!.path;
+    const across = Number(/ (\S+)H/.exec(path)![1]);
+    expect(across < y || across > y + height).toBe(true);
   });
 });

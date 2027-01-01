@@ -1,3 +1,5 @@
+import { SESSION_PLAN_OFFER_ACTION_ID_V1 } from '../../actionIds.js';
+import { SessionPlanOfferInputV1Schema } from '../../../messages/structured/sessionPlanOfferV1.js';
 import { isSessionStateFieldActionId, resolveSessionStateFieldActionWrite } from '../../sessionStateFieldActions.js';
 import { readTriggeredSessionAttentionCreatedAt } from '../../actionApprovalPolicy.js';
 import { hasPresentUserActionConsentV1 } from '../../decisionAuthority.js';
@@ -329,6 +331,14 @@ export async function dispatchSessionControls2(inv: Pick<CoreInvocation, 'action
           if (answered.ok && PendingNativeAnswerLocalIdV1Schema.safeParse(readRecord(answered.result)?.pendingAnswerLocalId).success) return answered;
           return completeOfferedPermissionChoice(answered, followUp,
             (id, input) => inv.executeFollowUp(id, input, ctx));
+        }
+
+        if (actionId === SESSION_PLAN_OFFER_ACTION_ID_V1) {
+          const sessionId = resolveSessionIdFromInput(parsed.data, ctx);
+          if (!sessionId || !deps.sessionPlanOffer) return { ok: false, errorCode: 'plan_offer_author_forbidden', error: 'plan_offer_author_forbidden' };
+          return completeActionResult(await deps.sessionPlanOffer({
+            sessionId, input: SessionPlanOfferInputV1Schema.parse(parsed.data), context: ctx,
+          }));
         }
 
         if (actionId === 'session.needs_you.raise') {

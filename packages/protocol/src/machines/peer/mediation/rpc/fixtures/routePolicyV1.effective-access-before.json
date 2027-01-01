@@ -331,6 +331,8 @@
   ["discussion.agentPost.v1","use"],
   ["session.message.reply.observe.v1","use"],
   ["session.needs_you.raise","use"],
+  ["session.plan.offer","use"],
+  ["session.planOffer.respond.v1","use"],
   ["session.structuredQuestion.respond.v1","use"],
   ["session.pluginCatalog.invalidate.v1","custodian_only"],
   ["session.managedHooks.v1","use"],

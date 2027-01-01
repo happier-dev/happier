@@ -1,5 +1,6 @@
 import { SessionTurnPublicationRejectedError } from '@happier-dev/agent-session-host/sessionTurnPublication';
 import { raceWithAbort } from '@happier-dev/cli-common/plugins/http';
+import { SESSION_PLAN_OFFER_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { actionTargetUnavailable as sessionActionTargetUnavailable } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createHash, randomUUID } from 'node:crypto';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
@@ -197,7 +198,8 @@ export function createSessionAccountActionExecutor(params: Readonly<{
       // including cross-Session question answers. Own questions stay with the
       // bound request store and its same canonical host-witness origin.
       const sessionOriginRpc = spec && isSessionActionRpcMethodV1(spec.bindings?.rpcMethod ?? actionId)
-        && !(actionId === 'session.needs_you.raise' && requestedSessionId === params.client.sessionId);
+        && !((actionId === 'session.needs_you.raise' || actionId === SESSION_PLAN_OFFER_ACTION_ID_V1)
+          && requestedSessionId === params.client.sessionId);
       if (!voiceRun && !daemonContributedAction && !useDaemonDescriptor && (!builtIn.success || (executionPlacement !== 'account'
         && executionPlacement !== 'client'
         && !sessionRead && !daemonSessionEffect && !nativeInventoryRead && !machineAction && !sessionOriginRpc && !needsSessionTargetTransport

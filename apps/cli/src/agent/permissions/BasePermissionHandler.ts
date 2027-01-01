@@ -1,5 +1,15 @@
 import type { RoleWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
 import { isNativePlanExit, mayCarryPermissionModeAfterPlan } from './nativePlanExit';
+import { readStoredHappierMetaEnvelope } from '@happier-dev/protocol/messages/structured/HappierMetaEnvelope';
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
+import { openSessionMessageContent } from '@/session/transport/encryption/sessionEncryptionContext';
+import { hasWaitingSessionPlanOffer } from './sessionPlanOfferState';
+import { SESSION_PLAN_OFFER_META_KIND_V1, SessionPlanOfferInputV1Schema, SessionPlanOfferResponseV1Schema, SessionPlanOfferV1Schema } from '@happier-dev/protocol/messages/structured/sessionPlanOfferV1';
+import type { WaitingSessionPlanOfferV1 } from '@happier-dev/protocol';
+import type { RunnerMcpSessionWithContext } from '@/mcp/runtime/applyRunnerMcpSessionContext';
+import { enterSessionPlanConfinement, readSessionPlanModeId } from './sessionPlanConfinement';
+import { releaseSessionModeIntent } from '@/agent/runtime/identity/metadata/ownerRuntimeFacts';
+import { SESSION_PLAN_OFFER_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { evaluatePermissionResponseAuthorityV1 } from '@happier-dev/agents/permissions';
 import { readAcpSessionModeIntentFromMetadata } from '@happier-dev/agents/session/state/metadataReaders';
 import { resolvePendingRequestAttentionReasonV1 } from '@happier-dev/protocol/sessions/personal/attention';
@@ -1928,10 +1938,163 @@ export abstract class BasePermissionHandler {
         });
     }
 
+    private async offerSessionPlan(input: unknown, context?: RpcHandlerContext) {
+        const parsed = SessionPlanOfferInputV1Schema.safeParse(input);
+        if (!parsed.success) return { ok: false, errorCode: 'plan_offer_input_invalid' } as const;
+        const origin = context?.sessionActionOrigin;
+        const session = this.session;
+        if (origin?.caller.kind !== 'session' || origin.caller.sessionId !== session.sessionId
+            || (parsed.data.sessionId !== undefined && parsed.data.sessionId !== session.sessionId)) {
+            return { ok: false, errorCode: 'plan_offer_author_forbidden' } as const;
+        }
+
+        const { mode, plan, begunParts } = parsed.data;
+        if (mode === 'wait') {
+            const features = session.getServerFeaturesSnapshot?.();
+            const wireVersion = features?.status === 'ready'
+                ? features.features.capabilities.accountStoredContentCompatibility?.currentProtocolVersion : undefined;
+            if (wireVersion === undefined || wireVersion < ACCOUNT_STORED_CONTENT_SESSION_TURN_WAITING_PROTOCOL_VERSION) {
+                return { ok: false, errorCode: 'plan_offer_turn_yield_unavailable' } as const;
+            }
+        }
+
+        return await this.requestCoordinator.withResponseClaim(SESSION_PLAN_OFFER_ACTION_ID_V1, async () => {
+            if (context?.signal.aborted || this.session !== session) {
+                return { ok: false, errorCode: 'plan_offer_author_cancelled' } as const;
+            }
+            const offerId = origin.requestId;
+            const state = session.getAgentStateSnapshot();
+            const previous = state?.waitingSessionPlanOfferV1;
+            const waiting = hasWaitingSessionPlanOffer(state, session.getMetadataSnapshot());
+            if (previous?.offer.offerId === offerId && (!waiting || previous.offer.status !== 'waiting')) return { offerId };
+            if (mode === 'continue' && waiting) {
+                return { ok: false, errorCode: 'plan_offer_waiting_for_answer' } as const;
+            }
+            const yieldTurn = mode === 'wait' ? session.prepareQuestionTurnYield?.(origin.sourceTurnId) : undefined;
+            if (mode === 'wait' && !yieldTurn) return { ok: false, errorCode: 'plan_offer_turn_yield_unavailable' } as const;
+            if (previous?.offer.offerId !== offerId) {
+                const hold = mode === 'wait' ? await this.enterOfferedPlanHold(session, waiting ? previous?.hold : undefined) : null;
+                const ongoing = waiting || previous?.offer.status === 'continuing' || previous?.offer.status === 'changed';
+                const earlier = ongoing ? previous?.offer : undefined;
+                const taskIds = new Set(plan.tasks?.map(task => task.id));
+                const carried = earlier?.begunParts?.map(part =>
+                    part.taskId && !taskIds.has(part.taskId) ? { title: part.title } : part,
+                );
+                const reportedParts = begunParts ?? carried ?? (mode === 'continue' ? [] : undefined);
+                await this.requestStore.publishSessionPlanOffer({
+                    offer: {
+                        mode, plan, offerId, held: hold !== null, status: mode === 'wait' ? 'waiting' : 'continuing',
+                        ...(reportedParts ? { begunParts: reportedParts } : {}),
+                    },
+                    createdAt: Date.now(),
+                    ...(hold ? { hold: hold.hold } : {}),
+                    ...(yieldTurn ? { responseTarget: {
+                        sourceTurnId: origin.sourceTurnId,
+                        ...(origin.sourceInputId ? { sourceInputId: origin.sourceInputId } : {}),
+                    } } : {}),
+                }, context?.signal);
+                const previousTurn = previous?.responseTarget?.sourceTurnId;
+                if (previousTurn && previousTurn !== origin.sourceTurnId) {
+                    await session.clearQuestionWaitTurn?.([previousTurn], { exact: true });
+                }
+            }
+            if (yieldTurn && !await yieldTurn()) return { ok: false, errorCode: 'plan_offer_turn_yield_unavailable', offerId } as const;
+            return { offerId };
+        });
+    }
+
+    private async enterOfferedPlanHold(session: ApiSessionClient, carried?: WaitingSessionPlanOfferV1['hold']) {
+        const currentMode = readAcpSessionModeIntentFromMetadata(session.getMetadataSnapshot() ?? {});
+        if (carried) {
+            return { hold: carried, deferredToNextTurn: false };
+        }
+        const runtime: RunnerMcpSessionWithContext<ApiSessionClient> = session;
+        const modeId = readSessionPlanModeId(runtime);
+        if (!modeId) return null;
+        if (currentMode?.modeId === modeId) {
+            return { hold: { modeId, updatedAt: currentMode.updatedAt, personOwned: true as const }, deferredToNextTurn: false };
+        }
+        return await enterSessionPlanConfinement(runtime, modeId, false);
+    }
+
+    private async respondToSessionPlanOffer(input: unknown, context?: RpcHandlerContext) {
+        if (!context?.actingAccountId) {
+            return { ok: false, errorCode: 'plan_offer_response_forbidden' } as const;
+        }
+        const parsed = SessionPlanOfferResponseV1Schema.safeParse(input);
+        if (!parsed.success) return { ok: false, errorCode: 'plan_offer_response_invalid' } as const;
+        const session = this.session;
+        return await this.requestCoordinator.withResponseClaim(SESSION_PLAN_OFFER_ACTION_ID_V1, async () => {
+            if (context.signal.aborted || this.session !== session) {
+                return { ok: false, errorCode: 'plan_offer_response_cancelled' } as const;
+            }
+            const current = session.getAgentStateSnapshot()?.waitingSessionPlanOfferV1;
+            const { decision, offerId, responseId } = parsed.data;
+            const currentStatus = current?.offer.status;
+            const open = currentStatus === 'waiting' || currentStatus === 'continuing';
+            if (!current || current.offer.offerId !== offerId || (!open && !(currentStatus === 'changed' && decision === 'decline'))) {
+                if (decision !== 'start' && decision !== 'change') {
+                    return { ok: false, errorCode: 'plan_offer_stale' } as const;
+                }
+                // Retry a lost answer using the same settlement that the transcript exposes.
+                const answer = current?.offer.offerId === offerId ? current.offer
+                    : await this.readSessionPlanOffer(session, offerId, context.signal);
+                return { ok: false, errorCode: 'plan_offer_stale', ...(answer && {
+                    details: { status: answer.status, ...(answer.responseId ? { responseId: answer.responseId } : {}) },
+                }) } as const;
+            }
+            if (decision === 'wait') {
+                if (currentStatus === 'waiting') return { ok: true } as const;
+                const hold = await this.enterOfferedPlanHold(session);
+                if (!await this.requestStore.updateSessionPlanOffer(current, {
+                    ...current,
+                    offer: { ...current.offer, mode: 'wait', held: Boolean(hold && !hold.deferredToNextTurn), status: 'waiting' },
+                    ...(hold ? { hold: hold.hold } : {}),
+                })) return { ok: false, errorCode: 'plan_offer_stale' } as const;
+                return { ok: true } as const;
+            }
+            const status = decision === 'start' ? 'started' : decision === 'change' ? 'changed' : 'declined';
+            const authorization = context.authorization;
+            const canReleasePersonMode = status === 'started' && authorization?.kind === 'session.write'
+                && (authorization.authority === 'sessionOwner' || authorization.approveRuntimePermissions === true);
+            const { hold, responseTarget, ...retained } = current;
+            const next: WaitingSessionPlanOfferV1 = { ...(status === 'changed' ? current : retained), offer: { ...current.offer, status, responseId } };
+            if (!await this.requestStore.updateSessionPlanOffer(current, next)) {
+                return { ok: false, errorCode: 'plan_offer_stale' } as const;
+            }
+            if (status !== 'changed' && hold && (!hold.personOwned || canReleasePersonMode)) {
+                await session.updateMetadataAsCurrentPublisher(state => releaseSessionModeIntent(state, hold, Date.now()));
+            }
+            if (status !== 'changed' && responseTarget) {
+                await session.clearQuestionWaitTurn([responseTarget.sourceTurnId], { exact: true });
+            }
+            return { ok: true } as const;
+        });
+    }
+
+    private async readSessionPlanOffer(session: ApiSessionClient, offerId: string, signal: AbortSignal) {
+        try {
+            const row = await session.readCommittedTranscriptMessageByLocalId(offerId, { signal });
+            if (row.type !== 'found') return undefined;
+            const body = openSessionMessageContent({ ...session.getStoredContentEncryptionContext(), content: row.message.content });
+            const envelope = readStoredHappierMetaEnvelope(readRecord(readRecord(body).meta).happier);
+            if (envelope?.kind !== SESSION_PLAN_OFFER_META_KIND_V1) return undefined;
+            const parsed = SessionPlanOfferV1Schema.safeParse(envelope.payload);
+            return parsed.success && parsed.data.offerId === offerId ? parsed.data : undefined;
+        } catch {
+            // An unavailable row can't establish that these takes are safe to release.
+            return undefined;
+        }
+    }
+
     /** Setup RPC handlers at the existing request owner. */
     protected setupRpcHandler(): void {
         this.session.rpcHandlerManager.registerHandler(SESSION_RPC_METHODS.SESSION_NEEDS_YOU_RAISE,
             (input: unknown, context) => this.raiseNeedsYouQuestion(input, context));
+        this.session.rpcHandlerManager.registerHandler(SESSION_RPC_METHODS.SESSION_PLAN_OFFER,
+            (input: unknown, context) => this.offerSessionPlan(input, context));
+        this.session.rpcHandlerManager.registerHandler(SESSION_RPC_METHODS.SESSION_PLAN_OFFER_RESPOND_V1,
+            (input: unknown, context) => this.respondToSessionPlanOffer(input, context));
         const parsePermissionResponse = (input: unknown, legacy = false): PermissionResponse | null => {
             let candidate = input;
             if (legacy && input && typeof input === 'object' && !Array.isArray(input)) {

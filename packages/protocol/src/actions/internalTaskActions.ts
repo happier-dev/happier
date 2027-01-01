@@ -14,7 +14,7 @@ import { TASK_EXACT_READ_CONTENT_WITHHELD_REASON_V1, TaskResourceUnavailableV1Sc
 import { TaskLifecycleFactsV1Schema, TriageEntryRefV1Schema, type TriageEntryRefV1 } from '../tasks/entryRefV1.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { TodoLabelColorV1Schema, TodoLabelColorTokenV1Schema } from '../todos/todoLabelColoursV1.js';
-import { PlanOutputMilestonesV1Schema, PlanOutputTasksV1Schema, validPlanMilestoneReferences } from '../messages/structured/planOutputV1.js';
+import { PlanOutputMilestonesV1Schema, PlanOutputTasksV1Schema, PlanStepAgentV1Schema, validPlanMilestoneReferences } from '../messages/structured/planOutputV1.js';
 import { SessionIdSchema } from '../sessions/idsV1.js';
 import {
   InternalTaskBaseUnavailableV1Schema, InternalTaskScopeSchema, InternalTaskStartAdmissionV1Schema,
@@ -87,7 +87,7 @@ const planTasksToSave = lazyZodSchema(() => {
   return z.core.clone(tasks, { ...tasks.def, checks });
 });
 export const InternalTaskPlanCreateInputSchema = lazyZodSchema(() => z.strictObject({ plan: z.strictObject({
-  source: z.strictObject({ kind: z.enum(['plan_run', 'native_exit_plan', 'session_work']), id: z.string().check(z.minLength(1)) }),
+  source: z.strictObject({ kind: z.enum(['plan_run', 'native_exit_plan', 'session_plan_offer', 'session_work']), id: z.string().check(z.minLength(1)) }),
   sessionId: z.string().check(z.minLength(1)),
   tasks: planTasksToSave,
   milestones: z.optional(PlanOutputMilestonesV1Schema),
@@ -196,7 +196,7 @@ export const InternalTaskPlanCreateAppliedSchema = lazyZodSchema(() => z.strictO
   jobTaskId: z.optional(taskAddress.taskId),
   phases: z.optional(z.array(z.strictObject({ milestoneId: z.optional(taskAddress.taskId), taskId: taskAddress.taskId }))),
   alreadySaved: z.optional(z.array(taskAddress.taskId).check(z.minLength(1))),
-  tasks: z.array(z.strictObject({ planTaskId: z.string().check(z.minLength(1)), taskId: taskAddress.taskId })),
+  tasks: z.array(z.strictObject({ planTaskId: z.string().check(z.minLength(1)), taskId: taskAddress.taskId, agent: z.optional(PlanStepAgentV1Schema) })),
 }));
 export const InternalTaskPlanComparisonSchema = lazyZodSchema(() => z.strictObject({
   review: z.string(),

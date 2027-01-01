@@ -1,5 +1,6 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
+import { PersistedBackendTargetRefV2Schema } from '../../backends/targets/backendTargetRefV2.js';
 import { ExecutionRunStructuredRunRefSchema } from './executionRunStructuredRunRef.js';
 
 /**
@@ -35,12 +36,20 @@ export function validPlanMilestoneReferences(plan: {
   return unique.size === ids.length && (plan.tasks?.every(task => task.milestoneId === undefined || unique.has(task.milestoneId)) ?? true);
 }
 
+/** An absent choice is resolved when the Task starts. */
+export const PlanStepAgentV1Schema = lazyZodSchema(() => z.union([
+  z.literal('lead'), z.literal('at_start'), PersistedBackendTargetRefV2Schema,
+]));
+
+export type PlanStepAgentV1 = z.infer<typeof PlanStepAgentV1Schema>;
+
 const planTaskId = () => z.string().check(z.minLength(1));
 export const PlanOutputTasksV1Schema = lazyZodSchema(() => z.array(z.strictObject({
   id: planTaskId(),
   title: z.string().check(z.minLength(1)),
   details: z.optional(z.string()),
   howTested: z.optional(z.string().check(z.trim())),
+  agent: z.optional(PlanStepAgentV1Schema),
   blockedBy: z.optional(z.array(planTaskId())),
   baseFromTaskId: z.optional(planTaskId()),
   milestoneId: z.optional(planTaskId()),
@@ -80,8 +89,7 @@ export const PlanOutputChecksV1Schema = lazyZodSchema(() => z.array(z.looseObjec
 })));
 export type PlanOutputCheckV1 = z.infer<typeof PlanOutputChecksV1Schema>[number];
 
-export const PlanOutputV1Schema = lazyZodSchema(() => z.looseObject({
-  runRef: ExecutionRunStructuredRunRefSchema,
+const authoredPlanShape = () => ({
   summary: z.string().check(z.minLength(1), z.maxLength(20_000)),
   sections: z.array(PlanOutputSectionV1Schema).check(z.maxLength(20)),
   risks: z.optional(z.array(z.string().check(z.minLength(1), z.maxLength(2_000))).check(z.maxLength(30))),
@@ -89,6 +97,14 @@ export const PlanOutputV1Schema = lazyZodSchema(() => z.looseObject({
   tasks: z.optional(PlanOutputTasksV1Schema),
   checks: z.optional(PlanOutputChecksV1Schema),
   recommendedBackendId: z.optional(z.string().check(z.minLength(1), z.maxLength(200))),
+});
+
+export const AuthoredPlanV1Schema = lazyZodSchema(() => z.strictObject(authoredPlanShape()).check(z.refine(validPlanMilestoneReferences)));
+export type AuthoredPlanV1 = z.infer<typeof AuthoredPlanV1Schema>;
+
+export const PlanOutputV1Schema = lazyZodSchema(() => z.looseObject({
+  ...authoredPlanShape(),
+  runRef: ExecutionRunStructuredRunRefSchema,
   generatedAtMs: z.number().check(z.int(), z.nonnegative()),
 }).check(z.refine(validPlanMilestoneReferences)));
 export type PlanOutputV1 = z.infer<typeof PlanOutputV1Schema>;

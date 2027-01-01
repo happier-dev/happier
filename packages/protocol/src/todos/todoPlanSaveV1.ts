@@ -102,6 +102,8 @@ function buildParts(plan: TodoPlan, rootId: string, grouped: boolean, owner: str
     const { title, details } = assigned[position]!.part;
     const parentId = draft?.milestoneId === undefined ? (grouped ? rootId : undefined) : phaseIds.get(draft.milestoneId);
     const work = draft?.work;
+    const baseFromTaskId = draft?.baseFromTaskId === undefined ? undefined : taskIds.get(draft.baseFromTaskId)!;
+    const agent = draft?.agent;
     const todo: TodoItemV1 = {
       ...createTodoItemV1({ id, title, createdBy: owner,
         ...(parentId === undefined ? {} : { parentId }), ...(kind === 'phase' ? { group: true } : {}),
@@ -111,7 +113,9 @@ function buildParts(plan: TodoPlan, rootId: string, grouped: boolean, owner: str
         ...(draft?.blockedBy === undefined ? {} : { blockedBy: draft.blockedBy.map(id => taskIds.get(id)!) }),
         ...(work?.state === 'returned' ? { state: 'ready_for_review' } : {}),
       }, now),
-      ...(draft?.baseFromTaskId === undefined ? {} : { planWorker: { baseFromTaskId: taskIds.get(draft.baseFromTaskId)! } }),
+      ...(baseFromTaskId === undefined && agent === undefined ? {} : { planWorker: {
+        ...(baseFromTaskId === undefined ? {} : { baseFromTaskId }), ...(agent === undefined ? {} : { agent }),
+      } }),
     };
     if (draft?.endedAttempt) {
       rememberTodoWorker(todo, draft.endedAttempt);
@@ -174,8 +178,13 @@ function compareTodoPlan(plan: TodoPlan, rootId: string, owner: string, saved: S
         dependencies: ownsDependencies ? dependencies : part.previous.dependencies,
         parentId: ownsParent ? desired.parentId : part.previous.parentId,
       });
+      const baseFromTaskId = desired.planWorker?.baseFromTaskId;
+      const agent = current.planWorker?.agent;
+      const planWorker = baseFromTaskId === undefined && agent === undefined ? undefined : {
+        ...(baseFromTaskId === undefined ? {} : { baseFromTaskId }), ...(agent === undefined ? {} : { agent }),
+      };
       const next = { ...current, updatedAt: now,
-        ...(changeDependencies ? { blockedBy: desired.blockedBy, planWorker: desired.planWorker } : {}),
+        ...(changeDependencies ? { blockedBy: desired.blockedBy, planWorker } : {}),
         ...(changeParent ? { parentId: desired.parentId } : {}),
       };
       if (changeDependencies || changeParent) changed.push(next);
@@ -243,13 +252,15 @@ export async function executeTodoPlanSaveV1({ plan, lookUpOnly, scope, port, res
   }
   const now = Date.now();
   const refuse = (reason: string): TodoPlanSaveOutput => ({ status: 'refused', reason });
-  const applied = (ids: readonly string[], exists: (id: string) => boolean, job?: string): Applied => ({
+  const applied = (ids: readonly string[], read: (id: string) => TodoItemV1 | null | undefined, job?: string): Applied => ({
     status: 'plan_applied', scope, ...(job === undefined ? {} : { jobTaskId: job }),
-    ...(phaseCount ? { phases: plan.milestones!.flatMap(({ id }, position) => exists(ids[position]!)
+    ...(phaseCount ? { phases: plan.milestones!.flatMap(({ id }, position) => read(ids[position]!)
       ? [{ milestoneId: id, taskId: ids[position]! }] : []) } : {}),
     tasks: plan.tasks.flatMap(({ id }, position) => {
       const taskId = ids[phaseCount + position]!;
-      return exists(taskId) ? [{ planTaskId: id, taskId }] : [];
+      const todo = read(taskId);
+      const agent = todo?.planWorker?.agent;
+      return todo ? [{ planTaskId: id, taskId, ...(agent === undefined ? {} : { agent }) }] : [];
     }),
   });
   const readRows = async (ids: readonly string[]): Promise<ReadonlyMap<string, PlanRow | null | 'deleted'>> => {
@@ -482,7 +493,7 @@ export async function executeTodoPlanSaveV1({ plan, lookUpOnly, scope, port, res
     if (root === null) return refuse('task_content_unavailable');
     const changed: Changed = { status: 'refused', reason: 'task_plan_changed', jobTaskId: rootId };
     if (root.todo.planOrigin?.digest === proposal && (!replay || saved?.replay === replay)) {
-      return applied((saved?.parts ?? initial.parts).map(({ id }) => id), id => rows.has(id), saved ? rootId : jobTaskId);
+      return applied((saved?.parts ?? initial.parts).map(({ id }) => id), id => rows.get(id)?.todo, saved ? rootId : jobTaskId);
     }
     if (workSource) return refuse('task_conflict');
     if (!plan.compare && !plan.revision) return changed;
@@ -529,8 +540,9 @@ export async function executeTodoPlanSaveV1({ plan, lookUpOnly, scope, port, res
         index: { value: { ...indexValue, savedPlans: { ...privatePlans, [rootId]: next } }, version: indexRow.version },
       });
       const keys = new Set(result.results.map(({ key }) => key));
+      const written = new Map(writes.map(todo => [todo.id, todo]));
       return [...writes.map(todo => taskKey(todo.id)), ...[...remove].map(taskKey), INDEX_KEY].every(key => keys.has(key))
-        ? applied(compared.parts.map(({ id }) => id), id => compared.present.has(id), rootId)
+        ? applied(compared.parts.map(({ id }) => id), id => compared.present.has(id) ? written.get(id) ?? rows.get(id)?.todo : undefined, rootId)
         : { status: 'uncertain', reason: 'task_receipt_incomplete' };
     } catch (error) {
       if (!(error instanceof TaskResourceClientErrorV1)) throw error;
@@ -551,7 +563,8 @@ export async function executeTodoPlanSaveV1({ plan, lookUpOnly, scope, port, res
     const written = await saveInitial({ draft: plan, address, initial, indexRow, privatePlans, joined });
     if (written.refusal) return { status: 'refused', ...written.refusal };
     if (!written.conflicts) {
-      return written.complete ? applied(initial.parts.map(({ id }) => id), () => true, jobTaskId)
+      const todos = new Map(initial.parts.map(({ id, todo }) => [id, todo]));
+      return written.complete ? applied(initial.parts.map(({ id }) => id), id => todos.get(id), jobTaskId)
         : { status: 'uncertain', reason: 'task_receipt_incomplete' };
     }
     const conflictingTasks = written.conflicts.filter(key => key !== INDEX_KEY);

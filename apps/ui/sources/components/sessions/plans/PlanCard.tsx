@@ -11,11 +11,14 @@ import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { SurfaceCard } from '@/components/ui/cards/SurfaceCard';
 import { SURFACE_CARD_PADDING_PX, SURFACE_CARD_RADIUS_PX } from '@/components/ui/cards/surfaceCardMetrics';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
+import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import { t } from '@/text';
+import { PlanCardFlow } from './PlanCardFlow';
+import { readPlanStepAgent } from './planStepPresentation';
 import { PlanCardEdge, PlanCardRule } from './PlanCardRule';
 import type { PlanCardCheck, PlanCardContent, PlanCardModel, PlanCardOption, PlanCardStep } from './planCardModel';
 
@@ -25,6 +28,8 @@ const MARK_PX = 16;
 const CARD_PADDING_PX = SURFACE_CARD_PADDING_PX.md.horizontal;
 // React Native Web passes `sticky` through to CSS; native platforms scroll the row with its card.
 const IN_VIEW = Platform.OS === 'web' ? { position: 'sticky' as 'relative', bottom: 0, zIndex: 1 } : {};
+// Only the sides are cut, so a control's focus ring and press area keep their height on the web.
+const CUT_BESIDE = Platform.OS === 'web' ? { overflowX: 'clip' as 'hidden' } : { overflow: 'hidden' as const };
 /** Rows the person adds have no id from the source yet. */
 const ADDED_ROW = 'added-';
 
@@ -57,6 +62,7 @@ export type PlanCardProps = Readonly<{
     /** Finds and highlights inside the plan's own words, as the transcript does. */
     renderText?: (text: string) => React.ReactNode;
     renderField?: PlanFieldRenderer;
+    findActive?: boolean;
     hideHeading?: boolean;
     /** Source details that are outside the plan itself, such as a delivery notice. */
     supplement?: React.ReactNode;
@@ -95,16 +101,18 @@ function PlanCardBody(props: PlanCardProps & Readonly<{
     const phone = useWindowDimensions().width < PHONE_WIDTH_PX;
     const [draft, setDraft] = React.useState<PlanCardContent | null>(null);
     const [shown, setShown] = React.useState(false);
+    const [stepView, setStepView] = React.useState<'list' | 'flow'>('list');
     const testID = props.testID ?? 'plan-card';
-    const open = model.state.kind === 'waiting' || model.state.kind === 'notSent';
+    const open = model.state.kind === 'waiting' || model.state.kind === 'continuing' || model.state.kind === 'notSent';
     const settled = model.state.kind === 'started';
     const content = open && draft ? draft : model.content;
     const editing = open && draft !== null;
     const saved = model.state.kind === 'waiting' ? props.saved : undefined;
     // Another version of a saved plan comes from the Agent, so its Tasks are compared before they change.
+    const editingContent = model.editContent ?? model.content;
     const startEditing = open && !saved && model.onEdit ? (conditionId?: string) => {
         goal?.reset(conditionId);
-        setDraft(model.content);
+        setDraft(editingContent);
     } : undefined;
 
     const closable = settled || props.folded || props.answered !== undefined;
@@ -144,13 +152,16 @@ function PlanCardBody(props: PlanCardProps & Readonly<{
             primaryControlRef={props.primaryControlRef}
             onEdit={startEditing && (() => startEditing())}
             editing={editing && draft ? {
-                onCancel: () => setDraft(null),
+                onCancel: () => {
+                    setDraft(null);
+                    model.onCancelEdit?.();
+                },
                 ready: goal?.ready !== false,
                 onDone: async () => {
                     if (goal && !await goal.save()) return;
                     const next = withoutEmptyRows(draft);
                     // A version that didn't get there stays open, with the person's words.
-                    if (samePlan(next, model.content) || await model.onEdit?.(next) !== false) setDraft(null);
+                    if (samePlan(next, editingContent) || await model.onEdit?.(next) !== false) setDraft(null);
                 },
             } : null}
             onHide={closable ? () => setShown(false) : undefined}
@@ -164,7 +175,28 @@ function PlanCardBody(props: PlanCardProps & Readonly<{
         <DeclinePlan model={model} testID={testID} />
         {startEditing ? <IconButton testID={`${testID}-edit`} iconName="pencil-simple" variant="plain" accessibilityLabel={t('common.edit')} onPress={() => startEditing()} /> : null}
     </> : null;
-    const steps = content.steps.length > 0 ? <PlanSteps steps={content.steps} leadMark={model.lead?.mark} numbered renderField={props.renderField} /> : null;
+    // Every step this chat doesn't do itself gets an Agent of its own.
+    const helpers = model.lead?.helpers ?? content.steps.filter(step => step.who && step.who.kind !== 'lead').length;
+    const canShowFlow = !props.findActive && content.steps.some(step => step.blockedBy?.length);
+    const renderAgentPicker = open ? model.renderStepAgentPicker : undefined;
+    const viewSwitch = canShowFlow && !editing ? <SegmentedTabBar
+        testIDPrefix={`${testID}-view`}
+        accessibilityLabel={t('sessionWork.view.a11y')}
+        segmentSizing="content"
+        tabs={[
+            { id: 'list', testID: `${testID}-view-list`, label: t('sessionWork.view.list') },
+            { id: 'flow', testID: `${testID}-view-flow`, label: t('sessionWork.view.flow') },
+        ]}
+        activeTabId={stepView}
+        onSelectTab={setStepView}
+    /> : null;
+    const steps = content.steps.length === 0 ? null : <View style={styles.section}>
+        {props.framed && viewSwitch ? <View style={styles.framedSwitch}>{viewSwitch}</View> : null}
+        {canShowFlow && stepView === 'flow' ? <PlanCardFlow steps={content.steps} leadMark={model.lead?.mark}
+            renderAgentPicker={renderAgentPicker} testID={`${testID}-steps`} />
+            : <PlanSteps steps={content.steps} leadMark={model.lead?.mark} numbered
+                renderField={props.renderField} renderAgentPicker={renderAgentPicker} />}
+    </View>;
     const contents = (
         <>
             {props.framed ? null : <View style={styles.head}>
@@ -172,14 +204,15 @@ function PlanCardBody(props: PlanCardProps & Readonly<{
                     {props.hideHeading ? null : field('header', t('session.planOutput.title'), { accessibilityRole: 'header', style: styles.title })}
                     {model.version !== undefined && model.version > 1 ? <Text style={styles.quiet}>{t('session.planOutput.version', { version: model.version })}</Text> : null}
                     <View style={styles.grow} />
+                    {viewSwitch}
                     {phoneHead}
                 </View>
                 {model.lead ? (
                     <View style={styles.markRow}>
                         <View style={styles.mark}>{model.lead.mark}</View>
                         <Text style={[styles.quiet, styles.grow]}>
-                            {model.lead.helpers
-                                ? t('session.planOutput.leadsWithHelpers', { name: model.lead.name, count: model.lead.helpers })
+                            {helpers
+                                ? t('session.planOutput.leadsWithHelpers', { name: model.lead.name, count: helpers })
                                 : t('session.planOutput.leads', { name: model.lead.name })}
                         </Text>
                     </View>
@@ -201,7 +234,7 @@ function PlanCardBody(props: PlanCardProps & Readonly<{
                     {content.watchOut.map((line, index) => (
                         <View key={index} style={styles.markRow}>
                             <View style={styles.mark}><Icon name="warning-circle" size={MARK_PX} color={theme.colors.text.secondary} /></View>
-                            {field(`risk:${index}`, line, { selectable: true, style: [styles.quiet, styles.grow] })}
+                            <View style={styles.grow}>{field(`risk:${index}`, line, { selectable: true, style: styles.quiet })}</View>
                         </View>
                     ))}
                     {goal ? <PlanCardRule style={styles.section}>{goal.renderLines(startEditing ? id => startEditing(id) : null, open)}</PlanCardRule>
@@ -246,37 +279,37 @@ function withoutEmptyRows(content: PlanCardContent): PlanCardContent {
     };
 }
 
-function PlanSteps(props: Readonly<{ steps: readonly PlanCardStep[]; leadMark?: React.ReactNode; numbered?: boolean; renderField?: PlanFieldRenderer }>) {
+export function PlanSteps(props: Readonly<{
+    steps: readonly PlanCardStep[]; leadMark?: React.ReactNode; numbered?: boolean; renderField?: PlanFieldRenderer;
+    renderAgentPicker?: PlanCardModel['renderStepAgentPicker'];
+}>) {
     const styles = stylesheet;
     // One column for every step, so titles keep one edge also when only some steps name their agent.
     const marked = props.steps.some(step => step.who !== undefined);
     return (
         <View accessibilityRole="list" style={styles.steps}>
             {props.steps.map((step, index) => {
-                const who = step.who;
-                const name = who === undefined ? null
-                    : who.kind === 'agent' ? who.name
-                    : who.kind === 'lead' ? t('session.planOutput.thisChat') : t('session.planOutput.chosenAtStart');
+                const { label: name, mark } = readPlanStepAgent(step, props.leadMark);
+                const picker = name ? props.renderAgentPicker?.(step.id, name) : null;
                 const test = step.howTested ? `${t('session.planOutput.howTested')}: ${step.howTested}` : null;
                 return (
                     <View key={step.id} style={styles.markRow}>
                         {props.numbered ? <Text style={[styles.quiet, styles.number]}>{index + 1}</Text> : null}
                         {marked ? (
-                            <View style={styles.mark}>{who?.kind === 'agent' ? who.mark : who?.kind === 'lead' ? props.leadMark : null}</View>
+                            <View style={styles.mark}>{mark}</View>
                         ) : null}
                         <View style={[styles.grow, styles.stepWords]}>
                             {props.renderField ? (
                                 <>
                                     {props.renderField(step.id, step.title, { selectable: true, style: styles.stepTitle })}
-                                    {name ? <Text selectable style={styles.quiet}>{name}</Text> : null}
-                                    {step.detail ? props.renderField(`${step.id}:details`, step.detail, { selectable: true, style: styles.quiet }) : null}
+                                    <StepFacts who={picker ?? (name ? <Text selectable style={styles.quiet}>{name}</Text> : null)}
+                                        detail={step.detail ? props.renderField(`${step.id}:details`, step.detail, { selectable: true, style: styles.quiet }) : null} />
                                 </>
                             ) : (
                                 <>
                                     <Text selectable style={styles.stepTitle}>{step.title}</Text>
-                                    {name || step.detail ? (
-                                        <Text selectable style={styles.quiet}>{[name, step.detail].filter(Boolean).join(' · ')}</Text>
-                                    ) : null}
+                                    {picker ? <StepFacts who={picker} detail={step.detail ? <Text selectable style={styles.quiet}>{step.detail}</Text> : null} />
+                                        : name || step.detail ? <Text selectable style={styles.quiet}>{[name, step.detail].filter(Boolean).join(' · ')}</Text> : null}
                                 </>
                             )}
                             {test ? (props.renderField
@@ -290,13 +323,28 @@ function PlanSteps(props: Readonly<{ steps: readonly PlanCardStep[]; leadMark?: 
     );
 }
 
+/** Who does the step, then what comes out of it: one line while both fit, otherwise the details take the whole line below. */
+function StepFacts({ who, detail }: Readonly<{ who: React.ReactNode; detail: React.ReactNode }>) {
+    const styles = stylesheet;
+    if (!who || !detail) return who ?? detail;
+    return (
+        <View style={styles.facts}>
+            {who}
+            <View style={styles.factsDetail}>
+                <Text style={[styles.quiet, styles.factsDot]} accessible={false} aria-hidden>·</Text>
+                {detail}
+            </View>
+        </View>
+    );
+}
+
 function PlanChecks(props: Readonly<{ checks: readonly PlanCardCheck[]; renderField: PlanFieldRenderer }>) {
     const styles = stylesheet;
     const { theme } = useUnistyles();
     return (
         <PlanCardRule style={styles.section}>
             <View style={styles.markRow}>
-                <View style={styles.mark}><Icon name="target" size={MARK_PX} color={theme.colors.text.secondary} /></View>
+                <View style={styles.mark}><Icon name="crosshair" size={MARK_PX} color={theme.colors.text.secondary} /></View>
                 {props.renderField('checks:label', t('session.planOutput.howWeKnow'), { accessibilityRole: 'header', style: styles.quiet })}
             </View>
             {props.checks.map(check => (
@@ -449,7 +497,7 @@ function PlanCardEditor(props: Readonly<{ draft: PlanCardContent; goalEditor: Re
             ))}
             {props.goalEditor ? <PlanCardRule style={styles.section}>{props.goalEditor}</PlanCardRule> : <PlanCardRule style={styles.section}>
                 <View style={styles.markRow}>
-                    <View style={styles.mark}><Icon name="target" size={MARK_PX} color={theme.colors.text.secondary} /></View>
+                    <View style={styles.mark}><Icon name="crosshair" size={MARK_PX} color={theme.colors.text.secondary} /></View>
                     <Text style={styles.quiet}>{t('session.planOutput.howWeKnow')}</Text>
                 </View>
                 {draft.checks.map(check => (
@@ -476,11 +524,13 @@ function PlanCardEditor(props: Readonly<{ draft: PlanCardContent; goalEditor: Re
 
 function footerNote(model: PlanCardModel): string | null {
     switch (model.state.kind) {
-        case 'waiting': return t('session.planOutput.nothingStarted');
+        case 'continuing': return t('session.planOutput.agentBegun');
+        case 'waiting': return model.state.note ?? t('session.planOutput.nothingStarted');
         case 'sending': return t(model.state.starts ? 'session.planOutput.starting' : 'session.planOutput.sending');
-        case 'queued': return t('session.planOutput.startQueued');
+        case 'queued': return model.state.note ?? t('session.planOutput.startQueued');
         case 'delivered': return t('session.askRecord.sent');
         case 'started': return null;
+        case 'changed': return model.state.note ?? t('session.planOutput.changed');
         case 'closed': return t('session.planOutput.closed');
         case 'overtaken': return t('session.planOutput.overtaken');
         case 'notSent': return model.state.reason;
@@ -510,12 +560,12 @@ function PlanFooter(props: Readonly<{
         );
     }
     const state = model.state;
-    const decidable = state.kind === 'waiting' || state.kind === 'notSent' || state.kind === 'sending';
+    const decidable = state.kind === 'waiting' || state.kind === 'continuing' || state.kind === 'notSent' || state.kind === 'sending';
     const sending = state.kind === 'sending';
     const saveLeads = model.primary === 'save' && model.onSave !== undefined;
     const start = decidable && model.onStart ? (
         <RoundButton key="start" controlRef={saveLeads ? undefined : props.primaryControlRef} testID={`${testID}-start`} size="small" display={saveLeads ? 'secondary' : 'default'} loading={state.kind === 'sending' && state.starts} disabled={sending || model.startHeld || model.answersHeld}
-            title={model.startSaves ? t('session.planOutput.saveAndStart') : t('session.planOutput.startWork')} action={async () => model.onStart?.()} />
+            title={model.startLabel ?? t('session.planOutput.startWork')} action={async () => model.onStart?.()} />
     ) : null;
     const save = decidable && model.onSave ? (
         <RoundButton key="save" controlRef={saveLeads ? props.primaryControlRef : undefined} testID={`${testID}-save`} size="small" display={saveLeads ? 'default' : 'secondary'} disabled={sending || model.answersHeld}
@@ -535,7 +585,9 @@ function PlanFooter(props: Readonly<{
         <RoundButton testID={`${testID}-open-current`} size="small" title={t('session.planOutput.openCurrent')} onPress={state.onOpenCurrent} />
     ) : null;
     const hide = props.onHide ? <RoundButton size="small" display="ghost" title={t('session.planOutput.hide')} onPress={props.onHide} /> : null;
-    const hasActions = Boolean(start || save || edit || openCurrent || hide || (!phone && declinable(model)));
+    const wait = decidable && model.onWait ? <RoundButton testID={`${testID}-wait`} size="small" display={start || save ? 'ghost' : 'secondary'}
+        title={t('session.planOutput.waitForMe')} disabled={sending || model.answersHeld} action={async () => model.onWait?.()} /> : null;
+    const hasActions = Boolean(start || save || wait || edit || openCurrent || hide || (!phone && declinable(model)));
     return (
         <View style={styles.footerBlock}>
             {note ? (
@@ -546,6 +598,7 @@ function PlanFooter(props: Readonly<{
                     {edit}
                     {words}
                     {decline}
+                    {wait}
                     {words ? null : <View style={styles.grow} />}
                     {saved?.open}
                     {saveLeads ? [start, save] : [save, start]}
@@ -558,7 +611,7 @@ function PlanFooter(props: Readonly<{
 }
 
 function declinable({ state, onDecline }: PlanCardModel): boolean {
-    return onDecline !== undefined && (state.kind === 'waiting' || state.kind === 'notSent' || state.kind === 'sending');
+    return onDecline !== undefined && (state.kind === 'waiting' || state.kind === 'notSent' || state.kind === 'sending' || state.kind === 'changed');
 }
 
 function DeclinePlan({ model, testID }: Readonly<{ model: PlanCardModel; testID: string }>) {
@@ -587,6 +640,11 @@ const stylesheet = StyleSheet.create((theme) => ({
     steps: { gap: theme.space.s10 },
     stepWords: { gap: theme.space.s2 },
     stepTitle: { color: theme.colors.text.primary, ...Typography.variant('label') },
+    // The dot stands in the gap before the details. Once they wrap it lies outside the row, which cuts it off.
+    facts: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: 14, marginHorizontal: -4, paddingHorizontal: 4, ...CUT_BESIDE },
+    factsDetail: { flexGrow: 1, flexShrink: 1, minWidth: 0 },
+    factsDot: { position: 'absolute', left: -10, width: 5, textAlign: 'center' },
+    framedSwitch: { flexDirection: 'row', justifyContent: 'flex-end' },
     section: { gap: theme.space.s8 },
     optionRow: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s10, minHeight: 28 },
     optionLabel: { width: 150 },
@@ -601,7 +659,7 @@ const stylesheet = StyleSheet.create((theme) => ({
         marginTop: -theme.space.s8, paddingTop: theme.space.s8, paddingBottom: CARD_PADDING_PX, backgroundColor: theme.colors.edge.cardFill,
         borderBottomLeftRadius: SURFACE_CARD_RADIUS_PX, borderBottomRightRadius: SURFACE_CARD_RADIUS_PX,
     },
-    answersPhone: { paddingLeft: theme.space.s12, paddingRight: theme.space.s8, paddingBottom: theme.space.s10 },
+    answersPhone: { paddingBottom: theme.space.s10 },
     footerPhone: { columnGap: theme.space.s4 },
     phoneState: { color: theme.colors.text.secondary, ...Typography.variant('meta') },
     editRow: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },

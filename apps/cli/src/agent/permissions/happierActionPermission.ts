@@ -5,6 +5,7 @@ import {
   EXECUTION_RUN_SEND_ACTION_ID_V1,
   SESSION_MESSAGE_SEND_ACTION_ID_V1,
   SESSION_MODE_SET_ACTION_ID_V1,
+  SESSION_PLAN_OFFER_ACTION_ID_V1,
   SESSION_WAKE_SCHEDULE_ACTION_ID_V1,
   WORKFLOW_RUN_START_ACTION_ID_V1,
 } from '@happier-dev/protocol/actions/actionIds';
@@ -73,6 +74,7 @@ export function resolveHappierActionPermission(params: Readonly<{
   spec: Pick<ActionDefinitionV1, 'id' | 'sideEffectClass' | 'sessionTarget'>;
   permissionMode: PermissionMode;
   sessionModeKind?: SessionModeKind | null;
+  waitingPlanOffer?: boolean;
   input: unknown;
   callerSession?: ActionSessionAddressV1;
   /** The host's own fact that a Session's Agent is calling. A Run has `callerSession` too, but it is its lead's. */
@@ -81,6 +83,18 @@ export function resolveHappierActionPermission(params: Readonly<{
   reviewVerification?: ReviewVerificationScopeV1;
 }>): HappierActionPermissionResult {
   const operands = readRecord(params.input);
+  // These Actions publish to this Session without starting work.
+  const postsInOwnSession = params.callerIsSession === true
+    && (params.spec.id === OWN_SESSION_REPORT_ACTION_ID || params.spec.id === SESSION_PLAN_OFFER_ACTION_ID_V1)
+    && params.callerSession !== undefined
+    && targetsCallerSession(operands, 'sessionId', params.callerSession, params.defaultSessionId);
+  if (postsInOwnSession || params.spec.sideEffectClass === 'none' || params.spec.sideEffectClass === 'read') {
+    return { decision: 'approved' };
+  }
+  if (params.waitingPlanOffer) {
+    return { decision: 'denied', reasonCode: 'permission_exceeds_ceiling',
+      rationale: 'The plan is waiting. The person starts it on the card.' };
+  }
   const start = params.sessionModeKind === 'plan' && params.callerIsSession === true
     ? readAgentStartActionV1(params.spec.id) : undefined;
   if (start?.kind === 'execution_run' && start.source === 'subagents_plan'
@@ -91,11 +105,6 @@ export function resolveHappierActionPermission(params: Readonly<{
     // The Run's existing launch policy must enforce the ceiling even after the lead leaves Plan.
     return { decision: 'approved', confinedRunInput: { ...operands, permissionMode: 'read_only', workspaceWrites: 'deny' } };
   }
-  // The Action names no target. A Session named beside it by the Agent is compared, never taken as the caller.
-  const reportsInOwnSession = params.callerIsSession === true
-    && params.spec.id === OWN_SESSION_REPORT_ACTION_ID
-    && params.callerSession !== undefined
-    && targetsCallerSession(params.input, 'sessionId', params.callerSession, params.defaultSessionId);
   const verificationRefusal = params.permissionMode === 'read-only'
     ? readAdmittedReviewVerificationActionRefusal(params.reviewVerification, params.spec.id, params.input)
     : undefined;
@@ -104,11 +113,8 @@ export function resolveHappierActionPermission(params: Readonly<{
     && params.callerSession !== undefined
     && targetsCallerSession(params.input, 'sessionId', params.callerSession, params.defaultSessionId);
   return hasHappierActionEffectCeiling(params.permissionMode)
-    && !reportsInOwnSession
     && verificationRefusal !== null
     && !asksToEnterPlan
-    && params.spec.sideEffectClass !== 'none'
-    && params.spec.sideEffectClass !== 'read'
     ? {
         decision: 'denied',
         reasonCode: 'permission_exceeds_ceiling',
@@ -155,6 +161,7 @@ export function createHappierActionIngressExecutor(params: Readonly<{
     mode: string | null;
     witness: ActionPermissionWitness | null;
     sessionModeKind?: SessionModeKind | null;
+    waitingPlanOffer?: boolean;
     reviewVerification?: ReviewVerificationScopeV1;
     workStartPreferencesV1?: WorkStartPreferencesV1;
     /** The Agent's closed tool list; absent when unlisted tools are asked about. */
@@ -166,7 +173,7 @@ export function createHappierActionIngressExecutor(params: Readonly<{
 }>) {
   return {
     async execute(actionId: ActionId, input: unknown, context?: ActionExecutorContext, definition?: ActionDefinitionV1): Promise<ActionExecuteResult> {
-      const { mode, witness, sessionModeKind: currentSessionModeKind, reviewVerification, onlyTools, workStartPreferencesV1 } = params.readPermission();
+      const { mode, witness, sessionModeKind: currentSessionModeKind, waitingPlanOffer, reviewVerification, onlyTools, workStartPreferencesV1 } = params.readPermission();
       let sessionModeKind = currentSessionModeKind;
       if (onlyTools && !isActionOpenInToolList(onlyTools, actionId, input)) {
         return { ok: false, errorCode: 'unlisted_tool_denied', error: `The Action ${actionId} isn't in this Agent's tool list.` };
@@ -188,7 +195,7 @@ export function createHappierActionIngressExecutor(params: Readonly<{
       }
       const permissionMode = resolveHappierActionIngressMode(mode, witness,
         sessionModeKind === 'ask-first' && params.callerIsSession === false ? null : sessionModeKind);
-      if (hasHappierActionEffectCeiling(permissionMode)) {
+      if (waitingPlanOffer || hasHappierActionEffectCeiling(permissionMode)) {
         let spec = definition ?? findActionSpec(actionId);
         if (!spec && parseQualifiedPluginActionId(actionId)) {
           const discovery = await params.executor.execute('action.spec.get', { id: actionId }, context);
@@ -204,7 +211,7 @@ export function createHappierActionIngressExecutor(params: Readonly<{
         }
         if (spec) {
           const decision = resolveHappierActionPermission({
-            spec, permissionMode, sessionModeKind, input, callerSession: params.callerSession, defaultSessionId: context?.defaultSessionId,
+            spec, permissionMode, sessionModeKind, waitingPlanOffer, input, callerSession: params.callerSession, defaultSessionId: context?.defaultSessionId,
             callerIsSession: params.callerIsSession,
             reviewVerification: sessionModeKind === 'plan' ? undefined
               : reviewVerification ?? witness?.causalPermissionAuthority?.reviewVerification,

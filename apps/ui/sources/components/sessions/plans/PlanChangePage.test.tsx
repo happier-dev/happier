@@ -1,7 +1,8 @@
 import * as React from 'react';
+import { TodoItemV1StoredSchema } from '@happier-dev/protocol/todos/todoSessionLinkV1';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 
-import { act, pressTestInstanceAsync, renderScreen, standardCleanup } from '@/dev/testkit';
+import { act, createTestSessionTranscriptSource, makeToolCall, makeToolViewProps, pressTestInstanceAsync, renderScreen, renderWithSessionTranscriptSource, standardCleanup } from '@/dev/testkit';
 import { createPlainSessionByIdResponseFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createExpoRouterMock } from '@/dev/testkit/mocks/router';
@@ -17,28 +18,66 @@ vi.mock('expo-router', async () => {
     return router.current.module;
 });
 
+vi.mock('@/components/ui/popover/Popover', async importOriginal => {
+    const { createInlinePopoverModuleMock } = await import('@/dev/testkit/mocks/popover');
+    return createInlinePopoverModuleMock(importOriginal);
+});
+
 installDisconnectedServerSocketBoundary();
 afterEach(standardCleanup);
 
 const SOURCE = { kind: 'native_exit_plan', id: 'plan-request' } as const;
 
 /** A job saved from an Agent's plan, and the same request as the Session now has it: with a changed plan. */
-async function openChange(revised: boolean = false, firstReadFails: boolean = false) {
+async function openChange(revised: boolean = false, firstReadFails: boolean = false, chooseFromCard: boolean = false) {
     const home = await mountPlanSaveHome({ versioned: true });
     const card = await home.mount({ ...home.offer, title: undefined, source: SOURCE });
     await act(async () => { await card.getCurrent().save(); });
     const saved = card.getCurrent().saved!;
     await card.unmount();
     const requestId = revised ? 'revised-plan-request' : SOURCE.id;
-    storage.getState().applySessions([createSessionFixture({
-        id: 'lead', serverId: home.offer.serverId!,
-        agentState: { controlledByUser: false, requests: { [requestId]: { tool: 'ExitPlanMode', createdAt: 2,
-            ...(revised ? { revisesPlanRequestId: SOURCE.id } : {}), arguments: {
+    const serverId = home.offer.serverId!;
+    const request = { tool: 'ExitPlanMode', createdAt: 2,
+        ...(revised ? { revisesPlanRequestId: SOURCE.id } : {}), arguments: {
             plan: '# Kontor Pay brings its own payment page\n\nSo we show theirs instead of building one.',
             milestones: [{ id: 'shop', title: 'Open the shop' }],
-            tasks: [{ id: 'build', title: 'Build' }, { id: 'pay', title: 'Show their payment page', milestoneId: 'shop' }],
-        } } } },
-    })]);
+            tasks: [{ id: 'build', title: 'Build' }, { id: 'pay', title: 'Show their payment page', milestoneId: 'shop',
+                ...(chooseFromCard ? { agent: 'at_start' } : {}) },
+            ...(chooseFromCard ? [{ id: 'confirm', title: 'Confirm the payment', agent: 'at_start' }] : [])],
+        },
+    };
+    const agentState = { controlledByUser: false, requests: { [requestId]: request } };
+    storage.getState().applySessions([createSessionFixture({ id: 'lead', serverId, agentState })]);
+    if (chooseFromCard) {
+        const { ExitPlanToolView } = await import('@/components/tools/renderers/workflow/ExitPlanToolView');
+        const { ModalProvider } = await import('@/modal/ModalProvider');
+        const { deriveTranscriptInteractionFromSession } = await import('@/utils/sessions/deriveTranscriptInteraction');
+        const session = createSessionFixture({ id: 'lead', serverId, active: true, agentState });
+        const navigate = vi.fn<(href: string) => void>();
+        const source = createTestSessionTranscriptSource({
+            serverId, sessionId: 'lead', agentState, navigate, interaction: deriveTranscriptInteractionFromSession(session),
+            actions: { respondToPermission: async () => {}, answerUserAction: async () => {}, abort: async () => {}, submitMessage: async () => {} },
+        });
+        const tool = makeToolCall({ name: 'ExitPlanMode', input: request.arguments, state: 'running', completedAt: null,
+            permission: { id: requestId, status: 'pending', requestCreatedAt: 2 } });
+        const offer = await renderWithSessionTranscriptSource(<ModalProvider>
+            <ExitPlanToolView {...makeToolViewProps(tool, { sessionId: 'lead', serverId })} />
+        </ModalProvider>, { ...source, kind: 'app' });
+        await vi.waitFor(() => expect(offer.findByTestId('plan-task-save-compare')).toBeTruthy());
+        await offer.pressByTestIdAsync('plan-step-agent:pay');
+        await vi.waitFor(() => expect(offer.findByTestId('plan-step-agent-option:lead')).toBeTruthy());
+        await offer.pressByTestIdAsync('plan-step-agent-option:lead');
+        await vi.waitFor(() => expect(offer.getTextContent(offer.findByTestId('plan-step-agent:pay')!)).toContain(t('session.planOutput.thisChat')));
+        await offer.pressByTestIdAsync('plan-task-save-compare');
+        const href = new URL(navigate.mock.calls[0]![0], 'https://app.test');
+        router.current!.module.router.setParams({ id: 'lead', serverId: href.searchParams.get('serverId')!,
+            from: href.searchParams.get('from')!, plan: href.searchParams.get('plan')! });
+        await offer.unmount();
+        const { WorkspaceRouteBody } = await import('@/app/(app)/session/[id]/plan-change');
+        const screen = await renderScreen(<WorkspaceRouteBody />);
+        await vi.waitFor(() => expect(screen.findByTestId('plan-change-use')).toBeTruthy());
+        return { home, saved, screen, words: () => screen.getTextContent() };
+    }
     if (firstReadFails) home.onNextLookup(async () => Response.json({ error: 'unavailable' }, { status: 503 }));
     const screen = await renderScreen(<PlanChangePage sessionId="lead" serverId={home.offer.serverId!} source={SOURCE} />);
     await vi.waitFor(() => expect(screen.findByTestId(firstReadFails ? 'plan-change-again' : 'plan-change-use')).toBeTruthy());
@@ -54,6 +93,23 @@ it('reads the changed plan from its address, says what it would do, and goes to 
     await pressTestInstanceAsync(screen.findByTestId('plan-change-use')!);
     await vi.waitFor(() => expect(router.current!.spies.replace).toHaveBeenCalledWith(expect.stringContaining(saved.jobTaskId!)));
     expect(home.batches[0]!.removals.map(({ taskId }) => taskId)).toEqual([saved.tasks[1]!.taskId]);
+});
+
+it('repair 2 shows both the authored and the picked Agent and saves the choices on See changes', async () => {
+    const { home, screen, words } = await openChange(true, false, true);
+    expect(words()).toContain(t('session.planOutput.thisChat'));
+    expect(words()).toContain(t('session.planOutput.chosenAtStart'));
+    expect(screen.findByTestId('plan-step-agent:pay')).toBeTruthy();
+    await screen.pressByTestIdAsync('plan-step-agent:confirm');
+    await vi.waitFor(() => expect(screen.findByTestId('plan-step-agent-option:lead')).toBeTruthy());
+    await screen.pressByTestIdAsync('plan-step-agent-option:lead');
+    await vi.waitFor(() => expect(screen.getTextContent(screen.findByTestId('plan-step-agent:confirm')!)).toContain(t('session.planOutput.thisChat')));
+    await screen.pressByTestIdAsync('plan-change-use');
+    await vi.waitFor(() => expect(home.batches).toHaveLength(1));
+    const written = home.batches[0]!.writes.flatMap(({ content }) =>
+        content.t === 'plain' ? [TodoItemV1StoredSchema.parse(content.v)] : []);
+    expect(written.filter(task => task.planWorker).map(task => [task.title, task.planWorker?.agent]))
+        .toEqual(expect.arrayContaining([['Show their payment page', 'lead'], ['Confirm the payment', 'lead']]));
 });
 
 it('names where the change belongs, and leads back to the Tasks page and to the job', async () => {

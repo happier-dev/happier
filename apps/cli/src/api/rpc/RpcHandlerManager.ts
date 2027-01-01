@@ -1654,7 +1654,8 @@ export class RpcHandlerManager {
             }
             const admitsSessionActor = this.scopeKind === 'session'
                 && request.method === `${this.scopePrefix}:${targetMethod}`
-                && (targetMethod === SESSION_RPC_METHODS.SESSION_GOAL_SET
+                && (targetMethod === SESSION_RPC_METHODS.SESSION_PLAN_OFFER_RESPOND_V1
+                    || targetMethod === SESSION_RPC_METHODS.SESSION_GOAL_SET
                     || targetMethod === SESSION_RPC_METHODS.SESSION_GOAL_SET_CONDITIONS
                     || targetMethod === SESSION_RPC_METHODS.EXECUTION_RUN_START
                     || targetMethod === SESSION_RPC_METHODS.EXECUTION_RUN_SEND)

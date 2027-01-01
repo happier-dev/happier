@@ -11,6 +11,7 @@ import type { RoleWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/
 
 import { resolveSessionModeKind } from '@happier-dev/agents/sessionModes';
 import { resolvePermissionIntentFromMetadataSnapshot } from '@/agent/runtime/permissions/modeFromMetadata';
+import { hasWaitingSessionPlanOffer } from '../sessionPlanOfferState';
 import { readAcpSessionModeIntentFromMetadata } from '@happier-dev/agents/session/state/metadataReaders';
 import { isToolAllowedForSession } from '../permissionToolIdentifier';
 
@@ -219,7 +220,7 @@ export class ProviderEnforcedPermissionHandler extends BasePermissionHandler {
     const metadata = this.session.getMetadataSnapshot?.();
     const facts = readToolPermissionFacts({
       toolName, context, currentMode: this.currentPermissionMode, readMcpToolContext: this.getMcpToolContext,
-      sessionModeKind: resolveSessionModeKind(metadata),
+      sessionModeKind: hasWaitingSessionPlanOffer(this.session.getAgentStateSnapshot?.(), metadata) ? 'plan' : resolveSessionModeKind(metadata),
     });
     const askFirstModeVersion = facts.sessionModeKind === 'ask-first' && metadata
       ? readAcpSessionModeIntentFromMetadata(metadata)?.updatedAt : undefined;

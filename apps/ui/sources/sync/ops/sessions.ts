@@ -1,5 +1,7 @@
 import { isAgentStateRequestCoveredByCompletedRequests } from '@happier-dev/agents/runtime/agent-state-request-coverage';
 import { readSessionQuestionHandoverV1 } from '@happier-dev/protocol/sessions/permissions/questionV1';
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
+import type { SessionPlanOfferResponseV1 } from '@happier-dev/protocol/messages/structured/sessionPlanOfferV1';
 import { readWorkspacePathSpellingV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { sessionUnarchiveWithServerScope } from './sessionArchive';
 import { t } from '@/text';
@@ -1121,6 +1123,29 @@ function qualifyNativeAnswerRetention(
         requestId: response.id, request, completedRequests: state?.completedRequests,
     })) return true;
     return { observedAgentStateVersion: session.agentStateVersion };
+}
+
+export async function sessionRespondPlanOffer(
+    sessionId: string,
+    payload: SessionPlanOfferResponseV1,
+    accountLifetime: ServerAccountScopeLifetime,
+): Promise<void> {
+    await withActionAccountRequestSignal({ accountLifetime }, undefined, async signal => {
+        const result = await sessionRpcWithServerAccountScope<unknown, SessionPlanOfferResponseV1>({
+            sessionId, scope: accountLifetime.scope, signal,
+            method: SESSION_RPC_METHODS.SESSION_PLAN_OFFER_RESPOND_V1, payload,
+        });
+        if (result === null || result === undefined) {
+            throw createRpcCallError({ error: 'session_interaction_response_invalid', errorCode: 'session_interaction_response_invalid' });
+        }
+        if (result && typeof result === 'object' && 'errorCode' in result && result.errorCode === 'plan_offer_stale') {
+            const { status, responseId } = readRecord(readRecord(result).details);
+            throw Object.assign(createRpcCallError({ error: result.errorCode, errorCode: result.errorCode }), {
+                offerStatus: status, offerResponseId: responseId,
+            });
+        }
+        assertSessionInteractionResponseApplied(result);
+    });
 }
 
 async function sendSessionPermissionResponse(

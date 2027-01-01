@@ -226,6 +226,7 @@ export function isSessionActionRpcMethodV1(method: string): boolean {
   return (unscoped.startsWith('session.') && isRoleActionIdV1(unscoped))
     || unscoped === CREW_UPDATE_ACTION_ID_V1
     || unscoped === 'skills.read'
+    || unscoped === SESSION_RPC_METHODS.SESSION_PLAN_OFFER
     || unscoped === SESSION_RPC_METHODS.SESSION_NEEDS_YOU_RAISE
     || unscoped === SESSION_RPC_METHODS.SESSION_GOAL_SET
     || unscoped === SESSION_RPC_METHODS.SESSION_GOAL_SET_IF_CURRENT
@@ -631,6 +632,8 @@ export const SocketRpcSessionWriteAuthorizationContextSchema = lazyZodSchema(() 
   sessionId: z.string().check(z.minLength(1)),
   /** Server-proven owner classification for an operation that requires this fact. Never caller-authored. */
   authority: z.optional(z.literal('sessionOwner')),
+  /** Server-proven permission approval for a present user's plan offer answer. */
+  approveRuntimePermissions: z.optional(z.literal(true)),
 }));
 export type SocketRpcSessionWriteAuthorizationContext = Readonly<z.infer<typeof SocketRpcSessionWriteAuthorizationContextSchema>>;
 
@@ -865,7 +868,7 @@ export function isSocketRpcCurrentSessionPresentationOriginAuthorizationContext(
 
 export function parseSocketRpcAuthorizationContext(value: unknown): SocketRpcSessionAuthorizationContext | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
-  const candidate = value as { kind?: unknown; sessionId?: unknown; actor?: unknown; authentication?: unknown; authority?: unknown };
+  const candidate = value as { kind?: unknown; sessionId?: unknown; actor?: unknown; authentication?: unknown; authority?: unknown; approveRuntimePermissions?: unknown };
   if (candidate.kind === SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS.SESSION_BROWSER) {
     const parsed = SocketRpcSessionBrowserAuthorizationContextSchema.safeParse(value);
     return parsed.success ? parsed.data : null;
@@ -882,8 +885,10 @@ export function parseSocketRpcAuthorizationContext(value: unknown): SocketRpcSes
     || candidate.kind === SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS.SESSION_WRITE) {
     const isRead = candidate.kind === SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS.SESSION_READ;
     if (!Object.hasOwn(candidate, 'kind') || !Object.hasOwn(candidate, 'sessionId')
-      || Object.keys(candidate).some((key) => key !== 'kind' && key !== 'sessionId' && (isRead || key !== 'authority'))) return null;
+      || Object.keys(candidate).some((key) => key !== 'kind' && key !== 'sessionId' && (isRead || (key !== 'authority' && key !== 'approveRuntimePermissions')))) return null;
     if ('authority' in candidate && (isRead || !Object.hasOwn(candidate, 'authority') || candidate.authority !== 'sessionOwner')) return null;
+    if ('approveRuntimePermissions' in candidate
+      && (isRead || !Object.hasOwn(candidate, 'approveRuntimePermissions') || candidate.approveRuntimePermissions !== true)) return null;
     if (typeof candidate.sessionId !== 'string') return null;
     const sessionId = candidate.sessionId.trim();
     if (!sessionId || sessionId.length > SOCKET_RPC_AUTHORIZATION_SESSION_ID_MAX_LENGTH) return null;
@@ -892,6 +897,7 @@ export function parseSocketRpcAuthorizationContext(value: unknown): SocketRpcSes
       kind: SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS.SESSION_WRITE,
       sessionId,
       ...(candidate.authority === 'sessionOwner' ? { authority: 'sessionOwner' as const } : {}),
+      ...(candidate.approveRuntimePermissions === true ? { approveRuntimePermissions: true as const } : {}),
     };
   }
   if (candidate.kind !== SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS.SESSION_PERMISSION_RESPOND) return null;

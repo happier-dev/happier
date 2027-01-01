@@ -58,6 +58,8 @@ export type HappierWorkMapNodePresentation = Readonly<{
   emphasis?: 'strong' | 'near' | 'back';
   /** In the graph: its name in softer ink, for what has not begun or is over. */
   quiet?: boolean;
+  /** In the graph: it lies on the quiet ground without an edge, beside the raised cards the view is about. */
+  inset?: boolean;
   /** A quieter card for something that does not happen (a refused hand-off): same anatomy, softer ink. */
   muted?: boolean;
   /** The Run went through this frame (a failure path, an end card): its edge is stronger. */
@@ -116,6 +118,11 @@ export type HappierWorkMapViewProps<TNode extends HappierWorkMapNode> = Readonly
   /** Force lanes into a vertically ordered list when the host uses a phone layout. */
   /** The spine keeps its drawing width inside an authoring camera. Other maps fit their column. */
   layout?: 'map' | 'list' | 'intrinsic-spine' | 'graph';
+  /**
+   * How a graph takes its room. `scroll` (default) keeps every card at one width and moves sideways. `width` draws a few
+   * cards without groups whole inside the given width: each name over its state, lines with arrows, across or going down.
+   */
+  graphFit?: 'scroll' | 'width';
   /** Graph dependencies by declared node identity. Horizontal placement comes from the caller's columns. */
   edges?: readonly HappierWorkMapGraphEdge[];
   openGroupIds?: ReadonlySet<string>;

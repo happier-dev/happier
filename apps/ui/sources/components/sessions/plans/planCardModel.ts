@@ -1,4 +1,5 @@
 import type * as React from 'react';
+import type { PlanStepAgentV1 } from '@happier-dev/protocol/messages/structured/planOutputV1';
 
 /** Who will do a step, as the plan or the Session says it. Absent when nobody said. */
 export type PlanCardStepWho =
@@ -8,7 +9,12 @@ export type PlanCardStepWho =
     | Readonly<{ kind: 'atStart' }>;
 
 /** One step or proposed Task, as its source wrote it. */
-export type PlanCardStep = Readonly<{ id: string; title: string; detail?: string; howTested?: string; who?: PlanCardStepWho }>;
+export type PlanCardStep = Readonly<{
+    id: string; title: string; detail?: string; howTested?: string; who?: PlanCardStepWho;
+    blockedBy?: readonly string[];
+}>;
+export type PlanStepAgentPicker = (stepId: string, label: string, mark?: React.ReactNode) => React.ReactNode;
+export type PlanStepAgentChoice = (taskId: string, agent: PlanStepAgentV1) => void;
 /** What says the work succeeded: a name with its measure, or plain words when that is all the source has. */
 export type PlanCardCheck = Readonly<{ id: string; name: string; measure?: string }>;
 export type PlanCardGroup = Readonly<{ id: string; title: string; items: readonly PlanCardStep[] }>;
@@ -36,13 +42,15 @@ export type PlanCardOption = Readonly<{
 
 /** Where the plan stands. The source decides it; the card only shows it. */
 export type PlanCardState =
-    | Readonly<{ kind: 'waiting' }>
+    | Readonly<{ kind: 'waiting'; note?: string }>
+    | Readonly<{ kind: 'continuing' }>
     /** The answer is leaving this device; `starts` is false for a decline or a change. */
     | Readonly<{ kind: 'sending'; starts: boolean }>
     /** The answer or message is on its way, for instance while the computer is off. */
-    | Readonly<{ kind: 'queued' }>
+    | Readonly<{ kind: 'queued'; note?: string }>
     | Readonly<{ kind: 'delivered' }>
     | Readonly<{ kind: 'started' }>
+    | Readonly<{ kind: 'changed'; note?: string }>
     /** The plan was asked for alone, or the person declined it. Nothing starts from it. */
     | Readonly<{ kind: 'closed' }>
     /** A newer version replaced this one. */
@@ -56,11 +64,10 @@ export type PlanCardModel = Readonly<{
     lead: Readonly<{ mark: React.ReactNode; name: string; helpers?: number }> | null;
     content: PlanCardContent;
     options: readonly PlanCardOption[];
+    renderStepAgentPicker?: PlanStepAgentPicker;
     state: PlanCardState;
     /** From the approval level: at "Ask me" saving leads, otherwise starting does. */
     primary: 'start' | 'save';
-    /** Starting also saves the Tasks, so the button says so. */
-    startSaves: boolean;
     /** The Tasks part first needs an answer, so Start can't be pressed yet. */
     startHeld?: boolean;
     /** Whether it was already answered elsewhere is still being read, so nothing can be pressed yet. */
@@ -68,9 +75,13 @@ export type PlanCardModel = Readonly<{
     /** How saving went. In a frame whose body scrolls it stands beside Start. */
     taskSaveNews?: boolean;
     onStart?: () => void | Promise<void>;
+    startLabel?: string;
+    onWait?: () => void | Promise<void>;
     /** Present when there are Tasks to save. */
     onSave?: () => void;
     /** Offers the person's version to the source, and says false when it didn't get there. Absent when the source can't take an edited plan. */
-    onEdit?: (content: PlanCardContent) => Promise<boolean>;
+    editContent?: PlanCardContent;
+    onEdit?: (content: PlanCardContent) => void | Promise<boolean | void>;
+    onCancelEdit?: () => void;
     onDecline?: () => void | Promise<void>;
 }>;
