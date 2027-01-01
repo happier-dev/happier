@@ -5139,7 +5139,7 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     ] });
     let source = RoleArtifactV1Schema.parse({ name: 'Reviewer', instructions: roleInstructionsFromTextV1('Review as selected.'), enabled: true,
       workspaceWrites: 'allow', secondOpinion: 'off',
-      engine: { agentTargetKey: otherEngine, modelId: 'admitted-model' }, runsAs: { kind: 'background_run', intent: 'task' } });
+      engine: { agentTargetKey: otherEngine, modelId: 'admitted-model' }, runsAs: { kind: 'background_run', intent: 'review' } });
     const roleReads: string[] = [];
     const admitted: string[] = [];
     const binding = await h.admitReview(reviewInput);
@@ -5172,8 +5172,8 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     expect(h.store.list().filter(row => row.lifecycle === 'failed').map(row => ({ blockId: row.blockId, reason: row.reason }))).toEqual([]);
     expect(h.launches.map(({ request }) => ({ intent: request.intent, modelId: request.modelId,
       backendTarget: request.backendTarget, connectedServices: request.connectedServices }))).toEqual([
-      { intent: 'task', modelId: 'admitted-model', backendTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } }, connectedServices: null },
-      { intent: 'task', modelId: 'admitted-model', backendTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } }, connectedServices: null },
+      { intent: 'review', modelId: 'admitted-model', backendTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } }, connectedServices: null },
+      { intent: 'review', modelId: 'admitted-model', backendTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } }, connectedServices: null },
     ]);
     expect(admitted).toHaveLength(2);
   });
