@@ -2387,8 +2387,8 @@ describe('a Broker-made computer\'s first start', () => {
                     expect([await readRuns(), attemptedProviders, readProviderCreations?.(), await db.hostedSandboxLease.count()])
                         .toEqual([[], [], 0, 0]);
                     expect(await readBrokerOperations()).toEqual(brokerOperations);
-                    const history = await readHistory();
-                    expect(history).toMatchObject([{ disposition: 'filter_rejected', reasonCode: 'filtered' }]);
+                    const receiptTimeHistory = await readHistory();
+                    expect(receiptTimeHistory).toMatchObject([{ disposition: 'filter_rejected', reasonCode: 'filtered' }]);
                     await expect(db.automationTriggerDisposition.findMany({
                         where: { triggerId: eventTriggerId },
                         select: { missedIssueEvidenceEnvelope: true, runId: true },
@@ -2408,7 +2408,7 @@ describe('a Broker-made computer\'s first start', () => {
                         expect((await deliver(eventId, signingSecret, 'OTHER-123')).statusCode).toBe(202);
                         setBeforeWebhookAnswer();
                         expectRejectedAnswer();
-                        expect(await readHistory()).toEqual(history);
+                        expect(await readHistory()).toEqual(receiptTimeHistory);
                         await db.automationTrigger.update({
                             where: { id: eventTriggerId }, data: { ...liveTrigger, deletedAt: null },
                         });
@@ -2428,10 +2428,62 @@ describe('a Broker-made computer\'s first start', () => {
                         .toEqual([[], [], 0, 0]);
                     expect(await readWallet()).toEqual(walletBeforeDelivery);
                     expect(await readBrokerOperations()).toEqual(brokerOperations);
+                    expect(await readHistory()).toEqual(receiptTimeHistory);
+
+                    const editIssueFilter = async (previous: Pick<typeof saved, 'set'>, issueId: string) => {
+                        const savedTrigger = previous.set.triggers.find(trigger => trigger.id === eventTriggerId);
+                        if (savedTrigger?.kind !== 'pluginEvent' || savedTrigger.observation.kind !== 'durablePush') {
+                            throw new Error('Expected the saved webhook trigger');
+                        }
+                        const { webhookEndpointId, endpointMaterializationRef } = savedTrigger.observation;
+                        const endpoint = await db.pluginWebhookEndpoint.findUniqueOrThrow({ where: { id: webhookEndpointId } });
+                        if (!endpoint.sourceInstanceId) throw new Error('Expected the webhook routing source');
+                        const edited = await write('workflow.trigger.update', {
+                            automationId: savedAutomationId, triggerId: eventTriggerId, expectedRevision: previous.set.revision,
+                            armingCustody: 'hosted', armingIssuer: 'private_provision_broker',
+                            patch: { trigger: { ...eventDefinition,
+                                observationTransport: { kind: 'durablePush', webhookEndpointId,
+                                    ...(endpointMaterializationRef ? { endpointMaterializationRef } : {}),
+                                    webhookRoutingSourceInstanceId: endpoint.sourceInstanceId },
+                                filter: { v: 1, all: [{ field: '/data/issueId', op: 'eq', value: issueId }] } } },
+                        });
+                        expect(edited).not.toHaveProperty('postWriteFailure');
+                        const editedTrigger = edited.set.triggers.find(trigger => trigger.id === eventTriggerId);
+                        expect(editedTrigger).toMatchObject({
+                            revision: expect.any(Number), observation: { kind: 'durablePush', webhookEndpointId },
+                        });
+                        expect(editedTrigger!.revision).toBeGreaterThan(savedTrigger.revision);
+                        return { set: edited.set, expectedRevision: edited.set.revision, triggerRevision: editedTrigger!.revision };
+                    };
+
+                    const rejectedBeforeEdit = await deliver('evt_filter_edit', signingSecret, 'ENG-888');
+                    expect(rejectedBeforeEdit.statusCode, rejectedBeforeEdit.body).toBe(202);
+                    expectRejectedAnswer();
+                    const history = await readHistory();
+                    expect(history).toHaveLength(2);
+                    expect(history).toEqual(expect.arrayContaining(receiptTimeHistory));
+                    expect(history).toMatchObject([
+                        { disposition: 'filter_rejected', reasonCode: 'filtered' },
+                        { disposition: 'filter_rejected', reasonCode: 'filtered' },
+                    ]);
+
+                    const updated = await editIssueFilter(saved, 'ENG-888');
+                    // The same event is signed for a new delivery after the new permission was issued.
+                    const replayAfterEdit = await deliver('evt_filter_edit', signingSecret, 'ENG-888');
+                    expect(replayAfterEdit.statusCode, replayAfterEdit.body).toBe(202);
+                    expect(webhookAnswers.at(-1)).toMatchObject({
+                        workflowTriggers: [], rentalEvents: [{ occurrence: {
+                            trigger: { automationId: savedAutomationId, triggerId: eventTriggerId, triggerRevision: updated.triggerRevision },
+                        } }],
+                    });
+                    expect((await readRuns()).map(run => run.state)).toEqual([]);
+                    await sweep();
+                    expect([await db.hostedSandboxLease.count(), readProviderCreations?.()]).toEqual([0, 0]);
+                    expect(await readWallet()).toEqual(walletBeforeDelivery);
                     expect(await readHistory()).toEqual(history);
 
                     for (const delivery of [1, 2]) {
-                        const accepted = await deliver('evt_rental');
+                        const accepted = await deliver('evt_rental', signingSecret, 'ENG-888');
                         expect(accepted.statusCode, `${delivery}: ${accepted.body}`).toBe(202);
                     }
                     const [run, ...otherRuns] = await readRuns();
@@ -2475,38 +2527,17 @@ describe('a Broker-made computer\'s first start', () => {
 
                     // The source repeats an event that started a Run before the person changed the filter.
                     const editAndReplay = async () => {
-                        const savedTrigger = saved.set.triggers.find(trigger => trigger.id === eventTriggerId);
-                        if (savedTrigger?.kind !== 'pluginEvent' || savedTrigger.observation.kind !== 'durablePush') {
-                            throw new Error('Expected the saved webhook trigger');
-                        }
-                        const { webhookEndpointId, endpointMaterializationRef } = savedTrigger.observation;
-                        const endpoint = await db.pluginWebhookEndpoint.findUniqueOrThrow({ where: { id: webhookEndpointId } });
-                        if (!endpoint.sourceInstanceId) throw new Error('Expected the webhook routing source');
-                        const edited = await write('workflow.trigger.update', {
-                            automationId: savedAutomationId, triggerId: eventTriggerId, expectedRevision: saved.set.revision,
-                            armingCustody: 'hosted', armingIssuer: 'private_provision_broker',
-                            patch: { trigger: { ...eventDefinition,
-                                observationTransport: { kind: 'durablePush', webhookEndpointId,
-                                    ...(endpointMaterializationRef ? { endpointMaterializationRef } : {}),
-                                    webhookRoutingSourceInstanceId: endpoint.sourceInstanceId },
-                                filter: { v: 1, all: [{ field: '/data/issueId', op: 'eq', value: 'ENG-888' }] } } },
-                        });
-                        expect(edited).not.toHaveProperty('postWriteFailure');
-                        const editedTrigger = edited.set.triggers.find(trigger => trigger.id === eventTriggerId);
-                        expect(editedTrigger).toMatchObject({
-                            revision: expect.any(Number), observation: { kind: 'durablePush', webhookEndpointId },
-                        });
-                        expect(editedTrigger!.revision).toBeGreaterThan(revision);
-                        const replay = await deliver('evt_rental');
+                        const edited = await editIssueFilter(updated, 'ENG-777');
+                        const replay = await deliver('evt_rental', signingSecret, 'ENG-888');
                         expect(replay.statusCode, replay.body).toBe(202);
                         expect(webhookAnswers.at(-1)).toEqual({
                             ok: true, occurrenceId: expect.any(String), signedAt: expect.any(Number), workflowTriggers: [],
                             filterRejectedTriggers: [{ automationId: savedAutomationId, triggerId: eventTriggerId,
-                                triggerRevision: editedTrigger!.revision }],
+                                triggerRevision: edited.triggerRevision }],
                         });
                         expect((await readRuns()).map(existing => existing.id)).toEqual([runId]);
                         expect((await readHistory()).filter(entry => entry.disposition === 'filter_rejected')).toEqual(history);
-                        return { expectedRevision: edited.set.revision, triggerRevision: editedTrigger!.revision };
+                        return edited;
                     };
 
                     // The person ends the rule while the computer works on this Run.
@@ -2520,7 +2551,7 @@ describe('a Broker-made computer\'s first start', () => {
                                 AND target #>> '{permission,subject,trigger,triggerRevision}' = $2
                         `, [eventTriggerId, String(triggerRevision)])).rows).toEqual([{ withdrawn: true }]);
                         await deliver('evt_after_withdrawal', signingSecret, 'OTHER-123');
-                        await deliver('evt_rental');
+                        await deliver('evt_rental', signingSecret, 'ENG-888');
                         expect((await readHistory()).filter(entry => entry.disposition === 'filter_rejected')).toEqual(history);
                         await sweep();
                         expect(await readRuns()).toMatchObject([{ id: runId, state: 'claimed', errorCode: null }]);
