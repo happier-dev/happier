@@ -3152,15 +3152,25 @@ function normalizePendingRequestActivitySummary(
     };
 }
 
-function announcePendingRequestCountChangeAfterTx(
+async function publishPendingRequestCountChangeInTx(
     tx: Tx,
     sessionId: string,
     previous: Readonly<{ pendingPermissionRequestCount: number; pendingUserActionRequestCount: number }>,
     next: ReturnType<typeof normalizePendingRequestActivitySummary>,
-): void {
-    if ((next.pendingPermissionRequestCount ?? previous.pendingPermissionRequestCount) === previous.pendingPermissionRequestCount
-        && (next.pendingUserActionRequestCount ?? previous.pendingUserActionRequestCount) === previous.pendingUserActionRequestCount) return;
+    options: Readonly<{
+        runtimeComposition?: SubmitSessionActivityRemoteAlertsParams["runtimeComposition"];
+        hasNewSessionQuestionAnswer?: true;
+    }> = {},
+): Promise<void> {
+    const permissionCount = next.pendingPermissionRequestCount ?? previous.pendingPermissionRequestCount;
+    const userActionCount = next.pendingUserActionRequestCount ?? previous.pendingUserActionRequestCount;
+    if (permissionCount === previous.pendingPermissionRequestCount && userActionCount === previous.pendingUserActionRequestCount) return;
     afterTx(tx, () => eventRouter.announceSessionInputReplyChange({ sessionId, pendingRequestsChanged: true }));
+    // A committed reply wakes the Session. Its next completion owns Finished.
+    if (permissionCount === 0 && userActionCount === 0
+        && !options.hasNewSessionQuestionAnswer) {
+        await publishSettledSessionFinishedInTx({ tx, sessionId, runtimeComposition: options.runtimeComposition });
+    }
 }
 
 /** Both Agent-state writers publish the same committed request occurrence. */
@@ -3239,6 +3249,7 @@ export async function updateSessionAgentState(params: {
     pendingPermissionRequestCount?: number;
     pendingUserActionRequestCount?: number;
     pendingRequestNewestCreatedAt?: number | null;
+    hasNewSessionQuestionAnswer?: true;
     userActionRequiredOccurrences?: readonly SessionUserActionRequiredOccurrenceV1[];
     poolTransport?: SessionLifecyclePoolTransport;
     runtimeComposition?: SubmitSessionActivityRemoteAlertsParams["runtimeComposition"];
@@ -3341,7 +3352,7 @@ export async function updateSessionAgentState(params: {
                 ok: true, version: written.agentState.version, agentState: written.agentState.value,
                 recipientCursors: [],
             };
-            announcePendingRequestCountChangeAfterTx(tx, sessionId, written.previous, pendingSummary);
+            await publishPendingRequestCountChangeInTx(tx, sessionId, written.previous, pendingSummary, params);
             await publishCommittedSessionRequestOccurrencesInTx(tx, {
                 sessionId, ownerAccountId: access.sessionOwnerId, source: written.previous,
                 sourceSession: { ...access.sessionState, id: sessionId }, recipientAccountIds: access.recipientAccountIds,
@@ -5785,7 +5796,7 @@ async function updateSessionMetadataEnvelopeTupleAfterCursorFenceInTx(
             }
             return toOwnerMigrationConflict(fresh);
         }
-        announcePendingRequestCountChangeAfterTx(tx, params.sessionId, current, pendingSummary);
+        await publishPendingRequestCountChangeInTx(tx, params.sessionId, current, pendingSummary, params.activitySummaryV1);
         await publishCommittedSessionRequestOccurrencesInTx(tx, {
             sessionId: params.sessionId, ownerAccountId: access.sessionOwnerId, source: current,
             sourceSession: { ...access.sessionState, id: params.sessionId }, recipientAccountIds: access.recipientAccountIds,
@@ -6189,20 +6200,24 @@ async function updateSessionMetadataEnvelopeTupleAfterCursorFenceInTx(
         });
     }
 
-    announcePendingRequestCountChangeAfterTx(tx, params.sessionId, current, pendingSummary);
+    const runtimeComposition = machinePublisher ? {
+        publisherAuthority: {
+            accountId: params.actorUserId, sessionId: params.sessionId,
+            machineId: machinePublisher.machineId, committedFence: current.lastActiveAt,
+        },
+        ownerActivityDelivery: "rich_sender" as const,
+    } : undefined;
+    await publishPendingRequestCountChangeInTx(tx, params.sessionId, current, pendingSummary, {
+        runtimeComposition,
+        hasNewSessionQuestionAnswer: params.mode === 'owner' ? params.activitySummaryV1?.hasNewSessionQuestionAnswer : undefined,
+    });
     if (params.mode === 'owner') await publishCommittedSessionRequestOccurrencesInTx(tx, {
         sessionId: params.sessionId, ownerAccountId: access.sessionOwnerId, source: current,
         sourceSession: { ...access.sessionState, id: params.sessionId }, recipientAccountIds: access.recipientAccountIds,
         agentStateVersion: nextAgentStateVersion,
         occurrences: sessionMetadataTupleRequestOccurrences(params),
         presetPoolSelections,
-        ...(machinePublisher ? { runtimeComposition: {
-            publisherAuthority: {
-                accountId: params.actorUserId, sessionId: params.sessionId,
-                machineId: machinePublisher.machineId, committedFence: current.lastActiveAt,
-            },
-            ownerActivityDelivery: "rich_sender" as const,
-        } } : {}),
+        ...(runtimeComposition ? { runtimeComposition } : {}),
     });
     const recipientCursors = await markSessionProjectionRecipientsChanged({
         tx,

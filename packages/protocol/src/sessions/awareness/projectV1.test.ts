@@ -11,6 +11,7 @@ import {
   readSessionAwarenessWorkStatusV1,
   type ProjectSessionAwarenessV1Input,
 } from './index.js';
+import { isSessionAwarenessTurnFinishedV1 } from './projectV1.js';
 
 const NOW = 1_700_000_000_000;
 
@@ -234,6 +235,19 @@ describe('projectSessionAwarenessV1 — operational semantics', () => {
     expect(projection.operational.primary).toBe('ready');
     expect(projection.operational.reasons).not.toContain('working');
     expect(readSessionAwarenessPresentationV1(projection)).toBe('ready');
+  });
+
+  it('withholds Finished for a completed turn while an earlier question is unanswered', () => {
+    const lifecycle = { latestTurnStatus: 'completed', latestReadyEventSeq: 27 } as const;
+    const pending = projectSessionAwarenessV1(input({
+      lifecycle,
+      pending: { hasPendingUserActionRequests: true, pendingRequestObservedAtMs: NOW - 1_000 },
+    }));
+    expect(pending.operational.primary).toBe('action_required');
+    expect(isSessionAwarenessTurnFinishedV1(lifecycle.latestTurnStatus, pending.operational)).toBe(false);
+
+    const answered = projectSessionAwarenessV1(input({ lifecycle }));
+    expect(isSessionAwarenessTurnFinishedV1(lifecycle.latestTurnStatus, answered.operational)).toBe(true);
   });
 
   it('separates continuing background work from a completed foreground turn', () => {

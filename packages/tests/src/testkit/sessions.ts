@@ -8,6 +8,7 @@ import {
   projectSessionSharedMetadataV1,
   sealSessionOwnerMetadataEnvelopeV1,
   SESSION_METADATA_LAYOUT_VERSION_V1,
+  PrimaryTurnStatusV1Schema,
   SessionMetadataOwnerPatchV1Schema,
   SessionRuntimeIssueV1Schema,
   V2SessionListRowSchema,
@@ -299,7 +300,8 @@ function parseSessionMessageRole(value: unknown, context: string): SessionMessag
 
 function parseLatestTurnStatus(value: unknown, context: string): PrimaryTurnStatusV1 | null {
   if (value === undefined || value === null) return null;
-  if (value === 'in_progress' || value === 'completed' || value === 'cancelled' || value === 'failed') return value;
+  const parsed = PrimaryTurnStatusV1Schema.safeParse(value);
+  if (parsed.success) return parsed.data;
   throw new Error(`Invalid v2 session latestTurnStatus (${context})`);
 }
 

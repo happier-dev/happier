@@ -2612,9 +2612,13 @@ export function isSameAgentStateCompletedGrant(
         allowedTools: completion.allowedTools, updatedPermissions: completion.updatedPermissions }));
 }
 
+export function hasUndeliveredSessionQuestionAnswer(entry: Readonly<{ status?: unknown; responseTarget?: unknown }>): boolean {
+    return entry.status === 'approved' && readResponseTarget(entry.responseTarget)?.kind === 'session_question_answer';
+}
+
 function prepareStoredCompletedEntry(entry: Record<string, unknown>): void {
     redactAgentStateRequestContent(entry);
-    if (entry.status === 'approved' && readResponseTarget(entry.responseTarget)?.kind === 'session_question_answer') {
+    if (hasUndeliveredSessionQuestionAnswer(entry)) {
         // Choose the ID format before first delivery; retained legacy completions are replayed as stored.
         entry.questionReplyByOccurrence = true;
     }

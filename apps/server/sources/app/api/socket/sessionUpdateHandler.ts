@@ -1356,6 +1356,7 @@ export function sessionUpdateHandler(
                     ...(typeof pendingPermissionRequestCount === "number" ? { pendingPermissionRequestCount } : {}),
                     ...(typeof pendingUserActionRequestCount === "number" ? { pendingUserActionRequestCount } : {}),
                     ...(pendingRequestNewestCreatedAt !== undefined ? { pendingRequestNewestCreatedAt } : {}),
+                    ...(activitySummaryV1?.hasNewSessionQuestionAnswer === true ? { hasNewSessionQuestionAnswer: true } : {}),
                     ...(parsedUserActionRequiredOccurrences?.success
                         ? { userActionRequiredOccurrences: parsedUserActionRequiredOccurrences.data }
                         : {}),

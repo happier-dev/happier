@@ -10,4 +10,6 @@ export const SessionAgentStateActivitySummaryV1Schema = lazyZodSchema(() => z.ob
   pendingRequestNewestCreatedAt: z.nullable(z.number().check(z.int(), z.nonnegative(), z.maximum(Number.MAX_SAFE_INTEGER))),
   /** Newly pending main-turn requests, committed with this exact Agent-state revision. */
   newUserActionRequiredOccurrences: z.optional(z.array(SessionUserActionRequiredOccurrenceV1Schema)),
+  /** This revision closes a question by committing an answer for Session wake delivery. */
+  hasNewSessionQuestionAnswer: z.optional(z.literal(true)),
 }));

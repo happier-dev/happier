@@ -102,9 +102,9 @@ async function dispatchExternalSessionReadyNotification(
         readAccountSessionDeliveryMutedScopes: () => readAccountSessionDeliveryMutedScopes({
             token: credentials.token, serverHttpBaseUrl: serverUrl, accountId: readAccountIdFromToken(credentials.token) ?? '',
         }),
-        fetchSessionNotificationContext: (sessionId) => fetchSessionById({
+        fetchSessionNotificationContext: (sessionId, finishedPerson) => fetchSessionById({
             reason: 'session-notification',
-            token: credentials.token, serverUrl, sessionId, accessProjectionVersion: 1,
+            token: credentials.token, serverUrl, sessionId, accessProjectionVersion: 1, finishedPerson,
         }),
         settledFinished: true,
         event: {

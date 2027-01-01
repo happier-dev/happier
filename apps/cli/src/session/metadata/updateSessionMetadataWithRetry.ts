@@ -954,6 +954,7 @@ export async function updateSessionMetadataEnvelopeTupleWithRetry(
               pendingPermissionRequestCount: summary.pendingPermissionRequestCount,
               pendingUserActionRequestCount: summary.pendingUserActionRequestCount,
               pendingRequestNewestCreatedAt: summary.pendingRequestNewestCreatedAt,
+              ...(summary.hasNewSessionQuestionAnswer ? { hasNewSessionQuestionAnswer: true } : {}),
               ...(summary.newUserActionRequiredOccurrences.length ? {
                 newUserActionRequiredOccurrences: [...summary.newUserActionRequiredOccurrences],
               } : {}),

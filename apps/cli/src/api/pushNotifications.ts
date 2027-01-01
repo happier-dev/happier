@@ -215,10 +215,12 @@ export class PushNotificationClient {
         this.serverId = serverId
     }
 
-    async fetchSessionNotificationContext(sessionId: string): Promise<RawSessionRecord | null> {
-        // A live Session client holder drops this on every push that can change it.
-        return readHeldSessionNotificationContext(this.token, sessionId, () =>
-            fetchSessionById({ reason: 'session-notification', token: this.token, serverUrl: this.baseUrl, sessionId, accessProjectionVersion: 1 }))
+    async fetchSessionNotificationContext(sessionId: string, finishedPerson?: true): Promise<RawSessionRecord | null> {
+        const read = () => fetchSessionById({
+            reason: 'session-notification', token: this.token, serverUrl: this.baseUrl, sessionId, accessProjectionVersion: 1, finishedPerson,
+        })
+        // A lead's presence can change independently of the held worker detail.
+        return finishedPerson ? read() : readHeldSessionNotificationContext(this.token, sessionId, read)
     }
 
     readAccountSessionDeliveryMutedScopes(): ReturnType<typeof readAccountSessionDeliveryMutedScopes> {

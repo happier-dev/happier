@@ -190,12 +190,15 @@ function normalizeAwarenessWorkspaceV1(
   };
 }
 
-/** Successful terminal work is Finished only when its operational projection can say Ready. */
+/** Ready turns can finish with blocked input in the queue, but not with an open request. */
 export function isSessionAwarenessTurnFinishedV1(
   latestTurnStatus: SessionLifecycleAwarenessInputV1['latestTurnStatus'],
   operational: SessionAwarenessOperationalV1,
 ): boolean {
-  return latestTurnStatus === 'completed' && operational.reasons.includes('ready');
+  return latestTurnStatus === 'completed'
+    && operational.reasons.includes('ready')
+    && !operational.reasons.includes('action_required')
+    && !operational.reasons.includes('permission_required');
 }
 
 /** Operational semantics for consumers of runtime facts without private content acquisition. */

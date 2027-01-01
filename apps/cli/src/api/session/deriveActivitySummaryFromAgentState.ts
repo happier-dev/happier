@@ -2,7 +2,7 @@ import { isAgentStateRequestCoveredByCompletedRequests } from '@happier-dev/agen
 import type { AgentStateRequestCoverageOptions } from '@happier-dev/agents';
 import type { AgentState } from '../types';
 import { resolveAgentRequestKind } from '@/agent/permissions/requestKind';
-import { isSameAgentStateRequestOccurrence } from '@/agent/permissions/agentStateRequestStore';
+import { hasUndeliveredSessionQuestionAnswer, isSameAgentStateRequestOccurrence } from '@/agent/permissions/agentStateRequestStore';
 import { canonicalizeToolNameV2 } from '@/agent/tools/normalization';
 import { SessionUserActionRequiredOccurrenceV1Schema } from '@happier-dev/protocol/sessions/userActionRequiredOccurrenceV1';
 import { resolvePendingRequestAttentionReasonV1 } from '@happier-dev/protocol/sessions/personal/attention';
@@ -15,6 +15,7 @@ type ActivitySummary = Readonly<{
   pendingUserActionRequestCount: number;
   pendingRequestNewestCreatedAt: number | null;
   newUserActionRequiredOccurrences: readonly SessionUserActionRequiredOccurrenceV1[];
+  hasNewSessionQuestionAnswer?: true;
 }>;
 
 function isCoveredByCompletedRequest(
@@ -46,15 +47,6 @@ export function deriveActivitySummaryFromAgentState(
 ): ActivitySummary {
   const requests = agentState?.requests;
   const completedRequests = agentState?.completedRequests ?? null;
-  if (!requests || typeof requests !== 'object') {
-    return {
-      pendingPermissionRequestCount: 0,
-      pendingUserActionRequestCount: 0,
-      pendingRequestNewestCreatedAt: null,
-      newUserActionRequiredOccurrences: [],
-    };
-  }
-
   let pendingPermissionRequestCount = 0;
   let pendingUserActionRequestCount = 0;
   let pendingRequestNewestCreatedAt: number | null = null;
@@ -62,7 +54,7 @@ export function deriveActivitySummaryFromAgentState(
   const previousRequests = previousAgentState?.requests;
   const previousCompletedRequests = previousAgentState?.completedRequests;
 
-  for (const [requestId, request] of Object.entries(requests)) {
+  for (const [requestId, request] of Object.entries(requests && typeof requests === 'object' ? requests : {})) {
     if (!request || typeof request !== 'object' || request.deferred === true) continue;
     const toolName = typeof request.tool === 'string' ? request.tool : '';
     if (!toolName) continue;
@@ -122,7 +114,15 @@ export function deriveActivitySummaryFromAgentState(
     }
   }
 
+  // The committed answer is retained for wake delivery, before the next turn starts.
+  const hasNewSessionQuestionAnswer = previousRequests != null
+    && pendingPermissionRequestCount === 0 && pendingUserActionRequestCount === 0
+    && Object.entries(completedRequests ?? {}).some(([id, entry]) =>
+      hasUndeliveredSessionQuestionAnswer(entry)
+      && !isSameAgentStateRequestOccurrence(previousCompletedRequests?.[id], entry),
+    );
   return {
+    ...(hasNewSessionQuestionAnswer ? { hasNewSessionQuestionAnswer: true } : {}),
     pendingPermissionRequestCount,
     pendingUserActionRequestCount,
     pendingRequestNewestCreatedAt,

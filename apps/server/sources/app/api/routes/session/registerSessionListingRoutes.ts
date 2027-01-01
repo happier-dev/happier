@@ -69,6 +69,7 @@ import { readRequestHomeEnv } from '@/app/home/settings/requestHomeEnv';
 import { listSessionsForAccount, SessionListInvalidCursorError } from "@/app/session/listing/service";
 import { attachSessionPendingFromOthersInTx, loadSessionLatestFailureSequencesInTx } from "@/app/session/personal/projection";
 import { loadSessionRuleReadStatesInTx, type SessionRuleReadBoundary } from "@/app/session/personal/readState";
+import { readSessionManagerFinishedPersonRouteInTx } from "@/app/session/follow/sessionManagerService";
 import { readAccountDefaultFollowPreferences, readAccountFollowRuleProjectionRowsInTx, projectAccountFollowRuleReceiverCounts } from "@/app/session/follow/accountFollowRuleService";
 import { createV2SessionListServerTiming } from "@/app/session/listing/timing";
 import { registerSessionFilteredListingRoute } from "./registerSessionFilteredListingRoute";
@@ -248,6 +249,7 @@ type SessionDetailInput = Readonly<{ userId: string; authentication: SessionAcce
      */
     runtimeSnapshot?: boolean;
     finishedTurn?: boolean;
+    finishedPerson?: true;
     peerWake?: true;
     /** Internal evidence authority from the existing recipient projector, never a wire field. */
     onUsageStateAdmission?: (sessionId: string, admitted: boolean) => void;
@@ -1423,6 +1425,8 @@ export async function readSessionDetails(input: SessionDetailInput & Readonly<{ 
                         const detail = peerWake || computerMachineBinding
                             ? { ...session, ...(computerMachineBinding ? { computerMachineBinding } : {}), ...(peerWake ? { peerWake } : {}) }
                             : session;
+                        const offlineManager = input.finishedPerson && !omitViewer && owners.has(session.id)
+                            && await readSessionManagerFinishedPersonRouteInTx(tx, session.id) === 'offline';
                         // A runtime credential's record is admitted by its own subtree schema; every
                         // other record is the producer's validated record, emitted without a re-parse.
                         const payload = runtimeManagedSubtree
@@ -1431,6 +1435,7 @@ export async function readSessionDetails(input: SessionDetailInput & Readonly<{ 
                                 ...(input.runtimeSnapshot ? {} : { acceptedTeamCredentialBinding: binding?.status === 'fulfilled' ? binding.value : null,
                                     primaryTeamId: teamContexts.get(session.id) ?? null }),
                                 ...(workflowOriginBindings ? { workflowOriginBound: workflowOriginBindings.has(session.id) } : {}),
+                                ...(offlineManager ? { finishedPersonRoute: 'offline_manager_pass_up' as const } : {}),
                                 ...(finishedTurnIds?.has(session.id) ? { finishedTurnId: finishedTurnIds.get(session.id) } : {}),
                                 ...(continuations?.has(session.id) ? { replacementContinuation: continuations.get(session.id) } : {}),
                                 pendingActivationAuthorization: activations.get(session.id), pendingExecutionRunIds: pendingRuns.get(session.id) ?? [],
@@ -1777,6 +1782,7 @@ export function registerSessionListingRoutes(app: Fastify) {
             querystring: z.optional(z.object({
                 accessProjectionVersion: z.optional(z.coerce.number().check(z.int(), z.positive())),
                 peerWake: z.optional(z.literal('1')),
+                finishedPerson: z.optional(z.literal('1')),
                 includeHelpersOut: z.optional(z.literal('1')),
                 projection: z.optional(z.union([
                     z.literal(SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION),
@@ -1936,6 +1942,7 @@ export function registerSessionListingRoutes(app: Fastify) {
         }
         const detailInput = { ...input, userId: request.userId,
             ...(request.query?.peerWake === '1' ? { peerWake: true as const } : {}),
+            ...(request.query?.finishedPerson === '1' ? { finishedPerson: true as const } : {}),
             ...(request.query?.projection === SESSION_DETAIL_FINISHED_TURN_PROJECTION
                 ? { runtimeSnapshot: true as const, finishedTurn: true as const }
                 : request.query?.projection === SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION ? { runtimeSnapshot: true as const } : {}) };

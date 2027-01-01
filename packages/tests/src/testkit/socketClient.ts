@@ -226,6 +226,7 @@ export class SocketCollector {
 }
 
 type SocketCollectorOptions = Readonly<{
+  clientPurpose?: 'sync';
   transports?: readonly SocketTransport[];
   connectTimeoutMs?: number;
   autoReconnect?: boolean;
@@ -239,6 +240,7 @@ export function createUserScopedSocketCollector(baseUrl: string, token: string, 
     auth: {
       token,
       clientType: 'user-scoped' as const,
+      ...(options?.clientPurpose ? { clientPurpose: options.clientPurpose } : {}),
       ...(options?.declareCurrentAccountStoredContentCompatibility
         ? buildAccountStoredContentCompatibilitySocketAuthV1(
             CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,

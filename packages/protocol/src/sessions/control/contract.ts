@@ -476,6 +476,8 @@ export const V2SessionRecordSchema = lazyZodSchema(() => z.looseObject({
     latestTurnId: z.optional(z.nullable(TurnIdSchema)),
     /** Home's Finished verdict on the exact current turn, requested by the runtime publisher. */
     finishedTurnId: z.optional(z.nullable(TurnIdSchema)),
+    /** Owner-only pass-up on an opted-in Session detail read for Finished delivery. */
+    finishedPersonRoute: z.optional(z.literal('offline_manager_pass_up')),
     latestTurnStatus: z.optional(z.nullable(PrimaryTurnStatusV1Schema)),
     latestTurnHelpersOut: z.optional(z.nullable(SessionTurnHelpersOutV1Schema)),
     latestTurnStatusObservedAt: z.optional(z.nullable(z.number().check(z.int(), z.nonnegative()))),

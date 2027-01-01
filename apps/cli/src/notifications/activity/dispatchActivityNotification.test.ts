@@ -483,16 +483,33 @@ describe('dispatchActivityNotificationAsync', () => {
       occurrenceId: expect.any(String), attemptedChannels: 0, deliveredChannels: 0, failedChannels: 0, channels: [] });
     expect(JSON.stringify(outcomes)).not.toContain('PRIVATE_');
   });
-  it.each([[false, 1], [true, 0]] as const)('leaves the Finished push to the Home only for a Session with a lead (%s)', async (managed, pushes) => {
+  it.each([
+    { name: 'top-level', managed: false, offline: false, muted: false, pushes: 1, webhooks: 1 },
+    { name: 'lead online', managed: true, offline: false, muted: false, pushes: 0, webhooks: 0 },
+    { name: 'lead offline', managed: true, offline: true, muted: false, pushes: 0, webhooks: 1 },
+    { name: 'lead offline with the worker muted', managed: true, offline: true, muted: true, pushes: 0, webhooks: 0 },
+  ])('delivers settled Finished for $name', async ({ managed, offline, muted, pushes, webhooks }) => {
     const sends: unknown[][] = [];
-    const context = { ...createSessionNotificationContextFixture('finished-source'),
-      ...(managed ? { manager: { sessionId: 'its-lead' } } : {}) };
-    await dispatchActivityNotificationAsync({ settings: accountSettingsParse({}), pluginNotifications: null,
+    const context = {
+      ...createSessionNotificationContextFixture('finished-source'),
+      ...(managed ? { manager: { sessionId: 'its-lead' } } : {}),
+      ...(offline ? { finishedPersonRoute: 'offline_manager_pass_up' as const } : {}),
+    };
+    const settings = accountSettingsParse({ notificationChannelsV1: [{
+      v: 1, id: 'worker-finished-webhook', kind: 'webhook', enabled: true,
+      url: 'https://hooks.example.test/worker-finished', topics: { ready: true },
+    }] });
+    await dispatchActivityNotificationAsync({
+      settings, pluginNotifications: null, webhookNetwork,
       fetchSessionNotificationContext: async () => context, settledFinished: true,
+      readAccountSessionDeliveryMutedScopes: async () => muted
+        ? [{ kind: 'source', source: { kind: 'session', sessionId: context.id } }]
+        : [],
       expoPushSender: { sendToAllDevicesAsync: async (...args: unknown[]) => { sends.push(args); return true; } },
       event: { topic: 'ready', sessionId: context.id, waitingForCommandLabel: 'Agent', committedLocalId: 'finished', committedSequence: 5 },
     });
     expect(sends).toHaveLength(pushes);
+    expect(webhookRequests).toHaveLength(webhooks);
   });
   it('keeps a detached Run output notification bound to its actual Machine source', () => {
     const event = RunFollowUpdateNotificationV1Schema.parse({ topic: 'follow_update', follow: {
