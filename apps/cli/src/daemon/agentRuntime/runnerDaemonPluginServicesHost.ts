@@ -182,6 +182,7 @@ export function projectRunnerDaemonPluginServicesFailure(
 export function projectRunnerDaemonPluginServiceOperationFailure(
     error: unknown,
     operation: RunnerDaemonPluginServiceOperationV1,
+    pluginId?: string,
 ): Extract<AgentRuntimeDaemonServiceResponseV1, { ok: false }>['error'] {
     const preparing = operation.kind === 'plugin_services.prepare_v1';
     const failure = projectRunnerDaemonPluginServicesFailure(error, preparing ? 'dispatch' : undefined, {
@@ -191,7 +192,9 @@ export function projectRunnerDaemonPluginServiceOperationFailure(
     if ((operation.kind === 'plugin_settings.snapshot_v1' || operation.kind === 'plugin_settings.get_v1')
         && operation.scope === 'account'
         && classifyServerEndpointError(error, { allowMessageHeuristics: false }).kind === 'network') {
-        return { ...failure, message: 'Could not read the Account plugin settings because its Home could not be reached.' };
+        const settings = operation.kind === 'plugin_settings.get_v1' ? `setting '${operation.id}'` : 'settings';
+        const subject = pluginId ? `Account ${settings} for '${pluginId}'` : 'Account plugin settings';
+        return { ...failure, message: `Could not read the ${subject} because its Home could not be reached.` };
     }
     return failure;
 }

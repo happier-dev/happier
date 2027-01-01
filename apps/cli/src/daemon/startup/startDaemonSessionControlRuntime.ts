@@ -17676,7 +17676,7 @@ export async function startDaemonSessionControlRuntime(
                 }),
               };
             } catch (error) {
-              const failure = projectRunnerDaemonPluginServiceOperationFailure(error, pluginServiceOperation.data);
+              const failure = projectRunnerDaemonPluginServiceOperationFailure(error, pluginServiceOperation.data, retainedAgent.pluginId);
               if (failure.cause) {
                 logger.warnLocalFile(JSON.stringify({
                   kind: pluginServiceOperation.data.kind === 'plugin_services.prepare_v1'

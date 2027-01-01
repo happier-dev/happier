@@ -99,10 +99,40 @@ describe('Account plugin Settings record storage', () => {
         const failure = projectRunnerDaemonPluginServiceOperationFailure(error, {
             requestId: 'snapshot-request', invocationId: 'session-invocation',
             kind: 'plugin_settings.snapshot_v1', scope: 'account',
-        });
+        }, settingsModel.identity.pluginId);
         expect(failure.cause).toMatchObject({ stage: 'dispatch', code: 'ECONNREFUSED' });
-        expect(failure.message).toMatch(/Account plugin settings.*Home/i);
+        expect(failure.message).toMatch(/Account settings.*example\.tasks.*Home/i);
         expect(JSON.stringify(failure)).not.toContain('PRIVATE_REQUEST_CONTENT');
+    });
+
+    it('uses the installed Account record observed before the daemon change feed starts', async () => {
+        vi.mocked(readStoredCredentials).mockResolvedValue(plainCredentials);
+        setActiveAccountSettingsSnapshot({
+            source: 'network', settings: accountSettingsParse({}), settingsVersion: 1, loadedAtMs: 1,
+            settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(plainCredentials),
+        });
+        let online = true;
+        const get = vi.fn(async (url: string) => {
+            if (!online) throw Object.assign(new Error('Home unreachable'), { code: 'ECONNREFUSED' });
+            return url.endsWith('/encryption')
+                ? { status: 200, data: { mode: 'plain', updatedAt: 1 } }
+                : { status: 200, data: { status: 'present', revision: 4,
+                    content: { t: 'plain', v: { v: 1, values: { theme: 'dark' } } } } };
+        });
+        const store = createAccountSettingsBackedSettingsRecordStore(createAccountPluginSettingsRecordStorage({
+            resolveBaseUrl: () => 'https://server.example', http: { get, post: vi.fn() },
+        }));
+        try {
+            await expect(store.read(settingsModel)).resolves.toMatchObject({ values: { theme: 'dark' } });
+            notePluginAccountSettingsChangeFeedRunning();
+            online = false;
+            await expect(store.read(settingsModel)).resolves.toMatchObject({ values: { theme: 'dark' } });
+            publishPluginAccountSettingsWatchInvalidation({ kind: 'record', pluginId: settingsModel.identity.pluginId, revision: 5 });
+            await expect(store.read(settingsModel)).rejects.toMatchObject({ code: 'ECONNREFUSED' });
+        } finally {
+            publishPluginAccountSettingsWatchInvalidation({ kind: 'full' });
+            vi.mocked(readStoredCredentials).mockReset();
+        }
     });
 
     it('updates and reads back the reserved record after rotating a recovery key', async () => {

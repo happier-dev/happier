@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
 import { createTestAuth } from '../../src/testkit/auth';
-import { currentSessionContentHeaders, fetchMessagesSince, fetchSessionV2, fetchSessionsV2 } from '../../src/testkit/sessions';
+import { currentSessionContentHeaders, fetchSessionV2, fetchSessionsV2 } from '../../src/testkit/sessions';
 import { resolveCliTestLaunchSpec } from '../../src/testkit/process/cliLaunchSpec';
 import { spawnLoggedProcess, type SpawnedProcess } from '../../src/testkit/process/spawnProcess';
 import {
@@ -17,7 +17,12 @@ import {
   waitForFakeClaudeInvocation,
 } from '../../src/testkit/fakeClaude';
 import { buildTestAccountCliAuthCredentials, seedCliAuthForTestAccount } from '../../src/testkit/cliAuth';
+import { runWithServerHttpBaseUrl } from '../../../../apps/cli/src/api/client/serverHttpBaseUrl';
 import { decodeStoredCredentials } from '../../../../apps/cli/src/persistence';
+import {
+  fetchEncryptedTranscriptMessagesPage,
+  MAX_TRANSCRIPT_MESSAGES_PAGE_SIZE,
+} from '../../../../apps/cli/src/session/replay/fetchEncryptedTranscriptMessages';
 import { writeTestManifestForServer } from '../../src/testkit/manifestForServer';
 import { readDaemonDiagnostics, startTestDaemon, type StartedDaemon } from '../../src/testkit/daemon/daemon';
 import { startHttpRequestRecordingProxy } from '../../src/testkit/httpRequestRecordingProxy';
@@ -230,11 +235,12 @@ describe('core e2e: foreground Claude attachment', () => {
       requireMachineControlReady: !firstStartOnline,
     });
     if (!firstStartOnline && !unreadInventory) {
-      await waitFor(() => recorder.entries().some(request => request.method === 'GET'
-        && request.path === '/v1/account/entity-rows/prompt-library'
-        && request.statusCode === 200 && request.endedAtMs !== null), {
+      const readFromHome = (path: string) => recorder.entries().some(request => request.method === 'GET'
+        && request.path === path && request.statusCode === 200 && request.endedAtMs !== null);
+      await waitFor(() => readFromHome('/v1/account/entity-rows/prompt-library')
+        && (acp || readFromHome('/v1/account/plugin-settings/happier.agent.claude')), {
         timeoutMs: 30_000,
-        context: 'the daemon has received the Account prompt inventory before transport is cut',
+        context: 'Home has answered the daemon’s Account prompt inventory and Claude settings reads before transport is cut',
       });
     }
     if (!firstStartOnline) proxy.interrupt();
@@ -251,21 +257,28 @@ describe('core e2e: foreground Claude attachment', () => {
     terminal.onData(chunk => { screen += chunk; });
     terminal.onExit(event => { exitCode = event.exitCode; });
     onTestFinished(() => { if (exitCode === undefined) terminal.kill(); });
-    const terminalReady = acp ? 'Logs only: this terminal cannot send prompts.' : 'Try "refactor <filepath>"';
-    try {
-      await waitFor(() => exitCode !== undefined || screen.includes(terminalReady), {
-        timeoutMs: 90_000,
-        context: 'the first native terminal prompt opens or reports a refusal',
-      });
-    } catch (error) {
-      const diagnostics = await readDaemonDiagnostics(daemon);
+    const readStartupPhases = async () => {
       const logsDir = join(cliHome, 'logs');
       const logs = await readdir(logsDir).catch(() => []);
       const phaseTails = await Promise.all(logs.filter(name => name.endsWith('.log') && !name.endsWith('-daemon.log'))
         .map(async name => {
           const content = await readFile(join(logsDir, name), 'utf8').catch(() => '');
-          return content.split('\n').filter(line => line.includes('Startup phase')).slice(-4).join('\n');
+          return content.split('\n').filter(line => line.includes('Startup phase'));
         }));
+      return phaseTails.flat();
+    };
+    try {
+      // Ink holds the logs-only frame in CI. The foreground Host records this phase
+      // after opening the Agent and preparing its terminal presentation.
+      await waitFor(async () => exitCode !== undefined || (acp
+        ? (await readStartupPhases()).some(line => line.includes('[Gemini] Startup phase {"phase":"startup_presentation"'))
+        : screen.includes('Try "refactor <filepath>"')), {
+        timeoutMs: 90_000,
+        context: 'the foreground Agent opens and is ready to present or reports a refusal',
+      });
+    } catch (error) {
+      const diagnostics = await readDaemonDiagnostics(daemon);
+      const phaseTails = (await readStartupPhases()).slice(-4);
       throw new Error(`The terminal did not settle: ${screen}
 Startup phases: ${phaseTails.filter(Boolean).join('\n') || 'no Host startup phase recorded'}
 ${diagnostics.internal ?? diagnostics.stderr ?? ''}`, { cause: error });
@@ -345,8 +358,19 @@ ${diagnostics.internal ?? diagnostics.stderr ?? ''}`);
         credentials,
       });
       if (!crypto) throw new Error('Expected the Session transcript to be readable');
-      return (await fetchMessagesSince({ baseUrl: home, token: auth.token, sessionId: id, afterSeq: 0 }))
-        .map(row => JSON.stringify(openSessionMessageContent({ ...crypto, content: row.content })) ?? '');
+      return await runWithServerHttpBaseUrl(home, async () => {
+        const transcript: string[] = [];
+        let afterSeq: number | null = 0;
+        while (afterSeq !== null) {
+          const page = await fetchEncryptedTranscriptMessagesPage({
+            token: auth.token, sessionId: id, afterSeq, limit: MAX_TRANSCRIPT_MESSAGES_PAGE_SIZE,
+          });
+          transcript.push(...page.messages.map(row =>
+            JSON.stringify(openSessionMessageContent({ ...crypto, content: row.content })) ?? ''));
+          afterSeq = page.nextAfterSeq;
+        }
+        return transcript;
+      });
     };
     if (acp) {
       await sendUserMessage({
