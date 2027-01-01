@@ -10679,6 +10679,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.closing.commentRefused": "{source} がコメントを受け付けませんでした",
   "plugins.triage.closing.commentThere": "コメントは投稿されています。",
   "plugins.triage.closing.commentUnknown": "コメントは届いているかもしれませんし、届いていないかもしれません。「もう一度試す」は先に確認するので、二重に投稿されることはありません。",
+  "plugins.triage.closing.ifYouComment": "コメントを書くと、あなたの名前で投稿されます。",
   "plugins.triage.closing.inYourName": "あなたの名前で次の内容が投稿されます：",
   "plugins.triage.closing.leaveForNow": "今はそのままにする",
   "plugins.triage.closing.leaveOpen": "開いたままにする",

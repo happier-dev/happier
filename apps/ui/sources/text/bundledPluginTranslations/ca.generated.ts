@@ -10679,6 +10679,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.closing.commentRefused": "{source} no ha acceptat el teu comentari",
   "plugins.triage.closing.commentThere": "El teu comentari hi és.",
   "plugins.triage.closing.commentUnknown": "El teu comentari hi pot ser o no. «Torna-ho a provar» primer ho mira, perquè res no es publiqui dues vegades.",
+  "plugins.triage.closing.ifYouComment": "Si hi afegeixes un comentari, s’hi publicarà en nom teu.",
   "plugins.triage.closing.inYourName": "Això s’hi publicaria en nom teu:",
   "plugins.triage.closing.leaveForNow": "Deixa-ho per ara",
   "plugins.triage.closing.leaveOpen": "Deixa-la oberta",

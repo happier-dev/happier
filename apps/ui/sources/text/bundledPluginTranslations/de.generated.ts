@@ -10679,6 +10679,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.closing.commentRefused": "{source} hat deinen Kommentar nicht angenommen",
   "plugins.triage.closing.commentThere": "Dein Kommentar ist dort.",
   "plugins.triage.closing.commentUnknown": "Dein Kommentar ist vielleicht dort, vielleicht nicht. „Nochmal versuchen“ sieht zuerst nach, damit nichts doppelt gesendet wird.",
+  "plugins.triage.closing.ifYouComment": "Wenn du einen Kommentar schreibst, steht er dort in deinem Namen.",
   "plugins.triage.closing.inYourName": "Das würde in deinem Namen dort stehen:",
   "plugins.triage.closing.leaveForNow": "Vorerst lassen",
   "plugins.triage.closing.leaveOpen": "Offen lassen",
