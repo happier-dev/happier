@@ -10,7 +10,9 @@ import { AgentCatalogIdentityIcon } from '@/agents/presentation/AgentCatalogIden
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { useRoleEngineCatalog, useRoleEngineDefaults } from '@/components/roles/catalog/useRoleEnginePresentation';
+import { usePluginUiPeopleDirectory } from '@/components/plugins/surfaces/usePluginUiPeopleDirectory';
 import { presentTaskParticipantSelection } from '@/components/sessions/authoring/presentTaskParticipantSelection';
+import { Avatar } from '@/components/ui/avatar/Avatar';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
@@ -32,9 +34,14 @@ import { leafFolderName } from '@/utils/path/pathUtils';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { joinList } from '@/utils/text/joinList';
 import { countRoundsReviewedBy, newReviewStartAttempt, settleReviewStartAttempt, readHandoverPlace, reviewHandoverRecord, startReviewHandover, type ReviewHandover, type ReviewHandoverAttempt } from './reviewHandover';
+import type { ReviewHandoverPerson } from './reviewPersonHandover';
 
 /** The few that stand in the window; everybody else is one press away. */
 const PICKS = 4;
+/** Of each kind, where there are Agents and people to choose from. */
+const PICKS_OF_EACH = 2;
+const PERSON_MARK_PX = 22;
+const personPickId = (accountId: string) => `person:${accountId}`;
 
 export type ReviewHandoverPick = Readonly<{ id: string; name: string; line: string; mark: React.ReactNode }>;
 
@@ -108,7 +115,13 @@ type HandoverRequest = Readonly<{
     canGive: () => boolean;
     attempt: React.MutableRefObject<ReviewHandoverAttempt | null>;
     task?: import('@happier-dev/protocol/todos/taskResourceAddressV1').TaskResourceAddressV1;
+    /** Whom the Review already asked: they can open it, so they stand first among the people. */
+    askedAccountIds: readonly string[];
+    /** Gives it to a person; answers with why it couldn't, or null. */
+    givePerson: (person: ReviewHandoverPerson, message: string) => Promise<string | null>;
 }>;
+
+const NO_PICKS: readonly ReviewHandoverPick[] = [];
 
 type HandoverPlacementRefusal = 'machine_offline' | 'agent_unavailable';
 
@@ -129,17 +142,20 @@ function associationReadFailureMessage(cause: unknown): string {
 }
 
 function ReviewHandoverWindow({ lifetime, reviewId, roundOrdinal, rounds, workerAgentId, handover,
-    canGive, attempt, task, setChrome, onClose }: HandoverRequest & CustomModalInjectedProps) {
+    canGive, attempt, task, askedAccountIds, givePerson, setChrome, onClose }: HandoverRequest & CustomModalInjectedProps) {
     const { scope } = lifetime;
     const { serverId } = scope;
     const recordAddress = JSON.stringify([serverId, scope.accountId, reviewId, roundOrdinal]);
-    const pending = task && attempt.current?.recordAddress === recordAddress ? attempt.current : null;
+    const known = task && attempt.current?.recordAddress === recordAddress ? attempt.current : null;
+    const pending = known?.settled ? null : known;
     const router = useRouter();
     const place = React.useMemo(() => readHandoverPlace(handover), [handover]);
     const machine = useMachinePresenceSummary(place?.serverId, place?.machineId, lifetime);
     const catalog = useRoleEngineCatalog(serverId, scope);
     const { entry: preferred, availableAgentTargetKeys } = useRoleEngineDefaults({ ...catalog, machineId: place?.machineId ?? null });
     const [chosen, setChosen] = React.useState<string | null>(null);
+    const directory = usePluginUiPeopleDirectory({ scope, enabled: true, query: '' });
+    const [chosenPerson, setChosenPerson] = React.useState<ReviewHandoverPerson | null>(null);
     const [message, setMessage] = React.useState(() => pending?.text ?? [
         t('reviewImprove.giveMessage', { count: handover.openTitles.length, titles: joinList(handover.openTitles) }),
         handover.originalRequest,
@@ -161,19 +177,31 @@ function ReviewHandoverWindow({ lifetime, reviewId, roundOrdinal, rounds, worker
             return agentTarget ? [{ id: entry.backendTargetKey, entry, agentTarget, reviewed: countRoundsReviewedBy(entry.agentId, rounds) }] : [];
         });
     }, [availableAgentTargetKeys, catalog.entries, chosen, rounds]);
+    const people = React.useMemo(() => {
+        const asked = new Set(askedAccountIds);
+        const first = directory.people.filter(person => person.accountId !== scope.accountId)
+            .sort((left, right) => Number(asked.has(right.accountId)) - Number(asked.has(left.accountId)))
+            .slice(0, PICKS_OF_EACH).map(({ accountId, name }): ReviewHandoverPerson => ({ accountId, name }));
+        return chosenPerson && !first.some(person => person.accountId === chosenPerson.accountId) ? [...first, chosenPerson] : first;
+    }, [askedAccountIds, chosenPerson, directory.people, scope.accountId]);
     const shown = React.useMemo(() => {
         // Who already read the change stands first, then who a new Session would start with.
         const rank = (agent: typeof agents[number]) => agent.reviewed * 2 + (agent.id === preferred?.backendTargetKey ? 1 : 0);
         const first = agents.filter(agent => workerAgentId === null || !areSameAgentRoutingIdentity(agent.entry.agentId, workerAgentId))
-            .sort((left, right) => rank(right) - rank(left)).slice(0, PICKS);
+            .sort((left, right) => rank(right) - rank(left)).slice(0, people.length > 0 ? PICKS_OF_EACH : PICKS);
         const added = agents.find(agent => agent.id === chosen);
         return added && !first.includes(added) ? [...first, added] : first;
-    }, [agents, chosen, preferred?.backendTargetKey, workerAgentId]);
-    const picks = React.useMemo(() => shown.map(({ id, entry, reviewed }): ReviewHandoverPick => ({ id, name: entry.title,
+    }, [agents, chosen, people.length, preferred?.backendTargetKey, workerAgentId]);
+    const picks = React.useMemo(() => [...shown.map(({ id, entry, reviewed }): ReviewHandoverPick => ({ id, name: entry.title,
         line: reviewed > 0 ? t('reviewImprove.giveKnows', { count: reviewed }) : t('reviewImprove.giveStarts'),
-        mark: <AgentCatalogIdentityIcon entry={entry.agentCatalogEntry} machineId={null} serverId={serverId} current size={ICON_SIZE.md} /> })), [serverId, shown]);
-    const pick = shown.find(agent => agent.id === chosen) ?? shown[0] ?? null;
-    const placementRefusal: HandoverPlacementRefusal | null = place
+        mark: <AgentCatalogIdentityIcon entry={entry.agentCatalogEntry} machineId={null} serverId={serverId} current size={ICON_SIZE.md} /> })),
+    ...people.map(({ accountId, name }): ReviewHandoverPick => ({ id: personPickId(accountId), name, line: t('reviewImprove.givePersonLine'),
+        mark: <Avatar id={accountId} size={PERSON_MARK_PX} /> }))], [people, serverId, shown]);
+    // A start for an Agent that is still unanswered is tried again for that Agent.
+    const person = pending ? null : people.find(({ accountId }) => personPickId(accountId) === chosen) ?? (shown.length === 0 ? people[0] ?? null : null);
+    const pick = person ? null : shown.find(agent => agent.id === chosen) ?? shown[0] ?? null;
+    // A person is asked, not started: the folder and its computer are for Agents.
+    const placementRefusal: HandoverPlacementRefusal | null = place && !person
         ? startPlacementRefusal ?? (machine.reachability === 'unreachable' && machine.presenceOnline === false
             ? 'machine_offline'
             : catalog.ready && (availableAgentTargetKeys.length === 0 || (pick && !availableAgentTargetKeys.includes(pick.id)))
@@ -183,8 +211,15 @@ function ReviewHandoverWindow({ lifetime, reviewId, roundOrdinal, rounds, worker
         : placementRefusal === 'agent_unavailable' ? t('newSession.agentUnavailable') : null;
 
     const somebodyElse = React.useCallback(() => {
-        fireAndForget(presentTaskParticipantSelection(lifetime, { people: [], only: 'agents' }).result.then(result => {
-            if (result.kind !== 'taskParticipant' || result.choice?.kind !== 'agent') return;
+        fireAndForget(presentTaskParticipantSelection(lifetime, { people: [], only: 'agentsAndOthers', includeAccountPeople: true, discussionAccountIds: null }).result.then(result => {
+            if (result.kind !== 'taskParticipant') return;
+            if (result.choice?.kind === 'person') {
+                setChosenPerson({ accountId: result.choice.id, name: result.choice.label });
+                setChosen(personPickId(result.choice.id));
+                setFailure(null);
+                return;
+            }
+            if (result.choice?.kind !== 'agent') return;
             const target = JSON.stringify(result.choice.agentTarget);
             const entry = catalog.entries.find(candidate =>
                 JSON.stringify(resolveAgentExecutionTargetForBackendTarget({ backendTarget: candidate.backendTarget })) === target);
@@ -202,6 +237,12 @@ function ReviewHandoverWindow({ lifetime, reviewId, roundOrdinal, rounds, worker
         setBusy(true);
         setFailure(null);
         try {
+            if (person) {
+                const refusal = await givePerson(person, message.trim());
+                if (refusal === null) onClose();
+                else setFailure(refusal);
+                return;
+            }
             const text = [message.trim(), handover.seed.prompt].filter(Boolean).join('\n\n');
             const record = reviewHandoverRecord(reviewId, roundOrdinal);
             if (!pending && (!place || placementRefusal || !pick)) {
@@ -214,7 +255,7 @@ function ReviewHandoverWindow({ lifetime, reviewId, roundOrdinal, rounds, worker
                 return;
             }
             const work = JSON.stringify([recordAddress, place, pick?.agentTarget, text]);
-            const previous = pending ?? (attempt.current?.work === work ? attempt.current : null);
+            const previous = pending ?? (attempt.current?.work === work && !attempt.current.settled ? attempt.current : null);
             const submitted = previous ?? (place && pick ? {
                 recordAddress, work, place, agentTarget: pick.agentTarget, text,
                 ...newReviewStartAttempt(),
@@ -248,18 +289,20 @@ function ReviewHandoverWindow({ lifetime, reviewId, roundOrdinal, rounds, worker
             submitting.current = false;
             setBusy(false);
         }
-    }, [attempt, canGive, handover.seed, lifetime, message, onClose, pick, place, placementRefusal, reviewId, roundOrdinal, router, scope, serverId, task, pending, recordAddress]);
+    }, [attempt, canGive, givePerson, handover.seed, lifetime, message, onClose, person, pick, place, placementRefusal, reviewId, roundOrdinal, router, scope, serverId, task, pending, recordAddress]);
 
-    const pendingSessionId = pending?.sessionId;
-    return <ReviewHandoverDialog picks={picks} picked={pick?.id ?? null} loading={!catalog.ready && picks.length === 0} openCount={handover.openTitles.length}
+    const startedSessionId = known?.sessionId;
+    // Agents and people are read apart; they come into the window together, so nothing moves under the pointer.
+    const loading = directory.status === 'loading' || (!catalog.ready && shown.length === 0);
+    return <ReviewHandoverDialog picks={loading ? NO_PICKS : picks} picked={person ? personPickId(person.accountId) : pick?.id ?? null} loading={loading} openCount={handover.openTitles.length}
         message={message} busy={busy} failure={failure ?? placementMessage} setChrome={setChrome} onClose={onClose}
         retrying={pending !== null}
-        openSession={pendingSessionId ? () => router.push(buildScopedSessionRouteHref({ sessionId: pendingSessionId, serverId }) as never) : undefined}
-        giveInComposer={!pending && (placementRefusal !== null || !place || (!pick && catalog.ready))} placeIsFolder={!handover.branch}
+        openSession={startedSessionId ? () => router.push(buildScopedSessionRouteHref({ sessionId: startedSessionId, serverId }) as never) : undefined}
+        giveInComposer={!pending && !person && (placementRefusal !== null || !place || (!pick && catalog.ready))} placeIsFolder={!handover.branch}
         place={handover.branch ? t('reviewImprove.giveBranch', { branch: handover.branch, round: roundOrdinal })
             : t('reviewImprove.giveFolder', { folder: leafFolderName(handover.seed.placement?.directory), round: roundOrdinal })}
         onPick={id => { setChosen(id); setFailure(null); }} onMessage={setMessage}
-        onSomebodyElse={!pending && agents.length > picks.length ? somebodyElse : undefined} onGive={give} />;
+        onSomebodyElse={!pending && (agents.length > shown.length || directory.status === 'failed' || directory.people.some(({ accountId }) => accountId !== scope.accountId)) ? somebodyElse : undefined} onGive={give} />;
 }
 
 export const REVIEW_HANDOVER_CHROME = { kind: 'card', header: 'question', phonePresentation: 'sheet', scrollHost: 'bounded', bodyScroll: 'auto',

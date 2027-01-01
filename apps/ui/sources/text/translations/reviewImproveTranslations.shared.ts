@@ -62,6 +62,27 @@ export type ReviewImproveCopy = Readonly<{
     giveFolder: (params: { folder: string | null; round: number }) => string;
     hasIt: Name;
     hasItLine: (params: { round: number; name: string }) => string;
+    /** A person who can be given it, and who has it since: with what they got, or as the one who was given it. */
+    givePersonLine: string;
+    personHasItLine: (params: { name: string; rounds: number; yours: boolean }) => string;
+    workerDone: Name;
+    isYours: string;
+    gaveYou: Name;
+    gaveYouOpen: Count;
+    messageOnTask: string;
+    messageLocked: string;
+    /** Why it couldn't be given or taken back, each with the next step. */
+    giveNeedsAccess: Name;
+    giveNeedsEdit: string;
+    giveNewRound: string;
+    giveNeedsMessage: string;
+    giveNotSaved: string;
+    giveOnTask: string;
+    giveGone: string;
+    giveSignedIn: string;
+    /** The Review can be changed, its Task can't. */
+    taskNotShared: string;
+    taskOnHold: (params: Readonly<{ action: string }>) => string;
     /** Why Hand over can't be pressed: whether a fix is running could not be read. */
     giveOffline: string;
     holderUnknown: string;

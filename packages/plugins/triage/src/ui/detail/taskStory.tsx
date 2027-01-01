@@ -57,7 +57,7 @@ export type TriageTaskTopV1 = Readonly<{
  * The one decision about a Task's top. Beside a list the card stands over the Task's properties, on a phone under them,
  * so the page's head and its story both draw from this.
  */
-export function TriageTaskTopScope({ task, review, own, unstarted, running, readyForReview, agentName, agentMark, assigneeName, reopenAgentName, acceptedBy, mergeFailure, narrow, requestChangesPrompt, reviewAction, children }: Readonly<{
+export function TriageTaskTopScope({ task, review, own, unstarted, running, readyForReview, agentName, agentMark, assigneeName, reopenAgentName, acceptedBy, mergeFailure, narrow, requestChangesPrompt, reviewAction, entryRef, children }: Readonly<{
   task: TriageEditTaskPlacementV1;
   review: InternalTaskDetailDataV1 | null;
   /** Neither a job, nor a part of one, nor given to a person. */
@@ -68,6 +68,7 @@ export function TriageTaskTopScope({ task, review, own, unstarted, running, read
   running?: Omit<TaskPersonTopProps, 'ask'> | undefined;
   readyForReview: boolean;
   reviewAction?: React.ReactNode;
+  entryRef?: TriageEntryRefV1 | undefined;
   agentName: string | undefined;
   agentMark: React.ReactNode;
   /** The other person this Task belongs to. */
@@ -92,7 +93,7 @@ export function TriageTaskTopScope({ task, review, own, unstarted, running, read
   const reopen = <TriageTaskReopen ask={ask} name={reopenFor} around={undefined} cameBack={hasResult} />;
   const card = !own ? null : kind === 'reopen' ? reopen : kind === 'quotes' ? <TriageDiscussionQuotesCard quotes={quotes} accounts={task.linkedDiscussion?.read?.quoteAuthorAccounts} narrow={narrow} />
     // Without a result to show, a yes or a message that wasn't sent still has its line.
-    : <>{ask.reopened === null ? null : reopen}{kind === 'running' && running !== undefined ? <TaskPersonTop {...running} /> : null}{ask.reopened !== null && !hasResult ? null : <TriageTaskReturned review={review} showResult={kind === 'returned'} complete={task.complete} agentName={agentName} changeAgentName={reopenFor} acceptedBy={acceptedBy}
+    : <>{ask.reopened === null ? null : reopen}{kind === 'running' && running !== undefined ? <TaskPersonTop {...running} /> : null}{ask.reopened !== null && !hasResult ? null : <TriageTaskReturned review={review} entryRef={entryRef} showResult={kind === 'returned'} complete={task.complete} agentName={agentName} changeAgentName={reopenFor} acceptedBy={acceptedBy}
       mergeFailure={mergeFailure ?? null} ask={ask} reviewAction={reviewAction} narrow={narrow} own={{ agentMark }} />}</>;
   return children({ kind, card, ask, reopenFor });
 }
@@ -215,9 +216,9 @@ function TaskStoryBody(props: React.ComponentProps<typeof TriageTaskStory> & Rea
   const runLink = props.review?.runLink;
   const { ask } = props.top;
   const shownAbove = props.top.kind === 'returned';
-  const storyResult = shownAbove || ask.reopening ? null : earlier !== undefined ? <TaskEarlierResult earlier={earlier} />
+  const storyResult = shownAbove || ask.reopening ? null : earlier !== undefined ? <TaskEarlierResult earlier={earlier} entryRef={props.entryRef} />
     : runLink !== undefined ? <WorkerUpdateCard run={runLink} /> : null;
-  const returned = props.top.card !== null ? (props.narrow === true ? props.top.card : null) : ask.reopening ? null : <TriageTaskReturned review={props.review ?? null} showResult={shownAbove} complete={task.complete} agentName={props.returnedBy} changeAgentName={props.top.reopenFor} acceptedBy={props.acceptedBy} place={job?.place}
+  const returned = props.top.card !== null ? (props.narrow === true ? props.top.card : null) : ask.reopening ? null : <TriageTaskReturned review={props.review ?? null} entryRef={props.entryRef} showResult={shownAbove} complete={task.complete} agentName={props.returnedBy} changeAgentName={props.top.reopenFor} acceptedBy={props.acceptedBy} place={job?.place}
     mergeFailure={props.mergeFailure ?? null} ask={ask} reviewAction={props.reviewAction} narrow={props.narrow === true} />;
   const tested = task.tested ?? null;
   const sections: Array<readonly [string, React.ReactNode]> = [
@@ -317,6 +318,7 @@ const ORDER_COLUMN = Object.freeze({ flexGrow: 1, flexShrink: 1, flexBasis: 240,
 /** One returned result: its report, then where its work is. */
 function TaskEarlierResult(props: Readonly<{
   earlier: NonNullable<InternalTaskDetailDataV1['earlierResult']>;
+  entryRef?: TriageEntryRefV1 | undefined;
 }>): React.ReactElement {
   const text = usePluginTranslation();
   const host = usePluginHostApi();
@@ -327,7 +329,7 @@ function TaskEarlierResult(props: Readonly<{
       title={text('plugins.triage.tasks.earlier.title', 'Earlier result')}
       {...(branch === undefined ? {} : { trailing: <Text variant="micro" tone="secondary" value={branch} numberOfLines={1} /> })}>
       <Stack gap="small">
-        <TriageReturnedContent results={results}>
+        <TriageReturnedContent results={results} entryRef={props.entryRef}>
           {report?.trim() ? <TriageReturnedReport report={report.trim()} />
             : <Text variant="reading" value={text('plugins.triage.tasks.handover.returned', 'A result, without a report.')} />}
         </TriageReturnedContent>

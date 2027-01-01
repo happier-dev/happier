@@ -62,7 +62,7 @@ function harness(initial: InternalTaskSnapshot, options: { group?: boolean; list
             const ask = 'ask' in edit ? edit.ask : undefined;
             if (ask !== 'take_back' && typeof ask !== 'object') throw new Error('Expected to offer or take back the Task');
             task = { ...task, version: (task.version ?? 1) + 1,
-                ask: ask === 'take_back' ? undefined : { to: ask.ask, by: 'home', at: (task.version ?? 1) + 1, ...(ask.accessBefore ? { accessBefore: ask.accessBefore } : {}) } };
+                ask: ask === 'take_back' ? undefined : { to: ask.ask, by: 'home', at: (task.version ?? 1) + 1, ...(ask.accessBefore ? { accessBefore: ask.accessBefore } : {}), ...(ask.reviewHandover ? { reviewHandover: ask.reviewHandover } : {}) } };
             return { ok: true, result: { status: 'applied', scope, todo: task } };
         }
         throw new Error(`unexpected ${action}`);
@@ -267,6 +267,43 @@ it('resumes an open question after reopening and shares only missing pieces', as
         expect.objectContaining({ taskId: 'piece' }),
     ]);
     expect(h.getTask()).toEqual(initial);
+});
+
+it('asks once more, with the Review, somebody who was asked about the Task alone', async () => {
+    const initial = shown({ to: 'sam', by: 'home', at: 2, accessBefore: 'none' });
+    const h = harness(initial);
+    h.grants.set('job', 'edit');
+    const reviewHandover = { reviewId: 'review', roundOrdinal: 3, noteId: 'note' };
+    await expect(changePersonTaskOffer({ execute: h.execute, address, shown: initial, lead: 'lead', scope, change: { ask: 'sam', reviewHandover } }))
+        .resolves.toMatchObject({ kind: 'applied', task: { ask: { to: 'sam', accessBefore: 'none', reviewHandover } } });
+});
+
+it.each(['review_handover_recipient_access_required', 'review_handover_task_owned'].flatMap(reason => [
+    { reason, before: undefined, shares: ['edit'], ends: 1 },
+    { reason, before: 'view' as const, shares: ['edit', 'view'], ends: 1 },
+    { reason, before: 'edit' as const, shares: [], ends: 0 },
+]))('leaves access as it was ($before) when the Home refuses the Review with $reason', async ({ reason, before, shares, ends }) => {
+    const initial = shown(undefined);
+    const h = harness(initial, { edit: () => ({ ok: true, result: { status: 'refused', reason } }) });
+    if (before) h.grants.set('job', before);
+    const change = { ask: 'sam', reviewHandover: { reviewId: 'review', roundOrdinal: 3, noteId: 'note' } };
+    const result = await changePersonTaskOffer({ execute: h.execute, address, shown: initial, lead: 'lead', scope, change });
+    expect(result).toMatchObject({ kind: 'refused', reason });
+    expect(result.accessKept).toBeUndefined();
+    expect([...h.grants]).toEqual(before ? [['job', before]] : []);
+    expect(h.calls.filter(call => call.action === 'tasks.internal.share').map(call => (call.input as { accessLevel: AccessLevel }).accessLevel)).toEqual(shares);
+    expect(h.calls.filter(call => call.action === 'tasks.internal.unshare')).toHaveLength(ends);
+});
+
+it('keeps the access of an open question when adding the Review to it is refused', async () => {
+    const initial = shown({ to: 'sam', by: 'home', at: 2, accessBefore: 'none' });
+    const h = harness(initial, { edit: () => ({ ok: true, result: { status: 'refused', reason: 'review_handover_recipient_access_required' } }) });
+    h.grants.set('job', 'edit');
+    const change = { ask: 'sam', reviewHandover: { reviewId: 'review', roundOrdinal: 3, noteId: 'note' } };
+    await expect(changePersonTaskOffer({ execute: h.execute, address, shown: initial, lead: 'lead', scope, change }))
+        .resolves.toMatchObject({ kind: 'refused', task: { ask: { to: 'sam' } } });
+    expect([...h.grants]).toEqual([['job', 'edit']]);
+    expect(h.calls.some(call => call.action === 'tasks.internal.unshare')).toBe(false);
 });
 
 it('can ask after another editor’s Not now without using or ending their access record', async () => {

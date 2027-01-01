@@ -1,6 +1,7 @@
 import { InternalTaskMutationOutputSchema } from '@happier-dev/protocol/actions/internalTaskActions';
 import { isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/sameStrictJsonValue';
+import type { ReviewHandoverTaskReferenceV1 } from '@happier-dev/protocol/reviews/reviewHumanV1';
 import type { TaskResourceAddressV1 } from '@happier-dev/protocol/todos/taskResourceV1';
 import { isTodoResponsibleOrAskedV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
 
@@ -87,7 +88,9 @@ export async function endPersonTaskOfferAccess({ execute, address, accountId, sc
     return { kind: restored && !result.roster.pieceRemoval ? 'ended' : 'kept', task: current };
 }
 
-type AskEdit = { ask: string; accessBefore?: AccessBefore } | 'take_back';
+/** `reviewHandover`: the Review round that goes with the Task. */
+type AskChange = { ask: string; reviewHandover?: ReviewHandoverTaskReferenceV1 } | 'take_back';
+type AskEdit = Exclude<AskChange, 'take_back'> & { accessBefore?: AccessBefore } | 'take_back';
 
 async function editOffer(execute: PersonTaskActions, address: TaskResourceAddressV1, current: PersonOfferTask, ask: AskEdit) {
     const reply = await execute('tasks.internal.edit', { ...address, expectedVersion: current.version, ask }).catch(() => null);
@@ -104,9 +107,9 @@ export async function changePersonTaskOffer({ execute, address, shown, lead, sco
     execute: PersonTaskActions;
     address: TaskResourceAddressV1;
     shown: PersonOfferTask;
-    lead: string;
+    lead: string | undefined;
     scope: { serverId: string; accountId: string };
-    change: { ask: string } | 'take_back';
+    change: AskChange;
 }>): Promise<OfferResult> {
     const { accountId } = scope;
     const kept = new Map<string, AccessKept>();
@@ -143,9 +146,13 @@ export async function changePersonTaskOffer({ execute, address, shown, lead, sco
     }
 
     const recipient = change.ask;
-    const retrying = oldAsk?.answer === undefined && oldAsk?.to === recipient;
+    const askedAlready = oldAsk?.answer === undefined && oldAsk?.to === recipient;
+    // Somebody asked about the Task alone is asked once more when a Review comes with it.
+    const carriesReview = (ask: PersonOfferTask['ask']) => change.reviewHandover === undefined
+        || sameStrictJsonValue(ask?.reviewHandover, change.reviewHandover, { omitUndefinedObjectMembers: true });
+    const retrying = askedAlready && carriesReview(oldAsk);
     const active = activeAsk(current);
-    if (active && !retrying && !(active.answer === 'taken' && active.to === accountId)) {
+    if (active && !askedAlready && !(active.answer === 'taken' && active.to === accountId)) {
         return { kind: 'changed', task: current };
     }
     const pieces = await readTaskJobPieces(execute, address, current.group === true);
@@ -173,7 +180,7 @@ export async function changePersonTaskOffer({ execute, address, shown, lead, sco
     const saved = edited.task;
     const savedAsk = saved?.ask;
     if (edited.kind === 'refused' && !(edited.uncertain && savedAsk?.by === accountId && savedAsk.to === recipient
-        && savedAsk.answer === undefined && savedAsk.accessBefore === accessBefore)) {
+        && savedAsk.answer === undefined && savedAsk.accessBefore === accessBefore && carriesReview(savedAsk))) {
         if (previous && edited.uncertain && !edited.task) kept.set(previous.accountId, previous);
         else if (previous && edited.uncertain && edited.task?.ask?.to !== previous.accountId) await endSavedAccess(previous);
         await endSavedAccess(entry);

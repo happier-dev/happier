@@ -56,7 +56,7 @@ afterEach(async () => {
 
 /** The page around the story: beside a list its head draws the top's card, on a phone the story does. */
 function TaskPage({ own = false, unstarted = false, running, requestChangesPrompt, ...props }: Omit<React.ComponentProps<typeof TriageTaskStory>, 'top'> & Pick<React.ComponentProps<typeof TriageTaskTopScope>, 'running' | 'requestChangesPrompt'> & Readonly<{ own?: boolean; unstarted?: boolean }>) {
-  return <TriageTaskTopScope task={props.task} review={props.review ?? null} requestChangesPrompt={requestChangesPrompt} own={own} unstarted={unstarted} running={running} readyForReview={false}
+  return <TriageTaskTopScope task={props.task} entryRef={props.entryRef} review={props.review ?? null} requestChangesPrompt={requestChangesPrompt} own={own} unstarted={unstarted} running={running} readyForReview={false}
     agentName={props.returnedBy} agentMark={<Text value="Agent mark" />} acceptedBy={props.acceptedBy} mergeFailure={props.mergeFailure ?? null} narrow={props.narrow === true}>
     {top => <>{props.narrow === true ? null : top.card}<Text value="Properties" /><TriageTaskStory {...props} top={top} /></>}
   </TriageTaskTopScope>;
@@ -78,7 +78,7 @@ async function mountNode(node: React.ReactElement, mountNonce: string,
       },
       authorPlugin: { id: 'happier.triage', version: '0.0.0' },
       surface,
-      surfaceContext: createSurfaceContextFixture(),
+      surfaceContext: createSurfaceContextFixture({ accountScope: { serverId: 'home-server', accountId: 'home' } }),
       adapter: (bindings) => createPluginUiRnwSemanticSurfaceAdapter({ hostWork: true, overlays: true, actionBindings: { commit: bindings.commit } }),
       handlers: { ...(presentActionFailure === undefined ? {} : { presentActionFailure }), executeAction: ({ action, input }) => {
         if (action === 'prompts.invocation.resolve' && resolvePrompt !== undefined) {
@@ -671,17 +671,19 @@ it('presents the returned edition while work is back, and leaves it out of the t
   function ResultHost(props: React.PropsWithChildren) {
     const host = useOptionalPluginUiPresentationHost()!;
     return <PluginUiPresentationHostProviderInternal host={{ ...host,
-      renderReturnedArtifactPreview: ({ results }) =>
-        <Text value={results.map(({ artifactId, bodyVersion }) => `${artifactId} v${bodyVersion}`).join(', ')} />,
+      renderReturnedArtifactPreview: ({ results, task }) =>
+        <Text value={`${results.map(({ artifactId, bodyVersion }) => `${artifactId} v${bodyVersion}`).join(', ')} of ${task?.ownerAccountId}/${task?.taskId}`} />,
     }}>{props.children}</PluginUiPresentationHostProviderInternal>;
   }
+  // A returned Review opens with this Task, so the host is told which one it is.
+  const edition = `screenshot v2 of home/${HAPPIER_TASK.entryId}`;
   for (const state of ['ready_for_review', 'started']) {
     const fixture = await mountNode(<ResultHost><TaskPage own task={placement(false)} entryRef={HAPPIER_TASK} notes={null}
       renderAgentStep={() => null} review={{ state, earlierResult }} /></ResultHost>, `edition-${state}`);
-    if (state === 'ready_for_review') expect(await fixture.getByText('screenshot v2')).toBeTruthy();
+    if (state === 'ready_for_review') expect(await fixture.getByText(edition)).toBeTruthy();
     else {
       expect(await fixture.getByRole('heading', { name: 'Earlier result' })).toBeTruthy();
-      expect(await fixture.getByText('screenshot v2')).toBeTruthy();
+      expect(await fixture.getByText(edition)).toBeTruthy();
       const page = document.body.textContent ?? '';
       expect(page.indexOf('Earlier result')).toBeLessThan(page.indexOf('screenshot v2'));
       expect(page.split('screenshot v2')).toHaveLength(2);

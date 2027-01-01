@@ -18,6 +18,7 @@ import {
   usePluginHostApi,
   usePluginTheme,
   usePluginTranslation,
+  useSurfaceContext,
   WorkerUpdateCard,
 } from '@happier-dev/plugin-ui';
 import { PieceMark } from '@happier-dev/plugin-ui/components';
@@ -29,6 +30,7 @@ import { projectReturnedTaskWhereItStands, splitReportHeadline } from './deliver
 import { TriageReturnedStep } from './returnedStep.js';
 import { TriageAskForChange, type TriageAskForChangeV1 } from './taskAskChange.js';
 import type { TriageEditTaskPlacementV1 } from './taskFields.js';
+import { readTriageTaskShareRefV1 } from './taskProperties.js';
 import { openTriageLinkedEntry } from '../navigation/openLinkedEntry.js';
 import { isTaskMergeSaid, TaskMergeUnread, taskMergedSentence } from './taskMergeFailure.js';
 import type { ReturnedTaskMergeFailure } from './useReturnedTaskMerge.js';
@@ -98,14 +100,20 @@ export function TriageReturnedCard(props: Readonly<{
 }
 
 /** The result body shared by the Task page and its phase. */
-export function TriageReturnedContent({ results, runLink, children }: Readonly<{
+export function TriageReturnedContent({ results, entryRef, runLink, children }: Readonly<{
   results?: NonNullable<InternalTaskDetailDataV1['earlierResult']>['results'];
+  /** The Task they came back to. */
+  entryRef?: TriageEntryRefV1 | undefined;
   runLink?: InternalTaskDetailDataV1['runLink'];
   children?: React.ReactNode;
 }>): React.ReactElement {
+  const { accountScope } = useSurfaceContext();
+  const shared = entryRef === undefined ? null : readTriageTaskShareRefV1(entryRef, accountScope);
+  const task = React.useMemo(() => shared === null ? undefined : { ownerAccountId: shared.ownerAccountId, taskId: shared.taskId },
+    [shared?.ownerAccountId, shared?.taskId]);
   const files = children != null || runLink === undefined ? null : <WorkerUpdateCard run={runLink} taskResult="files" />;
   // The words say what it is, the picture below them shows it (labs 11-5 and 13-8).
-  return <>{children}{results?.length ? <ReturnedArtifactPreview results={results} fallback={files} /> : files}</>;
+  return <>{children}{results?.length ? <ReturnedArtifactPreview results={results} {...(task === undefined ? {} : { task })} fallback={files} /> : files}</>;
 }
 
 export type MergedTaskLeftOpen = Readonly<{ address: TriageEntryRefV1; title: string; failure: ReturnedTaskMergeFailure }>;
@@ -194,6 +202,7 @@ function TaskCameBackCard({ narrow, agentName, agentMark, earlier, said, mergeFa
  */
 export function TriageTaskReturned(props: Readonly<{
   review: InternalTaskDetailDataV1 | null;
+  entryRef?: TriageEntryRefV1 | undefined;
   showResult?: boolean;
   mergeFailure?: ReturnedTaskMergeFailure | null;
   complete: TriageEditTaskPlacementV1['complete'];
@@ -227,7 +236,7 @@ export function TriageTaskReturned(props: Readonly<{
   const report = earlierResult?.report?.trim();
   const words = !report ? null : own === undefined ? <TriageReturnedReport report={report} /> : <ReturnedReportWithHeadline report={report} />;
   const hasEditions = Boolean(earlierResult?.results?.length);
-  const answered = hasEditions ? <TriageReturnedContent results={earlierResult?.results} runLink={runLink}>{words}</TriageReturnedContent>
+  const answered = hasEditions ? <TriageReturnedContent results={earlierResult?.results} entryRef={props.entryRef} runLink={runLink}>{words}</TriageReturnedContent>
     : runLink !== undefined ? <WorkerUpdateCard run={runLink} fallback={words} />
       : own !== undefined || earlier ? words ?? <Text variant="reading" value={text('plugins.triage.tasks.handover.returned', 'A result, without a report.')} />
         : words === null ? null : <Card padding="medium">{words}</Card>;

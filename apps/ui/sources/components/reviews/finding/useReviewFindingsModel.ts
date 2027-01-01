@@ -658,7 +658,7 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
         }
     }, [accountLifetime, followUpExecution.isCurrent, implementationSelection, isApplying, recordFailure, retryApply]);
 
-    const fixStart = React.useRef<(ReviewStartAttempt & Readonly<{ work: string; lifetime: ServerAccountScopeLifetime; settled?: true }>) | null>(null);
+    const fixStart = React.useRef<(ReviewStartAttempt & Readonly<{ work: string; lifetime: ServerAccountScopeLifetime }>) | null>(null);
     const retryFirstTurn = React.useCallback(async ({ sessionId, localId }: Readonly<{
         sessionId: string;
         localId: string;
@@ -829,9 +829,7 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
         fixStart.current = submitted;
         const settle = (outcome: Parameters<typeof settleReviewStartAttempt>[2]) => {
             if (submitted && fixStart.current === submitted) {
-                fixStart.current = settleReviewStartAttempt(submitted, previous, outcome, true)
-                    ?? (outcome.kind === 'failed' && outcome.sessionId
-                        ? { ...submitted, settled: true, sessionId: outcome.sessionId } : null);
+                fixStart.current = settleReviewStartAttempt(submitted, previous, outcome, true);
             }
         };
         setError(null);

@@ -11,6 +11,7 @@ import { openStoredReviewCommentV1, sealReviewCommentSensitiveEnvelopeV1 } from 
 import type { ReviewCommentTransitionRequestV1, ReviewCommentV1 } from '@happier-dev/protocol/reviews/comments/v1';
 import type { ReviewArtifactBodyV1, ReviewArtifactV1, ReviewRoundComparisonCaptureV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { buildReviewStepsWorkflowV1 } from '@happier-dev/protocol/workflows/builtins/reviewAndConverge';
+import { projectReviewHandoverFactV1, ReviewHandoverSetInputV1Schema, ReviewHandoverSetResponseV1Schema, type ReviewHandoverStoredV1 } from '@happier-dev/protocol/reviews/reviewHumanV1';
 import { ReviewStartInputSchema } from '@happier-dev/protocol/reviews/reviewStart';
 import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
 import { StrictJsonValueSchema, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
@@ -46,6 +47,7 @@ import { normalizePlainArtifactRow } from '@/sync/domains/artifacts/normalizePla
 import { readReviewRunComments } from '@/sync/domains/reviews/comments/reviewRunComments';
 import { storage } from '@/sync/domains/state/storage';
 import { workflowRunRowFromSummary } from '@/sync/store/domains/workflowRuns';
+import { refreshReviewDetail } from '@/sync/engine/reviews/detail';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { deriveSessionRecordAssociationKeyV1, SESSION_RECORD_HISTORY_PATH_V1 } from '@happier-dev/protocol/sessions/listing/recordHistory';
@@ -1951,4 +1953,113 @@ it.each(['Can edit', 'Can comment'] as const)('carries exactly the findings chos
         storage.setState({ profileScope: previous.profileScope, artifacts: previous.artifacts, settings: previous.settings });
         await connection.dispose();
     }
+});
+
+/**
+ * The Home's side of a Give, as its route answers it: one stored handover, read back by each reader through the
+ * Home's own projection, so only the recipient is given the note.
+ */
+function answerReviewHandover(serverId: string, reviewId: string, reader: string, options: Readonly<{ refuse?: string; stored?: { recipient: string; handover: ReviewHandoverStoredV1 } }> = {}) {
+    const home = { refuse: options.refuse, stored: options.stored ?? null };
+    const factFor = (readerAccountId: string) => projectReviewHandoverFactV1({ handoverRecipientAccountId: home.stored?.recipient ?? null,
+        handover: home.stored?.handover, readerAccountId });
+    homes.answer(serverId, '/v1/user/search', { body: { users: ['sam', 'ada'].map(id => ({ id, firstName: id === 'sam' ? 'Sam' : 'Ada', lastName: null,
+        avatar: null, username: id, bio: null, status: 'friend', publicKey: null })), nextCursor: null } });
+    homes.answer(serverId, 'POST /v1/session-access/principals/resolve', { select: input => ({ body: { v: 1,
+        principals: (input as { subjects: { accountId: string }[] }).subjects.map(({ accountId }) => ({ kind: 'account', accountId,
+            username: accountId, firstName: accountId === 'sam' ? 'Sam' : 'Mira', lastName: null, avatarUrl: null })) } }) });
+    homes.answer(serverId, `POST ${detailPath}`, { select: () => {
+        const handover = factFor(reader);
+        return { body: {
+            review: { reviewId, projectSourceId: null, workflowId: null, subjectKind: 'repository', sourceKind: 'direct', state: 'completed',
+                currentRoundOrdinal: 3, startedAt: 1, finishedAt: 2, createdAt: 1, updatedAt: 2, counts: { total: 2, needsDecision: 0 }, ...(handover ? { handover } : {}) },
+            human: { reviewId, roundOrdinal: 3, requests: [], verdicts: [], needsYou: { reviewId, roundOrdinal: 3, reason: 'review_needs_you',
+                needsYou: handover?.recipientAccountId === reader, requestedVerdict: false, pendingDecisions: false, canSubmitVerdict: false,
+                ...(handover?.recipientAccountId === reader ? { continuationRequested: true } : {}) } },
+        } };
+    } });
+    homes.answer(serverId, `POST /v1/reviews/${reviewId}/handover`, { select: input => {
+        const request = ReviewHandoverSetInputV1Schema.parse(input);
+        if (home.refuse) return { status: 403, body: { error: home.refuse } };
+        home.stored = request.recipientAccountId ? { recipient: request.recipientAccountId,
+            handover: { roundOrdinal: request.roundOrdinal ?? 3, giverAccountId: reader, note: request.note! } } : null;
+        return { body: ReviewHandoverSetResponseV1Schema.parse({ handover: factFor(request.recipientAccountId ?? reader) ?? null }) };
+    } });
+    return home;
+}
+
+it('gives a Review to a person with a message, says who has it, and takes it back', async () => {
+    const id = 'give-to-person';
+    const page = await openImproveReview(id, { [IMPROVE_RUN]: { state: 'succeeded', outcome: LIMIT } }, 'starter', [], true, 3);
+    const home = answerReviewHandover(page.scope.serverId, id, page.scope.accountId);
+    const { screen } = page;
+    try {
+        await waitForHomeGovernance(() => expect(page.handOverDisabled()).toBe(false));
+        await screen.pressByTestIdAsync('review-detail:improve-hand-over');
+        await waitForHomeGovernance(() => expect(screen.findHostByTestId('review-handover.who:person:sam')).not.toBeNull());
+        await page.says(t('reviewImprove.givePersonLine'));
+        await screen.pressByTestIdAsync('review-handover.who:person:sam');
+        await page.says(t('reviewImprove.giveTo', { name: 'Sam' }));
+        await act(async () => screen.findHostByTestId('review-handover.message')?.props.onChangeText('Please look at the total.'));
+        await act(async () => { screen.pressByTestId('review-handover.give'); screen.pressByTestId('review-handover.give'); });
+
+        await page.says(t('reviewImprove.hasIt', { name: 'Sam' }));
+        await page.says(t('reviewImprove.personHasItLine', { name: 'Sam', rounds: 3, yours: true }));
+        await waitForHomeGovernance(() => expect(screen.findHostByTestId('review-handover.give')).toBeNull());
+        for (const way of ['improve-hand-over', 'another-round', 'leave-open']) expect(screen.findHostByTestId(`review-detail:${way}`)).toBeNull();
+        expect(homes.requestsFor(`/v1/reviews/${id}/handover`).map(request => request.input)).toEqual([{ recipientAccountId: 'sam', roundOrdinal: 3,
+            note: { t: 'plain', v: { reviewId: id, roundOrdinal: 3, fromAccountId: page.scope.accountId, toAccountId: 'sam', message: 'Please look at the total.' } } }]);
+        expect(navigator.push).not.toHaveBeenCalledWith(expect.objectContaining({ pathname: '/new' }));
+
+        home.refuse = 'review_access_forbidden';
+        await screen.pressByTestIdAsync('review-detail:take-back');
+        await page.says(t('reviewImprove.giveNeedsEdit'));
+        home.refuse = undefined;
+        await screen.pressByTestIdAsync('review-detail:take-back');
+        await waitForHomeGovernance(() => expect(screen.findHostByTestId('review-detail:improve-hand-over')).not.toBeNull());
+        expect(homes.requestsFor(`/v1/reviews/${id}/handover`).at(-1)?.input).toEqual({ recipientAccountId: null, roundOrdinal: 3 });
+        expect(screen.findHostByTestId('review-detail:handed-over')).toBeNull();
+    } finally { await page.close(); }
+});
+
+it('keeps the window and the message when the person can’t open the Review yet', async () => {
+    const id = 'give-without-access';
+    const page = await openImproveReview(id, { [IMPROVE_RUN]: { state: 'succeeded', outcome: LIMIT } }, 'starter', [], true, 3);
+    answerReviewHandover(page.scope.serverId, id, page.scope.accountId, { refuse: 'review_handover_recipient_access_required' });
+    try {
+        await waitForHomeGovernance(() => expect(page.handOverDisabled()).toBe(false));
+        await page.screen.pressByTestIdAsync('review-detail:improve-hand-over');
+        await waitForHomeGovernance(() => expect(page.screen.findHostByTestId('review-handover.who:person:ada')).not.toBeNull());
+        await page.screen.pressByTestIdAsync('review-handover.who:person:ada');
+        await act(async () => page.screen.findHostByTestId('review-handover.message')?.props.onChangeText('Can you take this?'));
+        await page.screen.pressByTestIdAsync('review-handover.give');
+        await page.says(t('reviewImprove.giveNeedsAccess', { name: 'Ada' }));
+        expect(page.screen.findHostByTestId('review-handover.message')?.props.value).toBe('Can you take this?');
+        expect(page.screen.findHostByTestId('review-detail:handed-over')).toBeNull();
+    } finally { await page.close(); }
+});
+
+it('shows the person who was given it the message, what is still open and the ways on, and lets them hand it back', async () => {
+    const id = 'given-to-me';
+    const page = await openImproveReview(id, { [IMPROVE_RUN]: { state: 'succeeded', outcome: LIMIT } }, 'colleague', [], true, 3);
+    const me = page.scope.accountId;
+    const home = answerReviewHandover(page.scope.serverId, id, me, { stored: { recipient: me, handover: { roundOrdinal: 3, giverAccountId: 'mira',
+        note: { t: 'plain', v: { reviewId: id, roundOrdinal: 3, fromAccountId: 'mira', toAccountId: me, message: 'The rounding is all that is left.' } } } } });
+    try {
+        await act(async () => refreshReviewDetail(page.scope, id));
+        await page.says(t('reviewImprove.isYours'));
+        await page.says(t('reviewImprove.gaveYou', { name: 'Mira' }));
+        await page.says(t('reviewImprove.gaveYouOpen', { count: 1 }));
+        await page.says('The rounding is all that is left.');
+        expect(page.screen.findHostByTestId('review-detail:improve-hand-over')).not.toBeNull();
+        expect(page.screen.findHostByTestId('review-detail:take-back')).toBeNull();
+
+        home.refuse = 'review_access_forbidden';
+        await page.screen.pressByTestIdAsync('review-detail:not-now');
+        await page.says(t('reviewImprove.giveNeedsEdit'));
+        home.refuse = undefined;
+        await page.screen.pressByTestIdAsync('review-detail:not-now');
+        await waitForHomeGovernance(() => expect(page.screen.findHostByTestId('review-detail:handed-over')).toBeNull());
+        expect(homes.requestsFor(`/v1/reviews/${id}/handover`).at(-1)?.input).toEqual({ recipientAccountId: null, roundOrdinal: 3 });
+    } finally { await page.close(); }
 });

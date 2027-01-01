@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { t } from '@/text';
-import { presentReviewFindingsError, presentReviewFindingsReadFailure, presentUnsavedReviewChoice } from './reviewFindingsError';
+import { describeReviewTaskRefusal, presentReviewFindingsError, presentReviewFindingsReadFailure, presentUnsavedReviewChoice } from './reviewFindingsError';
 
 const retry = () => {};
 const failure = (errorCode: string, error: string) => ({ ok: false as const, errorCode, error });
@@ -21,6 +21,20 @@ it('keeps the words of a typed cause beside it', () => {
 it('leaves every other action its own words', () => {
     expect(presentReviewFindingsError({ error: 'The question was not kept.', failure: failure('action_failed', 'The question was not kept.') }))
         .toMatchObject({ title: t('common.error'), reason: 'The question was not kept.' });
+});
+
+it.each(['task_not_found', 'resource_permission_denied'])('leads from a Task that %s keeps closed to Request changes', code => {
+    const model = { error: code, failure: failure(code, code) };
+    const onRequestChanges = () => {};
+    expect(presentReviewFindingsError(model, onRequestChanges)).toMatchObject({ reason: t('reviewImprove.taskNotShared'), action: { onPress: onRequestChanges } });
+    expect(presentReviewFindingsError(model)?.action).toBeUndefined();
+});
+
+it('names the way on from a Task whose new work is paused', () => {
+    const line = presentReviewFindingsError({ error: 'on_hold', failure: failure('on_hold', 'on_hold') }, () => {});
+    expect(line).toMatchObject({ reason: t('reviewImprove.taskOnHold', { action: t('plugins.triage.tasks.hold.allow') }) });
+    expect(line?.action).toBeUndefined();
+    expect(describeReviewTaskRefusal('task_claimed')).toBeNull();
 });
 
 it.each([failure('action_failed', 'Failed to fetch'), failure('action_failed', 'server_unreachable'), failure('server_unreachable', 'server_unreachable')])('leaves an unreachable Home ($errorCode, $error) to the page, which says it only while it is true', lost => {

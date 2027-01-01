@@ -3,8 +3,8 @@ import { ReviewGetResponseV1Schema, computeReviewContentArtifactTagV1,
     type ReviewRoundEvidenceAddressV1 } from '@happier-dev/protocol/reviews/reviewListV1';
 import { withReviewComparisonPlacementV1 } from '@happier-dev/protocol/actions/executor/review/rounds';
 import { readReviewRoundEvidenceV1 } from '@happier-dev/protocol/reviews/readReviewRoundEvidenceV1';
-import type { ReviewRequestedReviewerV1 } from '@happier-dev/protocol/reviews/reviewHumanV1';
-import { openReviewHumanStateV1, reviewVerdictKeyUnavailableError } from '@happier-dev/protocol/reviews/reviewHumanTransportV1';
+import { openReviewHandoverNoteContentV1, type ReviewRequestedReviewerV1 } from '@happier-dev/protocol/reviews/reviewHumanV1';
+import { openReviewHumanStateV1, reviewVerdictKeyUnavailableError, type ReviewHumanResourceV1 } from '@happier-dev/protocol/reviews/reviewHumanTransportV1';
 import { openReviewArtifactV1, type ReviewArtifactV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -100,7 +100,7 @@ export async function readReviewDetail(scope: ServerAccountScope, reviewId: stri
             if (retainedTag) reusedContent = retainedCodec;
             else if (warm) reusedContent = (await (await readAccount()).prepareArtifactView(warm, signal)).openedReviewContent;
         }
-        const human = await openReviewHumanStateV1(value.human, async () => {
+        const resolveCodec = async (): Promise<ReviewHumanResourceV1> => {
             try {
                 if (!contentArtifact && !borrowed && !reusedContent) {
                     return await (await readAccount()).resolveReviewResourceContext(reviewId, signal);
@@ -114,7 +114,13 @@ export async function readReviewDetail(scope: ServerAccountScope, reviewId: stri
                 // A verdict's words open with the Review's own key. Without it they stay locked and the rest still shows.
                 throw readLockedArtifact(error) ? reviewVerdictKeyUnavailableError() : error;
             }
-        });
+        };
+        const human = await openReviewHumanStateV1(value.human, resolveCodec);
+        const { handover } = value.review;
+        const handoverMessage = handover?.note ? await openReviewHandoverNoteContentV1({ content: handover.note,
+            expected: { reviewId, roundOrdinal: handover.roundOrdinal, fromAccountId: handover.giverAccountId, toAccountId: handover.recipientAccountId },
+            open: async note => (await resolveCodec()).open(note),
+        }).then(note => note.message, () => null) : undefined;
         // Reviewer names and outcomes live in the opened Review body. A body the
         // Account cannot open leaves the already-admitted aggregate available.
         const includeRecord = options?.includeRecord() === true
@@ -140,7 +146,7 @@ export async function readReviewDetail(scope: ServerAccountScope, reviewId: stri
             ? reusedContent ? knownContentArtifactTag
                 : contentArtifact?.id === reviewId ? computeReviewContentArtifactTagV1(contentArtifact) : undefined
             : undefined;
-        return { kind: 'completed', value: { ...value, human, ...(partialRound ? { partialRound } : {}),
+        return { kind: 'completed', value: { ...value, human, ...(handoverMessage === undefined ? {} : { handoverMessage }), ...(partialRound ? { partialRound } : {}),
             ...(contentArtifactTag ? { contentArtifactTag } : {}),
             ...(recordFailure ? { recordFailure } : {}),
             ...(includeRecord ? { record, artifact: content?.artifact ?? lockedArtifact ?? null, ...(openedContent ? { openedContent } : {}) } : {}) } };

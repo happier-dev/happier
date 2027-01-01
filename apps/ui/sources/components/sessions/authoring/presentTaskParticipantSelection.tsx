@@ -64,7 +64,7 @@ function CrewLineup({ crew, agentIds, roles }: Readonly<{
 }
 
 function TaskParticipantPickerBody({ accountLifetime, people, includeAccountPeople, discussionAccountIds, discussionHasCollectiveGrant, only, choose, close }: TaskPeople & Readonly<{
-    only?: 'agents' | 'anotherPerson';
+    only?: 'agents' | 'anotherPerson' | 'agentsAndOthers';
     accountLifetime: ServerAccountScopeLifetime;
     close(): void;
     choose(choice: TaskParticipantResult['choice']): void;
@@ -150,7 +150,7 @@ function TaskParticipantPickerBody({ accountLifetime, people, includeAccountPeop
         const discussionPeople = discussionAccountIds == null ? null : new Set(discussionAccountIds);
         // Oneself first.
         const options: SelectionListOption[] = directory.people
-            .filter(person => only !== 'anotherPerson' || person.accountId !== scope.accountId)
+            .filter(person => (only !== 'anotherPerson' && only !== 'agentsAndOthers') || person.accountId !== scope.accountId)
             .sort((a, b) => Number(b.accountId === scope.accountId) - Number(a.accountId === scope.accountId))
             .map(person => person.accountId === scope.accountId
                 ? { ...toOption(person.accountId, t('shareSheet.you'), t('session.collaboration.discussion.controls.taskParticipantSelf')), searchText: person.name }
@@ -183,7 +183,8 @@ function TaskParticipantPickerBody({ accountLifetime, people, includeAccountPeop
         // The directory has searched already: what it found counts as found.
         filterOptions: includeAccountPeople ? () => peopleOptions : undefined,
     };
-    const sections: readonly SelectionListSectionDescriptor[] = only === 'agents' ? [agentSection] : only === 'anotherPerson' ? [peopleSection] : [
+    const sections: readonly SelectionListSectionDescriptor[] = only === 'agents' ? [agentSection] : only === 'anotherPerson' ? [peopleSection]
+        : only === 'agentsAndOthers' ? [agentSection, peopleSection] : [
         { id: 'task-crews', kind: 'static', title: t('crews.title'),
             options: crewState ? [...crewOptions, crewState] : crewOptions },
         agentSection,
@@ -217,8 +218,8 @@ const styles = StyleSheet.create(theme => ({
 /** Opens only the shared Who list. Task creation and start remain with their Action owners. */
 export function presentTaskParticipantSelection(accountLifetime: ServerAccountScopeLifetime,
     { people, includeAccountPeople, discussionAccountIds, discussionHasCollectiveGrant, only, anotherPersonOnly }: TaskPeople & Readonly<{
-        /** Where nothing records a person or a Crew yet. */
-        only?: 'agents';
+        /** Where nothing records a person or a Crew yet, or no Crew and nobody. */
+        only?: 'agents' | 'agentsAndOthers';
         anotherPersonOnly?: boolean;
     }>, anchor?: PopoverAnchor) {
     const mode = anotherPersonOnly ? 'anotherPerson' : only;

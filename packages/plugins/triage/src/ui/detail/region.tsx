@@ -2713,7 +2713,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
       const reopenSessionId = task.askForChange?.offered ? task.askForChange.sessionId : undefined;
       const reopenAgentName = reopenSessionId === undefined ? undefined : linkedSessionStates.get(reopenSessionId)?.state?.agent?.displayName;
       const ordinaryTask = isTask && job.model === null && (!isInternalTaskReferenceV1(row.entryRef) || task.relations.subTasks === null);
-      return <TriageTaskTopScope task={task} review={taskReview} reviewAction={returnedPrReviewButton} requestChangesPrompt={props.actions.read.value.taskDefaults?.requestChangesPrompt} own={ordinaryTask && job.path.length === 0 && isInternalTaskReferenceV1(row.entryRef) && !hasAsk}
+      return <TriageTaskTopScope task={task} review={taskReview} entryRef={row.entryRef} reviewAction={returnedPrReviewButton} requestChangesPrompt={props.actions.read.value.taskDefaults?.requestChangesPrompt} own={ordinaryTask && job.path.length === 0 && isInternalTaskReferenceV1(row.entryRef) && !hasAsk}
         running={activeClaim === undefined || personTop === null || pause !== undefined ? undefined : personTop}
         unstarted={taskStart === 'first' && (taskReview?.state === 'unstarted' || taskReview?.state === 'backlog') && taskReview.hasEarlierWork !== true && linkedSessionIds.length === 0}
         readyForReview={startedTaskGroup === 'ready_for_review'} narrow={props.pushed === true}

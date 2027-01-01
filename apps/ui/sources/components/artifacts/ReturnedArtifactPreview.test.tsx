@@ -1,13 +1,23 @@
 import * as React from 'react';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { act } from 'react-test-renderer';
+import { REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { ReviewListHttpBodyV1Schema } from '@happier-dev/protocol/reviews/reviewListV1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 
 import { renderScreen } from '@/dev/testkit';
+import { createReviewListResponseFixture } from '@/dev/testkit/fixtures/reviewListFixtures';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { encodeBase64 } from '@/encryption/base64';
 import { hashArtifactBinaryContent } from '@/sync/domains/artifacts/artifactBinaryContent';
 import { Text } from '@/components/ui/text/Text';
+import { reviewViewRoute } from './artifactViewRoute';
+
+const push = vi.hoisted(() => vi.fn());
+// The App's navigation is the boundary.
+vi.mock('@/components/appShell/workspace/destinationRoute', async importOriginal => ({
+    ...await importOriginal<typeof import('@/components/appShell/workspace/destinationRoute')>(), useRouter: () => ({ push }),
+}));
 
 vi.mock('react-native', async () => {
     const { createMeasuredImageMock } = await import('@/dev/testkit/mocks/reactNative');
@@ -118,6 +128,43 @@ it.each([
         expect(screen.getTextContent()).not.toContain(laterText);
         expect(screen.getTextContent()).not.toContain('Later check');
         expect(screen.getTextContent()).not.toContain('Private title');
+    } finally {
+        await screen.unmount();
+    }
+});
+
+it('lists the Review a Task brought back beside its picture, and opens it with the Task', async () => {
+    const homes = createHomeGovernanceHarness();
+    installHomeGovernanceBoundaries(homes);
+    onTestFinished(() => homes.reset());
+    const accountId = 'result-reader';
+    const serverId = await homes.addHome({ name: 'Results', serverUrl: 'https://returned-review.test', accountId, currentAccount: true });
+    const plain = (id: string, header: Record<string, unknown>, body: string) => homes.artifacts(serverId).replaceStoredRow({
+        id, ownerAccountId: accountId, access: 'owner', encryptionMode: 'plain', dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+        header: encodePlainArtifactStoredContent(header), body: encodePlainArtifactStoredContent({ body }),
+        headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+    });
+    plain('notes', { title: 'notes' }, 'What the notes say.');
+    const rounds = { v: 1, rounds: [{ ordinal: 1, startedAt: 1, state: 'completed', finishedAt: 5, reviewerIds: ['one'], runs: [] }] };
+    plain('checkout-review', { kind: REVIEW_ARTIFACT_KIND_V1, v: 1, reviewId: 'checkout-review', title: 'Look at checkout-review' }, JSON.stringify(rounds));
+    // The Home knows which of the returned entries are Reviews.
+    homes.answer(serverId, 'POST /v1/reviews/list', { select: input => ({ body: createReviewListResponseFixture(
+        ReviewListHttpBodyV1Schema.parse(input).reviewIds?.includes('checkout-review')
+            ? [{ reviewId: 'checkout-review', sourceSessionId: null, rounds: [{ state: 'completed', finishedAt: 5, toDecide: 2 }] }] : [], accountId) }) });
+    const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+    const { ReturnedArtifactPreview } = await import('./ArtifactCardPreview');
+    const account = await captureLazyActionAccountContext(serverId);
+    onTestFinished(() => account.dispose());
+    const task = { ownerAccountId: 'mira', taskId: 'job' };
+    const screen = await renderScreen(<ReturnedArtifactPreview lifetime={account.accountLifetime} task={task}
+        results={[{ artifactId: 'notes', bodyVersion: 1 }, { artifactId: 'checkout-review', bodyVersion: 1 }]} />);
+    try {
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('What the notes say.'));
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('Look at checkout-review'));
+        // By name, once: what the Review is saved as is never drawn as a document.
+        expect(screen.getTextContent()).not.toContain('reviewerIds');
+        await screen.pressByTestIdAsync('returned-review:checkout-review');
+        expect(push).toHaveBeenCalledExactlyOnceWith(reviewViewRoute('checkout-review', { serverId, task }));
     } finally {
         await screen.unmount();
     }

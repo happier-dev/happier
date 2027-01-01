@@ -6,6 +6,7 @@ import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHo
 import { computeReviewContentArtifactTagV1, ReviewGetRequestV1Schema, type ReviewGetResponseV1 } from '@happier-dev/protocol/reviews/reviewListV1';
 import { deriveArtifactStoredKindV1, REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { ArtifactHttpReadV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
+import { projectReviewHandoverFactV1 } from '@happier-dev/protocol/reviews/reviewHumanV1';
 import * as serverProfiles from '@/sync/domains/server/serverProfiles';
 import { setActiveServerId } from '@/sync/domains/server/serverProfiles';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
@@ -468,5 +469,34 @@ describe('demanded Review detail through the real Action and Account transport',
         } finally {
             release();
         }
+    });
+
+    it.each([
+        ['opens the message to the person who was given it', 'alice', 'alice', 'Please go on.'],
+        ['keeps the Review when the message is bound to somebody else', 'alice', 'bob', null],
+        ['has no message for anybody else', 'bob', 'bob', undefined],
+    ])('%s', async (_name, recipient, boundTo, message) => {
+        const serverId = await homes.addHome({ serverUrl: 'https://review-handover-note.example', name: 'Review handover', accountId: 'alice' });
+        await setActiveServerId(serverId, { scope: 'device' });
+        const scope = { serverId, accountId: 'alice' };
+        const stored = createPlainArtifactHttpFixture({
+            id: 'given', title: 'Given', isDecrypted: true, header: { kind: 'review.v1', v: 1, reviewId: 'given', title: 'Given' }, body: null,
+            ownerAccountId: 'alice', access: 'owner', storageMode: 'plain', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 2,
+        }, 'alice');
+        homes.artifacts(serverId).replaceStoredRow(stored);
+        const handover = projectReviewHandoverFactV1({ handoverRecipientAccountId: recipient, readerAccountId: 'alice',
+            handover: { roundOrdinal: 1, giverAccountId: 'mira', note: { t: 'plain', v: { reviewId: 'given', roundOrdinal: 1,
+                fromAccountId: 'mira', toAccountId: boundTo, message: 'Please go on.' } } } });
+        homes.answer(serverId, 'POST /v1/reviews/get', { select: () => {
+            const response = detail('given');
+            return { body: { ...response, review: { ...response.review, handover } } };
+        } });
+        const release = observeReviewDetail(scope, 'given');
+        try {
+            await waitForHomeGovernance(() => expect(getReviewDetailSnapshot(reviewDetailKey(scope, 'given')).status).toBe('ready'));
+            const { data } = getReviewDetailSnapshot(reviewDetailKey(scope, 'given'));
+            expect(data?.review.handover?.recipientAccountId).toBe(recipient);
+            expect(data?.handoverMessage).toBe(message);
+        } finally { release(); }
     });
 });

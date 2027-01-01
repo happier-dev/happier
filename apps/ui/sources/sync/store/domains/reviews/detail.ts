@@ -11,6 +11,8 @@ import type { OpenedArtifactViewContent } from '@/sync/engine/artifacts/syncArti
 export type ReviewDetailData = Readonly<{
     review: ReviewListItemV1;
     human: ReviewHumanActionStateV1;
+    /** The message to this viewer, who was given the Review; null if it can't be opened here. */
+    handoverMessage?: string | null;
     partialRound?: ReviewArtifactV1['rounds'][number];
     /** The opened Review when a consumer needs its name and exact round history; null if unreadable. */
     record?: ReviewArtifactV1 | null;

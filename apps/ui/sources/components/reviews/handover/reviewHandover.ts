@@ -22,6 +22,7 @@ import { readSessionSpawnNewFailure, resolveSessionSpawnNewActionFailureMessage,
     resolveSessionSpawnNewResultFailureMessage } from '@/sync/ops/actions/sessionSpawnFailurePresentation';
 import { executeSessionSpawnNewAction } from '@/sync/ops/actions/sessionSpawnNewAction';
 import { t } from '@/text';
+import { describeReviewTaskRefusal } from '../finding/reviewFindingsError';
 
 /** What whoever goes on starts from: the saved Review, checks and open findings, and where the code is. */
 export type ReviewHandover = Readonly<{
@@ -110,6 +111,7 @@ export type ReviewHandoverAttempt = Readonly<{
     agentTarget: AgentExecutionTargetV1;
     text: string;
     sessionId?: string;
+    settled?: true;
 }>;
 
 export type ReviewHandoverStart =
@@ -122,7 +124,8 @@ export type ReviewHandoverStart =
     /** `settled`: the failure gives a definite result for this start. */
     | Readonly<{ kind: 'failed'; reason: string; settled: boolean; sessionId?: string }>;
 
-export type ReviewStartAttempt = Readonly<{ creationKey: SessionCreationKeyV1; sessionId?: string }>;
+/** `settled`: refused for good. Nothing of it is tried again; the Session it made can still be opened. */
+export type ReviewStartAttempt = Readonly<{ creationKey: SessionCreationKeyV1; sessionId?: string; settled?: true }>;
 
 export function newReviewStartAttempt(): ReviewStartAttempt {
     return { creationKey: SessionCreationKeyV1Schema.parse(createUiSessionSpawnUserAttemptId()) };
@@ -131,7 +134,9 @@ export function newReviewStartAttempt(): ReviewStartAttempt {
 export function settleReviewStartAttempt<T extends ReviewStartAttempt>(submitted: T, previous: T | null,
     outcome: ReviewHandoverStart, linked: boolean): T | null {
     if (outcome.kind === 'associationRefused' || outcome.kind === 'dismissed' || (linked && outcome.kind === 'machineOffline')) return previous;
-    if (outcome.kind !== 'failed' || (outcome.settled && (!linked || !previous || outcome.sessionId))) return null;
+    if (outcome.kind !== 'failed') return null;
+    if (outcome.settled && linked && outcome.sessionId) return { ...submitted, sessionId: outcome.sessionId, settled: true };
+    if (outcome.settled && (!linked || !previous)) return null;
     return outcome.sessionId ? { ...submitted, sessionId: outcome.sessionId } : submitted;
 }
 
@@ -180,7 +185,7 @@ export async function startReviewHandover(input: Readonly<{
             const { sessionId, settled } = readReviewStartFailure(result, Boolean(input.reviewHandover));
             return { kind: 'failed',
                 reason: input.reviewHandover
-                    ? resolveActionExecutionFailureMessage(result, t('common.requestFailed')) ?? t('common.requestFailed')
+                    ? describeReviewTaskRefusal(result.errorCode) ?? resolveActionExecutionFailureMessage(result, t('common.requestFailed')) ?? t('common.requestFailed')
                     : resolveSessionSpawnNewActionFailureMessage(result),
                 settled: settled || refusal !== null, sessionId };
         }

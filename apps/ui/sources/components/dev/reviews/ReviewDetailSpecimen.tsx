@@ -52,7 +52,7 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { ReviewFindingCodeCorner } from '@/components/reviews/finding/ReviewFindingBody';
 import { ReviewLimitReached, ReviewRoundThreads, type ReviewWayOn } from '@/components/reviews/detail/ReviewLimitReached';
 import type { ReviewRoundThread } from '@/components/reviews/detail/reviewRoundThreads';
-import { ReviewHolderCard, ReviewHolderUnknown } from '@/components/reviews/handover/ReviewHandedOver';
+import { ReviewHolderCard, ReviewHolderUnknown, type ReviewPersonHandedOverProps } from '@/components/reviews/handover/ReviewHandedOver';
 import { REVIEW_HANDOVER_CHROME, ReviewHandoverDialog } from '@/components/reviews/handover/ReviewHandoverWindow';
 import { Modal } from '@/modal';
 import type { CustomModalInjectedProps } from '@/modal/types';
@@ -364,7 +364,7 @@ const retryNothing = () => Promise.resolve();
 
 /** A Review that fixes and reviews again, between its rounds and where it stopped (lab `dwLoop`). */
 const IMPROVE_SCENES: Readonly<Record<string, ReviewImproveState>> = {
-  'improve-working': 'working', 'improve-limit': 'limit', 'improve-unchanged': 'unchanged_work', 'improve-nothing': 'nothing_confirmed', 'improve-fixed': 'confirmed_findings_fixed', 'improve-stopped': 'stopped', 'improve-failed': 'failed', 'improve-unread': 'limit', 'improve-left': 'limit', 'improve-give': 'limit', 'improve-given': 'limit', 'improve-give-offline': 'limit', 'improve-give-refused': 'limit', 'improve-given-unknown': 'limit', 'improve-given-stale': 'limit', 'improve-given-loading': 'limit',
+  'improve-working': 'working', 'improve-limit': 'limit', 'improve-unchanged': 'unchanged_work', 'improve-nothing': 'nothing_confirmed', 'improve-fixed': 'confirmed_findings_fixed', 'improve-stopped': 'stopped', 'improve-failed': 'failed', 'improve-unread': 'limit', 'improve-left': 'limit', 'improve-give': 'limit', 'improve-given': 'limit', 'improve-give-offline': 'limit', 'improve-give-refused': 'limit', 'improve-given-unknown': 'limit', 'improve-given-stale': 'limit', 'improve-given-loading': 'limit', 'improve-give-person': 'limit', 'improve-give-person-refused': 'limit', 'improve-given-person': 'limit', 'improve-given-me': 'limit',
 };
 
 /** The scenes that follow the findings through four rounds. */
@@ -432,17 +432,25 @@ const headRound = (state: ReviewDetailRound['state'], people: 'waiting' | 'submi
     { ...asked!, participants: asked!.participants.filter(item => item.id === 'you') },
   ] };
 };
+const givenTo = (mine: boolean): ReviewPersonHandedOverProps => ({ rounds: 4, worker: 'Claude', openCount: 2, canEdit: true,
+  message: mine ? 'Please go on with this one. Still open: The modal remounts on every settings change and Focus is lost after the second open.' : undefined,
+  person: { holder: { recipientAccountId: 'sam', giverAccountId: 'mira', onTask: false, taken: false }, mine, viewer: mine ? 'sam' : 'mira',
+    names: new Map([['account:sam', 'Sam'], ['account:mira', 'Mira']]), naming: false, reading: false, failed: false, busy: false, refusal: null,
+    give: async () => null, takeBack: async () => undefined, retry: () => undefined, canGive: mine } });
+const GIVEN_TO_PERSON: Readonly<Record<string, ReviewPersonHandedOverProps>> = { 'improve-given-person': givenTo(false), 'improve-given-me': givenTo(true) };
+
 const GIVE_PICKS = [
   { id: 'codex', name: 'Codex', line: t('reviewImprove.giveKnows', { count: 3 }), mark: <AgentIcon agentId="codex" size={ICON_SIZE.md} /> },
   { id: 'opencode', name: 'OpenCode', line: t('reviewImprove.giveStarts'), mark: <AgentIcon agentId="opencode" size={ICON_SIZE.md} /> },
+  { id: 'person:sam', name: 'Sam', line: t('reviewImprove.givePersonLine'), mark: <Avatar id="sam" size={22} /> },
 ];
 
-function GiveSpecimen(props: Pick<CustomModalInjectedProps, 'setChrome' | 'onClose'> & Readonly<{ state?: 'offline' | 'refused' }>) {
-  const [picked, setPicked] = React.useState('codex');
+function GiveSpecimen(props: Pick<CustomModalInjectedProps, 'setChrome' | 'onClose'> & Readonly<{ state?: 'offline' | 'refused' | 'person' | 'person-refused' }>) {
+  const [picked, setPicked] = React.useState(props.state?.startsWith('person') ? 'person:sam' : 'codex');
   const [message, setMessage] = React.useState(() => t('reviewImprove.giveMessage', { count: 2,
     titles: joinList(['The modal remounts on every settings change', 'Focus is lost after the second open']) }));
   return <ReviewHandoverDialog picks={GIVE_PICKS} picked={picked} openCount={2} message={message} place={t('reviewImprove.giveBranch', { branch: 'fix/settings-modal', round: 4 })}
-    failure={props.state === 'offline' ? t('reviewImprove.giveOffline') : props.state === 'refused' ? t('common.requestFailed') : null} giveInComposer={props.state === 'offline'}
+    failure={props.state === 'offline' ? t('reviewImprove.giveOffline') : props.state === 'refused' ? t('common.requestFailed') : props.state === 'person-refused' ? t('reviewImprove.giveNeedsAccess', { name: 'Sam' }) : null} giveInComposer={props.state === 'offline'}
     onPick={setPicked} onMessage={setMessage} onSomebodyElse={() => undefined} onGive={props.onClose} setChrome={props.setChrome} onClose={props.onClose} />;
 }
 
@@ -603,8 +611,8 @@ export function ReviewDetailSpecimen(
       });
       return picker.close;
     }
-    if (scene === 'improve-give' || scene === 'improve-give-offline' || scene === 'improve-give-refused') Modal.show({ component: GiveSpecimen, webPlacement: 'top', chrome: REVIEW_HANDOVER_CHROME,
-      props: { state: scene === 'improve-give-offline' ? 'offline' : scene === 'improve-give-refused' ? 'refused' : undefined } });
+    if (scene === 'improve-give' || scene.startsWith('improve-give-')) Modal.show({ component: GiveSpecimen, webPlacement: 'top', chrome: REVIEW_HANDOVER_CHROME,
+      props: { state: scene === 'improve-give-offline' ? 'offline' : scene === 'improve-give-refused' ? 'refused' : scene === 'improve-give-person' ? 'person' : scene === 'improve-give-person-refused' ? 'person-refused' : undefined } });
     if (scene === 'newround') openNewRound();
     if (scene === 'newround-saved') openSavedWorkRound();
   }, [openNewRound, openSavedWorkRound, scene]);
@@ -671,7 +679,7 @@ export function ReviewDetailSpecimen(
           onSelect: openNewRound,
         },
       ]}
-      glanceAction={improve === 'limit' ? <View style={styles.limit}><ReviewLimitReached threads={scene === 'improve-left' ? LEFT_THREADS : LIMIT_THREADS} rounds={rounds.map(round => round.ordinal)} waysOn={scene === 'improve-left' || scene.startsWith('improve-given') ? [] : limitWaysOn(scene === 'improve-unread')} onOpen={() => undefined} />
+      glanceAction={improve === 'limit' ? <View style={styles.limit}><ReviewLimitReached threads={scene === 'improve-left' ? LEFT_THREADS : LIMIT_THREADS} rounds={rounds.map(round => round.ordinal)} waysOn={scene === 'improve-left' || (scene.startsWith('improve-given') && scene !== 'improve-given-me') ? [] : limitWaysOn(scene === 'improve-unread')} handedToPerson={GIVEN_TO_PERSON[scene ?? '']} onOpen={() => undefined} />
         {scene === 'improve-given-loading' ? <SurfaceStateCard kind="loading" size="line" title={t('common.loading')} /> : null}
         {scene === 'improve-given' || scene === 'improve-given-stale' ? <ReviewHolderCard name="Codex" mark={<AgentIcon agentId="codex" size={34} />} round={4} worker="Claude" /> : null}
         {scene === 'improve-given-unknown' || scene === 'improve-given-stale' ? <ReviewHolderUnknown checking={false} onRetry={() => undefined} /> : null}</View>

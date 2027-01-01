@@ -1,10 +1,13 @@
 import type { ReactElement, ReactNode } from 'react';
+import type { TaskResourceAddressV1 } from '@happier-dev/protocol/todos/taskResourceAddressV1';
 import type { WorkerKeptArtifactAddressV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 
 import { useOptionalPluginUiPresentationHost } from '../presentationHost/context.js';
 
 export type ReturnedArtifactPreviewProps = Readonly<{
   results: readonly WorkerKeptArtifactAddressV1[];
+  /** The Task they came back to: a returned Review opens with it. */
+  task?: TaskResourceAddressV1;
   /** Shown if none of the editions has a preview. */
   fallback?: ReactNode;
   /** All of `results` at once, one large and the others to choose from (lab 13-8). `fallback` stands where none is a picture. */

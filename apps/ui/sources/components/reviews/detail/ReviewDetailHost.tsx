@@ -148,7 +148,8 @@ import { useArtifactBody } from '@/components/artifacts/useArtifactBody';
 import { resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogProjection';
 import { useTranscriptSessionIdentity } from '@/components/sessions/transcript/references/useTranscriptSessionIdentity';
 import { useReviewImproveRun } from './useReviewImproveRun';
-import { ReviewHandedOver, useReviewHandoverHistory } from '../handover/ReviewHandedOver';
+import { ReviewHandedOver, ReviewPersonHandedOver, useReviewHandoverHistory } from '../handover/ReviewHandedOver';
+import { useReviewPersonHandover } from '../handover/reviewPersonHandover';
 import type { ReviewHandoverAttempt } from '../handover/reviewHandover';
 import { ReviewLimitReached, ReviewRoundThreads, type ReviewWayOn } from './ReviewLimitReached';
 import { countOpenReviewFindings, isOpenReviewFinding, reviewFindingNeedsDecision } from '../finding/reviewFindingRoots';
@@ -1042,6 +1043,8 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
       firstWorkflowRunId: firstRound ? reviewRoundWorkflowRunId(firstRound, detail.data?.review.workflowRunId) : null }
     : undefined;
   const handoverHistory = useReviewHandoverHistory(handOver ? scope : null, record?.reviewId ?? null, handOver?.round.ordinal ?? null, handoverTask, binding);
+  const personHandover = useReviewPersonHandover({ lifetime: presented && !embedded ? binding : null, review, task: handoverTask,
+    round: round && round.ordinal === lastOrdinal ? round.ordinal : null });
   const handoverAttempt = React.useRef<ReviewHandoverAttempt | null>(null);
   const handoverPresentation = React.useMemo(() => ({ selectionKey, presented }), [selectionKey, presented]);
   const handoverAuthority = React.useRef<Readonly<{
@@ -1050,7 +1053,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
     canGive: boolean;
   }> | null>(null);
   const canHandOver = Boolean(handOver);
-  const canGiveNow = handoverHistory.canGive && !improveRunRead.unknown;
+  const canGiveNow = handoverHistory.canGive && personHandover.canGive && !improveRunRead.unknown;
   React.useLayoutEffect(() => {
     handoverAuthority.current = canHandOver ? { presentation: handoverPresentation, history: handoverHistory, canGive: canGiveNow } : null;
     return () => { handoverAuthority.current = null; };
@@ -1090,13 +1093,14 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
       }
     },
   } satisfies PageHeaderMenuAction : null;
+  const askedAccountIds = React.useMemo(() => (human?.requests ?? []).flatMap(({ principal }) => principal.kind === 'account' ? [principal.accountId] : []), [human?.requests]);
   const giveAway = handOver && record ? () => findings.withHandover(handOver, canGive, async (handover, lifetime) => {
     const { openReviewHandover } = await import('../handover/ReviewHandoverWindow');
     if (!canGive()) return;
     openReviewHandover({ lifetime, handover, reviewId: record.reviewId, roundOrdinal: handOver.round.ordinal, rounds: handOver.rounds,
-      workerAgentId, canGive, task: handoverTask, attempt: handoverAttempt });
+      workerAgentId, canGive, task: handoverTask, attempt: handoverAttempt, askedAccountIds, givePerson: personHandover.give });
   }) : undefined;
-  const findingsError = presentReviewFindingsError(findings);
+  const findingsError = presentReviewFindingsError(findings, correctionKey ? () => setOpenedSubmit({ correctionKey }) : undefined);
   const retryApply = isDocumentReview ? null : findings.implement.retryInSession;
   const { dismissHomeUnreachable } = findings;
   React.useEffect(() => homeUnreachable ? dismissHomeUnreachable : undefined, [dismissHomeUnreachable, homeUnreachable]);
@@ -1110,7 +1114,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
         if (props.oneByOne) clearRetainedWalkMessage(detail.lifetime, selectionKey);
         router.push(buildScopedSessionRouteHref({ sessionId, serverId: scope.serverId }) as never);
       });
-    } } : undefined} /> : null;
+    } } : findingsError.action} /> : null;
   const findingsApprovalNotice = findings.approval.approvalPending && findings.approval.approvalId && scope
     ? <ActionApprovalPendingNotice testID="review-detail:approval" message={t('approvals.title')}
         onOpenApproval={() => router.push(`/inbox/approvals/${encodeURIComponent(findings.approval.approvalId!)}?serverId=${encodeURIComponent(scope.serverId)}`)} /> : null;
@@ -1463,6 +1467,11 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
     ? findings.rows.flatMap(row => isOpenReviewFinding(row) && !row.fixed ? [row.rowId] : []) : null,
   [allFindingsRead, findings.rows]);
   const limitReached = improve === 'limit' && round ? openThreadIds?.length ?? null : null;
+  // Whoever opens the last round reads who has it; the Run and its limit can be the starter's alone.
+  const handedToPerson = record && (personHandover.holder || personHandover.failed || personHandover.reading) ? {
+    person: personHandover, rounds: record.rounds.length, worker: workerAgentId ? workerName : null, openCount: openThreadIds?.length ?? null,
+    message: detail.data?.handoverMessage, canEdit,
+  } : null;
   const roundThreads = React.useMemo(() => (improve === 'limit' || improve === 'working') && record
     ? { threads: projectReviewRoundThreads({ reviewId: record.reviewId, rounds: record.rounds, rows: findings.rows, commentById, fixing: improve === 'working' }),
       rounds: record.rounds.map(item => item.ordinal) } : null,
@@ -2018,15 +2027,18 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
       menu={headerMenu}
       detailPending={personPending}
       glance={glance!}
-      glanceAction={limitReached !== null && roundThreads ? <ReviewLimitReached {...roundThreads} waysOn={waysOn} handedOver={handedOver} onOpen={openComment} /> : improve ? <>
+      // Where the limit's rounds are still being read, the card waits for its place under them.
+      glanceAction={limitReached !== null && roundThreads ? <ReviewLimitReached {...roundThreads} waysOn={waysOn} handedOver={handedOver} handedToPerson={handedToPerson} onOpen={openComment} /> : improve ? <>
+        {handedToPerson && (improve !== 'limit' || openThreadIds) ? <ReviewPersonHandedOver {...handedToPerson} /> : null}
         {improve === 'working' && roundThreads ? <ReviewRoundThreads {...roundThreads} nextRound={lastOrdinal + 1} onOpen={openComment} /> : null}
         <View style={styles.failedActions}>
         {openWorker ? <TextLinkButton size="meta" testID="review-detail:improve-worker"
           label={t('reviewImprove.openWorker', { name: workerName })} onPress={openWorker} /> : null}
-        {giveAway && handedOver ? <ReviewHandedOver {...handedOver}><TextLinkButton size="meta" testID="review-detail:improve-hand-over" disabled={improveRunRead.unknown}
+        {giveAway && handedOver && personHandover.canGive ? <ReviewHandedOver {...handedOver}><TextLinkButton size="meta" testID="review-detail:improve-hand-over" disabled={improveRunRead.unknown}
           label={t('reviewImprove.handOver')} onPress={() => { void giveAway(); }} /></ReviewHandedOver> : null}
         </View>
-      </> : round?.state === 'failed' || round?.state === 'cancelled' ? <View style={styles.failedActions}>
+      </> : handedToPerson ? <ReviewPersonHandedOver {...handedToPerson} />
+      : round?.state === 'failed' || round?.state === 'cancelled' ? <View style={styles.failedActions}>
         {failedSignInRoute ? <ReviewerSignInLink testID="review-detail:failed-sign-in" route={failedSignInRoute} /> : null}
         {changeStoppedEngine ? <TextLinkButton size="meta" testID="review-detail:failed-change-model"
           label={t('reviewWalkthrough.detail.chooseAnotherModel')} onPress={changeStoppedEngine} /> : null}

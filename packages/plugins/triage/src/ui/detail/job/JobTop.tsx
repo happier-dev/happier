@@ -92,7 +92,7 @@ function Returned(props: TriageJobTopProps & Readonly<{ piece: TriageJobPiece; l
           disabled={accept.busy} onPress={() => accept.press(piece)} />)}
         {step(<Button variant="secondary" title={text('plugins.triage.tasks.returned.look', 'Look at it')} onPress={() => onOpen(piece)} />)}
       </>}>
-      <TriageReturnedContent results={piece.results} runLink={piece.runLink}>
+      <TriageReturnedContent results={piece.results} entryRef={piece.ref} runLink={piece.runLink}>
         {piece.report === undefined ? null : <Text value={piece.report.replace(/\s+/g, ' ')} numberOfLines={2} />}
       </TriageReturnedContent>
       {accept?.notice}

@@ -2,6 +2,7 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { deriveSessionRecordAssociationKeyV1 } from '@happier-dev/protocol/sessions/listing/recordHistory';
+import type { TaskResourceAddressV1 } from '@happier-dev/protocol/todos/taskResourceAddressV1';
 import type { ReviewArtifactV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 
 import { createDeferred, createMachineFixture, standardCleanup } from '@/dev/testkit';
@@ -49,14 +50,27 @@ const started = { ok: true, result: { type: 'success', disposition: 'created', s
 beforeEach(() => { for (const seam of Object.values(seams)) seam.mockReset(); });
 afterEach(standardCleanup);
 
-async function open(options: { canGive?: () => boolean; attempt?: React.MutableRefObject<ReviewHandoverAttempt | null> } = {}) {
+async function open(options: { canGive?: () => boolean; attempt?: React.MutableRefObject<ReviewHandoverAttempt | null>; task?: TaskResourceAddressV1 } = {}) {
     const screen = await renderScreenWithHappierUi(<ModalProvider><React.Fragment /></ModalProvider>);
-    await act(async () => { openReviewHandover({ canGive: options.canGive ?? (() => true), attempt: options.attempt ?? { current: null }, lifetime, reviewId: 'review', roundOrdinal: 2, rounds: [round(1), round(2)], workerAgentId: 'claude',
+    await act(async () => { openReviewHandover({ canGive: options.canGive ?? (() => true), attempt: options.attempt ?? { current: null }, task: options.task, lifetime, askedAccountIds: [], givePerson: async () => null, reviewId: 'review', roundOrdinal: 2, rounds: [round(1), round(2)], workerAgentId: 'claude',
         handover: { branch: 'fix/postcode', openTitles: ['Finland is refused'], seed: { prompt: 'All that was tried',
             placement: { kind: 'exactTarget', serverId: 'home', machineId: 'laptop', directory: '/shop' } } } }); });
     await vi.waitFor(() => expect(screen.findHostByTestId('review-handover.give')).not.toBeNull());
     return screen;
 }
+// The Home answers a refused Take of the Task with its reason as the code.
+it.each([
+    ['on_hold', () => t('reviewImprove.taskOnHold', { action: t('plugins.triage.tasks.hold.allow') })],
+    ['task_not_found', () => t('reviewImprove.taskNotShared')],
+])('says how to go on when the Task refuses with %s', async (code, words) => {
+    seams.execute.mockResolvedValue({ ok: false, errorCode: code, error: code, effectAttempted: false });
+    const screen = await open({ task: { ownerAccountId: 'mira', taskId: 'job' } });
+    await screen.pressByTestIdAsync('review-handover.give');
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain(words()));
+    await act(async () => Modal.hideAll());
+    await screen.unmount();
+});
+
 const sent = () => seams.execute.mock.calls.filter(([action]) => action === 'session.spawn_new').map(([, input]) => input);
 
 it('starts the Agent that already checked the change, in its folder, with the message and all that was tried', async () => {
@@ -130,6 +144,29 @@ it('uses the same creation key after reopen while a Start answer is unconfirmed'
     await vi.waitFor(() => expect(reopened.findHostByTestId('review-handover.give')).toBeNull());
     const [lost, again] = sent();
     expect(again).toEqual(lost);
+    await reopened.unmount();
+});
+
+it('keeps the way to the Session when the Task is refused to it for good, and starts anew on the next Give', async () => {
+    const attempt = { current: null };
+    const task = { ownerAccountId: 'mira', taskId: 'job' };
+    seams.execute.mockResolvedValueOnce({ ok: false, errorCode: 'task_claim_lost', error: 'task_claim_lost', effectAttempted: true,
+        details: { reviewHandoverSessionId: 'made-for-it', retryReviewHandover: false } }).mockResolvedValueOnce(started);
+    const first = await open({ attempt, task });
+    await first.pressByTestIdAsync('review-handover.give');
+    await vi.waitFor(() => expect(first.findHostByTestId('review-handover.failure')).not.toBeNull());
+    await first.pressByTestIdAsync('review-handover.open-session');
+    expect(seams.push).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('made-for-it'));
+    await act(async () => Modal.hideAll());
+    await first.unmount();
+
+    const reopened = await open({ attempt, task });
+    expect(reopened.findHostByTestId('review-handover.open-session')).not.toBeNull();
+    expect(reopened.getTextContent()).toContain(t('reviewImprove.giveTo', { name: 'Codex' }));
+    await reopened.pressByTestIdAsync('review-handover.give');
+    await vi.waitFor(() => expect(reopened.findHostByTestId('review-handover.give')).toBeNull());
+    const [refused, again] = sent();
+    expect(again.creationKey).not.toBe(refused.creationKey);
     await reopened.unmount();
 });
 

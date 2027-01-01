@@ -14,11 +14,23 @@ function technicalLines(failure: ActionExecuteFailure | null): string[] {
         .flatMap(detail => detail.key === 'code' ? [] : [`${detail.label}: ${detail.value}`]);
 }
 
+/** The Task can't be opened, or only be read. */
+const TASK_NOT_SHARED: ReadonlySet<string> = new Set(['task_not_found', 'resource_permission_denied']);
+
+/** Why the Task of a Review didn't let its work go on, with the next step. */
+export function describeReviewTaskRefusal(code: string | undefined): string | null {
+    if (code === 'on_hold') return t('reviewImprove.taskOnHold', { action: t('plugins.triage.tasks.hold.allow') });
+    return code !== undefined && TASK_NOT_SHARED.has(code) ? t('reviewImprove.taskNotShared') : null;
+}
+
 /** Why the last action on a Review's findings didn't get through, for the card both finding lists draw under them. */
-export function presentReviewFindingsError(model: Pick<ReturnType<typeof useReviewFindingsModel>, 'error' | 'failure'>): FailureLine | null {
+export function presentReviewFindingsError(model: Pick<ReturnType<typeof useReviewFindingsModel>, 'error' | 'failure'>, onRequestChanges?: () => void): FailureLine | null {
     if (!model.error) return null;
-    return { title: t('common.error'), reason: model.error, diagnosticCode: model.failure?.errorCode,
-        diagnosticDetail: technicalLines(model.failure).join('\n') || undefined };
+    const code = model.failure?.errorCode;
+    return { title: t('common.error'), reason: describeReviewTaskRefusal(code) ?? model.error, diagnosticCode: code,
+        diagnosticDetail: technicalLines(model.failure).join('\n') || undefined,
+        ...(onRequestChanges && code !== undefined && TASK_NOT_SHARED.has(code) ? { action: { testID: 'review-findings:error-request-changes',
+            label: t('reviewWalkthrough.detail.requestChanges'), onPress: onRequestChanges } } : {}) };
 }
 
 /**

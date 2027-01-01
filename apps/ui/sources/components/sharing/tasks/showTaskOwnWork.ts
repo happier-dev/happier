@@ -27,7 +27,7 @@ export async function showTaskOwnWork({ taskRef, title, notes, howTested }: OwnW
     const opening = openTaskOwnWork(taskRef.scope, [title.trim(), notes?.trim(), renderTaskVerificationInstructionV1(howTested)]
         .filter(Boolean).join('\n\n'));
     const text = note.trim();
-    await Promise.all([opening, text ? postNote({ taskRef, title }, text, randomUUID()) : undefined]);
+    await Promise.all([opening, text ? postTaskNote({ taskRef, title }, text, randomUUID()) : undefined]);
 }
 
 /** Its own draft each time, so whatever stands unsent in another one stays there. */
@@ -37,14 +37,14 @@ export async function openTaskOwnWork(scope: OwnWork['taskRef']['scope'], prompt
     if (outcome.kind !== 'opened') await Modal.alert(t('common.error'), formatActionFailureDetails({ code: outcome.reason }));
 }
 
-/** The note never holds the composer back. One that wasn't posted stays on screen with its words until it goes out. */
-async function postNote(work: OwnWork, text: string, localId: string): Promise<void> {
+/** The note never holds back what it goes with. One that wasn't posted stays on screen with its words until it goes out. */
+export async function postTaskNote(work: Pick<OwnWork, 'taskRef' | 'title'>, text: string, localId: string): Promise<void> {
     const outcome = await postTaskOwnWorkNote(work.taskRef, text, localId);
     if (outcome.kind !== 'failed') return;
     publishPresentationNotice({
         key: `task-own-work:${localId}`, severity: 'warning', sticky: true, code: outcome.errorCode,
         message: `${t('sessionWork.cameBack.toTask.ownNoteNotPosted', { title: work.title, note: text })} ${discussionFailureLabel(outcome.errorCode)}`,
-        action: { label: t('common.retry'), run: () => { void postNote(work, text, localId); } },
+        action: { label: t('common.retry'), run: () => { void postTaskNote(work, text, localId); } },
     });
 }
 

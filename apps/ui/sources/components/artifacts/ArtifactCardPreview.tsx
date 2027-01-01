@@ -9,6 +9,7 @@ import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useProjectAccountLifetime } from '@/components/projects/useProjectContext';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { artifactViewRoute } from './artifactViewRoute';
+import { ReturnedReviews } from '@/components/results/ReturnedReviews';
 
 import { Icon } from '@/components/ui/icons/Icon';
 import { resolveVerticalScrollEdgeMaskStyle } from '@/components/ui/scroll/resolveScrollEdgeMaskStyle';
@@ -101,15 +102,16 @@ function ReadPicture({ entry, onWithheld, target, ...props }: PictureProps & Rea
     return <Drawn {...props} picture={picture} />;
 }
 
-/** The returned edition uses the same preview read and drawing as the Artifact browser. */
-export function ReturnedArtifactPreview({ results, fallback, lifetime }: Omit<ReturnedArtifactPreviewProps, 'gallery'> & Readonly<{
+/** The returned edition uses the same preview read and drawing as the Artifact browser. Returned Reviews stand below it by name. */
+export function ReturnedArtifactPreview({ results, fallback, task, lifetime }: Omit<ReturnedArtifactPreviewProps, 'gallery'> & Readonly<{
     lifetime: ServerAccountScopeLifetime;
 }>) {
     const target = React.useRef<View>(null);
     if (results.length === 0) return <>{fallback}</>;
-    return <View ref={target} collapsable={false}>
+    return <View ref={target} collapsable={false} style={returnedStyle}>
         <ReturnedArtifactCandidate key={JSON.stringify([lifetime.scope, results])} results={results} index={0} fallback={fallback}
             lifetime={lifetime} target={target} />
+        <ReturnedReviews results={results} task={task} scope={lifetime.scope} />
     </View>;
 }
 
@@ -189,6 +191,7 @@ const PAGE_SHAPE = 1.6;
 /** A phone's screen. */
 const TALLEST_SHAPE = 9 / 20;
 const RETURNED_PICTURE_HEIGHT = 416;
+const returnedStyle = { gap: 12 } as const;
 const returnedPictureStyle = { width: '100%', overflow: 'hidden', borderRadius: 12, borderWidth: 1 } as const;
 const returnedWordsStyle = { aspectRatio: 2, maxWidth: 480 } as const;
 const pictureFrameStyle = { flex: 1, alignSelf: 'stretch', justifyContent: 'center' } as const;

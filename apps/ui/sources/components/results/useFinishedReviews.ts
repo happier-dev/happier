@@ -72,26 +72,30 @@ const readKind = () => t('detailsSurface.review.title');
 const readRoundWord = (row: OpenedReviewListRow, ordinal: number) => row.currentRoundOrdinal > 1
     ? t('reviewWalkthrough.detail.round', { round: ordinal }) : null;
 
+/** One round of a Review as something that came back. The list has the outcome of the newest round alone. */
+function describeReviewRound(row: OpenedReviewListRow, ordinal: number): Readonly<{ reference: ReturnedReviewReference; kind: string; round: string | null; outcome: string | null }> {
+    const kind = readKind();
+    const round = readRoundWord(row, ordinal);
+    const outcome = ordinal === row.currentRoundOrdinal ? reviewRowFact(row)?.label ?? null : null;
+    return { kind, round, outcome, reference: { kind: 'review', icon: reviewSubjectIcon(row), title: row.openedTitle || kind,
+        fact: joinHappierFacts(row.openedTitle ? kind : null, round, outcome) } };
+}
+
+/** A Review as it stands now. */
+export const readReviewReference = (row: OpenedReviewListRow) => describeReviewRound(row, row.currentRoundOrdinal).reference;
+
 /** The finished rounds of one Review, newest first. While somebody's answer is owed, the newest round isn't back yet. */
 export function readFinishedRounds(row: OpenedReviewListRow, serverId: string): FinishedReviewRound[] {
     // A Review this device can't open says only how its newest round stands.
     const rounds: NonNullable<OpenedReviewListRow['rounds']> = row.rounds ?? [{ ordinal: row.currentRoundOrdinal, state: row.state, finishedAt: row.finishedAt }];
-    const kind = readKind();
     const answerOwed = row.needsYou.needsYou || row.needsYou.waitingForRequiredPerson === true;
     return rounds.flatMap(({ ordinal, state, finishedAt, subject }) => {
         if ((state !== 'completed' && state !== 'partial') || finishedAt === null) return [];
         const current = ordinal === row.currentRoundOrdinal;
         if (current && answerOwed) return [];
-        // The list has the outcome of the newest round alone.
-        const outcome = current ? reviewRowFact(row)?.label ?? null : null;
-        const round = readRoundWord(row, ordinal);
         return [{
             key: `review:${row.reviewId}:${ordinal}`,
-            reference: { kind: 'review' as const, icon: reviewSubjectIcon(row), title: row.openedTitle || kind,
-                fact: joinHappierFacts(row.openedTitle ? kind : null, round, outcome) },
-            kind,
-            round,
-            outcome,
+            ...describeReviewRound(row, ordinal),
             ordinal,
             state,
             ...(subject ? { subject } : {}),
