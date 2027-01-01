@@ -172,7 +172,6 @@ export type WorkflowInvocationWorkspacePresentation = Readonly<{
     workspaceRefId: string | null;
     branchName: string | null;
     sourceBlockId: string | null;
-    sourceInvocationRecordId: string | null;
 }>;
 
 /** The elevation owner's typed refusal when Machine administrator access is off (`MachineElevatedNotAppliedResultV1`). */
@@ -262,15 +261,6 @@ export type WorkflowInvocationRecoveryPresentation = Readonly<{
     workspace: WorkflowInvocationWorkspacePresentation | null;
 }>;
 
-export function formatWorkflowWorkspaceSourceLabel(
-    blockLabel: string,
-    invocationRecordId: string | null,
-): string {
-    return invocationRecordId === null
-        ? blockLabel
-        : `${blockLabel} · ${invocationRecordId}`;
-}
-
 /** A step on an Environment's versions that was refused because somebody changed them since it read them. */
 function describeDeploymentVersionConflict(actionId: string, code: string, result: unknown): string | null {
     if (code !== 'deployment_conflict' || !isDeploymentVersionWriteActionIdV1(actionId)) return null;
@@ -324,7 +314,6 @@ export function projectWorkflowInvocationRecovery(input: Readonly<{
             workspaceRefId: descriptor.workspaceRefId ?? null,
             branchName: descriptor.checkout?.branchName ?? null,
             sourceBlockId: descriptor.sourceInvocation?.producer.blockId ?? null,
-            sourceInvocationRecordId: descriptor.sourceInvocation?.invocationRecordId ?? null,
         } satisfies WorkflowInvocationWorkspacePresentation;
     const invocation = params.invocation;
     const execution = params.progress?.execution;

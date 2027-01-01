@@ -4109,7 +4109,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
                 connected_service_materialization_identity_missing: '缺少已連線服務身分',
                 resume_reachability_inputs_missing: '無法驗證工作階段恢復',
                 metadata_update_failed: '驗證選擇未儲存',
-                no_eligible_group_member: '沒有可用的備援帳號',
+                no_eligible_group_member: '此集區需要一個可用的帳號',
                 recovery_retry_scheduled: '已安排提供者復原',
                 recovery_dead_lettered: '提供者復原需要處理',
                 provider_account_adoption_mismatch: '提供者未切換帳號',

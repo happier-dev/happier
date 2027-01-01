@@ -5,7 +5,7 @@ import { HAPPIER_POINTER_MINIMUM_INTERACTIVE_TARGET_SIZE } from '@happier-dev/pl
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { SurfaceAsOfLabel } from '@/components/ui/surfaces/SurfaceAsOfLabel';
-import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
+import { SurfaceFreshnessLine, SurfaceFreshnessOnSheetProvider } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { Icon } from '@/components/ui/icons/Icon';
 import { StatusDot } from '@/components/ui/status/StatusDot';
 import { Text } from '@/components/ui/text/Text';
@@ -37,7 +37,7 @@ export function ConnectedServicesIndexSummary({ compact, ...summary }: Omit<
     const asOf = React.useContext(PageUsageAsOf);
     const stale = React.useContext(PageUsageStale);
     if (compact && !stale) return null;
-    return <ConnectedServicesSummaryLine {...summary} asOf={asOf} stale={stale}
+    return <ConnectedServicesSummaryLine {...summary} asOf={asOf} stale={stale} compact={compact}
         onRefreshAll={compact ? undefined : summary.onRefreshAll} />;
 }
 
@@ -53,6 +53,8 @@ export const ConnectedServicesSummaryLine = React.memo(function ConnectedService
     asOf: number | null;
     /** Some shown usage is older than its producer's window: said here once for every row it covers. */
     stale?: boolean;
+    /** A phone: old usage takes its own full line and wraps there, never cut at the edge. */
+    compact?: boolean;
     /** Reads every account's usage again (each account's own refresh). */
     onRefreshAll?: () => void;
 }>) {
@@ -72,10 +74,14 @@ export const ConnectedServicesSummaryLine = React.memo(function ConnectedService
             {/* Takes the first line's free space so "As of" sits right beside the counts; once "As of" wraps
                 onto its own line it starts at the left edge, like every page facts line. */}
             <View style={stylesheet.push} />
-            <View style={stylesheet.asOf}>
+            <View style={[stylesheet.asOf, props.compact ? stylesheet.asOfOwnLine : null]}>
                 {props.asOf !== null && props.stale ? (
-                    <SurfaceFreshnessLine testID="connected-services-summary-stale" presentation="inline" asOf={props.asOf}
-                        reason={t('connectedServicesCollection.railUsageStale')} />
+                    <View style={props.compact ? stylesheet.staleOwnLine : stylesheet.stale}>
+                        <SurfaceFreshnessOnSheetProvider>
+                            <SurfaceFreshnessLine testID="connected-services-summary-stale" presentation={props.compact ? 'line' : 'inline'} glyph="clock"
+                                asOf={props.asOf} reason={t('connectedServicesCollection.railUsageStale')} />
+                        </SurfaceFreshnessOnSheetProvider>
+                    </View>
                 ) : props.asOf !== null ? <SurfaceAsOfLabel at={props.asOf} testID="connected-services-summary-as-of" /> : null}
                 {props.onRefreshAll ? (
                     <HappierPressable
@@ -118,6 +124,19 @@ const stylesheet = StyleSheet.create((theme) => ({
         flexDirection: 'row',
         alignItems: 'center',
         gap: theme.space.s16,
+        flexShrink: 1,
+        minWidth: 0,
+    },
+    asOfOwnLine: {
+        width: '100%',
+    },
+    stale: {
+        flexShrink: 1,
+        minWidth: 0,
+    },
+    staleOwnLine: {
+        flex: 1,
+        minWidth: 0,
     },
     refresh: {
         flexDirection: 'row',

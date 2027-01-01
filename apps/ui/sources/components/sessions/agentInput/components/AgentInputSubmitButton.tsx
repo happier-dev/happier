@@ -388,7 +388,8 @@ export const AgentInputSubmitButton = React.memo(function AgentInputSubmitButton
                 onLongPress={sendMenuEnabled ? openSendMenu : undefined}
             overlay={tooltipLabel ? ({ hovered, focused }) => (
                 Platform.OS === 'web' && (hovered || focused) && !sendMenuOpen ? (
-                    <DeferredAnchoredTooltip hovered={hovered} focused={focused} activationKey={`${hovered}:${focused}`} anchorRef={sendMenuAnchorRef} placement="top"
+                    // Beneath the composer: above, it covered the permission and the other controls of a phone's rail.
+                    <DeferredAnchoredTooltip hovered={hovered} focused={focused} activationKey={`${hovered}:${focused}`} anchorRef={sendMenuAnchorRef} placement="bottom"
                         label={tooltipLabel} />
                 ) : null
             ) : undefined}

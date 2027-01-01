@@ -5053,7 +5053,7 @@ describe('WorkflowRunContent', () => {
     expect(
       screen.findByTestId('workflow-run-workspace-source')?.props.children,
     ).toEqual(
-      'workflows.workspace.fromStep:{"block":"Analyze the repository · inv-analyze-iteration-7"}',
+      'workflows.workspace.fromStep:{"block":"Analyze the repository"}',
     );
   });
 

@@ -5888,7 +5888,7 @@ export const zhHans: TranslationStructure = {
         connected_service_materialization_identity_missing: '缺少已连接服务身份',
         resume_reachability_inputs_missing: '无法验证会话恢复',
         metadata_update_failed: '身份验证选择未保存',
-        no_eligible_group_member: '没有可用的备用账号',
+        no_eligible_group_member: '此池需要一个可用的账号',
         recovery_retry_scheduled: '已计划提供商恢复',
                 recovery_dead_lettered: '提供商恢复需要处理',
                 provider_account_adoption_mismatch: '提供商未切换账号',

@@ -6489,7 +6489,7 @@ const de: ConnectedServicesSettingsCopy = {
     usageWindowPin: ({ meter }: { meter: string }) => `${meter} neben dem Composer anzeigen`,
     noLimitsBilledPerUse: 'Keine Limits gemeldet · Abrechnung nach Nutzung',
     usageOff: 'Nutzung wird nicht gelesen',
-    needsYouCount: ({ count }) => `${count} braucht dich`,
+    needsYouCount: ({ count }) => count === 1 ? '1 braucht dich' : `${count} brauchen dich`,
     connectToolsTitle: 'Code-Host oder Werkzeug verbinden',
     inviteTitle: ({ names }) => `Deine Agenten können auch ${names} nutzen`,
     inviteWhoOne: ({ agents }) => `${agents} kann sich damit anmelden.`,
@@ -20399,7 +20399,7 @@ const de: typeof en = {
     strip: {
         openInSidebar: 'In der Seitenleiste öffnen',
         stillWorking: ({ count }) => count === 1 ? '1 arbeitet noch' : `${count} arbeiten noch`,
-        needsYou: ({ count }) => `${count} braucht dich`,
+        needsYou: ({ count }) => count === 1 ? '1 braucht dich' : `${count} brauchen dich`,
         a11y: ({ summary }) => `Arbeit: ${summary}`,
     },
     leadArchived: ({ count }) => `Diese Session ist archiviert · ${count} arbeiten noch`,

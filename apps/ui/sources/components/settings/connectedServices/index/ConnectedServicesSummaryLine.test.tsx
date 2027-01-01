@@ -31,4 +31,18 @@ describe('ConnectedServicesSummaryLine', () => {
         expect(area.height).toBe(24);
         expect(area.drawn.height).toBe(18);
     });
+
+    it('wraps old usage on its own line on a phone, where one line ran off the edge (320 px)', async () => {
+        const { ConnectedServicesSummaryLine } = await import('./ConnectedServicesSummaryLine');
+        const screen = await renderScreen(
+            <ConnectedServicesSummaryLine compact stale accountCount={9} needsYouCount={4} asOf={Date.now() - 6 * 86_400_000} />,
+        );
+        const line = screen.findByTestId('connected-services-summary-stale')!;
+        const sentence = line.findAll(node => String(node.type) === 'Text'
+            && JSON.stringify(node.props.children ?? '').includes('railUsageStale'));
+        expect(sentence.length).toBeGreaterThan(0);
+        for (let node: typeof line.parent = sentence.at(-1)!; node && node !== line.parent; node = node.parent) {
+            expect(node.props.numberOfLines).toBeUndefined();
+        }
+    });
 });

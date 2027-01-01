@@ -2225,6 +2225,16 @@ describe('PendingMessagesTranscriptBlock', () => {
                 .toBe(t('session.pendingMessages.deliveryStatus.blocked'));
         });
 
+        it('heads a pool without a usable account with what the pool needs, not a missing "fallback"', async () => {
+            const { presentSessionActivationFailure } = await import('../presentation/sessionRuntimeIssuePresentation');
+            const { message, detail } = presentSessionActivationFailure({ reason: 'spawn-rejected', spawnErrorCode: 'SPAWN_VALIDATION_FAILED',
+                runtimeReason: 'no_eligible_member' });
+            const screen = await renderRefused([refused('p1', { pendingDeliveryBlockedReason: 'runtime_config_blocked' })],
+                { rowId: 'p1', text: message, detail });
+            expect(screen.getTextContent()).toContain('This pool needs a usable account');
+            expect(screen.getTextContent()).not.toContain('fallback');
+        });
+
         it('offers Send again where the Session failure has no step of its own', async () => {
             const screen = await renderRefused([refused('p1', { pendingDeliveryBlockedReason: 'runtime_config_blocked' })],
                 { rowId: 'p1', text: 'Not sent: the session couldn’t start.' });

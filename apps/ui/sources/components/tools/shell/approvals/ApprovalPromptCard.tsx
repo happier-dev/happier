@@ -40,6 +40,7 @@ import { alertApprovalFailure, isApprovalReplayRouteUnavailable, useApprovalDeci
 import { readApprovalArtifactTitleInput, resolveApprovalRequestTitle, useApprovalRequestTitle } from '@/components/approvals/approvalRequestTitle';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 import { isMachineAccessApproval } from '@/components/approvals/machineAccessApproval';
+import { useMachineAccessApprovalNames } from '@/components/approvals/useMachineAccessApprovalNames';
 import { ApprovalPreviewSummary, ApprovalPreviewSummaryRenderScope } from '@/components/approvals/ApprovalPreviewCard';
 import { WorkflowApprovalReason, type WorkflowApprovalReasonHref } from '@/components/approvals/WorkflowApprovalReason';
 import { ServiceOutputDisclosure } from '@/components/sessions/localServices/ServiceOutputDisclosure';
@@ -515,9 +516,10 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
         [props.approval],
     );
     const offlineMachineName = useServerScopedMachineName(approvalHome.serverId, readApprovalOfflineMachineId(executionFailure), { loadHistorical: false });
+    const shareNames = useMachineAccessApprovalNames(props.approval, approvalHome.serverId ?? null);
     const failureOutcome = React.useMemo(
-        () => executionFailure ? presentApprovalFailureOutcome(props.approval, executionFailure, offlineMachineName) : null,
-        [executionFailure, offlineMachineName, props.approval],
+        () => executionFailure ? presentApprovalFailureOutcome(props.approval, executionFailure, offlineMachineName, shareNames) : null,
+        [executionFailure, offlineMachineName, props.approval, shareNames],
     );
     // A declined request keeps its review at its originating call: what was asked, and that the person said no.
     const declined = (props.approval.status === 'rejected' || props.approval.status === 'canceled') && executionFailure === null;

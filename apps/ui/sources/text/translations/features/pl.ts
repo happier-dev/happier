@@ -6501,7 +6501,7 @@ const pl: ConnectedServicesSettingsCopy = {
     usageWindowPin: ({ meter }: { meter: string }) => `Pokaż ${meter} obok pola wpisywania`,
     noLimitsBilledPerUse: 'Brak zgłoszonych limitów · płatność za użycie',
     usageOff: 'Odczyt użycia wyłączony',
-    needsYouCount: ({ count }) => `${count} wymaga uwagi`,
+    needsYouCount: ({ count }) => `${count} ${Shared_workflowTranslations.pluralPl(count, 'wymaga', 'wymagają', 'wymaga')} uwagi`,
     connectToolsTitle: 'Połącz hosting kodu lub narzędzie',
     inviteTitle: ({ names }) => `Twoi agenci mogą też używać: ${names}`,
     inviteWhoOne: ({ agents }) => `${agents} może się nim zalogować.`,
@@ -20428,7 +20428,7 @@ const pl: typeof en = {
     strip: {
         openInSidebar: 'Otwórz na pasku bocznym',
         stillWorking: ({ count }) => `${count} nadal pracuje`,
-        needsYou: ({ count }) => `${count} czeka na Ciebie`,
+        needsYou: ({ count }) => `${count} ${Shared_workflowTranslations.pluralPl(count, 'czeka', 'czekają', 'czeka')} na Ciebie`,
         a11y: ({ summary }) => `Praca: ${summary}`,
     },
     leadArchived: ({ count }) => `Ta sesja jest zarchiwizowana · ${count} nadal pracuje`,

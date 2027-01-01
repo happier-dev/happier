@@ -109,6 +109,7 @@ import {
 } from '@/components/tools/shell/approvals/useApprovalDecisionHandler';
 import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { presentApprovalFailureOutcome, readApprovalOfflineMachineId } from '@/components/tools/shell/approvals/approvalFailureOutcome';
+import { useMachineAccessApprovalNames } from '@/components/approvals/useMachineAccessApprovalNames';
 import { presentApprovalResultDelivery, readApprovalResultDelivery } from '@/components/approvals/approvalResultDelivery';
 import { useRetargetNavigationFocusReturnIntent } from '@/keyboard/focusReturn';
 import { useApprovalResultDestination, useApprovalSessionReading } from './useApprovalSessionReading';
@@ -776,6 +777,8 @@ export function useApprovalReview(props: ApprovalReviewInput): ApprovalReviewRes
   const requestTitle = useApprovalRequestTitle(
     readApprovalArtifactTitleInput(artifact, matchedBody, [sessionId]), approvalServerId ?? null);
 
+  const shareNames = useMachineAccessApprovalNames(parsed?.kind === 'built_in' ? parsed.request : NO_SHARE_REQUEST, approvalServerId ?? null);
+
   const decideChecks = React.useCallback(async (decision: 'approve' | 'reject' | 'cancel', options?: ApprovalDecisionOptions) => {
     // The review's decide alerts its own failures, so the controls never alert twice.
     await decide(decision, decision === 'cancel' ? { cancelingChecks: true }
@@ -837,7 +840,7 @@ export function useApprovalReview(props: ApprovalReviewInput): ApprovalReviewRes
     : null;
   // The same outcome the composer card reads, so one failed request names itself alike on both.
   const failureOutcome = parsed.kind === 'built_in' && builtInExecutionFailure
-    ? presentApprovalFailureOutcome(parsed.request, builtInExecutionFailure, offlineMachineName) : null;
+    ? presentApprovalFailureOutcome(parsed.request, builtInExecutionFailure, offlineMachineName, shareNames) : null;
   const failureTechnicalDetails = [
     ...(failureOutcome?.technicalDetails ?? (executionFailureResult && executionFailure?.code
       ? presentActionExecutionFailure(executionFailureResult, executionFailure.reason, { closedCodesOnly: true }).technicalDetails
@@ -1238,4 +1241,7 @@ export function useApprovalReview(props: ApprovalReviewInput): ApprovalReviewRes
 }
 
 function readNoFileEditorReview(): null { return null; }
+
+/** A page whose request is not read yet, or another family's, names no share. */
+const NO_SHARE_REQUEST = { actionId: '' } as const;
 function subscribeNoFileEditorReview(): () => void { return () => {}; }

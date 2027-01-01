@@ -6460,7 +6460,7 @@ localTailscale: {
         connected_service_materialization_identity_missing: '接続サービスの識別情報がありません',
         resume_reachability_inputs_missing: 'セッション再開を確認できません',
         metadata_update_failed: '認証の選択が保存されませんでした',
-        no_eligible_group_member: '利用できるフォールバックアカウントがありません',
+        no_eligible_group_member: 'このプールには使えるアカウントが必要です',
         recovery_retry_scheduled: 'プロバイダーの復旧が予定されています',
                 recovery_dead_lettered: 'プロバイダーの復旧に対応が必要です',
                 provider_account_adoption_mismatch: 'プロバイダーがアカウントを切り替えませんでした',

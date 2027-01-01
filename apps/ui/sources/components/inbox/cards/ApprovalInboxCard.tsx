@@ -29,8 +29,7 @@ import { readApprovalSessionName, useApprovalSessionReading } from '@/components
 import { useSessionContentDemand } from '@/sync/domains/session/useSessionContentDemand';
 import { normalizeSessionAddress, type SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { useApprovalRequesterWorkflowRun } from '@/components/approvals/useApprovalWorkflowRunRow';
-import { useApprovalPrincipalName } from '@/components/approvals/approvalPrincipalReading';
-import { readMachineAccessApprovalPrincipal } from '@/components/approvals/machineAccessApproval';
+import type { MachineAccessApprovalNames } from '@/components/approvals/machineAccessApproval';
 import { useMachineAccessApprovalNames } from '@/components/approvals/useMachineAccessApprovalNames';
 import { useDiscussionDraftApproval, type DiscussionDraftApproval } from '@/components/approvals/discussionDraftApproval';
 import { readApprovalLead, readWorkspaceSyncConflictReview } from '@/components/approvals/actionApprovalPresentation';
@@ -62,6 +61,8 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 import { isApprovalRequesterViewer } from '@/components/approvals/ApprovalRequesterConfirmationSection';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 
+/** A row whose request is not read yet, or another family's, names no share. */
+const NO_SHARE_REQUEST = { actionId: '' } as const;
 const NO_SESSION_ADDRESSES: readonly SessionAddress[] = Object.freeze([]);
 
 /**
@@ -84,6 +85,8 @@ function ApprovalInboxDecision(
     review: Pick<ActionApprovalReview, 'approveVerb' | 'irreversible'>;
     /** A reply waiting for Post is decided in the words its card uses. */
     draft: DiscussionDraftApproval | null;
+    /** The names the row already shows for a share. */
+    shareNames: MachineAccessApprovalNames | undefined;
     sessionId: string;
     serverId: string;
   }>,
@@ -94,7 +97,6 @@ function ApprovalInboxDecision(
     props.sessionId,
     props.serverId,
   );
-  const shareNames = useMachineAccessApprovalNames(props.approval, props.serverId);
   const { viewerDecision } = props;
   const [deciding, setDeciding] = React.useState<'approve' | 'reject' | 'cancel' | null>(null);
   const [recorded, setRecorded] = React.useState(false);
@@ -108,7 +110,7 @@ function ApprovalInboxDecision(
           // The decision was saved and its effect refused: the alert gives the reason the settled row gives.
           const failure = error instanceof ApprovalExecutionError ? readApprovalDecisionFailure(error) : null;
           alertApprovalFailure(error, undefined, undefined,
-            failure && presentApprovalFailureOutcome(props.approval, failure, null, shareNames).reason);
+            failure && presentApprovalFailureOutcome(props.approval, failure, null, props.shareNames).reason);
         })
         .finally(() => setDeciding(null)),
       { tag: `ApprovalInboxCard.${decision}` },
@@ -277,8 +279,8 @@ export const ApprovalInboxCard = React.memo(
       [parsedApproval],
     );
     // Who a machine is shared with: its title names the machine, the line beneath says whose access changes and to what.
-    const shareRecipient = React.useMemo(() => parsedApproval?.family === 'built_in' ? readMachineAccessApprovalPrincipal(parsedApproval.request) : undefined, [parsedApproval]);
-    const { name: shareRecipientName } = useApprovalPrincipalName(shareRecipient, serverId || null);
+    const shareNames = useMachineAccessApprovalNames(parsedApproval?.family === 'built_in' ? parsedApproval.request : NO_SHARE_REQUEST, serverId || null);
+    const shareRecipientName = shareNames?.principal ?? null;
     const syncConflict = parsedApproval?.family === 'built_in' ? readWorkspaceSyncConflictReview(parsedApproval.request) : null;
     const source = requester && !title.includes(requester) ? requester : null;
     // An agent's request to remember a Project's setup says so on its row; the page spells out the consequence.
@@ -326,13 +328,14 @@ export const ApprovalInboxCard = React.memo(
           computerDeleted={computerNotice?.kind === 'deleted'}
           review={review}
           draft={draft}
+          shareNames={shareNames}
           sessionId={sessionId}
           serverId={serverId}
         />
       ) : null;
     const failed = props.artifact.header?.approvalStatus === 'failed';
-    const failureReason = React.useMemo(() => failed && parsedApproval ? readFailedApprovalReason(parsedApproval) : undefined,
-      [failed, parsedApproval]);
+    const failureReason = React.useMemo(() => failed && parsedApproval ? readFailedApprovalReason(parsedApproval, shareNames) : undefined,
+      [failed, parsedApproval, shareNames]);
     const waitingForApp = executorRequest && readApprovedRequestContinuation(executorRequest) === 'app';
     const statusLabel = waitingForApp ? formatApprovedWaitingNote(executorRequest)
       : failed ? formatApprovalStatusLabel('failed') : viewerDecision.statusLabel;

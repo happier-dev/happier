@@ -5527,7 +5527,7 @@ const enConnectedServices = {
         'Connected-service identity is missing',
       resume_reachability_inputs_missing: 'Session resume cannot be verified',
       metadata_update_failed: 'Authentication selection was not saved',
-      no_eligible_group_member: 'No fallback account is available',
+      no_eligible_group_member: 'This pool needs a usable account',
       recovery_retry_scheduled: 'Provider recovery is scheduled',
       recovery_dead_lettered: 'Provider recovery needs attention',
       provider_account_adoption_mismatch: 'Provider account did not switch',

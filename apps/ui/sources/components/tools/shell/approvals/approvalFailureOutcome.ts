@@ -409,10 +409,10 @@ function readUnwordedFailureReason(failure: ActionExecuteFailure, message: strin
 }
 
 /** Why a failed request failed, for a list row; undefined when no worded reason was recorded. */
-export function readFailedApprovalReason(parsed: ParsedApprovalArtifactBodyV1): string | undefined {
+export function readFailedApprovalReason(parsed: ParsedApprovalArtifactBodyV1, share?: MachineAccessApprovalNames): string | undefined {
     const failure = readApprovalExecutionFailure(parsed.request);
     if (!failure) return undefined;
-    if (parsed.family === 'built_in') return presentApprovalFailureOutcome(parsed.request, failure).reason ?? undefined;
+    if (parsed.family === 'built_in') return presentApprovalFailureOutcome(parsed.request, failure, null, share).reason ?? undefined;
     const { reason } = presentRecordedApprovalFailure(failure);
     return reason === t('approvals.failureNoReason') ? undefined : reason;
 }

@@ -45,7 +45,6 @@ import {
     formatWorkflowRunOutcomeSentence,
     formatWorkflowRunOutcomeLine,
     formatWorkflowRunConsequenceSentence,
-    formatWorkflowWorkspaceSourceLabel,
     isObservedCompletionTransition,
     projectWorkflowInvocationRecovery,
     resolveWorkflowRecoveryChoices,
@@ -2198,10 +2197,7 @@ describe('managed workflow Run presentation', () => {
             machineHomeDirectory: null,
         }).workspace).toMatchObject({
             sourceBlockId: 'analyze',
-            sourceInvocationRecordId: 'inv-analyze-iteration-7',
         });
-        expect(formatWorkflowWorkspaceSourceLabel('Analyze', 'inv-analyze-iteration-7'))
-            .toBe('Analyze · inv-analyze-iteration-7');
     });
 
     /**

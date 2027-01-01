@@ -183,7 +183,6 @@ import {
     formatWorkflowRunOutcomeSentence,
     describeWorkflowSetupOutcome,
     formatWorkflowRunConsequenceSentence,
-    formatWorkflowWorkspaceSourceLabel,
     describeWorkflowInvocationCause,
     projectWorkflowInvocationRecovery,
     projectWorkflowRunFailure,
@@ -1626,11 +1625,9 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
     const failureSaysReconnect = failureRecoveryInstruction != null && failureRecovery?.usageLimitWait == null
         && failureRecoveryInstruction === recoveryChoices?.waitLine;
     const selectedWorkspace = recovery.workspace;
-    const workspaceSourceBlockLabel = selectedWorkspace?.sourceBlockId === null
-        || selectedWorkspace?.sourceBlockId === undefined
-        ? null
-        : flowProjection?.nodesById.get(selectedWorkspace.sourceBlockId)?.label
-            ?? selectedWorkspace.sourceBlockId;
+    // The step's name or nothing: an id tells a person nothing.
+    const workspaceSourceLabel = selectedWorkspace?.sourceBlockId == null ? null
+        : flowProjection?.nodesById.get(selectedWorkspace.sourceBlockId)?.label ?? null;
     const selectedNodeId = props.selectedInvocationId === null ? null : derivedStructure.get(props.selectedInvocationId)?.nodeId ?? null;
     const selectedInvocationCause = describeWorkflowInvocationCause({
         lifecycle: selectedInvocation?.lifecycle ?? null,
@@ -1642,12 +1639,6 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
         wait: props.selectedInvocationProgress?.wait,
         machine: machineLabel === null ? null : { name: machineLabel, reachable: props.machineReachable },
     }) ?? props.selectedInvocationComputerWait ?? null;
-    const workspaceSourceLabel = workspaceSourceBlockLabel === null
-        ? null
-        : formatWorkflowWorkspaceSourceLabel(
-            workspaceSourceBlockLabel,
-            selectedWorkspace?.sourceInvocationRecordId ?? null,
-        );
 
     /**
      * The state's actions sit in the header beside the Run's own controls (lab run-A): secondary

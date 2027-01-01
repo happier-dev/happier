@@ -20433,7 +20433,7 @@ const fr: typeof en = {
     strip: {
         openInSidebar: 'Ouvrir dans la barre latérale',
         stillWorking: ({ count }) => `${count} encore en cours`,
-        needsYou: ({ count }) => `${count} a${count === 1 ? '' : 'ont'} besoin de toi`,
+        needsYou: ({ count }) => `${count} ${count === 1 ? 'a' : 'ont'} besoin de toi`,
         a11y: ({ summary }) => `Travail : ${summary}`,
     },
     leadArchived: ({ count }) => `Cette session est archivée · ${count} encore en cours`,

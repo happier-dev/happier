@@ -5836,7 +5836,7 @@ export const ru: TranslationStructure = {
         connected_service_materialization_identity_missing: 'Отсутствует идентификатор подключённого сервиса',
         resume_reachability_inputs_missing: 'Возобновление сессии нельзя проверить',
         metadata_update_failed: 'Выбор аутентификации не сохранён',
-        no_eligible_group_member: 'Нет доступного резервного аккаунта',
+        no_eligible_group_member: 'Этому пулу нужен рабочий аккаунт',
         recovery_retry_scheduled: 'Восстановление провайдера запланировано',
                 recovery_dead_lettered: 'Восстановление провайдера требует внимания',
                 provider_account_adoption_mismatch: 'Провайдер не переключил аккаунт',

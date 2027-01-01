@@ -100,6 +100,30 @@ describe('machine sharing requests', () => {
         }
     });
 
+    it('names the computer and the person in the reason of a share that failed, as the row above does', async () => {
+        const home = await harness.addHome({ name: 'Home', serverUrl: 'https://share-failed.test', accountId: 'viewer' });
+        harness.answer(home, 'POST /v1/session-access/principals/resolve', { body: { v: 1, principals: [recipients[0]!.resolved] } });
+        storage.getState().applyMachines([createMachineFixture({ id: namedMachineId,
+            metadata: createMachineMetadataFixture({ displayName: 'Build runner' }) })], true, { sourceServerId: home });
+        const actionId = 'machines.access.grant.set';
+        const actionArgs = { serverId: home, machineId: namedMachineId, principal: person, level: 'view' };
+        const request = ApprovalRequestV2Schema.parse({ v: 2, status: 'failed', createdAtMs: 1, updatedAtMs: 2, createdBy: { surface: 'cli' },
+            requestedSurface: 'cli', summary: storedShare('Share a machine', namedMachineId), actionId, actionArgs,
+            preview: { actionId, actionArgs, summary: 'Share a machine.' }, approval: { flow: 'deferred', result: 'required' },
+            decision: { kind: 'approve', decidedAtMs: 2 },
+            execution: { executedAtMs: 2, ok: false, error: 'recipient_encryption_incompatible', errorCode: 'recipient_encryption_incompatible' },
+            executionOriginV1: { v: 1, authority: 'present_user', surface: 'cli', caller: { kind: 'host' }, serverId: home,
+                serverIdentityId: 'srv_home', accountId: 'viewer', actionId, requestId: 'request' } });
+        const header = buildApprovalRequestArtifactHeaderV1(request);
+        const artifact = { id: 'share-failed', title: request.summary, isDecrypted: true as const, header, rawHeader: header, headerVersion: 1,
+            body: JSON.stringify(request), bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 2, serverId: home };
+        const screen = await renderScreen(<ApprovalInboxCard artifact={artifact} onPress={() => {}} />);
+        try {
+            await vi.waitFor(() => expect(String(screen.findByTestId('inbox.approval.share-failed')?.props.accessibilityLabel))
+                .toContain(t('machines.sharing.incompatible', { machine: 'Build runner', person: 'Ada Lovelace' })));
+        } finally { await screen.unmount(); }
+    });
+
     it.each([
         ['full', 'machines.sharing.accessClass.full'],
         ['restricted', 'machines.sharing.accessClass.restricted'],

@@ -34,6 +34,7 @@ import { useConnectedAccountIdentityPrivacy, type ConnectedAccountIdentityPresen
 import { useQualifiedConnectedAccountQuota } from '@/hooks/server/connectedServices/useQualifiedConnectedAccountQuota';
 import { buildConnectedAccountSettingsRoute, buildNewConnectedAccountPoolRoute } from '@/sync/domains/connectedServices/connectedAccountSettingsRoute';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
+import { useHomeTeamCredentialModelCatalog } from '@/hooks/teams/useHomeTeamCredentialModelCatalog';
 import { resolveQuotaTone } from '@/sync/domains/connectedServices/resolveQuotaTone';
 import { selectConnectedMetadataLabels, useConnectedMetadataCatalog } from '@/hooks/server/connectedServices/useConnectedMetadataCatalog';
 import { t } from '@/text';
@@ -124,6 +125,8 @@ export type ConnectedServicesRailViewProps = Readonly<{
     onOpenPool: (sheet: ConnectedServicesIndexSheet, groupId: string) => void;
     /** The multi-provider pools, each its own entry (lab `multipool`): its name and the providers it switches between. */
     multiProviderPools?: readonly MultiProviderPoolEntry[];
+    /** Names of accounts other people lend, by share; a pool can be using one of them. */
+    sharedCredentialLabels?: Readonly<Record<string, string | null>>;
     onOpenMultiProviderPool?: (poolId: string) => void;
     /** "+" on Pools (a menu of services when there are several); absent when no service can hold one. */
     renderNewPool?: ((renderTrigger: (onPress: () => void) => React.ReactElement) => React.ReactNode) | null;
@@ -197,7 +200,7 @@ export const ConnectedServicesRailView = React.memo(function ConnectedServicesRa
     const {
         gateways, gatewaysLoading, gatewaysUnavailable, onAddAccount, onAddGateway, onOpenAccount, onOpenGateway,
         multiProviderPools, onOpenIndex, onOpenMultiProviderPool, onOpenNpmProfiles, onOpenPool, onOpenSecret, onOpenService, renderAccountMeta,
-        renderAddGateway, renderNewPool, renderNewSecret, secrets, settled,
+        renderAddGateway, renderNewPool, renderNewSecret, secrets, settled, sharedCredentialLabels,
     } = props;
     const multiProviderPoolDraft = selection.kind === 'multiProviderPoolDraft';
     const rows = React.useMemo(() => {
@@ -427,7 +430,9 @@ export const ConnectedServicesRailView = React.memo(function ConnectedServicesRa
                 const active = pool.activeConnectedAccountId
                     ? sheet.accounts.find((account) => account.accountId === pool.activeConnectedAccountId) ?? null
                     : null;
-                const activeTitle = active ? presentConnectedServicesIndexAccount(sheet, active, labelsByKey, present).title : null;
+                const lent = pool.members.find((member) => 'memberKey' in member && member.memberKey === pool.activeTeamCredentialMemberKey);
+                const activeTitle = lent && 'memberKey' in lent ? sharedCredentialLabels?.[lent.teamCredential.resourceId]
+                    : active ? presentConnectedServicesIndexAccount(sheet, active, labelsByKey, present).title : null;
                 add(`pool:${sheet.serviceKey}:${pool.ref.groupId}`, selection => (
                     <CollectionNavigationRow
                         testID={`connected-services-rail:pool:${sheet.serviceKey}:${pool.ref.groupId}`}
@@ -570,7 +575,7 @@ export const ConnectedServicesRailView = React.memo(function ConnectedServicesRa
         gatewayDraft, gateways, gatewaysLoading, gatewaysUnavailable, labelsByKey, matchesFilter,
         model, narrowed, needle, npmProfilesVisible, onAddAccount, onAddGateway, onOpenAccount, onOpenGateway,
         multiProviderPoolDraft, multiProviderPools, onOpenIndex, onOpenMultiProviderPool, onOpenNpmProfiles, onOpenPool, onOpenSecret, onOpenService, present, renderAccountMeta,
-        renderAddGateway, renderNewPool, renderNewSecret, secretDraft, secrets, settled, theme, toggled,
+        renderAddGateway, renderNewPool, renderNewSecret, secretDraft, secrets, settled, sharedCredentialLabels, theme, toggled,
     ]);
     const renderRailRow = React.useCallback(({ item }: Readonly<{ item: RailRow }>) => item.render(selection), [selection]);
 
@@ -848,6 +853,11 @@ export const ConnectedServicesRail = React.memo(function ConnectedServicesRail()
     const selection = React.useMemo(() => resolveConnectedServicesSelection(pathname, params), [pathname, params]);
     const onDetail = selection.kind !== 'index';
     const accountGroupsEnabled = useFeatureEnabled('connectedServices.accountGroups');
+    const teamCredentialResourcesEnabled = useFeatureEnabled('teams.credentialResources', { scopeKind: 'spawn', serverId: scope?.serverId });
+    // The shares are read for a pool that uses one now.
+    const poolUsesLentAccount = indexModel.sheets.some((sheet) => sheet.pools.some((pool) => pool.activeTeamCredentialMemberKey));
+    const { displayNames: sharedCredentialLabels } = useHomeTeamCredentialModelCatalog({ serverId: scope?.serverId, machineId: null,
+        enabled: teamCredentialResourcesEnabled && poolUsesLentAccount });
     const newPoolServices = React.useMemo(() => selectNewPoolServices(indexModel), [indexModel]);
     const multiProviderPools = useMultiProviderPoolEntries(indexModel, true);
     // Saved Secrets, folded into Credentials: the overview's own reading and state (names and access only).
@@ -964,6 +974,7 @@ export const ConnectedServicesRail = React.memo(function ConnectedServicesRail()
             {...rowActions}
             secrets={secrets}
             multiProviderPools={multiProviderPools}
+            sharedCredentialLabels={sharedCredentialLabels}
             gateways={gateways ?? undefined}
             gatewaysLoading={gatewaysLoading}
             gatewaysUnavailable={gatewaysUnavailable}
