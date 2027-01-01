@@ -1017,6 +1017,12 @@ export function createCanonicalPluginReactNativeHostApiAdapter(params: Readonly<
         return Object.freeze({ dispose: wrapped });
     }
 
+    const writeClipboardImage: NonNullable<PluginUiHostApi['writeClipboardImage']> = async (pngBase64, options) => {
+        assertActive(options?.signal);
+        assertInstalled('writeClipboardImage');
+        await transport.request('writeClipboardImage', { pngBase64 }, options?.signal ? { signal: options.signal } : undefined);
+    };
+
     const saveOpenableContent: NonNullable<PluginUiHostApi['saveOpenableContent']> = async (request, options) => {
         assertActive(options?.signal);
         assertInstalled('saveOpenableContent');
@@ -1370,6 +1376,9 @@ export function createCanonicalPluginReactNativeHostApiAdapter(params: Readonly<
             }, options?.signal ? { signal: options.signal } : undefined);
             assertDeliveryActive(options?.signal);
             return readCanonicalOpenableContentStat(result);
+        },
+        get writeClipboardImage() {
+            return resolveNegotiatedMethods().includes('writeClipboardImage') ? writeClipboardImage : undefined;
         },
         get saveOpenableContent() {
             return resolveNegotiatedMethods().includes('saveOpenableContent') ? saveOpenableContent : undefined;

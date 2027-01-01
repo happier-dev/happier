@@ -1023,6 +1023,11 @@ export interface PluginUiHostApi {
     diagnostic(data: PluginDiagnosticData): void;
     readClipboard(options?: PluginCancellationOptions): Promise<string>;
     writeClipboard(value: string, options?: PluginCancellationOptions): Promise<void>;
+    /**
+     * Copy one picture (PNG, base64 without a data-URI prefix). Installed only where the person's App can put a
+     * picture on its clipboard; rejects when the App or browser refuses. Call it from the press that asks for it.
+     */
+    writeClipboardImage?(pngBase64: string, options?: PluginCancellationOptions): Promise<void>;
     openExternalLink(url: string, options?: PluginCancellationOptions): Promise<void>;
     /**
      * Open an exact integration resource using the Account's preferred destination. A Share presentation hangs from

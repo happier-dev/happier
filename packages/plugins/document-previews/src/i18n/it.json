@@ -77,6 +77,7 @@
   "plugins.documentPreviews.officePage.addToMessage": "Aggiungi al messaggio",
   "plugins.documentPreviews.officePage.copy": "Copia",
   "plugins.documentPreviews.officePage.copied": "Copiato",
+  "plugins.documentPreviews.officePage.notCopied": "Impossibile copiarlo qui.",
   "plugins.documentPreviews.officePage.clearSelection": "Annulla selezione",
   "plugins.documentPreviews.officePage.noMessage": "Apri prima una sessione, poi aggiungi questo al messaggio.",
   "plugins.documentPreviews.officePage.notAdded": "Impossibile aggiungerlo al messaggio.",

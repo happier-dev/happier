@@ -35,7 +35,7 @@ const REACH: Readonly<Partial<Record<PluginUiHostApiRequestMethodV1, Reach>>> = 
     notify: always, confirm: always, diagnostic: always, disposeHostResource: always,
     // Decided by the Action rule.
     executeAction: always, admitAction: always, actionControl: always, widgetArea: always, readResource: always, watchResource: always,
-    openResource: always, openExternalLink: always, writeClipboard: always,
+    openResource: always, openExternalLink: always, writeClipboard: always, writeClipboardImage: always,
     // Bound to the computer the page is mounted from.
     downloadFile: always, readStoredImage: always, watchLiveStream: always, inspectComposerContent: always, releaseComposerContent: always,
     readMachineDisplayName: ({ machineId }, page) => Boolean(page.machineId) && machineId === page.machineId,

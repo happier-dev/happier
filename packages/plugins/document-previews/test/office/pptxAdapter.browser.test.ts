@@ -12,7 +12,8 @@ import { expect, test } from 'vitest';
 import { hostedWebModuleAssets, hostedWebModuleOutputNames } from '../../../../plugin-sdk/src/ui/build/hostedWebModuleAssets';
 import { isSvgAndroidTouchSoundImport } from '../../../../plugin-sdk/src/ui/build/isSvgAndroidTouchSoundImport';
 import { createSurfaceContextFixture } from '../../../../plugin-sdk/src/ui/surfaceContext.fixture';
-import { PLUGIN_UI_HOST_API_BASE_VERSION_V1, PLUGIN_UI_HOST_API_VERSION_V1 } from '../../../../protocol/src/plugins/ui/hostApiDefinition';
+import { PLUGIN_UI_HOST_API_BASE_VERSION_V1 } from '../../../../protocol/src/plugins/ui/hostApiDefinition';
+import { PLUGIN_UI_HOST_API_COPY_PICTURE_VERSION_V1 } from '../../../../protocol/src/plugins/ui/hostApiVersions';
 import { buildWebAppContentSecurityPolicy } from '../../../../protocol/src/webAppCsp';
 import type { OfficeAdapter, OfficeParts, OfficeSelection } from '../../src/office/viewer/adapter';
 
@@ -106,6 +107,39 @@ test.each(['mounted deck-groups', 'mounted a', 'mounted picture', 'adapter'] as 
         } else if (output.has(name)) {
             response.setHeader('content-type', mime[extname(name)] ?? 'application/octet-stream');
             response.end(output.get(name));
+        } else if (name === 'pictures.pptx') {
+            // A blue slide with one picture many times: cut and turned under a green shape, plain, cut, partly outside, in a group,
+            // with a red outline 12 pixels wide, with red shadows, turned with both; and a Windows drawing.
+            const parts = unzipSync(await readFile(resolve(fixtures, 'crop-rotated-original.pptx')));
+            const path = 'ppt/slides/slide1.xml';
+            const box = (x: number, y: number, by = 1) =>
+                `<a:xfrm><a:off x="${x}" y="${y}"/><a:ext cx="${2926080 * by}" cy="${1645920 * by}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom>`;
+            const picture = (id: number, place: string, cut = '', image = 'rId2') => `<p:pic><p:nvPicPr><p:cNvPr id="${id}" name="Picture ${id}"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed="${image}"/>${cut}<a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr>${place}</p:spPr></p:pic>`;
+            const red = '<a:srgbClr val="FF0000"/>';
+            const outline = `<a:ln w="114300"><a:solidFill>${red}</a:solidFill><a:miter lim="800000"/></a:ln>`;
+            const shadow = (how: string) => `<a:effectLst><a:outerShdw algn="ctr" rotWithShape="0" ${how}>${red}</a:outerShdw></a:effectLst>`;
+            const aside = shadow('blurRad="38100" dist="114300" dir="0"');
+            // One green pixel stretched over the whole drawing: a Windows drawing with a bitmap in it stays one picture on the slide.
+            const drawing = Buffer.alloc(232);
+            [1, 88, 0, 0, 99, 55, 0, 0, 2646, 1482, 0x464d4520, 0x10000, drawing.length, 3, 1, 0, 0, 0, 1000, 1000, 265, 265,
+                81, 124, 0, 0, 99, 55, 0, 0, 0, 0, 1, 1, 80, 40, 120, 4, 0, 0xcc0020, 100, 56, 40, 1, 1, 0x180001, 0, 4, 0, 0, 0, 0, 0x007800,
+                14, 20, 0, 16, 20,
+            ].forEach((value, index) => drawing.writeUInt32LE(value, index * 4));
+            parts['ppt/media/drawing.emf'] = new Uint8Array(drawing);
+            const related = 'ppt/slides/_rels/slide1.xml.rels';
+            parts[related] = strToU8(strFromU8(parts[related]).replace('</Relationships>',
+                '<Relationship Id="rId9" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/drawing.emf"/></Relationships>'));
+            parts['[Content_Types].xml'] = strToU8(strFromU8(parts['[Content_Types].xml']).replace('<Default ', '<Default Extension="emf" ContentType="image/x-emf"/><Default '));
+            parts[path] = strToU8(strFromU8(parts[path])
+                .replace('<p:cSld>', '<p:cSld><p:bg><p:bgPr><a:solidFill><a:srgbClr val="0000FF"/></a:solidFill><a:effectLst/></p:bgPr></p:bg>')
+                .replace('</p:pic>', `</p:pic><p:sp><p:nvSpPr><p:cNvPr id="9" name="Cover"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="1920240" y="1280160"/><a:ext cx="914400" cy="914400"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val="00FF00"/></a:solidFill></p:spPr></p:sp>${
+                    picture(10, box(5486400, 914400))}${picture(11, box(5486400, 2743200), '<a:srcRect l="50000"/>')}${picture(12, box(-1463040, 4572000))
+                }<p:grpSp><p:nvGrpSpPr><p:cNvPr id="13" name="Group"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="5486400" y="4572000"/><a:ext cx="2926080" cy="1645920"/><a:chOff x="0" y="0"/><a:chExt cx="5852160" cy="3291840"/></a:xfrm></p:grpSpPr>${
+                    picture(14, box(0, 0, 2))}</p:grpSp>${
+                    picture(15, box(5486400, 914400) + outline)}${picture(16, box(5486400, 914400) + aside)}${
+                    picture(17, box(5486400, 914400).replace('<a:xfrm>', '<a:xfrm rot="5400000">') + outline + aside)}${
+                    picture(18, box(5486400, 914400) + shadow('sx="120000" sy="120000"'))}${picture(19, box(5486400, 914400), '', 'rId9')}`));
+            response.end(zipSync(parts));
         } else if (/^(a|b|d-group|d-layout|d-logo|deck-groups|deck-mixed)\.pptx$/u.test(name)) {
             const bytes = await readFile(resolve(fixtures, name));
             if (name !== 'deck-groups.pptx' || mode !== 'adapter') {
@@ -202,7 +236,7 @@ test.each(['mounted deck-groups', 'mounted a', 'mounted picture', 'adapter'] as 
                     if (message.kind === 'negotiate') {
                         reply('result', wire({ kind: 'negotiated', apiVersion: version, methods: [
                             'context', 'watchContext', 'statOpenableContent', 'readOpenableContent',
-                            'watchOpenableContent', 'executeAction', 'pickWorkspaceFile',
+                            'watchOpenableContent', 'executeAction', 'pickWorkspaceFile', 'writeClipboardImage',
                         ] }), envelope.sequence);
                         return;
                     }
@@ -226,7 +260,7 @@ test.each(['mounted deck-groups', 'mounted a', 'mounted picture', 'adapter'] as 
                 });
                 document.body.append(frame);
             }, {
-                baseVersion: PLUGIN_UI_HOST_API_BASE_VERSION_V1, version: PLUGIN_UI_HOST_API_VERSION_V1,
+                baseVersion: PLUGIN_UI_HOST_API_BASE_VERSION_V1, version: PLUGIN_UI_HOST_API_COPY_PICTURE_VERSION_V1,
                 surface: createSurfaceContextFixture(),
                 sizeBytes: bytes.length, base64: bytes.toString('base64'), fixture,
             });
@@ -460,11 +494,56 @@ test.each(['mounted deck-groups', 'mounted a', 'mounted picture', 'adapter'] as 
             const image = await createImageBitmap(blob);
             const result = { count: parts.labels.length, thumbnailWidth: image.width, mime: blob.type };
             image.close();
+            const picture = await createImageBitmap(await parts.drawing!({ format: 'pptx', slide: 0, shapeId: 'slide:0:256:shape:1' }));
+            const probe = new OffscreenCanvas(picture.width, picture.height).getContext('2d')!;
+            probe.drawImage(picture, 0, 0);
+            const centre = [...probe.getImageData(picture.width >> 1, picture.height >> 1, 1, 1).data];
+            const drawn = { wide: picture.width > 100 && picture.height > 100, painted: centre[3] === 255 };
+            const missing = await parts.drawing!({ format: 'pptx', slide: 0, shapeId: 'slide:0:256:shape:99' }).then(() => 'drawn', () => 'refused');
             await window.deck.adapter.showPart(1);
             await window.deck.open('b');
-            return { ...result, current: window.deck.parts?.current };
+            return { ...result, drawn, missing, current: window.deck.parts?.current };
         });
-        expect(details).toEqual({ count: 2, thumbnailWidth: 200, mime: 'image/png', current: 1 });
+        expect(details).toEqual({ count: 2, thumbnailWidth: 200, mime: 'image/png', drawn: { wide: true, painted: true }, missing: 'refused', current: 1 });
+        const copied = await page.evaluate(async () => {
+            await window.deck.adapter.showPart(0);
+            await window.deck.open('pictures');
+            const copy = async (shape: string) => {
+                const picture = await createImageBitmap(await window.deck.parts!.drawing!({ format: 'pptx', slide: 0, shapeId: `slide:0:256:shape:${shape}` }));
+                const probe = new OffscreenCanvas(picture.width, picture.height).getContext('2d')!;
+                probe.drawImage(picture, 0, 0);
+                // The stored picture: a blue bar, a white ellipse and a dark green box on light blue.
+                const at = (x: number, y: number) => {
+                    const [red, green, blue, alpha] = probe.getImageData(Math.round(picture.width * x), Math.round(picture.height * y), 1, 1).data;
+                    return alpha === 0 ? 'clear' : alpha < 255 ? 'half clear' : red > 200 ? green > 200 ? 'white' : 'red'
+                        : green > 150 && blue > 200 ? 'light' : green < 90 && blue > 150 ? 'bar' : green > 90 && green < 150 ? 'box' : `${red} ${green} ${blue}`;
+                };
+                return { size: [picture.width, picture.height], row: [0.05, 0.2, 0.5, 0.78].map(x => at(x, 0.5)), corner: at(0.002, 0.002),
+                    sides: [at(0.005, 0.5), at(0.995, 0.5), at(0.5, 0.01), at(0.5, 0.99)] };
+            };
+            const copies = { plain: await copy('3'), cut: await copy('4'), outside: await copy('5'), grouped: await copy('6.0'), turned: await copy('1'),
+                outlined: await copy('7'), shadowed: await copy('8'), both: await copy('9'), larger: await copy('10'), drawing: await copy('11') };
+            // The next slide opens while the copy is being made, and shows afterwards.
+            const leaving = copy('3');
+            await window.deck.adapter.showPart(1);
+            return { ...copies, leaving: await leaving, left: await copy('3'), current: window.deck.parts!.current };
+        });
+        const whole = { size: [922, 518], row: ['light', 'bar', 'white', 'box'], corner: 'light' };
+        expect(copied).toMatchObject({
+            plain: whole, outside: whole, grouped: whole, leaving: whole, left: whole, current: 1,
+            cut: { size: [922, 518], row: ['white', 'white', 'box', 'light'], corner: 'light' },
+            // 307 by 173 slide pixels turned by 18 degrees, three times as sharp: every corner is there, and nothing of the slide.
+            turned: { size: [1037, 778], corner: 'clear' },
+            // Half of the outline's 12 pixels on each side, three times as sharp.
+            outlined: { size: [958, 554], corner: 'red', sides: ['red', 'red', 'red', 'red'] },
+            // 12 pixels to the right, and 6 on each side in which the edge grows soft.
+            shadowed: { size: [976, 554], corner: 'clear' },
+            both: { size: [608, 994], corner: 'clear' },
+            // A fifth larger than its picture, all around it.
+            larger: { size: [1106, 622], corner: 'red', sides: ['red', 'red', 'red', 'red'] },
+            drawing: { size: [922, 518], row: ['box', 'box', 'box', 'box'] },
+        });
+        expect(copied.turned.row[2]).toBe('white');
         await page.evaluate(() => window.deck.adapter.dispose());
         expect(external).toEqual([]);
         expect(errors).toEqual([]);

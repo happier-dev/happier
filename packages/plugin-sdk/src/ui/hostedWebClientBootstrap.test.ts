@@ -9,7 +9,7 @@ import type {
 } from '@happier-dev/protocol/plugins/ui';
 import { isPluginUiHostApiVersionCompatibleWithVersionV1, resolvePluginUiHostApiVersionV1 } from '@happier-dev/protocol/plugins/ui';
 import { PluginHostedWebBridgeEnvelopeV1Schema } from '@happier-dev/protocol/plugins/ui/hostedWebBridge';
-import { PLUGIN_UI_HOST_API_VERSION_V1, PluginUiHostApiWireEnvelopeV1Schema } from '@happier-dev/protocol/plugins/ui/client';
+import { PLUGIN_UI_HOST_API_COPY_PICTURE_RANGE_V1, PLUGIN_UI_HOST_API_VERSION_V1, PluginUiHostApiWireEnvelopeV1Schema } from '@happier-dev/protocol/plugins/ui/client';
 
 import {
     awaitHostedWebPluginUiHostApiClientBootstrap,
@@ -349,11 +349,11 @@ describe('hosted-web UI client bootstrap', () => {
         expect(harness.posted).toHaveLength(9);
     });
 
-    it.each(['1.13.0', '1.14.0'] as const)('negotiates the Office file head independently of its artifact wrapper on host %s', async hostVersion => {
+    it.each(['1.13.0', '1.17.0', '1.18.0'] as const)('negotiates the Office file head independently of its artifact wrapper on host %s', async hostVersion => {
         const harness = createRealm('', 'about:srcdoc');
         const { hostPort } = installDocumentChannel(harness.realm);
         const surface = createSurfaceContextFixture();
-        const withHead = hostVersion === '1.14.0';
+        const withHead = hostVersion === '1.18.0';
         const negotiated: string[] = [];
         const written: unknown[] = [];
         let pressSubscriptionId: string | undefined;
@@ -367,16 +367,18 @@ describe('hosted-web UI client bootstrap', () => {
                 version: 1, sequence: ++sequence, requestSequence: envelope.sequence, identity, kind: 'result', payload,
             });
             if (wire.kind === 'negotiate') {
-                const apiVersion = withHead
-                    ? resolvePluginUiHostApiVersionV1(wire.apiRange)
-                    : isPluginUiHostApiVersionCompatibleWithVersionV1(hostVersion, wire.apiRange) ? hostVersion : null;
+                // An App from before this range takes the oldest version in it, so it gives no head.
+                const apiVersion = hostVersion === '1.13.0' || !withHead && wire.apiRange === PLUGIN_UI_HOST_API_COPY_PICTURE_RANGE_V1
+                    ? isPluginUiHostApiVersionCompatibleWithVersionV1('1.13.0', wire.apiRange) ? '1.13.0' : null
+                    : resolvePluginUiHostApiVersionV1(wire.apiRange);
                 if (apiVersion === null) {
                     reply({ wireVersion: 1, identity, kind: 'disconnected', reason: 'incompatible_api_version' });
                     return;
                 }
                 negotiated.push(apiVersion);
                 reply({ wireVersion: 1, identity, kind: 'negotiated', apiVersion,
-                    methods: apiVersion === '1.14.0' ? [...methods, 'setHead', 'onHeadPress'] : methods });
+                    methods: apiVersion === '1.18.0'
+                        ? [...methods, 'setHead', 'onHeadPress'] : methods });
             } else if (wire.kind === 'request' && wire.method === 'context') {
                 reply({ wireVersion: 1, identity, kind: 'result', requestId: wire.requestId, method: 'context',
                     result: { surface, activity: { active: true } } });
@@ -409,7 +411,7 @@ describe('hosted-web UI client bootstrap', () => {
         const office = await authoredClient.createPluginUiRenderContext({ preferFileHead: true });
         expect(office.surface).toEqual(surface);
         // The current App gives an ordinary page the version that knows its own New Session field.
-        expect(negotiated).toEqual([withHead ? '1.15.0' : '1.13.0', hostVersion]);
+        expect(negotiated).toEqual([hostVersion === '1.13.0' ? '1.13.0' : '1.15.0', withHead ? '1.18.0' : '1.13.0']);
         if (!withHead) {
             expect(office.hostApi.setHead).toBeUndefined();
             expect(office.hostApi.onHeadPress).toBeUndefined();

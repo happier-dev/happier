@@ -68,6 +68,8 @@ export type OfficeParts = Readonly<{
     shape?: number;
     /** Slides only: draws the small picture of one part. */
     thumbnail?: (index: number, width: number) => Promise<Blob>;
+    /** Slides only: a PNG of one picture by itself, with its turn, cut and effects; its slide needn’t be the one that shows. */
+    drawing?: (place: OfficePlace) => Promise<Blob>;
 }>;
 
 /** The editor operations consumed by the device-local typing controller. */

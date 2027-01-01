@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { defineUiSurface, ErrorState, LoadingState, formatHappierDataBytes, useSurfaceContext, type HappierSelectionActionBarAction, type PassiveDocumentProps } from '@happier-dev/plugin-ui';
 import { buildArtifactHtmlDocumentV1, HARD_OPENABLE_CONTENT_MAX_BYTES_V1, type ComposerRefV1, type RenderContext } from '@happier-dev/plugin-sdk/ui';
+import { encodeBase64 } from '@happier-dev/plugin-sdk/protocol';
 import type { OfficeSource } from '../../office/address.js';
 import { addOfficeSelectionToMessage } from '../../office/composer/addOfficeSelectionToMessage.js';
 import { useOfficeDocument, type OfficeDocumentOptions } from '../../office/page/useOfficeDocument.js';
 import { hasTypingSeat, useOfficeTypingState } from '../../office/typing/useOfficeTyping.js';
 import type { OfficeRect, OfficeSelection } from '../../office/viewer/adapter.js';
 import { DocumentPreviewContents } from '../DocumentPreview.js';
-import { officePlaceKey, readOfficeOpening } from '../../office/address.js';
+import { officePlaceKey, readOfficeOpening, type OfficePlace } from '../../office/address.js';
 import { useDocumentPreviewCopy } from '../copy.js';
 import { OfficeChangeCard } from './OfficeChangeCard.js';
 import { OfficeParagraphFrame } from './OfficeWord.js';
@@ -284,6 +285,11 @@ export function OfficePage({ context, file, loadAdapter, watchFile, makeTrackedC
     };
 
     const copyable = pointed ? selectedText(pointed) : null;
+    const { hostApi } = context;
+    const { drawing } = deck ?? {};
+    // Only where this App has a clipboard that takes a picture.
+    const copyPicture = deck && pointed?.kind === 'picture' && drawing && hostApi.writeClipboardImage
+        ? async (place: OfficePlace) => hostApi.writeClipboardImage!(encodeBase64(new Uint8Array(await (await drawing(place)).arrayBuffer()), 'base64')) : null;
     const dismiss = useCallback(() => unselect.current(), []);
 
     const failed = content.status === 'failed' ? content : null;
@@ -332,8 +338,9 @@ export function OfficePage({ context, file, loadAdapter, watchFile, makeTrackedC
                         renderIcon: (color, size) => <OfficeGlyph name="pencil" color={color} size={size} />,
                         onPress: () => { void typing.begin(pointed.place, officePlaceWords(copy, pointed.place, undefined, pointed.paragraph)); } }] : []}
                     status={fromLayout ?? pictureSaid ?? current?.status}
-                    onAdd={computerAway || fromLayout || file.readOnlySnapshot || onePress ? undefined : () => { void add(); }} onCopy={copyable === null || !pointed ? undefined : () => {
-                        void context.hostApi.writeClipboard(copyable).then(() => setMessage({ of: pointed, adding: false, status: copy('officePage.copied') }), () => undefined);
+                    onAdd={computerAway || fromLayout || file.readOnlySnapshot || onePress ? undefined : () => { void add(); }} onCopy={!pointed || copyable === null && !copyPicture ? undefined : () => {
+                        const copied = (key: 'officePage.copied' | 'officePage.notCopied') => () => setMessage({ of: pointed, adding: false, status: copy(key) });
+                        void (copyPicture ? copyPicture(pointed.place) : context.hostApi.writeClipboard(copyable!)).then(copied('officePage.copied'), copied('officePage.notCopied'));
                     }} onDismiss={dismiss} />}
             </div>
             {typed && typing && pointed && fieldInPlace ? <OfficeTypingInPlace key={editingKey}

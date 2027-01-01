@@ -77,6 +77,7 @@
   "plugins.documentPreviews.officePage.addToMessage": "В сообщение",
   "plugins.documentPreviews.officePage.copy": "Копировать",
   "plugins.documentPreviews.officePage.copied": "Скопировано",
+  "plugins.documentPreviews.officePage.notCopied": "Не удалось скопировать это здесь.",
   "plugins.documentPreviews.officePage.clearSelection": "Снять выделение",
   "plugins.documentPreviews.officePage.noMessage": "Сначала откройте сеанс, затем добавьте это в сообщение.",
   "plugins.documentPreviews.officePage.notAdded": "Не удалось добавить это в сообщение.",

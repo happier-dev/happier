@@ -12247,6 +12247,8 @@ describe('PluginSurfacePlacementHost', () => {
                     && method !== 'openManagedMachineConfiguration'
                     // Assignment Start is only offered on an App page with its own Account binding.
                     && method !== 'openAssignmentStart'
+                    // The test's clipboard takes no pictures.
+                    && method !== 'writeClipboardImage'
                     // This mount supplies none of the AppShell publishers,
                     // pickers or discussion owners these methods need.
                     && method !== 'watchCurrentUiAction'

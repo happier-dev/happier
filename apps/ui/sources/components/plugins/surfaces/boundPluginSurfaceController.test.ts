@@ -41,10 +41,11 @@ import {
     PluginUiJsonValueV1Schema,
     PluginUiSelectActionInputResultV1Schema,
     type PluginUiHostApiRequestEnvelopeV1,
+    type PluginUiHostMethodV1,
     type PluginUiJsonValueV1,
     type PluginUiTargetedContributionsV1,
 } from '@happier-dev/protocol/plugins/ui';
-import { Linking } from 'react-native';
+import { Linking, Platform } from 'react-native';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -78,6 +79,7 @@ import { Modal } from '@/modal';
 const clipboard = vi.hoisted(() => ({
     getStringAsync: vi.fn(),
     setStringAsync: vi.fn(),
+    setImageAsync: vi.fn(async () => undefined),
 }));
 
 vi.mock('expo-clipboard', () => clipboard);
@@ -707,6 +709,18 @@ describe('mounted checkout file picker', () => {
         expect(hide).toHaveBeenCalledWith('checkout-picker');
     });
 });
+
+/** Until the test ends. */
+function runInBrowser() {
+    const platform = Object.getOwnPropertyDescriptor(Platform, 'OS')!;
+    Object.defineProperty(Platform, 'OS', { configurable: true, value: 'web' });
+    onTestFinished(() => { Object.defineProperty(Platform, 'OS', platform); vi.unstubAllGlobals(); });
+}
+
+function givePictureClipboard() {
+    vi.stubGlobal('ClipboardItem', class {});
+    vi.stubGlobal('navigator', { clipboard: { write: async () => undefined } });
+}
 
 describe('BoundPluginSurfaceController (§3.1)', () => {
     it('keeps page tab Actions on the parent owner while an embedded Session borrows chrome', async () => {
@@ -4530,6 +4544,38 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
         )).resolves.toEqual({ applied: true });
     });
 
+    it('lets a page that may copy copy a picture where the browser has a clipboard for one, and passes a refusal on', async () => {
+        let shown = true;
+        const mount = (openableContentRequiredHostMethods: readonly PluginUiHostMethodV1[]) => {
+            const viewer = createBoundPluginSurfaceController({
+                facts: { ...FACTS, openableContentRequiredHostMethods, isInteractionEnabled: () => shown },
+                binding: { openableContent: { ref: { kind: 'workspaceFile', handle: 'deck' },
+                    stat: async () => ({ status: 'unsupported' as const }), read: async () => ({ status: 'unsupported' as const }) } },
+            });
+            onTestFinished(() => viewer.dispose());
+            return viewer.hostApi;
+        };
+        expect(mount(['writeClipboard']).installedMethods).not.toContain('writeClipboardImage');
+        runInBrowser();
+        expect(mount(['writeClipboard']).installedMethods).not.toContain('writeClipboardImage');
+        givePictureClipboard();
+        expect(mount(['readClipboard']).installedMethods).not.toContain('writeClipboardImage');
+        const host = mount(['writeClipboard']);
+        expect(host.installedMethods).toContain('writeClipboardImage');
+        const pngBase64 = 'iVBORw0KGgo=';
+        await expect(host.handleRequest(request('writeClipboardImage', { pngBase64 }))).resolves.toBeNull();
+        expect(clipboard.setImageAsync).toHaveBeenCalledWith(pngBase64);
+        clipboard.setImageAsync.mockRejectedValueOnce(new DOMException('', 'NotAllowedError'));
+        await expect(host.handleRequest(request('writeClipboardImage', { pngBase64 }))).resolves.toMatchObject({
+            code: 'unavailable', diagnostics: ['plugin_surface_clipboard_unavailable'] });
+        await expect(host.handleRequest(request('writeClipboardImage', { pngBase64: 'R0lGODlh' }))).resolves.toMatchObject({ code: 'invalid_payload' });
+        clipboard.setImageAsync.mockClear();
+        shown = false;
+        expect(await host.handleRequest(request('writeClipboardImage', { pngBase64 }))).toMatchObject({
+            code: 'unavailable', diagnostics: ['host_api_method_unavailable:writeClipboardImage'] });
+        expect(clipboard.setImageAsync).not.toHaveBeenCalled();
+    });
+
     it('uses the declared composer and Action owners for a mounted workspace-file viewer', async () => {
         const kind = 'workspaceFile' as const;
         const composerRef = { kind: 'session' as const, sessionId: 'session-1' };
@@ -4719,6 +4765,8 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
         const called = PLUGIN_UI_HOST_METHODS_V1.filter(method => new RegExp(`\\b(?:host|hostApi)\\??\\.${method}\\b`, 'u').test(code));
         expect(called).toEqual(expect.arrayContaining(['statOpenableContent', 'saveOpenableContent', 'watchComposer']));
 
+        runInBrowser();
+        givePictureClipboard();
         const { admissionMethods } = await mountOfficePage(page);
         // Only a kept letter is handed to a Session, after its computer was chosen.
         const keptOnly = page.renderer === 'office-kept-word' ? [] : ['selectActionInput', 'attachOpenableContentToSession'];

@@ -504,6 +504,13 @@ export const PluginUiHostApiWriteClipboardRequestV1Schema = lazyZodSchema(() => 
 export type PluginUiHostApiWriteClipboardRequestV1 =
   z.infer<typeof PluginUiHostApiWriteClipboardRequestV1Schema>;
 
+/** One PNG in canonical base64, without a data-URI prefix. */
+export const PluginUiHostApiWriteClipboardImageRequestV1Schema = lazyZodSchema(() => z.strictObject({
+  pngBase64: z.string().check(z.regex(/^iVBORw0KGgo[A-Za-z0-9+\/]*={0,2}$/)),
+}));
+export type PluginUiHostApiWriteClipboardImageRequestV1 =
+  z.infer<typeof PluginUiHostApiWriteClipboardImageRequestV1Schema>;
+
 export const PluginUiHostApiOpenExternalLinkRequestV1Schema = lazyZodSchema(() => z.strictObject({
   url: z.string(),
 }));

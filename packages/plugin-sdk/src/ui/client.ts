@@ -1,7 +1,7 @@
 /** @moduleRealm browser */
 import './configureZodLocale.js';
 import {
-    PLUGIN_UI_HOST_API_FILE_HEAD_RANGE_V1,
+    PLUGIN_UI_HOST_API_COPY_PICTURE_RANGE_V1,
     PLUGIN_UI_HOST_API_HOSTED_BASELINE_RANGE_V1,
     PLUGIN_UI_HOST_API_PAGE_OWNED_NEW_SESSION_RANGE_V1,
     PLUGIN_UI_HOST_API_NEW_SESSION_RECORD_RANGE_V1,
@@ -21,7 +21,7 @@ import {
 
 type CreatePluginUiHostApiClientOptions = Readonly<{
     signal?: AbortSignal;
-    /** Request the mounted file head when the host can supply it. */
+    /** Ask for what a page of one file can use: its mounted head and Copy for a picture, where the host has them. */
     preferFileHead?: boolean;
     /** Pass a New Session's record association when the host can supply it. */
     preferNewSessionRecord?: boolean;
@@ -138,7 +138,7 @@ export const createPluginUiRenderContext = async (
 
 function hostedApiRange(range: string | undefined, options: CreatePluginUiHostApiClientOptions): string {
     if (options.preferNewSessionRecord) return PLUGIN_UI_HOST_API_NEW_SESSION_RECORD_RANGE_V1;
-    if (options.preferFileHead) return PLUGIN_UI_HOST_API_FILE_HEAD_RANGE_V1;
+    if (options.preferFileHead) return PLUGIN_UI_HOST_API_COPY_PICTURE_RANGE_V1;
     return range === undefined || range === PLUGIN_UI_HOST_API_HOSTED_BASELINE_RANGE_V1
         ? PLUGIN_UI_HOST_API_PAGE_OWNED_NEW_SESSION_RANGE_V1
         : range;

@@ -77,6 +77,7 @@
   "plugins.documentPreviews.officePage.addToMessage": "Afegeix al missatge",
   "plugins.documentPreviews.officePage.copy": "Copia",
   "plugins.documentPreviews.officePage.copied": "Copiat",
+  "plugins.documentPreviews.officePage.notCopied": "No s’ha pogut copiar això aquí.",
   "plugins.documentPreviews.officePage.clearSelection": "Treu la selecció",
   "plugins.documentPreviews.officePage.noMessage": "Obre primer una sessió i després afegeix això al missatge.",
   "plugins.documentPreviews.officePage.notAdded": "No s’ha pogut afegir això al missatge.",

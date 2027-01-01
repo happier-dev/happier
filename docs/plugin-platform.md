@@ -14642,7 +14642,12 @@ generation; `deviceState` first appears in 1.2. Semantic Host API 1.3 adds
 Project, Session, and Services surfaces and opens the existing Machine file
 browser at that root. The closed request carries no target. The result is a
 checkout-relative path, `cancelled`, or `unavailable` with a typed reason.
-The picker retires with its request or mount. Earlier replies keep their
+The picker retires with its request or mount. Semantic Host API 1.18 has
+`writeClipboardImage` for one PNG. A page has it only where it may write text to
+the clipboard and the App's clipboard takes a picture, which is in a browser or a
+desktop window. A hosted file page asks for 1.18 to get it; a React Native page in a browser has it
+without negotiating. Native copies go through the `clipboard.write` Action, which carries
+text only. A refusal by the platform rejects the call. Earlier replies keep their
 closed method sets. A 1.1 wire negotiation request reaching a 1.0-only
 Host API receives `incompatible_api_version`; there is no silent downgrade.
 An older host's injected single-range controller can instead refuse a later

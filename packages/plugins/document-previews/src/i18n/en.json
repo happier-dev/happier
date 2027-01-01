@@ -101,6 +101,7 @@
   "plugins.documentPreviews.officePage.addToMessage": "Add to message",
   "plugins.documentPreviews.officePage.copy": "Copy",
   "plugins.documentPreviews.officePage.copied": "Copied",
+  "plugins.documentPreviews.officePage.notCopied": "Couldn’t copy this here.",
   "plugins.documentPreviews.officePage.clearSelection": "Clear selection",
   "plugins.documentPreviews.officePage.noMessage": "Open a session first, then add this to your message.",
   "plugins.documentPreviews.officePage.notAdded": "Couldn’t add this to your message.",

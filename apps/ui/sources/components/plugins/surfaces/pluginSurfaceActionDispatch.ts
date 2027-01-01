@@ -4496,6 +4496,10 @@ export function createPluginSurfaceActionHostApi(input: Readonly<{
                         : method === 'selectActionInput' ? machineHandlers.selectActionInput : mounted[method];
                     if (handler) handlers[method] = handler;
                 }
+                // A viewer that may copy may copy a picture too, where this App has a clipboard for one.
+                if (input.viewerMethods?.has('writeClipboard') && localHostHandlers.writeClipboardImage) {
+                    handlers.writeClipboardImage = localHostHandlers.writeClipboardImage;
+                }
                 return handlers;
             }
             return { ...mounted, ...hostApiInput.handlers, ...machineHandlers,

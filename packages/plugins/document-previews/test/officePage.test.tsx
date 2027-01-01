@@ -556,6 +556,42 @@ it('copies the pointed cells as rows and columns, an empty cell included', async
     expect(writeClipboard).toHaveBeenCalledWith('€14\t4\n\t3');
 });
 
+it('copies the pointed picture where the App has a clipboard for one, and says so when it is refused', async () => {
+    const page = await setup();
+    window.matchMedia = vi.fn(() => ({ matches: false, addEventListener() {}, removeEventListener() {} }) as MediaQueryList);
+    const container = document.body.appendChild(document.createElement('div'));
+    const root = createRoot(container);
+    mounted.push(root);
+    const png = Buffer.from('iVBORw0KGgo=', 'base64');
+    const drawing = vi.fn(async () => new Blob([png], { type: 'image/png' }));
+    const loadAdapter: OfficeDocumentOptions['loadAdapter'] = async () => {
+        const create = await page.loadAdapter();
+        return (...args) => ({ ...create(...args), onParts(listener) { listener({ labels: ['One'], current: 0, drawing }); return () => {}; } });
+    };
+    const Surface = officeSurface({ loadAdapter, file: { ...file, source: { ...source, path: 'open-day.pptx' }, format: 'pptx' } });
+    const show = (writeClipboardImage?: PluginUiHostApi['writeClipboardImage']) => act(async () => root.render(Surface({
+        surface: createSurfaceContextFixture({ target: { kind: 'project', projectKey: 'kiln' } }),
+        plugin: { id: 'com.acme.fixture', version: '1' }, signal: new AbortController().signal,
+        hostApi: { ...page.options.host, readResource: vi.fn<PluginUiHostApi['readResource']>(), writeClipboardImage } as RenderContext['hostApi'],
+    })));
+    const copy = () => container.querySelector<HTMLElement>('[data-testid="office-copy"]');
+    const place = { format: 'pptx' as const, slide: 0, shapeId: 'slide:0:256:shape:1' };
+    await show();
+    await settle(() => expect(container.querySelector('.office-page')?.getAttribute('data-viewer')).toBe('ready'));
+    await page.select({ kind: 'picture', place, rects: [] });
+    expect(container.querySelector('[data-testid="office-another-picture"]')).not.toBeNull();
+    expect(copy()).toBeNull();
+    const write = vi.fn<NonNullable<PluginUiHostApi['writeClipboardImage']>>().mockResolvedValue(undefined);
+    await show(write);
+    await act(async () => { copy()!.click(); });
+    expect(drawing).toHaveBeenCalledWith(place);
+    expect(write).toHaveBeenCalledWith(png.toString('base64'));
+    expect(container.textContent).toContain('Copied');
+    write.mockRejectedValueOnce(new Error('refused'));
+    await act(async () => { copy()!.click(); });
+    expect(container.textContent).toContain('Couldn’t copy this here.');
+});
+
 it('lists every place of a change and goes to the one that is chosen', async () => {
     const page = await setup();
     window.matchMedia = vi.fn(() => ({ matches: false, addEventListener() {}, removeEventListener() {} }) as MediaQueryList);

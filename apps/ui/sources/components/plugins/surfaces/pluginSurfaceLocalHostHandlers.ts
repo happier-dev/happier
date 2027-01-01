@@ -17,6 +17,7 @@ import { createPluginDeviceState } from './pluginDeviceState';
 import {
     PluginUiHostApiDiagnosticV1Schema,
     PluginUiHostApiOpenExternalLinkRequestV1Schema,
+    PluginUiHostApiWriteClipboardImageRequestV1Schema,
     PluginUiHostApiWriteClipboardRequestV1Schema,
     parsePluginUiOpenResourceRequestV1,
     type PluginUiOpenResourceAnchorV1,
@@ -36,7 +37,9 @@ import { resolvePublicPackAssetStoreReference } from '@/components/store/catalog
 import { entityHostedRectToWindow } from '@/components/ui/treeDragDrop/geometry/entityDragCoordinateSpace';
 import { t } from '@/text';
 import {
+    canCopyImageFromUi,
     getClipboardStringSafe,
+    setClipboardImageSafe,
     writeClipboardStringFromUi,
 } from '@/utils/ui/clipboard';
 
@@ -110,7 +113,7 @@ export function createPluginSurfaceLocalHostHandlers(
     input: LocalHostHandlerInput,
 ): Pick<
     PluginSurfaceHostApiHandlers,
-    'deviceState' | 'diagnostic' | 'readClipboard' | 'writeClipboard' | 'openExternalLink' | 'openResource' | 'openAssignmentStart'
+    'deviceState' | 'diagnostic' | 'readClipboard' | 'writeClipboard' | 'writeClipboardImage' | 'openExternalLink' | 'openResource' | 'openAssignmentStart'
 > {
     return Object.freeze({
         ...(input.surfaceContext.placement === 'appSurface' && input.accountLifetime ? {
@@ -358,6 +361,16 @@ export function createPluginSurfaceLocalHostHandlers(
             });
             return copied.ok ? null : failure;
         },
+        ...(canCopyImageFromUi() ? { writeClipboardImage: async (
+            request: PluginUiHostApiRequestEnvelopeV1,
+            options?: PluginSurfaceHostApiRequestOptions,
+        ): Promise<PluginUiJsonValueV1> => {
+            const parsed = PluginUiHostApiWriteClipboardImageRequestV1Schema.safeParse(request.payload);
+            if (!parsed.success) return invalidPayload('plugin_surface_clipboard_write_payload_invalid');
+            const refusal = preflight(input, options, 'plugin_surface_clipboard_write_cancelled');
+            if (refusal) return refusal;
+            return await setClipboardImageSafe(parsed.data.pngBase64) ? null : unavailable('plugin_surface_clipboard_unavailable');
+        } } : {}),
         openExternalLink: async (
             request: PluginUiHostApiRequestEnvelopeV1,
             options?: PluginSurfaceHostApiRequestOptions,

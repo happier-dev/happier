@@ -22,6 +22,8 @@ const stageMargin = 19;
 const overlaySelector = '[data-testid="plugin-overlays"]';
 const viewerTabStops = `${stageSelector}, ${stageSelector} textarea, [data-testid="pptx-slide-mirror"]`;
 const emuPerCssPixel = 9525;
+/** A copied picture is drawn sharper than the slide on the screen. */
+const drawingScale = 3;
 
 function screenLook(look: OfficeTextLook, rect: OfficeRect, zoom: number): OfficeTextLook {
     const scale = (value: number | undefined) => value === undefined ? undefined : value * zoom;
@@ -41,6 +43,7 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
     let thumbnail: OfficeParts['thumbnail'];
     /** Names the typeface the slide is drawn with where the wanted one is missing, for the field that stands on it. */
     let standIn = (family: string, _bold: boolean, _italic: boolean) => family;
+    let drawing: OfficeParts['drawing'];
     let current = 0;
     let selected: string | undefined;
     let selection: OfficeSelection | null = null;
@@ -193,7 +196,7 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
     }
 
     function publishParts() {
-        const parts: OfficeParts = { labels, current, shape, thumbnail };
+        const parts: OfficeParts = { labels, current, shape, thumbnail, drawing };
         for (const listener of partListeners) listener(parts);
     }
 
@@ -292,6 +295,63 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
                             const handle = await instance.handleAsync();
                             const png = await handle.renderPng({ slide: index }, { scale: pixels / width, signal: opening });
                             return new Blob([new Uint8Array(png)], { type: 'image/png' });
+                        };
+                        drawing = async place => {
+                            opening.throwIfAborted();
+                            if (place.format !== 'pptx') throw new PluginError({ code: 'office_place_unavailable' });
+                            const handle = await instance.handleAsync();
+                            // The slide of the place, also when another one shows by now.
+                            const slide = await handle.layoutSlide(place.slide);
+                            const picture = slide.primitives.find(primitive => primitive.kind === 'image' && primitive.shapeId === place.shapeId);
+                            if (picture?.kind !== 'image' || !picture.assetId) throw new PluginError({ code: 'office_place_unavailable' });
+                            const { decodePresentationImage, paintSlide } = await import('@betteroffice/pptx');
+                            // The engine draws a slide that holds only this picture and is as large as it, turned, with the outline and
+                            // shadow around it. So nothing under or over it comes along, and a part outside the real slide isn't lost.
+                            const turn = (picture.transform?.rotationDeg ?? 0) * Math.PI / 180;
+                            const [across, down] = [Math.abs(Math.cos(turn)), Math.abs(Math.sin(turn))];
+                            const { shadow } = picture;
+                            // The engine centres an outline on the edge, and blurs a shadow by half its radius three times over.
+                            const edge = Math.max(0, picture.stroke?.width ?? 0, ...shadow?.paths?.map(path => path.stroke?.width ?? 0) ?? []);
+                            const soft = (shadow?.blur ?? 0) * 1.5;
+                            const [scaleX, scaleY] = [shadow?.scaleX ?? 1, shadow?.scaleY ?? 1];
+                            const reach = (start: number, size: number, turned: number, scale: number, offset = 0) => {
+                                const [low, high] = [start + (size - turned) / 2, start + (size + turned) / 2];
+                                return shadow ? [Math.min(low, low * scale + offset - soft), Math.max(high, high * scale + offset + soft)] : [low, high];
+                            };
+                            const [boxWidth, boxHeight] = [picture.w + edge, picture.h + edge];
+                            const [left, right] = reach(picture.x, picture.w, boxWidth * across + boxHeight * down, scaleX, shadow?.dx);
+                            const [top, bottom] = reach(picture.y, picture.h, boxWidth * down + boxHeight * across, scaleY, shadow?.dy);
+                            const [width, height] = [right - left, bottom - top];
+                            const moved = <T extends { x: number; y: number }>(box: T): T => ({ ...box, x: box.x - left, y: box.y - top });
+                            const alone = { ...moved(picture), ...(picture.destination ? { destination: moved(picture.destination) } : {}),
+                                // A shadow that is larger or smaller than its picture is scaled from the slide's corner, which has moved.
+                                ...(shadow ? { shadow: { ...shadow, dx: (shadow.dx ?? 0) + left * (scaleX - 1), dy: (shadow.dy ?? 0) + top * (scaleY - 1) } } : {}) };
+                            const canvas = container.ownerDocument.createElement('canvas');
+                            canvas.width = Math.max(1, Math.round(width * drawingScale));
+                            canvas.height = Math.max(1, Math.round(height * drawingScale));
+                            const context = canvas.getContext('2d');
+                            if (!context) throw new PluginError({ code: 'office_place_unavailable' });
+                            let read = true;
+                            await paintSlide(context, { ...slide, width, height, background: undefined, primitives: [alone] }, drawingScale, 1, {
+                                resolveImage: async asset => {
+                                    const decode = (bytes: Uint8Array) => decodePresentationImage(bytes, 'office_place_unavailable');
+                                    try {
+                                        return await decode(await handle.mediaBytes(asset)).catch(async error => {
+                                            // A Windows drawing (WMF, EMF) is no browser picture; the engine gives it as SVG.
+                                            const drawn = await handle.metafileSvg(asset);
+                                            if (!drawn) throw error;
+                                            return decode(drawn);
+                                        });
+                                    } catch {
+                                        read = false;
+                                        return null;
+                                    }
+                                },
+                            });
+                            opening.throwIfAborted();
+                            if (!read) throw new PluginError({ code: 'office_place_unavailable' });
+                            return new Promise<Blob>((resolve, reject) => canvas.toBlob(blob => blob ? resolve(blob)
+                                : reject(new PluginError({ code: 'office_place_unavailable' })), 'image/png'));
                         };
                         const canvas = element.querySelector<HTMLCanvasElement>(`${stageSelector} canvas`);
                         if (canvas) canvas.style.touchAction = 'auto';

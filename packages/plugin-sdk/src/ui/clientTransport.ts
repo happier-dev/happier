@@ -529,6 +529,9 @@ export async function createPluginUiHostApiClientFromTransport(
                 requestOptions?.signal,
             ))
         ),
+        ...(advertises('writeClipboardImage') ? { writeClipboardImage: async (pngBase64: string, requestOptions?: PluginCancellationOptions) => {
+            await request('writeClipboardImage', { pngBase64 }, requestOptions?.signal);
+        } } : {}),
         ...(advertises('saveOpenableContent') ? { saveOpenableContent } : {}),
         ...(advertises('attachOpenableContentToSession') ? { attachOpenableContentToSession } : {}),
         watchOpenableContent: async (ref, listener, options) => {
