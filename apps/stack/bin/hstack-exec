@@ -817,6 +817,8 @@ run_there() {
   stopped=$id/direct-tests/stopped-at-8GB known=''
   size=large brief=''; [ -z "$base" ] || size=small
   case "$folder $*" in
+    # 193 builds and type checks of the protocol package took 5.9 GB at most in two days, and those of a plugin less.
+    "$folder pnpm --dir packages/protocol run build"*|"$folder pnpm --dir packages/protocol run typecheck"*|"$folder pnpm --dir packages/plugins/"*" run typecheck"*|"$folder pnpm --dir packages/plugin-sdk run check:action-type-map"*) size=small large='' ;;
     # Take 5 GB at most, whatever files they name.
     "$folder node apps/cli/scripts/typesOfFiles.mjs "*|"$folder pnpm exec oxlint "*|"$folder node_modules/.bin/oxlint "*) size=small large='' ;;
     *.test.[cmjt]*|*.spec.[cmjt]*)

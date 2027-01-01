@@ -566,6 +566,12 @@ test('a run that names its test files does not wait for a large one', { skip }, 
   }
   const all = run('--target=w', '--', 'sh', '-c', 'pwd; : pnpm run tsc -p packages/tests/tsconfig.json');
   assert.match(all.stdout, /\/runs\/large-\d(?:\.own)?\n/, all.stderr);
+  // Asked for a large one by habit, they waited behind what needs it.
+  write('packages/protocol/package.json', JSON.stringify({ scripts: { build: 'pwd', 'typecheck:local': 'pwd' } }));
+  for (const script of ['build', 'typecheck:local']) {
+    const own = run('--target=w', '--large', '--', 'pnpm', '--dir', 'packages/protocol', 'run', script);
+    assert.match(own.stdout, /\/runs\/small-1(?:\.own)?\//, own.stderr);
+  }
   // A journey starts a Server, a daemon and an Agent.
   const journey = run('--target=w', '--base=HEAD', '--', 'node', '-p', 'process.cwd()', 'suites/a.slow.e2e.test.ts');
   assert.match(journey.stdout, /\/runs\/large-1(?:\.own)?\n/, journey.stderr);
