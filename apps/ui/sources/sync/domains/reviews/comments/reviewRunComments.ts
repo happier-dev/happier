@@ -162,9 +162,12 @@ function publish(entry: Entry, next: ReviewRunCommentsSnapshot): void {
 function reconcileComment(held: ReviewCommentV1, returned: ReviewCommentV1): ReviewCommentV1 {
     const current = held.serverRevision > returned.serverRevision ? held : returned;
     const other = current === held ? returned : held;
+    // A decision's answer doesn't say whether this Account posted the version; only an edited body needs posting again.
+    const known = other.published && !current.published && other.bodyVersion === current.bodyVersion
+        ? { ...current, published: true as const } : current;
     // These are complete, append-only snapshots, independent of the body and decision revision.
-    if ((other.appearances?.length ?? 0) <= (current.appearances?.length ?? 0)) return current;
-    return { ...current, appearances: other.appearances };
+    if ((other.appearances?.length ?? 0) <= (known.appearances?.length ?? 0)) return known;
+    return { ...known, appearances: other.appearances };
 }
 
 /** Reconciles confirmed comment content and appearances across loaded runs. */

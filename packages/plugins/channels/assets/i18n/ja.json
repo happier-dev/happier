@@ -798,6 +798,7 @@
   "plugins.channels.surface.bindingCreatePairingSender": "送信者",
   "plugins.channels.surface.bindingCreatePairingSentIn": "送信場所",
   "plugins.channels.surface.bindingCreatePairingSentInPrivate": "非公開メッセージ",
+  "plugins.channels.prWatch.approval.mode": "PR が変わったとき",
   "plugins.channels.prWatch.mode.address": "対応",
   "plugins.channels.prWatch.mode.addressDescription": "エージェントが修正し、プッシュと返信はあなたが承認します。",
   "plugins.channels.prWatch.mode.analyse": "分析",

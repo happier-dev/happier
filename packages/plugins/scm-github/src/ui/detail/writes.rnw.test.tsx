@@ -1808,6 +1808,7 @@ describe('the mounted GitHub write controls', () => {
         },
         routingToken: 'octo-org/example-app',
         headRevision: OBSERVED_HEAD,
+        baseBranch: 'main',
         mergeMethod: 'squash',
         stripAgentCoAuthorTrailers: false,
       },

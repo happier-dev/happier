@@ -465,10 +465,10 @@ it('opens one Fix picker for two presses and releases it on dismissal', async ()
         });
         await waitForHomeGovernance(() => expect(screen.findHostByTestId(fixNewSession)).not.toBeNull());
         expect(show).toHaveBeenCalledTimes(1);
-        expect(fix()?.loading).toBe(true);
+        expect(fix()).toMatchObject({ title: t('session.planOutput.sending'), disabled: true });
         await act(async () => show.mock.calls[0]?.[0].onRequestClose?.());
         await waitForHomeGovernance(() => expect(screen.findHostByTestId(fixNewSession)).toBeNull());
-        expect(fix()?.loading).toBe(false);
+        expect(fix()).toMatchObject({ title: t('runPage.review.implementFixes', { count: 2 }), disabled: false });
         await act(async () => screen.pressByTestId(fixPrimary));
         await waitForHomeGovernance(() => expect(screen.findHostByTestId(fixNewSession)).not.toBeNull());
         expect(show).toHaveBeenCalledTimes(2);

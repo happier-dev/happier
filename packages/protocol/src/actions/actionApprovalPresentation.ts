@@ -2400,6 +2400,7 @@ export function projectTargetActionApprovalOperandRows(
       ...(reference ? { reference } : {}), ...(entries ? { entries } : {}), ...(segments.at(-1) !== 'v' && isTechnicalApprovalKey(segments.at(-1)) ? { technical: true as const } : {}),
       // A declared operand set to nothing takes that value away.
       ...(choice == null && label === undefined && value === null && !empty ? { valueFormat: 'clear' as const }
+        : choice == null && typeof value === 'boolean' ? { valueFormat: 'boolean' as const }
         : choice == null && isApprovalTimestamp(field.path.split('.').at(-1), value) ? { valueFormat: 'timestamp' as const } : {}),
     }];
   });

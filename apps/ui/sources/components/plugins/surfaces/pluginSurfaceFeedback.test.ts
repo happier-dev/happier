@@ -854,6 +854,7 @@ describe('mounted plugin surface feedback and confirmation (§3.4, UI-T21)', () 
             instance: createTriageSourceV1Fixture().configuredInstance,
             localRef: { kindId: 'pull-request', collisionScope: 'github:4210', entryId: '1284' },
             routingToken: 'example/project', headRevision: 'a'.repeat(40), mergeMethod: 'squash',
+            baseBranch: 'release/2', stripAgentCoAuthorTrailers: true,
         };
         const first = GithubPullRequestMergeInputV1Schema.parse({ ...base, intent: 'withoutWaiting', skippedRequirements: [
             { kind: 'check', id: 'ci-linux', label: 'CI / Linux' },
@@ -867,7 +868,7 @@ describe('mounted plugin surface feedback and confirmation (§3.4, UI-T21)', () 
         try {
             let previous: ReturnType<typeof modalHarness.readConfig> | undefined;
             for (const [input, accepted, included, excluded] of [
-                [first, false, ['example/project', '1284', 'a'.repeat(40), 'squash', 'CI / Linux', 'Required review'], ['CI / Windows']],
+                [first, false, ['example/project', '1284', 'a'.repeat(40), 'squash', 'Base branch: release/2', 'Remove agent co-author credits: Yes', 'CI / Linux', 'Required review'], ['CI / Windows']],
                 [second, true, ['example/other', '2048', 'b'.repeat(40), 'rebase', 'CI / Windows'], ['CI / Linux', 'Required review']],
                 [normal, false, ['example/project', '1284', 'a'.repeat(40), 'squash'], ['CI / Linux', 'CI / Windows', 'Required review']],
             ] as const) {
@@ -1046,13 +1047,13 @@ describe('mounted plugin surface feedback and confirmation (§3.4, UI-T21)', () 
                 expect(execute).toHaveBeenCalledTimes(accepted ? 1 : 0);
                 for (const value of [input.reviewed.repository.deployment, input.reviewed.repository.repository, input.releaseId,
                     input.reviewed.tagName, input.reviewed.targetCommitish, input.reviewed.name!, input.reviewed.body!,
-                    `Prerelease: ${input.reviewed.prerelease}`, `Latest choice: ${input.makeLatest}`,
+                    `Prerelease: ${input.reviewed.prerelease ? 'Yes' : 'No'}`, `Latest choice: ${input.makeLatest}`,
                     `Repository visibility: ${input.reviewed.repositoryVisibility}`, input.reviewed.assets.rows[0]!.assetId,
                     input.reviewed.assets.rows[0]!.name, String(input.reviewed.assets.rows[0]!.size)]) {
                     expect(description).toContain(value);
                 }
                 if (input.reviewed.immutable === undefined) expect(description).not.toContain('Immutable policy:');
-                else expect(description).toContain('Immutable policy: true');
+                else expect(description).toContain('Immutable policy: Yes');
                 const other = inputs[index === 0 ? 1 : 0]!;
                 for (const value of [other.reviewed.repository.repository, other.reviewed.tagName, other.reviewed.body!,
                     other.reviewed.assets.rows[0]!.name]) expect(description).not.toContain(value);

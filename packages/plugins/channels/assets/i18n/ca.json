@@ -798,6 +798,7 @@
   "plugins.channels.surface.bindingCreatePairingSender": "Enviat per",
   "plugins.channels.surface.bindingCreatePairingSentIn": "Enviat a",
   "plugins.channels.surface.bindingCreatePairingSentInPrivate": "Un missatge privat",
+  "plugins.channels.prWatch.approval.mode": "Quan canvia la PR",
   "plugins.channels.prWatch.mode.address": "Resol",
   "plugins.channels.prWatch.mode.addressDescription": "L’agent corregeix; tu aproves els push i les respostes.",
   "plugins.channels.prWatch.mode.analyse": "Analitza",

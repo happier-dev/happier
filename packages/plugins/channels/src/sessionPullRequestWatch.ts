@@ -262,6 +262,11 @@ export async function manageSessionPullRequestWatchForInvocation(input: JsonValu
     if (binding.target.kind !== 'session' || binding.target.sessionId !== sessionId || !binding.target.pullRequestLink || binding.deletionState !== 'none') {
         throw new PluginError({ code: 'channels_pr_watch_scope_mismatch', message: 'The binding does not own this Session pull request.' });
     }
+    // What a person approved by name must be what this binding changes.
+    const linked = binding.target.pullRequestLink;
+    if (request.pullRequest && (request.pullRequest.repository !== linked.repository || request.pullRequest.number !== linked.number)) {
+        throw new PluginError({ code: 'channels_pr_watch_scope_mismatch', message: 'The binding does not own the named pull request.' });
+    }
     const terminal = binding.endpoint.kind === 'githubPullRequest' && (binding.endpoint.pullRequestState?.state === 'merged' || binding.endpoint.pullRequestState?.state === 'closed');
     if (request.kind === 'retryFix') {
         const policy = readSessionPullRequestWatchPolicy(binding);

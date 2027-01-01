@@ -1176,6 +1176,7 @@
   "plugins.triage.prGlance.watch.fixing": "{agent} 正在修复此 PR",
   "plugins.triage.prGlance.watch.fixingRound": "{agent} 正在修复 · 第 {round}/{limit} 轮",
   "plugins.triage.prGlance.watch.exhausted": "{count} 轮修复后已停止",
+  "plugins.triage.prGlance.watch.exhaustedOne": "1 轮修复后已停止",
   "plugins.triage.prGlance.watch.paused": "已暂停",
   "plugins.triage.prGlance.watch.pausedMachine": "已暂停 · {machine} 离线",
   "plugins.triage.prGlance.watch.stopped": "已停止关注",

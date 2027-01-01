@@ -798,6 +798,7 @@
   "plugins.channels.surface.bindingCreatePairingSender": "Enviado por",
   "plugins.channels.surface.bindingCreatePairingSentIn": "Enviado en",
   "plugins.channels.surface.bindingCreatePairingSentInPrivate": "Un mensaje privado",
+  "plugins.channels.prWatch.approval.mode": "Cuando cambia la PR",
   "plugins.channels.prWatch.mode.address": "Resolver",
   "plugins.channels.prWatch.mode.addressDescription": "El agente corrige; tú apruebas los push y las respuestas.",
   "plugins.channels.prWatch.mode.analyse": "Analizar",

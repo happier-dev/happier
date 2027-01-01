@@ -1,6 +1,6 @@
 import * as React from 'react';
 import type { PluginCancellationOptions } from '@happier-dev/plugin-sdk';
-import { usePluginTranslation, type ComposerRefV1 } from '@happier-dev/plugin-ui';
+import { usePluginHostApi, usePluginTranslation, type ComposerRefV1 } from '@happier-dev/plugin-ui';
 import type {
     TriageEvidenceDisclosureOutcomeV1,
     TriageEvidenceDisclosureResolverV1,
@@ -39,6 +39,7 @@ export function useTriageTierBEvidenceInsertion(
     originComposer: ComposerRefV1 | null,
 ): TriageEvidenceDisclosureV1 {
     const text = usePluginTranslation();
+    const host = usePluginHostApi();
     const handle = useTriageBoundComposer(originComposer);
     const generation = React.useRef(0);
     const active = React.useRef<AbortController | null>(null);
@@ -57,10 +58,12 @@ export function useTriageTierBEvidenceInsertion(
         options?: PluginCancellationOptions,
     ): Promise<TriageEvidenceDisclosureOutcomeV1> => {
         if (options?.signal?.aborted) return INERT;
-        const refuse = (refusal: TriageMutationRefusalV1): TriageEvidenceDisclosureOutcomeV1 => ({
-            kind: 'refused',
-            reason: describeTriageMutationRefusal(text, refusal),
-        });
+        const refuse = (refusal: TriageMutationRefusalV1): TriageEvidenceDisclosureOutcomeV1 => {
+            const reason = describeTriageMutationRefusal(text, refusal);
+            // The sources only mark the evidence as not added; say why where the person pressed.
+            void host.notify(reason, { severity: 'warning' }).catch(() => undefined);
+            return { kind: 'refused', reason };
+        };
         if (handle === null) return refuse({ code: 'composerUnavailable' });
 
         active.current?.abort();
@@ -95,7 +98,7 @@ export function useTriageTierBEvidenceInsertion(
             options?.signal?.removeEventListener('abort', abort);
             if (active.current === controller) active.current = null;
         }
-    }, [handle, text]);
+    }, [handle, host, text]);
 
     return React.useMemo(() => Object.freeze({
         available: handle !== null,

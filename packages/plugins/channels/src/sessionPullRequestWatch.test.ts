@@ -10,6 +10,8 @@ import { computeCanonicalDomainSeparatedDigest, PluginError, type JsonValue, typ
 import { createPluginTestkit, createPluginUiTestkit, createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
 import { createActionExecutorWithEmptyAutomationPort } from '../../../protocol/src/actions/executor/actionAutomationAdmission.testkit.js';
 import { PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1 } from '@happier-dev/plugin-sdk/collections';
+import { describeApprovalRequestFields } from '../../../protocol/src/actions/actionApprovalPresentation.js';
+import { PluginActionConfirmationV2Schema } from '../../../protocol/src/plugins/actions/v2.js';
 import { NormalizedPluginAccountCollectionContractV1Schema, preparePluginAccountCollectionContractV1 } from '../../../protocol/src/plugins/data/collectionsV1.js';
 import { SessionPullRequestWatchListResultV1Schema } from '@happier-dev/channels-protocol/v1';
 import { CHANNELS_PLUGIN } from './manifest.js';
@@ -610,6 +612,21 @@ describe('portable Account PR Watch Action', () => {
                 ['machines.roles.set', { machineId: 'machine-example', expectedPolicy: policy, expectedMetadataVersion: 7,
                     policy: { active: ['sessions', 'intake'] } }],
             ]);
+        } finally { await kit.dispose(); }
+    });
+    it('asks about a watch by its pull request and the changed choices, and changes only that pull request', async () => {
+        const { state, kit, invoke } = await configuredFixFixture();
+        try {
+            const input = { kind: 'configure', sessionId: 'session-a', bindingId: 'pr-1', expectedRevision: (await state.get('pr-1'))!.revision,
+                pullRequest: { repository: 'acme/widgets', number: 12 }, policy: { mode: 'autoFix', fixAttemptLimit: 2, archiveAfterMerge: true } };
+            const action = CHANNELS_PLUGIN.manifest.contributes.actions!.find(entry => entry.id === 'session-pull-request-watch-v1')!;
+            const { rows } = describeApprovalRequestFields({ kind: 'plugin_target_action', input,
+                inputFields: PluginActionConfirmationV2Schema.parse(action.confirmation).inputFields ?? [], secretInputPaths: [] });
+            const read = rows.flatMap(row => row.kind === 'value' && !row.technical ? [row.value] : []);
+            expect(read).toEqual(['acme/widgets', '12', 'Auto-fix', '2', expect.any(String)]);
+            await expect(invoke({ ...input, pullRequest: { repository: 'acme/widgets', number: 13 } }, 'agent'))
+                .rejects.toMatchObject({ code: 'channels_pr_watch_scope_mismatch' });
+            expect(await invoke(input, 'agent')).toMatchObject({ kind: 'updated', bindingId: 'pr-1' });
         } finally { await kit.dispose(); }
     });
     it('keeps the choice about strangers\' text until the person makes another one', async () => {

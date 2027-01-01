@@ -80,6 +80,7 @@ async function linkFromBranchHint(defaultMode: string, options: Readonly<{
   watchRefusal?: PluginError;
   pendingApproval?: ReturnType<typeof createSurfaceContextFixture>['pendingApproval'];
   latestUpdate?: TriageSessionPullRequestBindingV1['latestUpdate'];
+  attachReply?: Promise<void>;
 }> = {}) {
   let linked = false;
   const calls: { action: unknown; input: unknown }[] = [];
@@ -115,7 +116,7 @@ async function linkFromBranchHint(defaultMode: string, options: Readonly<{
         ),
       }),
       watchResource: () => ({ digest: `sha256:${'a'.repeat(64)}` }),
-      executeAction: ({ action, input }) => {
+      executeAction: async ({ action, input }) => {
         calls.push({ action, input });
         if (action === 'plugins.settings.list') {
           if (options.settingsRefusal !== undefined) throw options.settingsRefusal;
@@ -152,6 +153,7 @@ async function linkFromBranchHint(defaultMode: string, options: Readonly<{
         if (typeof action === 'string')
           throw new Error(`Unavailable in this fixture: ${action}`);
         if ((input as { kind?: string }).kind === 'attach') {
+          await options.attachReply;
           linked = true;
           return { kind: 'attached', bindingId: 'binding-1' };
         }
@@ -178,6 +180,15 @@ async function linkFromBranchHint(defaultMode: string, options: Readonly<{
   });
   return { fixture, calls, navigation };
 }
+
+it('says Saving until the pull request is linked', async () => {
+  let finish!: () => void;
+  const { fixture } = await linkFromBranchHint('off', { attachReply: new Promise<void>(resolve => { finish = resolve; }) });
+  await expect(fixture.getByText('Saving…')).resolves.toBeDefined();
+  await act(async () => { finish(); });
+  await act(async () => { await Promise.resolve(); });
+  await expect(fixture.queryByText('Saving…')).resolves.toBeUndefined();
+});
 
 describe('Git pane PR card', () => {
   it('opens the admitted source recovery through the shared glance without changing the link or source', async () => {

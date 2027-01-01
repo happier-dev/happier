@@ -44,15 +44,17 @@ function deferredCandidate(): Readonly<{
 
 async function mountInsertion(initialDraft = {
     text: 'Investigate ', selection: { start: 12, end: 12 },
-}): Promise<Readonly<{
+}, closed = false): Promise<Readonly<{
     fixture: PluginUiTestkit;
     applyCalls: readonly ApplyCall[];
     readRefs: readonly unknown[];
+    notices: readonly unknown[];
     insertion: () => Insertion;
     unmountConsumer: () => Promise<void>;
 }>> {
     const applyCalls: ApplyCall[] = [];
     const readRefs: unknown[] = [];
+    const notices: unknown[] = [];
     let currentInsertion: Insertion | null = null;
     let setVisible: ((visible: boolean) => void) | null = null;
 
@@ -78,6 +80,7 @@ async function mountInsertion(initialDraft = {
             handlers: {
                 readComposer: ({ ref }: Readonly<{ ref: unknown }>) => {
                     readRefs.push(ref);
+                    if (closed) return { status: 'unavailable', reason: 'scopeClosed' } as never;
                     return {
                         status: 'ready',
                         snapshot: {
@@ -103,6 +106,7 @@ async function mountInsertion(initialDraft = {
                     applyCalls.push({ ref, transaction });
                     return { status: 'applied', revision: 10 } as never;
                 },
+                notify: (notice: unknown) => { notices.push(notice); },
             },
         }) as PluginUiTestkit;
     });
@@ -114,6 +118,7 @@ async function mountInsertion(initialDraft = {
         fixture,
         applyCalls,
         readRefs,
+        notices,
         insertion: () => {
             if (currentInsertion === null) throw new Error('Insertion hook did not mount.');
             return currentInsertion;
@@ -159,6 +164,16 @@ describe('useTriageTierBEvidenceInsertion', () => {
                 },
             ],
         });
+    });
+
+    it('says why nothing was added when its message box is gone', async () => {
+        const mountedInsertion = await mountInsertion(undefined, true);
+        const reason = 'The message box was closed. Reopen it and try again.';
+        await act(async () => {
+            expect(await mountedInsertion.insertion().disclose(async () => CANDIDATE)).toEqual({ kind: 'refused', reason });
+        });
+        expect(mountedInsertion.notices).toEqual([expect.objectContaining({ message: reason, severity: 'warning' })]);
+        expect(mountedInsertion.applyCalls).toEqual([]);
     });
 
     it.each([

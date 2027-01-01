@@ -1582,8 +1582,8 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   const documentAction = documentHref && round?.subject ? { title: t('documentReview.see', { version: round.subject.bodyVersion }), testID: 'review-detail:document',
     onPress: () => router.push(documentHref as never) } : null;
   const offerImplementation = (eligible: ImplementableFindings) => eligible.length > 0 ? {
-    title: t('runPage.review.implementFixes', { count: eligible.length }), testID: 'review-detail:implement-primary',
-    disabled: findings.implement.destinationDisabled, loading: findings.implement.busy,
+    title: findings.implement.busy ? t('session.planOutput.sending') : t('runPage.review.implementFixes', { count: eligible.length }),
+    testID: 'review-detail:implement-primary', disabled: findings.implement.destinationDisabled,
     onPress: async () => { await implementRows(eligible); },
   } satisfies PageHeaderPrimaryAction : null;
   const implementAction = !isDocumentReview && canEdit && !improveRunRead.running && improve !== 'limit' && !comments.cursor

@@ -237,10 +237,7 @@ export const BITBUCKET_ACCOUNT_ACTIONS = {
           key: 'plugins.bitbucket.ui.mutations.comment.resolve',
           fallback: 'Resolve',
         },
-        inputFields: [
-          ...bitbucketEntryReviewFields,
-          { path: 'commentId', title: { key: 'bundledPlugins.shared.comment', fallback: 'Comment' } },
-        ],
+        inputFields: [...bitbucketEntryReviewFields],
       },
       inputHints: triageEntryActionInputHintsV1('lastKnownLocator', {
         path: 'commentId', title: { key: 'plugins.scmBitbucket.text.reviewComment', fallback: 'Review comment' }, widget: 'text', required: true,
@@ -274,10 +271,7 @@ export const BITBUCKET_ACCOUNT_ACTIONS = {
           key: 'plugins.bitbucket.ui.mutations.comment.reopen',
           fallback: 'Reopen',
         },
-        inputFields: [
-          ...bitbucketEntryReviewFields,
-          { path: 'commentId', title: { key: 'bundledPlugins.shared.comment', fallback: 'Comment' } },
-        ],
+        inputFields: [...bitbucketEntryReviewFields],
       },
       inputHints: triageEntryActionInputHintsV1('lastKnownLocator', {
         path: 'commentId', title: { key: 'plugins.scmBitbucket.text.reviewComment', fallback: 'Review comment' }, widget: 'text', required: true,

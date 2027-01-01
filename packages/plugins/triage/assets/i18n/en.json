@@ -1177,6 +1177,7 @@
   "plugins.triage.prGlance.watch.fixing": "{agent} is fixing this PR",
   "plugins.triage.prGlance.watch.fixingRound": "{agent} is fixing · round {round} of {limit}",
   "plugins.triage.prGlance.watch.exhausted": "Stopped after {count} fix rounds",
+  "plugins.triage.prGlance.watch.exhaustedOne": "Stopped after 1 fix round",
   "plugins.triage.prGlance.watch.paused": "Paused",
   "plugins.triage.prGlance.watch.pausedMachine": "Paused · {machine} is offline",
   "plugins.triage.prGlance.watch.stopped": "Watching stopped",

@@ -36,6 +36,11 @@ it('names the computer of a paused watch only while that computer is off', () =>
   expect(watchLineText(english, paused, null).value).toBe('Paused');
   expect(watchLineText(english, paused, null, 'MacBook Pro').value).toBe('Paused · MacBook Pro is offline');
 });
+it('counts one fix round as one', () => {
+  const stopped = { kind: 'exhausted', mode: 'autoFix', rounds: 1 } as const;
+  expect(watchLineText(english, stopped, null).value).toBe('Stopped after 1 fix round');
+  expect(watchLineText(english, { ...stopped, rounds: 3 }, null).value).toBe('Stopped after 3 fix rounds');
+});
 const failing = {
   state: 'complete',
   passed: 2,

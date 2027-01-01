@@ -208,6 +208,8 @@ const mergeInputShape = {
    */
   headRevision: RevisionSchema,
   mergeMethod: GithubMergeMethodV1Schema,
+  /** The base branch the question named; a pull request that now targets another one is not merged. */
+  baseBranch: defineProtocolString({ minLength: 1 }).optional(),
   commitTitle: CommitTitleSchema.optional(),
   commitMessage: CommitMessageSchema.optional(),
   stripAgentCoAuthorTrailers: defineProtocolUnion([defineProtocolLiteral(true), defineProtocolLiteral(false)]).optional(),

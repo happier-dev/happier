@@ -798,6 +798,7 @@
   "plugins.channels.surface.bindingCreatePairingSender": "发送者",
   "plugins.channels.surface.bindingCreatePairingSentIn": "发送位置",
   "plugins.channels.surface.bindingCreatePairingSentInPrivate": "私信",
+  "plugins.channels.prWatch.approval.mode": "PR 变化时",
   "plugins.channels.prWatch.mode.address": "处理",
   "plugins.channels.prWatch.mode.addressDescription": "代理修复；推送和回复由你批准。",
   "plugins.channels.prWatch.mode.analyse": "分析",

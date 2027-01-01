@@ -113,6 +113,27 @@ describe('review run comments (one cache, bound to its Home and Account)', () =>
         } finally { finish(); await write; release(); }
     });
 
+    it('keeps a finding posted when the answer to a decision does not say so, until its words change', async () => {
+        const root = comment('account-b');
+        const stored = storePlainReviewCommentFixture(root);
+        const execute = createReviewCommentsHttpActionExecutor({
+            resolveEventStorageContext: async () => ({ accountId: 'account-b', mode: 'plain', writePolicy: admitAccountWritePolicy({ mode: 'plain' }) }),
+            request: async (path) => path.endsWith('/transition')
+                ? Response.json({ comment: comment('account-b', { state: 'open', reviewTriageStatus: 'accept', serverRevision: 4 }) })
+                : Response.json({ items: [{ ...stored, structural: { ...stored.structural, published: true } }], cursor: null }),
+        });
+        const target = { scope: { serverId: 'posted-home', accountId: 'account-b' }, sessionId: 'sess_1', runId: 'run_1' };
+        const release = subscribeReviewRunComments(target, () => {});
+        try {
+            await loadReviewRunComments({ ...target, execute });
+            expect(readReviewRunComments(target).comments[0]?.published).toBe(true);
+            await decideReviewRunFinding({ ...target, execute, commentId: root.id, decision: 'accept' });
+            expect(readReviewRunComments(target).comments[0]).toMatchObject({ serverRevision: 4, published: true });
+            recordReviewCommentWrites([comment('account-b', { serverRevision: 5, bodyVersion: root.bodyVersion + 1 })], target.scope);
+            expect(readReviewRunComments(target).comments[0]?.published).toBeUndefined();
+        } finally { release(); }
+    });
+
     it('publishes bulk pending once per window and starts independent transition groups together', async () => {
         const roots = [comment('account-b', { id: 'proposed', threadId: 'proposed' }),
             comment('account-b', { id: 'open', threadId: 'open', state: 'open' })];

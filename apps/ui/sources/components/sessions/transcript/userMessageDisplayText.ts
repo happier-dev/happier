@@ -4,11 +4,13 @@ import { readConversationTurnOriginV1FromMessageMeta } from '@happier-dev/protoc
 import { readSessionMessageProvenance } from '@happier-dev/protocol/sessions/messages/sessionMessageProvenanceV1';
 import type { SessionReactionWakeMetaV1 } from '@happier-dev/protocol/sessions/messages/sessionReactionWakeV1';
 import { readSessionHostOnboardingPresentationV1 } from '@happier-dev/protocol/sessions/creation/hostOnboardingPresentationV1';
+import { readSessionInputForgeEvidenceV1, readTextAfterForgeEvidenceV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
 import { scanInlineReferenceTokensV1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
 import { projectInlineReferenceLabelsV1 } from '@happier-dev/protocol/sessions/messages/sessionInputReferenceProjectionV1';
 import { t } from '@/text';
 import { resolveAccountActorPresentation, resolveUnknownAccountActorName } from '@/sync/domains/account/accountActorPresentation';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { forgeEvidenceSourceKindLabel } from './forgeEvidence/forgeEvidenceSourceKind';
 import { parseHappierMetaEnvelope, readTranscriptAttachmentsMeta } from './structured/happierMetaEnvelope';
 import {
     resolveInlineMessageReference,
@@ -76,6 +78,17 @@ export function formatManagerNoticeDisplayText(notice: HostManagerNotice): strin
 }
 
 /**
+ * A Channels input keeps the evidence frame it was rendered with in its text. After a pull request update only the
+ * Agent's instructions follow, so the person reads what the evidence card is headed with; after anything else, their words.
+ */
+function withoutForgeEvidenceFrame(text: string, meta: unknown): string {
+    const rest = readTextAfterForgeEvidenceV1(text);
+    const source = rest === undefined ? undefined : readSessionInputForgeEvidenceV1(meta)?.items[0]?.source;
+    if (rest === undefined || !source) return text;
+    return source.kind === 'pullRequest' || rest.trim() === '' ? `${forgeEvidenceSourceKindLabel(source.kind)} · ${source.label}` : rest;
+}
+
+/**
  * A user message as a person reads it: Session titles, the transcript and every list. Failure
  * presentation stays out of here, because the store reads titles and that wording reads the store.
  */
@@ -113,6 +126,7 @@ export function prepareUserTextMessageBody(
     else if (options.hasAttachmentBlockToStrip ?? readTranscriptAttachmentsMeta(message.meta) !== null) {
         text = stripLegacyAttachmentsBlock(message.text);
     } else text = message.text;
+    if (text !== null) text = withoutForgeEvidenceFrame(text, message.meta);
     if (text !== null && (!options.preserveInlineReferences || readChangedPlanWords(text) !== null)) {
         text = readableMessageText(text, message.meta);
     }

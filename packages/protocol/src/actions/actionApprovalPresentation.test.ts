@@ -578,6 +578,9 @@ describe('approval field presentation', () => {
   });
 
   it('reads several structured values of one operand by their members, not as raw data', () => {
+    expect(describeApprovalRequestFields({ kind: 'plugin_target_action', secretInputPaths: [],
+      inputFields: [{ path: 'archiveAfterMerge', title: 'Archive' }], input: { archiveAfterMerge: true } }).rows)
+      .toContainEqual(expect.objectContaining({ title: 'Archive', value: 'true', valueFormat: 'boolean' }));
     const inputFields = [{ path: 'targets.[].parts', title: 'Posts' }, { path: 'targets.[].note', title: 'Note' }];
     const rows = describeApprovalRequestFields({ kind: 'plugin_target_action', secretInputPaths: [], inputFields, input: { targets: [
       { parts: [{ text: 'First post' }], note: 'one' }, { parts: [{ text: 'Second post' }], note: 'two' },

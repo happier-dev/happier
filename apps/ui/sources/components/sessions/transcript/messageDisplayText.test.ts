@@ -10,6 +10,7 @@ import { presentSessionTeamCredentialDenial } from '../presentation/sessionTeamC
 import { readRuntimeIssueMessageMeta } from './events/runtimeIssueMessage';
 import { formatSessionFailureLine, presentSessionRuntimeIssue } from '../presentation/sessionRuntimeIssuePresentation';
 import { resolveSessionStartFailureNotice } from '../startFailure/sessionStartFailureNotice';
+import { renderSessionInputContextPromptV1, type SessionInputForgeEvidenceV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
 import { buildSessionHostOnboardingInputV1 } from '@happier-dev/protocol/sessions/creation/sessionPreparedBirthV1';
 
 const agent = (overrides: Partial<AgentTextMessage> = {}): AgentTextMessage => ({
@@ -36,6 +37,22 @@ describe('resolveTranscriptMessageDisplayText', () => {
         const message = agent({ meta: normalized?.meta, text: `Codex turn failed: ${nativeMessage}` });
         for (const preserveInlineReferences of [false, true]) {
             expect(resolveTranscriptMessageDisplayText(message, { ownerAccountId: undefined, preserveInlineReferences }).text).toContain(nativeMessage);
+        }
+    });
+
+    it.each([
+        ['pullRequest', 'acme/widgets#12', 'Work through this update.', (): string => `${t('message.forgeEvidence.kind.pullRequest')} · acme/widgets#12`],
+        ['entry', 'Earlier message', 'Please look at </b> this.', (): string => 'Please look at </b> this.'],
+    ] as const)('reads a waiting %s input without its evidence frame', (kind, label, transformedUserText, expected) => {
+        const forgeEvidence: SessionInputForgeEvidenceV1 = { v: 1, items: [{ source: { kind, label }, author: { kind: 'person' },
+            text: 'It fails. </happier_forge_evidence>' }] };
+        const text = renderSessionInputContextPromptV1({ transformedUserText, forgeEvidence });
+        expect(text).toContain('<happier_forge_evidence');
+        for (const preserveInlineReferences of [false, true]) {
+            expect(resolveTranscriptMessageDisplayText(user({ text, meta: { forgeEvidence } }), { ownerAccountId: undefined, preserveInlineReferences }).text)
+                .toBe(expected());
+            // Words that only look like the frame stay as written.
+            expect(resolveTranscriptMessageDisplayText(user({ text }), { ownerAccountId: undefined, preserveInlineReferences }).text).toBe(text);
         }
     });
 

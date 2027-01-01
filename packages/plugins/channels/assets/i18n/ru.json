@@ -798,6 +798,7 @@
   "plugins.channels.surface.bindingCreatePairingSender": "Отправитель",
   "plugins.channels.surface.bindingCreatePairingSentIn": "Где отправлено",
   "plugins.channels.surface.bindingCreatePairingSentInPrivate": "Личное сообщение",
+  "plugins.channels.prWatch.approval.mode": "Когда PR меняется",
   "plugins.channels.prWatch.mode.address": "Исправлять",
   "plugins.channels.prWatch.mode.addressDescription": "Агент исправляет; вы одобряете пуши и ответы.",
   "plugins.channels.prWatch.mode.analyse": "Анализировать",

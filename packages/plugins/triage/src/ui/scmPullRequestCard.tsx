@@ -171,6 +171,8 @@ function ScmPullRequestCardBody(props: Readonly<{
               // A PR created from this pane is linked automatically: say so instead of calling it an unwatched hint.
               creationLink
                 ? text('plugins.triage.prCard.createdHere', 'Created from this session. Adding its status here…')
+                : link.kind === 'linking'
+                ? text('plugins.triage.tasks.write.saving', 'Saving…')
                 : sessionId === null
                 ? text(
                     'plugins.triage.prCard.hintNoSession',

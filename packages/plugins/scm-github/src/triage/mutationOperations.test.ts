@@ -1798,6 +1798,15 @@ describe('fresh merge requirement admission', () => {
     expect(writes(stub)).toHaveLength(0);
   });
 
+  it('does not merge into another base branch than the question named', async () => {
+    const moved = transportFor({ reads: [pullRequestBody()] });
+    expect(await mergeGithubPullRequestAction(mergeInput({ baseBranch: 'release/2' }), moved.context)).toMatchObject({ kind: 'refused', reason: 'state_changed' });
+    expect(writes(moved)).toHaveLength(0);
+    const named = transportFor({ reads: [pullRequestBody(), pullRequestBody({ merged: true, state: 'closed' })] });
+    expect(await mergeGithubPullRequestAction(mergeInput({ baseBranch: 'main' }), named.context)).toMatchObject({ kind: 'applied' });
+    expect(writes(named)).toHaveLength(1);
+  });
+
   it('refuses a known head advance without branch display labels before any merge PUT', async () => {
     const current = pullRequestBody();
     const stub = transportFor({ reads: [{ ...current,

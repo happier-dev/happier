@@ -1176,6 +1176,7 @@
   "plugins.triage.prGlance.watch.fixing": "{agent} がこの PR を修正中",
   "plugins.triage.prGlance.watch.fixingRound": "{agent} が修正中 · {limit} 回中 {round} 回目",
   "plugins.triage.prGlance.watch.exhausted": "{count} 回の修正ラウンド後に停止",
+  "plugins.triage.prGlance.watch.exhaustedOne": "1 回の修正ラウンド後に停止",
   "plugins.triage.prGlance.watch.paused": "一時停止",
   "plugins.triage.prGlance.watch.pausedMachine": "一時停止 · {machine} はオフライン",
   "plugins.triage.prGlance.watch.stopped": "監視を停止しました",

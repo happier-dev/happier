@@ -54,11 +54,17 @@ export function watchLineText(
       };
     case 'exhausted':
       return {
-        value: text(
-          'plugins.triage.prGlance.watch.exhausted',
-          'Stopped after {count} fix rounds',
-          { count: watch.rounds },
-        ),
+        value:
+          watch.rounds === 1
+            ? text(
+                'plugins.triage.prGlance.watch.exhaustedOne',
+                'Stopped after 1 fix round',
+              )
+            : text(
+                'plugins.triage.prGlance.watch.exhausted',
+                'Stopped after {count} fix rounds',
+                { count: watch.rounds },
+              ),
         tone: 'warning',
       };
     case 'credentials':

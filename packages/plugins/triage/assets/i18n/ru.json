@@ -1178,6 +1178,7 @@
   "plugins.triage.prGlance.watch.fixing": "{agent} исправляет этот PR",
   "plugins.triage.prGlance.watch.fixingRound": "{agent} исправляет · раунд {round} из {limit}",
   "plugins.triage.prGlance.watch.exhausted": "Остановлено после {count} раундов исправлений",
+  "plugins.triage.prGlance.watch.exhaustedOne": "Остановлено после 1 раунда исправлений",
   "plugins.triage.prGlance.watch.paused": "Пауза",
   "plugins.triage.prGlance.watch.pausedMachine": "Пауза · {machine} не в сети",
   "plugins.triage.prGlance.watch.stopped": "Отслеживание остановлено",

@@ -75,6 +75,8 @@ export const SessionPullRequestWatchListResultV1Schema = defineProtocolUnion([
 ]);
 const mutationIdentity = { sessionId: SessionTargetV1Schema, bindingId: ConversationBindingIdV1Schema,
     expectedRevision: ConversationCollectionRowRevisionV1ProtocolSchema };
+/** The pull request a person's question names; a binding of another one is refused. */
+const namedPullRequest = { pullRequest: ConversationPullRequestV1Schema.optional() };
 /** Source preparation stays with the caller; only the final send enters Watch custody. */
 export const SessionPullRequestConfiguredFixInputV1Schema = defineProtocolObject({
     kind: defineProtocolLiteral('deliverConfiguredFix'), ...mutationIdentity,
@@ -103,14 +105,14 @@ export const SessionPullRequestConfiguredFixResultV1Schema: ProtocolComposableSc
 export const SessionPullRequestWatchInputV1Schema = defineProtocolUnion([
     defineProtocolObject({ kind: defineProtocolLiteral('get'), sessionId: SessionTargetV1Schema }, closed),
     defineProtocolObject({ kind: defineProtocolLiteral('list'), cursor: ProtocolCollectionOpaqueCursorV1Schema.optional() }, closed),
-    defineProtocolObject({ kind: defineProtocolLiteral('configure'), ...mutationIdentity, policy: defineProtocolObject({
+    defineProtocolObject({ kind: defineProtocolLiteral('configure'), ...mutationIdentity, ...namedPullRequest, policy: defineProtocolObject({
         mode: SessionPullRequestWatchModeV1Schema,
         fixAttemptLimit: SessionPullRequestFixAttemptLimitV1Schema.optional(),
         archiveAfterMerge: defineProtocolUnion([defineProtocolLiteral(true), defineProtocolLiteral(false)]).optional(),
     }, closed),
         visitorText: SessionPullRequestVisitorTextV1Schema.optional(),
         inheritFixAttemptLimit: defineProtocolLiteral(true).optional() }, closed),
-    defineProtocolObject({ kind: defineProtocolLiteral('retryFix'), ...mutationIdentity }, closed),
+    defineProtocolObject({ kind: defineProtocolLiteral('retryFix'), ...mutationIdentity, ...namedPullRequest }, closed),
     SessionPullRequestConfiguredFixInputV1Schema,
 ]);
 export type SessionPullRequestWatchInputV1 = ReturnType<typeof SessionPullRequestWatchInputV1Schema.parse>;

@@ -144,6 +144,7 @@ type ConfirmationOperandRow = ReturnType<typeof projectTargetActionApprovalOpera
 /** Whatever names something reads by its name and a moment as a date; every other member by its own value. */
 function readConfirmationMember({ value, reference, valueFormat }: Pick<ConfirmationOperandRow, 'value' | 'reference' | 'valueFormat'>): string {
     if (valueFormat === 'timestamp') return formatAsOfTime(Number(value));
+    if (valueFormat === 'boolean') return t(value === 'true' ? 'common.yes' : 'common.no');
     const state = storage.getState();
     if (reference?.kind === 'connectedAccount') {
         return readConnectedAccountTargetName(state.profileScope, reference)?.accessibilityLabel ?? t('approvals.referenceNameUnavailable');

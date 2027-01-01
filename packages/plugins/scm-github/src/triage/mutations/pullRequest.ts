@@ -1021,6 +1021,8 @@ export async function mergeGithubPullRequest(
     /** The head the user acted on. Compared, never filled. */
     headRevision: string;
     mergeMethod: GithubMergeMethodV1;
+    /** The base branch the question named. */
+    baseBranch?: string;
     commitTitle?: string;
     commitMessage?: string;
     stripAgentCoAuthorTrailers?: boolean;
@@ -1070,6 +1072,9 @@ export async function mergeGithubPullRequest(
   if (status.branch?.headRevision !== undefined
     && status.branch.headRevision !== input.headRevision) {
     return { kind: 'refused', reason: 'head_advanced', observation: current.observation };
+  }
+  if (input.baseBranch !== undefined && status.branch?.base && status.branch.base !== input.baseBranch) {
+    return { kind: 'refused', reason: 'state_changed', observation: current.observation };
   }
   if (input.stripAgentCoAuthorTrailers === true && !githubMergeControlsMessageV1(input.mergeMethod,
     status.merge?.queueRequired, status.merge?.queue != null)) {

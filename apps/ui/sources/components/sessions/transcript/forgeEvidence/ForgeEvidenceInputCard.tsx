@@ -13,12 +13,12 @@ import { t } from '@/text';
 import { useOpenResource } from '@/utils/url/openResource';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import { StructuredFindText, useStructuredFindState, type StructuredFindTextBlock } from '../structured/structuredFindText';
+import { forgeEvidenceSourceKindLabel, type ForgeEvidenceSourceKind } from './forgeEvidenceSourceKind';
 import { useTranscriptRowLayoutMutation } from '../measurement/TranscriptRowLayoutMutationContext';
 
 type Item = SessionInputForgeEvidenceV1['items'][number];
-type SourceKind = Item['source']['kind'];
 
-const SOURCE_GLYPH: Readonly<Record<SourceKind, IconName>> = {
+const SOURCE_GLYPH: Readonly<Record<ForgeEvidenceSourceKind, IconName>> = {
   pullRequest: 'git-pull-request',
   hostedCi: 'play-circle',
   releaseNotes: 'tag',
@@ -27,25 +27,6 @@ const SOURCE_GLYPH: Readonly<Record<SourceKind, IconName>> = {
   entry: 'link',
   databaseFinding: 'database',
 };
-
-function sourceKindLabel(kind: SourceKind): string {
-  switch (kind) {
-    case 'pullRequest':
-      return t('message.forgeEvidence.kind.pullRequest');
-    case 'hostedCi':
-      return t('message.forgeEvidence.kind.hostedCi');
-    case 'releaseNotes':
-      return t('message.forgeEvidence.kind.releaseNotes');
-    case 'alert':
-      return t('message.forgeEvidence.kind.alert');
-    case 'localTerminal':
-      return t('message.forgeEvidence.kind.localTerminal');
-    case 'entry':
-      return t('message.forgeEvidence.kind.entry');
-    case 'databaseFinding':
-      return t('message.forgeEvidence.kind.databaseFinding');
-  }
-}
 
 function authorLabel(author: Item['author']): string {
   if (author.label) return author.label;
@@ -65,7 +46,7 @@ function projectEvidenceHeader(evidence: SessionInputForgeEvidenceV1) {
   const { source } = evidence.items[0]!;
   const sourceCount = new Set(evidence.items.map((item) => `${item.source.kind}:${item.source.label}`)).size;
   return {
-    kind: { id: 'forge-kind', text: sourceKindLabel(source.kind) },
+    kind: { id: 'forge-kind', text: forgeEvidenceSourceKindLabel(source.kind) },
     source: { id: 'forge-source', text: source.label },
     more: sourceCount > 1 ? { id: 'forge-more-sources', text: t('message.forgeEvidence.moreSources', { count: sourceCount - 1 }) } : null,
   };

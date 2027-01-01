@@ -144,6 +144,7 @@ export function buildGithubPullRequestOperationsV1(input: Readonly<{
     : projection.methods.map(mergeMethod => {
       const messageControlled = githubMergeControlsMessageV1(mergeMethod, input.status.merge?.queueRequired, input.status.merge?.queue != null);
       const value = GithubPullRequestMergeInputV1Schema.parse({ ...target, headRevision, mergeMethod,
+        ...(input.status.branch?.base ? { baseBranch: input.status.branch.base } : {}),
         ...(messageControlled ? { stripAgentCoAuthorTrailers: false } : {}),
         ...(withoutWaiting ? { intent: 'withoutWaiting', skippedRequirements: projection.unmetRequirements } : {}),
       });

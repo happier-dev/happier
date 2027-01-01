@@ -116,6 +116,7 @@ const githubMergeReviewFields = [
   { path: 'stripAgentCoAuthorTrailers', title: { key: 'bundledPlugins.shared.removeAgentCoAuthorCredits', fallback: 'Remove agent co-author credits' } },
   { path: 'routingToken', title: { key: 'plugins.github.ui.field.repository', fallback: 'Repository' } },
   { path: 'localRef.entryId', title: { key: 'plugins.github.ui.field.number', fallback: 'Number' } },
+  { path: 'baseBranch', title: { key: 'plugins.scmGithub.text.baseBranch', fallback: 'Base branch' } },
   { path: 'headRevision', title: { key: 'plugins.github.ui.atHead', fallback: 'At this head' } },
   { path: 'mergeMethod', title: { key: 'plugins.github.ui.mutations.mergeMethod', fallback: 'Merge method' } },
   { path: 'skippedRequirements.[].label', title: {
@@ -1295,7 +1296,6 @@ const triageTaskAndCommentRoles = defineGithubAccountHttpActions({
         inputFields: [
           ...githubEntryReviewFields,
           { path: 'target.kind', title: { key: 'plugins.scmGithub.text.commentType', fallback: 'Comment type' } },
-          { path: 'target.id', title: { key: 'bundledPlugins.shared.comment', fallback: 'Comment' } },
           { path: 'body', title: { key: 'bundledPlugins.shared.comment', fallback: 'Comment' } },
         ],
       },
@@ -1316,7 +1316,7 @@ const triageTaskAndCommentRoles = defineGithubAccountHttpActions({
         title: { key: 'plugins.github.mutations.commentDelete.confirmation.title', fallback: 'Delete this comment?' },
         body: { key: 'plugins.github.mutations.commentDelete.confirmation.body', fallback: 'This permanently deletes your comment on GitHub.' },
         confirmLabel: { key: 'plugins.github.mutations.commentDelete.label', fallback: 'Delete comment' },
-        inputFields: [...githubEntryReviewFields, { path: 'target.id', title: { key: 'bundledPlugins.shared.comment', fallback: 'Comment' } }],
+        inputFields: [...githubEntryReviewFields],
       },
       inputSchema: GithubCommentDeleteInputV1Schema.jsonSchema,
       resultSchema: GithubCommentDeleteResultV1Schema.jsonSchema,

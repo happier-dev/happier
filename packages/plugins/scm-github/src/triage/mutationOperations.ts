@@ -288,6 +288,7 @@ async function runMergeGithubPullRequestAction(
     route: admitted.route,
     headRevision: request.headRevision,
     mergeMethod: request.mergeMethod,
+    ...(request.baseBranch === undefined ? {} : { baseBranch: request.baseBranch }),
     ...(request.intent === 'withoutWaiting'
       ? { intent: request.intent, skippedRequirements: request.skippedRequirements }
       : request.intent === undefined ? {} : { intent: request.intent }),
