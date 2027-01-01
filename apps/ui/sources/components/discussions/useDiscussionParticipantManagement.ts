@@ -4,7 +4,7 @@ import { isDiscussionCrewParticipantLaunch, projectDiscussionModelParticipantDis
 import { normalizeDiscussionInviteSelection, type DiscussionInviteSelection } from '@/sync/api/discussions/executableParticipantInvitation';
 import type { DiscussionOpenedSummaryV1, DiscussionRemoveParticipantResultV1 } from '@happier-dev/protocol/discussions/actions';
 import type { ResourceCallerAccessV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
-import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { readServerAccountScopeOwnerLifetime, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { DiscussionRepository } from '@/sync/ops/discussions/discussionRepository';
 import { randomUUID } from '@/platform/randomUUID';
 import type { SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
@@ -235,7 +235,9 @@ export function useDiscussionParticipantManagement(input: Readonly<{
         if (discussionId === null || !isCurrent() || !accountLifetime || busy.current?.accountLifetime === accountLifetime && busy.current.discussionId === discussionId) return;
         const attempt = { accountLifetime, discussionId, abort: new AbortController() };
         const signal = attempt.abort.signal;
-        const retirement = accountLifetime.onRetire(() => attempt.abort.abort());
+        // An admitted removal still owes its owned Session cleanup when the view is left.
+        const effectLifetime = intent.kind === 'remove' ? readServerAccountScopeOwnerLifetime(accountLifetime) : accountLifetime;
+        const retirement = effectLifetime.onRetire(() => attempt.abort.abort());
         busy.current = attempt;
         retained.current = { accountLifetime, discussionId, intent };
         let modelAttempt: ModelAttempt | undefined = intent.kind === 'invite' && intent.input.participantSlotId && isModelInvitation(intent)

@@ -25,6 +25,7 @@ import { inTx } from '@/storage/inTx';
 import { useDiscussionParticipantManagement } from '../../../../../../ui/sources/components/discussions/useDiscussionParticipantManagement';
 import { act, renderHook } from '../../../../../../ui/sources/dev/testkit/hooks/renderHook';
 import { createDeferred } from '../../../../../../ui/sources/dev/testkit/hooks/createDeferred';
+import type { ServerAccountScopeLifetime } from '../../../../../../ui/sources/sync/domains/scope/serverAccountScope';
 
 vi.mock('react-native', async () => (await import('../../../../../../ui/sources/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 
@@ -36,13 +37,13 @@ describe('UI-prepared Discussion attachment transport (SQLite composition)', () 
     }, 120_000);
     afterAll(async () => { await harness?.close(); });
 
-    it('archives the removed reviewer after the Discussion view unmounts during an issued Stop', async () => {
+    it('archives the removed reviewer after the Discussion route retires during removal', async () => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
         const { app, restoreEnvironment } = createAttachmentApp(() => owner.id);
         registerSessionArchiveRoutes(app);
-        const stopIssued = createDeferred<void>();
-        const stopAcknowledged = createDeferred<void>();
-        let stop: Promise<unknown> | undefined;
+        const participantRemovedAtHome = createDeferred<void>();
+        const removalResponseReleased = createDeferred<void>();
+        let removal: Promise<unknown> | undefined;
         try {
             const created = await app.inject({ method: 'POST', url: '/v1/discussions', payload: {
                 creationLocalId: randomUUID(), titleContent: { t: 'plain', v: { v: 1, title: 'Review' } },
@@ -69,6 +70,12 @@ describe('UI-prepared Discussion attachment transport (SQLite composition)', () 
             const request: Parameters<typeof createDiscussionActionAdapter>[0]['request'] = async (url, init) => {
                 const response = await app.inject({ method: init?.method === 'DELETE' ? 'DELETE' : 'GET', url,
                     headers: Object.fromEntries(new Headers(init?.headers)), ...(typeof init?.body === 'string' ? { payload: init.body } : {}) });
+                if (init?.method === 'DELETE') {
+                    // The Home committed before navigation disconnected the HTTP reader.
+                    participantRemovedAtHome.resolve();
+                    await removalResponseReleased.promise;
+                    init.signal?.throwIfAborted();
+                }
                 return new Response(response.body, { status: response.statusCode });
             };
             const actionsSettings = normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: {
@@ -77,10 +84,7 @@ describe('UI-prepared Discussion attachment transport (SQLite composition)', () 
             const executor = createActionExecutor({
                 discussionAction: createDiscussionActionAdapter({ scope, availability: 'available', accountMode: 'plain', encryption: null, request }),
                 sessionStop: async ({ sessionId, signal }) => {
-                    // The Machine is an external transport. Its issued Stop finishes after the App leaves the view.
-                    stopIssued.resolve();
-                    stop = stopAcknowledged.promise.then(() => db.session.update({ where: { id: sessionId }, data: { active: false } }));
-                    await stop;
+                    await db.session.update({ where: { id: sessionId }, data: { active: false } });
                     return { sessionId, stopped: !signal?.aborted };
                 },
                 sessionArchiveSet: async ({ sessionId }) => {
@@ -98,24 +102,39 @@ describe('UI-prepared Discussion attachment transport (SQLite composition)', () 
                         : { kind: 'failed', errorCode: result.errorCode };
                 },
             }) });
-            const accountLifetime = { scope, isCurrent: () => true, onRetire: () => ({ dispose: () => {} }) };
+            // Route lifetime ends with its view. The signed-in Account stays current.
+            let routeCurrent = true;
+            const onRouteRetire = new Set<() => void>();
+            const accountLifetime: ServerAccountScopeLifetime = {
+                scope,
+                accountLifetime: { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) },
+                isCurrent: () => routeCurrent,
+                onRetire(cancel) {
+                    onRouteRetire.add(cancel);
+                    return { dispose() { onRouteRetire.delete(cancel); } };
+                },
+            };
             const hook = await renderHook(() => useDiscussionParticipantManagement({
                 accountLifetime, discussionId, repository, enabled: true, summary: null,
             }));
-            let removal!: ReturnType<ReturnType<typeof hook.getCurrent>['remove']>;
-            await act(async () => { removal = hook.getCurrent().remove(participant); });
-            await Promise.race([stopIssued.promise, removal.then(outcome => {
-                throw new Error(`Removal returned before issuing Stop: ${JSON.stringify(outcome)}`);
-            })]);
+            const pending = hook.getCurrent().remove(participant);
+            removal = pending;
+            await act(async () => {
+                await Promise.race([participantRemovedAtHome.promise, pending.then(outcome => {
+                    throw new Error(`Removal returned before reaching the Home: ${JSON.stringify(outcome)}`);
+                })]);
+            });
             expect((await app.inject({ url: rosterUrl })).json().participants).toEqual([]);
+            routeCurrent = false;
+            for (const retire of onRouteRetire) retire();
             await hook.unmount();
-            stopAcknowledged.resolve();
-            await removal;
+            removalResponseReleased.resolve();
+            await pending;
             await expect(db.session.findUniqueOrThrow({ where: { id: session.id }, select: { active: true, archivedAt: true } }))
                 .resolves.toEqual({ active: false, archivedAt: expect.any(Date) });
         } finally {
-            stopAcknowledged.resolve();
-            await stop;
+            removalResponseReleased.resolve();
+            await removal;
             await app.close();
             restoreEnvironment();
         }
