@@ -22,9 +22,10 @@ type TaskPersonActions = Readonly<{
   edit(input: PluginActionInputById['tasks.internal.edit'], signal: AbortSignal): Promise<PluginActionResultById['tasks.internal.edit']>;
 }>;
 
-/** Home admits the explicit Ask and the owner change together, after any grant needed to open the Task. */
+/** Give the Task to its Responsible person, asking and granting access when the recipient is someone else. */
 export async function giveTaskToPerson(host: TaskPersonActions, assignment: TaskPersonAssignment, signal: AbortSignal) {
   const { address, personId } = assignment;
+  const toSelf = personId === assignment.scope.accountId;
   let { expectedVersion } = assignment;
   let shareFailure = assignment.shareFailure ?? null;
   let grantApplied = false;
@@ -39,10 +40,13 @@ export async function giveTaskToPerson(host: TaskPersonActions, assignment: Task
       return { failure, expectedVersion, shareFailure, grantApplied };
     }
     expectedVersion = read.todo.version;
-    if (read.todo.ask?.to === personId && read.todo.ask.by === assignment.scope.accountId
-      && (read.todo.owner === personId || read.todo.ask.answer === 'not_now')) return { edited: read, expectedVersion, shareFailure, grantApplied };
+    const alreadyGiven = toSelf
+      ? assignment.fields === undefined && read.todo.owner === personId
+      : read.todo.ask?.to === personId && read.todo.ask.by === assignment.scope.accountId
+        && (read.todo.owner === personId || read.todo.ask.answer === 'not_now');
+    if (alreadyGiven) return { edited: read, expectedVersion, shareFailure, grantApplied };
   }
-  if (assignment.share) {
+  if (assignment.share && !toSelf) {
     try {
       const grant = await host.share({ scope: assignment.scope, ...address,
         principal: { kind: 'account', accountId: personId }, accessLevel: 'edit' }, signal);
@@ -58,7 +62,8 @@ export async function giveTaskToPerson(host: TaskPersonActions, assignment: Task
   if (signal.aborted) return { expectedVersion, shareFailure, grantApplied };
   try {
     const edited = await host.edit({
-      ...address, fields: { ...assignment.fields, owner: personId }, ask: { ask: personId },
+      ...address, fields: { ...assignment.fields, owner: personId },
+      ...(toSelf ? {} : { ask: { ask: personId } }),
       ...(expectedVersion === undefined ? {} : { expectedVersion }),
     }, signal);
     return { edited, expectedVersion, shareFailure, grantApplied };

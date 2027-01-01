@@ -327,6 +327,10 @@ describe('PlanOutputMessageCard (selection)', () => {
 
     await waitForHomeGovernance(() => expect(screen.findByTestId('plan-step-agent:verify')).toBeTruthy());
     await screen.pressByTestIdAsync('plan-step-agent:verify');
+    await waitForHomeGovernance(() => expect(screen.findByTestId('plan-step-agent-option:person:owner')).toBeTruthy());
+    await screen.pressByTestIdAsync('plan-step-agent-option:person:owner');
+    await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('shareSheet.you'));
+    await screen.pressByTestIdAsync('plan-step-agent:verify');
     await waitForHomeGovernance(() => expect(screen.findByTestId('plan-step-agent-option:lead')).toBeTruthy());
     await screen.pressByTestIdAsync('plan-step-agent-option:lead');
     expect(rows.size).toBe(0);

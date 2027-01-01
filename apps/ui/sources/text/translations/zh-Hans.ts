@@ -10893,6 +10893,8 @@ export const zhHans: TranslationStructure = {
       leadsWithHelpers: ({ name, count }: { name: string; count: number }) => count === 1 ? `${name} 负责，1 个智能体协助` : `${name} 负责，${count} 个智能体协助`,
       helperAgents: ({ count }: { count: number }) => count === 1 ? '1 个智能体' : `${count} 个智能体`,
       leadsWithPeople: ({ name, helpers }: { name: string; helpers: string; count: number }) => `${name} 负责，${helpers}协助`,
+      youInSummary: '你',
+      leadsWithYou: ({ name }: { name: string }) => `${name} 负责，你协助`,
       stepAsked: ({ name }: { name: string }) => `已询问 ${name}`,
       stepHasIt: ({ name }: { name: string }) => `由 ${name} 处理`,
       stepTaken: '已有其他人在处理此步骤。',

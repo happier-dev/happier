@@ -11519,6 +11519,8 @@ localTailscale: {
       leadsWithHelpers: ({ name, count }: { name: string; count: number }) => count === 1 ? `${name} が担当、エージェント 1 体が協力` : `${name} が担当、エージェント ${count} 体が協力`,
       helperAgents: ({ count }: { count: number }) => count === 1 ? 'エージェント 1 体' : `エージェント ${count} 体`,
       leadsWithPeople: ({ name, helpers }: { name: string; helpers: string; count: number }) => `${name} が担当、${helpers} が協力`,
+      youInSummary: 'あなた',
+      leadsWithYou: ({ name }: { name: string }) => `${name} が担当、あなたが協力`,
       stepAsked: ({ name }: { name: string }) => `${name} に依頼しました`,
       stepHasIt: ({ name }: { name: string }) => `${name} が担当しています`,
       stepTaken: 'このステップは、すでに別の担当者が作業中です。',

@@ -11950,6 +11950,8 @@ const enSession = {
     leadsWithHelpers: ({ name, count }: { name: string; count: number }) => count === 1 ? `${name} leads, 1 agent helps` : `${name} leads, ${count} agents help`,
     helperAgents: ({ count }: { count: number }) => count === 1 ? '1 agent' : `${count} agents`,
     leadsWithPeople: ({ name, helpers, count }: { name: string; helpers: string; count: number }) => count === 1 ? `${name} leads, ${helpers} helps` : `${name} leads, ${helpers} help`,
+    youInSummary: 'you',
+    leadsWithYou: ({ name }: { name: string }) => `${name} leads, you help`,
     stepAsked: ({ name }: { name: string }) => `${name} was asked`,
     stepHasIt: ({ name }: { name: string }) => `${name} has it`,
     stepTaken: 'Somebody else already works on this step.',

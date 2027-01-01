@@ -9850,6 +9850,8 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             leadsWithHelpers: ({ name, count }: { name: string; count: number }) => count === 1 ? `${name} 負責，1 個代理協助` : `${name} 負責，${count} 個代理協助`,
             helperAgents: ({ count }: { count: number }) => count === 1 ? '1 個代理' : `${count} 個代理`,
             leadsWithPeople: ({ name, helpers }: { name: string; helpers: string; count: number }) => `${name} 負責，${helpers}協助`,
+            youInSummary: '你',
+            leadsWithYou: ({ name }: { name: string }) => `${name} 負責，你協助`,
             stepAsked: ({ name }: { name: string }) => `已詢問 ${name}`,
             stepHasIt: ({ name }: { name: string }) => `由 ${name} 處理`,
             stepTaken: '已有其他人在處理此步驟。',

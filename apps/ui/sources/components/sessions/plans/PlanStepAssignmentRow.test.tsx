@@ -37,19 +37,27 @@ describe('PlanStepAssignmentRow', () => {
         expect(openTask).toHaveBeenCalledOnce();
     });
 
+    it('shows no Ask status after a step was given to You', async () => {
+        const screen = await renderRow({ who: { kind: 'person', id: 'self', name: 'You', self: true }, assignment: { kind: 'given' } });
+        expect(screen.getTextContent()).toBe('');
+    });
+
     it('says nothing before the step was given', async () => {
         expect((await renderRow({ who: SAM })).getTextContent()).toBe('');
     });
 
     it('names the people who help in the card, and starting then saves too', async () => {
         const render = (who: PlanCardStep['who']) => renderScreen(<PlanCard model={{
-            lead: { mark: null, name: 'Claude' }, state: { kind: 'waiting' }, options: [], onStart: () => {}, onSave: () => {},
+            lead: { mark: null, name: 'Claude' }, state: { kind: 'waiting' }, primary: 'start', options: [], onStart: () => {}, onSave: () => {},
             content: { text: '', groups: [], watchOut: [], checks: [], steps: [
                 { id: 'page', title: 'Update the sale page', who: BOT }, { id: 'email', title: 'Draft the email', who }] },
         }} />);
         const withSam = (await render(SAM)).getTextContent();
         expect(withSam).toContain('Claude leads, 1 agent and Sam help');
         expect(withSam).toContain('Save and start');
+        const withYou = (await render({ kind: 'person', id: 'self', name: 'You', self: true })).getTextContent();
+        expect(withYou).toContain('Claude leads, 1 agent and you help');
+        expect(withYou).toContain('Save and start');
         const withoutPeople = (await render(BOT)).getTextContent();
         expect(withoutPeople).toContain('Claude leads, 2 agents help');
         expect(withoutPeople).toContain('Start work');

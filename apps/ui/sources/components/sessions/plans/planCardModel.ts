@@ -9,7 +9,8 @@ export type PlanCardStepWho =
     | Readonly<{ kind: 'lead' }>
     | Readonly<{ kind: 'agent'; name: string; mark: React.ReactNode }>
     | Readonly<{ kind: 'atStart' }>
-    | PlanStepAssignment;
+    | Extract<PlanStepAssignment, { kind: 'bot' }>
+    | (Extract<PlanStepAssignment, { kind: 'person' }> & Readonly<{ self?: true }>);
 
 /** One step or proposed Task, as its source wrote it. */
 export type PlanCardStep = Readonly<{

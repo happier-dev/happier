@@ -48,12 +48,18 @@ function usePlanStepAgents(
     const decorate = (steps: readonly PlanCardStep[]): PlanCardStep[] => steps.map(step => {
         const task = byStep.get(step.id);
         if (!task) return step;
-        const picked = assignments.get(task.id);
+        const picked = assignments.get(task.id) ?? (
+            scope && taskSave?.selfAssignedStepIds?.has(task.id) && !canCopyPlanTasks(taskSave.state)
+                ? { kind: 'person' as const, id: scope.accountId, name: t('shareSheet.you') }
+                : undefined
+        );
         const assignment = taskSave?.stepAssignments?.get(task.id);
         const savedTaskId = assignment && taskSave?.saved?.tasks.find(({ planTaskId }) => planTaskId === task.id)?.taskId;
         const taskPage = savedTaskId === undefined ? null : taskSave?.taskHref(savedTaskId);
         if (picked) return {
-            ...step, who: picked, assignment, ...(taskPage && navigate ? { openTask: () => navigate(taskPage) } : {}),
+            ...step,
+            who: picked.kind === 'person' && picked.id === scope?.accountId ? { ...picked, self: true } : picked,
+            assignment, ...(taskPage && navigate ? { openTask: () => navigate(taskPage) } : {}),
             retryAssignment: taskSave && (assignment?.kind === 'refused' || assignment?.kind === 'uncertain')
                 ? () => taskSave.retryStepAssignment(task.id) : undefined,
         };
@@ -191,12 +197,14 @@ function StepAgentPicker({ taskId, title, planned, label, mark, picked, scope, s
             assignments.set(id, { kind: 'bot', id: bot.sessionId, name });
             return [{ id, title: name, category: 'bots', icon: <Icon name={PLAN_STEP_WHO_ICON.bot} size={16} color={quiet} /> }];
         });
-        const personItems = people.people.flatMap(person => {
-            if (person.accountId === scope.accountId) return [];
+        const personItems = [
+            { accountId: scope.accountId, name: t('shareSheet.you'), note: undefined },
+            ...people.people.filter(person => person.accountId !== scope.accountId),
+        ].map(person => {
             const id = `person:${person.accountId}`;
             assignments.set(id, { kind: 'person', id: person.accountId, name: person.name });
-            return [{ id, title: person.name, category: 'people', icon: <Icon name={PLAN_STEP_WHO_ICON.person} size={16} color={quiet} />,
-                subtitle: canOfferTask ? t('sessionWork.cameBack.person.getsTask') : person.note }];
+            return { id, title: person.name, category: 'people', icon: <Icon name={PLAN_STEP_WHO_ICON.person} size={16} color={quiet} />,
+                subtitle: person.accountId === scope.accountId ? undefined : canOfferTask ? t('sessionWork.cameBack.person.getsTask') : person.note };
         });
         const peopleControls: DropdownMenuItem[] = people.continuation ? [{
             id: 'people:more', title: people.continuation.label, category: 'people',

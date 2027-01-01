@@ -69,12 +69,16 @@ export async function readPlanStartTasks(execute: ExecuteTask, taskIds: readonly
         if (!todo) throw taskFailure('task_read_unavailable');
         return todo;
     });
-    const outside = new Set(selected.filter(todo => {
+    const outside = new Set<string>();
+    const selfAssigned = new Set<string>();
+    for (const todo of selected) {
         const responsible = readTodoResponsibleAccountIdV1(todo);
-        return (responsible !== undefined && responsible !== admission.scope.accountId)
-            || (todo.ask && todo.ask.to !== admission.scope.accountId && todo.ask.answer === undefined);
-    }).map(todo => todo.id));
-    return { scope: admission.scope, selected, outside };
+        if (responsible === admission.scope.accountId) selfAssigned.add(todo.id);
+        if (responsible !== undefined || (todo.ask && todo.ask.to !== admission.scope.accountId && todo.ask.answer === undefined)) {
+            outside.add(todo.id);
+        }
+    }
+    return { scope: admission.scope, selected, outside, selfAssigned };
 }
 
 type PlanSource = ReturnType<typeof InternalTaskPlanCreateInputSchema.parse>['plan']['source'];

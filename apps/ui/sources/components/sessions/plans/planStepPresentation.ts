@@ -39,12 +39,16 @@ export function readPlanStepAssignment({ who, assignment }: PlanCardStep): Reado
     const { name } = who;
     const person = who.kind === 'person';
     switch (assignment.kind) {
-        case 'given': return { failed: false, words: t(person ? 'session.planOutput.stepAsked' : 'session.planOutput.stepHasIt', { name }) };
+        case 'given': return person && who.self ? null
+            : { failed: false, words: t(person ? 'session.planOutput.stepAsked' : 'session.planOutput.stepHasIt', { name }) };
         // Nothing starts it later, so the row names the one way that does.
         case 'blocked': return { failed: false, openTask: true, words: assignment.reason === 'task_claimed' ? t('session.planOutput.stepTaken')
             : t(assignment.reason === 'blocker_not_terminal' ? 'session.planOutput.stepWaits' : 'session.planOutput.stepNotReady') };
         case 'refused':
         case 'uncertain': {
+            if (person && who.self) return assignment.kind === 'refused'
+                ? { failed: true, words: refusalReason(false, name, assignment.reason) }
+                : { failed: false, words: t('session.planOutput.saveUnsure') };
             const what = assignment.kind === 'refused'
                 ? `${t(person ? 'session.planOutput.stepNotAsked' : 'session.planOutput.stepNotBegun', { name })} ${refusalReason(person, name, assignment.grantReason ?? assignment.reason)}`
                 : t(person ? 'session.planOutput.stepAskUnsure' : 'session.planOutput.stepHasItUnsure', { name });

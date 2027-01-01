@@ -11754,6 +11754,8 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
       leadsWithHelpers: ({ name, count }: { name: string; count: number }) => count === 1 ? `Ведёт ${name}, помогает 1 агент` : `Ведёт ${name}, помощников: ${count}`,
       helperAgents: ({ count }: { count: number }) => count === 1 ? '1 агент' : `агенты: ${count}`,
       leadsWithPeople: ({ name, helpers, count }: { name: string; helpers: string; count: number }) => count === 1 ? `Ведёт ${name}, помогает ${helpers}` : `Ведёт ${name}, помогают ${helpers}`,
+      youInSummary: 'вы',
+      leadsWithYou: ({ name }: { name: string }) => `Ведёт ${name}, вы помогаете`,
       stepAsked: ({ name }: { name: string }) => `Запрос отправлен: ${name}`,
       stepHasIt: ({ name }: { name: string }) => `Этим занимается ${name}`,
       stepTaken: 'Над этим шагом уже работает кто-то другой.',

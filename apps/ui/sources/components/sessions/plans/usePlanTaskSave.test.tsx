@@ -96,6 +96,38 @@ it('prepares only the agent step when Start includes a step given to a person', 
     });
 });
 
+it.each(['save and start', 'save then reopen'] as const)('leaves a step explicitly assigned to You unstarted on %s', async mode => {
+    const home = await mountPlanSaveHome({ versioned: true });
+    const offer = { ...home.offer, visible: false };
+    const card = await home.mount(offer);
+    const picks = new Map([['review', { kind: 'person' as const, id: 'owner', name: 'You' }]]);
+    if (mode === 'save and start') {
+        await act(async () => {
+            const start = await card.getCurrent().prepareStart(undefined, undefined, picks);
+            expect(start?.forAgent?.tasks.map(({ planTaskId }) => planTaskId)).toEqual(['build']);
+        });
+    } else {
+        await act(async () => { await card.getCurrent().save(undefined, undefined, picks); });
+    }
+    const [build, review] = card.getCurrent().saved!.tasks;
+    expect(home.writes).toBe(1);
+    expect(home.task(review!.taskId)).toMatchObject({ state: 'unstarted', owner: 'owner' });
+    expect(home.task(review!.taskId)).not.toHaveProperty('ask');
+    expect(home.asks).toEqual([]);
+    expect(home.grants.size).toBe(0);
+    if (mode === 'save then reopen') {
+        await card.unmount();
+        const reopened = await home.mount({ ...offer, visible: true });
+        await vi.waitFor(() => expect(reopened.getCurrent().selfAssignedStepIds).toEqual(new Set(['review'])));
+        await act(async () => {
+            const start = await reopened.getCurrent().prepareStart();
+            expect(start?.forAgent?.tasks.map(({ planTaskId }) => planTaskId)).toEqual(['build']);
+        });
+    }
+    expect(home.task(build!.taskId)).toMatchObject({ state: 'started' });
+    expect(home.task(review!.taskId)).toMatchObject({ state: 'unstarted' });
+});
+
 it('keeps the Bot choice on the card while the saved step waits for its prerequisite', async () => {
     const home = await mountPlanSaveHome({ versioned: true });
     const card = await home.mount({ ...home.offer, visible: false });

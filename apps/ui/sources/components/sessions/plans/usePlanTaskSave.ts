@@ -68,6 +68,7 @@ type ChoiceRequest = Readonly<{
 type Presentation = Readonly<{
     stepAssignments?: ReadonlyMap<string, PlanStepAssignmentResult>;
     hasWorkToStart?: boolean;
+    selfAssignedStepIds?: ReadonlySet<string>;
     state: PlanTaskSaveState; saved?: SavedPlanTasks; openTaskId?: string; review?: string; useTasks?: PlanInput['useTasks']; taskChoice?: Choice }>;
 
 const UNSAVED: Presentation = { state: { kind: 'unsaved' } };
@@ -190,7 +191,7 @@ export function usePlanTaskSave({ sessionId, serverId, source: { kind, id }, tit
 
     const [published, setPublished] = React.useState<{ offer: Offer; value: Presentation } | null>(null);
     const known = published?.offer === offer;
-    const { state, saved = null, openTaskId, taskChoice, stepAssignments, hasWorkToStart } = known ? published.value : UNSAVED;
+    const { state, saved = null, openTaskId, taskChoice, stepAssignments, hasWorkToStart, selfAssignedStepIds } = known ? published.value : UNSAVED;
     const publish = React.useCallback((value: Presentation) => {
         offer.presented = value;
         setPublished({ offer, value });
@@ -269,11 +270,15 @@ export function usePlanTaskSave({ sessionId, serverId, source: { kind, id }, tit
     const readOfferedPlan = React.useEffectEvent(async () => {
         const reply = await ask(makePlan(), true);
         const presented = presentReply(reply, 'lookup');
-        if (!presented || reply?.status !== 'plan_applied' || answered || kind === 'session_work' || !reply.tasks.length) return presented;
+        if (!presented || reply?.status !== 'plan_applied' || !reply.tasks.length) return presented;
         try {
-            const { selected, outside } = await readPlanStartTasks(executeValue, reply.tasks.map(({ taskId }) => taskId), reply.scope);
-            return { ...presented, hasWorkToStart: selected.some(todo =>
-                !isPlanStepSettled(todo) && !outside.has(todo.id) && !readOtherPlanStepClaim(todo, sessionId)) };
+            const { selected, outside, selfAssigned } = await readPlanStartTasks(executeValue, reply.tasks.map(({ taskId }) => taskId), reply.scope);
+            return {
+                ...presented,
+                selfAssignedStepIds: new Set(reply.tasks.filter(({ taskId }) => selfAssigned.has(taskId)).map(({ planTaskId }) => planTaskId)),
+                ...(!answered && kind !== 'session_work' ? { hasWorkToStart: selected.some(todo =>
+                    !isPlanStepSettled(todo) && !outside.has(todo.id) && !readOtherPlanStepClaim(todo, sessionId)) } : {}),
+            };
         } catch {
             // An unreadable projection leaves the existing Start check available.
             return presented;
@@ -648,7 +653,7 @@ export function usePlanTaskSave({ sessionId, serverId, source: { kind, id }, tit
     const shownChange = state.kind === 'changed' ? state.change : undefined;
     return {
         hasWorkToStart,
-        state, saved, taskChoice, chooseTask, cancelTaskChoice, stepAssignments, retryStepAssignment,
+        state, saved, taskChoice, chooseTask, cancelTaskChoice, stepAssignments, selfAssignedStepIds, retryStepAssignment,
         /** Somebody has answered whether this plan is saved. */
         known,
         account: binding ? readServerAccountScopeOwnerLifetime(binding) : null,

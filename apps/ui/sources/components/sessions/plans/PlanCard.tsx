@@ -146,7 +146,7 @@ function PlanCardBody(props: PlanCardProps & Readonly<{
 
     const tasks = saved ? null : props.tasks;
     const tasksWithStart = props.framed && model.taskSaveNews && !saved;
-    const people = [...new Map(content.steps.flatMap(({ who }) => who?.kind === 'person' ? [[who.id, who.name] as const] : [])).values()];
+    const people = [...new Map(content.steps.flatMap(({ who }) => who?.kind === 'person' ? [[who.id, who] as const] : [])).values()];
     // A step for a person becomes a Task of theirs, so starting saves too.
     const savesToo = people.length > 0 && model.onSave && !model.startLabel;
     const planFooter = (
@@ -218,12 +218,17 @@ function PlanCardBody(props: PlanCardProps & Readonly<{
                     <View style={styles.markRow}>
                         <View style={styles.mark}>{model.lead.mark}</View>
                         <Text style={[styles.quiet, styles.grow]}>
-                            {people.length ? t('session.planOutput.leadsWithPeople', {
-                                name: model.lead.name, count: helpers + people.length,
-                                helpers: joinList([...(helpers ? [t('session.planOutput.helperAgents', { count: helpers })] : []), ...people]),
-                            }) : helpers
-                                ? t('session.planOutput.leadsWithHelpers', { name: model.lead.name, count: helpers })
-                                : t('session.planOutput.leads', { name: model.lead.name })}
+                            {!helpers && people.length === 1 && people[0]?.self
+                                ? t('session.planOutput.leadsWithYou', { name: model.lead.name })
+                                : people.length ? t('session.planOutput.leadsWithPeople', {
+                                    name: model.lead.name, count: helpers + people.length,
+                                    helpers: joinList([
+                                        ...(helpers ? [t('session.planOutput.helperAgents', { count: helpers })] : []),
+                                        ...people.map(who => who.self ? t('session.planOutput.youInSummary') : who.name),
+                                    ]),
+                                }) : helpers
+                                    ? t('session.planOutput.leadsWithHelpers', { name: model.lead.name, count: helpers })
+                                    : t('session.planOutput.leads', { name: model.lead.name })}
                         </Text>
                     </View>
                 ) : null}
