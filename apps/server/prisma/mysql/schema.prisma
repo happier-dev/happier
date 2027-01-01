@@ -1836,7 +1836,6 @@ model AccountChange {
     @@index([sessionId])
     @@index([machineId])
     @@index([artifactId])
-    @@index([accountPetPackageId])
 }
 
 model TerminalAuthRequest {
