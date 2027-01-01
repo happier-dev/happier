@@ -5705,6 +5705,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.documentPreviews.officePage.textIsNew'
     | 'plugins.documentPreviews.officePage.theLogo'
     | 'plugins.documentPreviews.officePage.thePicture'
+    | 'plugins.documentPreviews.officePage.totalFollows'
     | 'plugins.documentPreviews.officePage.undo'
     | 'plugins.documentPreviews.officePage.undoAll'
     | 'plugins.documentPreviews.officePage.undone'
@@ -18709,6 +18710,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.documentPreviews.officePage.textIsNew",
   "plugins.documentPreviews.officePage.theLogo",
   "plugins.documentPreviews.officePage.thePicture",
+  "plugins.documentPreviews.officePage.totalFollows",
   "plugins.documentPreviews.officePage.undo",
   "plugins.documentPreviews.officePage.undoAll",
   "plugins.documentPreviews.officePage.undone",
