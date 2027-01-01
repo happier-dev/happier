@@ -1659,6 +1659,7 @@
 | `./agents/runtime` | `resolveAcpToolPermissionPolicy` | value | daemon |
 | `./agents/runtime` | `resolveListedOpenCodeStyleToolName` | value | any |
 | `./agents/runtime` | `resolveOpenCodeStylePermissions` | value | any |
+| `./agents/runtime` | `resolvePermissionPrivilegeOrdinal` | value | daemon |
 | `./agents/runtime` | `resolvePromptCacheLastUseAtMs` | value | any |
 | `./agents/runtime` | `resolveProviderAttachStartingMode` | value | any |
 | `./agents/runtime` | `resolveRecoverableTurnFailureRetryDecision` | value | daemon |
