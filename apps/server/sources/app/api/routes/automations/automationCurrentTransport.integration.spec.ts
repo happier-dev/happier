@@ -998,7 +998,7 @@ describe("Automation current transport and retained 0.2 data", () => {
         }, { authentication: "real" });
     });
 
-    it("refuses to add or edit a chat schedule on another Account's shared computer", async () => {
+    it("keeps a shared-computer chat schedule and movable report in its guest Account", async () => {
         const owner = await db.account.create({ data: { encryptionMode: "plain" } });
         const guest = await db.account.create({ data: { encryptionMode: "plain" } });
         const machine = (accountId: string) => db.machine.create({ data: {
@@ -1008,6 +1008,7 @@ describe("Automation current transport and retained 0.2 data", () => {
             dataEncryptionKey: Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, "base64"),
         } });
         const [shared, chatMachine, ownDestination] = [await machine(owner.id), await machine(guest.id), await machine(guest.id)];
+        const unshared = await machine(owner.id);
         const chatId = randomUUID();
         const chat = await db.session.create({ data: {
             id: chatId, accountId: guest.id, tag: randomUUID(), encryptionMode: "plain",
@@ -1028,43 +1029,89 @@ describe("Automation current transport and retained 0.2 data", () => {
             ...AutomationStoredWorkflowDefinitionV2Schema.parse(template.workflow.v), reportOnly: true, onComplete: { kind: "originating_session" },
         } } };
         const token = await createAccountTokenForTests(guest.id, { kind: "account", authority: "present_user", signIn: "new" });
+        const ownerToken = await createAccountTokenForTests(owner.id, { kind: "account", authority: "present_user", signIn: "new" });
         await withAuthenticatedTestApp(automationRoutes, async app => {
             const headers = { authorization: `Bearer ${token}` };
+            const ownerHeaders = { authorization: `Bearer ${ownerToken}` };
             const schedule = { kind: "schedule", enabled: true,
                 schedule: { kind: "interval", everyMs: 60_000, scheduleExpr: null, timezone: null } };
             const fields = { name: "Report", description: null, enabled: true };
-            const add = (automationId: string, scopeSessionId: string | null, machineId: string) =>
-                app.inject({ method: "POST", url: "/v3/automations", headers, payload: {
-                    ...fields, automationId, scopeSessionId, assignments: [{ machineId }],
-                    executionRecipe: scopeSessionId ? recipe : template,
+            const add = (automationId: string, machineId: string, as = headers) =>
+                app.inject({ method: "POST", url: "/v3/automations", headers: as, payload: {
+                    ...fields, automationId, scopeSessionId: chat.id, assignments: [{ machineId }], executionRecipe: recipe,
                     triggers: [{ triggerId: randomUUID(), trigger: schedule }],
                 } });
 
-            const unscoped = await add(randomUUID(), null, shared.id);
-            expect(unscoped.statusCode, unscoped.body).toBe(200);
-            const saved = await add(randomUUID(), chat.id, ownDestination.id);
+            const foreignScopeId = randomUUID();
+            const foreignScope = await add(foreignScopeId, shared.id, ownerHeaders);
+            expect(foreignScope.statusCode, foreignScope.body).toBe(400);
+            const ungrantedId = randomUUID();
+            const ungranted = await add(ungrantedId, unshared.id);
+            expect(ungranted.statusCode, ungranted.body).toBe(400);
+            expect(await db.automation.count({ where: { id: { in: [foreignScopeId, ungrantedId] } } })).toBe(0);
+
+            const saved = await add(randomUUID(), ownDestination.id);
             expect(saved.statusCode, saved.body).toBe(200);
             const original = AutomationDefinitionDetailSchema.parse(saved.json());
-            expect(original.assignments).toMatchObject([{ machineId: ownDestination.id }]);
-
-            const refusedId = randomUUID();
-            const refusedAdd = await add(refusedId, chat.id, shared.id);
-            const refusedEdit = await app.inject({ method: "PUT", url: `/v3/automations/${original.id}`, headers, payload: {
-                ...fields, expectedTemplateVersion: original.templateVersion, assignments: [{ machineId: shared.id }],
+            const url = `/v3/automations/${original.id}`;
+            const update = (machineId: string, as = headers) => app.inject({ method: "PUT", url, headers: as, payload: {
+                ...fields, expectedTemplateVersion: original.templateVersion, assignments: [{ machineId }],
                 removedTriggers: [], triggers: original.triggers.map(trigger => ({
                     kind: "existing", triggerId: trigger.id, expectedRevision: trigger.revision,
                 })),
             } });
-            for (const refusal of [refusedAdd, refusedEdit]) {
-                expect.soft(refusal.statusCode, refusal.body).toBe(400);
-                expect.soft(refusal.json()).toEqual({ error: "session_trigger_project_mismatch" });
+            const admitDate = async (triggerId: string, now: Date) => {
+                const dueAt = new Date(now.getTime() - 1_000);
+                const { revision } = await db.automationTrigger.update({ where: { id: triggerId }, data: { nextRunAt: dueAt } });
+                return await inTx(tx => admitDueAutomationScheduleTriggerTx({
+                    tx, triggerId, expectedRevision: revision, expectedNextRunAt: dueAt, now,
+                }));
+            };
+            const now = new Date();
+            const due = await admitDate(original.triggers[0]!.id, now);
+            if (due?.kind !== "admitted") throw new Error("Expected an admitted report occurrence");
+
+            const foreignRead = await app.inject({ method: "GET", url, headers: ownerHeaders });
+            const foreignEdit = await update(shared.id, ownerHeaders);
+            for (const refusal of [foreignRead, foreignEdit]) {
+                expect(refusal.statusCode, refusal.body).toBe(404);
+                expect(refusal.json()).toMatchObject({ error: "automation_not_found" });
             }
-            expect(await db.automation.findUnique({ where: { id: refusedId } })).toBeNull();
-            const reopened = await app.inject({ method: "GET", url: `/v3/automations/${original.id}`, headers });
-            expect(reopened.statusCode, reopened.body).toBe(200);
-            expect(AutomationDefinitionDetailSchema.parse(reopened.json())).toMatchObject({
-                templateVersion: original.templateVersion, assignments: [{ machineId: ownDestination.id }],
+            const ungrantedEdit = await update(unshared.id);
+            expect(ungrantedEdit.statusCode, ungrantedEdit.body).toBe(400);
+
+            const edited = await update(shared.id);
+            expect(edited.statusCode, edited.body).toBe(200);
+            expect(AutomationDefinitionDetailSchema.parse(edited.json())).toMatchObject({
+                scopeSessionId: chat.id, assignments: [{ machineId: shared.id }],
             });
+            const move = (as = headers) => app.inject({ method: "POST",
+                url: `/v3/automations/runs/${due.run.id}/move`, headers: as,
+                payload: { machineId: shared.id, expectedRevision: due.run.revision },
+            });
+            const foreignMove = await move(ownerHeaders);
+            expect(foreignMove.statusCode, foreignMove.body).toBe(404);
+            expect(foreignMove.json()).toMatchObject({ error: "automation_run_not_found" });
+            const moved = await move();
+            expect(moved.statusCode, moved.body).toBe(200);
+            expect(await db.automationRun.findUnique({ where: { id: due.run.id }, include: { assignments: true } })).toMatchObject({
+                id: due.run.id, accountId: guest.id, automationScopeSessionId: chat.id, occurrenceKey: due.run.occurrenceKey,
+                assignments: [{ machineId: shared.id }],
+            });
+
+            const sharedSchedule = await add(randomUUID(), shared.id);
+            expect(sharedSchedule.statusCode, sharedSchedule.body).toBe(200);
+            const { id: sharedScheduleId, triggers: [sharedTrigger] } = AutomationDefinitionDetailSchema.parse(sharedSchedule.json());
+            expect(sharedTrigger).toBeDefined();
+            expect(await inTx(tx => removeMachineAccessGrantInTx(tx, grant))).toMatchObject({ kind: "removed" });
+            expect(await admitDate(sharedTrigger!.id, now)).toMatchObject({ kind: "admitted", run: {
+                state: "failed", errorCode: "permission_denied", startedAt: null, accountId: guest.id,
+            } });
+            const held = await app.inject({ method: "GET", url: `/v3/automations/${sharedScheduleId}`, headers });
+            expect(held.statusCode, held.body).toBe(200);
+            expect(AutomationDefinitionDetailSchema.parse(held.json()).scheduleHolds).toEqual([
+                { triggerId: sharedTrigger!.id, reason: "machine_access_ended" },
+            ]);
         }, { authentication: "real" });
     });
 

@@ -44,7 +44,7 @@ import { MachineAccessRoleV1Schema } from '@happier-dev/protocol/machines/machin
 import { emitAutomationRunTransition, emitAutomationRunUpdatedToMachineOnly, markRunPickupChangedTx } from "./automationChangePublisher";
 import { failAutomationRunWithoutContentInTx } from "./automationRunSucceeded";
 import { readAutomationRunsWithoutMachineInTx } from "./automationRunMachineLoss";
-import { isAutomationPlacementCustodyAllowed, lockScopedAutomationTriggersInTx } from "./automationScopedTrigger";
+import { lockScopedAutomationTriggersInTx } from "./automationScopedTrigger";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { AUTOMATION_RUN_RELEASED_STATES } from "./automationTypes";
 import {
@@ -683,10 +683,7 @@ function mutateScheduledAutomationRun(params: (MoveQueuedAutomationRun & { kind:
         });
         if (target && (target.kind !== "admitted" || target.availability !== "available" || target.installationId === null
             || target.effectiveAccessClass === "restricted"
-            || !isAutomationPlacementCustodyAllowed({
-                accountId, scopeSessionId: candidate.automationScopeSessionId,
-                custodianAccountId: target.custodianAccountId, executionKind: workflow ? "workflow" : "legacy",
-            }))) {
+            || (!workflow && target.custodianAccountId !== accountId))) {
             return { error: "target_unavailable" } as const;
         }
         if (target && machineId && target.custodianAccountId !== accountId) {
