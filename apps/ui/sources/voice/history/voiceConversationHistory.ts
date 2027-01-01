@@ -16,8 +16,21 @@ import type { SessionRecordingVisibility } from '@/sync/domains/session/listing/
 import { readVoiceSessionOwnerMetadataFromState } from '@/voice/shared/readVoiceSessionOwnerMetadata';
 import { isVoiceTranscriptHistorySessionMetadata } from '@/voice/persistence/voiceTranscriptHistorySession';
 
+import {
+    BUNDLED_VOICE_HOME_COLD_RESUME_EFFECTIVE, matchesVoiceConversationScope, readVoiceHomeColdResumeRefusal,
+} from '@/voice/persistence/voiceConversationScopeMetadata';
+import { usesBundledNativeVoiceHome } from '@/voice/settings/resolveVoiceProviderId';
+
+type VoiceHistoryState = Pick<StorageState, 'sessions' | 'sessionListRowsByServerId'> & Partial<Pick<StorageState, 'sessionPending'>>
+    & { settings?: Pick<StorageState['settings'], 'voice'> };
+
+function canContinueNativeHome(metadata: unknown, active: boolean | undefined): boolean {
+    return !matchesVoiceConversationScope(metadata, { kind: 'voice_home' })
+        || readVoiceHomeColdResumeRefusal(active === false, BUNDLED_VOICE_HOME_COLD_RESUME_EFFECTIVE) === null;
+}
+
 /** A demand-only projection of the existing Session list; never loads bodies or invents complete coverage. */
-export function readVoiceConversationHistory(state: Pick<StorageState, 'sessions' | 'sessionListRowsByServerId'> & Partial<Pick<StorageState, 'sessionPending'>>,
+export function readVoiceConversationHistory(state: VoiceHistoryState,
     options?: Readonly<{
         serverId: string;
         coverageComplete?: boolean;
@@ -27,6 +40,7 @@ export function readVoiceConversationHistory(state: Pick<StorageState, 'sessions
         runningOnly?: boolean;
         excludeArchived?: boolean;
     }>) {
+    const nativeHome = state.settings !== undefined && usesBundledNativeVoiceHome(state.settings.voice);
     let readableDisplays = true;
     const conversations = new Map<string, Readonly<{
         address: Readonly<{ serverId: string; sessionId: string }>;
@@ -45,8 +59,9 @@ export function readVoiceConversationHistory(state: Pick<StorageState, 'sessions
             if (row.metadata === null || row.metadataUnavailable === true) readableDisplays = false;
             const address = normalizeSessionAddress(options?.serverId ?? serverId, row.id);
             if (!address) continue;
-            const metadata = isVoiceConversationHistorySessionMetadata(row.metadata) ? row.metadata
-                : readVoiceSessionOwnerMetadataFromState(state, address);
+            const needsVoiceScope = nativeHome && row.active === false && !isVoiceTranscriptHistorySessionMetadata(row.metadata);
+            const metadata = needsVoiceScope || !isVoiceConversationHistorySessionMetadata(row.metadata)
+                ? readVoiceSessionOwnerMetadataFromState(state, address) ?? row.metadata : row.metadata;
             if (!isVoiceConversationHistorySessionMetadata(metadata)) continue;
             const transcriptHistory = isVoiceTranscriptHistorySessionMetadata(metadata);
             if (transcriptHistory && options?.nativeCarrierOnly) continue;
@@ -55,8 +70,8 @@ export function readVoiceConversationHistory(state: Pick<StorageState, 'sessions
                 lastActivityAt: deriveSessionListMeaningfulActivityAt({ sessionMeaningfulActivityAt: row.meaningfulActivityAt,
                     sessionCreatedAt: row.createdAt, latestCommittedMessageCreatedAt: null, latestPendingMessageCreatedAt: null }) ?? row.createdAt,
                 canContinue: transcriptHistory ? row.active === false
-                    : readSystemSessionMetadataFromMetadata({ metadata: row.metadata })
-                        ? isVoiceConversationSystemSessionMetadata(row.metadata) : null,
+                    : readSystemSessionMetadataFromMetadata({ metadata: needsVoiceScope ? metadata : row.metadata })
+                        ? isVoiceConversationSystemSessionMetadata(metadata) && (!nativeHome || canContinueNativeHome(metadata, row.active)) : null,
                 hasBlockedInputs: (row.pendingBlockedCount ?? 0) > 0, pendingInputs: [] });
         }
     }
@@ -88,7 +103,8 @@ export function readVoiceConversationHistory(state: Pick<StorageState, 'sessions
             lastActivityAt: deriveSessionListMeaningfulActivityAt({ sessionMeaningfulActivityAt: session.meaningfulActivityAt,
                 sessionCreatedAt: session.createdAt, latestCommittedMessageCreatedAt: null, latestPendingMessageCreatedAt: null }) ?? session.createdAt,
             canContinue: transcriptHistory ? session.active === false
-                : isVoiceConversationSystemSessionMetadata(metadata) && !shouldRetireLegacyVoiceConversationSession({ metadata }),
+                : isVoiceConversationSystemSessionMetadata(metadata) && !shouldRetireLegacyVoiceConversationSession({ metadata })
+                    && (!nativeHome || canContinueNativeHome(metadata, session.active)),
             hasBlockedInputs: conversations.get(sessionAddressKey(address))?.hasBlockedInputs === true
                 || pendingInputs.length > 0 || readVoiceHistoryPendingRecovery(address, session) !== null, pendingInputs });
     }

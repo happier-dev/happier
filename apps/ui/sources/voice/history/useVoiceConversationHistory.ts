@@ -1,3 +1,4 @@
+import { useSetting } from '@/sync/store/settingsReadHooks';
 import * as React from 'react';
 import { shallow } from 'zustand/shallow';
 import { readStoredSessionMessagesFromStateLike } from '@happier-dev/session-core/messages';
@@ -48,6 +49,7 @@ type CachedSummary = Readonly<{
 /** Demand-only secondary Session-list consumer. The incumbent page owners keep cursors and cancellation. */
 export function useVoiceConversationHistory(query = '') {
     const language = usePreferredLanguage();
+    const voice = useSetting('voice');
     const deferRead = !useLayoutPresentationActive();
     const isSessionVisible = useSessionRecordingVisibility();
     const scope = useActiveServerAccountScope();
@@ -77,10 +79,10 @@ export function useVoiceConversationHistory(query = '') {
     const hiddenSessions = useStorage(React.useCallback(state => hiddenSessionIds.map(id => state.sessions[id]), [hiddenSessionIds]),
         hiddenSessionsScope, shallow);
     const sessions = React.useMemo(() => Object.fromEntries(hiddenSessions.flatMap(session => session ? [[session.id, session] as const] : [])), [hiddenSessions]);
-    const projection = React.useMemo(() => readVoiceConversationHistory({ sessions,
+    const projection = React.useMemo(() => readVoiceConversationHistory({ sessions, settings: { voice },
         sessionListRowsByServerId: rows ? { [serverId]: rows } : {} }, {
         serverId, coverageComplete: active.coverageComplete && archived.coverageComplete, isSessionVisible,
-    }), [active.coverageComplete, archived.coverageComplete, language, rows, sessions, serverId, isSessionVisible]);
+    }), [active.coverageComplete, archived.coverageComplete, language, rows, sessions, serverId, isSessionVisible, voice]);
     const sessionIds = React.useMemo(() => projection.conversations.map(row => row.address.sessionId), [projection.conversations]);
     const transcriptsScope = React.useMemo(() => ({ sessions: sessionIds, sessionMessages: sessionIds }), [sessionIds]);
     const transcripts = useStorage(React.useCallback(state => projection.conversations.map(row =>

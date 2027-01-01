@@ -1,3 +1,7 @@
+import {
+    BUNDLED_VOICE_HOME_COLD_RESUME_EFFECTIVE, readVoiceHomeColdResumeRefusal,
+} from '@/voice/persistence/voiceConversationScopeMetadata';
+import { usesBundledNativeVoiceHome } from '@/voice/settings/resolveVoiceProviderId';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isPluginError } from '@happier-dev/protocol/plugins/errors';
 import { VOICE_WATCH_GET_ACTION_ID_V1, VOICE_WATCH_START_ACTION_ID_V1, VOICE_WATCH_STOP_ACTION_ID_V1 } from '@happier-dev/protocol/actions/voiceConversationActionIdsV1';
@@ -62,6 +66,8 @@ import type { VoiceConversationSelection } from '@/voice/binding/voiceConversati
 import { readSafeVoiceRuntimeFailureCode } from '@/voice/runtime/voiceRuntimeFailureCode';
 import { getConnectedAccountCatalogValue } from '@/sync/store/settings/connectedAccountCatalogSnapshot';
 import { resolveSavedSecretReference } from '@/sync/store/settings/savedSecretCatalogSnapshot';
+import { isSessionRetiredForServer } from '@/sync/store/domains/sessions';
+import { shouldRememberVoiceConversation } from '@/voice/persistence/voiceTranscriptMemory';
 
 const registry = createDefaultVoiceProviderRegistry();
 
@@ -72,6 +78,7 @@ function readSnapshot(target: VoiceStartIntent | VoiceIdleTarget, snapshot = voi
 
 async function readConversation(ownsVoiceRuntime: boolean, target: VoiceStartIntent = { kind: 'default' }, presentUser = false): Promise<Readonly<{
     voice: VoiceConversationStatus;
+    ended: ReturnType<typeof getVoiceSessionEndedAttempt>;
     providerId: string;
     serviceTitle: string;
     idleTarget: VoiceIdleTarget;
@@ -201,7 +208,21 @@ async function readConversation(ownsVoiceRuntime: boolean, target: VoiceStartInt
     const navigation = navigationBinding ? { href: navigationAddress
         ? buildScopedSessionRouteHref({ sessionId: navigationAddress.sessionId, serverId: navigationAddress.serverId })
         : SETTINGS_ROUTES.voiceHistory } : null;
-    return { voice, idleTarget, context, recoveryAction, errorReason: snapshot.errorMessage, setupIncomplete, capabilities, navigation, providerId, serviceTitle };
+    return { voice, ended: visibleEnded, idleTarget, context, recoveryAction, errorReason: snapshot.errorMessage, setupIncomplete, capabilities, navigation, providerId, serviceTitle };
+}
+
+/** The exact hidden Voice Home the direct-media attempt last used, while conversations go on by default. */
+function resolveVoiceHomeRestartSelection(current: Pick<Awaited<ReturnType<typeof readConversation>>, 'ended' | 'providerId' | 'idleTarget'>): VoiceConversationSelection | undefined {
+    const { ended } = current;
+    const address = ended?.conversationSessionAddress;
+    // "Start a new conversation each time" and a call that isn't kept both begin afresh.
+    if (!shouldRememberVoiceConversation(storage.getState().settings.voice)) return;
+    if (!ended || !address || ended.adapterId !== current.providerId || current.idleTarget.kind !== 'global'
+        || ended.targetSessionAddress !== null || ended.conversationScope?.kind !== 'voice_home'
+        || ended.lifetime !== 'runtime_attempt' || ended.transcriptMode !== 'synthetic'
+        || ended.reason.kind === 'continued_elsewhere'
+        || isSessionRetiredForServer(storage.getState().deletedSessionIds, address.sessionId, address.serverId)) return;
+    return { kind: 'continue', conversationSessionAddress: address };
 }
 
 async function resolveHistoryConversation(
@@ -229,6 +250,11 @@ async function resolveHistoryConversation(
         const target = resolveHiddenCarrierLogicalTarget(address, metadata);
         if (target) return { address, target: { kind: 'session', sessionAddress: target }, kind: 'conversation' };
         if (readVoiceConversationScopeMetadata(metadata)?.kind === 'session_root') return { code: 'session_unavailable' };
+        if (readVoiceConversationScopeMetadata(metadata)?.kind === 'voice_home'
+            && usesBundledNativeVoiceHome(state.settings.voice)) {
+            const refusal = readVoiceHomeColdResumeRefusal(state.sessions[address.sessionId]?.active === false, BUNDLED_VOICE_HOME_COLD_RESUME_EFFECTIVE);
+            if (refusal) return { code: refusal };
+        }
         return { address, target: { kind: 'global' }, kind: 'conversation' };
     } catch (error) {
         const code = readSafeVoiceRuntimeFailureCode(error);
@@ -384,8 +410,9 @@ export async function executeVoiceConversationAction(
     let startFailureCode: string | null = null;
     let started: ReturnType<typeof voiceSessionManager.start> | null = null;
     const startConversation = async (startMuted?: boolean, signal?: AbortSignal) => {
+        const selection = conversationSelection ?? resolveVoiceHomeRestartSelection(current);
         const admitted = voiceSessionManager.start(current.idleTarget.kind === 'session' ? current.idleTarget.sessionAddress : null,
-            conversationSelection, startMuted, signal);
+            selection, startMuted, signal);
         try {
             await admitted.ready;
         } catch (error) {

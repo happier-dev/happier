@@ -2508,17 +2508,52 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       }, { timeout: 5000 });
       expect(screen.findByTestId(continueId)).not.toBeNull();
       if (from === 'Hosted') return;
+      const { executeVoiceConversationAction } = await import('@/sync/ops/actions/voiceConversationAction');
+      const { getVoiceSessionPresentedAttemptId, getVoiceSessionPresentedBinding } = await import('@/voice/session/voiceSessionStore');
+      const context = { navigate() {} };
+      const start = () => executeVoiceConversationAction('ui.voice_global.start',
+        { expectedAttempt: null, target: { kind: 'global' } }, context);
+      const end = () => executeVoiceConversationAction('ui.voice_global.end',
+        { expectedAttempt: getVoiceSessionPresentedAttemptId() }, context);
+      const lifecycle = getVoiceSessionLifecycleController()!;
+      await act(async () => { await lifecycle.toggle(null); });
+      expect(getVoiceSessionSnapshot()).toMatchObject({ status: 'connected' });
+      expect(getVoiceSessionPresentedBinding()?.conversationSessionAddress).toEqual({
+        sessionId: OPENAI_HISTORY_SESSION_ID, serverId: address.serverId,
+      });
+      await act(async () => { expect(await end()).toMatchObject({ status: 'completed' }); });
       await screen.pressByTestIdAsync(continueId);
       await vi.waitFor(() => {
         expect(getVoiceSessionSnapshot(), String(screen.findByTestId('voice-history-action-message')?.props.children ?? '')).toMatchObject({ adapterId: HAPPIER_HOSTED_VOICE_PROVIDER_ID, status: 'connected' });
       });
-      const socket = XaiVoiceWebSocket.instances[0];
+      const socket = XaiVoiceWebSocket.instances.at(-1);
       expect(socket?.sent.join('')).not.toContain(earlierWords);
       const { t } = await import('@/text');
       await waitForTestEvent(storage.subscribe, () => expect(
         selectVoiceTranscriptEntriesForConversationSession(storage.getState(), conversation.id),
       ).toEqual(expect.arrayContaining([expect.objectContaining({ kind: 'note',
         text: t('voiceSurface.earlierConversationUnavailable', { service: 'Happier Voice' }) })])));
+      expect(getVoiceSessionPresentedBinding()?.conversationSessionAddress).toEqual(address);
+      await act(async () => {
+        expect(await end()).toMatchObject({ status: 'completed' });
+        const restarted = await start();
+        expect(restarted, restarted.status === 'unavailable' ? restarted.code : '').toMatchObject({
+          status: 'completed', voice: { conversationSessionAddress: address },
+        });
+      });
+      await act(async () => {
+        expect(await end()).toMatchObject({ status: 'completed' });
+        storage.setState(({ settings }) => {
+          const voice = structuredClone(settings.voice);
+          voice.providers.local_conversation!.config.agent = {
+            ...voice.providers.local_conversation!.config.agent as object, rootSessionPolicy: 'new' };
+          return { settings: { ...settings, voice } };
+        });
+        await start();
+      });
+      expect(getVoiceSessionPresentedBinding()?.conversationSessionAddress).toEqual({
+        sessionId: OPENAI_HISTORY_SESSION_ID, serverId: address.serverId,
+      });
     } finally {
       const lifecycle = getVoiceSessionLifecycleController();
       await screen.unmount();

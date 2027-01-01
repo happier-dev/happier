@@ -103,7 +103,10 @@ export function createHostedDictationCapture(deps: Readonly<{
                     markInterrupted();
                 }
             },
-            onError: error => fail(failure(error.reason)),
+            onError: error => {
+                markInterrupted(error.reason);
+                fail(failure(interruptionReason ?? error.reason));
+            },
         });
         function stop(): Promise<void> {
             if (stopped) return stopped;
@@ -232,7 +235,14 @@ export function createHostedDictationCapture(deps: Readonly<{
             },
             async finish() {
                 if (signal.aborted) return null;
-                if (!replay) await pcm.finish();
+                if (!replay) {
+                    try {
+                        await pcm.finish();
+                    } catch (error) {
+                        if (signal.aborted) return null;
+                        markInterrupted(classifyVoiceMachineError(error).reason);
+                    }
+                }
                 if (interruptionReason !== null) {
                     fail(failure(interruptionReason));
                 }

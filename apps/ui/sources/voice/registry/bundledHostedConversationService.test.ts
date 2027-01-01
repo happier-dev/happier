@@ -534,7 +534,7 @@ describe('createBundledHostedConversationService', () => {
     }
   });
 
-  it('keeps audio up to the ceiling only when the line was already lost', async () => {
+  it.each(['transport', 'capture'] as const)('keeps recorded Dictation when the %s is interrupted', async interruption => {
     mintPurpose = 'dictation';
     expiresAtMs = Date.now() + 12_000;
     const audio = new TestVoiceAudioContext();
@@ -558,7 +558,7 @@ describe('createBundledHostedConversationService', () => {
       send(data: string) {
         const event = JSON.parse(data) as { type: string; audio?: string };
         this.events.push(event);
-        if (sockets.length === 1 && event.type === 'input_audio_buffer.append') this.close();
+        if (interruption === 'transport' && sockets.length === 1 && event.type === 'input_audio_buffer.append') this.close();
         if (sockets.length === 2 && event.type === 'input_audio_buffer.commit') {
           queueMicrotask(() => this.message({ type: 'conversation.item.input_audio_transcription.completed', transcript: 'Kept first chunk' }));
         }
@@ -581,7 +581,7 @@ describe('createBundledHostedConversationService', () => {
       onWithdraw: async () => {},
       onError: error => controller.reportCaptureError(error),
       onPartialTranscript: partial => controller.reportPartialTranscript(partial),
-      maxRecordingBytes: 960,
+      maxRecordingBytes: interruption === 'transport' ? 960 : 60_000_000,
     });
     controller = createVoiceDictationController({
       captureOwner: { ...capture, stopCapture: async args => ({ provider: 'hosted' as const, text: await capture.stopCapture(args.sessionId) }) },
@@ -596,16 +596,24 @@ describe('createBundledHostedConversationService', () => {
 
       await expect(controller.toggle('composer')).resolves.toEqual({ kind: 'started' });
       audio.emitInput(new Float32Array(480).fill(0.25));
-      await vi.waitFor(() => expect(sockets[0]?.readyState).toBe(3));
-      audio.emitInput(new Float32Array(480).fill(0.5));
+      if (interruption === 'transport') {
+        await vi.waitFor(() => expect(sockets[0]?.readyState).toBe(3));
+        audio.emitInput(new Float32Array(480).fill(0.5));
+      } else {
+        await vi.waitFor(() => expect(sockets[0]?.events.some(event => event.type === 'input_audio_buffer.append')).toBe(true));
+        audio.emitInput(new Float32Array(480 * 128).fill(0.5));
+      }
       await vi.waitFor(() => expect(controller.getSnapshot()).toMatchObject({
-        status: 'idle', failure: { reason: 'server_unreachable', canRetry: true },
+        status: 'idle', failure: { canRetry: true, ...(interruption === 'transport' ? { reason: 'server_unreachable' } : {}) },
       }));
 
       const retry = controller.retry('composer');
       await vi.waitFor(() => expect(sockets).toHaveLength(2));
       await expect(retry).resolves.toEqual({ kind: 'completed', text: 'Kept first chunk' });
-      expect(sockets[1]!.events.filter(event => event.type === 'input_audio_buffer.append')).toHaveLength(1);
+      const replayed = sockets[1]!.events.filter(event => event.type === 'input_audio_buffer.append');
+      expect(replayed[0]?.audio).toBe(sockets[0]!.events.find(event => event.type === 'input_audio_buffer.append')?.audio);
+      if (interruption === 'capture') return;
+      expect(replayed).toHaveLength(1);
 
       await expect(controller.toggle('composer')).resolves.toEqual({ kind: 'started' });
       audio.emitInput(new Float32Array(480).fill(0.75));

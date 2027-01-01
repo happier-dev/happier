@@ -79,6 +79,7 @@ import { projectVoiceAgentConnectedServices } from '@happier-dev/protocol/voice/
 
 import {
     readVoiceConversationScopeMetadata,
+    readVoiceHomeColdResumeRefusal,
     writeVoiceConversationScopeMetadata,
     type VoiceConversationScopeMetadata,
 } from './voiceConversationScopeMetadata';
@@ -978,7 +979,8 @@ async function ensureVoiceConversationSessionForVoiceHomeUnguarded(
             const resolved = await resolveVoiceHomeConversationSessionRequirements(requirements, machineId, signal);
             const state = storage.getState();
             const stopped = state.sessions[retained.sessionId]?.active !== true;
-            if ((stopped && (implicitSelection || !resolved.coldResumeStartupInstructionsEffective))
+            const coldResumeRefusal = readVoiceHomeColdResumeRefusal(stopped, resolved.coldResumeStartupInstructionsEffective);
+            if ((stopped && implicitSelection) || coldResumeRefusal
                 || stableJsonStringify(metadata?.voiceAgentStartupInstructionsV1) !== stableJsonStringify(GLOBAL_VOICE_AGENT_STARTUP_INSTRUCTIONS_MARKER)
                 || !matchesVoiceConversationExecutionSelection({ state, sessionId: retained.sessionId,
                     backendTarget: resolved.backendTarget, connectedServices: resolved.connectedServices, permissionMode: resolved.permissionIntent })) {

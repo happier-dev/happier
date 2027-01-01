@@ -85,8 +85,13 @@ describe('History through the default Action composition', () => {
     expect(Object.values(storage.getState().sessionMessages[session.id]?.messagesById ?? {}).some(message => message.realID === 'home-earlier')).toBe(true);
     expect(sync.getSessionOlderMessagesAvailability(session.id)).toBe(false);
   });
-  it.each(['active', 'archived'] as const)('discovers and reopens the %s realtime transcript-history carrier after a cold refresh without a Voice attempt', async page => {
-    const account = await createVoiceSettingsAccountTestHarness(settingsParse({}));
+  it.each([
+    { page: 'active', providerId: undefined, canContinue: true, code: 'voice_start_unavailable' },
+    { page: 'archived', providerId: 'local_conversation', canContinue: true, code: 'voice_start_unavailable' },
+    { page: 'active', providerId: 'happier.agent.codex/realtime-codex', canContinue: false,
+      code: 'VOICE_AGENT_STARTUP_INSTRUCTIONS_UNSUPPORTED' },
+  ] as const)('discovers and reopens $page history on $providerId', async ({ page, providerId, canContinue, code }) => {
+    const account = await createVoiceSettingsAccountTestHarness(settingsParse({ voice: { providerId } }));
     onTestFinished(account.dispose);
     const { storage } = await import('@/sync/domains/state/storage');
     const { sync } = await import('@/sync/sync');
@@ -94,8 +99,14 @@ describe('History through the default Action composition', () => {
     await waitForHomeGovernance(() => expect(storage.getState().isDataReady).toBe(true));
     await sync.refreshSessions();
     const serverId = account.scope.serverId;
-    const session = createSessionFixture({ id: 'finished-eleven-history', serverId, active: false,
-      metadata: { ...createSessionFixture().metadata!, ...buildVoiceTranscriptHistorySessionMetadata() } });
+    const isTranscript = providerId !== 'happier.agent.codex/realtime-codex';
+    const metadata = isTranscript ? buildVoiceTranscriptHistorySessionMetadata() : {
+      ...buildSystemSessionMetadataV1({ key: 'voice_conversation', hidden: true }),
+      machineId: 'history-native-machine',
+      voiceConversationScopeV1: { v: 1, kind: 'voice_home' },
+    };
+    const session = createSessionFixture({ id: 'finished-voice-history', serverId, active: false,
+      metadata: { ...createSessionFixture().metadata!, ...metadata } });
     const row = await createVoiceHistoryListRowFixture(session, { credentials: account.credentials });
     const request = account.request.getMockImplementation()!;
     let bodyReads = 0;
@@ -119,21 +130,21 @@ describe('History through the default Action composition', () => {
       serverId, expectedAccountId: account.scope.accountId };
     const listed = await executor.execute('ui.voice_global.conversations.list', {}, context);
     expect(listed, JSON.stringify(listed)).toMatchObject({ ok: true, result: { conversations: [{
-      address: { serverId, sessionId: session.id }, canContinue: true,
+      address: { serverId, sessionId: session.id }, canContinue,
     }] } });
-    expect(isVoiceTranscriptHistorySession(storage.getState().sessions[session.id])).toBe(true);
+    expect(isVoiceTranscriptHistorySession(storage.getState().sessions[session.id])).toBe(isTranscript);
     expect(metadataReads).toBe(1);
     expect(bodyReads).toBe(0);
     const opened = await executor.execute('ui.voice_global.conversations.open', {
       conversationSessionAddress: { serverId, sessionId: session.id },
     }, context);
-    expect(isVoiceTranscriptHistorySession(storage.getState().sessions[session.id])).toBe(true);
+    expect(isVoiceTranscriptHistorySession(storage.getState().sessions[session.id])).toBe(isTranscript);
     expect(opened, JSON.stringify(opened)).toMatchObject({ ok: true, result: { status: 'completed' } });
     expect(navigations).toEqual([`/session/${session.id}?serverId=${serverId}`]);
     expect(await executor.execute('ui.voice_global.conversations.list', {
       conversationSessionAddress: { serverId, sessionId: session.id },
     }, context)).toMatchObject({ ok: true, result: { conversations: [{
-      address: { serverId, sessionId: session.id }, canContinue: true,
+      address: { serverId, sessionId: session.id }, canContinue,
     }] } });
     expect(bodyReads).toBe(0);
     expect(metadataReads).toBe(1);
@@ -141,7 +152,7 @@ describe('History through the default Action composition', () => {
     const { executeVoiceConversationAction } = await import('@/sync/ops/actions/voiceConversationAction');
     expect(await executeVoiceConversationAction('ui.voice_global.continue_conversation', {
       conversationSessionAddress: { serverId, sessionId: session.id }, expectedAttempt: null,
-    }, { navigate: async () => undefined })).toMatchObject({ status: 'unavailable', code: 'voice_start_unavailable' });
+    }, { navigate: async () => undefined })).toMatchObject({ status: 'unavailable', code });
     expect(navigations).toHaveLength(1);
   });
   it('settles the initial search while its owner read is pending and publishes a failed read', async () => {

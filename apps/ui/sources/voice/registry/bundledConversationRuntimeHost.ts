@@ -1,3 +1,4 @@
+import { BUNDLED_VOICE_HOME_COLD_RESUME_EFFECTIVE } from '@/voice/persistence/voiceConversationScopeMetadata';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { captureServerCredentialAccountScopeLifetime, resolveServerCredentialAccountScope } from '@/sync/domains/scope/serverCredentialAccountScope';
@@ -1263,7 +1264,7 @@ export function createBundledConversationRuntimeHostLease(input: Readonly<{
             permissionIntent,
             // No exact resolved Codex runtime/version currently has provider-boundary
             // proof of first-turn model visibility after cold resume.
-            coldResumeStartupInstructionsEffective: false,
+            coldResumeStartupInstructionsEffective: BUNDLED_VOICE_HOME_COLD_RESUME_EFFECTIVE,
           }, input.signal, input.conversationSelection, input.onConversationSelection);
         },
       });
