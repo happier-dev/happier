@@ -245,7 +245,7 @@ async function readReviewCandidatesInTx(tx: Tx, input: ReviewListRequestV1 & { a
         const accountOwnerInTeamScope = team === null ? prismaRuntime.empty : sql`${owned} OR`;
         return sql`(${open} OR ${continuation} OR ((${accountOwnerInTeamScope} ${artifactTeamOwnerMembershipSqlPredicate(actorAccountId, true)} OR ${artifactId} IN (${editable}) OR ${folderEdit}) AND ${finding}))`;
     })() : undefined;
-    const myWork = scope === 'myWork' ? open : undefined;
+    const myWork = scope === 'myWork' ? sql`(${open} OR ${continuation})` : undefined;
     const take = limit + 1;
     const runBranch = async (branch: SelectionBranch): Promise<ReviewCandidateRow[]> => {
         const common = [sql`${col('a', 'deletedAt')} IS NULL`, runtime.raw(artifactOrdinarySqlPredicate(mysql)), ...branch.selection];

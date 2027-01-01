@@ -110,12 +110,12 @@ export function ReturnedArtifactPreview({ results, fallback, task, lifetime }: O
     if (results.length === 0) return <>{fallback}</>;
     return <View ref={target} collapsable={false} style={returnedStyle}>
         <ReturnedArtifactCandidate key={JSON.stringify([lifetime.scope, results])} results={results} index={0} fallback={fallback}
-            lifetime={lifetime} target={target} />
+            task={task} lifetime={lifetime} target={target} />
         <ReturnedReviews results={results} task={task} scope={lifetime.scope} />
     </View>;
 }
 
-function ReturnedArtifactCandidate({ results, index, fallback, beginning, lifetime, target }: Omit<ReturnedArtifactPreviewProps, 'gallery'> & Readonly<{
+function ReturnedArtifactCandidate({ results, index, fallback, beginning, task, lifetime, target }: Omit<ReturnedArtifactPreviewProps, 'gallery'> & Readonly<{
     index: number;
     beginning?: React.ReactElement;
     lifetime: ServerAccountScopeLifetime;
@@ -129,13 +129,13 @@ function ReturnedArtifactCandidate({ results, index, fallback, beginning, lifeti
     const frame = (drawn?: React.ReactElement) => <View testID="returned-artifact-frame" style={[returnedPictureStyle, returnedFrameStyle, { borderColor: theme.colors.border.default }]}>{drawn}</View>;
     const shown = picture === null ? null : <Pressable testID="returned-artifact-preview" accessibilityRole="link"
         accessibilityLabel={t('sessionWork.cameBack.open.document')} style={picture.kind === 'words' ? [returnedPictureStyle, returnedWordsStyle, { borderColor: theme.colors.border.default }] : undefined}
-        onPress={() => router.push(artifactViewRoute(artifactId, { serverId, bodyVersion }))}>
+        onPress={() => router.push(artifactViewRoute(artifactId, { serverId, bodyVersion, owningTask: task }))}>
         {picture.kind === 'words' ? <Drawn picture={picture} fallback={null} /> : frame(<FittedPicture picture={picture} />)}
     </Pressable>;
     // Keep the first readable beginning in view while looking for an actual picture.
     if (settled && (picture === null || picture.kind === 'words') && results[index + 1] !== undefined) {
         return <ReturnedArtifactCandidate results={results} index={index + 1} fallback={fallback}
-            beginning={beginning ?? shown ?? undefined} lifetime={lifetime} target={target} />;
+            beginning={beginning ?? shown ?? undefined} task={task} lifetime={lifetime} target={target} />;
     }
     // A picture's frame stands before it is read, so the buttons below don't move away under a press.
     return <>{(picture?.kind === 'words' ? beginning : null) ?? shown ?? beginning ?? (settled ? fallback : frame())}</>;

@@ -232,7 +232,7 @@ export function AllResults(props: Readonly<{
                     {head}
                     <View style={[styles.rows, phone && styles.phoneRows]}>
                         {phone ? listed.length > 0
-                            ? <VirtualizedList testID="results:list" keyboardShouldPersistTaps="handled" data={listed} keyExtractor={keyOf} contentContainerStyle={styles.cards}
+                            ? <VirtualizedList testID="results:list" keyboardShouldPersistTaps="handled" data={listed} extraData={outcomes} keyExtractor={keyOf} contentContainerStyle={styles.cards}
                                 onEndReachedThreshold={0.35} onEndReached={more && !more.busy ? more.load : undefined}
                                 renderItem={({ item }) => <ResultCard row={item} review={outcomes.get(item.key)} onOpen={open} />} />
                             : state === 'reading' && held === 0 ? <SkeletonRows testID="results:loading" rows={4} rowHeight={RESULT_PICTURE_SIZE.regular.height + 24} accessibilityLabel={t('common.loading')} /> : empty
@@ -353,8 +353,8 @@ function ResultCard({ row, review, onOpen }: Readonly<{ row: ListedRow; review: 
 
 /** One line each: whether it was accepted, and how its Review came out. */
 function Standing({ row, words }: Readonly<{ row: ListedRow; words: readonly string[] }>) {
-    return words.length === 0 ? null : <View testID={`${rowTestID(row)}:standing`}>
-        {words.map(line => <Text key={line} variant="body" numberOfLines={1} style={styles.standing}>{line}</Text>)}
+    return words.length === 0 ? null : <View testID={`${rowTestID(row)}:standing`} style={styles.standings}>
+        {words.map(line => <Text key={line} variant="body" numberOfLines={2} style={styles.standing}>{line}</Text>)}
     </View>;
 }
 
@@ -396,5 +396,7 @@ const styles = StyleSheet.create(theme => ({
     cards: { paddingBottom: HAPPIER_PAGE_METRICS.pagePaddingBottomPx },
     card: { paddingBottom: theme.space.s8 },
     fact: { color: theme.colors.text.secondary, flexShrink: 0 },
+    // A table cell lays its content out at its own width; the words wrap within the column instead of being cut.
+    standings: { maxWidth: '100%' },
     standing: { color: theme.colors.text.secondary },
 }));

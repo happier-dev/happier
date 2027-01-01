@@ -2984,8 +2984,8 @@ const DiscussionMessageRow = React.memo((props: Readonly<{
                                     reason: t('session.collaboration.discussion.quote.unavailable') }} /> : null}
             {changeRequest ? <Text testID={`session-discussion-message-change-request-${message.id}`} variant="body" style={styles.stepText}>
                 {message.authorAccountId === props.viewerAccountId
-                    ? t('session.collaboration.discussion.work.youAskedForChange', { words: textOf(message, props.resolveAccountLabel, props.resolveSessionLabel) })
-                    : t('session.collaboration.discussion.work.askedForChange', { name: speaker, words: textOf(message, props.resolveAccountLabel, props.resolveSessionLabel) })}
+                    ? t('session.collaboration.discussion.work.youAskedForChange', { words: stripMarkdown(textOf(message, props.resolveAccountLabel, props.resolveSessionLabel)) })
+                    : t('session.collaboration.discussion.work.askedForChange', { name: speaker, words: stripMarkdown(textOf(message, props.resolveAccountLabel, props.resolveSessionLabel)) })}
             </Text> : message.content && isDiscussionDocEditProposalContentV1(message.content)
                 ? <ArtifactEditProposal testID={`discussion-proposal-${message.id}`} client={props.proposalClient}
                     docRead={props.proposalDocRead}

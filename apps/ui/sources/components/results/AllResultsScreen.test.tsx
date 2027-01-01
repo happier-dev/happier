@@ -26,6 +26,7 @@ import { allResultsTranslations } from '@/text/translations/allResultsTranslatio
 import { formatShortRelativeTime } from '@/utils/time/formatShortRelativeTime';
 
 // The native list draws nothing in this renderer; the shared stand-in draws every row it is given.
+// As the real list does, a row already drawn is drawn again only for a new item or new `extraData`.
 vi.mock('react-native', async importOriginal => ({
     ...await importOriginal<typeof import('react-native')>(),
     ...(await import('@/dev/testkit/mocks/virtualizedList')).createCapturingFlatListMock().module,
@@ -33,7 +34,7 @@ vi.mock('react-native', async importOriginal => ({
 
 vi.mock('@/components/ui/lists/virtualized', async importOriginal => ({
     ...await importOriginal<typeof import('@/components/ui/lists/virtualized')>(),
-    VirtualizedList: (await import('react-native')).FlatList,
+    VirtualizedList: (await import('@/dev/testkit/mocks/virtualizedList')).createRowKeepingListMock(),
 }));
 
 await initializeArtifactInventoryDemandHarness();

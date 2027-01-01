@@ -14,6 +14,7 @@ export const actionOperationInboxTranslations = {
         dismiss: 'Dismiss',
         followUpNeedsAttention: 'Session created; setup needs attention',
         taskAlreadyClaimed: 'Somebody already works on this task. Nothing was sent.',
+        taskMovedOn: 'This task has moved on, so nothing was sent. Open it to see who works on it now.',
         taskBaseUnavailable: "The branch this task builds on can’t be used here. Nothing was sent.",
         taskBaseUnavailableNamed: ({ name }: { name: string }) => `“${name}” has no branch to build on. Nothing was sent.`,
         status: {

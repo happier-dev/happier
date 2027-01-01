@@ -84,7 +84,7 @@ describe('Review handover Home routes', () => {
                 headers: headers(accountId),
                 payload,
             });
-            const list = async (accountId: string, scope?: 'needsYou') => {
+            const list = async (accountId: string, scope?: 'needsYou' | 'myWork') => {
                 const response = await app.inject({ method: 'POST', url: listPath, headers: headers(accountId),
                     payload: { ...(scope === undefined ? {} : { scope }), limit: 50 } });
                 expect(response.statusCode, response.body).toBe(200);
@@ -130,6 +130,8 @@ describe('Review handover Home routes', () => {
                 handover: { recipientAccountId: recipient.id, note: { ...note, v: { ...note.v, fromAccountId: recipient.id } } } });
             expect((await db.account.findUniqueOrThrow({ where: { id: recipient.id }, select: { seq: true } })).seq).toBeGreaterThan(beforeGive.seq);
             expect((await list(secondRecipient.id, 'needsYou')).items).toEqual([]);
+            expect((await list(recipient.id, 'myWork')).items.map(item => item.reviewId)).toEqual([reviewId]);
+            expect((await list(secondRecipient.id, 'myWork')).items).toEqual([]);
             const secondReader = await list(secondRecipient.id);
             expect(secondReader.items).toHaveLength(1);
             expect(secondReader.items[0]).toMatchObject({ reviewId, handover: { recipientAccountId: recipient.id } });
@@ -149,6 +151,7 @@ describe('Review handover Home routes', () => {
                 headers: headers(recipient.id), payload: { roundOrdinal: 1, verdict: 'approve', expectedRevision: 0 } });
             expect(verdict.statusCode, verdict.body).toBe(200);
             expect((await list(recipient.id, 'needsYou')).items).toEqual([]);
+            expect((await list(recipient.id, 'myWork')).items).toEqual([]);
             expect(await detail(recipient.id)).toMatchObject({ reviewId, handover: { roundOrdinal: 1 } });
 
             await inTx(tx => writeReviewRoundState(tx, { reviewId, actorAccountId: owner.id, metadata: {

@@ -2953,6 +2953,7 @@ export const zhHans: TranslationStructure = {
             dismiss: "关闭",
             followUpNeedsAttention: "会话已创建，但设置需要处理",
             taskAlreadyClaimed: "已经有人在处理这项任务。没有发送任何内容。",
+            taskMovedOn: "这项任务已有新进展，因此没有发送任何内容。打开它可查看现在由谁处理。",
             taskBaseUnavailable: "此任务所基于的分支在这里无法使用。未发送任何内容。",
             taskBaseUnavailableNamed: ({ name }: { name: string }) => `“${name}”没有可作为基础的分支。未发送任何内容。`,
             observation: {

@@ -920,14 +920,15 @@ function presentEditSetResult(stage: Extract<Stage, { kind: 'result' }>, op: Edi
     const slash = currentPath.lastIndexOf('/');
     const directory = slash > 0 ? currentPath.slice(0, slash) : '';
     const partialMove = outcome === 'movedOnly' && !fullyRestored;
+    const nameTaken = outcome === 'changed' && reason === 'expected_file_absent';
     const note = partialMove ? t('files.pane.intelligence.resultMovedWithoutText')
       : outcome === 'replaced' || outcome === 'movedOnly' ? null
       // The writer refused a rename onto a name that is in use.
-      : outcome === 'changed' && reason === 'expected_file_absent' ? t('reviewTests.nameTaken')
+      : nameTaken ? t('reviewTests.nameTaken')
       : outcome === 'changed' ? t('files.pane.intelligence.resultChanged')
       : outcome === 'skipped' ? t('files.pane.intelligence.resultSkipped')
       : t('files.pane.intelligence.resultFailed', { reason: reason ?? '' });
-    return { key: `${path}:${status}`, name, directory, note, partialMove, failed: outcome === 'failed' };
+    return { key: `${path}:${status}`, name, directory, note, noteBelow: partialMove || nameTaken, failed: outcome === 'failed' };
   });
 
   const success = restored > 0 ? fullyRestored : applied > 0 && complete && !stage.truncated && !undoFailed;
@@ -947,7 +948,7 @@ type EditSetResultRow = ReturnType<typeof presentEditSetResult>['rows'][number];
 
 function ResultRow(props: Readonly<{ row: EditSetResultRow; inset?: 'card' }>) {
   const { theme } = useUnistyles();
-  const { name, directory, note, partialMove, failed } = props.row;
+  const { name, directory, note, noteBelow, failed } = props.row;
   return (
     <View style={[styles.fileHeader, props.inset === 'card' ? null : styles.pageInset]} testID="code-edit-set-result-file">
       <FileIcon fileName={name} size={ICON_SIZE.sm} appearance="line" />
@@ -956,10 +957,10 @@ function ResultRow(props: Readonly<{ row: EditSetResultRow; inset?: 'card' }>) {
           <Text style={[Typography.default('medium'), styles.primaryText]}>{name}</Text>
           {directory ? <Text style={styles.tertiaryText}>{`  ${directory}`}</Text> : null}
         </Text>
-        {partialMove ? <Text variant="meta" style={styles.tertiaryText}>{note}</Text> : null}
+        {noteBelow ? <Text variant="meta" style={styles.tertiaryText}>{note}</Text> : null}
       </View>
       {note ? (
-        partialMove ? null : (
+        noteBelow ? null : (
           <Text variant="meta" numberOfLines={1} style={failed ? styles.failureText : styles.tertiaryText}>
             {note}
           </Text>

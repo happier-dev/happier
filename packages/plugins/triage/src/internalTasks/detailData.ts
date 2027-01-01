@@ -58,7 +58,8 @@ const askSchema = defineProtocolObject({
   accessBefore: defineProtocolUnion([defineProtocolLiteral('none'), defineProtocolLiteral('view')]).optional(),
   answer: defineProtocolUnion([defineProtocolLiteral('taken'), defineProtocolLiteral('not_now')]).optional(),
   answeredAt: defineProtocolNumber().optional(),
-}, { policy: 'closed' });
+  // The Ask can carry more than this page reads, such as the Review that goes along.
+}, { policy: 'additive-open/drop' });
 /** The Task was given to a person: who asked whom, and the answer. */
 export function readInternalTaskAskV1(task: object): ReturnType<typeof askSchema.parse> | undefined {
   const ask = askSchema.safeParse('ask' in task ? task.ask : undefined);

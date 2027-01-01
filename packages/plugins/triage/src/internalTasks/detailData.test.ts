@@ -13,6 +13,13 @@ describe('readInternalTaskDetailDataV1', () => {
       .toEqual({ state: 'started', claim: { attemptBinding: { sessionId: 's-1', runId: 'r-1' }, claimedAt: 40 } });
   });
 
+  it('keeps who was asked when a Review goes along with the Task', () => {
+    const ask = { to: 'nora', by: 'elliot', at: 40, accessBefore: 'none' };
+    expect(readInternalTaskDetailDataV1({ state: 'ready_for_review',
+      ask: { ...ask, reviewHandover: { reviewId: 'review-1', roundOrdinal: 2, noteId: 'note-1' } } }))
+      .toEqual({ state: 'ready_for_review', ask });
+  });
+
   it('keeps no claim fact from a malformed attempt binding', () => {
     expect(readInternalTaskDetailDataV1({ state: 'started', claim: { attemptBinding: { runId: 'r-1' }, claimedAt: 40 } }))
       .toEqual({ state: 'started' });

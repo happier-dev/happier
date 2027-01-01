@@ -3281,6 +3281,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             dismiss: "關閉",
             followUpNeedsAttention: "工作階段已建立，但設定需要處理",
             taskAlreadyClaimed: "已經有人在處理這項任務。沒有傳送任何內容。",
+            taskMovedOn: "這項任務已有新進展，因此沒有傳送任何內容。開啟它可查看現在由誰處理。",
             taskBaseUnavailable: "此任務所依據的分支在這裡無法使用。未傳送任何內容。",
             taskBaseUnavailableNamed: ({ name }: { name: string }) => `「${name}」沒有可作為基礎的分支。未傳送任何內容。`,
             observation: {

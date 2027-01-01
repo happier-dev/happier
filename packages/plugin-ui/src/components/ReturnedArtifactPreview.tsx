@@ -6,7 +6,7 @@ import { useOptionalPluginUiPresentationHost } from '../presentationHost/context
 
 export type ReturnedArtifactPreviewProps = Readonly<{
   results: readonly WorkerKeptArtifactAddressV1[];
-  /** The Task they came back to: a returned Review opens with it. */
+  /** The Task they came back to: a returned Review or document opens with it. */
   task?: TaskResourceAddressV1;
   /** Shown if none of the editions has a preview. */
   fallback?: ReactNode;

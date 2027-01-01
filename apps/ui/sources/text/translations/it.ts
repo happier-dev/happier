@@ -2955,6 +2955,7 @@ export const it: TranslationStructure = {
             dismiss: "Ignora",
             followUpNeedsAttention: "Sessione creata; la configurazione richiede attenzione",
             taskAlreadyClaimed: "Qualcuno sta già lavorando a questa attività. Non è stato inviato nulla.",
+            taskMovedOn: "Questa attività è andata avanti, quindi non è stato inviato nulla. Aprila per vedere chi ci lavora ora.",
             taskBaseUnavailable: "Il branch da cui parte questa attività non si può usare qui. Non è stato inviato nulla.",
             taskBaseUnavailableNamed: ({ name }: { name: string }) => `“${name}” non ha un branch da cui partire. Non è stato inviato nulla.`,
             observation: {

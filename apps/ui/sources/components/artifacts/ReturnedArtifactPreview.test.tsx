@@ -11,7 +11,7 @@ import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/
 import { encodeBase64 } from '@/encryption/base64';
 import { hashArtifactBinaryContent } from '@/sync/domains/artifacts/artifactBinaryContent';
 import { Text } from '@/components/ui/text/Text';
-import { reviewViewRoute } from './artifactViewRoute';
+import { artifactViewRoute, reviewViewRoute } from './artifactViewRoute';
 
 const push = vi.hoisted(() => vi.fn());
 // The App's navigation is the boundary.
@@ -174,7 +174,7 @@ it.each(['picture', 'words'] as const)('keeps one frame from before the read unt
     }
 });
 
-it('lists the Review a Task brought back beside its picture, and opens it with the Task', async () => {
+it('lists the Review a Task brought back beside its picture, and opens either with the Task', async () => {
     const homes = createHomeGovernanceHarness();
     installHomeGovernanceBoundaries(homes);
     onTestFinished(() => homes.reset());
@@ -206,6 +206,9 @@ it('lists the Review a Task brought back beside its picture, and opens it with t
         expect(screen.getTextContent()).not.toContain('reviewerIds');
         await screen.pressByTestIdAsync('returned-review:checkout-review');
         expect(push).toHaveBeenCalledExactlyOnceWith(reviewViewRoute('checkout-review', { serverId, task }));
+        // A Review started from the picture finds the Task its result came back to.
+        await screen.pressByTestIdAsync('returned-artifact-preview');
+        expect(push).toHaveBeenLastCalledWith(artifactViewRoute('notes', { serverId, bodyVersion: 1, owningTask: task }));
     } finally {
         await screen.unmount();
     }

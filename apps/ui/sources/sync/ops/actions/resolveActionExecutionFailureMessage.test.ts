@@ -1428,6 +1428,11 @@ describe('Action failure presentation', () => {
             details: { baseUnavailable: { ...(title === undefined ? {} : { title }) } } }, 'fallback')).toBe(words);
     });
 
+    it('says that a Task has moved on when a Fix of its earlier result is refused', () => {
+        expect(resolveActionExecutionFailureMessage({ ok: false, errorCode: 'task_claim_lost', error: 'task_claim_lost' }, 'fallback'))
+            .toBe('This task has moved on, so nothing was sent. Open it to see who works on it now.');
+    });
+
     it('says that a plugin page cannot open temporarily, not a text key', () => {
         const failureCause = projectPluginUiOpenSurfaceFailureCauseV1('plugin_surface_open_temporary_unsupported');
         expect(resolveActionExecutionFailureMessage({ ok: false, errorCode: 'unsupported_method', error: 'x', failureCause }, 'fallback'))

@@ -2964,6 +2964,7 @@ export const fr: TranslationStructure = {
             dismiss: "Ignorer",
             followUpNeedsAttention: "Session créée ; la configuration requiert ton attention",
             taskAlreadyClaimed: "Quelqu’un travaille déjà sur cette tâche. Rien n’a été envoyé.",
+            taskMovedOn: "Cette tâche a avancé entre-temps, rien n’a donc été envoyé. Ouvre-la pour voir qui y travaille maintenant.",
             taskBaseUnavailable: "La branche sur laquelle s’appuie cette tâche n’est pas utilisable ici. Rien n’a été envoyé.",
             taskBaseUnavailableNamed: ({ name }: { name: string }) => `« ${name} » n’a aucune branche sur laquelle s’appuyer. Rien n’a été envoyé.`,
             observation: {

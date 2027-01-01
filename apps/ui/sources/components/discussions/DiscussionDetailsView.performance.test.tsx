@@ -4254,7 +4254,7 @@ it('says what a person wants changed about a Task as one line, and the next mess
     const discussionId = 'committed-thread';
     const text = (words: string) => ({ v: 1 as const, parts: [{ t: 'text' as const, text: words }] });
     expect((await client.create({ creationLocalId: 'asked', messageLocalId: 'asked-root', title: 'Emails', content: text('First look') })).kind).toBe('succeeded');
-    expect((await client.post({ discussionId, localId: 'mine', content: { ...text('Say the date as well.'), taskChangeRequest: true } })).kind).toBe('succeeded');
+    expect((await client.post({ discussionId, localId: 'mine', content: { ...text('Say the date as well.\n\n[Version 1](/artifacts/mail?bodyVersion=1)'), taskChangeRequest: true } })).kind).toBe('succeeded');
     expect((await client.post({ discussionId, localId: 'after', content: text('Thanks') })).kind).toBe('succeeded');
     expect((await client.post({ discussionId, localId: 'theirs', content: { ...text('Shorter, please.'), taskChangeRequest: true } })).kind).toBe('succeeded');
     Object.assign(fixture.messages.at(-1)!, { authorAccountId: 'person-0', accountActor: { v: 1, accountId: 'person-0', profile: null } });
@@ -4265,7 +4265,7 @@ it('says what a person wants changed about a Task as one line, and the next mess
     try {
         const line = (id: string | undefined) => screen.findByTestId(`session-discussion-message-change-request-${id}`);
         await vi.waitFor(() => { expect(line(mine)).not.toBeNull(); expect(line(theirs)).not.toBeNull(); });
-        expect(screen.getTextContent(line(mine)!)).toBe(t('session.collaboration.discussion.work.youAskedForChange', { words: 'Say the date as well.' }));
+        expect(screen.getTextContent(line(mine)!)).toBe(t('session.collaboration.discussion.work.youAskedForChange', { words: 'Say the date as well. Version 1' }));
         expect(screen.getTextContent(line(theirs)!)).toContain('Shorter, please.');
         expect(screen.getTextContent(line(theirs)!)).not.toBe(t('session.collaboration.discussion.work.youAskedForChange', { words: 'Shorter, please.' }));
         expect(screen.findByTestId(`session-discussion-message-actor-${mine}`)).toBeNull();

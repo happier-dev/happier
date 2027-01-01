@@ -379,6 +379,7 @@ function readFailureMessage(value: unknown, options?: FailureMessageOptions): st
     const settingRefusal = options?.detailsAudience === 'recipient' ? null : describeLeveledSettingStartRefusal(code, record.details);
     if (settingRefusal) return settingRefusal;
     if (code === 'task_claimed') return t('inbox.actionOperations.taskAlreadyClaimed');
+    if (code === 'task_claim_lost') return t('inbox.actionOperations.taskMovedOn');
     if (code === 'task_choices') return t('plugins.triage.surface.actions.severalTasks');
     if (code === 'on_hold') return t('plugins.triage.tasks.hold.startDisabled');
     if (code === 'task_base_unavailable') {

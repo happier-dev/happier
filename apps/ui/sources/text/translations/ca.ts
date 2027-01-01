@@ -2975,6 +2975,7 @@ export const ca: TranslationStructure = {
             dismiss: "Descarta",
             followUpNeedsAttention: "Sessió creada; la configuració necessita atenció",
             taskAlreadyClaimed: "Algú ja està treballant en aquesta tasca. No s’ha enviat res.",
+            taskMovedOn: "Aquesta tasca ha avançat i no s’ha enviat res. Obre-la per veure qui hi treballa ara.",
             taskBaseUnavailable: "La branca de la qual parteix aquesta tasca no es pot fer servir aquí. No s’ha enviat res.",
             taskBaseUnavailableNamed: ({ name }: { name: string }) => `«${name}» no té cap branca de la qual partir. No s’ha enviat res.`,
             observation: {
