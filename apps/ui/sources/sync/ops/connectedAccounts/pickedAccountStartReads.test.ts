@@ -11,10 +11,31 @@ import { createExperimentalProviderModelProjectionFixture, createProviderSetting
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 
+import { createUiConnectedAccountContent } from './connectedAccountContent';
 import { readAgentSignInDefaultsInContext, readWorkflowRunSignInsInContext } from './lendConnectedAccounts';
 import { createPickedAccountStartReads } from './pickedAccountStartReads';
 
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
+
+// Load the real Muse declaration through the App's packaged inventory boundary.
+vi.mock('@/sync/domains/plugins/availability/generatedBundledPluginUiArtifacts', async () => {
+    const { PluginPortableReleaseManifestV1Schema } = await import('@happier-dev/protocol/plugins/availability');
+    const { projectPluginPortableUiDeclarationsV1 } = await import('@happier-dev/protocol/plugins/contributions/ui');
+    const { projectBundledPluginUiFirstPaintDeclaration } = await import('../../../../../cli/scripts/build-owned/bundledPlugins/uiDeclarations.mjs');
+    const { PLUGIN_MANIFEST } = await import('../../../../../../packages/plugins/muse/src/manifest');
+    const manifest = PluginPortableReleaseManifestV1Schema.parse(PLUGIN_MANIFEST);
+    const declaration = {
+        pluginId: manifest.id, pluginVersion: manifest.version, displayName: 'Muse', packageName: '@happier-dev/plugins-muse',
+        normalizedManifest: manifest, entriesById: projectPluginPortableUiDeclarationsV1(manifest),
+        artifactGraphs: [], collectionContracts: [], declaredExecution: { daemonActions: false, contributionPoints: false },
+    };
+    return {
+        BUNDLED_PLUGIN_UI_APP_DECLARATIONS: [
+            { ...await projectBundledPluginUiFirstPaintDeclaration(declaration), loadDeclaration: async () => declaration },
+        ],
+        BUNDLED_PLUGIN_UI_APP_ARTIFACTS: [], BUNDLED_PLUGIN_BRAND_MARKS: [], BUNDLED_PLUGIN_PACKAGED_RESOURCES: [],
+    };
+});
 
 const rpc = createProviderSettingsHarness({ machines: [] });
 installProviderSettingsRpcBoundary(rpc);
@@ -27,11 +48,11 @@ const agentTargetKey = 'agent:happier.agent.codex/codex';
 const ref = { source: 'connected_account' as const, purpose: { consumer: { pluginId: 'happier.provider.gateway', localId: 'gateway' }, purpose: 'inference' },
     endpointTemplateId: 'default', agentTargetKey, modelId: 'muse-1' };
 
-it.each(['personal', 'shared pool'] as const)('refuses a %s sign-in for an encrypted restricted Workflow on another computer', async kind => {
+it.each(['API key', 'device sign-in', 'shared pool'] as const)('prepares an encrypted restricted Workflow on another computer with a picked %s', async kind => {
     const shared = createMachineFixture({ id: 'foreign-machine', activeAt: Date.now(), isShared: true,
         access: { custodian: { accountId: 'foreign-custodian', displayName: 'Machine owner' }, role: 'use', resourceMode: 'e2ee', accessState: 'ready' } });
     const { serverId } = await account.restore({ accountId: 'workflow-guest', currentAccount: true,
-        serverIdentityId: 'srv_workflow_guest', machines: [shared] });
+        serverIdentityId: 'srv_workflow_guest', machines: [shared], e2eeSecret: new Uint8Array(32).fill(41) });
     account.home.answer(serverId, 'GET /v4/connect/qualified/group', { body: { group: {
         v: 1, ref: { service, groupId: 'workflow-pool' }, incarnation: 'workflow-pool-incarnation', displayName: 'Research',
         policy: { v: 2 }, activeConnectedAccountId: null, activeTeamCredentialMemberKey: 'borrowed',
@@ -42,7 +63,7 @@ it.each(['personal', 'shared pool'] as const)('refuses a %s sign-in for an encry
     const definition = WorkflowDefinitionV1Schema.parse({ version: 1, defaults: {}, blocks: [{
         kind: 'step', id: 'work', document: { text: 'Work' }, execution: {
             agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
-            connectedServices: { v: 2, bindingsByServiceId: { 'happier.agent.muse/muse-account': kind === 'personal'
+            connectedServices: { v: 2, bindingsByServiceId: { 'happier.agent.muse/muse-account': kind !== 'shared pool'
                 ? { source: 'connected', selection: 'profile', profileId: 'personal-account' }
                 : { source: 'connected', selection: 'group', groupId: 'workflow-pool' } } },
         },
@@ -50,10 +71,43 @@ it.each(['personal', 'shared pool'] as const)('refuses a %s sign-in for an encry
     const needs = readWorkflowRunSignInNeedsV1({ request: { source: { kind: 'inline', definition } }, savedSources: [] });
     const context = await captureLazyActionAccountContext(serverId);
     try {
-        await expect(readWorkflowRunSignInsInContext(context, needs,
-            { machineId: shared.id, custodianAccountId: 'foreign-custodian' }, undefined, 'restricted')).rejects.toMatchObject(
-            kind === 'personal' ? { errorCode: 'hosted_worker_use_not_allowed', details: { service }, effectAttempted: false }
-                : { errorCode: 'hosted_worker_use_not_allowed', effectAttempted: false });
+        const prepare = () => readWorkflowRunSignInsInContext(context, needs,
+            { machineId: shared.id, custodianAccountId: 'foreign-custodian' }, undefined, 'restricted');
+        if (kind === 'shared pool') {
+            await expect(prepare()).rejects.toMatchObject({
+                errorCode: 'hosted_worker_use_not_allowed', effectAttempted: false,
+            });
+            return;
+        }
+
+        const { ensureBundledPluginUiDeclarationsLoaded, replacePluginAccountAvailabilityProjection } =
+            await import('@/sync/domains/plugins/availability/projection');
+        await ensureBundledPluginUiDeclarationsLoaded();
+        replacePluginAccountAvailabilityProjection({ scope: context.accountLifetime.scope,
+            snapshot: { availabilityCursor: 1, intentReads: [], materializations: [], snapshots: [] } });
+        const picked = { service, accountId: 'personal-account' };
+        const credentialRevision = 'csr_0123456789ABCDEFGHJKMNPQRS';
+        const values = kind === 'API key'
+            ? { inferenceKey: 'fixture-inference' }
+            : { accountToken: 'fixture-account', inferenceKey: 'fixture-inference', expiresAtMs: String(Date.now() + 60_000) };
+        const content = await createUiConnectedAccountContent(context).seal('credential', 'e2ee', { v: 1, values });
+        account.home.answer(serverId, 'GET /v4/connect/qualified/credential', { body: {
+            ref: picked, authenticationModeId: kind === 'API key' ? 'api-key' : 'device',
+            revisionSemantics: 'revisioned', credentialRevision, configurationRevision: null,
+            metadata: { kind: kind === 'API key' ? 'token' : 'oauth', displayName: 'My Muse sign-in' },
+            content,
+        } });
+        if (kind === 'API key') {
+            await expect(prepare()).resolves.toMatchObject({ accounts: [{ account: picked, content: {
+                kind: 'connectedService', authenticationModeId: 'api-key', credentialRevision,
+                payload: { v: 1, values: { inferenceKey: 'fixture-inference' } },
+            } }] });
+        } else {
+            await expect(prepare()).rejects.toMatchObject({
+                errorCode: 'connected_account_own_machine_required',
+                details: { service, accountName: 'My Muse sign-in' }, effectAttempted: false,
+            });
+        }
     } finally { context.dispose(); }
 });
 
