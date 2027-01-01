@@ -221,7 +221,7 @@ type TriggerPopoverBaseProps = Readonly<{
     /** A new trigger's starting prompt, for a Then that starts on Send a prompt. */
     initialPrompt?: string;
     initialEventSeed?: PluginEventAutomationSetupSeed;
-    /** The Environment supplies its existing GitHub App source. */
+    /** The host supplies the source and may still change it: its `initialWhen` stays the form's When. */
     fixedEventSource?: boolean;
     /** Whether opening with `initialEventSeed` jumps straight into the pushed Event editor. Defaults to `Boolean(initialEventSeed)`. */
     autoOpenEventEditor?: boolean;
@@ -506,10 +506,11 @@ export function TriggerPopover(props: TriggerPopoverProps): React.ReactElement {
     }
     const isNew = props.initial === null && props.submitRefusal === undefined;
     const [savedWhen] = React.useState(() => props.initial?.when);
-    const [when, setWhen] = React.useState<TriggerWhenValue>(() => {
+    const [chosenWhen, setWhen] = React.useState<TriggerWhenValue>(() => {
         const initial = props.initialWhen ?? createDefaultWhen(props.whenKinds[0] ?? 'turnEnds', props.pullRequestLinks);
         return savedWhen ?? seedContextualWhen(initial) ?? initial;
     });
+    const when = props.fixedEventSource && props.initialWhen ? props.initialWhen : chosenWhen;
     const displayedWhen = when.kind === 'schedule' && when.once === undefined && props.recurringScheduleTimezone
         ? { ...when, timezone: props.recurringScheduleTimezone } : when;
     const contextualWhen = isNew ? seedContextualWhen(displayedWhen) : displayedWhen;
@@ -869,7 +870,7 @@ export function TriggerPopover(props: TriggerPopoverProps): React.ReactElement {
                                 <Item testID={`${props.testID}-read-only`} mode="info" title={props.readOnly.notice} titleLines={0} showChevron={false} />
                                 {typeof props.setRows === 'function' ? props.setRows(when, setWhen) : props.setRows ?? null}
                             </> : props.submitRefusal === undefined ? <>
-                            {props.manual || when.kind === 'runLifecycle' || when.kind === 'action' ? <Item mode="info" title={t('workflows.triggers.popover.when')}
+                            {props.fixedEventSource ? null : props.manual || when.kind === 'runLifecycle' || when.kind === 'action' ? <Item mode="info" title={t('workflows.triggers.popover.when')}
                                 detail={when.kind === 'runLifecycle' || when.kind === 'action' ? formatTriggerSummary(when) : t('workflows.triggers.summary.manual')} showChevron={false} />
                                 // Two to four short choices stay visible side by side; longer lists keep the field select.
                                 : props.whenKinds.length >= 2 && props.whenKinds.length <= 4 ? <SegmentedChoiceItem<SessionTriggerWhenKind>

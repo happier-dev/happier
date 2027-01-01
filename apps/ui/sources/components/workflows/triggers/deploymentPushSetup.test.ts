@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 import { GITHUB_EVENT_SETUP_ACTIONS_V1, GITHUB_MANAGED_PUSH_EVENT_LOCAL_ID_V1, GITLAB_DEPLOYMENT_PUSH_EVENT_REF_V1 } from '@happier-dev/protocol/automations/event-setup-result';
 import { GITLAB_CONNECTED_ACCOUNT_SERVICE } from '@happier-dev/plugin-sdk/connected-accounts';
@@ -156,6 +156,81 @@ describe('Deploy on push consent', () => {
         expect(close).toHaveBeenCalledOnce();
     });
 
+    it('says why this GitLab only asks first and keeps Automatic out of reach', async () => {
+        const changeApproval = vi.fn();
+        const reason = t('projects.deployments.overviewStatus.pushAccount.askOnly');
+        const screen = await renderScreen(React.createElement(DeploymentPushTriggerFields, {
+            branch: 'main', environment: null, onBranchChange: vi.fn(), approval: 'ask', askOnlyReason: reason,
+            onApprovalChange: changeApproval, source: managedPushSource,
+        }));
+
+        expect(screen.getTextContent()).toContain(reason);
+        expect(screen.findByTestId('deployment-push-approval:automatic')?.props.accessibilityState).toMatchObject({ disabled: true });
+    });
+
+    it.each([
+        ['no account', []],
+        ['one account', ['Work']],
+        ['several accounts', ['Work', 'Personal']],
+    ] as const)('chooses the GitLab account inside the setup (%s)', async (_case, names) => {
+        const { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } = await import('@/dev/testkit/harness/homeGovernanceHarness');
+        const { chooseDropdownMenuItem } = await import('@/dev/testkit/harness/dropdownMenuHarness');
+        const { installBundledPluginUiDeclarationsForTests } = await import('@/dev/testkit/mocks/bundledPluginUiAssets');
+        const { clearPluginAccountAvailabilityProjection, replacePluginAccountAvailabilityProjection } = await import('@/sync/domains/plugins/availability/projection');
+        const { resolveServerCredentialAccountScope, captureServerCredentialAccountScopeLifetime } = await import('@/sync/domains/scope/serverCredentialAccountScope');
+        const { ingestPluginManifestV2 } = await import('@happier-dev/protocol/plugins/manifest/ingest');
+        const { PLUGIN_MANIFEST } = await import('../../../../../../packages/plugins/scm-gitlab/src/manifest');
+        const admitted = ingestPluginManifestV2(PLUGIN_MANIFEST);
+        if (!admitted.ok) throw new Error('Invalid GitLab plugin manifest');
+        onTestFinished(installBundledPluginUiDeclarationsForTests([{
+            pluginId: GITLAB_CONNECTED_ACCOUNT_SERVICE.pluginId, pluginVersion: admitted.manifest.version, packageName: '@happier-dev/plugins-scm-gitlab',
+            displayName: 'GitLab', normalizedManifest: admitted.manifest, artifactGraphs: [], entriesById: {},
+        }]));
+        const homes = createHomeGovernanceHarness();
+        installHomeGovernanceBoundaries(homes);
+        const serverId = await homes.addHome({ name: 'Push', serverUrl: 'https://push-accounts.test', accountId: 'account-owner',
+            serverIdentityId: 'srv_push_accounts', currentAccount: true });
+        homes.answer(serverId, 'GET /v4/connect/qualified/accounts', { body: { service: GITLAB_CONNECTED_ACCOUNT_SERVICE,
+            accounts: names.map(name => ({ ref: { service: GITLAB_CONNECTED_ACCOUNT_SERVICE, accountId: name.toLowerCase() }, displayName: name,
+                status: 'connected', authenticationModeId: 'self-hosted-personal-access-token', revisionSemantics: 'revisioned', credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS',
+                configurationReady: true, configurationRevision: null, scopes: [] })) } });
+        const resolution = await resolveServerCredentialAccountScope(serverId);
+        if (resolution.kind !== 'bound') throw new Error('Expected the push Account scope');
+        const accountLifetime = captureServerCredentialAccountScopeLifetime(resolution);
+        replacePluginAccountAvailabilityProjection({ scope: accountLifetime.scope,
+            snapshot: { availabilityCursor: 1, intentReads: [], materializations: [], snapshots: [] } });
+        onTestFinished(clearPluginAccountAvailabilityProjection);
+        const { DeploymentPushTriggerSetup } = await import('./DeploymentPushTriggerSetup');
+        const close = vi.fn();
+        const repository = 'group/widgets';
+        const screen = await renderScreen(React.createElement(DeploymentPushTriggerSetup, {
+            config: { hosted: true, environment: config.environment, targetLinkId: 'runtime', repository, repositoryId: '123',
+                provider: { kind: 'gitlab', baseUrl: 'https://git.example.test' } },
+            anchorRef: { current: null }, onRequestClose: close, accountLifetime,
+        }));
+
+        const refused = t('errors.keyServiceUnavailable');
+        if (names.length === 0) {
+            await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(
+                t('projects.deployments.overviewStatus.pushAccount.missing', { repository })));
+            expect(screen.findByTestId('deployment-push-account-connect')).toBeTruthy();
+            expect(screen.findByTestId('deployment-push-branch')).toBeNull();
+        } else {
+            await waitForHomeGovernance(() => expect(screen.findByTestId('deployment-push-branch')).toBeTruthy());
+            if (names.length > 1) {
+                expect(screen.getTextContent()).not.toContain(refused);
+                await chooseDropdownMenuItem(screen, 'deployment-push-account', 'personal');
+            }
+            // This Home offers no webhook for the chosen account: the form says so and stays open for another choice.
+            await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(refused));
+            expect(screen.getTextContent()).toContain(names.at(-1));
+        }
+        // One source, one When: nothing to choose, so no row for it.
+        expect(screen.findByTestId('deployment-push-trigger-setup-when')).toBeNull();
+        expect(close).not.toHaveBeenCalled();
+        expect(Modal.alert).not.toHaveBeenCalled();
+    });
+
     it('does not claim direct GitHub webhook delivery for an unconfirmed durablePush draft', async () => {
         const unconfirmedPushSource = {
             ...managedPushSource,
@@ -174,7 +249,7 @@ describe('Deploy on push consent', () => {
             source: unconfirmedPushSource,
         }));
         expect(unconfirmed.getTextContent()).not.toContain(t('projects.deployments.pushDelivery.webhook'));
-        expect(unconfirmed.getTextContent()).toContain(t('projects.deployments.pushDelivery.pending'));
+        expect(unconfirmed.getTextContent()).not.toContain(t('projects.deployments.pushDelivery.title'));
         await unconfirmed.unmount();
 
         const confirmed = await renderScreen(React.createElement(DeploymentPushTriggerFields, {

@@ -37,6 +37,17 @@ type DeploymentOverviewTranslations = Readonly<{
   pendingDeploymentTitle: string;
   pendingStoredRevision: (params: { revision: number; digest: string }) => string;
   pushSetupFailed: string;
+  /** A push trigger that names no branch runs for each of them. */
+  pushEveryBranch: string;
+  /** The account that adds the webhook when no GitHub App brings the pushes, and how its deploys ask. */
+  pushAccount: Readonly<{
+    title: (params: { provider: string }) => string;
+    use: (params: { repository: string }) => string;
+    missing: (params: { repository: string }) => string;
+    refused: (params: { repository: string }) => string;
+    askOnly: string;
+    notSavedYet: string;
+  }>;
   ciTitle: string;
   ciAuthority: string;
   ciCopyStep: string;
@@ -264,6 +275,15 @@ export const deploymentOverviewTranslations = {
     definitionRepositoryRequiredTitle: "Needs a repository",
     definitionRepositoryRequiredBody: "Deploying on push, previews of pull requests and building from source need this app’s files in a repository.",
     pushSetupFailed: "Couldn’t set up Deploy on push",
+    pushEveryBranch: "Every branch",
+    pushAccount: {
+      title: ({ provider }) => `${provider} account`,
+      use: ({ repository }) => `Adds the webhook to ${repository}.`,
+      missing: ({ repository }) => `Connect one so Happier can add the webhook to ${repository}.`,
+      refused: ({ repository }) => `This account couldn’t be used for ${repository}. Choose it again or pick another one.`,
+      askOnly: "This GitLab can’t prove that a push is genuine, so Happier asks you before each deploy.",
+      notSavedYet: "Not saved yet: add the trigger again.",
+    },
     ciTitle: "Deploy from CI",
     ciAuthority: "This token works only in this environment and reads the operations it starts.",
     ciCopyStep: "Copy GitHub Actions step",
@@ -443,6 +463,15 @@ export const deploymentOverviewTranslations = {
     definitionRepositoryRequiredTitle: "Un dépôt est nécessaire",
     definitionRepositoryRequiredBody: "Pour déployer à chaque push, prévisualiser des pull requests ou construire depuis le code, les fichiers de cette app doivent être dans un dépôt.",
     pushSetupFailed: "Impossible de configurer le déploiement à chaque push",
+    pushEveryBranch: "Toutes les branches",
+    pushAccount: {
+      title: ({ provider }) => `Compte ${provider}`,
+      use: ({ repository }) => `Ajoute le webhook à ${repository}.`,
+      missing: ({ repository }) => `Connectez un compte pour que Happier puisse ajouter le webhook à ${repository}.`,
+      refused: ({ repository }) => `Ce compte n’a pas pu être utilisé pour ${repository}. Choisissez-le à nouveau ou prenez-en un autre.`,
+      askOnly: "Ce GitLab ne peut pas prouver qu’un push est authentique : Happier vous demande donc avant chaque déploiement.",
+      notSavedYet: "Pas encore enregistré : ajoutez à nouveau le déclencheur.",
+    },
     ciTitle: "Déployer depuis la CI",
     ciAuthority: "Ce jeton ne fonctionne que dans cet environnement et lit les opérations qu’il démarre.",
     ciCopyStep: "Copier l’étape GitHub Actions",
@@ -622,6 +651,15 @@ export const deploymentOverviewTranslations = {
     definitionRepositoryRequiredTitle: "Repository erforderlich",
     definitionRepositoryRequiredBody: "Für das Bereitstellen bei jedem Push, Vorschauen von Pull Requests und Builds aus Quellcode müssen die Dateien dieser App in einem Repository liegen.",
     pushSetupFailed: "Deployen bei Push konnte nicht eingerichtet werden",
+    pushEveryBranch: "Alle Branches",
+    pushAccount: {
+      title: ({ provider }) => `${provider}-Konto`,
+      use: ({ repository }) => `Fügt den Webhook zu ${repository} hinzu.`,
+      missing: ({ repository }) => `Verbinde eines, damit Happier den Webhook zu ${repository} hinzufügen kann.`,
+      refused: ({ repository }) => `Dieses Konto konnte für ${repository} nicht verwendet werden. Wähle es erneut oder nimm ein anderes.`,
+      askOnly: "Dieses GitLab kann nicht belegen, dass ein Push echt ist. Deshalb fragt Happier dich vor jedem Deployment.",
+      notSavedYet: "Noch nicht gespeichert: Füge den Auslöser erneut hinzu.",
+    },
     ciTitle: "Über CI bereitstellen",
     ciAuthority: "Dieses Token funktioniert nur in dieser Umgebung und liest die gestarteten Vorgänge.",
     ciCopyStep: "GitHub-Actions-Schritt kopieren",
@@ -801,6 +839,15 @@ export const deploymentOverviewTranslations = {
     definitionRepositoryRequiredTitle: "Necesita un repositorio",
     definitionRepositoryRequiredBody: "Para desplegar con cada push, ver vistas previas de pull requests o compilar desde el código, los archivos de esta app deben estar en un repositorio.",
     pushSetupFailed: "No se pudo configurar el despliegue al hacer push",
+    pushEveryBranch: "Todas las ramas",
+    pushAccount: {
+      title: ({ provider }) => `Cuenta de ${provider}`,
+      use: ({ repository }) => `Añade el webhook a ${repository}.`,
+      missing: ({ repository }) => `Conecta una para que Happier pueda añadir el webhook a ${repository}.`,
+      refused: ({ repository }) => `No se pudo usar esta cuenta para ${repository}. Vuelve a elegirla o elige otra.`,
+      askOnly: "Este GitLab no puede demostrar que un push es auténtico, así que Happier te pregunta antes de cada despliegue.",
+      notSavedYet: "Aún no se ha guardado: vuelve a añadir el disparador.",
+    },
     ciTitle: "Desplegar desde CI",
     ciAuthority: "Este token solo funciona en este entorno y lee las operaciones que inicia.",
     ciCopyStep: "Copiar el paso de GitHub Actions",
@@ -980,6 +1027,15 @@ export const deploymentOverviewTranslations = {
     definitionRepositoryRequiredTitle: "Serve un repository",
     definitionRepositoryRequiredBody: "Per distribuire a ogni push, avere anteprime delle pull request o compilare dal codice, i file di questa app devono stare in un repository.",
     pushSetupFailed: "Impossibile configurare la distribuzione al push",
+    pushEveryBranch: "Tutti i branch",
+    pushAccount: {
+      title: ({ provider }) => `Account ${provider}`,
+      use: ({ repository }) => `Aggiunge il webhook a ${repository}.`,
+      missing: ({ repository }) => `Collegane uno perché Happier possa aggiungere il webhook a ${repository}.`,
+      refused: ({ repository }) => `Non è stato possibile usare questo account per ${repository}. Sceglilo di nuovo o scegline un altro.`,
+      askOnly: "Questo GitLab non può dimostrare che un push è autentico, quindi Happier ti chiede conferma prima di ogni distribuzione.",
+      notSavedYet: "Non ancora salvato: aggiungi di nuovo il trigger.",
+    },
     ciTitle: "Distribuisci da CI",
     ciAuthority: "Questo token funziona solo in questo ambiente e legge le operazioni che avvia.",
     ciCopyStep: "Copia il passaggio GitHub Actions",
@@ -1159,6 +1215,15 @@ export const deploymentOverviewTranslations = {
     definitionRepositoryRequiredTitle: "Precisa de um repositório",
     definitionRepositoryRequiredBody: "Para implantar a cada push, pré-visualizar pull requests ou compilar a partir do código, os arquivos deste app precisam estar em um repositório.",
     pushSetupFailed: "Não foi possível configurar a implantação a cada push",
+    pushEveryBranch: "Todas as branches",
+    pushAccount: {
+      title: ({ provider }) => `Conta do ${provider}`,
+      use: ({ repository }) => `Adiciona o webhook a ${repository}.`,
+      missing: ({ repository }) => `Conecte uma para que o Happier possa adicionar o webhook a ${repository}.`,
+      refused: ({ repository }) => `Não foi possível usar esta conta para ${repository}. Escolha-a novamente ou escolha outra.`,
+      askOnly: "Este GitLab não consegue provar que um push é autêntico, por isso o Happier pergunta a você antes de cada implantação.",
+      notSavedYet: "Ainda não foi salvo: adicione o gatilho novamente.",
+    },
     ciTitle: "Implantar pela CI",
     ciAuthority: "Este token funciona apenas neste ambiente e lê as operações que inicia.",
     ciCopyStep: "Copiar etapa do GitHub Actions",
@@ -1338,6 +1403,15 @@ export const deploymentOverviewTranslations = {
     definitionRepositoryRequiredTitle: "Cal un repositori",
     definitionRepositoryRequiredBody: "Per desplegar amb cada push, previsualitzar pull requests o compilar des del codi, els fitxers d’aquesta app han de ser en un repositori.",
     pushSetupFailed: "No s’ha pogut configurar el desplegament en fer push",
+    pushEveryBranch: "Totes les branques",
+    pushAccount: {
+      title: ({ provider }) => `Compte de ${provider}`,
+      use: ({ repository }) => `Afegeix el webhook a ${repository}.`,
+      missing: ({ repository }) => `Connecta’n un perquè Happier pugui afegir el webhook a ${repository}.`,
+      refused: ({ repository }) => `No s’ha pogut fer servir aquest compte per a ${repository}. Torna’l a triar o tria’n un altre.`,
+      askOnly: "Aquest GitLab no pot demostrar que un push és autèntic, així que Happier et pregunta abans de cada desplegament.",
+      notSavedYet: "Encara no s’ha desat: torna a afegir l’activador.",
+    },
     ciTitle: "Desplega des de CI",
     ciAuthority: "Aquest token només funciona en aquest entorn i llegeix les operacions que inicia.",
     ciCopyStep: "Copia el pas de GitHub Actions",
@@ -1517,6 +1591,15 @@ export const deploymentOverviewTranslations = {
     definitionRepositoryRequiredTitle: "Wymaga repozytorium",
     definitionRepositoryRequiredBody: "Wdrażanie po każdym pushu, podglądy pull requestów i kompilacja ze źródeł wymagają, by pliki tej aplikacji były w repozytorium.",
     pushSetupFailed: "Nie udało się skonfigurować wdrażania po pushu",
+    pushEveryBranch: "Każda gałąź",
+    pushAccount: {
+      title: ({ provider }) => `Konto ${provider}`,
+      use: ({ repository }) => `Dodaje webhook do ${repository}.`,
+      missing: ({ repository }) => `Połącz konto, aby Happier mógł dodać webhook do ${repository}.`,
+      refused: ({ repository }) => `Nie udało się użyć tego konta dla ${repository}. Wybierz je ponownie albo wybierz inne.`,
+      askOnly: "Ten GitLab nie potrafi potwierdzić, że push jest prawdziwy, dlatego Happier pyta cię przed każdym wdrożeniem.",
+      notSavedYet: "Jeszcze nie zapisano: dodaj wyzwalacz ponownie.",
+    },
     ciTitle: "Wdróż przez CI",
     ciAuthority: "Ten token działa tylko w tym środowisku i odczytuje uruchomione przez siebie operacje.",
     ciCopyStep: "Kopiuj krok GitHub Actions",
@@ -1696,6 +1779,15 @@ export const deploymentOverviewTranslations = {
     definitionRepositoryRequiredTitle: "Нужен репозиторий",
     definitionRepositoryRequiredBody: "Чтобы развёртывать при каждом push, просматривать pull request и собирать из исходников, файлы этого приложения должны быть в репозитории.",
     pushSetupFailed: "Не удалось настроить развёртывание при push",
+    pushEveryBranch: "Все ветки",
+    pushAccount: {
+      title: ({ provider }) => `Аккаунт ${provider}`,
+      use: ({ repository }) => `Добавляет вебхук в ${repository}.`,
+      missing: ({ repository }) => `Подключите аккаунт, чтобы Happier мог добавить вебхук в ${repository}.`,
+      refused: ({ repository }) => `Не удалось использовать этот аккаунт для ${repository}. Выберите его ещё раз или выберите другой.`,
+      askOnly: "Этот GitLab не может подтвердить, что push настоящий, поэтому Happier спрашивает вас перед каждым развёртыванием.",
+      notSavedYet: "Ещё не сохранено: добавьте триггер ещё раз.",
+    },
     ciTitle: "Развернуть из CI",
     ciAuthority: "Этот токен работает только в этом окружении и читает запущенные им операции.",
     ciCopyStep: "Скопировать шаг GitHub Actions",
@@ -1875,6 +1967,15 @@ export const deploymentOverviewTranslations = {
     definitionRepositoryRequiredTitle: "リポジトリが必要です",
     definitionRepositoryRequiredBody: "プッシュ時のデプロイ、プルリクエストのプレビュー、ソースからのビルドには、このアプリのファイルがリポジトリにある必要があります。",
     pushSetupFailed: "プッシュ時のデプロイを設定できませんでした",
+    pushEveryBranch: "すべてのブランチ",
+    pushAccount: {
+      title: ({ provider }) => `${provider} アカウント`,
+      use: ({ repository }) => `${repository} に Webhook を追加します。`,
+      missing: ({ repository }) => `Happier が ${repository} に Webhook を追加できるように、アカウントを接続してください。`,
+      refused: ({ repository }) => `このアカウントは ${repository} に使用できませんでした。もう一度選ぶか、別のアカウントを選んでください。`,
+      askOnly: "この GitLab はプッシュが本物であることを証明できないため、Happier はデプロイのたびに確認します。",
+      notSavedYet: "まだ保存されていません。もう一度トリガーを追加してください。",
+    },
     ciTitle: "CI からデプロイ",
     ciAuthority: "このトークンはこの環境でのみ機能し、開始した操作を読み取ります。",
     ciCopyStep: "GitHub Actions のステップをコピー",
@@ -2054,6 +2155,15 @@ export const deploymentOverviewTranslations = {
     definitionRepositoryRequiredTitle: "需要代码仓库",
     definitionRepositoryRequiredBody: "推送时部署、预览拉取请求和从源码构建，都需要此应用的文件位于仓库中。",
     pushSetupFailed: "无法设置推送时部署",
+    pushEveryBranch: "所有分支",
+    pushAccount: {
+      title: ({ provider }) => `${provider} 账户`,
+      use: ({ repository }) => `将 Webhook 添加到 ${repository}。`,
+      missing: ({ repository }) => `连接一个账户，Happier 才能将 Webhook 添加到 ${repository}。`,
+      refused: ({ repository }) => `无法将此账户用于 ${repository}。请重新选择它或换一个账户。`,
+      askOnly: "此 GitLab 无法证明推送是真实的，因此 Happier 会在每次部署前询问你。",
+      notSavedYet: "尚未保存：请再次添加触发器。",
+    },
     ciTitle: "从 CI 部署",
     ciAuthority: "此令牌仅在此环境中有效，并读取它启动的操作。",
     ciCopyStep: "复制 GitHub Actions 步骤",
@@ -2233,6 +2343,15 @@ export const deploymentOverviewTranslations = {
     definitionRepositoryRequiredTitle: "需要程式碼儲存庫",
     definitionRepositoryRequiredBody: "推送時部署、預覽拉取請求和從原始碼建置，都需要此應用程式的檔案位於儲存庫中。",
     pushSetupFailed: "無法設定推送時部署",
+    pushEveryBranch: "所有分支",
+    pushAccount: {
+      title: ({ provider }) => `${provider} 帳號`,
+      use: ({ repository }) => `將 Webhook 新增至 ${repository}。`,
+      missing: ({ repository }) => `連接一個帳號，Happier 才能將 Webhook 新增至 ${repository}。`,
+      refused: ({ repository }) => `無法將此帳號用於 ${repository}。請重新選擇它或改選其他帳號。`,
+      askOnly: "此 GitLab 無法證明推送是真實的，因此 Happier 會在每次部署前詢問你。",
+      notSavedYet: "尚未儲存：請再次新增觸發器。",
+    },
     ciTitle: "從 CI 部署",
     ciAuthority: "此權杖僅在此環境中有效，並讀取它啟動的操作。",
     ciCopyStep: "複製 GitHub Actions 步驟",
