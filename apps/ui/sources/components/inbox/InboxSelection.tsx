@@ -1,11 +1,9 @@
 import { SELECTION_BAR_LIST_TYPES } from '@/components/ui/selection/selectionBarListTypes';
 import * as React from 'react';
-import { Platform, Pressable, View, type StyleProp, type ViewStyle } from 'react-native';
-import { StyleSheet } from 'react-native-unistyles';
-import { HAPPIER_WORK_PANE_METRICS, createHappierListMultiSelectionStore, type HappierListMultiSelectionStore } from '@happier-dev/plugin-ui/presentation';
+import { Platform } from 'react-native';
+import { createHappierListMultiSelectionStore, type HappierListMultiSelectionStore } from '@happier-dev/plugin-ui/presentation';
 import { SelectionActionBar } from '@/components/ui/selection/SelectionActionBar';
 import { CollectionRowSelectionContext } from '@/components/ui/lists/collection/CollectionRowSelectionScope';
-import { useCollectionRowSelection } from '@/components/ui/lists/collection/useCollectionRowSelection';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { Icon } from '@/components/ui/icons/Icon';
 import { t } from '@/text';
@@ -39,19 +37,6 @@ export function useInboxSelection(items: readonly InboxItem[], visible: readonly
         store.updateScope({ scopeKey, visibleOrderedKeys: visible.map(item => item.key), eligibleKeys: items.map(item => item.key) });
     }, [items, visible, scopeKey, store]);
     return store;
-}
-
-type InboxRowSelectionBinding = Readonly<{ store: HappierListMultiSelectionStore; key: string }>;
-const InboxRowSelectionContext = React.createContext<InboxRowSelectionBinding | null>(null);
-
-/**
- * Binds the row inside to the Inbox selection, as a Collection row is bound to its list's: the row draws
- * the selection itself (the selected fill, a checkbox in its mark slot while a set is being built), so the
- * scope adds no box or control of its own. Rows subscribe locally; selecting one does not rebuild the Inbox.
- */
-export function InboxRowSelectionScope({ item, store, children }: React.PropsWithChildren<{ item: Pick<InboxItem, 'key'>; store: HappierListMultiSelectionStore }>) {
-    const binding = React.useMemo(() => ({ store, key: item.key }), [store, item.key]);
-    return <InboxRowSelectionContext.Provider value={binding}>{children}</InboxRowSelectionContext.Provider>;
 }
 
 /**
@@ -95,32 +80,6 @@ export function InboxListFocusReturn({ focus, items }: Readonly<{
     }, [binding, items]);
     return null;
 }
-
-/** The enclosing Inbox row's selection, through the Collection row owner; inert outside the Inbox list. */
-export function useInboxRowSelection() {
-    const binding = React.useContext(InboxRowSelectionContext);
-    return useCollectionRowSelection(binding?.store, binding?.key ?? '');
-}
-
-/** While rows are being picked, a row's own controls rest: a press anywhere on the row picks it. */
-export function InboxRowControls({ children, style, trailing }: React.PropsWithChildren<{
-    style?: StyleProp<ViewStyle>;
-    /** Beside the row's text: the controls stand next to each other, as the row shell sets its trailing group. */
-    trailing?: boolean;
-}>) {
-    const selection = useInboxRowSelection();
-    const picking = selection.isSelectionMode;
-    // Focus on a row's control is focus on that row, for the list's own keys and `InboxListFocusReturn`.
-    return <View style={style} onFocus={selection.onFocus}>
-        <View style={[trailing ? styles.trailing : null, picking ? styles.resting : null]}>{children}</View>
-        {picking ? <Pressable testID="inbox.row.pick" accessible={false} focusable={false} onPress={event => { selection.selectOnPress(event); }} style={StyleSheet.absoluteFill} /> : null}
-    </View>;
-}
-
-const styles = StyleSheet.create(() => ({
-    trailing: { flexDirection: 'row', alignItems: 'center', gap: HAPPIER_WORK_PANE_METRICS.rowPaddingPx },
-    resting: { opacity: 0.45, pointerEvents: 'none' },
-}));
 
 export function InboxSelectionBar({ store, model, questions, placement }: { store: HappierListMultiSelectionStore; model: InboxModel; questions: readonly InboxQuestion[]; placement?: 'inline' | 'pinned' }) {
     const selectedKeys = React.useSyncExternalStore(store.subscribe, () => store.getSnapshot().selectedKeys, () => store.getSnapshot().selectedKeys);

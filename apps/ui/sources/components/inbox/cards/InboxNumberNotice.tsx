@@ -30,7 +30,7 @@ import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/use
 import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
 import { t } from '@/text';
 
-import { InboxRowControls } from '../InboxSelection';
+import { InboxRowControls } from '../InboxRowSelection';
 import type { InvestigationSource } from '../investigation/investigation';
 import { InvestigationStart } from '../investigation/InvestigationStart';
 

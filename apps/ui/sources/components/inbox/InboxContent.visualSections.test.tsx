@@ -733,7 +733,7 @@ describe('InboxContent rows, attention sources and popover (ORC R-10, lab inbox-
     });
 
     it('lets no press reach a row’s answers while a set is being chosen', async () => {
-        const { InboxRowSelectionScope } = await import('./InboxSelection');
+        const { InboxRowSelectionScope } = await import('./InboxRowSelection');
         const { createHappierListMultiSelectionStore } = await import('@happier-dev/plugin-ui/presentation');
         const model = createModel();
         const work = model.workGroups.flatMap(group => group.items)

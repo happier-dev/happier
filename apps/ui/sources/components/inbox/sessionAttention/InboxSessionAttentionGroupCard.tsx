@@ -27,7 +27,7 @@ import { InboxSessionAttentionHeader } from './InboxSessionAttentionHeader';
 import { readQuickQuestion } from '@/activity/presentation/questionSummary';
 import { useWhyQuestionsLeftToYou } from '@/components/inbox/lead/QuestionsLeftToYou';
 import { InboxQuickQuestion } from '@/components/inbox/questions/InboxQuickQuestion';
-import { InboxRowControls, useInboxRowSelection } from '@/components/inbox/InboxSelection';
+import { InboxRowControls, useInboxRowSelection } from '@/components/inbox/InboxRowSelection';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { t } from '@/text';
 import { Text } from '@/components/ui/text/Text';

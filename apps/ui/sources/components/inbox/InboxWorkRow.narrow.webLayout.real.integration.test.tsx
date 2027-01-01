@@ -11,7 +11,8 @@ import '@/components/sessions/transcript/structured/structuredMessageRegistry';
 import { createHappierListMultiSelectionStore } from '@happier-dev/plugin-ui/presentation';
 import { CollectionNavigationRow } from '@/components/ui/lists/collection/CollectionList';
 import { CollectionRowSelectionScope } from '@/components/ui/lists/collection/CollectionRowSelectionScope';
-import { InboxListFocusReturn, InboxRowSelectionScope, useInboxSelection } from './InboxSelection';
+import { InboxRowSelectionScope } from './InboxRowSelection';
+import { InboxListFocusReturn, useInboxSelection } from './InboxSelection';
 import type { InboxItem } from './inboxItems';
 import { InboxWorkRow } from './InboxWorkRow';
 

@@ -2,7 +2,7 @@ import * as React from 'react';
 import { HappierWorkRowShell, HappierWorkSummary, isHappierWorkSummaryMultiline, joinHappierFacts, useHappierPageSection, type HappierWorkRowShellProps, type HappierWorkSummaryProps } from '@happier-dev/plugin-ui/presentation';
 import { WORK_HOST, useWorkTheme } from '@/components/work/workTheme';
 import { ListSelectionMark } from '@/components/ui/selection/SelectionCheckGlyph';
-import { InboxRowControls, useInboxRowSelection } from './InboxSelection';
+import { InboxRowControls, useInboxRowSelection } from './InboxRowSelection';
 import { WorkspaceDestinationRow } from '@/components/appShell/workspace/WorkspaceDestinationRow';
 
 /**
