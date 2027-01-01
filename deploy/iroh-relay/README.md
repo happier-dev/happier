@@ -1,6 +1,6 @@
 # Happier managed Iroh relay
 
-This directory builds the stock `iroh-relay` 1.1.0 process and configures the
+This directory builds the stock `iroh-relay` 1.7.0 process and configures the
 first supported managed profile: open forwarding plus QUIC address
 discovery (QAD). A forwarding-disabled QAD-only run remains a planned
 development diagnostic; it has not been run as release evidence and is not a
@@ -44,9 +44,9 @@ rules and failure behavior, is in
 
 ## Build and run
 
-The Happier image compiles the published iroh-relay crate. Its builder starts
-from the crate's Cargo lockfile, updates rustls to 0.23.46, and installs the
-relay with the resulting lockfile.
+The Happier image compiles the published iroh-relay crate against the crate's
+own Cargo lockfile with the `server` and `tls-aws-lc-rs` features. Its HTTPS
+listener prefers `X25519MLKEM768` and still accepts X25519.
 
 The Iroh relay image is outside the Happier 0.3 release. Build
 `deploy/iroh-relay/Dockerfile` for your deployment and push the image to your
@@ -82,7 +82,7 @@ Configure:
   integer from `1` through `4294967295`, matching the relay's `NonZeroU32`
   input.
 
-Pinned `iroh-relay` 1.1.0 also declares `accept_conn_limit` and
+Pinned `iroh-relay` 1.7.0 also declares `accept_conn_limit` and
 `accept_conn_burst`, but upstream documents both as unimplemented and
 no-effect. This deployment does not advertise them as capacity controls or add
 a Happier endpoint registry/custom limiter to imitate them. Use measured
@@ -106,10 +106,10 @@ together:
   that the callback owns a complete allowlist of every EndpointId this private
   relay must admit.
 
-The upstream relay sends the authenticated identity in `X-Iroh-NodeId`
-(pinned 1.1.0 names the constant `X_IROH_ENDPOINT_ID`; its own doc comment
-still says `X-Iroh-Endpoint-Id`, so re-check this header on upgrades), and an
-external admission service must read exactly that header. The relay admits an
+The upstream relay sends the authenticated identity in `X-Iroh-Endpoint-Id`,
+and an external admission service must read exactly that header. Pinned 1.7.0
+repeats the value in the deprecated `X-Iroh-NodeId` for services that still
+read it; re-check both on upgrades. The relay admits an
 endpoint only when the callback answers HTTP 200 with a body of exactly `true`;
 any other status or body denies it. Do not enable this
 private mode from a partial Happier Home or Machine registry: the callback

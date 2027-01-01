@@ -66,12 +66,12 @@ address at **UDP 7842**, which the host firewall and tailnet policy must permit.
 handles HTTPS/TCP forwarding, not UDP. The existing Home/UI HTTPS 443 route and
 database mappings remain configured.
 
-The stack reuses the pinned deployment profile: stock `iroh-relay` 1.1.0 with
+The stack reuses the pinned deployment profile: stock `iroh-relay` 1.7.0 with
 forwarding and QUIC address discovery (QAD). The native process runs with
 `--dev`, forwarding over loopback HTTP behind Serve's HTTPS listener while using
 a real certificate for QAD. It selects an exact-version binary from
 `HAPPIER_STACK_IROH_RELAY_BIN`, the host tools cache, or PATH; otherwise Cargo
-installs the locked crate with the `server` feature into the host tools cache.
+installs the locked crate with the `server` and `tls-aws-lc-rs` features into the host tools cache.
 No repository dependency install is needed. You can prepare or inspect it with:
 
 ```bash

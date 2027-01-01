@@ -7,7 +7,7 @@ const repoDir = fileURLToPath(new URL('../../../../../../../', import.meta.url))
 
 test('derives the relay version and forwarding/QAD profile from the deployment owner', async () => {
   const { template, version } = await readRelayProfile(repoDir);
-  assert.equal(version, '1.1.0');
+  assert.equal(version, '1.7.0');
   const rendered = renderRelayConfiguration({ template, httpPort: 35501, httpsPort: 35502,
     metricsPort: 35503, certDir: '/tmp/relay certs', tailnetIp: '100.64.0.5' });
   assert.match(rendered, /^enable_relay = true$/mu);

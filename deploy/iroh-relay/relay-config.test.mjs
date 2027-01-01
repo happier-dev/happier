@@ -200,10 +200,12 @@ test('keeps the relay isolated from application data and secrets', () => {
 
 test('builds the exact locked native Iroh release from digest-pinned bases', () => {
   const dockerfile = read('Dockerfile');
-  assert.match(dockerfile, /IROH_RELAY_VERSION=1\.1\.0/);
+  assert.match(dockerfile, /IROH_RELAY_VERSION=1\.7\.0/);
   assert.match(dockerfile, /^FROM rust:\d+\.\d+\.\d+-trixie@sha256:[a-f0-9]{64} AS builder$/m);
   assert.match(dockerfile, /cargo info "iroh-relay@\$\{IROH_RELAY_VERSION\}" --registry crates-io/);
-  assert.match(dockerfile, /cargo update -p rustls --precise 0\.23\.46[\s\S]*cargo install --path \. --locked --features server/);
+  assert.match(dockerfile, /cargo install --path \. --locked --features server,tls-aws-lc-rs /);
+  // The published lockfile is used as it is.
+  assert.doesNotMatch(dockerfile, /cargo update/);
   assert.match(dockerfile, /^FROM debian:13(?:\.\d+)?-slim@sha256:[a-f0-9]{64}$/m);
   assert.doesNotMatch(dockerfile, /ghcr\.io\/n0-computer\/iroh-relay/i);
   assert.match(dockerfile, /THIRD-PARTY-NOTICES/);
@@ -213,8 +215,8 @@ test('builds the exact locked native Iroh release from digest-pinned bases', () 
 test('includes the selected upstream relay license and the additional BSD notice', () => {
   const dockerfile = read('Dockerfile');
   const license = read('LICENSE-MIT');
-  // Locked iroh-relay 1.1.0 records upstream commit
-  // fddf1a4ce29f92c6651eccff68fb366007b9be7d in .cargo_vcs_info.json.
+  // Locked iroh-relay 1.7.0 records upstream commit
+  // 21eba9a79aacee3542db5ca2e820c8414e36f26f in .cargo_vcs_info.json.
   assert.equal(
     createHash('sha256').update(license).digest('hex'),
     'f169adb8124d3b005416d8485d00777c9a7bdd9099982c52a4493f9732e6d050',
@@ -234,13 +236,15 @@ test('makes the relay configuration readable by the non-root runtime user', () =
 test('documents the pinned admission header an external private callback must read', () => {
   const readme = read('README.md');
   const publishedDocs = read('../../apps/docs/content/docs/self-hosting/iroh-relay.mdx');
-  // Pinned iroh-relay 1.1.0 sends `X-Iroh-NodeId` (its constant is named
-  // X_IROH_ENDPOINT_ID and its doc comment is stale). Happier ships no
-  // admission callback route, so the operator's own service is the only reader
-  // of that header and the README is its contract.
-  assert.match(readme, /`X-Iroh-NodeId`/);
+  // Pinned iroh-relay 1.7.0 sends `X-Iroh-Endpoint-Id` and repeats the value in
+  // the deprecated `X-Iroh-NodeId`. Happier ships no admission callback route,
+  // so the operator's own service is the only reader and the README is its
+  // contract.
+  assert.match(readme, /`X-Iroh-Endpoint-Id`/);
+  assert.match(readme, /deprecated `X-Iroh-NodeId`/);
   assert.match(readme, /Happier server ships no admission callback route/);
-  assert.match(publishedDocs, /`X-Iroh-NodeId`/);
+  assert.match(publishedDocs, /`X-Iroh-Endpoint-Id`/);
+  assert.match(publishedDocs, /deprecated\s+`X-Iroh-NodeId`/);
   assert.match(publishedDocs, /Happier Server does not provide\s+a default callback route/);
 });
 

@@ -133,11 +133,11 @@ inventory or unavailable port yields a typed degraded reason and remediation;
 resolve that condition on the server host, then retry the owner's stack start.
 
 The stack reuses the pinned `deploy/iroh-relay` profile: stock `iroh-relay`
-1.1.0 with forwarding and QUIC address discovery (QAD). The native process runs
+1.7.0 with forwarding and QUIC address discovery (QAD). The native process runs
 with `--dev`, forwarding over loopback HTTP behind Serve's HTTPS listener while
 using a real certificate for QAD. It selects an exact-version binary from
 `HAPPIER_STACK_IROH_RELAY_BIN`, the host tools cache, or PATH; otherwise Cargo
-installs the locked crate with the `server` feature into the host tools cache.
+installs the locked crate with the `server` and `tls-aws-lc-rs` features into the host tools cache.
 Cargo discovery includes `CARGO_HOME` and the operating user's rustup installation,
 even when a non-login worker's PATH omits it. Placed startup performs acquisition
 on the server target using that target's Stack home.
