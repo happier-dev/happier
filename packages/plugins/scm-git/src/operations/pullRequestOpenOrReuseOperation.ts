@@ -18,7 +18,7 @@ import { readCurrentHostingProviderRuntimeServices as readCurrentScmHostingProvi
 import type { ScmBackendContext } from '../types.js';
 import { getGitSnapshot } from '../repository.js';
 import { readPullRequestHeadRepository, resolveCheckoutPullRequestHeadBranch } from '../reviewBranch.js';
-import { defaultPrStatusCache, type PrStatusCache, type PrStatusCacheKey } from '../hostingProviders/prStatusCache.js';
+import { defaultPrStatusCache, readPrStatusProjectionScope, type PrStatusCache, type PrStatusCacheKey } from '../hostingProviders/prStatusCache.js';
 import { classifyHostingProviderError } from '../hostingProviders/providerFailure.js';
 import { invalidatePrStatusCacheAfterSuccessfulScmMutation } from '../hostingProviders/prStatusCacheInvalidation.js';
 import type { ResolvedScmHostingProviderRegistry } from '../hostingProviders/types.js';
@@ -286,11 +286,14 @@ export function createGitPullRequestOpenOrReuseOperation(
                     ...(requestedHeadRepositoryNameWithOwner ? { headRepositoryNameWithOwner: requestedHeadRepositoryNameWithOwner } : {}),
                     authProfileKey: profileKey,
                 });
+            const projectionScope = readPrStatusProjectionScope();
             const readCurrentCacheKey = (): PrStatusCacheKey | null => {
                 const currentAuthProfileKey =
                     readAuthProfileKey(writeAdapter, resolvedProvider);
-                return currentAuthProfileKey
-                    ? buildResolvedCacheKey(currentAuthProfileKey)
+                if (currentAuthProfileKey) return buildResolvedCacheKey(currentAuthProfileKey);
+                // The host authenticated this observation without a reusable credential identity.
+                return projectionScope === 'localOwner'
+                    ? { ...buildResolvedCacheKey(), localOwnerObservation: true }
                     : null;
             };
             const cacheKey = buildResolvedCacheKey(authProfileKey);

@@ -17,13 +17,16 @@ import {
   type HostingProviderRuntimeServices,
   type ScmHostingProviderRef } from '@happier-dev/plugin-sdk/scm/hosting';
 
+import { runWithBackendRuntimeServices } from '@happier-dev/plugin-sdk/scm/backend';
+
 import type { ScmBackendContext } from '../types.js';
 import { createGitBackend } from '../backend.js';
 import { createPrStatusCache } from '../hostingProviders/prStatusCache.js';
 import { createGitPullRequestOpenOrReuseOperation as createOperation } from './pullRequestOpenOrReuseOperation.js';
 import { createGitPullRequestReadOperations } from './pullRequestReadOperations.js';
+import { projectPullRequestStatus } from './pullRequestStatusProjection.js';
 import { ScmPullRequestOpenComposeResponseSchema } from '@happier-dev/protocol/scm/pullRequests';
-import { createEmptyScmHostingProviderRegistry, runWithGitScmCommandRunner, runWithRealGitScmRuntime } from '../testkit/scmRuntime.test-support.js';
+import { createEmptyScmHostingProviderRegistry, createRealGitScmBackendRuntimeServices, runWithGitScmCommandRunner, runWithRealGitScmRuntime } from '../testkit/scmRuntime.test-support.js';
 import { createGithubRestAdapter } from '../../../scm-github/src/pullRequests/restAdapter.js';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { GITHUB_PLUGIN, PLUGIN_MANIFEST as GITHUB_PLUGIN_MANIFEST } from '../../../scm-github/src/manifest.js';
@@ -206,6 +209,35 @@ async function runWithRealPullRequestRepository(
 }
 
 describe('git pull request open-or-reuse operation', () => {
+    it.each(['created', 'reused'] as const)('shows a %s pull request on its branch when the computer signs in by itself', async (result) => {
+        const cache = createPrStatusCache({ now: () => 1000 });
+        const pullRequest = createPullRequest();
+        const operation = createOperation({
+            cache,
+            readSnapshot: async () => createSnapshot(),
+            registry: createRegistry({
+                listPullRequests: async () => result === 'reused' ? [pullRequest] : [],
+                createPullRequest: async () => pullRequest,
+            }),
+        });
+        const pushed = createSnapshot();
+        const branchPullRequest = () => projectPullRequestStatus({
+            snapshot: { ...pushed, repo: { ...pushed.repo, remotes: [{ name: 'origin', fetchUrl: 'https://github.com/happier-dev/happier.git', pushUrl: null }] } },
+            registry: { ...createRegistry({}), detectRemote: () => ({ kind: 'resolved', providerId: provider.id, provider }) },
+            cache, now: () => 1000,
+        }).pullRequestStatus?.openPullRequest?.number;
+        // The signed-in Git transport of the computer is outside this plugin's process boundary.
+        await runWithBackendRuntimeServices({
+            ...createRealGitScmBackendRuntimeServices(),
+            runCommand: async (command) => ({ success: true, exitCode: 0, stderr: '',
+                stdout: command.args[0] === 'rev-parse' ? 'a'.repeat(40) : '' }),
+            repositoryTransport: { requiresConnectedAccount: false, run: async () => { throw new Error('No transport expected'); } },
+        }, async () => {
+            await expect(operation.openOrReuse({ context, request: { base: 'main', body: '' } })).resolves.toMatchObject({ success: true, result });
+            expect(branchPullRequest()).toBe(42);
+        });
+        expect(branchPullRequest()).toBeUndefined();
+    });
     it('retains a real forge creation throttle as a definite non-effect with the exact retry instant', async () => {
         const adapter = createGithubRestAdapter({
             resolveToken: async () => ({ kind: 'available', token: 'fixture-token' }),
