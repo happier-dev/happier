@@ -1404,9 +1404,9 @@ test('all runs on a worker share what Vitest translated, and a run has few threa
 
 test('programs that a run starts from source find on a worker what an earlier run in the same place translated', { skip }, t => {
   const { run } = checkout(t);
-  const command = ['sh', '-c', 'cd "$HAPPIER_SOURCE_RUNTIME_TRANSFORM_DIR" && ls && echo made >module && echo "$PWD $HAPPIER_SOURCE_RUNTIME_ONE_SHOT" && dirname "$HAPPIER_UI_METRO_CACHE_ROOT"'];
+  const command = ['sh', '-c', 'cd "$HAPPIER_SOURCE_RUNTIME_TRANSFORM_DIR" && ls && echo made >module && echo "$PWD $HAPPIER_SOURCE_RUNTIME_ONE_SHOT" && dirname "$HAPPIER_UI_METRO_CACHE_ROOT" && echo "$HAPPIER_UI_PLUGIN_INPUT_CACHE"'];
   const [first, second] = [1, 2].map(() => { const { stdout, stderr } = run('--worker', '--', ...command); assert.ok(stdout, stderr); return stdout; });
-  assert.match(first, /^(\S*\/cache\/large-1)\/sources 1\n\1\n$/);
+  assert.match(first, /^((\S*\/cache)\/large-1)\/sources 1\n\1\n\2\/plugin-ui\n$/);
   assert.equal(second, `module\n${first}`);
 });
 

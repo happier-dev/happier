@@ -763,6 +763,8 @@ serve() { # checkout-id folder size places needs command...
   export HAPPIER_SOURCE_RUNTIME_ONE_SHOT=1 HAPPIER_SOURCE_RUNTIME_TRANSFORM_DIR="$base/cache/$place/sources"; mkdir -p "$HAPPIER_SOURCE_RUNTIME_TRANSFORM_DIR"
   # The same for Expo, which translated the whole App anew in each run until 31 December 2026 (apps/ui/metro.config.js).
   export HAPPIER_UI_METRO_CACHE_ROOT="$base/cache/$place/metro" HAPPIER_UI_METRO_CACHE_IDENTITY="$packages"
+  # The plugins' pages, by their exact sources: a browser journey compiled all of them anew, in two to five minutes.
+  export HAPPIER_UI_PLUGIN_INPUT_CACHE="$base/cache/plugin-ui"
   # An empty database with all migrations, by their contents (packages/tests/src/testkit/process/serverLightTemplateCache.mjs).
   # Until 31 December 2026 each run made its own, in 55 seconds on a busy worker.
   export HAPPIER_E2E_SERVER_LIGHT_TEMPLATE_CACHE_DIR="${HAPPIER_E2E_SERVER_LIGHT_TEMPLATE_CACHE_DIR:-$base/databases}"

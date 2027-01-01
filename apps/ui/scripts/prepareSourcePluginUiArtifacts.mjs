@@ -67,8 +67,11 @@ async function retainSourcePluginUiInputGraph({ repoRoot, directory, manifest, r
       { [directory]: manifest }, { [directory]: stage });
     if (graph.pluginFailures.length > 0) return;
     await writeJsonAtomic(join(stage, WORKSPACE_PACKAGE_BUILD_INPUT_RECORD), record);
-    await rm(cacheRoot, { recursive: true, force: true });
-    await rename(stage, cacheRoot);
+    // What lies there is the same graph, or one that lacks a file: another preparation may be reading it, or put it there just now.
+    const replaced = `${stage}.old`;
+    await rename(cacheRoot, replaced).catch(error => { if (error.code !== 'ENOENT') throw error; });
+    await rename(stage, cacheRoot).catch(error => { if (!['ENOTEMPTY', 'EEXIST', 'EPERM'].includes(error.code)) throw error; });
+    await rm(replaced, { recursive: true, force: true });
   } finally {
     await rm(stage, { recursive: true, force: true });
   }
@@ -87,8 +90,8 @@ async function retainSourcePluginUiInputGraph({ repoRoot, directory, manifest, r
 
 /** Reuse the universal UI artifact compiler and inventory owner without publishing
  * package dist or compiler projections. Callers publish a consumer-owned inventory
- * beside retained input roots, never the shared source-tree projection. A caller
- * supplying an input cache serializes its preparation against other writers. */
+ * beside retained input roots, never the shared source-tree projection. Several
+ * preparations may share an input cache; only a lock around them compiles a graph once. */
 export async function prepareSourcePluginUiArtifacts({ repoRoot, outputDir, plugins, resolveSourceImport, sourceImportConditions: conditions = SOURCE_PLUGIN_UI_IMPORT_CONDITIONS, artifactOutputDirs = {}, retainedArtifactOutputDirs = {}, artifactStoreDir, inputCacheDir, outputPath = join(outputDir, 'inventory.js'), retainedInventoryPath = outputPath }) {
   const artifactRoots = {};
   const pluginManifests = {};

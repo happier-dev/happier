@@ -190,7 +190,7 @@ async function prepareUiSourcePluginInventoryInStore({ repoRoot, outputPath, art
     const buildMode = resolveWorkspaceBuildMode({ env, buildMode: env[WORKSPACE_BUILD_MODE_ENV] ?? 'source-dev' });
     await prepareSourcePluginUiInventory({ repoDir: repoRoot, outputDir, inventoryPath: candidatePath,
       retainedInventoryPath: outputPath, artifactStoreDir, deferSourceAssetsPublication: true, preparePlugins, prepareBrowserBundles, env, signal,
-      devStartup: true, retainLastGreenWorkers: buildMode !== 'strict' });
+      inputCacheDir: env.HAPPIER_UI_PLUGIN_INPUT_CACHE, devStartup: true, retainLastGreenWorkers: buildMode !== 'strict' });
     if (metroServer) await waitForMetroPluginUiInventory({ metroServer, metroConfig,
       inventoryPath: candidatePath, artifactStoreDir, sourceAssetsRecordPath, signal });
     signal?.throwIfAborted();
