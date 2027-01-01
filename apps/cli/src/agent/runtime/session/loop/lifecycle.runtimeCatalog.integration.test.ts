@@ -25,6 +25,7 @@ import { buildRuntimeAuthUsageLimitRecoveryProjection } from '@/daemon/connected
 import { answerLatestTurnInputsRead, createTurnInputFixture } from '@/testkit/backends/latestTurnInputs';
 import { encryptSessionPayload, openSessionStoredContent, sealSessionStoredContent } from '@/session/transport/encryption/sessionStoredContentCodec';
 import { buildUsageLimitIssueFingerprint, isSessionUsageLimitRecoveryForIssue, SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol';
+import { EventEmitter } from 'node:events';
 import { createDaemonControlApp } from '@/daemon/controlServer';
 import { createRuntimeAuthRecoverySchedulerForDaemon } from '@/daemon/connectedServices/runtimeAuth/createRuntimeAuthRecoverySchedulerForDaemon';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -1478,6 +1479,55 @@ describe('runSessionLoopLifecycle daemon exact-turn custody', () => {
     releasePromptLoop();
     await runPromise;
   });
+
+  it.each([['SIGINT', 'user'], ['SIGTERM', 'providerCancelled']] as const)(
+    'settles a standalone terminal turn on %s', async (signal, reason) => {
+      const base = createLifecycleParams({ policyAgentId: 'codex' });
+      const processBoundary = new EventEmitter();
+      const started = createDeferred<void>();
+      const loop = createDeferred<void>();
+      const exited = createDeferred<void>();
+      let emit: RuntimeTurnMessageHandler | undefined;
+      const runtime = base.runtime as unknown as Record<'cancelTurn' | 'subscribeRuntimeEvents', Mock>;
+      runtime.subscribeRuntimeEvents.mockImplementation((handler: RuntimeTurnMessageHandler) => {
+        emit = handler;
+        return () => { emit = undefined; };
+      });
+      runtime.cancelTurn.mockImplementation(async () => {
+        emit?.(canonicalRuntimeEvent({
+          kind: 'turn-cancelled', sessionId: 'session-1', emittedAtMs: 2,
+          turnId: 'turn-1', agentTurnId: 'agent-turn-1', cause: 'providerCancelled',
+        }));
+        return 'runtime_reports_outcome';
+      });
+      const running = runSessionLoopLifecycle({
+        ...base,
+        opts: { ...base.opts, startedBy: 'terminal' },
+        deps: {
+          ...base.deps,
+          registerRunnerTerminationHandlersFn: options => registerRunnerTerminationHandlers({
+            ...options, process: processBoundary, exit: () => { exited.resolve(); }, sessionExitReport: null,
+          }),
+          runPermissionModePromptLoopFn: async () => {
+            emit?.(canonicalRuntimeEvent({
+              kind: 'turn-start', sessionId: 'session-1', emittedAtMs: 1, turnId: 'turn-1', startedBy: 'host',
+            }));
+            started.resolve();
+            await loop.promise;
+          },
+        },
+      });
+      onTestFinished(async () => { loop.resolve(); await running; });
+      await started.promise;
+      processBoundary.emit(signal);
+      await exited.promise;
+      const mutations = vi.mocked(base.session.enqueueSessionTurnMutation).mock.calls.map(([mutation]) => mutation);
+      expect(mutations.filter(mutation => mutation.action === 'fail' || mutation.action === 'cancel'
+        || mutation.action === 'complete')).toEqual([
+        expect.objectContaining({ action: 'cancel', turnId: 'turn-1', reason }),
+      ]);
+    },
+  );
 
   // Claude and Codex say only that their turn was cancelled, never by whom.
   it.each([

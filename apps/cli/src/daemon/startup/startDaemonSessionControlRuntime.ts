@@ -16376,9 +16376,9 @@ export async function startDaemonSessionControlRuntime(
     readPersistedLifecycle: (sessionId, tracked) => withSessionStopMetadataContext(sessionId, ({ credentials }) =>
       resolvePersistedConnectedServiceSwitchSessionState({ sessionId, token: credentials.token, credentials }),
     tracked.requesterWorkAttributionV1, shutdownCancellationDomains.daemonWorkSignal),
-    stopReattachedSession: (sessionId, tracked) => withSessionStopMetadataContext(sessionId, async metadataContext => {
+    stopReattachedSession: (sessionId, tracked, stoppedByPerson) => withSessionStopMetadataContext(sessionId, async metadataContext => {
       metadataContext.currentness?.assertCurrent?.();
-      const result = await stopSession(sessionId, { metadataContext, expectedTrackedRunner: {
+      const result = await stopSession(sessionId, { metadataContext, ...(stoppedByPerson ? { stoppedByPerson: true } : {}), expectedTrackedRunner: {
         tracked, sessionRunnerPid: tracked.sessionRunnerPid, processStartTimeMs: tracked.processStartTimeMs,
         processCommandHash: tracked.processCommandHash,
       } }, undefined, undefined, metadataContext.credentials);

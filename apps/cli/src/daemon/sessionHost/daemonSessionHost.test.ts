@@ -7,7 +7,7 @@ import { createServer, type ServerResponse } from 'node:http';
 import { join, resolve as resolvePath } from 'node:path';
 import { PassThrough } from 'node:stream';
 
-import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { resolveEntrypointIdentityFromLaunchSpec } from '../sessionRunnerRuntime/resolveRunnerEntrypointIdentity';
 import { resolveSessionRunnerRuntimeState, resolveTrackedProcessVersionState } from '../sessionRunnerRuntime/resolveRuntimeState';
 
@@ -3512,9 +3512,25 @@ describe.skipIf(process.platform === 'win32')('daemon session host placement', (
   });
 
   it('applies offline Archive and Stop on re-adoption while reusing the host for other Sessions', { timeout: 120_000 }, async () => {
-    const first = await createHarness();
-    const a = await first.spawnSession('session-a');
-    const b = await first.spawnSession('session-b');
+    const runnerStops = new Map<string, boolean>();
+    const releaseRemaining = Promise.withResolvers<void>();
+    onTestFinished(() => { releaseRemaining.resolve(); });
+    const first = await createHarness(undefined, undefined, async () => {
+      const sessionId = sessionProcessEnvironment().HAPPIER_TEST_REATTACHED_SESSION_ID;
+      const termination = registerRunnerTerminationHandlers({
+        process, exit: () => { throw new Error('Hosted Stop must leave the host running'); }, sessionExitReport: null,
+        onTerminate: event => {
+          if (sessionId) runnerStops.set(sessionId, event.kind === 'signal' && event.stoppedByPerson === true);
+        },
+      });
+      try {
+        await Promise.race([termination.whenTerminated, releaseRemaining.promise]);
+      } finally {
+        termination.dispose();
+      }
+    });
+    const a = await first.spawnSession('session-a', { HAPPIER_TEST_REATTACHED_SESSION_ID: 'session-a' });
+    const b = await first.spawnSession('session-b', { HAPPIER_TEST_REATTACHED_SESSION_ID: 'session-b' });
     const c = await first.spawnSession('session-c');
     const launchesBeforeRestart = census.hostLaunches;
     const liveHost = first.hosts.at(-1)!;
@@ -3546,8 +3562,8 @@ describe.skipIf(process.platform === 'win32')('daemon session host placement', (
           : {},
         archivedAt: sessionId === 'session-a' ? 1 : null,
       }),
-      stopReattachedSession: async (sessionId: string, tracked: TrackedSession) => {
-        const result = await stop(sessionId, { expectedTrackedRunner: {
+      stopReattachedSession: async (sessionId: string, tracked: TrackedSession, stoppedByPerson?: boolean) => {
+        const result = await stop(sessionId, { stoppedByPerson, expectedTrackedRunner: {
           tracked, sessionRunnerPid: tracked.sessionRunnerPid,
           processStartTimeMs: tracked.processStartTimeMs, processCommandHash: tracked.processCommandHash,
         } });
@@ -3560,6 +3576,8 @@ describe.skipIf(process.platform === 'win32')('daemon session host placement', (
       expect(stopOutcomes.get('session-a')).toEqual({ status: 'stopped' });
       expect(stopOutcomes.get('session-b')).toEqual({ status: 'stopped' });
     });
+    expect(runnerStops.get('session-a')).toBe(false);
+    expect(runnerStops.get('session-b')).toBe(true);
     expect(restarted.exits.map(({ exit }) => exit.trackingKey).sort()).toEqual([ra!.trackingKey, rb!.trackingKey].sort());
     expect(restarted.tracked.has(ra!.trackingKey)).toBe(false);
     expect(restarted.tracked.has(rb!.trackingKey)).toBe(false);
@@ -3571,7 +3589,7 @@ describe.skipIf(process.platform === 'win32')('daemon session host placement', (
     expect(d.result).toMatchObject({ type: 'success', sessionId: 'session-d' });
     expect(census.hostLaunches).toBe(launchesBeforeRestart);
 
-    first.releaseAll();
+    releaseRemaining.resolve();
     restarted.releaseAll();
     await Promise.all([rc!.hostedSession!.observed, d.record.hostedSession!.observed]);
     expect(restarted.exits.map(({ exit }) => exit.trackingKey).sort())

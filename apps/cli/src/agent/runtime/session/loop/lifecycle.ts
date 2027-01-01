@@ -2119,7 +2119,9 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
     onTerminate: (event, outcome) => {
       const cleanProcessExit = outcome.exitCode === 0 && !runtimeEndedWithoutCleanExit;
       const work = (() => {
-        const stoppedByPerson = event.kind === 'signal' && (event.stoppedByPerson || params.session.wasStoppedByPerson?.());
+        const stoppedByPerson = event.kind === 'signal'
+          && (event.stoppedByPerson || params.session.wasStoppedByPerson?.()
+            || (event.signal === 'SIGINT' && (params.opts.startedBy === 'terminal' || hasTTY)));
         const endOpenRuns = event.kind === 'signal' && (event.endOpenRuns || params.session.shouldEndOpenRunsOnStop?.());
         runtimeDisposeReason = stoppedByPerson ? 'session_closed' : resolveRunnerRuntimeDisposalReason(event);
         const stoppedTurnId = activeRuntimeTranscriptTurnId;

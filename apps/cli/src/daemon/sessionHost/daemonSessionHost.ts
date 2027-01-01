@@ -150,7 +150,7 @@ export type ReattachedSessionHostHomeLifecycle = Readonly<{
     metadata: Record<string, unknown> | null;
     archivedAt: unknown;
   }>>;
-  stopReattachedSession: (sessionId: string, tracked: TrackedSession) => Promise<void>;
+  stopReattachedSession: (sessionId: string, tracked: TrackedSession, stoppedByPerson: boolean) => Promise<void>;
   /** The re-adopted Session's current live work, read once from its host (a restarted daemon holds no push). */
   observeLiveWork?: (tracked: TrackedSession, liveWork: SessionInputLiveWork) => void;
 }>;
@@ -856,7 +856,7 @@ export function createDaemonSessionHost(params: Readonly<{
               ...lifecycleResult.state, machineAvailable: true, authorityAvailable: lifecycleResult.state.metadata !== null,
             });
             if (admission === 'archived' || admission === 'held_by_person') {
-              await stopReattachedSession(sessionId, tracked);
+              await stopReattachedSession(sessionId, tracked, admission === 'held_by_person');
             }
           } catch {
             logger.warn('[DAEMON RUN] Could not apply recorded lifecycle to a reattached hosted Session', {

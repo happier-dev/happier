@@ -25,6 +25,7 @@ type MachineClient = NonNullable<Awaited<ReturnType<BootstrapMachineSyncRuntimeP
 /** What the Home keeps of a Session whose runner died with this computer. */
 type HomeSession = {
   active: boolean;
+  activeTurnId?: string;
   cloudTurn?: Readonly<{ turnId: string; agentTurnId: string; launcher?: string; starter?: string }>;
   metadata?: Record<string, unknown>;
   /** When the Home saw the runner's connection end; it did not see it while the Session still looks connected. */
@@ -80,7 +81,7 @@ describe('a computer that finds a dead runner asks for its waiting messages', ()
       const owner = session.cloudTurn?.launcher ?? session.messages.find(message => message.owner)?.owner;
       const trackingKey = markers[sessionId] = legacyPidSessionTrackingKey(++pid);
       await writeSessionMarker({ trackingKey, pid, processStartTimeMs: 1, happySessionId: sessionId, startedBy: 'daemon',
-        ...(session.cloudTurn ? { activeTurnId: session.cloudTurn.turnId } : {}),
+        activeTurnId: session.activeTurnId ?? session.cloudTurn?.turnId,
         ...(owner ? { requesterWorkAttributionV1: attribution(owner) } : {}),
         ...(session.guestWithoutSignIn ? { scopedSessionRequester: {
           homeServerIdentityId: 'home', attribution: attribution('guest') } } : {}) });
@@ -220,6 +221,16 @@ describe('a computer that finds a dead runner asks for its waiting messages', ()
       keepsMarker: async (sessionId: string) => await readSessionMarker(markers[sessionId]!) !== null };
   }
   const message = (localId: string, at = 10, owner?: string) => ({ localId, at, ...(owner ? { owner } : {}) });
+
+  it('settles the exact local turn at startup when the daemon and runner disappeared before an end report', async () => {
+    const turnId = 'running-local-turn';
+    const f = await computer({ local: { active: true, activeTurnId: turnId, messages: [] } });
+    await f.connect();
+    expect(f.turnEnds).toEqual([expect.objectContaining({
+      action: 'fail', sessionId: 'local', turnId, issue: expect.objectContaining({ code: 'session_host_lost' }),
+    })]);
+    expect(await f.keepsMarker('local')).toBe(false);
+  });
 
   const restartCases = cloudEngines.filter(engine => !engine.unsupported.restartRunning).flatMap(engine =>
     (['waiting', 'empty', 'ended-hosted', 'kept-host', 'stopped', 'refused', 'guest', 'requester-mismatch', 'guest-signed-out'] as const)
