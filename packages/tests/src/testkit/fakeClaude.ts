@@ -49,6 +49,22 @@ export function fakeClaudeFixturePath(): string {
   return path;
 }
 
+/** Stands in for the vendor download while the real install recipe runs. */
+export function renderFakeClaudeInstallerDownload(command: string): string {
+  const agentInstaller = `mkdir -p "$HOME/.local/bin"
+cat > "$HOME/.local/bin/claude" <<'AGENT'
+#!/bin/sh
+exec ${command} "$@"
+AGENT
+chmod 755 "$HOME/.local/bin/claude"`;
+  return `#!/bin/sh
+case "$*" in *https://claude.ai/install.sh*) cat <<'INSTALLER'
+${agentInstaller}
+INSTALLER
+;; *) exec /usr/bin/curl "$@";; esac
+`;
+}
+
 export async function createIsolatedFakeClaudeControlShim(params: Readonly<{
   testDir: string;
   /** Omit to retain the vendor fixture's distinct identity for every process. */

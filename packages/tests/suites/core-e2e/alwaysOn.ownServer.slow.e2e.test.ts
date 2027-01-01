@@ -24,6 +24,7 @@ import { openSessionDataKeyBundle } from '@happier-dev/protocol/crypto/sessionDa
 import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { signRestrictedArmingDelegationV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { ACCOUNT_CLOUD_MACHINE_DEFAULT_ACCESS_PATH_V1 } from '@happier-dev/protocol/machines/machineAccessV1';
+import { ManagedGetOutputV1Schema, managedMachineActionEndpointPathV1, unwrapManagedMachineReadV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { MACHINE_PRESET_RECIPIENT_CENSUS_PATH_V1, ManagedMachinePresetRecipientCensusResultV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import { sealManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionIdentity';
@@ -146,9 +147,16 @@ it('makes a plain Account\'s own server on schedule, and uses it again after it 
   const first = await answered([]);
   const [rented] = [...servers.web.servers.values()];
   // Happier runs as its own user, not as root or as the login the Home used.
-  expect(await servers.inside('ps -eo user:32,args | grep "[s]rc/index.ts" | cut -d" " -f1 | sort -u')).toBe('happier');
+  expect(await servers.inside('ps -eo user:32,args | grep "[s]rc/index.ts daemon start-sync" | cut -d" " -f1 | sort -u')).toBe('happier');
 
-  await waitFor(() => rented!.power === 'off', { timeoutMs: 240_000, intervalMs: 1_000 });
+  // Wait for Home to record the completed stop before requesting another Run.
+  await waitFor(async () => {
+    const read = await call<unknown>(managedMachineActionEndpointPathV1('machines.managed.get'), 'POST',
+      { homeId, managedId: rented!.managedId });
+    const machine = unwrapManagedMachineReadV1(ManagedGetOutputV1Schema.parse(read));
+    return machine.desired === 'stop' && machine.observation?.power === 'stopped';
+  }, { timeoutMs: 240_000, intervalMs: 1_000, failFast: true });
+  expect(rented!.power).toBe('off');
   await call(`/v3/automations/${automationId}/run-now`, 'POST', undefined, { 'idempotency-key': randomUUID() });
   const second = await answered([first.id]);
   expect(second.claimedByMachineId).toBe(first.claimedByMachineId);
