@@ -153,7 +153,7 @@ import type { readCliMemoryInheritedContext, readCliMemoryScopeContext } from '.
 import { DeploymentApprovalEnvironmentResultV1Schema, VERSION_DRAFT_SOURCE_PROJECTION_V1 } from '@happier-dev/protocol/deployments/deploymentApprovalScopeV1';
 import { createDeploymentEnvironmentContentArtifactIdV1 } from '@happier-dev/protocol/deployments/deploymentCandidatePublicationV1';
 import { nameArtifactProjectSourceV1 } from '@happier-dev/protocol/artifacts/artifactProjectSourceV1';
-import { DeploymentVersionDraftV1Schema } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
+import { DeploymentVersionDraftV1Schema, type DeploymentVersionDraftV1 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
 import { DEPLOYMENT_VERSION_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import axios from '@/api/client/credentialAxios';
 import { DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1, DEPLOYMENT_CANCEL_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1, DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1, DEPLOYMENT_VERSION_LIST_ACTION_ID_V1, DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
@@ -2013,7 +2013,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
           const opened = await withProjectHome(() => store.read(ref.artifactId, {
             signal: context.signal, prepareRecipients: false, includeSharedAudience: false,
           }));
-          const current = readDeploymentArtifactContentV1({
+          const current = readDeploymentArtifactContentV1<DeploymentVersionDraftV1>({
             contentArtifactId: ref.artifactId, contentHeaderVersion: ref.headerVersion, contentBodyVersion: ref.bodyVersion,
           }, opened, DEPLOYMENT_VERSION_ARTIFACT_KIND_V1, DeploymentVersionDraftV1Schema);
           if (!current.ok) return { input: operands };
