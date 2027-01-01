@@ -253,7 +253,7 @@ it('refreshes only the Project checkout named by a successful daemon file write'
     expect(await settle(reported({ workspaceFileWrite: { ...publish, workspaceId: neighbor.id } }))).toMatchObject({ ok: true });
     expect(await settle(reported({ workspaceFileWrite: { ...publish, workspaceId: otherMachine.id } }))).toMatchObject({ ok: true });
     expect(await settle(reported({}))).toMatchObject({ ok: true });
-    expect(await settle(daemonTransport)).toMatchObject({ ok: false, reason: 'version_mismatch' });
+    expect(await settle(daemonTransport)).toMatchObject({ ok: false, reason: 'design_repo_folder_taken' });
     expect(changes).toEqual([checkout.id]);
 });
 
