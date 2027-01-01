@@ -413,7 +413,7 @@ function kilo(): CloudVendor {
 export const cloudEngines: readonly CloudEngine[] = [
   { agentId: 'devin', manifest: DEVIN, factory: createDevinCloudRuntime, retainedId: devinId,
     environment: { savedEnvironmentId: 'fixture-org/fixture/repo' }, createVendor: devin,
-    pause: { failure: 'devin_session_paused' }, emptyOutcome: { statusMessageId: /^devin-result:/ },
+    pause: { failure: 'devin_session_paused' },
     unsupported: { quiet: 'Devin REST v3 reads status and messages by HTTP and has no turn stream' } },
   { agentId: 'cursor', manifest: CURSOR, factory: createCursorAgentRuntime, retainedId: cursorId,
     environment: { savedEnvironmentId: 'fixture' }, createVendor: cursor, lateStopRace: true,

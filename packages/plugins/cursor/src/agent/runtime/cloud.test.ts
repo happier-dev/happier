@@ -506,7 +506,9 @@ describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
     const first = 'https://github.com/acme/project/pull/1';
     const second = 'https://github.com/acme/project/pull/2';
     for (const [urls, retainedText, expected] of [
-      [[first, second], '', [['run-two', `Agent pull requests\n${first}\n${second}`]]],
+      [[first, second], '', [first, second].map(url => [
+        expect.stringMatching(/^cursor-pull-request:.+:run-two$/), `Agent pull requests\n${url}`,
+      ] as const)],
       [[first], 'Done', [['run-two', 'Done'],
         [expect.stringMatching(/^cursor-pull-request:/), `Agent pull requests\n${first}`]]],
       [[], '', undefined],
@@ -781,10 +783,14 @@ describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
     }
   });
 
-  it.each(['same publisher', 'reopened publisher'])('shows each pull request once across two answers (%s)', async publisher => {
+  it.each(['same publisher', 'reopened publisher', 'cold read'])('shows each pull request once (%s)', async publisher => {
     const firstUrl = 'https://github.com/example/project/pull/12';
     const newUrl = 'https://github.com/example/project/pull/27';
-    const fixture = await openFixture('success', { pullRequests: { first: [firstUrl], second: [firstUrl, newUrl] } });
+    const cold = publisher === 'cold read';
+    const fixture = await openFixture('success', {
+      pullRequests: { first: cold ? [] : [firstUrl], second: [firstUrl, newUrl] },
+      ...(cold ? { retainedText: '' } : {}),
+    });
     const rows = new Map<string, { sequence: number; text: string }>();
     const lookedUpLocalIds: string[] = [];
     const openTranscript = () => {
@@ -819,9 +825,30 @@ describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
       await expect(fixture.send('first', 'Open a pull request')).resolves.toEqual({ status: 'admitted' });
       cloudProviderConformance.terminal(fixture.events, 'first', 'turn-complete');
       await commit(fixture.events);
-      expect(shownLinks()).toEqual([firstUrl]);
+      expect(shownLinks()).toEqual(cold ? [] : [firstUrl]);
 
-      if (publisher === 'reopened publisher') {
+      if (cold) {
+        const previous = fixture.events.length;
+        await expect(fixture.send('second', 'Open two pull requests')).resolves.toEqual({ status: 'admitted' });
+        cloudProviderConformance.terminal(fixture.events, 'second', 'turn-complete');
+        const live = fixture.events.slice(previous);
+        const firstLink = live.find(event => event.kind === 'transcript-message-committed' && event.text.includes(firstUrl));
+        const started = live.find(event => event.kind === 'turn-start');
+        const identity = fixture.events.find(event => event.kind === 'provider-session-id');
+        if (!firstLink || !started?.agentTurnId || !identity) throw new Error('Expected the accepted run and its first link');
+        await commit([firstLink]);
+        expect(shownLinks()).toEqual([firstUrl]);
+        await fixture.session.dispose();
+        const reopened = await fixture.reopen(identity.providerSessionId);
+        transcript = openTranscript();
+        project = createRuntimeTranscriptProjector();
+        try {
+          const demand = { after: null, signal: fixture.signal, retainedTurn: { turnId: started.turnId, agentTurnId: started.agentTurnId } };
+          const read = await reopened.readCloudTranscript!(demand);
+          if (read.status !== 'replay') throw new Error('Expected a retained result');
+          await commit(read.events);
+        } finally { await reopened.dispose(); }
+      } else if (publisher === 'reopened publisher') {
         const observedIdentity = fixture.events.find(event => event.kind === 'provider-session-id');
         if (!observedIdentity) throw new Error('Expected the accepted Cursor Agent identity');
         await fixture.session.dispose();

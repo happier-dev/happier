@@ -314,7 +314,7 @@ export function describeCloudEngine(engine: CloudEngine, getHome: () => CloudHom
     }
 
     const empty = engine.emptyOutcome;
-    check('empty', empty && 'failure' in empty
+    check('empty', empty
       ? 'reports a typed failure when Factory ends without an answer'
       : 'completes vendor success without fabricating an answer or a failure',
     async ({ start, end, settled, next, observe, agentMessages }) => {
@@ -323,13 +323,12 @@ export function describeCloudEngine(engine: CloudEngine, getHome: () => CloudHom
       const before = await agentMessages();
       end('empty');
       const terminal = await settled();
-      if (empty && 'failure' in empty) {
+      if (empty) {
         expect(terminal).toMatchObject({ status: 'failed', lastRuntimeIssue: { code: empty.failure } });
       } else {
         expect(terminal).toMatchObject({ status: 'completed', lastRuntimeIssue: null });
         await observe();
-        const expected = empty ? [...before, expect.objectContaining({ localId: expect.stringMatching(empty.statusMessageId) })] : before;
-        expect(await agentMessages()).toEqual(expected);
+        expect(await agentMessages()).toEqual(before);
       }
       await next();
     });

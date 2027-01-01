@@ -242,6 +242,8 @@ describe('External Home-domain reads on an encrypted Account', () => {
     let fullBearer: Readonly<{ authorization: string }>;
     let classifyRuntimeIssue: Parameters<typeof createHomeCloudPublisherHost>[0]['operations']['host']['classifyRuntimeIssue'];
 
+    const classifyCloudTurnFailure = vi.fn((event: Parameters<Parameters<typeof createHomeCloudPublisherHost>[0]['classifyTurnFailure']>[0]) =>
+        classifyRuntimeIssue(event));
     const createHomeCloud = (replyChanges?: EventRouter) => createHomeCloudPublisherHost({
         presence: replyChanges ? createSessionPublisherPresence() : presence,
         poolTransport: { readMachinePresence: async ({ machineIds }) => ({
@@ -260,7 +262,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
             const code = record.diagnostic?.code;
             if (typeof code === 'string') diagnosticCodes.push(code);
         } },
-        classifyTurnFailure: classifyRuntimeIssue,
+        classifyTurnFailure: classifyCloudTurnFailure,
         reportCleanupFailure: reportCloudFailure,
     }, replyChanges);
     const installHomeCloud = (host: ReturnType<typeof createHomeCloudPublisherHost>) => {
@@ -548,6 +550,16 @@ describe('External Home-domain reads on an encrypted Account', () => {
             { ends: 'failed', answer: { status: 'error' }, turn: 'failed', errorCode: 'agent_session_error' },
             { ends: 'exited', answer: { status: 'exit' }, turn: 'completed', reply: 'Answer from the exited Devin Session' },
             { ends: 'exited without a reply', answer: { status: 'exit' }, turn: 'failed', errorCode: 'empty_provider_response' },
+            ...(['exit', 'running'] as const).flatMap(status => ([
+                { historyRefusal: 403, errorCode: 'cloud_task_not_allowed' },
+                { historyRefusal: 404, errorCode: 'cloud_task_gone' },
+            ] as const).map(failure => ({
+                ends: `${status} with a history ${failure.historyRefusal}`, answer: { status }, turn: 'failed' as const, ...failure,
+            }))),
+            ...(['network', 429, 503] as const).map(historyRefusal => ({
+                ends: `exit with a transient history failure (${historyRefusal})`, answer: { status: 'exit' },
+                turn: 'completed' as const, historyRefusal, reply: 'Answer after the history service recovers',
+            })),
         ] as const).map(start => ({ name: `goes on after Devin answers the start as already ${start.ends}`, start, sendThrows: false,
             refusal: undefined, agent: 'devin', service: 'devin-cloud-account',
             environment: 'org-fixture/owner/repo', origin: 'https://api.devin.ai' } as const)),
@@ -625,7 +637,9 @@ describe('External Home-domain reads on an encrypted Account', () => {
         { control: 'capability' | 'unsupported' | 'abort' | 'terminal stop' } | { answerSaveFails: true }
     )) | (typeof droidControl & ({ heldStop: 'two clients' | 'resume' } | { control: 'abort' }
         | { droidAnswerSaveFails: true }))) {
+        const turnFailuresBefore = classifyCloudTurnFailure.mock.calls.length;
         const startAnswer = 'start' in delivery ? delivery.start : undefined;
+        let historyRefusal = startAnswer && 'historyRefusal' in startAnswer ? startAnswer.historyRefusal : undefined;
         const modelGrant = 'modelGrant' in delivery ? delivery.modelGrant : undefined;
         const sendThrows = 'sendThrows' in delivery && delivery.sendThrows;
         const recovery = 'recovery' in delivery && delivery.recovery;
@@ -822,6 +836,11 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 ...(answerSaveFails && devinState.status_detail === 'finished'
                     ? { pull_requests: [{ pr_url: retryPullRequestUrl, pr_state: 'open' }] } : {}),
             });
+            if (method === 'GET' && url.pathname === vendorPath + '/messages' && historyRefusal) {
+                const status = historyRefusal;
+                if (status === 'network') throw new TypeError('Fixture connection failed');
+                return new Response(null, { status, ...(status === 429 ? { headers: { 'Retry-After': '0' } } : {}) });
+            }
             if ((readsDevinTurn || startAnswer || sendThrows) && url.pathname === vendorPath + '/messages') return Response.json({
                 items: devinTranscript(), has_next_page: false,
             });
@@ -1895,6 +1914,18 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 return;
             }
             if (startAnswer) {
+                if ('historyRefusal' in startAnswer) {
+                    await vi.waitFor(async () => expect(await readTurns()).toEqual(['in_progress']), { timeout: 30_000 });
+                    if ('errorCode' in startAnswer) {
+                        await refresh({ status: 'unavailable', code: startAnswer.errorCode });
+                    } else {
+                        await refresh({ status: 'unavailable', code: expect.any(String) });
+                        expect(await readTurns()).toEqual(['in_progress']);
+                        expect(submissions).toHaveLength(1);
+                        historyRefusal = undefined;
+                        await refresh();
+                    }
+                }
                 const firstTurn = await vi.waitFor(async () => {
                     const turn = await db.sessionTurn.findFirstOrThrow({ where: { sessionId } });
                     expect(turn.status).not.toBe('in_progress');
@@ -1908,11 +1939,40 @@ describe('External Home-domain reads on an encrypted Account', () => {
                         where: { sessionId, seq: finalAssistantMessageSeq, messageRole: 'agent' }, select: { content: true },
                     });
                     expect(JSON.stringify(reply.content)).toContain(JSON.stringify(startAnswer.reply));
-                    expect(requests.filter(request => request === `GET ${vendorPath}/messages`)).toHaveLength(1);
-                } else {
+                    const reads = requests.filter(request => request === `GET ${vendorPath}/messages`);
+                    if ('historyRefusal' in startAnswer) expect(reads.length).toBeGreaterThanOrEqual(2);
+                    else expect(reads).toHaveLength(1);
+                } else if (!('historyRefusal' in startAnswer)) {
                     expect(JSON.parse(firstTurn.lastRuntimeIssueJson ?? '{}')).toMatchObject({ code: startAnswer.errorCode });
                 }
-                if (startAnswer.ends === 'exited without a reply') return;
+                if ('historyRefusal' in startAnswer && 'errorCode' in startAnswer) {
+                    const expectFailureOnce = async () => {
+                        expect(await readTurns()).toEqual(['failed']);
+                        expect(classifyCloudTurnFailure.mock.calls.slice(turnFailuresBefore).map(([event]) => event.diagnostic?.code))
+                            .toEqual([startAnswer.errorCode]);
+                    };
+                    await vi.waitFor(expectFailureOnce, { timeout: 30_000 });
+                    expect(submissions).toHaveLength(1);
+                    expect(requests.filter(request => request === `GET ${vendorPath}/messages`)).toHaveLength(1);
+                    historyRefusal = undefined;
+                    if (startAnswer.answer.status === 'exit' && startAnswer.historyRefusal === 404) {
+                        await restartHomeCloud();
+                        socket = createObservationSocket();
+                        expect((await invoke(SESSION_OPEN_ACTION_ID_V1, { sessionId, intent: 'resume' }, headers)).json())
+                            .toMatchObject({ execution: { ok: true } });
+                        await expectFailureOnce();
+                    }
+                    devinState = { status: 'running', status_detail: 'working' };
+                    await send('second prompt');
+                    await vi.waitFor(async () => expect(await readTurns()).toEqual(['failed', 'in_progress']), { timeout: 30_000 });
+                    devinSays('Answer to the next message');
+                    devinState = { status: 'running', status_detail: 'finished' };
+                    await refresh();
+                    await vi.waitFor(async () => expect(await readTurns()).toEqual(['failed', 'completed']), { timeout: 30_000 });
+                    expect(texts()).toEqual(['first prompt', 'second prompt']);
+                    return;
+                }
+                if (startAnswer.ends === 'exited without a reply' || 'historyRefusal' in startAnswer) return;
                 await vi.waitFor(async () => expect(await readWaiting()).toEqual([]), { timeout: 30_000 });
                 await send('second prompt');
                 await vi.waitFor(() => expect(texts()).toEqual(['first prompt', 'second prompt']), { timeout: 30_000 });

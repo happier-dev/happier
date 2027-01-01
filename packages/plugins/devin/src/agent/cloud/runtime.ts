@@ -433,9 +433,11 @@ export const createDevinCloudRuntime: AgentRuntimeFactory = () => ({
                         };
                     } catch (error) {
                         const left = await leaveRefusedKey(error, account, signal, true);
+                        // A successful vendor end still needs a history read before the host can settle the turn.
                         return turn.readingFailed(error, left
                             ? issue('connected_account_refused', 'Devin declined this key. The next reading uses the current key of the pool.')
-                            : providerFailure(error), observedTurn && observedTurn === activeTurn && !observedTurn.end ? {
+                            : providerFailure(error), observedTurn && observedTurn === activeTurn
+                                && (!observedTurn.end || observedTurn.end.outcome === 'complete') ? {
                                 turnId: observedTurn.id,
                                 finish: () => { activeTurn = null; },
                             } : undefined, signal);

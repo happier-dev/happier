@@ -146,7 +146,7 @@ export type CloudEngine = Readonly<{
   freshSession?: true | CloudSituation;
   pause?: { failure: string } | { notice: string };
   creditRefusal?: string;
-  emptyOutcome?: { failure: string } | { statusMessageId: RegExp };
+  emptyOutcome?: { failure: string };
   quietFailure?: string;
   lateStopRace?: true;
   stopFailure?: string;
