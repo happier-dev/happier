@@ -40,6 +40,7 @@ import { DiscussionErrorCodeV1Schema } from '@happier-dev/protocol/discussions/a
 import { MachineElevationFailureV1Schema } from '@happier-dev/protocol/machines/adminAccessV1';
 import { MachineReachabilityNativeFailureDetailsV1Schema } from '@happier-dev/protocol/machines/reachability/actionsV1';
 import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
+import { CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
 import { MACHINE_RPC_UNREACHABLE_ERROR_CODE, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { isDeploymentTelemetryNotSetUpV1 } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
 import { readDeploymentInstallationReplacementRefusalV1, readDeploymentMoveStorageFailureDetailsV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
@@ -738,6 +739,7 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     if (custodyCopy) return custodyCopy;
     const machineUnsupported = resolveMachineUnsupportedOperationReasonCopy(code, cause, options?.machine);
     if (machineUnsupported) return machineUnsupported;
+    if (code === CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED) return presentSessionStartupFailureCause(code);
     if (cause?.phase === 'session.connected_account.renewal'
         && (code === 'broker_credential_withdrawn' || code === 'reconnect_required')) {
         return t('connectedServices.diagnostics.body.connected_service_credential_reconnect_required');

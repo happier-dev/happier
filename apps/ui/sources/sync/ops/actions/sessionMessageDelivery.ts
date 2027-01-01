@@ -51,7 +51,7 @@ import { sessionUnarchiveWithServerScope } from '@/sync/ops/sessionArchive';
 import { tellSessionElsewhere } from '@/sync/ops/sessions/tellSessionsElsewhere';
 import { createUiAccountAction } from './accountActionDeps';
 import { readSessionMessageInputSchema } from './sessionMessageInputSchema';
-import { observeSessionAtHome } from './openSessionAtHome';
+import { observeSessionAtHome, openSessionAtHome } from './openSessionAtHome';
 
 export type SessionMessageDelivery = (
   args: Parameters<NonNullable<ActionExecutorDeps['sessionSendMessage']>>[0],
@@ -402,10 +402,15 @@ export function createSessionMessageDelivery(params: Readonly<{
       const isMountedReviewApply = actionContext.retainReviewSessionMessageForRetry === true
         && actionContext.surface === 'ui' && actionContext.authority === 'present_user' && (args.actionCaller ?? actionContext.actionCaller)?.kind === 'host';
       let requesterStructuredInput: AuthoredStructuredInput;
+      const renewBeforeHomeStart = async () => {
+        if (target.stopped && !isRecipient && !isApprovalResult) {
+          return await renewLentConnectedAccountsInContext(account, target, signal);
+        }
+      };
       const waitAtHome = async (resumeWhenAvailable?: boolean, withFiles?: Pick<typeof args, 'message' | 'messageMeta'>,
         options?: Readonly<{ retainForRetry?: true; inputAdmission?: typeof homeAdmission }>) => {
-        if (resumeWhenAvailable && target.stopped && !isRecipient && !isApprovalResult) {
-          const refusal = await renewLentConnectedAccountsInContext(account, target, signal);
+        if (resumeWhenAvailable) {
+          const refusal = await renewBeforeHomeStart();
           if (refusal) return refusal;
         }
         const meta = withFiles?.messageMeta ?? args.messageMeta;
@@ -511,7 +516,21 @@ export function createSessionMessageDelivery(params: Readonly<{
         return takesFiles && machineId ? await waitWithFiles(machineId, resume) : await waitAtHome(resume);
       }
       // The Home carries the message to a scoped Session without lending the person's sign-in.
-      if (pendingWithoutSignIn && pendingTriageReferences && canWaitAtHomeOnScopedMachine) {
+      if (pendingTriageReferences && canWaitAtHomeOnScopedMachine && machineId && args.requestedAction?.kind !== 'reset_start'
+        && (pendingWithoutSignIn || isMachineStartedByWaitingInput(stoppedMachineAtHome?.machine))) {
+        if (target.stopped && !onlyQueued) {
+          const refusal = await renewBeforeHomeStart();
+          if (refusal) return refusal;
+          // The running Session prepares the Task before the Home can take the message.
+          const started = await openSessionAtHome({ account, sessionId, machineId, signal, requireRunning: true,
+            onAccepted: () => endSessionStopHold({ accountLifetime: account.accountOnlyLifetime, sessionId, seen: target.stopHold }),
+            readActive: async () => (await readAccountSessionControlTarget(account, sessionId, signal)).session.active });
+          if (!started.ok) return started;
+          if (composerSubmission?.isCurrent() === false || !account.accountLifetime.isCurrent() || signal?.aborted) {
+            return { ok: false, errorCode: 'session_account_scope_retired', error: 'session_account_scope_retired' };
+          }
+          return await waitAtHome(false);
+        }
         return await waitAtHome(asksForStart ? true : undefined);
       }
       if (!isApprovalResult && canWaitAtHome

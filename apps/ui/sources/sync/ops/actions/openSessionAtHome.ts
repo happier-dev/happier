@@ -3,6 +3,7 @@ import { refuseActionOnSessionWithoutRequesterSignInV1, SESSION_WITHOUT_REQUESTE
 
 import { enqueueSessionOpenRequest } from '@/sync/api/session/sessionOpenRequestApi';
 import { sync } from '@/sync/sync';
+import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { observeServerScopedMachine } from '@/sync/domains/machines/observeServerScopedMachine';
 import { resolveMachineReachability, subscribeMachineRequestReachability } from '@/sync/domains/machines/reachability/machineReachability';
 import { isPendingOutboxProjectionForIdentity } from '@/sync/engine/pending/pendingOutboxProjectionIdentity';
@@ -55,9 +56,9 @@ export async function observeSessionAtHome<T>({ account, sessionId, machineId, s
 /**
  * Resume through a request that waits at the Home. While the computer is there, it is done once the Session runs, its start
  * failed, its own request is held for sign-in, or nothing waits for it any more. If the computer is away or absent from the local list, the Home
- * keeps the accepted request waiting and starts the Session when the computer is back. So `ok` alone doesn't say that the Session runs.
+ * keeps the accepted request waiting. Callers that need a running Session ask for that outcome before continuing.
  */
-export async function openSessionAtHome({ account, sessionId, machineId, onAccepted, readActive, signal }: Readonly<{
+export async function openSessionAtHome({ account, sessionId, machineId, onAccepted, readActive, requireRunning, signal }: Readonly<{
     account: LazyActionAccountContext;
     sessionId: string;
     machineId: string;
@@ -65,18 +66,27 @@ export async function openSessionAtHome({ account, sessionId, machineId, onAccep
     onAccepted: () => void;
     /** The Home's own answer whether the Session runs now. */
     readActive: () => Promise<boolean>;
+    requireRunning?: true;
     signal?: AbortSignal;
 }>): Promise<OpenedAtHome> {
     const { accountLifetime, serverId } = account;
     const readSession = () => storage.getState().sessions[sessionId];
+    const unavailable = { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable:session.open' } as const;
+    const away = { ...unavailable,
+        details: { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' } } as const;
+    if (requireRunning) {
+        const machine = resolveServerScopedMachine(storage.getState(), serverId, machineId);
+        if (machine && resolveMachineReachability(accountLifetime.scope, machine) === 'unreachable') {
+            return { ...away, effectAttempted: false };
+        }
+    }
     const earlier = readSession()?.pendingActivationAuthorization;
     const waiting = await enqueueSessionOpenRequest({ accountLifetime, sessionId });
     if (!waiting.ok) return waiting;
     const identity = { sessionId, outboxScope: accountLifetime.scope, localId: waiting.localId };
     onAccepted();
-    if (!readSession()) return { ok: true };
+    if (!readSession()) return !requireRunning || await readActive() ? { ok: true } : unavailable;
 
-    const unavailable = { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable:session.open' } as const;
     let waited = readSession()?.pendingActivationAuthorization?.status === 'waiting';
     return await observeSessionAtHome<OpenedAtHome>({ account, sessionId, machineId, signal }, async machine => {
         const session = readSession();
@@ -89,8 +99,10 @@ export async function openSessionAtHome({ account, sessionId, machineId, onAccep
         const start = session.pendingActivationAuthorization;
         if (start?.status === 'failed' && !(earlier?.status === 'failed'
             && earlier.requestId === start.requestId && earlier.requestedAt === start.requestedAt)) {
-            const result = { ok: false as const, errorCode: session.pendingActivationFailureDetails?.spawnErrorCode ?? start.failureCode ?? 'action_failed',
-                error: t('session.resumeFailed') };
+            const details = session.pendingActivationFailureDetails;
+            const errorCode = details?.runtimeReason === 'held_by_person'
+                ? details.runtimeReason : details?.spawnErrorCode ?? start.failureCode ?? 'action_failed';
+            const result = { ok: false as const, errorCode, error: t('session.resumeFailed'), ...(details ? { details } : {}) };
             await sync.discardPendingMessage(sessionId, waiting.localId, { serverId, accountLifetime, reason: 'resume_failed' })
                 .catch(() => undefined);
             return result;
@@ -98,7 +110,9 @@ export async function openSessionAtHome({ account, sessionId, machineId, onAccep
         if (machine === 'removed') return unavailable;
         // The request also ends when the Session took it, and that can show here before the Session does.
         if (session.archivedAt != null || waited && !start) return await readActive() ? { ok: true } : unavailable;
-        return machine === 'away' || machine === 'unknown' ? { ok: true } : null;
+        if (machine === 'away') return requireRunning ? { ...away, effectAttempted: true } : { ok: true };
+        if (machine === 'unknown') return !requireRunning || await readActive() ? { ok: true } : unavailable;
+        return null;
     }, () => {
         waited ||= readSession()?.pendingActivationAuthorization?.status === 'waiting';
     });
