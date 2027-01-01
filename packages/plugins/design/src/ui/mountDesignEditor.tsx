@@ -1914,26 +1914,35 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     if (sessionId === undefined) await openRefinementDraft(prompt, target);
     else {
       const serverId = saved.artifact.ref.serverId;
-      let handoff = await presentDesignHandoff(input.hostApi, await requestProposal(serverId, sessionId, prompt, target), observationSignal);
+      const record = async ({ delivered, session, sendResult }: DesignHandoff) => {
+        if (delivered && session && sendResult && 'localId' in sendResult) {
+          await builtSource?.recordChange(number, observationId, session.sessionId, sendResult.localId);
+        }
+      };
+      const followApproval = async (waiting: DesignHandoff) => {
+        let handoff = waiting;
+        while (handoff.approvalPending && input.waitForHandoffApproval) {
+          const receipt = handoff.approvalPending;
+          const result = await input.waitForHandoffApproval(receipt, observationSignal).catch(() => undefined);
+          if (!root || observationSignal.aborted) return;
+          const observation = readDesignHandoffApproval(result,
+            receipt.actionId === SESSION_INPUT_HANDOFF_ACTION_ID_V1 ? undefined : { serverId, sessionId });
+          if (!observation.settled) {
+            input.onStatus(DESIGN_MARKUP_APPROVAL_INBOX);
+            return;
+          }
+          handoff = await presentDesignHandoff(input.hostApi, observation.handoff, observationSignal);
+          if (!root || observationSignal.aborted) return;
+          input.onStatus(handoff.outcome);
+        }
+        await record(handoff);
+      };
+      const handoff = await presentDesignHandoff(input.hostApi, await requestProposal(serverId, sessionId, prompt, target), observationSignal);
       if (!handoff.delivered && !handoff.approvalPending) throw new Error(handoff.outcome);
       if (root && !observationSignal.aborted) input.onStatus(handoff.outcome);
-      while (handoff.approvalPending && input.waitForHandoffApproval && root && !observationSignal.aborted) {
-        const receipt = handoff.approvalPending;
-        const result = await input.waitForHandoffApproval(receipt, observationSignal).catch(() => undefined);
-        if (!root || observationSignal.aborted) return;
-        const observation = readDesignHandoffApproval(result,
-          receipt.actionId === SESSION_INPUT_HANDOFF_ACTION_ID_V1 ? undefined : { serverId, sessionId });
-        if (!observation.settled) {
-          input.onStatus(DESIGN_MARKUP_APPROVAL_INBOX);
-          return;
-        }
-        handoff = await presentDesignHandoff(input.hostApi, observation.handoff, observationSignal);
-        if (!root || observationSignal.aborted) return;
-        input.onStatus(handoff.outcome);
-      }
-      if (handoff.delivered && handoff.session && handoff.sendResult && 'localId' in handoff.sendResult) {
-        await builtSource?.recordChange(number, observationId, handoff.session.sessionId, handoff.sendResult.localId);
-      }
+      // The press is done once it waits. Somebody may approve it hours later, and the page stays usable until then.
+      if (handoff.approvalPending) void followApproval(handoff);
+      else await record(handoff);
     }
   }
 

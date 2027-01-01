@@ -336,6 +336,9 @@ it.each([
     if (needsApproval) {
         expect(onStatus).toHaveBeenLastCalledWith('Waiting for approval before it is sent.');
         expect(home.sends).toHaveLength(0);
+        // The other answers on the page don't wait for this one.
+        await first.press(`Built ${number}`);
+        expect(first.button('Repair')?.disabled).toBe(false);
         if ('lookup' in scenario) {
             await act(async () => { approvalDecided(); });
             expect(onStatus).toHaveBeenLastCalledWith(DESIGN_MARKUP_APPROVAL_INBOX);
@@ -353,6 +356,7 @@ it.each([
             } });
             approvalDecided();
         });
+        expect(first.button('Repair')?.disabled).toBe(false);
         if ('reject' in scenario) {
             expect(home.sends).toHaveLength(0);
             expect(builds.get(number)?.decisionSnapshot?.decisions?.repairs).toBeUndefined();
