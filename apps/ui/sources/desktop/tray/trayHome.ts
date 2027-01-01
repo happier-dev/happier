@@ -1,4 +1,5 @@
 import { setActiveServerAndSwitch } from '@/sync/domains/server/activeServerSwitch';
+import { readHomeAddressSelection } from '@/sync/domains/server/homeAddressSelection';
 import { resolveSavedServerProfileByUrl, upsertServerProfile } from '@/sync/domains/server/serverProfiles';
 import type { ConnectHomeAtAddressResult } from '@/sync/ops/home/connectHomeAtAddress';
 
@@ -21,6 +22,11 @@ export async function openHomeFromTrayRow(relayUrl: string, refreshAuth: () => P
     if (resolution.kind === 'ambiguous') return 'ambiguous';
 
     const saved = resolution.kind === 'resolved' ? resolution.profile : undefined;
+    const choice = saved ? readHomeAddressSelection(saved) : undefined;
+    if (saved && choice && choice.selectedBy !== 'automatic' && saved.descriptorProvenance !== 'advisory-only') {
+        return openProfile(saved.id);
+    }
+
     const { connectHomeAtAddress } = await import('@/sync/ops/home/connectHomeAtAddress');
     const connection = await connectHomeAtAddress({
         serverUrl: relayUrl,

@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { TokenStorage } from '@/auth/storage/tokenStorage';
+import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { getServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
+import { serverFetch } from '@/sync/http/client';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { seedPersistedHomeProfilesForTests } from '@/dev/testkit/fixtures/persistedHomeProfiles';
 import { initializeAuthRouteRuntimeForTests } from '@/dev/testkit/harness/authRouteRuntimeHarness';
@@ -8,8 +11,30 @@ import { initializeAuthRouteRuntimeForTests } from '@/dev/testkit/harness/authRo
 vi.mock('socket.io-client', async importOriginal => (await import('@/dev/testkit/harness/serverAccountConnectionHarness'))
     .createSocketIoClientBoundary(importOriginal));
 
+const certificateBindings = vi.hoisted(() => new Map<string, string>());
+vi.mock('@/sync/runtime/homeClientCertificates/native', () => ({
+    homeClientCertificateNative: {
+        async prepareBinding(origin: string) {
+            const bindingId = certificateBindings.get(origin);
+            return bindingId ? { status: 'ready', bindingId } : { status: 'unbound' };
+        },
+        async startEndpoint(origin: string, bindingId: string) {
+            return { handle: bindingId, port: Number(new URL(origin).port), capability: bindingId, direct: true };
+        },
+        async stopEndpoint() {},
+        async isEndpointListening() { return true; },
+        async removeBinding(origin: string) {
+            const previousBindingId = certificateBindings.get(origin) ?? null;
+            certificateBindings.delete(origin);
+            return { status: 'removed', previousBindingId };
+        },
+    },
+}));
+
+import { readSavedHomeClientCertificateBindingId } from '@/sync/runtime/homeClientCertificates/runtime';
 import {
     getActiveServerSnapshot,
+    getServerProfileById,
     listServerProfiles,
     resolveSavedServerProfileByUrl,
     type ServerProfile,
@@ -74,7 +99,10 @@ describe('openHomeFromTrayRow', () => {
         setRuntimeFetch(async () => { throw new TypeError('Failed to fetch'); });
     });
 
-    afterEach(resetRuntimeFetch);
+    afterEach(() => {
+        certificateBindings.clear();
+        resetRuntimeFetch();
+    });
 
     it.each(['reachable', 'offline'] as const)('switches to the exact saved address without probing before focus when the Home is %s', async (availability) => {
         const address = 'https://work.example.test';
@@ -143,6 +171,118 @@ describe('openHomeFromTrayRow', () => {
             serverUrl: entered,
             homeConnectionDescriptor: savedHome().homeConnectionDescriptor,
         });
+    });
+
+    it.each([
+        { choice: 'kept HTTPS', chosenAddress: 'https://kept.example.test:8443', useCanonical: false, selectedBy: 'person' },
+        { choice: 'kept HTTP', chosenAddress: 'http://home.local:3005', useCanonical: false, selectedBy: 'person' },
+        { choice: 'chosen main address', chosenAddress: entered, useCanonical: true, selectedBy: 'person' },
+        { choice: 'unmarked choice', chosenAddress: 'https://legacy-gateway.example.test', useCanonical: false, selectedBy: undefined },
+    ] as const)('focuses the Home with its $choice and signs the next request there', async ({ chosenAddress, useCanonical, selectedBy }) => {
+        const addressSelection = {
+            serverIdentityId: identity,
+            enteredUrl: useCanonical ? 'https://previous.example.test' : chosenAddress,
+            canonicalServerUrl: entered,
+            useCanonical,
+            ...(selectedBy ? { selectedBy } : {}),
+        };
+        await seedSavedHomes({
+            home: home('home', homeUrl),
+            [identity]: { ...savedHome(), addressSelection },
+        }, 'home');
+        const scope = { serverId: identity };
+        const credentials = { token: createAccountTokenForTests('tray-account') };
+        await TokenStorage.setCredentialsForServerUrl(entered, scope, credentials);
+        const bindingId = chosenAddress.startsWith('https://') && !useCanonical ? 'kept-binding' : null;
+        if (bindingId) certificateBindings.set(chosenAddress, bindingId);
+        const accountRead = '/v1/account/profile?trayOpen=1';
+        const signed: Array<{ origin: string; usesSavedCredential: boolean; matchesCertificateBinding: boolean }> = [];
+        setRuntimeFetch(async (input, init) => {
+            const url = new URL(input instanceof Request ? input.url : String(input));
+            if (url.origin !== relay && url.origin !== chosenAddress) throw new TypeError('Failed to fetch');
+            const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
+            if (url.pathname === '/v1/account/profile') {
+                if (url.pathname + url.search === accountRead) {
+                    signed.push({
+                        origin: url.origin,
+                        usesSavedCredential: headers.get('authorization') === `Bearer ${credentials.token}`,
+                        matchesCertificateBinding: headers.get('x-happier-home-client-certificate-admission') === bindingId,
+                    });
+                }
+                return Response.json({ id: 'tray-account' });
+            }
+            if (url.pathname === '/health' || url.pathname === '/v1/auth/ping') return Response.json({ ok: true });
+            if (url.pathname !== '/v1/features' && url.pathname !== '/v1/features/authenticated') {
+                return new Response(null, { status: 404 });
+            }
+            return Response.json({
+                ...createRootLayoutFeaturesResponse({ capabilities: {
+                    serverIdentity: { serverIdentityId: identity },
+                    server: { canonicalServerUrl: entered },
+                } }),
+                homeConnectionDescriptor: savedHome().homeConnectionDescriptor,
+            });
+        });
+
+        try {
+            await expect(openHomeFromTrayRow(relay, refreshAuth)).resolves.toBe('opened');
+
+            expect(getAppliedActiveServerId()).toBe(identity);
+            expect(getServerProfileById(identity)?.addressSelection).toEqual(addressSelection);
+            expect(await readSavedHomeClientCertificateBindingId(chosenAddress)).toBe(bindingId);
+            const savedCredentials = await TokenStorage.getCredentialsForServerUrl(entered, scope);
+            expect(savedCredentials?.token === credentials.token).toBe(true);
+
+            await expect(serverFetch(accountRead, undefined, { requireBearer: true, retry: 'none' }))
+                .resolves.toMatchObject({ status: 200 });
+            expect(signed).toEqual([{ origin: chosenAddress, usesSavedCredential: true, matchesCertificateBinding: true }]);
+        } finally {
+            await TokenStorage.removeCredentialsForServerUrl(entered, scope);
+        }
+    });
+
+    it('reaches the Home through the tray address when its automatic address is offline', async () => {
+        await seedSavedHomes({
+            home: home('home', homeUrl),
+            [identity]: {
+                ...savedHome(),
+                addressSelection: {
+                    serverIdentityId: identity,
+                    enteredUrl: 'https://offline-gateway.example.test',
+                    canonicalServerUrl: entered,
+                    useCanonical: false,
+                    selectedBy: 'automatic',
+                },
+            },
+        }, 'home');
+        serveHome(relay, identity, entered);
+
+        await expect(openHomeFromTrayRow(relay, refreshAuth)).resolves.toBe('opened');
+
+        expect(getAppliedActiveServerId()).toBe(identity);
+        expect(getServerProfileById(identity)?.addressSelection?.enteredUrl).toBe(relay);
+        await expect(getServerFeaturesSnapshot({ serverId: identity, force: true }))
+            .resolves.toMatchObject({ status: 'ready' });
+    });
+
+    it('checks an advisory endpoint before focusing a Home with a saved choice', async () => {
+        await seedSavedHomes({
+            home: home('home', homeUrl),
+            [identity]: {
+                ...savedHome(),
+                descriptorProvenance: 'advisory-only',
+                addressSelection: {
+                    serverIdentityId: identity, enteredUrl: 'https://kept.example.test', canonicalServerUrl: entered,
+                    useCanonical: false, selectedBy: 'person',
+                },
+            },
+        }, 'home');
+        serveHome(relay, 'srv_different_home');
+
+        await expect(openHomeFromTrayRow(relay, refreshAuth)).resolves.toMatchObject({ kind: 'identity_mismatch' });
+
+        expect(getActiveServerSnapshot().serverId).toBe('home');
+        expect(refreshAuth).not.toHaveBeenCalled();
     });
 
     it('opens the saved Home at its saved address when its announced endpoint offers a new main address', async () => {
