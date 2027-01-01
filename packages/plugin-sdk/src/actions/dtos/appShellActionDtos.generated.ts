@@ -190,6 +190,7 @@ export type AppShellActionResultById = {
         nextCursor: null | ActionDtoShape_de7cb01118d44c26;
     } | {
         status: 'unavailable';
+        reason?: 'side_chat_unmounted' | undefined;
     };
     readonly "inbox.notice.reminder.set": {
         artifactId: string;
