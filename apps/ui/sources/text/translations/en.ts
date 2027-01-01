@@ -11257,8 +11257,9 @@ const enSession = {
       access_only_expiry_unavailable: 'This sign-in doesn’t record when it ends, so it can’t be lent to another person’s Machine. Reconnect it in Connected Accounts, then start again.',
       // Isolation causes share errors.agentIsolationUnavailable in the presentation owner, a read-only Role errors.rolePolicyUnenforceable,
       // an unreachable conversation workflows.problem.conversationUnavailable, unread Project rows workflows.readState.storageBody,
-      // a pool without a usable account connectedServices.diagnostics.body.no_eligible_group_member.
-    } satisfies Record<Exclude<AgentStartupFailureCode, 'role_policy_unenforceable' | 'codex_continuation_unreachable'> | RequesterSessionRuntimeRefusalCode
+      // a pool without a usable account connectedServices.diagnostics.body.no_eligible_group_member,
+      // an Agent that ended while starting agentClosedWhileStarting.
+    } satisfies Record<Exclude<AgentStartupFailureCode, 'role_policy_unenforceable' | 'codex_continuation_unreachable' | 'agent_startup_transport_failed'> | RequesterSessionRuntimeRefusalCode
       | Exclude<keyof typeof SESSION_PREPARATION_FAILURE_PREVIEWS,
         'connected_service_credential_reconnect_required' | 'no_eligible_member' | 'no_eligible_group_member' | 'agent_isolation_unavailable' | 'filesystem_identity_custody_unavailable' | 'project_account_rows_unavailable' | AgentIsolationLaunchMaterialFailureCode>, string> & Record<string, string>,
     cloudAccountRequired: ({ connect }: Readonly<{ connect: string }>) => `No account is chosen for this Agent in the cloud, and one chosen for your computer isn’t used there. In Settings, open the Agent and use “${connect}” in its cloud row. You can take the same account.`,

@@ -4247,7 +4247,7 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
                 return model.simpleProps;
             };
             expect(composer().chosenForStart).toMatchObject({ startAs: false, agent: false, permission: false });
-            await act(async () => { composer().handlePermissionModeChange('read-only'); });
+            await act(async () => { composer().handlePermissionModeChange?.('read-only'); });
             expect(composer().chosenForStart).toMatchObject({ startAs: false, agent: false, permission: true });
             const startAs = () => {
                 const content = composer().profilePopover?.renderContent;
