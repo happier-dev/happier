@@ -1522,7 +1522,7 @@ The reset option exists for rare cases where you intentionally want `target` to 
 For the server, database migrations should be automated as part of the deployment runtime:
 
 - For a single unmanaged container, the default entrypoint may run the provider's migration deploy command before server startup.
-- For health-managed or multi-replica deployments, run `run-server --migrate-only` once in an explicit, blocking platform pre-deploy operation. Start API and worker replicas with `RUN_MIGRATIONS=0` only after it succeeds.
+- For health-managed or multi-replica deployments, run `RUN_MIGRATIONS=0 /usr/local/bin/run-server /opt/happier/server/happier-server-migrate` once from the same image in an explicit, blocking platform pre-deploy operation (see `apps/server/deploy/migrate.yaml`). Start API and worker replicas with `RUN_MIGRATIONS=0` only after it succeeds.
 - When a platform cannot run and await a blocking pre-deploy operation, designate exactly one API service as the migration owner and set `RUN_MIGRATIONS=0` on workers and all other replicas. Protect that owner with start-first rollout, rollback on failure, and sufficient health-check startup grace; webhook acceptance alone does not prove migration or deployment completion.
 - Do not rely on API and worker startup races as migration ownership. Prisma's database lock serializes contenders, but it cannot preserve the winning migration when an orchestrator terminates that container.
 - Avoid running migrations at image build-time (Dockerfile), since migrations require a live DB connection.
