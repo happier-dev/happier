@@ -363,7 +363,8 @@ describe("SEP-3415 Broker Workflow permissions", () => {
         let loseEntryResponse = false;
         let lostEntryDigest: string | undefined;
         const rotations: Array<{ replaces: string; status: number; body: unknown }> = [];
-        let losePermissionResponse = false;
+        let controlsClock = false;
+        let lostPermissionRepliesRemaining = 0;
         const presentedPermissions: string[] = [];
         const fetchHome = globalThis.fetch;
         const homeMessages: string[] = [];
@@ -376,8 +377,8 @@ describe("SEP-3415 Broker Workflow permissions", () => {
                 headers: Object.fromEntries(new Headers(init?.headers)), payload: String(init?.body) });
             if (url.pathname === BROKER_PERMISSIONS_PATH_V1) {
                 presentedPermissions.push(String(init?.body));
-                if (losePermissionResponse && response.statusCode === 201) {
-                    losePermissionResponse = false;
+                if (lostPermissionRepliesRemaining > 0 && response.statusCode < 300) {
+                    lostPermissionRepliesRemaining -= 1;
                     throw new Error('Broker permission committed before the Home projection was written');
                 }
             }
@@ -843,19 +844,34 @@ describe("SEP-3415 Broker Workflow permissions", () => {
             }
             let workflow = await readWorkflow();
             let armedTrigger = permission.trigger;
+            let sendHeldReplacement: (() => Promise<void>) | undefined;
             if (mode === 'plain') {
                 const before = presentedPermissions.length;
-                losePermissionResponse = true;
-                await workflows.update({ automationId: workflow.id, triggerId: fixture.triggerId, expectedRevision: workflow.templateVersion,
+                vi.useFakeTimers({ toFake: ['Date'] });
+                controlsClock = true;
+                const advanceSigningClock = () => vi.setSystemTime(Date.now() + 1_000);
+                const edit = () => workflows.update({
+                    automationId: workflow.id, triggerId: fixture.triggerId, expectedRevision: workflow.templateVersion,
                     patch: { trigger: { kind: 'pluginEvent', eventRef, sourceInstanceId: sourceIdentity,
                         sourceConfig: source, sourceContractVersion: 1, displayLabel: 'Edited issue label',
                         observationTransport: { kind: 'durablePush', webhookEndpointId: endpointId,
                             endpointMaterializationRef: { machineId: fixture.machineId, pluginId: manifest.id, materializationId },
                             webhookRoutingSourceInstanceId: sourceIdentity },
                         filter: null, maximumObservationAgeMs: null } } });
-                expect(losePermissionResponse).toBe(false);
-                expect(presentedPermissions.slice(before)).toEqual([presentedPermissions[before], presentedPermissions[before]]);
-                const accepted = BrokerPermissionEnrollmentV1Schema.parse(JSON.parse(presentedPermissions[before]!));
+                for (let attempt = 0; attempt < 2; attempt++) {
+                    advanceSigningClock();
+                    lostPermissionRepliesRemaining = 2;
+                    await expect(edit()).rejects.toMatchObject({ errorCode: 'broker_operation_outcome_uncertain' });
+                    expect(lostPermissionRepliesRemaining).toBe(0);
+                    const first = presentedPermissions[before + attempt * 2];
+                    expect(presentedPermissions[before + attempt * 2 + 1]).toBe(first);
+                    expect((await readConfig(true)).json().brokerVerifier.current.eventPermissions[0].permissionId).toBe(permission.permissionId);
+                    workflow = await readWorkflow();
+                }
+                advanceSigningClock();
+                await edit();
+                expect(presentedPermissions.slice(before)).toHaveLength(5);
+                const accepted = BrokerPermissionEnrollmentV1Schema.parse(JSON.parse(presentedPermissions[before + 4]!));
                 const permissionRef = (await readConfig(true)).json().brokerVerifier.current.eventPermissions[0];
                 expect(permissionRef.permissionId).toBe(accepted.permission.permissionId);
                 const { prepareInstalledBrokerPermission } = await import('../../../../../ui/sources/sync/ops/actions/actionBrokerSchedulePermission');
@@ -868,16 +884,36 @@ describe("SEP-3415 Broker Workflow permissions", () => {
                 expect(analyticsOnEvent.statusCode).toBe(403);
                 expect(analyticsOnEvent.json()).toMatchObject({ ok: false, errorCode: 'broker_operation_unavailable' });
                 const { requester: _requester, kind: _kind, ...eventScope } = accepted.permission.subject;
-                const competitor = await prepareInstalledBrokerPermission(authority, {
-                    ...installedAccount.pin, entries: [replacement], replaces: accepted.permission.replaces,
-                    actionId: accepted.permission.actions[0]!.actionId, event: eventScope, target: accepted.permission.subject.trigger,
-                });
-                if (!competitor) throw new Error('Could not sign an alternate Event replacement');
-                const conflict = await broker.app.inject({ method: 'POST', url: BROKER_PERMISSIONS_PATH_V1, payload: competitor.enrollment,
-                    headers: { authorization: `Bearer ${submitToken}` } });
-                expect(conflict.statusCode, conflict.body).toBe(403);
-                expect(conflict.json()).toMatchObject({ ok: false, errorCode: 'broker_signer_unavailable',
-                    details: { previousPermission: { permissionId: permissionRef.permissionId, permissionDigest: permissionRef.permissionDigest } } });
+                const trigger = accepted.permission.subject.trigger;
+                const actionId = accepted.permission.actions[0]!.actionId;
+                const signReplacement = async (issuedAt: number, eventTrigger = trigger) => {
+                    const currentTime = Date.now();
+                    vi.setSystemTime(issuedAt);
+                    try {
+                        const candidate = await prepareInstalledBrokerPermission(authority, {
+                            ...installedAccount.pin, entries: [replacement], replaces: accepted.permission.replaces,
+                            actionId, event: { ...eventScope, trigger: eventTrigger }, target: eventTrigger,
+                        });
+                        if (!candidate) throw new Error('Could not sign an alternate Event replacement');
+                        expect(candidate.enrollment.permission.issuedAt).toBe(issuedAt);
+                        return candidate.enrollment;
+                    } finally {
+                        vi.setSystemTime(currentTime);
+                    }
+                };
+                const expectRefusal = async (enrollment: Awaited<ReturnType<typeof signReplacement>>) => {
+                    const conflict = await broker.app.inject({ method: 'POST', url: BROKER_PERMISSIONS_PATH_V1, payload: enrollment,
+                        headers: { authorization: `Bearer ${submitToken}` } });
+                    expect(conflict.statusCode, conflict.body).toBe(403);
+                    expect(conflict.json()).toMatchObject({ ok: false, errorCode: 'broker_signer_unavailable',
+                        details: { previousPermission: { permissionId: permissionRef.permissionId, permissionDigest: permissionRef.permissionDigest } } });
+                };
+                const issuedAt = accepted.permission.issuedAt;
+                await expectRefusal(await signReplacement(issuedAt - 1_000));
+                await expectRefusal(await signReplacement(issuedAt));
+                await expectRefusal(await signReplacement(issuedAt + 1_000, { ...trigger, triggerId: sibling.triggerId }));
+                const held = await signReplacement(issuedAt + 1_000);
+                sendHeldReplacement = () => expectRefusal(held);
                 armedTrigger = permissionRef.trigger;
                 workflow = await readWorkflow();
             }
@@ -892,7 +928,7 @@ describe("SEP-3415 Broker Workflow permissions", () => {
                 expect(moved.kind).toBe('retargeted');
                 const unchanged = (await readConfig(true)).json();
                 expect(unchanged.brokerVerifier.current.entryDigest).toBe(replacement.entryDigest);
-                const retargeted = await send({ ...body, eventId: 'evt_private_workflow_retargeted' },
+                const retargeted = await send({ ...body, eventId: 'evt_private_workflow_retargeted', timestamp: new Date().toISOString() },
                     randomUUID(), Date.now(), replacement.signingSecret);
                 expect(retargeted.statusCode, retargeted.body).toBe(202);
                 expect(await db.automationRun.count({ where: { accountId: scope.accountId, triggerId: fixture.triggerId } })).toBe(4);
@@ -900,6 +936,7 @@ describe("SEP-3415 Broker Workflow permissions", () => {
 
             const currentRevision = (await readConfig(true)).json().revision;
             await workflows.update({ automationId: workflow.id, expectedRevision: workflow.templateVersion, patch: { enabled: false } });
+            await sendHeldReplacement?.();
             expect((await storage.database.query(
                 "SELECT resource_id FROM broker_credential_binding WHERE target->>'kind' = 'permission' AND NOT withdrawn",
             )).rows).toEqual([]);
@@ -959,6 +996,7 @@ describe("SEP-3415 Broker Workflow permissions", () => {
                 randomUUID(), now, replacement.signingSecret);
             expect(removed.statusCode, removed.body).toBe(404);
         } finally {
+            if (controlsClock) vi.useRealTimers();
             relay.mockRestore();
             vi.unstubAllEnvs();
             await app.close();

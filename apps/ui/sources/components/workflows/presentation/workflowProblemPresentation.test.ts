@@ -251,6 +251,20 @@ describe('workflowProblemPresentation', () => {
         expect(resolveWorkflowProblemPresentation(error)).toMatchObject({ message, repair: 'none' });
     });
 
+    it('explains why a saved GitLab push trigger cannot switch to Automatic', () => {
+        const failure = normalizeWorkflowActionThrownError(
+            createActionExecuteFailureError({
+                ok: false, errorCode: 'gitlab_webhook_signing_unavailable', error: 'gitlab_webhook_signing_unavailable',
+            }), undefined, true, WORKFLOW_TRIGGER_UPDATE_ACTION_ID,
+        );
+        const error = new WorkflowActionError({
+            message: failure.error, rawCode: failure.errorCode, failure, actionFailure: failure,
+        });
+        expect(resolveWorkflowProblemPresentation(error)).toMatchObject({
+            message: 'projects.deployments.overviewStatus.pushAccount.askOnly', repair: 'none',
+        });
+    });
+
     it.each([
         ['automation_rearm_required', 'workflows.triggers.custody.refusals.rearmRequired', 'retry'],
         ['automation_controller_online_required', 'workflows.triggers.custody.refusals.controllerOnlineRequired', 'retry'],

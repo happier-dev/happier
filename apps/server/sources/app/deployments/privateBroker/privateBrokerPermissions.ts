@@ -699,9 +699,12 @@ export function registerPrivateBrokerPermissionRoutes(app: FastifyInstance, stor
             const deployment = opened && !sep3415 && credential && settings.supportsEvent?.(permission, opened.target)
                 && (credential.verifier.projectEvent || (ref && 'service' in ref
                     && await settings.readRepositoryWebhookProjector?.(ref.service, credential.verifier.kind)));
-            if (!credential || !opened || (!supported && !deployment)
-                || ('homeToken' in credential && credential.homeToken && permission.actions[0]?.actionId !== APPROVAL_REQUEST_CREATE_ACTION_ID_V1)) {
+            if (!credential || !opened || (!supported && !deployment)) {
                 return reply.code(403).send(brokerUnavailable());
+            }
+            if ('homeToken' in credential && credential.homeToken && permission.actions[0]?.actionId !== APPROVAL_REQUEST_CREATE_ACTION_ID_V1) {
+                return reply.code(403).send(credential.verifier.kind === 'gitlab_token_v1'
+                    ? brokerFailure('gitlab_webhook_signing_unavailable') : brokerUnavailable());
             }
             receiptSeed = await readPinnedBrokerReceiptSeed(opened.receiptSeed, permission.receiptPublicKey);
         } else {
@@ -745,22 +748,35 @@ export function registerPrivateBrokerPermissionRoutes(app: FastifyInstance, stor
                   AND target->>'digest' = $7 AND target #>> '{permission,subject,kind}' = $8
                   AND signing_public_key = $4
             ), event_successor AS (
-                SELECT successor.target FROM broker_credential_binding AS successor
+                SELECT successor.resource_id, successor.target, successor.withdrawn FROM broker_credential_binding AS successor
                 JOIN predecessor ON successor.target #>> '{permission,replaces,permissionId}' = predecessor.target #>> '{permission,permissionId}'
                 WHERE $8 = 'event' AND successor.scope = $2::jsonb AND successor.signing_public_key = $4
                   AND successor.target->>'kind' = 'permission' AND successor.target #>> '{permission,subject,kind}' = 'event'
                   AND successor.target #>> '{permission,replaces,permissionDigest}' = $7
+                ORDER BY successor.withdrawn, (successor.target #>> '{permission,issuedAt}')::bigint DESC
                 LIMIT 1
+            ), superseded_event AS (
+                SELECT resource_id FROM event_successor
+                WHERE NOT withdrawn
+                  AND (target #>> '{permission,issuedAt}')::bigint < ($3::jsonb #>> '{permission,issuedAt}')::bigint
+                  AND target #> '{permission,subject,endpoint}' = $3::jsonb #> '{permission,subject,endpoint}'
+                  AND target #>> '{permission,subject,githubInstallationId}' IS NOT DISTINCT FROM $3::jsonb #>> '{permission,subject,githubInstallationId}'
+                  AND target #>> '{permission,subject,trigger,automationId}' = $3::jsonb #>> '{permission,subject,trigger,automationId}'
+                  AND target #>> '{permission,subject,trigger,triggerId}' = $3::jsonb #>> '{permission,subject,trigger,triggerId}'
             ), enrolled AS (
                 INSERT INTO broker_credential_binding (resource_id, revision, scope, target, signing_public_key, envelope)
                 SELECT $1, 1, $2::jsonb, $3::jsonb, $4, $5::jsonb
                 WHERE ($6::text IS NULL OR EXISTS (SELECT 1 FROM predecessor))
-                  AND NOT EXISTS (SELECT 1 FROM event_successor)
+                  AND (NOT EXISTS (SELECT 1 FROM event_successor) OR EXISTS (SELECT 1 FROM superseded_event))
                 ON CONFLICT (resource_id) DO NOTHING RETURNING resource_id
             ), replaced AS (
                 UPDATE broker_credential_binding SET withdrawn = true
                 WHERE NOT withdrawn AND EXISTS (SELECT 1 FROM enrolled)
-                  AND NOT $9::boolean AND resource_id IN (SELECT resource_id FROM predecessor)
+                  AND NOT $9::boolean AND resource_id IN (
+                      SELECT resource_id FROM predecessor
+                      UNION ALL
+                      SELECT resource_id FROM superseded_event
+                  )
             )
             SELECT resource_id, NULL::jsonb AS previous_permission FROM enrolled
             UNION ALL

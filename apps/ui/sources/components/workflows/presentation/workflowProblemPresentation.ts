@@ -577,6 +577,9 @@ function resolveWorkflowProblemCopy(
     });
     if (error instanceof WorkflowActionError) {
         const brokerCode = code === 'storage_unavailable' ? error.failureCause?.errorCode : code ?? error.rawCode;
+        if (brokerCode === 'gitlab_webhook_signing_unavailable') return present(null, {
+            ...GENERIC_SHAPE, messageKey: 'projects.deployments.overviewStatus.pushAccount.askOnly', repair: 'none',
+        });
         const details = error.rawDetails;
         if (brokerCode === 'broker_signer_unavailable') return present(null, {
             ...GENERIC_SHAPE, messageKey: details && typeof details === 'object' && 'databaseLogin' in details

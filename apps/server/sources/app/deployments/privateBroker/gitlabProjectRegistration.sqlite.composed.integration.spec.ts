@@ -1,8 +1,13 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 
+import { APPROVAL_REQUEST_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/actionInputApprovalDigestV1';
 import { BROKER_PERMISSIONS_PATH_V1 } from '@happier-dev/protocol/broker/brokerPermissionV1';
 import { BrokerApiKeyHostedJobV1Schema, deriveBrokerApiKeySigningPublicKeyV1, signBrokerApiKeyPressV1, type BrokerApiKeyPressV1, BROKER_ENTRIES_PATH_V1, BROKER_JOBS_PATH_V1, BROKER_PROVIDER_REGISTRATIONS_PATH_V1 } from '@happier-dev/protocol/broker/brokerJobV1';
+import { DEPLOYMENT_DEPLOY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { VERCEL_DEPLOYMENT_PLUGIN_ID_V1, VERCEL_DEPLOYMENT_TARGET_KEY_V1 } from '@happier-dev/protocol/deployments/vercelDeploymentIdentityV1';
+import { formatPluginWebhookEndpointIdV1 } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
+import { BROKER_WEBHOOK_VERIFIER_AUTHENTICATION_MODE_V1 } from '@happier-dev/protocol/plugins/webhooks/privateWebhookBrokerV1';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createHostedRepositoryWebhookSealContextV1 } from '@happier-dev/protocol/plugins/webhooks/managedRepositoryWebhookRpcV1';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
@@ -144,6 +149,55 @@ it.each(['signed', 'unsupported', 'home-token'] as const)('registers GitLab push
             expect(registration.statusCode, registration.body).toBe(200);
             const registrationRef = signed.press.request.operationId;
             expect(registration.json()).toEqual({ ok: true, result: { registrationRef } });
+            if (homeToken) {
+                const routeId = randomUUID();
+                const endpointId = formatPluginWebhookEndpointIdV1(randomBytes(16));
+                const verifier = await prepareInstalledBrokerEntry(authority, {
+                    brokerId, wrappingKey, secret: { homeToken: true },
+                    entry: {
+                        entryId: randomUUID(), entryVersion: 1, authenticationModeId: BROKER_WEBHOOK_VERIFIER_AUTHENTICATION_MODE_V1,
+                        ref: { service: { pluginId, localId: 'gitlab-events' }, accountId: endpointId }, destination: null,
+                        settings: { webhookVerifier: { routeId, endpointId, endpointRevision: 1, kind: 'gitlab_token_v1',
+                            homeToken: true, repositoryOrigin: 'https://gitlab.com' } },
+                    },
+                });
+                if (!verifier) throw new Error('Expected the App to sign the token-only verifier');
+                const installed = await send(BROKER_ENTRIES_PATH_V1, verifier.enrollment);
+                expect(installed.statusCode, installed.body).toBe(201);
+
+                const trigger = { automationId: 'gitlab-push-workflow', triggerId: 'gitlab-push-trigger', triggerRevision: 1 };
+                const input = {
+                    brokerId, wrappingKey, entries: [entry, verifier],
+                    event: { endpoint: { routeId, endpointId, endpointRevision: 1 }, verifierEntryDigest: verifier.entryDigest,
+                        trigger, events: ['push'], filter: { ref: 'refs/heads/main' } },
+                    target: {
+                        target: VERCEL_DEPLOYMENT_TARGET_KEY_V1, environmentId: 'production', environmentRevision: 1,
+                        targetLinkId: 'gitlab-push-target', targetLinkRevision: 1, source: { id: 'gitlab-source', revision: 1 }, repositoryId,
+                        claim: {
+                            credentialPrincipal: { kind: 'account', accountId,
+                                purpose: { consumer: { pluginId: VERCEL_DEPLOYMENT_PLUGIN_ID_V1, localId: 'targets-inspect-v1' }, purpose: 'deploy.manage' },
+                                target: { kind: 'hosted', hostedCredential: { resourceId: 'broker:vercel', resourceRevision: 1 } } },
+                            providerIdentity: { providerAccountId: 'vercel-team', providerResourceId: 'gitlab-project', providerEnvironment: 'production' },
+                            providerEnvironment: { kind: 'native', selection: { kind: 'production' } },
+                            sourceMethod: 'gitIntegration', repositoryAccess: { status: 'ready',
+                                repository: { kind: 'gitlab', deployment: 'https://gitlab.com', repository: 'example/project' } },
+                        },
+                    },
+                };
+                const ask = await prepareInstalledBrokerPermission(authority, { ...input, actionId: APPROVAL_REQUEST_CREATE_ACTION_ID_V1 });
+                if (!ask) throw new Error('Expected the App to sign the Ask permission');
+                const saved = await send(BROKER_PERMISSIONS_PATH_V1, ask.enrollment);
+                expect(saved.statusCode, saved.body).toBe(201);
+
+                const automatic = await prepareInstalledBrokerPermission(authority, {
+                    ...input, actionId: DEPLOYMENT_DEPLOY_ACTION_ID_V1, replaces: ask.ref,
+                    event: { ...input.event, trigger: { ...trigger, triggerRevision: 2 } },
+                });
+                if (!automatic) throw new Error('Expected the App to sign the Automatic permission');
+                const refusal = await send(BROKER_PERMISSIONS_PATH_V1, automatic.enrollment);
+                expect(refusal.statusCode, refusal.body).toBe(403);
+                expect(refusal.json()).toMatchObject({ ok: false, errorCode: 'gitlab_webhook_signing_unavailable' });
+            }
             const off = await send(BROKER_PROVIDER_REGISTRATIONS_PATH_V1, { operation: 'remove', registrationRef });
             expect(off.json()).toEqual({ ok: true, outcome: 'removed' });
         } else {
