@@ -113,7 +113,8 @@ export function useHomeComputeOwner(context: HomeAdministrationContext): HomeCom
       subscribeMachineChanges,
       listMachines: (cursor) => listHomeComputeMachines({ scope, cursor }),
       stopMachine: (managedId) => settle(stopHomeComputeMachine({ scope, managedId })),
-      deleteLeftover: (computer) => settle(deleteUnrecordedComputer({ scope, ...computer })),
+      deleteLeftover: (computer) => settle(deleteUnrecordedComputer({ scope, ...computer,
+        broker: state.read?.providers.find(row => row.entry.id === computer.providerId)?.entry.broker })),
       machinesReadFailure: {
         label: (failure) => homePagedReadFailureLabel(failure, t('homeGovernance.compute.runningFailed')),
         render: (failed) => <HomePagedReadFailure {...failed} fallback={t('homeGovernance.compute.runningFailed')} serverId={scope.serverId} />,

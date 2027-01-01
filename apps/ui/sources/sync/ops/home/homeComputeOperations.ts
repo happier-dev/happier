@@ -16,9 +16,12 @@ import {
 import { MANAGED_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { ManagedInventoryDeleteOutputV1Schema, type ManagedInventoryDeleteInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 
+import type { HomeComputeProviderV1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
+
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
 
+import { prepareComputeInventoryDelete } from './homeComputeBroker';
 import type { HomeActionFailure } from './homeActionOutcome';
 import { queryHomeGovernanceAction as query, type HomeGovernanceQueryOutcome } from './homeGovernanceActionExecution';
 import { mutateHomeGovernanceForValue as mutate, type HomeGovernanceValueMutationOutcome } from './homeGovernanceOperations';
@@ -106,12 +109,16 @@ export function listHomeComputeMachines(
  * Deletes a computer the provider still has under this Home's mark without a Happier record, on the Home's own provider
  * or, with `teamId`, on that Team's. `reviewedDependencies`: the person was told that the files on it go too.
  */
-export function deleteUnrecordedComputer(
-  { scope, ...providerInventory }: Scoped & ManagedInventoryDeleteInputV1['providerInventory'],
+export async function deleteUnrecordedComputer(
+  { scope, broker, signal, ...providerInventory }: Scoped & ManagedInventoryDeleteInputV1['providerInventory']
+    & Pick<HomeComputeProviderV1, 'broker'>,
 ): Promise<HomeGovernanceValueMutationOutcome<Readonly<{ kind: 'provider-inventory-deleted' }>>> {
+  const input = { homeId: resolvePortableServerIdentityForRoutingId(scope.serverId), intent: 'delete', reviewedDependencies: true, providerInventory } as const;
+  const brokerJob = broker ? await prepareComputeInventoryDelete(scope, broker, input) : undefined;
+  if (brokerJob && 'kind' in brokerJob) return brokerJob;
   return mutate({
     scope, actionId: MANAGED_DELETE_ACTION_ID_V1, approval: 'surface_confirmed',
-    input: { homeId: resolvePortableServerIdentityForRoutingId(scope.serverId), intent: 'delete', reviewedDependencies: true, providerInventory },
+    input: { ...input, ...(brokerJob ? { brokerJob } : {}) },
     parse: (value) => ManagedInventoryDeleteOutputV1Schema.safeParse(value),
   });
 }

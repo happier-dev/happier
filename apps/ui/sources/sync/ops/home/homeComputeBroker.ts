@@ -8,6 +8,8 @@ import {
     HOME_COMPUTE_PROVIDER_CONNECT_ACTION_ID_V1, HOME_COMPUTE_PROVIDER_REPLACE_ACTION_ID_V1,
     type HomeComputeProviderConnectInputV1, type HomeComputeProviderKeyReplaceInputV1, type HomeComputeProviderRemoveInputV1, type HomeComputeReadV1,
 } from '@happier-dev/protocol/home/governance';
+import { MANAGED_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import type { ManagedInventoryDeleteInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { BrokerHomeComputeTermsV1Schema, HomeComputeProviderV1Schema, type HomeComputeProviderV1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
 import { z } from 'zod/mini';
 
@@ -157,6 +159,20 @@ export async function prepareComputeProviderReplace({ scope, read, teamId }: Com
         const brokerJob = row?.service ? await prepareHomeComputeBrokerSave({ ...key, scope, teamId,
             provider: row.entry.provider, service: row.service, previous: row.entry, reviewed: review?.terms }) : null;
         return brokerJob ? { ...request, includeProviderPolicy: true as const, brokerJob } : brokerComputeUnavailable;
+    } catch (error) {
+        return computePreparationFailure(error);
+    }
+}
+
+export async function prepareComputeInventoryDelete(scope: ServerAccountScope, entry: BrokerEntry, input: ManagedInventoryDeleteInputV1) {
+    try {
+        const bound = await bindAccount(scope);
+        if (!bound) return brokerComputeUnavailable;
+        const { brokerId, proofLifetimeMs } = bound.pin;
+        const job = await prepareInstalledBrokerPress(await bound.authority(), {
+            brokerId, proofLifetimeMs, entries: [entry], actionId: MANAGED_DELETE_ACTION_ID_V1, input,
+        });
+        return job ?? brokerComputeUnavailable;
     } catch (error) {
         return computePreparationFailure(error);
     }

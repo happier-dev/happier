@@ -5,7 +5,7 @@ import { HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protoc
 import { HomeAccountListInputV1Schema, type HomeComputeConnectionInventoryV1, type HomeComputeMachineV1, type HomeComputeReadV1 } from '@happier-dev/protocol/home/governance';
 import type { HomeComputeSizeV1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
 import { managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
-import { HOME_BROKER_JOBS_PATH_V1 } from '@happier-dev/protocol/broker/brokerJobV1';
+import { BrokerJobV1Schema, HOME_BROKER_JOBS_PATH_V1 } from '@happier-dev/protocol/broker/brokerJobV1';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 
@@ -719,6 +719,46 @@ describe('Cloud computers', () => {
             expect(ids(page)).toContain('home-compute-leftover:sbx-two');
             // The Home asked the person once; the Action doesn’t ask again.
             expect(modal.spies.confirm).toHaveBeenCalledTimes(2);
+        });
+
+        it('sends the signed Delete for the selected provider through the Home Action', async () => {
+            const homeId = 'srv_compute_inventory';
+            const accountId = 'account-ada';
+            const brokerId = 'test-compute-broker';
+            const providerId = '4a1a5a0e-3c5b-4b5e-9a53-0d2f2c2b7a11';
+            const row = provider(providerId, boat);
+            const credentials = { token: createAccountTokenForTests(accountId, { currentAccount: true }),
+                secret: encodeBase64(new Uint8Array(32).fill(39), 'base64url') };
+            const wrappingKey = { keyId: 'test-key',
+                publicKey: encodeBase64((await createXWingDraft11Recipient(new Uint8Array(32).fill(13))).publicKey, 'base64url') };
+            const { prepareInstalledBrokerEntry } = await import('@/sync/ops/actions/actionAccountAutomationArming');
+            const saved = await prepareInstalledBrokerEntry({ homeId, accountId, encryptionMode: 'e2ee', isCurrent: () => true, credentials }, {
+                brokerId, wrappingKey, secret: 'boat-key', entry: { entryId: providerId, entryVersion: 1, authenticationModeId: 'token', destination: null,
+                    ref: { service: boat.service, accountId: providerId }, settings: { rental: { authority: 'operator', provider: row.entry } } } });
+            if (!saved) throw new Error('Expected the App to enroll the entry');
+            const config = await import('@/sync/runtime/appConfig');
+            const pin = vi.spyOn(config, 'loadAppConfig').mockReturnValue({ ...config.loadAppConfig(), happierCloudBrokerPin: {
+                v: 1, homeId, homeOrigin: 'https://acme.example', brokerId, wrappingKey, proofLifetimeMs: 55_000,
+                callbackUrl: 'https://broker.example.test/oauth/callback', appCallbackUrl: 'happier://broker/callback',
+            } });
+            onTestFinished(() => { pin.mockRestore(); });
+
+            const { home, page } = await openRunning({ identity: homeId, credentials, read: { brokerRequired: true, providers: [
+                { ...row, entry: { ...row.entry, broker: { signedEntry: saved.signedEntry, entryDigest: saved.entryDigest } } }],
+            }, inventory: [boatLeftovers({ providerId, items: [left('sbx-one')] })] });
+            harness.answer(home.serverId, DELETE, { body: { kind: 'provider-inventory-deleted' } });
+            await appears(page, 'home-compute-leftover:sbx-one');
+            await page.pressByTestIdAsync('home-compute-leftover-delete:sbx-one');
+
+            await waitForHomeGovernance(() => expect(harness.requestsFor(DELETE)).toHaveLength(1));
+            const { brokerJob, ...target } = harness.requestsFor(DELETE)[0]!.input as { brokerJob: unknown };
+            expect(target).toEqual({ homeId, intent: 'delete', reviewedDependencies: true,
+                providerInventory: { providerId, nativeId: 'sbx-one', managedId: 'managed-sbx-one' } });
+            expect(BrokerJobV1Schema.parse(brokerJob)).toMatchObject({ input: target, press: { request: {
+                homeId, brokerId, requester: { accountId, sessionId: null }, entries: [{ entryDigest: saved.entryDigest }],
+                actionId: 'machines.managed.delete',
+            } } });
+            await waitForHomeGovernance(() => expect(ids(page)).not.toContain('home-compute-leftover:sbx-one'));
         });
 
         it('keeps a pending delete through refresh and reopening, and offers Delete again when blocked', async () => {

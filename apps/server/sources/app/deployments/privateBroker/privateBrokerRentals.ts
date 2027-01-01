@@ -80,6 +80,7 @@ export async function openRentalProvider(settings: BrokerRentalSettings, entry: 
         bindMaterializer: (context: Parameters<typeof createHostedMachineMaterializer>[3]) => createHostedMachineMaterializer(
             target, loaded, material, context, account,
         ),
+        openInventory: loaded.openHostedComputeInventory,
         readHealth: (context: Parameters<typeof createHostedMachineMaterializer>[3]) =>
             loaded.connectedAccountRuntime.status(createHostedMachineAccountContext(target, loaded, material, context, account)),
     };

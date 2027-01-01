@@ -18,7 +18,7 @@ import { MANAGED_HOME_CREATION_PATH_V1, ManagedHomeCreationInputV1Schema, Manage
 import { authorizeComputeAdministrationInTx } from '@/app/sandboxes/homeComputeAdministration';
 import { deleteHomeComputeInventoryResource } from '@/app/sandboxes/homeComputeInventory';
 import { readRequestHomeEnvAndSettingsRevision } from '@/app/home/settings/requestHomeEnv';
-import { ManagedErrorV1Schema, ManagedInventoryDeleteInputV1Schema, ManagedInventoryDeleteOutputV1Schema, ManagedAcquireInputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { ManagedErrorV1Schema, ManagedInventoryDeleteRequestV1Schema, ManagedInventoryDeleteOutputV1Schema, ManagedAcquireInputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ManagedMachinePresetStoredContentV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { isMachineCliSignIn, MANAGED_PAIRING_SIGN_IN_METHOD } from '@/app/auth/accountSignIns';
 import { readCurrentPairingBinding } from '@/app/auth/managedTerminalEnrollment';
@@ -852,7 +852,7 @@ export function registerManagedMachineRoutes(app: Fastify, options: Readonly<{
                 ...(enrolledMachineId ? { enrolledMachineId } : {}) });
     }));
     app.post(managedMachineActionEndpointPathV1(MANAGED_DELETE_ACTION_ID_V1), { preHandler: app.authenticate, schema: {
-        body: ManagedInventoryDeleteInputV1Schema, response: {
+        body: ManagedInventoryDeleteRequestV1Schema, response: {
             200: ManagedInventoryDeleteOutputV1Schema, 403: ManagedErrorV1Schema, 404: ManagedErrorV1Schema,
             409: ManagedErrorV1Schema, 503: ManagedErrorV1Schema,
         },
@@ -873,7 +873,8 @@ export function registerManagedMachineRoutes(app: Fastify, options: Readonly<{
         const outcome = await deleteHomeComputeInventoryResource(body, { actorAccountId: request.userId, env, signal: request.signal, fetch: globalThis.fetch });
         if (outcome.ok) return reply.send({ kind: outcome.kind });
         const status = outcome.code === 'provider_unavailable' || outcome.code === 'inventory_connection_unavailable' ? 503
-            : outcome.code === 'inventory_resource_missing' ? 404 : 409;
+            : outcome.code === 'inventory_resource_missing' ? 404
+                : outcome.code === 'permission_denied' || outcome.code === 'broker_signer_unavailable' ? 403 : 409;
         return reply.code(status).send({ code: outcome.code });
     });
 

@@ -1,6 +1,6 @@
 import {
     ManagedGetBatchInputV1Schema, ManagedGetBatchOutputV1Schema, type ManagedGetBatchInputV1, type ManagedGetBatchOutputV1,
-    ManagedInventoryDeleteInputV1Schema, ManagedInventoryDeleteOutputV1Schema, type ManagedInventoryDeleteInputV1,
+    ManagedInventoryDeleteRequestV1Schema, ManagedInventoryDeleteOutputV1Schema, type ManagedInventoryDeleteRequestV1,
     ManagedErrorV1Schema, ManagedMachineActionInputSchemasV1, ManagedMachineActionOutputSchemasV1,
     managedMachineActionEndpointPathV1, type ManagedMachineActionInputV1, type ManagedMachineActionOutputV1,
 } from '@happier-dev/protocol/machines/managed/actionsV1';
@@ -20,7 +20,7 @@ export class ManagedMachineActionError extends Error {
 }
 
 export interface ManagedMachineActionClient {
-    deleteInventory(input: ManagedInventoryDeleteInputV1, signal?: AbortSignal): Promise<{ kind: 'provider-inventory-deleted' }>;
+    deleteInventory(input: ManagedInventoryDeleteRequestV1, signal?: AbortSignal): Promise<{ kind: 'provider-inventory-deleted' }>;
     getExactBatch(input: ManagedGetBatchInputV1, signal?: AbortSignal): Promise<Map<string, ManagedGetBatchOutputV1['items'][number]>>;
     execute<T extends ManagedMachineHttpActionId>(
         actionId: T,
@@ -53,8 +53,8 @@ export function createManagedMachineActionClient(params: Readonly<{ request: Ser
         return { response, payload };
     };
     return Object.freeze({
-        async deleteInventory(input: ManagedInventoryDeleteInputV1, signal?: AbortSignal) {
-            const { response, payload } = await send(MANAGED_DELETE_ACTION_ID_V1, ManagedInventoryDeleteInputV1Schema.parse(input), signal);
+        async deleteInventory(input: ManagedInventoryDeleteRequestV1, signal?: AbortSignal) {
+            const { response, payload } = await send(MANAGED_DELETE_ACTION_ID_V1, ManagedInventoryDeleteRequestV1Schema.parse(input), signal);
             requireSuccess(response, payload);
             const result = ManagedInventoryDeleteOutputV1Schema.safeParse(payload);
             if (!result.success) throw new ManagedMachineActionError(response.status, 'managed_response_invalid');

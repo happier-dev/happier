@@ -130,7 +130,8 @@ export function useTeamComputeOwner(context: TeamSectionContext): TeamComputeOwn
       listMachines: (cursor) => listTeamComputeMachines(target, { cursor }),
       stopMachine: (managedId) => settle(stopTeamComputeMachine(target, managedId)),
       deleteMachine: (managedId) => settle(deleteTeamComputeMachine(target, managedId)),
-      deleteLeftover: (computer) => settle(deleteTeamUnrecordedComputer(target, computer)),
+      deleteLeftover: (computer) => settle(deleteTeamUnrecordedComputer(target, computer,
+        state.read?.providers.find(row => row.entry.id === computer.providerId)?.entry.broker)),
       machinesReadFailure: {
         label: teamReadFailureLabel,
         render: ({ testID, failure: failed, reload: again }) => <TeamReadFailureRows testID={testID} failure={failed} onRetry={again} address={target.address} serverId={serverId} />,

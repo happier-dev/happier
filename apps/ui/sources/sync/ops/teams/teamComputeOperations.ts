@@ -10,6 +10,7 @@ import {
   type TeamComputeProvidersSetInputV1,
   type TeamComputeReadV1,
 } from '@happier-dev/protocol/home/governance';
+import type { HomeComputeProviderV1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
 import { TEAM_COMPUTE_ACTION_IDS_V1 } from '@happier-dev/protocol/teams/actionIdsV1';
 
 import type { ActionApprovalRegistration } from '@/components/approvals/actionApprovalContinuation';
@@ -80,7 +81,8 @@ export const deleteTeamComputeMachine = (target: Target, managedId: string) =>
 /** A computer only the Team's provider still knows: the Home's own operation, addressed to this Team. */
 export async function deleteTeamUnrecordedComputer(
   { scope, address }: Target, computer: Readonly<{ providerId: string; nativeId: string; managedId: string }>,
+  broker?: HomeComputeProviderV1['broker'],
 ): Promise<TeamComputeChangeOutcome<unknown>> {
-  const outcome = await deleteUnrecordedComputer({ scope, teamId: address.teamId, ...computer });
+  const outcome = await deleteUnrecordedComputer({ scope, teamId: address.teamId, ...computer, broker });
   return outcome.kind === 'approval_pending' ? { kind: 'approvalPending', registration: outcome.artifactId } : outcome;
 }

@@ -1,5 +1,6 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { PoolClient } from 'pg';
+import { z } from 'zod/mini';
 
 import { MACHINE_REPAIR_ACTION_IDS_V1 } from '@happier-dev/protocol/machines/managed/repairActionIdsV1';
 import { SystemTaskExecutionError } from '@happier-dev/cli-common/systemTasks/nativeRemoteSshBootstrap';
@@ -17,7 +18,7 @@ import {
     MANAGED_DELETE_ACTION_ID_V1, MANAGED_INSPECT_ACTION_ID_V1, MANAGED_POWER_SET_ACTION_ID_V1,
     MANAGED_RETENTION_UPDATE_ACTION_ID_V1,
 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
-import { ManagedBrokerRentalAnswerV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { ManagedBrokerRentalAnswerV1Schema, ManagedInventoryDeleteInputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { AcquireResultV1Schema, MANAGED_NATIVE_NO_MATCH_V1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import { resolveMachineRetentionNativeIntentV1, resolveMachineWakeNativeIntentV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
 import { isPluginError } from '@happier-dev/protocol/plugins/errorPredicate';
@@ -38,7 +39,9 @@ import {
     readBrokerRentals, recordBrokerRentalNative, type BrokerRentalRow,
 } from './privateBrokerRentalStore';
 import {
-    BROKER_RENTAL_HOME_PATH_V1, BrokerRentalAbandonmentV1Schema, BrokerRentalCloseInputV1Schema, BrokerRentalControlV1Schema, BrokerRentalHomeControlSuccessV1Schema, BrokerRentalHomeControlV1Schema, BrokerRentalTermsV1Schema,
+    BROKER_RENTAL_HOME_PATH_V1, BrokerRentalInventoryReadV1Schema, BrokerRentalInventoryReadSuccessV1Schema,
+    BrokerRentalInventoryDeleteV1Schema, BrokerRentalInventoryDeleteOutcomeV1Schema,
+    BrokerRentalAbandonmentV1Schema, BrokerRentalCloseInputV1Schema, BrokerRentalControlV1Schema, BrokerRentalHomeControlSuccessV1Schema, BrokerRentalHomeControlV1Schema, BrokerRentalTermsV1Schema,
 } from './privateBrokerRentalWire';
 import type { BrokerRentalSettings, openRentalProvider } from './privateBrokerRentals';
 import type { BrokerEntryRow, BrokerPinnedEntryRow, connectPrivateBrokerStore } from './privateBrokerStore';
@@ -250,8 +253,105 @@ export function createBrokerRentalControl(store: Store, settings: BrokerRentalSe
         return reply.code(result.ok ? 200 : 409).send(result);
     }
 
+    async function openInventory(
+        entry: BrokerPinnedEntryRow | undefined, scope: { homeId: string; providerId: string; teamId?: string }, signal: AbortSignal,
+    ) {
+        if (!entry || entry.withdrawn || entry.replaced_by_digest || entry.scope.homeId !== scope.homeId
+            || entry.scope.brokerId !== settings.brokerId || entry.scope.entryId !== scope.providerId
+            || entry.scope.settings.rentalTeamId !== scope.teamId) return null;
+        const terms = BrokerRentalTermsV1Schema.safeParse(entry.scope.settings.rental);
+        if (!terms.success || terms.data.provider.id !== scope.providerId
+            || terms.data.authority !== (scope.teamId ? 'team' : 'operator')) return null;
+        const provider = await open(settings, entry, terms.data.provider.provider);
+        if (!provider?.openInventory) return null;
+        const { context } = openManagedMachineProviderEffectHost({ ...provider, fetch: settings.fetchProvider ?? fetch, signal });
+        return provider.openInventory(context);
+    }
+
+    async function filterStandingRentals<T extends { managedId: string }>(homeId: string, page: readonly T[]): Promise<T[]> {
+        const ids = [...new Set(page.map(item => item.managedId).filter(id => z.uuid().safeParse(id).success))];
+        if (!ids.length) return [...page];
+        const rows = await readBrokerRentals(store.pool, homeId, ids);
+        const standing = new Set(rows.filter(row => !row.gone && !row.abandoned).map(row => row.managed_id));
+        return page.filter(item => !standing.has(item.managedId.toLowerCase()));
+    }
+
+    async function readInventory(input: z.output<typeof BrokerRentalInventoryReadV1Schema>, signal: AbortSignal) {
+        try {
+            const [entry] = await store.readEntries([input.entryDigest], { exactEntry: true });
+            const client = await openInventory(entry, input, signal);
+            if (!client) return brokerFailure('inventory_connection_unavailable');
+            const pages: z.output<typeof BrokerRentalInventoryReadSuccessV1Schema>['pages'] = [];
+            for await (const page of client.pages({ homeId: input.homeId, connectionId: input.providerId })) {
+                signal.throwIfAborted();
+                const unrecorded = await filterStandingRentals(input.homeId, page);
+                if (unrecorded.length) pages.push(unrecorded.map(({ nativeId, managedId }) => ({ nativeId, managedId })));
+            }
+            const settled: z.output<typeof BrokerRentalInventoryReadSuccessV1Schema>['settled'] = [];
+            for (const operation of input.pending ?? []) {
+                signal.throwIfAborted();
+                const outcome = BrokerRentalInventoryDeleteOutcomeV1Schema.safeParse((await store.readOutcome(operation))?.result);
+                if (!outcome.success) continue;
+                const { target, deletion } = outcome.data;
+                if (deletion.kind !== 'pending' || target.homeId !== input.homeId
+                    || target.providerInventory.providerId !== input.providerId || target.providerInventory.teamId !== input.teamId) continue;
+                const observed = await client.reconcileDestroy?.(deletion.operation).catch(() => undefined);
+                if (observed && observed.kind !== 'pending') settled.push({ operation, deletion: observed });
+            }
+            return BrokerRentalInventoryReadSuccessV1Schema.parse({ ok: true, pages, settled });
+        } catch {
+            return brokerFailure('provider_unavailable');
+        }
+    }
+
+    async function deleteInventory(job: BrokerJobV1, authenticatedHome: string | undefined, signal: AbortSignal) {
+        const input = ManagedInventoryDeleteInputV1Schema.safeParse(job.input);
+        if (!input.success || input.data.homeId !== authenticatedHome || job.press.request.entries.length !== 1) return brokerUnavailable();
+        const target = input.data;
+        const { providerId, teamId, nativeId, managedId } = target.providerInventory;
+        const admission = await admitBrokerPress({ job, settings, authenticatedHome,
+            store: { readEntries: digests => store.readEntries(digests, { exactEntry: true }) },
+            operation: { actionId: MANAGED_DELETE_ACTION_ID_V1 },
+        });
+        if (!admission.ok) return admission;
+        const { homeId, operationId } = job.press.request;
+        const { digest, digests } = admission;
+        const result = await runConsumedPrivateBrokerOperation({
+            store, operationId, digest, signal, success: BrokerRentalInventoryDeleteOutcomeV1Schema,
+            consume: () => store.consumeJobEntries(digests, operationId, digest, { exactEntry: true }),
+            readOutcome: () => store.readOutcome(operationId),
+            run: async ([entry]) => {
+                const client = await openInventory(entry, { homeId, providerId, teamId }, signal);
+                if (!client) return brokerFailure('inventory_connection_unavailable');
+                const item = { nativeId, managedId };
+                const native = await client.inspect({ homeId, connectionId: providerId }, item).catch(() => null);
+                if (!native) return brokerFailure('provider_unavailable');
+                if (native.kind === 'mismatch') return brokerFailure('inventory_ownership_mismatch');
+                if (native.kind === 'missing') return brokerFailure('inventory_resource_missing');
+                if (!(await filterStandingRentals(homeId, [item])).length) return brokerFailure('inventory_resource_recorded');
+                signal.throwIfAborted();
+                return { ok: true, target, deletion: await native.remove() };
+            },
+        });
+        if (!result.ok) return result;
+        return { ok: true as const, deletion: result.deletion.kind === 'pending'
+            ? { kind: 'pending' as const, operation: operationId } : result.deletion };
+    }
+
     function register(app: FastifyInstance) {
         app.post(BROKER_RENTAL_HOME_PATH_V1, async (request, reply) => {
+            // Only the Home route that admitted the operator and checked its live records submits this command.
+            const deletion = BrokerRentalInventoryDeleteV1Schema.safeParse(request.body);
+            if (deletion.success) {
+                const result = await deleteInventory(deletion.data.job, settings.authenticatedHome(request), createRequestAbortSignal(reply));
+                return reply.code(result.ok ? 200 : 409).send(result);
+            }
+            const inventory = BrokerRentalInventoryReadV1Schema.safeParse(request.body);
+            if (inventory.success) {
+                if (inventory.data.homeId !== settings.authenticatedHome(request)) return reply.code(403).send(brokerUnavailable());
+                const result = await readInventory(inventory.data, createRequestAbortSignal(reply));
+                return reply.code(result.ok ? 200 : 503).send(result);
+            }
             const parsed = BrokerRentalHomeControlV1Schema.safeParse(request.body);
             if (!parsed.success || parsed.data.homeId !== settings.authenticatedHome(request)) return reply.code(403).send(brokerUnavailable());
             const { homeId, managedIds, ...control } = parsed.data;

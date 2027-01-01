@@ -1,10 +1,12 @@
 import { z } from 'zod/mini';
 
 export { MANAGED_ACQUIRE_ACTION_ID_V1 as BROKER_RENTAL_START_ACTION } from '@happier-dev/protocol/machines/managed/actionIdsV1';
-import { BrokerJobV1Schema, type BrokerEntryHeaderV1 } from '@happier-dev/protocol/broker/brokerJobV1';
+import { BrokerEntrySuccessV1Schema, BrokerJobV1Schema, type BrokerEntryHeaderV1 } from '@happier-dev/protocol/broker/brokerJobV1';
 import { BrokerRentalManagedIdsV1Schema as managedIds } from '@happier-dev/protocol/broker/brokerRentalCloseV1';
 import { DeploymentBrokerAccountCloseV1Schema } from '@happier-dev/protocol/deployments/deploymentBrokerGrantV1';
-import { ManagedBrokerRentalAnswerV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { ManagedBrokerRentalAnswerV1Schema, ManagedInventoryDeleteInputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { MachineProvisionerInventoryDeletionV1Schema } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
+import { HomeComputeInventoryItemV1Schema } from '@happier-dev/protocol/home/governance';
 import { BrokerHomeComputeTermsV1Schema } from '@happier-dev/protocol/machines/managed/homeComputeV1';
 export { BrokerHomeComputeTermsV1Schema as BrokerRentalTermsV1Schema } from '@happier-dev/protocol/machines/managed/homeComputeV1';
 
@@ -64,6 +66,34 @@ const lifecycleResult = z.strictObject({ rentals: z.array(z.union([
 export const BrokerRentalHomeControlSuccessV1Schema = z.strictObject({
     ok: z.literal(true),
     result: z.union([lifecycleResult, z.extend(lifecycleResult, { startAnswer: ManagedBrokerRentalAnswerV1Schema })]),
+});
+
+const inventoryItem = z.pick(HomeComputeInventoryItemV1Schema, { managedId: true, nativeId: true });
+const inventoryDeletionGone = z.strictObject({ kind: z.literal('gone') });
+const inventoryDeleteSettled = z.union([
+    inventoryDeletionGone, MachineProvisionerInventoryDeletionV1Schema.def.options[1],
+]);
+export const BrokerRentalInventoryDeleteOutcomeV1Schema = z.strictObject({
+    ok: z.literal(true), target: ManagedInventoryDeleteInputV1Schema,
+    deletion: z.union([inventoryDeletionGone, MachineProvisionerInventoryDeletionV1Schema]),
+});
+export const BrokerRentalInventoryDeleteSuccessV1Schema = z.strictObject({
+    ok: z.literal(true),
+    deletion: z.union([inventoryDeleteSettled, z.strictObject({ kind: z.literal('pending'), operation: z.uuid() })]),
+});
+export const BrokerRentalInventoryDeleteV1Schema = z.strictObject({
+    command: z.literal('inventory-delete'), job: BrokerJobV1Schema,
+});
+
+export const BrokerRentalInventoryReadV1Schema = z.strictObject({
+    command: z.literal('inventory'), homeId: z.string(), providerId: z.uuid(), teamId: z.optional(z.string()),
+    entryDigest: BrokerEntrySuccessV1Schema.shape.entryDigest, pending: z.optional(z.array(z.uuid())),
+});
+
+export const BrokerRentalInventoryReadSuccessV1Schema = z.strictObject({
+    ok: z.literal(true),
+    pages: z.array(z.array(inventoryItem)),
+    settled: z.array(z.strictObject({ operation: z.uuid(), deletion: inventoryDeleteSettled })),
 });
 
 export const BROKER_RENTAL_HOME_PATH_V1 = '/internal/v1/broker/rentals/lifecycle';
