@@ -6905,7 +6905,8 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     const encoded = (value: unknown) => encodeBase64(new TextEncoder().encode(JSON.stringify({ t: 'plain', v: value })));
     if (state === 'app already told') requesterMachineNotices.set(key, { value: encoded(true), version: 0 });
     const actionId = 'session.spawn_new' as const;
-    const target = await home('plain', events, { originalOwnAction: actionId, restrictedSessionBirth: true, requesterMachineNotices });
+    const target = await home('plain', events, { originalOwnAction: actionId, restrictedSessionBirth: true, requesterMachineNotices,
+      publishedMachineContent: true });
     const placement = { serverId: homeIdentityId, machineId: 'alice-machine' };
     const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
     try {
@@ -6930,7 +6931,7 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
       const scoped = () => written().filter(line => line.includes(requesterMachineNoticeEnglish.scopedStart));
       if (state === 'unseen') await vi.waitFor(() => expect(scoped()).toHaveLength(1));
       expect(scoped()).toHaveLength(state === 'unseen' ? 1 : 0);
-      if (state === 'unseen') expect(scoped()[0]).toContain('Runs on Alice’s ');
+      if (state === 'unseen') expect(scoped()[0]).toContain('Runs on Alice’s alice-host.');
       expect(written().some(line => line.includes(requesterMachineNoticeEnglish.toldOnce))).toBe(false);
     } finally { stderr.mockRestore(); }
   });

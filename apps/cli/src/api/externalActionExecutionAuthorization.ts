@@ -1839,12 +1839,14 @@ async function prepareOriginalAccountAction(
     || input.invocation?.authority === 'account_automation';
   const publisherAccountId = readAccountIdFromToken(input.credentials.token);
   const homeUrl = normalizeServerHttpBaseUrl(input.serverHttpBaseUrl);
-  const describeOfflineReceiver = async (machineId: string, signal = input.signal) => {
-    const [receiver] = await listCurrentAccountMachines({
+  const readMachineName = async (machineId: string, signal = input.signal) => {
+    const [machine] = await listCurrentAccountMachines({
       token: input.credentials.token, credentials: input.credentials, serverHttpBaseUrl: homeUrl, machineIds: [machineId], signal,
     }).catch(() => []);
-    return formatOfflineActionMachineMessage(receiver?.label && receiver.label !== machineId ? receiver.label : undefined);
+    return machine?.label && machine.label !== machineId ? machine.label : undefined;
   };
+  const describeOfflineReceiver = async (machineId: string, signal = input.signal) =>
+    formatOfflineActionMachineMessage(await readMachineName(machineId, signal));
   if (input.target.kind === 'session') {
     const action = ActionIdSchema.safeParse(input.actionId);
     if (!action.success) return fail('target_unavailable', 'dispatch.target_kind');
@@ -3932,18 +3934,19 @@ async function prepareOriginalAccountAction(
             const wake = authorization.managedFiniteWake;
             if (signedForeign && authorization.requesterAccountContext && !controllerMaterial && !sealSavedDescribe && !restrictedDeploymentCarrier
               && !plainRestrictedStart && !isDelegatedPresetStartV1(root)) {
-              reportRequesterMachineUse({ ...notice, machineId: destinationId, ...(machine ? { machineLabel: machine.label } : {}),
+              reportRequesterMachineUse({ ...notice, machineId: destinationId, readMachineName: () => readMachineName(destinationId, signal),
                 owner: access?.custodian?.displayName || null });
             } else if (restrictedSpawn && surface === 'cli') {
               // The line says whether the person's own scoped start brought a sign-in; an Agent's start leaves the notice for the app, as before.
-              if (foreign) reportRequesterMachineUse({ ...notice, machineId: destinationId, ...(machine ? { machineLabel: machine.label } : {}),
+              if (foreign) reportRequesterMachineUse({ ...notice, machineId: destinationId, readMachineName: () => readMachineName(destinationId, signal),
                 owner: access?.custodian?.displayName || null, startsScoped: true, sendsSignIn: root.sealsRequesterSignIn === true });
               if (restrictedStart?.connectedServices && sessionInput?.success && sessionInput.data.connectedServices === undefined) {
                 reportDefaultAccountUse(restrictedStart.connectedServices);
               }
             }
             if (wake?.target.controller && wake.requesterCredentialDisclosure) {
-              reportRequesterMachineUse({ ...notice, machineId: wake.target.controller.machineId,
+              const controllerId = wake.target.controller.machineId;
+              reportRequesterMachineUse({ ...notice, machineId: controllerId, readMachineName: () => readMachineName(controllerId, signal),
                 owner: wake.requesterCredentialDisclosure.displayName || null });
             }
           } } : {}) });

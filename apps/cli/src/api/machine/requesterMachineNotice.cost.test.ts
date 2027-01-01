@@ -202,7 +202,7 @@ describe("reportRequesterMachineUse HTTP & 409 storm cost contract", () => {
             credentials: { token: tokenA, encryption: null },
             serverBaseUrl: baseUrl,
             machineId,
-            machineLabel: "build-box",
+            readMachineName: async () => "build-box",
             owner: "Alice",
             surface: "cli",
         });
@@ -228,7 +228,7 @@ describe("reportRequesterMachineUse HTTP & 409 storm cost contract", () => {
             credentials: { token: tokenB, encryption: null },
             serverBaseUrl: baseUrl,
             machineId,
-            machineLabel: "build-box",
+            readMachineName: async () => "build-box",
             owner: "Alice",
             surface: "cli",
         });
@@ -242,7 +242,7 @@ describe("reportRequesterMachineUse HTTP & 409 storm cost contract", () => {
         const machineId = "foreign-machine-scoped-first";
         const token = "acct-scoped-first";
         const use = (surface: "cli" | "agent", startsScoped: boolean) => reportRequesterMachineUse({
-            credentials: { token, encryption: null }, serverBaseUrl: baseUrl, machineId, machineLabel: "build-box", owner: "Alice", surface, startsScoped });
+            credentials: { token, encryption: null }, serverBaseUrl: baseUrl, machineId, readMachineName: async () => "build-box", owner: "Alice", surface, startsScoped });
         const lines = () => stderrSpy.mock.calls.map(([line]) => String(line));
         const row = () => kvStore.get(`Bearer ${token}::${requesterMachineNoticeKey(machineId)}`);
         use("cli", true);
