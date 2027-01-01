@@ -8,7 +8,7 @@ import { PluginSubjectKindContributionV1Schema } from '../plugins/contributions/
 import { PluginSubjectProjectionV1Schema } from '../plugins/actions/subjectProjectionV1.js';
 import { AutomationSubjectV1Schema, WorkflowRunTriageSubjectIndexV1Schema } from './automationSubjectV1.js';
 import { AutomationOverlapPolicyV1Schema } from './automationTriggerDefinition.js';
-import { AUTOMATION_EVENT_DECIMAL_V1_PATTERN, readAutomationJsonPointerArrayIndexV1 } from './automationEventFilterV1.js';
+import { AUTOMATION_EVENT_DECIMAL_V1_PATTERN, AutomationEventFilterRuleIndexV1Schema, readAutomationJsonPointerArrayIndexV1 } from './automationEventFilterV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { SCM_HOSTING_PULL_REQUEST_ACTIVE_ACTIONS_V1 } from '../scm/pullRequestLifecycleActionsV1.js';
@@ -978,7 +978,8 @@ export const AutomationEventAdmitEncryptedDefinitionOutcomeV1Schema = lazyZodSch
       'definitionRetired',
       'occurrenceRejected',
     ]),
-  }),
+    filterRuleIndex: z.optional(AutomationEventFilterRuleIndexV1Schema),
+  }).check(z.refine(outcome => outcome.reason === 'filtered' || outcome.filterRuleIndex === undefined)),
 ]));
 
 export const AutomationEventAdmitEncryptedDefinitionEvidenceV1Schema = lazyZodSchema(() => z.strictObject({

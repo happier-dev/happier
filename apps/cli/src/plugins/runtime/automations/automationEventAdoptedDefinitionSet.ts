@@ -3,7 +3,7 @@ import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { projectPluginAutomationSubjectsV1 } from '@happier-dev/protocol/automations/automationPluginSubjectV1';
 import { automationSubjectMatchesV1, projectAdmittedEventWorkflowSubjectV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
 
-import { AutomationEventAdmitHttpRequestV1Schema, AutomationEventStoredDefinitionsReadResultV1Schema, evaluateAutomationEventFilterV1, isAutomationEventObservationFreshV1, isSameAutomationEventDeclarationReleaseV1 } from '@happier-dev/protocol/automations/event';
+import { AutomationEventAdmitHttpRequestV1Schema, AutomationEventStoredDefinitionsReadResultV1Schema, evaluateAutomationEventFilterResultV1, isAutomationEventObservationFreshV1, isSameAutomationEventDeclarationReleaseV1 } from '@happier-dev/protocol/automations/event';
 import { AutomationEventAdmitInputV1Schema, AutomationEventSourceDefinitionV1Schema, AutomationEventSourcesListInputV1Schema, AutomationEventSourcesListResultV1Schema, MAX_AUTOMATION_EVENT_SOURCE_DEFINITIONS_PER_PAGE, isAutomationEventSourcesListPageProgressingV1, normalizeAutomationEventSourcesListSourceInstanceIdsV1 } from '@happier-dev/protocol/automations/automationActionSpecsV1';
 import { PluginEventAutomationHistoryGapResetActionInputV1Schema } from '@happier-dev/protocol/automations/event-history-gap-reset-action';
 import { buildAutomationPluginEventOccurrenceEvidenceV1, deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
@@ -1634,6 +1634,7 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
 
           const sealSkipped = (
             reason: Extract<AutomationEventAdmitEncryptedDefinitionEvidenceV1['outcome'], { kind: 'skipped' }>['reason'],
+            filterRuleIndex?: number,
           ): AutomationEventAdmitEncryptedDefinitionEvidenceV1 => ({
             ...baseWithoutEnvelope,
             triggerEvidenceEnvelope: sealAutomationOccurrenceTriggerEvidenceEnvelopeV1({
@@ -1642,7 +1643,7 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
               evidence,
               randomBytes: request.randomBytes,
             }),
-            outcome: { kind: 'skipped', reason },
+            outcome: { kind: 'skipped', reason, ...(filterRuleIndex === undefined ? {} : { filterRuleIndex }) },
           });
 
           const observationStartsAt = definition.observationTransport.kind === 'durablePush'
@@ -1667,8 +1668,9 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
           if (!automationSubjectMatchesV1(definition.subject, subjectContexts)) {
             return sealSkipped('subjectMismatch');
           }
-          if (!evaluateAutomationEventFilterV1(definition.filter, admissionInput.payload, definition.filterPolicy)) {
-            return sealSkipped('filtered');
+          const filterResult = evaluateAutomationEventFilterResultV1(definition.filter, admissionInput.payload, definition.filterPolicy);
+          if (!filterResult.matched) {
+            return sealSkipped('filtered', filterResult.filterRuleIndex);
           }
 
           const sealInput = {

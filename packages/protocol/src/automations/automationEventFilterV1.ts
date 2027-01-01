@@ -2,6 +2,8 @@ import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 
+export const AutomationEventFilterRuleIndexV1Schema = z.number().check(z.int(), z.nonnegative());
+
 export const MAX_AUTOMATION_EVENT_FILTER_CLAUSES = 32;
 export const MAX_AUTOMATION_EVENT_FILTER_IN_VALUES = 64;
 export const MAX_AUTOMATION_EVENT_FILTER_VALUE_CODE_POINTS = 256;

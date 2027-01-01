@@ -1176,6 +1176,12 @@ different comparison. Home can still compare those tags on already sealed
 requests. Fresh replays of those retained Runs can conflict until an Account
 content migration regenerates the tag from the retained evidence.
 
+For a filtered Automation Event, History can retain the zero-based index of
+the first failing condition as server-readable `AutomationTriggerDisposition.filterRuleIndex`.
+The encrypted Machine and private Broker send that ordinal only. The rejected
+condition's field, value and text stay out of the result. History entries
+without a failed condition index omit it.
+
 In unreleased 0.3, a durable assignment webhook with no eligible computer
 can retain the qualified issue address and the original source binding on the
 missed History row. History lists and Team readers receive the reason. The

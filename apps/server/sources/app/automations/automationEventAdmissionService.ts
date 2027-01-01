@@ -165,7 +165,8 @@ export async function admitBrokerRentalWebhookEvents(params: Readonly<{
         const rejections = rejection ? rejection.triggers.flatMap(reference => {
             const trigger = currentTrigger(reference);
             if (!trigger || acceptedHere.has(trigger.id)) return [];
-            return [{ trigger, ...eventIdentity(trigger, rejection.occurrenceId, rejection.occurredAt) }];
+            return [{ trigger, ...eventIdentity(trigger, rejection.occurrenceId, rejection.occurredAt),
+                filterRuleIndex: reference.filterRuleIndex }];
         }) : [];
         // Replays consume the kept decision before checking currently active Runs.
         const existingRuns = indexExistingOccurrenceRows(await findAutomationOccurrencesTx({
@@ -184,7 +185,9 @@ export async function admitBrokerRentalWebhookEvents(params: Readonly<{
         const entries: AutomationTriggerDispositionWrite[] = [];
         for (const item of pendingRejections) {
             if (hasDisposition(item)) continue;
-            collectTriggerDisposition(entries, item.trigger, skipped('filtered'), { id: filteredEventOccurrenceId(item) });
+            collectTriggerDisposition(entries, item.trigger, skipped('filtered'), {
+                id: filteredEventOccurrenceId(item), filterRuleIndex: item.filterRuleIndex,
+            });
         }
         const candidates = pendingStarts.filter(item => !hasDisposition(item));
         const activeRunsByTriggerId = await readActiveAutomationRunsByTriggerId(tx, [...new Set(
@@ -1350,12 +1353,12 @@ async function admitEncryptedAutomationEventV1(params: Readonly<{
                 continue;
             }
             if (definition.outcome.kind === "skipped") {
-                const { reason } = definition.outcome;
+                const { reason, filterRuleIndex } = definition.outcome;
                 const subjectMismatch = reason === "subjectMismatch";
                 assignGroupResult(results, group, skipped(subjectMismatch ? "filtered" : reason));
                 if (reason === "filtered" || subjectMismatch) {
                     collectFilteredEventDisposition({
-                        trigger, group, occurrenceKey: definition.occurrenceKey, evaluated, entries, subjectMismatch,
+                        trigger, group, occurrenceKey: definition.occurrenceKey, evaluated, entries, subjectMismatch, filterRuleIndex,
                     });
                 }
                 continue;

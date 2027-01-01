@@ -10,7 +10,7 @@ import { SEP3415_MCP_EVENTS_PLUGIN_ID_V1, SEP3415_WEBHOOK_CONTRIBUTION_LOCAL_ID_
 import { BrokerHomeComputeTermsV1Schema } from '@happier-dev/protocol/machines/managed/homeComputeV1';
 import {
     AutomationEventTriggerDefinitionStoredPayloadV1Schema,
-    evaluateAutomationEventFilterV1, isAutomationEventObservationFreshV1,
+    evaluateAutomationEventFilterResultV1, isAutomationEventObservationFreshV1,
 } from '@happier-dev/protocol/automations/event';
 import { AutomationOverlapPolicyV1Schema } from '@happier-dev/protocol/automations/automationTriggerDefinition';
 import { AutomationRunPluginEventTriggerEvidenceV1Schema } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
@@ -1375,9 +1375,14 @@ async function signRentalEvent(
     if (!evidence || !isAutomationEventObservationFreshV1({
         occurredAt: evidence.occurredAt, observationReceivedAt: now, maximumObservationAgeMs,
     })) return;
-    if (!evaluateAutomationEventFilterV1(filter, evidence.payload)) {
+    const filterResult = evaluateAutomationEventFilterResultV1(filter, evidence.payload);
+    if (!filterResult.matched) {
+        const { filterRuleIndex } = filterResult;
         const { automationId, triggerId, triggerRevision } = trigger;
-        return { filterRejectedTrigger: { automationId, triggerId, triggerRevision } };
+        return { filterRejectedTrigger: {
+            automationId, triggerId, triggerRevision,
+            ...(filterRuleIndex === undefined ? {} : { filterRuleIndex }),
+        } };
     }
     const seed = await readPinnedBrokerReceiptSeed(opened.receiptSeed, permission.receiptPublicKey);
     if (!seed) return;

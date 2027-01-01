@@ -5,6 +5,7 @@ import {
 import { BrokerRentalEventProofV1Schema } from '../../broker/brokerPermissionV1.js';
 import { brokerDigestSchemaV1, brokerScopeFieldsV1, SignedBrokerEntryV1Schema } from '../../broker/brokerEntryV1.js';
 import { PluginWebhookSignedVerifierKindV1Schema } from '../contributions/webhooks.js';
+import { AutomationEventFilterRuleIndexV1Schema } from '../../automations/automationEventFilterV1.js';
 import { ActionExecuteFailureSchema } from '../../actions/actionExecutionResult.js';
 import { encodeBase64 } from '../../crypto/base64.js';
 import { createCanonicalJsonSigningInput } from '../../crypto/canonicalJson.js';
@@ -126,8 +127,10 @@ export const BrokerHostedPushJobV1Schema = lazyZodSchema(() => z.strictObject({
 }).check(z.refine(job => !job.observe || !job.cancel)));
 export type BrokerHostedPushJobV1 = z.output<typeof BrokerHostedPushJobV1Schema>;
 
-const BrokerWebhookFilterRejectedTriggerV1Schema = lazyZodSchema(() => z.pick(BrokerEventWorkflowTriggerV1Schema, {
+const BrokerWebhookFilterRejectedTriggerV1Schema = lazyZodSchema(() => z.extend(z.pick(BrokerEventWorkflowTriggerV1Schema, {
     automationId: true, triggerId: true, triggerRevision: true,
+}), {
+    filterRuleIndex: z.optional(AutomationEventFilterRuleIndexV1Schema),
 }));
 export type BrokerWebhookFilterRejectedTriggerV1 = z.output<typeof BrokerWebhookFilterRejectedTriggerV1Schema>;
 

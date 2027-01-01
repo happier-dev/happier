@@ -12,7 +12,7 @@ import { markAccountProjectionChanges } from '@/app/changes/markAccountChanged';
 import { workflowRunSqlEnumList, workflowRunSqlIdentifier as id } from '@/app/workflows/workflowRunAttention';
 import type { Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
-import { prismaRuntime } from '@/storage/prisma';
+import { getDbProviderFromEnv, prismaRuntime } from '@/storage/prisma';
 
 import { validateAutomationStoredContentEnvelopeOuterForMode } from './automationStoredContentRead';
 import { readSharedWorkflowTriggerRecipientsInTx } from './automationSharedWorkflowSummaries';
@@ -221,11 +221,20 @@ export async function listAutomationTriggerDispositionsInSnapshot(
         )`;
     const triggerFilter = params.triggerId === undefined ? empty : sql`AND d.${id('triggerId')} = ${params.triggerId}`;
     const automationFilter = params.automationId === undefined ? empty : sql`AND d.${id('automationId')} = ${params.automationId}`;
-    const occurrenceId = params.triggerId !== undefined && params.occurrenceKey !== undefined
-        ? eventOccurrenceDispositionId({ triggerId: params.triggerId, occurrenceKey: params.occurrenceKey }) : undefined;
-    const occurrencePrefix = `${occurrenceId}:`;
-    const occurrenceFilter = occurrenceId === undefined ? empty
-        : sql`AND (d.${id('id')} = ${occurrenceId} OR substr(d.${id('id')}, 1, ${occurrencePrefix.length}) = ${occurrencePrefix})`;
+    let occurrenceFilter = empty;
+    if (params.triggerId !== undefined && params.occurrenceKey !== undefined) {
+        const occurrence = { triggerId: params.triggerId, occurrenceKey: params.occurrenceKey };
+        const occurrenceId = eventOccurrenceDispositionId(occurrence);
+        const reasonPrefix = `${occurrenceId}:`;
+        // MySQL disposition IDs use a case-insensitive collation; occurrence keys are case-sensitive.
+        const dispositionId = getDbProviderFromEnv(process.env, 'postgres') === 'mysql'
+            ? sql`CAST(d.${id('id')} AS BINARY)` : sql`d.${id('id')}`;
+        occurrenceFilter = sql`AND (
+            ${dispositionId} IN (${occurrenceId}, ${filteredEventOccurrenceId(occurrence)})
+            OR substr(${dispositionId}, 1, length(${reasonPrefix})) = ${reasonPrefix}
+            OR r.${id('occurrenceKey')} = ${occurrence.occurrenceKey}
+        )`;
+    }
     const terminal = workflowRunSqlEnumList('AutomationRunState', AUTOMATION_RUN_TERMINAL_STATES);
     const limit = Math.max(1, Math.min(params.limit ?? DEFAULT_MAX_TRIGGER_DISPOSITIONS_PER_TRIGGER_V1,
         DEFAULT_MAX_TRIGGER_DISPOSITIONS_PER_TRIGGER_V1));

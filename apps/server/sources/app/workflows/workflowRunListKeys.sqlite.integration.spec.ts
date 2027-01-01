@@ -29,7 +29,7 @@ import { encodeAutomationRunCause } from "@/app/automations/automationRunCauseCo
 import { AutomationTriggerIdSchema } from "@happier-dev/protocol/automations/automationTriggerIdentity";
 import { serializeAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import { buildAutomationTriggerDispositionChangeEntityIdV1 } from '@happier-dev/protocol/changes';
-import { appendAutomationTriggerDispositionsInTx } from '@/app/automations/automationTriggerDispositionStore';
+import { appendAutomationTriggerDispositionsInTx, eventOccurrenceDispositionId, filteredEventOccurrenceId } from '@/app/automations/automationTriggerDispositionStore';
 import type { Prisma } from "@prisma/client";
 
 // Native database boundary only: all SQL, snapshots, policy and keys stay real.
@@ -165,15 +165,23 @@ it("filters trigger history before paging and binds continuation to that trigger
     const triggerId = AutomationTriggerIdSchema.parse(crypto.randomUUID());
     const siblingTriggerId = AutomationTriggerIdSchema.parse(crypto.randomUUID());
     const runIds = Array.from({ length: 4 }, () => crypto.randomUUID());
+    const occurrenceAt = (index: number) => Date.UTC(2026, 10, 1, 0, 0, index);
+    const occurrence = (index: number, selectedTriggerId = triggerId) => ({
+        triggerId: selectedTriggerId,
+        occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId: selectedTriggerId,
+            evidence: { v: 1, kind: "schedule", scheduledFor: occurrenceAt(index) } }),
+    });
+    const filtered = filteredEventOccurrenceId(occurrence(6));
+    const refusal = eventOccurrenceDispositionId(occurrence(7), 'noEnabledAssignment');
+    const bare = eventOccurrenceDispositionId(occurrence(8));
     await db.automationRun.createMany({ data: runIds.map((id, index) => {
         const selectedTriggerId = [triggerId, siblingTriggerId, triggerId, null][index];
-        const occurredAt = Date.UTC(2026, 10, 1, 0, 0, index);
+        const occurredAt = occurrenceAt(index);
         return { id, accountId: owner.id, linkedAccountId: owner.id, automationId: automation.id, originKind: "automation", state: "failed",
             sourceArtifactId: artifact.id, visibleTeamId: index === 2 ? team.id : null,
             ...encodeAutomationRunCause(selectedTriggerId ? { kind: "trigger", triggerId: selectedTriggerId,
                 triggerKind: "schedule", triggerRevision: 0, occurredAt,
-                occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId: selectedTriggerId,
-                    evidence: { v: 1, kind: "schedule", scheduledFor: occurredAt } }),
+                occurrenceKey: occurrence(index, selectedTriggerId).occurrenceKey,
                 evidence: { scheduledFor: occurredAt } } : { kind: "manual", invokedAt: occurredAt }),
             createdAt: new Date(occurredAt), scheduledAt: new Date(occurredAt), dueAt: new Date(occurredAt),
             workflowCustodyState: "settled", workflowAcceptedSnapshotEnvelope: "unopened retained content" };
@@ -181,7 +189,9 @@ it("filters trigger history before paging and binds continuation to that trigger
     await db.automationRunAssignment.createMany({ data: runIds.map(runId => ({ runId, machineId: machine.id, priority: 0 })) });
     const observedAt = new Date(Date.UTC(2026, 10, 1, 0, 0, 5));
     await inTx(tx => appendAutomationTriggerDispositionsInTx(tx, { accountId: owner.id, observedAt, entries: [
-        { automationId: automation.id, triggerId, disposition: 'filter_rejected' },
+        { automationId: automation.id, triggerId, id: filtered, disposition: 'filter_rejected' },
+        { automationId: automation.id, triggerId, id: refusal, disposition: 'source_unavailable', reasonCode: 'noEnabledAssignment' },
+        { automationId: automation.id, triggerId, id: bare, disposition: 'no_matching_event' },
         { automationId: automation.id, triggerId, runId: runIds[2]! },
         { automationId: automation.id, triggerId: siblingTriggerId, disposition: 'source_unavailable' },
     ] }));
@@ -201,11 +211,19 @@ it("filters trigger history before paging and binds continuation to that trigger
         expect(historyQueries).toBe(1);
         const first: Awaited<ReturnType<typeof listWorkflowRuns>> = firstResponse.json();
         expect(first.runs.map(run => run.id)).toEqual([runIds[2]]);
-        expect(first.triggerDispositions).toHaveLength(2);
+        expect(first.triggerDispositions).toHaveLength(4);
         expect(first.triggerDispositions).toEqual(expect.arrayContaining([
             expect.objectContaining({ triggerId, disposition: 'failed', runId: runIds[2], observedAt: observedAt.getTime() }),
-            expect.objectContaining({ triggerId, disposition: 'filter_rejected', contentLocked: false }),
+            expect.objectContaining({ id: filtered, triggerId, disposition: 'filter_rejected', contentLocked: false }),
         ]));
+        for (const [index, retainedId] of [[2, undefined], [6, filtered], [7, refusal], [8, bare], [9, undefined]] as const) {
+            const response = await read({ ...occurrence(index), includeTriggerDispositions: true });
+            expect(response.statusCode, response.body).toBe(200);
+            const exact: Awaited<ReturnType<typeof listWorkflowRuns>> = response.json();
+            const retained = first.triggerDispositions?.filter(entry => index === 2 ? entry.runId === runIds[2] : entry.id === retainedId);
+            expect.soft(exact.runs.map(run => run.id), `occurrence ${index}`).toEqual(index === 2 ? [runIds[2]] : []);
+            expect.soft(exact.triggerDispositions, `occurrence ${index}`).toEqual(retained);
+        }
         expect(first.nextCursor).toBeTypeOf("string");
         const secondResponse = await read({ triggerId, limit: 1, cursor: first.nextCursor });
         expect(secondResponse.statusCode, secondResponse.body).toBe(200);

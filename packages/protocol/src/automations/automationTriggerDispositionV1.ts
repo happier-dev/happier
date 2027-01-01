@@ -3,6 +3,7 @@ import { lazyZodSchema } from '../lazyZodSchema.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { TriageEntryRefV1Schema } from '../tasks/entryRefV1.js';
 import { z } from '../zodRuntimePolicy.js';
+import { AutomationEventFilterRuleIndexV1Schema } from './automationEventFilterV1.js';
 import { AutomationEventSourceInstanceIdV1Schema } from './automationEventJsonBoundsV1.js';
 import { readAdmittedEventTriageEntryV1 } from './automationSubjectV1.js';
 
@@ -50,7 +51,7 @@ export const AutomationTriggerDispositionEntryV1Schema = z.strictObject({
     observedAt: z.number().check(z.int(), z.nonnegative()),
     runId: z.optional(z.string().check(z.minLength(1))),
     reasonCode: z.optional(z.string().check(z.minLength(1))),
-    filterRuleIndex: z.optional(z.number().check(z.int(), z.nonnegative())),
+    filterRuleIndex: z.optional(AutomationEventFilterRuleIndexV1Schema),
     contentLocked: z.boolean(),
     payloadExcerpt: z.optional(z.string()),
 });

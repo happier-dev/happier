@@ -6340,6 +6340,7 @@ describe("Automation Event admission", () => {
         const otherProject = "private-other-project";
         const otherProjectOperation = "private-other-project-operation";
         const matchingOperation = "private-matching-operation";
+        const secondRuleOperation = "private-second-rule-operation";
         const source = { eventRef, sourceContractVersion: 1, sourceInstanceId: "selected-machine-project-events",
             sourceConfig: { v: 1, serverId: SERVER_IDENTITY_ID, machineId: MACHINE_ID } } as const;
         const selector = { automationId: AUTOMATION_ID, triggerId: TRIGGER_ID, triggerRevision: 1, sourceSelectorId: SOURCE_SELECTOR_ID };
@@ -6356,7 +6357,10 @@ describe("Automation Event admission", () => {
                 definition: {
                     v: 1, sourceInstanceId: source.sourceInstanceId, sourceConfig: source.sourceConfig, displayLabel: "Selected Project",
                     subject: { kind: "project", serverId: SERVER_IDENTITY_ID, projectKey: selectedProject },
-                    filter: { v: 1, all: [{ op: "in", field: "/operationId", values: [otherProjectOperation, matchingOperation] }] },
+                    filter: { v: 1, all: [
+                        { op: "in", field: "/operationId", values: [otherProjectOperation, matchingOperation, secondRuleOperation] },
+                        { op: "in", field: "/operationId", values: [otherProjectOperation, matchingOperation] },
+                    ] },
                     maximumObservationAgeMs: null,
                 },
             })),
@@ -6428,7 +6432,8 @@ describe("Automation Event admission", () => {
                     const body = AutomationEventActionHttpRequestSchemasV1["automation.event.admit"].parse(request);
                     if (mode === "e2ee") {
                         expect(body).not.toHaveProperty("input");
-                        for (const privateValue of [projectId, operationId, selectedProject, otherProjectOperation, matchingOperation, "project_command_step_failed"]) {
+                        for (const privateValue of [projectId, operationId, selectedProject, otherProjectOperation, matchingOperation,
+                            secondRuleOperation, "project_command_step_failed", "/operationId"]) {
                             expect(JSON.stringify(body)).not.toContain(privateValue);
                         }
                     }
@@ -6449,20 +6454,22 @@ describe("Automation Event admission", () => {
             const skipped = { kind: "skipped", reason: "filtered", checkpointSafe: true };
             await expect(deliver(otherProject, otherProjectOperation)).resolves.toEqual([skipped]);
             await expect(deliver(otherProject, otherProjectOperation)).resolves.toEqual([{ kind: "observed", checkpointSafe: true }]);
-            await expect(deliver(selectedProject, "private-rejected-operation")).resolves.toEqual([skipped]);
+            for (const operationId of ["private-rejected-operation", secondRuleOperation]) {
+                await expect(deliver(selectedProject, operationId)).resolves.toEqual([skipped]);
+                await expect(deliver(selectedProject, operationId)).resolves.toEqual([{ kind: "observed", checkpointSafe: true }]);
+            }
             await expect(db.automationRun.count({ where: { automationId: AUTOMATION_ID } })).resolves.toBe(0);
             const executionWakes = () => emitUpdate.mock.calls.filter(([update]) => update.payload.body.t === "automation-run-updated"
                 && update.recipientFilter?.type === "machine-only");
             expect(executionWakes()).toHaveLength(0);
             const first = await readHistory();
-            expect(first.triggerDispositions).toHaveLength(2);
-            expect(first.triggerDispositions).toEqual(expect.arrayContaining([
-                expect.objectContaining({ disposition: "no_matching_event", reasonCode: "filtered", contentLocked: mode === "e2ee" }),
-                expect.objectContaining({ disposition: "filter_rejected", reasonCode: "filtered", contentLocked: mode === "e2ee" }),
-            ]));
-            if (mode === "e2ee") {
-                for (const disposition of first.triggerDispositions) expect(disposition).not.toHaveProperty("filterRuleIndex");
-            }
+            expect(first.triggerDispositions).toHaveLength(3);
+            const mismatch = first.triggerDispositions.find((entry: { disposition: string }) => entry.disposition === "no_matching_event");
+            expect(mismatch).toMatchObject({ reasonCode: "filtered", contentLocked: mode === "e2ee" });
+            expect(mismatch).not.toHaveProperty("filterRuleIndex");
+            expect(first.triggerDispositions).toEqual(expect.arrayContaining([0, 1].map(filterRuleIndex =>
+                expect.objectContaining({ disposition: "filter_rejected", reasonCode: "filtered",
+                    contentLocked: mode === "e2ee", filterRuleIndex }))));
 
             const admitted = await deliver(selectedProject, matchingOperation);
             expect(admitted).toHaveLength(1);

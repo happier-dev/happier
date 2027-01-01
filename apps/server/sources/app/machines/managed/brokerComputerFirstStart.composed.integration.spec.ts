@@ -2726,22 +2726,22 @@ describe('a Broker-made computer\'s first start', () => {
                     });
                     const { revision } = liveTrigger;
                     const rejection = [{ automationId: savedAutomationId, triggerId: eventTriggerId, triggerRevision: revision }];
-                    const expectRejectedAnswer = () => expect(webhookAnswers.at(-1)).toEqual({
+                    const expectRejectedAnswer = (filterRuleIndex: number) => expect(webhookAnswers.at(-1)).toEqual({
                         ok: true, occurrenceId: expect.any(String), signedAt: expect.any(Number),
-                        workflowTriggers: [], filterRejectedTriggers: rejection,
+                        workflowTriggers: [], filterRejectedTriggers: [{ ...rejection[0], filterRuleIndex }],
                     });
                     const signedDelivery = makeDelivery('evt_filtered');
                     for (const delivery of [1, 2]) {
                         const accepted = await app.inject(signedDelivery);
                         expect(accepted.statusCode, `${delivery}: ${accepted.body}`).toBe(202);
-                        expectRejectedAnswer();
+                        expectRejectedAnswer(1);
                     }
                     await sweep();
                     expect([await readRuns(), attemptedProviders, readProviderCreations?.(), await db.hostedSandboxLease.count()])
                         .toEqual([[], [], 0, 0]);
                     expect(await readBrokerOperations()).toEqual(brokerOperations);
                     const receiptTimeHistory = await readHistory();
-                    expect(receiptTimeHistory).toMatchObject([{ disposition: 'filter_rejected', reasonCode: 'filtered' }]);
+                    expect(receiptTimeHistory).toMatchObject([{ disposition: 'filter_rejected', reasonCode: 'filtered', filterRuleIndex: 1 }]);
                     await expect(db.automationTriggerDisposition.findMany({
                         where: { triggerId: eventTriggerId },
                         select: { missedIssueEvidenceEnvelope: true, runId: true },
@@ -2760,7 +2760,7 @@ describe('a Broker-made computer\'s first start', () => {
                         });
                         expect((await deliver(eventId, signingSecret, 'OTHER-123')).statusCode).toBe(202);
                         setBeforeWebhookAnswer();
-                        expectRejectedAnswer();
+                        expectRejectedAnswer(0);
                         expect(await readHistory()).toEqual(receiptTimeHistory);
                         await db.automationTrigger.update({
                             where: { id: eventTriggerId }, data: { ...liveTrigger, deletedAt: null },
@@ -2916,14 +2916,12 @@ describe('a Broker-made computer\'s first start', () => {
                         editEvent(previous, { filter: { v: 1, all: [{ field: '/data/issueId', op: 'eq', value: issueId }] } });
                     const rejectedBeforeEdit = await deliver('evt_filter_edit', signingSecret, 'ENG-888');
                     expect(rejectedBeforeEdit.statusCode, rejectedBeforeEdit.body).toBe(202);
-                    expectRejectedAnswer();
+                    expectRejectedAnswer(0);
                     const history = await readHistory();
                     expect(history).toHaveLength(2);
                     expect(history).toEqual(expect.arrayContaining(receiptTimeHistory));
-                    expect(history).toMatchObject([
-                        { disposition: 'filter_rejected', reasonCode: 'filtered' },
-                        { disposition: 'filter_rejected', reasonCode: 'filtered' },
-                    ]);
+                    expect(history).toEqual(expect.arrayContaining([0, 1].map(filterRuleIndex =>
+                        expect.objectContaining({ disposition: 'filter_rejected', reasonCode: 'filtered', filterRuleIndex }))));
 
                     const updated = await editIssueFilter(saved, 'ENG-888');
                     // The same event is signed for a new delivery after the new permission was issued.
@@ -2991,7 +2989,7 @@ describe('a Broker-made computer\'s first start', () => {
                         expect(webhookAnswers.at(-1)).toEqual({
                             ok: true, occurrenceId: expect.any(String), signedAt: expect.any(Number), workflowTriggers: [],
                             filterRejectedTriggers: [{ automationId: savedAutomationId, triggerId: eventTriggerId,
-                                triggerRevision: edited.triggerRevision }],
+                                triggerRevision: edited.triggerRevision, filterRuleIndex: 0 }],
                         });
                         expect((await readRuns()).map(existing => existing.id)).toEqual([runId]);
                         expect((await readHistory()).filter(entry => entry.disposition === 'filter_rejected')).toEqual(history);
