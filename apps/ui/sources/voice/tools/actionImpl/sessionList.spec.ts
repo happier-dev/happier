@@ -85,6 +85,9 @@ function seedSession(privacyOverrides: Partial<typeof settingsDefaults.voice.pri
 }
 
 function seedMountedMembership() {
+  // A concurrent ordinary refresh sees the mounted reader's own Session.
+  // The tool cases use distinct page addresses and return different rows.
+  home.answer(serverId, '/v2/sessions', { body: ordinaryPage([row('mounted-ordinary')]) });
   const state = storage.getState();
   state.applyServerScopedSessionListRows(serverId, [
     createSessionListRenderableSessionFixture({ id: 'mounted-ordinary' }),
@@ -442,7 +445,8 @@ describe('listSessionsForVoiceTool privacy', () => {
     seedMountedMembership();
     const before = storage.getState();
     expect(before.sessionListRowsByServerId[serverId]?.s1).toBeUndefined();
-    const result = await listSessionsForVoiceTool({ view: 'awareness' });
+    home.answer(serverId, '/v2/sessions?limit=8', { body: ordinaryPage([row()]) });
+    const result = await listSessionsForVoiceTool({ view: 'awareness', limit: 8 });
     expect(result).toMatchObject({ view: 'awareness', nextCursor: null, hasNext: false, sessions: [{ sessionId: 's1' }] });
     expect(Object.keys(result).sort()).toEqual(['hasNext', 'nextCursor', 'projectionVersion', 'sessions', 'view']);
     expect(result).not.toHaveProperty('queryVersion');
