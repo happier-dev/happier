@@ -3,7 +3,7 @@ import 'fake-indexeddb/auto';
 import * as React from 'react';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPluginUiTestkit, createSurfaceContextFixture, type PluginUiTestkit, type PluginUiTestkitHostHandlers } from '@happier-dev/plugin-sdk/testing';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
@@ -1052,8 +1052,14 @@ async function mountSeedLifecycle(accountId: string, synced: boolean, showWorkfl
     } };
 }
 
-it.each(['accepted', 'refused'] as const)('reopens the Workflow editor’s existing Side Chat while its first Send starts (%s)', async outcome => {
-  await withSeedLifecycle(`workflow-repeat-edit-${outcome}`, false, async h => {
+describe.each(['accepted', 'refused'] as const)('Workflow Side Chat with first Send %s', outcome => {
+  let h: Awaited<ReturnType<typeof mountSeedLifecycle>>;
+  beforeEach(async ({ onTestFinished }) => {
+    h = await mountSeedLifecycle(`workflow-repeat-edit-${outcome}`, false, true);
+    onTestFinished(() => h.dispose());
+  });
+
+  it('reopens the existing Side Chat while its first Send starts', async () => {
     await h.pressWorkflowEdit();
     await vi.waitFor(() => expect(h.editor()).toBeTruthy());
     await h.edit(editedLifecyclePrompt);
@@ -1082,8 +1088,8 @@ it.each(['accepted', 'refused'] as const)('reopens the Workflow editor’s exist
     }
     const sessionId = await h.waitForSession(outcome === 'accepted' ? 0 : 1);
     await vi.waitFor(() => expect(h.selectedWorkflows()).toEqual([sessionId, null]));
-  }, true);
-}, 30_000);
+  }, 30_000);
+});
 
 it.each([false, true])('edits a Workflow again after Send, route return, and reload (sync enabled: %s)', async synced => {
   await withSeedLifecycle(`workflow-sent-reopen-${synced}`, synced, async h => {
