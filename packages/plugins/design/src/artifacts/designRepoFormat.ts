@@ -7,7 +7,8 @@ import type { DesignRepoMarkupDiagnostic } from '../actions/designRepoContracts.
 import { escapeDesignMarkupText, inlineDesignCascade, serializeDesignAttributes, serializeDesignInlineStyles } from './designCode.js';
 import { designId, designRepoMarkup, importDesignHtml, readDesignRepoStylesheet, repoPreservesBreaks, type DesignStylesV1 } from './designMarkup.js';
 import { DesignPackageFontFacesV1Schema } from './designPackageV1.js';
-import { collectDesignFrameAssetIds, DesignWorkV1Schema, type DesignFrameV1, type DesignWorkV1 } from './designWorkV1.js';
+import { collectEditableDesignFrameAssetIds } from './designBlocks.js';
+import { DesignWorkV1Schema, type DesignFrameV1, type DesignWorkV1 } from './designWorkV1.js';
 
 const utf8 = new TextEncoder();
 const readUtf8 = new TextDecoder('utf-8', { fatal: true });
@@ -81,7 +82,7 @@ export function createDesignRepoFrameEntries(frames: DesignWorkV1['frames']): De
             file = `${stem}.html`;
             for (let suffix = 2; paths.add(file, 'file') !== null; suffix++) file = `${stem}-${suffix}.html`;
         }
-        const assetIds = collectDesignFrameAssetIds(frame).sort();
+        const assetIds = [...collectEditableDesignFrameAssetIds(frame)].sort();
         return [id, { id, viewportId: frame.viewportId, modeId: frame.modeId, file,
             ...(frame.stylesheet ? { stylesheetFile: file.replace(/\.html$/u, '.css') } : {}),
             ...(assetIds.length ? { assetIds } : {}) }];
@@ -100,6 +101,14 @@ function escapeRepoText(text: string): string {
     return escapeDesignMarkupText(text).replaceAll('\r', '&#13;').replaceAll('\n', '&#10;');
 }
 
+function stylesheetPreservesBreaks(frame: DesignFrameV1): boolean {
+    if (!/\bwhite-space\b/iu.test(frame.stylesheet)) return false;
+    const { textLayout } = readDesignRepoStylesheet(frame.stylesheet, () => undefined);
+    if (!textLayout) return false;
+    return textLayout.mayPreserveBreaks || [...inlineDesignCascade(frame).values()]
+        .some(styles => repoPreservesBreaks(styles['white-space'], false));
+}
+
 export function encodeDesignRepoFrame(frame: DesignFrameV1, eol: Readonly<{ html?: Eol; css?: Eol }> = {}, layout?: RepoFrameLayout) {
     const { repoFrameAttribute, repoTextPrefix, layerIdAttribute, assetBindingAttribute, layerMetadataAttribute } = designRepoMarkup;
     const attributes = { [repoFrameAttribute]: '', ...(Object.keys(frame.styles).length ? { style: serializeDesignInlineStyles(frame.styles) } : {}) };
@@ -107,7 +116,7 @@ export function encodeDesignRepoFrame(frame: DesignFrameV1, eol: Readonly<{ html
     const { roots, nodes } = frame.layerTree;
     // Pretty-printing is safe only when it cannot add to the frame's text layers.
     const compact = layout?.compact || Boolean(layout?.authoredText.size)
-        || /\bwhite-space(?:-collapse)?\b/iu.test(frame.stylesheet)
+        || stylesheetPreservesBreaks(frame)
         || repoPreservesBreaks(frame.styles['white-space'], false)
         || Object.values(nodes).some(node => node.kind === 'element'
             && repoPreservesBreaks(node.styles['white-space'], false, node.namespace === 'html' && node.tag === 'pre'));

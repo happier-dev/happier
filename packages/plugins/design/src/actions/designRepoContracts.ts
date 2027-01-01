@@ -36,6 +36,7 @@ const checkoutPath = z.string().refine(isPortableRelativePath);
 export const DesignRepoSaveBasisSchema = z.strictObject({
     manifestHash: sha256, files: z.record(operandPath, sha256),
     systemFiles: z.record(checkoutPath, sha256.nullable()).optional(),
+    assetFiles: z.record(designId, operandPath.refine(path => path.startsWith('assets/'))).optional(),
 });
 export type DesignRepoSaveBasis = z.infer<typeof DesignRepoSaveBasisSchema>;
 

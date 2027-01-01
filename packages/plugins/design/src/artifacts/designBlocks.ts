@@ -9,7 +9,7 @@ import type { DesignBlockV1 } from './designSystemV1.js';
 import { inlineDesignCascade } from './designCode.js';
 import { DESIGN_MEDIA_CREDIT_ATTRIBUTES, readDesignMediaAttribution, setDesignMediaAttribution } from './designUnsplashPhoto.js';
 import { projectDesignFrameHandoff } from './designExport.js';
-import { collectDesignLayerCopy, collectDesignLayerSubtree, copyDesignLayerParameters, designLayerLocation, designPlacementScopedKey, remapDesignLayerCopy, remapDesignLayerIds, type DesignFrameV1, type DesignLayerEditV1, type DesignWorkV1 } from './designWorkV1.js';
+import { collectDesignFrameAssetIds, collectDesignLayerCopy, collectDesignSceneAssetIds, collectDesignLayerSubtree, copyDesignLayerParameters, designLayerLocation, designPlacementScopedKey, remapDesignLayerCopy, remapDesignLayerIds, type DesignFrameV1, type DesignLayerEditV1, type DesignWorkV1 } from './designWorkV1.js';
 
 const { system: systemAttribute, block: blockAttribute, revision: revisionAttribute, base: baseAttribute } = designBlockProvenanceAttribute;
 const parameterAttribute = 'data-design-param';
@@ -269,6 +269,18 @@ export function* designPlacementResetAssetIds(tree: DesignLayerTreeV1) {
             if (key !== undefined && current?.kind === 'element' && designBlockParameterKey(current) === key) yield original.assetId;
         }
     }
+}
+
+export function collectEditableDesignFrameAssetIds(frame: Pick<DesignFrameV1, 'layerTree'>): Set<string> {
+    return new Set([...collectDesignFrameAssetIds(frame), ...designPlacementResetAssetIds(frame.layerTree)]);
+}
+
+export function collectEditableDesignSceneAssetIds(work: DesignWorkV1, fontFaces?: readonly Readonly<{ assetId: string }>[]): Set<string> {
+    const ids = collectDesignSceneAssetIds(work, fontFaces);
+    for (const { layerTree } of Object.values(work.frames)) {
+        for (const id of designPlacementResetAssetIds(layerTree)) ids.add(id);
+    }
+    return ids;
 }
 
 /**

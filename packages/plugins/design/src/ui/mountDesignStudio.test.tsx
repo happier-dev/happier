@@ -1251,7 +1251,7 @@ it('saves queued repo edits against the acknowledged predecessor and keeps the d
 
 it.each(['save the draft', 'save a draft under a new full lock', 'edit a sibling of a draft under a new full lock',
   'save text under a new style lock', 'save a draft after an ordinary unlock', 'type twice while saving the restored draft', 'delete after Undo', 'delete a group with an unseen child edit after Undo', 'undo and redo after Refresh on touch',
-  'reconnect to a confirmed edit', 'reconnect to an externally changed frame', 'a mounted agent edit after Refresh', 'a mounted agent edit observed before its receipt', 'a late agent receipt after another frame changes', 'the first read after a mounted agent edit fails', 'a pending frame edit in the agent context', 'parameter undo after Refresh', 'parameter undo after return', 'parameter redo after Refresh', 'an ordinary save and Refresh', 'conflicting layer order', 'refresh after replacing a photo', 'return after replacing a photo', 'a paragraph put in front of a hand-written one',
+  'reconnect to a confirmed edit', 'reconnect to an externally changed frame', 'a mounted agent edit after Refresh', 'a mounted agent edit observed before its receipt', 'a late agent receipt after another frame changes', 'the first read after a mounted agent edit fails', 'a pending frame edit in the agent context', 'parameter undo after Refresh', 'parameter undo after return', 'parameter redo after Refresh', 'an ordinary save and Refresh', 'conflicting layer order', 'refresh after replacing a photo', 'return after replacing a photo', 'replay a picture after a new manifest', 'refuse a changed history picture after a new manifest', 'a paragraph put in front of a hand-written one',
   'checkout reorders CSS', 'draft reorders CSS', 'refresh after replacing a photo beside a changed frame', 'two conflicts in a row', 'an edit beside a frame somebody else changed',
   'save text over a replaced photo', 'edit text over a replaced photo', 'save text over a photo replaced at the same path',
   'edit text over a photo replaced at the same path', 'fill with a replacement photo', 'reselect an indexed Fill picture', 'refuse changed bytes of an indexed Fill picture', 'confirm only the reviewed checkout markup', 'type during Add viewport', 'type during Add Page', 'a peer binds an indexed photo before Add Page', 'the picture read fails after Add Page', 'Refresh fails while Add Page is waiting to reopen', 'type beside a changed frame during Add viewport', 'opens the exact manifest in Files and shows the acknowledged checkout revision'] as const)(
@@ -1462,7 +1462,9 @@ it.each(['save the draft', 'save a draft under a new full lock', 'edit a sibling
     return pending;
   } });
   const besideChangedFrame = recovery === 'refresh after replacing a photo beside a changed frame';
-  const photoReversal = besideChangedFrame || recovery === 'refresh after replacing a photo' || recovery === 'return after replacing a photo';
+  const changedHistoryPicture = recovery === 'refuse a changed history picture after a new manifest';
+  const pictureAfterManifestEdit = changedHistoryPicture || recovery === 'replay a picture after a new manifest';
+  const photoReversal = pictureAfterManifestEdit || besideChangedFrame || recovery === 'refresh after replacing a photo' || recovery === 'return after replacing a photo';
   const originalPhotoBytes = decodeBase64('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC');
   const originalPhotoId = createDesignPackageAssetV1('image/png', originalPhotoBytes).assetId;
   const readCheckout = async () => DesignRepoWorkReadResultSchema.parse(await account.invokeAction(
@@ -2110,6 +2112,27 @@ it.each(['save the draft', 'save a draft under a new full lock', 'edit a sibling
     const sceneMedia = decodeDesignRepoActionMedia(DesignRepoActionMediaSchema.parse(current.media));
     expect(sceneMedia.assets.has(originalPhotoId)).toBe(false);
 
+    const changeTitle = async (title: string) => {
+      const currentBasis = (await readCheckout()).repoSaveBasis;
+      await account.invokeAction(DESIGN_ACTION_IDS.update, { ref: REPO, repoSaveBasis: currentBasis, title },
+        { surface: 'agent', accountScope });
+      expect((await readCheckout()).repoSaveBasis.manifestHash).not.toBe(currentBasis.manifestHash);
+    };
+    const refresh = async () => {
+      const refreshed = Promise.withResolvers<{ result: Promise<JsonValue | null> }>();
+      observeRead = refreshed.resolve;
+      await openMore(studio.root);
+      await act(async () => {
+        button(studio.root, 'Refresh checkout').click();
+        await (await refreshed.promise).result;
+      });
+    };
+    if (pictureAfterManifestEdit) await changeTitle('Peer title before Undo');
+    if (changedHistoryPicture) {
+      const manifest = decodeDesignRepoManifest(await readFile(manifestPath)).value;
+      const asset = manifest.assets[originalPhotoId]!;
+      await writeFile(join(dirname(manifestPath), asset.file), Uint8Array.from(blue));
+    }
     if (besideChangedFrame) await writeFile(otherPath, (await readFile(otherPath, 'utf8')).replace('Launch', 'Theirs'));
     const refreshed = Promise.withResolvers<{ result: Promise<JsonValue | null> }>();
     observeRead = refreshed.resolve;
@@ -2120,14 +2143,26 @@ it.each(['save the draft', 'save a draft under a new full lock', 'edit a sibling
       await (await refreshed.promise).result;
     });
     for (const [label, assetId, bytes] of [['Undo', originalPhotoId, originalPhotoBytes], ['Redo', blueId, blue]] as const) {
+      if (pictureAfterManifestEdit && label === 'Redo') {
+        await changeTitle('Peer title before Redo');
+        await refresh();
+      }
       const replayed = Promise.withResolvers<{ result: Promise<JsonValue | null> }>();
       observeLayerWrite = replayed.resolve;
       await act(async () => {
         button(studio.root, label).click();
-        await expect((await replayed.promise).result, `${label} saves on unchanged checkout files`)
+        const { result } = await replayed.promise;
+        if (changedHistoryPicture) await expect(result).rejects.toMatchObject({ code: 'version_mismatch' });
+        else await expect(result, `${label} saves on unchanged checkout files`)
           .resolves.toMatchObject({ repoSaveBasis: expect.anything() });
       });
       const saved = await readCheckout();
+      if (changedHistoryPicture) {
+        expect(saved.work.frames[FRAME]!.layerTree.nodes.picture).toMatchObject({ assetId: blueId });
+        expect(picture()).toBe(`data:image/png;base64,${encodeBase64(blue)}`);
+        return;
+      }
+      if (pictureAfterManifestEdit) expect(saved.header.title).toBe(`Peer title before ${label}`);
       expect(saved.work.frames[FRAME]!.layerTree.nodes.picture).toMatchObject({ assetId });
       await act(async () => { await pending; });
       expect(picture()).toBe(`data:image/png;base64,${encodeBase64(bytes)}`);

@@ -755,6 +755,44 @@ it.each([
     if (stylesheet) await expect(readFile(cssPath, 'utf8')).resolves.toBe(stylesheet);
 });
 
+it('preserves generated frame layout during title edits after an unrelated white-space rule', async () => {
+    const { port, writes } = await checkout();
+    const frame = work.frames.Frame!;
+    const layerTree = {
+        roots: ['code', 'title'], nodes: {
+            code: { kind: 'element', namespace: 'html', tag: 'div', attributes: { class: 'code' }, styles: {}, children: ['a', 'b'] },
+            a: { kind: 'text', text: 'A' },
+            b: { kind: 'text', text: 'B' },
+            title: frame.layerTree.nodes.title!,
+        },
+    } satisfies typeof frame.layerTree;
+    const { file, stylesheetFile } = (await seed(port, {
+        ...work, frames: { ...work.frames, Frame: { ...frame, layerTree } },
+    })).frames.Frame!;
+    const path = join(root, folder, file);
+    const cssPath = join(root, folder, stylesheetFile!);
+    const html = await readFile(path, 'utf8');
+    expect(html).toContain('\n    <!--design-text:"a"-->A\n    <!--design-text:"b"-->B\n  </div>');
+    const stylesheet = '.nowhere { white-space: normal; }\n';
+    await writeFile(cssPath, stylesheet);
+    writes.length = 0;
+    for (const title of ['First change', 'Second change']) {
+        const opened = await openDesignRepoWork(port, ref);
+        const previousTitle = opened.work.frames.Frame!.layerTree.nodes.title;
+        expect(previousTitle?.kind).toBe('text');
+        await editDesignRepoFrame(port, { ref, repoSaveBasis: opened.repoSaveBasis, edit: {
+            frameId: 'Frame', expectedFrameRevision: opened.work.frames.Frame!.frameRevision,
+            operations: [{ op: 'set_text', nodeId: 'title', text: title }],
+        } }, async () => ({ breakpoints: [1200, 360], personalBreakpoints: [] }));
+        const reread = await openDesignRepoWork(port, ref);
+        expect(reread.diagnostics).toEqual([]);
+        expect(reread.work.frames.Frame!.layerTree).toEqual({ ...layerTree, nodes: { ...layerTree.nodes, title: { kind: 'text', text: title } } });
+        expect.soft(await readFile(path, 'utf8')).toBe(html.replace(/(<!--design-text:"title"-->).*/, `$1${title}`));
+    }
+    expect(writes).toEqual([folder + file, folder + file]);
+    expect(await readFile(cssPath, 'utf8')).toBe(stylesheet);
+});
+
 it('keeps generated frame indentation out of the layer tree after a CSS-only change to pre', async () => {
     const { port, writes } = await checkout();
     const frame = work.frames.Frame!;
@@ -2301,7 +2339,7 @@ it('passes the public repository Work read target directly to Screenshot and Che
 });
 
 it.each(['can reset a placed picture after saving a checkout draft copy', 'refuses a checkout draft copy missing its Reset picture'] as const)('%s', async scenario => {
-    const { port } = await checkout();
+    const { port, admit, transfers, reads } = await checkout();
     const original = createDesignPackageAssetV1('image/png', new Uint8Array([19, 20, 21]));
     const placed = placeDesignBlock({
         id: 'hero', revision: 1, title: 'Hero',
@@ -2339,8 +2377,40 @@ it.each(['can reset a placed picture after saving a checkout draft copy', 'refus
         }
         return;
     }
-    await copyDesignWorkToRepo(port, { ref, title: 'Source', work: template, media: { assets: [original, image] } });
-
+    const unused = createDesignPackageAssetV1('image/png', new Uint8Array([33, 34, 35]));
+    await copyDesignWorkToRepo(port, { ref, title: 'Source', work: { ...template, assets: [...template.assets, unused.assetId] },
+        media: { assets: [original, image, unused] } });
+    const daemon = await createPluginTestkit({ manifest: design.manifest, module: design,
+        services: { worktreeEnvironment: { admitCheckout: () => admit(), ...transfers, readDotenv: async () => undefined, listDotenv: async () => undefined } } });
+    const readEditableScene = async (displayed: typeof image) => {
+        // Another frame still uses the former picture after this placement changes.
+        const demanded = [...new Set([displayed.assetId, image.assetId, original.assetId])].sort();
+        const manifest = decodeDesignRepoManifest(await readFile(join(root, ref.path))).value;
+        const expectedFiles = [
+            ...Object.values(manifest.frames).flatMap(entry => [folder + entry.file, ...(entry.stylesheetFile ? [folder + entry.stylesheetFile] : [])]),
+            ...demanded.map(id => folder + manifest.assets[id]!.file),
+        ].sort();
+        reads.length = 0;
+        const scene = DesignRepoReadResultSchema.parse(await daemon.invokeAction(
+            DESIGN_ACTION_IDS.repoRead, { ref, includeAssets: 'scene' }, { surface: 'plugin' },
+        ));
+        expect.soft(reads.map(batch => batch.slice().sort())).toEqual([[ref.path], expectedFiles]);
+        expect(scene.media?.assets.map(asset => asset.assetId).sort()).toEqual(demanded);
+        return scene;
+    };
+    try {
+        const initial = await readEditableScene(image);
+        const replacement = createDesignPackageAssetV1('image/png', new Uint8Array([45, 46, 47]));
+        const currentFrame = initial.work.frames.Frame!;
+        const withAsset = { ...initial.work, assets: [...initial.work.assets, replacement.assetId] };
+        const revised = editDesignWorkLayers(withAsset, 'Frame', [{ op: 'set_asset', nodeId: placedId, assetId: replacement.assetId }],
+            currentFrame.frameRevision + 1).work;
+        await daemon.invokeAction(DESIGN_ACTION_IDS.repoSave, { ref, before: initial.work, work: revised,
+            repoSaveBasis: initial.repoSaveBasis, media: encodeDesignRepoActionMedia({ assets: [replacement] }) }, { surface: 'plugin' });
+        await readEditableScene(replacement);
+    } finally {
+        await daemon.dispose();
+    }
     const opened = await openDesignRepoWork(port, ref, { includeAssets: 'scene' });
     const copy = prepareDesignRepoDraftCopy({ title: 'Rescued', draft: opened.work, media: opened.media });
     const saved = decodeDesignPackageV1(encodeDesignPackageV1({

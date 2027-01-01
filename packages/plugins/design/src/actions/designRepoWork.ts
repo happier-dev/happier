@@ -3,7 +3,7 @@ import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { encodeBase64, pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
 import { createPortablePathCollisionRegistry, isPortableRelativePath } from '@happier-dev/plugin-sdk/protocol';
 import type { z } from 'zod';
-import { designBlockParameterKey, designPlacementResetAssetIds } from '../artifacts/designBlocks.js';
+import { collectEditableDesignFrameAssetIds, collectEditableDesignSceneAssetIds, designBlockParameterKey, designPlacementResetAssetIds } from '../artifacts/designBlocks.js';
 import { projectDesignFrameHandoff } from '../artifacts/designExport.js';
 import { sameDesignInlineStyles, sameDesignLayerTree } from '../artifacts/designMarkup.js';
 
@@ -15,7 +15,7 @@ import {
     encodeDesignRepoFrame, encodeDesignRepoManifest, type DesignRepoManifest,
 } from '../artifacts/designRepoFormat.js';
 import {
-    collectDesignFrameAssetIds, collectDesignSceneAssetIds, designLayerEditRemovesToken, designLayerEditUsesMode, DesignWorkV1Schema,
+    designLayerEditRemovesToken, designLayerEditUsesMode, DesignWorkV1Schema,
     setDesignWorkPages, type DesignFrameV1, type DesignWorkV1,
 } from '../artifacts/designWorkV1.js';
 import { designWorkWithEffectiveTokens, editDesignWithLinkedTokens, projectDesignSceneTokenModes } from '../render/resolveDesignRenderScene.js';
@@ -115,6 +115,10 @@ export async function openDesignRepoWork(checkout: DesignRepoCheckout, ref: Desi
     return (await openDesignRepoManifest(checkout, ref, manifest, options)).opened;
 }
 
+function repoAssetFiles(assets: DesignRepoManifest['assets']): NonNullable<DesignRepoSaveBasis['assetFiles']> {
+    return Object.fromEntries(Object.entries(assets).map(([id, entry]) => [id, entry.file]));
+}
+
 function linkedSystemPaths(system: DesignRepoManifest['designSystemRef']): string[] {
     return system ? [system.designMdPath, ...(system.tokensCssPath ? [system.tokensCssPath] : [])] : [];
 }
@@ -170,10 +174,7 @@ async function openDesignRepoManifest(checkout: DesignRepoCheckout, ref: DesignR
     const { work, diagnostics } = decodeDesignRepoWork(manifest, files);
     let mediaAssets = assets;
     if (includeAssets === 'scene') {
-        const demanded = collectDesignSceneAssetIds(work, manifest.fontFaces);
-        for (const { layerTree } of Object.values(work.frames)) {
-            for (const id of designPlacementResetAssetIds(layerTree)) demanded.add(id);
-        }
+        const demanded = collectEditableDesignSceneAssetIds(work, manifest.fontFaces);
         mediaAssets = assets.filter(([id]) => demanded.has(id));
         // Manifest hints let the first batch prefetch media. The decoded scene determines what must exist.
         const prefetched = new Map(assetPaths.map((file, index) => [file, bytes[framePaths.length + index]] as const));
@@ -203,7 +204,8 @@ async function openDesignRepoManifest(checkout: DesignRepoCheckout, ref: DesignR
         mediaTransferPaths: Object.fromEntries(mediaAssets.map(([id, entry]) => [id, folder + entry.file])),
         ...(includeAssetMimes ? { assetMimes: Object.fromEntries(assets.map(([id, { mime }]) => [id, mime])) } : {}),
         ...(repoTokenModes ? { repoTokenModes } : {}),
-        repoSaveBasis: { manifestHash, files: Object.fromEntries(hashes), ...(systemFiles ? { systemFiles } : {}) } };
+        repoSaveBasis: { manifestHash, files: Object.fromEntries(hashes), assetFiles: repoAssetFiles(manifest.assets),
+            ...(systemFiles ? { systemFiles } : {}) } };
     return { opened, operands: { files, hashes } };
 }
 
@@ -394,7 +396,7 @@ export async function copyDesignWorkToRepo(checkout: DesignRepoCheckout, input: 
         ...(sourceSystem ? systemFiles : { 'DESIGN.md': designMdHash, 'tokens.css': tokensCssHash }),
     };
     const manifestHash = await write(ref.path, encodeDesignRepoManifest(manifest), null, operands);
-    return { repoSaveBasis: { manifestHash, files, ...(systemFiles ? { systemFiles } : {}) }, frameRevisions,
+    return { repoSaveBasis: { manifestHash, files, assetFiles: repoAssetFiles(assets), ...(systemFiles ? { systemFiles } : {}) }, frameRevisions,
         workspaceFileWrite: { workspaceId: ref.workspaceId, path: ref.path, hash: manifestHash } };
 }
 
@@ -424,6 +426,10 @@ function changedAssetBindings(before: DesignFrameV1 | undefined, next: DesignFra
     for (const [id, layer] of Object.entries(old)) {
         if (layer.kind === 'element' && layer.assetId && !Object.hasOwn(next.layerTree.nodes, id)) changed.add(layer.assetId);
     }
+    const oldReset = new Set(before && designPlacementResetAssetIds(before.layerTree));
+    const newReset = new Set(designPlacementResetAssetIds(next.layerTree));
+    for (const id of oldReset) if (!newReset.has(id)) changed.add(id);
+    for (const id of newReset) if (!oldReset.has(id)) changed.add(id);
     return changed;
 }
 
@@ -648,7 +654,7 @@ async function writeDesignRepoWork(checkout: DesignRepoCheckout,
         // A prefetch hint can lag an external HTML edit. Preserve it until this save changes the bindings.
         let assetIds = entry?.assetIds;
         if (!entry || changedAssets?.size) {
-            const boundAssets = collectDesignFrameAssetIds(next).sort();
+            const boundAssets = [...collectEditableDesignFrameAssetIds(next)].sort();
             assetIds = boundAssets.length ? boundAssets : undefined;
         }
         return { next, old, entry, html, css, meta, assetIds };
@@ -724,7 +730,7 @@ async function writeDesignRepoWork(checkout: DesignRepoCheckout,
     // Full Work receipts can introduce media through an externally edited frame. Observe only the
     // newly required members, keeping the caller's hashes for bytes it has already seen.
     if (input.observeSceneAssets) {
-        const unobserved = [...collectDesignSceneAssetIds(work, fontFaces)].flatMap(id => {
+        const unobserved = [...collectEditableDesignSceneAssetIds(work, fontFaces)].flatMap(id => {
             const file = previous.assets[id]?.file;
             return file && !Object.hasOwn(files, file) ? [file] : [];
         });
@@ -767,6 +773,7 @@ async function writeDesignRepoWork(checkout: DesignRepoCheckout,
     ]);
     const savedHash = await write(ref.path, encodeDesignRepoManifest(manifest, eol), manifestHash, pathsToGuard);
     const retained = new Set([...Object.values(frames).flatMap(frameFiles), ...Object.values(assets).map(asset => asset.file)]);
-    return { repoSaveBasis: { ...repoSaveBasis, manifestHash: savedHash, files: Object.fromEntries(Object.entries(files).filter(([file]) => retained.has(file))) },
+    return { repoSaveBasis: { ...repoSaveBasis, manifestHash: savedHash, assetFiles: repoAssetFiles(assets),
+        files: Object.fromEntries(Object.entries(files).filter(([file]) => retained.has(file))) },
         frameRevisions, workspaceFileWrite: { workspaceId: ref.workspaceId, path: ref.path, hash: savedHash } };
 }

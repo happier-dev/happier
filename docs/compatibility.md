@@ -1,5 +1,14 @@
 # Compatibility and version skew
 
+## Checkout Design picture observations (unreleased 0.3)
+
+Checkout Design read and write receipts can carry asset index paths in the
+optional `repoSaveBasis.assetFiles` field. Studio uses these paths to carry
+forward picture hashes only when both the asset ID and checkout path agree.
+Current readers accept older receipts without the field. Earlier strict 0.3
+development readers require matching Studio and Design plugin builds. Checkout
+files and stored Artifact bodies retain their existing formats.
+
 ## Review handover readers (unreleased 0.3)
 
 Update Home and the App together before giving a Review or giving a Task that carries a Review.

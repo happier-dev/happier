@@ -3987,8 +3987,13 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     if (!repo) return;
     // A scene read omits unbound media. Keep known hashes for Undo, with the read taking precedence.
     const known = accepted ?? repo.basis;
-    const basis = current.repoSaveBasis.manifestHash === known.manifestHash
-      ? { ...current.repoSaveBasis, files: { ...known.files, ...current.repoSaveBasis.files } } : current.repoSaveBasis;
+    const incoming = current.repoSaveBasis;
+    const retained = incoming.manifestHash === known.manifestHash ? known.files
+      : Object.fromEntries(Object.entries(known.assetFiles ?? {}).flatMap(([id, file]) => {
+          const hash = known.files[file];
+          return incoming.assetFiles?.[id] === file && hash !== undefined ? [[file, hash]] : [];
+        }));
+    const basis = { ...incoming, files: { ...retained, ...incoming.files } };
     const discardingDraft = Boolean(repo.failure) && work !== committed;
     // A draft on Undo is local content. On Redo the step holds the superseded checkout instead.
     layerHistory.invalidate((entry, direction) => 'checkoutRefresh' in entry
