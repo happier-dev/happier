@@ -12375,6 +12375,43 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.job.recheck'
     | 'plugins.triage.tasks.job.removeLine'
     | 'plugins.triage.tasks.job.rename'
+    | 'plugins.triage.tasks.job.reuse'
+    | 'plugins.triage.tasks.job.reuseAgain'
+    | 'plugins.triage.tasks.job.reuseAlong'
+    | 'plugins.triage.tasks.job.reuseAtStart'
+    | 'plugins.triage.tasks.job.reuseDone'
+    | 'plugins.triage.tasks.job.reuseFailure'
+    | 'plugins.triage.tasks.job.reuseIssue.one'
+    | 'plugins.triage.tasks.job.reuseIssue.other'
+    | 'plugins.triage.tasks.job.reuseIssueStays.one'
+    | 'plugins.triage.tasks.job.reuseIssueStays.other'
+    | 'plugins.triage.tasks.job.reuseKeep'
+    | 'plugins.triage.tasks.job.reuseKept'
+    | 'plugins.triage.tasks.job.reuseLeftOut.one'
+    | 'plugins.triage.tasks.job.reuseLeftOut.other'
+    | 'plugins.triage.tasks.job.reuseLooked'
+    | 'plugins.triage.tasks.job.reuseNotNow'
+    | 'plugins.triage.tasks.job.reuseNumber'
+    | 'plugins.triage.tasks.job.reusePeople'
+    | 'plugins.triage.tasks.job.reusePeopleSee.one'
+    | 'plugins.triage.tasks.job.reusePeopleSee.other'
+    | 'plugins.triage.tasks.job.reusePrivacy'
+    | 'plugins.triage.tasks.job.reuseProject'
+    | 'plugins.triage.tasks.job.reuseProjectAny'
+    | 'plugins.triage.tasks.job.reuseStep'
+    | 'plugins.triage.tasks.job.reuseSub.one'
+    | 'plugins.triage.tasks.job.reuseSub.other'
+    | 'plugins.triage.tasks.job.reuseTasks.one'
+    | 'plugins.triage.tasks.job.reuseTasks.other'
+    | 'plugins.triage.tasks.job.reuseTested'
+    | 'plugins.triage.tasks.job.reuseTestedEach'
+    | 'plugins.triage.tasks.job.reuseTitle'
+    | 'plugins.triage.tasks.job.reuseWaits.one'
+    | 'plugins.triage.tasks.job.reuseWaits.other'
+    | 'plugins.triage.tasks.job.reuseWaitsNone'
+    | 'plugins.triage.tasks.job.reuseWaitsNothing'
+    | 'plugins.triage.tasks.job.reuseWho'
+    | 'plugins.triage.tasks.job.reuseWhoMany'
     | 'plugins.triage.tasks.job.seeAll'
     | 'plugins.triage.tasks.job.showAll'
     | 'plugins.triage.tasks.job.standsHere'
@@ -25284,6 +25321,43 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.job.recheck",
   "plugins.triage.tasks.job.removeLine",
   "plugins.triage.tasks.job.rename",
+  "plugins.triage.tasks.job.reuse",
+  "plugins.triage.tasks.job.reuseAgain",
+  "plugins.triage.tasks.job.reuseAlong",
+  "plugins.triage.tasks.job.reuseAtStart",
+  "plugins.triage.tasks.job.reuseDone",
+  "plugins.triage.tasks.job.reuseFailure",
+  "plugins.triage.tasks.job.reuseIssue.one",
+  "plugins.triage.tasks.job.reuseIssue.other",
+  "plugins.triage.tasks.job.reuseIssueStays.one",
+  "plugins.triage.tasks.job.reuseIssueStays.other",
+  "plugins.triage.tasks.job.reuseKeep",
+  "plugins.triage.tasks.job.reuseKept",
+  "plugins.triage.tasks.job.reuseLeftOut.one",
+  "plugins.triage.tasks.job.reuseLeftOut.other",
+  "plugins.triage.tasks.job.reuseLooked",
+  "plugins.triage.tasks.job.reuseNotNow",
+  "plugins.triage.tasks.job.reuseNumber",
+  "plugins.triage.tasks.job.reusePeople",
+  "plugins.triage.tasks.job.reusePeopleSee.one",
+  "plugins.triage.tasks.job.reusePeopleSee.other",
+  "plugins.triage.tasks.job.reusePrivacy",
+  "plugins.triage.tasks.job.reuseProject",
+  "plugins.triage.tasks.job.reuseProjectAny",
+  "plugins.triage.tasks.job.reuseStep",
+  "plugins.triage.tasks.job.reuseSub.one",
+  "plugins.triage.tasks.job.reuseSub.other",
+  "plugins.triage.tasks.job.reuseTasks.one",
+  "plugins.triage.tasks.job.reuseTasks.other",
+  "plugins.triage.tasks.job.reuseTested",
+  "plugins.triage.tasks.job.reuseTestedEach",
+  "plugins.triage.tasks.job.reuseTitle",
+  "plugins.triage.tasks.job.reuseWaits.one",
+  "plugins.triage.tasks.job.reuseWaits.other",
+  "plugins.triage.tasks.job.reuseWaitsNone",
+  "plugins.triage.tasks.job.reuseWaitsNothing",
+  "plugins.triage.tasks.job.reuseWho",
+  "plugins.triage.tasks.job.reuseWhoMany",
   "plugins.triage.tasks.job.seeAll",
   "plugins.triage.tasks.job.showAll",
   "plugins.triage.tasks.job.standsHere",

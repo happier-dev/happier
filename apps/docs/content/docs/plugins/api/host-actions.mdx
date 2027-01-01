@@ -28379,7 +28379,8 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 **Input guidance**
 
-- `fields` (json, required): Task fields
+- `fields` (json): Task fields
+- `plan` (json): Plan
 - `claim` (json): Claim
 - `sessionStep` (json): Session step
 - `useTask` (json): Use task
@@ -32404,7 +32405,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 **Create widget** — Read or author a reusable Account widget through the existing mode-aware Artifact owner.
 
-- Safety: `safe`; side effect: `write`.
+- Safety: `danger`; side effect: `write`.
 - Approval: `required` result; `blocking` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
@@ -32435,7 +32436,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 **Duplicate one of your widgets** — Read or author a reusable Account widget through the existing mode-aware Artifact owner.
 
-- Safety: `safe`; side effect: `write`.
+- Safety: `danger`; side effect: `write`.
 - Approval: `required` result; `blocking` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
