@@ -1870,6 +1870,7 @@ describe("registerRemoteMcpRoutes (integration)", () => {
             const address = await app.listen({ port: 0, host: "127.0.0.1" });
             daemon = connectSocket(address, { transports: ["websocket"], reconnection: false, autoConnect: false });
             const received: Array<ReturnType<typeof ExternalActionDaemonDispatchRequestSchema.parse>> = [];
+            let dropNextReply = false;
             const contributedId = "acme.design/actions/freeze";
             const createAction = WORKFLOW_DEFINITION_CREATE_ACTION_ID_V1;
             const storedWorkflow: { artifact: Awaited<ReturnType<WorkflowDefinitionArtifactOperations["read"]>> } = { artifact: null };
@@ -1893,6 +1894,10 @@ describe("registerRemoteMcpRoutes (integration)", () => {
             daemon.on(SOCKET_RPC_EVENTS.REQUEST, async (packet: SocketRpcRequestPayload, acknowledge: (response: unknown) => void) => {
                 const dispatch = ExternalActionDaemonDispatchRequestSchema.parse(packet.params);
                 received.push(dispatch);
+                if (dropNextReply) {
+                    daemon?.disconnect();
+                    return;
+                }
                 const definition = { id: contributedId };
                 const requestId = dispatch.envelope.requestId;
                 const execution = dispatch.actionId === createAction
@@ -2114,15 +2119,22 @@ describe("registerRemoteMcpRoutes (integration)", () => {
 
             const socket = [...io.sockets.sockets.values()][0]!;
             const disconnected = once(socket, "disconnect");
-            daemon.disconnect();
+            dropNextReply = true;
+            const unknown = await call(pat.token);
             await disconnected;
+            expect(received).toHaveLength(beforeRejected + 2);
+            expect.soft(unknown).toMatchObject({
+                isError: true, payload: { errorCode: "action_outcome_unknown",
+                    requestId: received.at(-1)?.envelope.requestId,
+                    diagnostic: { reason: "daemon_acknowledgement_lost" } },
+            });
             expect(await call(pat.token)).toMatchObject({
                 isError: true, payload: { errorCode: "machine_offline", details: { reason: "machine_offline" } },
             });
             expect(await call(foreignPat.token)).toMatchObject({
                 isError: true, payload: { errorCode: "target_not_local" },
             });
-            expect(received).toHaveLength(beforeRejected + 1);
+            expect(received).toHaveLength(beforeRejected + 2);
         } finally {
             daemon?.disconnect();
             await io.close();

@@ -683,6 +683,7 @@ async function executeRemoteMcpToolCall(params: Readonly<{
 
     if (result.kind === "submitted_unknown") {
         return formatMcpToolError("action_outcome_unknown", {
+            requestId: envelope.requestId,
             diagnostic: result.cause,
         });
     }
@@ -691,7 +692,7 @@ async function executeRemoteMcpToolCall(params: Readonly<{
             // Naming one of its own computers wouldn't help a limited connection with a list of the whole Account.
             const machineId = grant.targets.machines[0];
             const check = evaluateApiTokenGrantV1({ grant, actionId, surface: "mcp", ...(machineId ? { target: { kind: "machine", machineId } } : {}) });
-            if (!check.ok) return formatMcpToolError("credential_scope_denied", { reason: check.reason });
+            if (!check.ok) return formatMcpToolError("credential_scope_denied", { requestId: envelope.requestId, reason: check.reason });
         }
         let mappedCode: string = result.code;
         if (result.code === "target_unavailable") {
@@ -701,6 +702,7 @@ async function executeRemoteMcpToolCall(params: Readonly<{
             }
         }
         return formatMcpToolError(mappedCode, {
+            requestId: envelope.requestId,
             ...(mappedCode === "e2ee_machine_required" ? ownMachineRequired : {}),
             ...(mappedCode === "machine_offline" ? { message: "Bring one of your allowed computers online and try again." } : {}),
             ...(mappedCode === "target_required" && machineSelectable ? { retryWith: "machineId" } : {}),
@@ -715,6 +717,7 @@ async function executeRemoteMcpToolCall(params: Readonly<{
     }
     if (result.kind === "invalid_request") {
         return formatMcpToolError(result.errorCode, {
+            requestId: envelope.requestId,
             ...(result.failureCause ? { failureCause: result.failureCause } : {}),
         });
     }
