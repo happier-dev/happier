@@ -8,6 +8,7 @@ import {
     defineProtocolObject,
     defineProtocolString,
     defineProtocolUnion,
+    pluginJsonValuesEqual,
     ProtocolLaunchProfileIdV2Schema,
 } from '@happier-dev/plugin-sdk/protocol';
 import {
@@ -420,6 +421,8 @@ export const TriageActionsCatalogValueV1Schema = defineProtocolObject({
     v: defineProtocolLiteral(1),
     actions: TriageActionRecordsV1Schema,
     taskDefaults: TriageTaskTextDefaultsV1Schema.optional(),
+    /** Fix was stored only because another action was saved: its button still starts at once. */
+    shippedFix: defineProtocolLiteral(true).optional(),
 }, { policy: 'closed' });
 
 const storedTriageActions = createProtocolStoredReadSchema(TriageActionsCatalogValueV1Schema);
@@ -1147,6 +1150,7 @@ type TriageStoredActionsReadV1 = Readonly<{
     /** Exactly the stored rows, before any default is appended. */
     stored: readonly TriageActionV1[];
     taskDefaults?: TriageTaskTextDefaultsV1;
+    shippedFix?: true;
 }>;
 
 /** The stored rows completed with the defaults they lack, each carrying its availability. */
@@ -1160,7 +1164,7 @@ function completeTriageActionsV1(
         ...(read.taskDefaults === undefined ? {} : { taskDefaults: read.taskDefaults }),
         actions: withTriageActionAvailabilityV1(
         appendMissingTriageDefaultActionsV1(read.stored, contributed), contributed) },
-        ...(read.kind === 'parsed' && !read.stored.some(action => action.actionId === TRIAGE_DEFAULT_FIX_ACTION_ID_V1)
+        ...(read.kind === 'parsed' && (read.shippedFix || !read.stored.some(action => action.actionId === TRIAGE_DEFAULT_FIX_ACTION_ID_V1))
             ? { shippedFix: true as const } : {}) };
 }
 
@@ -1230,7 +1234,8 @@ function parseStoredTriageActionsV1(
         actions.push(stored.savedDefaults ? { ...parsed.value, savedDefaults: stored.savedDefaults } : parsed.value);
     }
     return { kind: 'parsed', stored: actions,
-        ...(candidate.taskDefaults === undefined ? {} : { taskDefaults: candidate.taskDefaults }) };
+        ...(candidate.taskDefaults === undefined ? {} : { taskDefaults: candidate.taskDefaults }),
+        ...(candidate.shippedFix ? { shippedFix: true as const } : {}) };
 }
 
 /**
@@ -1239,9 +1244,10 @@ function parseStoredTriageActionsV1(
  * The value is rebuilt member by member rather than passed through, so nothing
  * the validator did not admit can ride into durable Account state.
  */
-function toStoredValue(value: TriageActionsCatalogV1): JsonValue {
+function toStoredValue(value: TriageActionsCatalogV1, shippedFix: boolean): JsonValue {
     return {
         v: 1,
+        ...(shippedFix ? { shippedFix: true } : {}),
         ...(value.taskDefaults === undefined ? {} : { taskDefaults: value.taskDefaults }),
         actions: value.actions.map((action): JsonValue => {
             // Persist the reference, not a frozen copy of this build's seed.
@@ -1436,8 +1442,16 @@ export async function mutateTriageAction(
     const storedIds = new Set(stored.stored.map(action => action.actionId));
     const touched = (actionId: string): boolean => command.kind === 'reorder'
         || ((command.kind === 'update' || command.kind === 'delete') && command.actionId === actionId);
+    // Fix stays the shipped one until the person saves Fix itself; only switching it off or on says nothing about its start.
+    const readFix = (actions: readonly TriageActionV1[]) => actions.find(action => action.actionId === TRIAGE_DEFAULT_FIX_ACTION_ID_V1);
+    const fixBefore = readFix(read.value.actions);
+    const fixAfter = readFix(applied.value.actions);
+    const shippedFix = (read.kind === 'absent' || read.shippedFix === true)
+        && (command.kind !== 'update' || command.actionId !== TRIAGE_DEFAULT_FIX_ACTION_ID_V1
+            || (fixBefore !== undefined && fixAfter !== undefined && fixAfter.enabled !== fixBefore.enabled
+                && pluginJsonValuesEqual({ ...fixAfter, enabled: fixBefore.enabled }, fixBefore)));
     const value = toStoredValue({ ...applied.value, actions: applied.value.actions.filter(action => !contributedIds.has(action.actionId)
-        || storedIds.has(action.actionId) || touched(action.actionId)) });
+        || storedIds.has(action.actionId) || touched(action.actionId)) }, shippedFix);
     if (utf8ByteLength(JSON.stringify(value)) > MAX_TRIAGE_ACTIONS_SERIALIZED_UTF8_BYTES_V1) {
         return { status: 'rejected', reason: 'valueTooLarge' };
     }

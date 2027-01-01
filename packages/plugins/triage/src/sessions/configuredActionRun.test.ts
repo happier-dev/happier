@@ -210,12 +210,34 @@ describe('configured action execution through the shared Session owner', () => {
         };
         expect(await readButtonMode()).toBe('start');
 
+        // Saving, ordering or adding another action, or switching Fix off and on, says nothing about how Fix starts.
+        const save = async (command: (expectedRevision: string) => Parameters<typeof mutateTriageAction>[1]) =>
+            expect(await mutateTriageAction({ catalog, mintActionId: () => 'unused' }, command(kv.revision(TRIAGE_ACTIONS_ACCOUNT_KV_KEY_V1))))
+                .toMatchObject({ status: 'applied' });
+        const ask = TRIAGE_DEFAULT_ACTIONS_V1.find(action => action.actionId === 'ask')!;
+        await save(expectedRevision => ({ kind: 'update', expectedRevision, ...ask, enabled: false }));
+        expect(await readButtonMode()).toBe('start');
+        await save(expectedRevision => ({ kind: 'reorder', expectedRevision, actionIds: TRIAGE_DEFAULT_ACTIONS_V1.map(action => action.actionId).reverse() }));
+        expect(await readButtonMode()).toBe('start');
+        // As the actions editor saves it: the shipped instruction belongs to the owner.
+        const saved = { ...fix, target: { kind: 'agent', promptInvocationId: null, delivery: 'compose' } } as const;
+        await save(expectedRevision => ({ kind: 'update', expectedRevision, ...saved, enabled: false }));
+        await save(expectedRevision => ({ kind: 'update', expectedRevision, ...saved, enabled: true }));
+        expect(await readButtonMode()).toBe('start');
+
         expect(await mutateTriageAction({ catalog, mintActionId: () => 'unused' }, {
             kind: 'update', expectedRevision: kv.revision(TRIAGE_ACTIONS_ACCOUNT_KV_KEY_V1),
             actionId: fix.actionId, label: fix.label, enabled: fix.enabled, appliesTo: fix.appliesTo,
             profileId: fix.profileId, workspaceMode: fix.workspaceMode,
             target: { kind: 'agent', promptInvocationId: null, delivery: 'compose' },
         })).toMatchObject({ status: 'applied' });
+        expect(await readButtonMode()).toBe('review');
+
+        // Changed and switched in one save is still the person's own Fix.
+        await save(expectedRevision => ({ kind: 'reset', expectedRevision }));
+        expect(await readButtonMode()).toBe('start');
+        await save(expectedRevision => ({ kind: 'update', expectedRevision, ...saved, label: 'Repair', enabled: false }));
+        await save(expectedRevision => ({ kind: 'update', expectedRevision, ...saved, label: 'Repair', enabled: true }));
         expect(await readButtonMode()).toBe('review');
     });
 

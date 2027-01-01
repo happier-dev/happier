@@ -186,7 +186,7 @@ describe('the Triage action record', () => {
 
         expect(removed.status).toBe('applied');
         const expected = [ASK, FIX, REVIEW, { ...EXPLAIN, enabled: false }, INVESTIGATE, ...DECLARED];
-        expect(testkit.read(TRIAGE_ACTIONS_ACCOUNT_KV_KEY_V1)).toEqual(storedFrom(seedReferences(expected)));
+        expect(testkit.read(TRIAGE_ACTIONS_ACCOUNT_KV_KEY_V1)).toEqual({ ...storedFrom(seedReferences(expected)), shippedFix: true });
         expect((await readTriageActions({ catalog })).value.actions).toEqual(expected);
     });
 
@@ -291,9 +291,9 @@ describe('the Triage action record', () => {
             label: 'Discuss',
         });
         expect(updated.status).toBe('applied');
-        expect(testkit.read(TRIAGE_ACTIONS_ACCOUNT_KV_KEY_V1)).toEqual(storedFrom(seedReferences([
+        expect(testkit.read(TRIAGE_ACTIONS_ACCOUNT_KV_KEY_V1)).toEqual({ ...storedFrom(seedReferences([
             { ...ASK, label: 'Discuss' }, FIX, REVIEW, EXPLAIN, INVESTIGATE, ...DECLARED,
-        ])));
+        ])), shippedFix: true });
     });
 
     it('refuses incoherent subjects and formal-review materialization at the one writer', async () => {

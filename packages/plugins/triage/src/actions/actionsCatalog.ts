@@ -113,7 +113,7 @@ export async function readTriageActionsForSurface(
         availability: read.kind === 'unreadable' ? 'unavailable' : read.kind,
         actions: projectActions(read.value.actions),
         ...(read.value.taskDefaults === undefined ? {} : { taskDefaults: read.value.taskDefaults }),
-        ...(input.button && read.shippedFix ? { shippedFix: true as const } : {}),
+        ...(read.shippedFix ? { shippedFix: true as const } : {}),
         // Carried to the caller unread. It is what makes the NEXT write a
         // statement about the catalogue this reader is looking at, rather than
         // about whatever the record held a moment before that write.
