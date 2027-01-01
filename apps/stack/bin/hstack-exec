@@ -745,6 +745,9 @@ serve() { # checkout-id folder size places needs command...
   # The one of macOS also ends with 1, without a word, when a file is already there.
   words=$($link "$installed/files/." "$run/" 2>&1) || [ -z "$words" ] || { printf '%s\n' "$words" >&2; exit 1; }
   link_modules "$installed/node_modules" "$run/node_modules" @happier-dev .prisma .bin .modules.yaml
+  # 39 of its 55 MB are types, which the generator removes before it writes them anew.
+  types=node_modules/.prisma/client/index.d.ts
+  [ ! -e "$installed/$types" ] || { chmod a-w "$installed/$types"; ln -f "$installed/$types" "$run/$types"; }
   ln -s "$installed" "$run/node_modules/.installed"
   # The database clients are looked for beside this one, so it needs a folder here. Nobody writes into its files.
   if [ -d "$installed/node_modules/@prisma/client" ]; then

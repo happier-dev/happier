@@ -1611,16 +1611,17 @@ test('runs share the large database clients, and making one anew reaches no othe
   const { run, write } = checkout(t);
   write('.gitignore', 'node_modules\napps/server/generated/\n');
   write('package.json', JSON.stringify({ name: 'root', private: true, scripts: {
-    postinstall: 'mkdir -p apps/server/generated; cd apps/server/generated; for one in index.js query_compiler.js; do head -c 1100000 /dev/zero >$one; done' } }));
+    postinstall: 'mkdir -p apps/server/generated; cd apps/server/generated; for one in index.js query_compiler.js; do head -c 1100000 /dev/zero >$one; done; cd ../../..; mkdir -p node_modules/.prisma/client; echo types >node_modules/.prisma/client/index.d.ts' } }));
   write('probe.test.mjs', `import { rmSync, statSync, writeFileSync } from 'node:fs';
     const at = name => { const { ino, mode, size } = statSync('apps/server/generated/' + name); return [ino, mode & 0o222, size]; };
-    console.log(JSON.stringify([at('index.js'), at('query_compiler.js')]));
+    console.log(JSON.stringify([at('index.js'), at('query_compiler.js'), at('../../../node_modules/.prisma/client/index.d.ts')]));
     writeFileSync('apps/server/generated/query_compiler.js', 'mine'); rmSync('apps/server/generated/index.js'); writeFileSync('apps/server/generated/index.js', 'mine');`);
   const probe = () => { const { status, stdout, stderr } = run('--target=w', '--', 'node', 'probe.test.mjs'); assert.equal(status, 0, stderr); return JSON.parse(stdout); };
-  const [client, engine] = probe();
+  const [client, engine, types] = probe();
   assert.deepEqual([client.slice(1), engine.slice(2)], [[0, 1_100_000], [1_100_000]]);
   const again = probe();
   assert.deepEqual(again[0], client, 'the same file');
+  assert.deepEqual(again[2], [types[0], 0, 6], 'the types too');
   assert.equal(again[1][2], 1_100_000);
 });
 
