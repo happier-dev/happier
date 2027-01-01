@@ -5294,8 +5294,10 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       const signal = execution.signal ?? claim.signal ?? new AbortController().signal;
       let selected: Extract<ReturnType<typeof MachinePoolResolveResultV1Schema.parse>, { kind: 'resolved' }> | undefined;
       if (!launch && stepPlacement && poolPlacement) {
+        const startSurface = accepted.origin?.actionPolicy?.surface;
         const automatic = execution.invocation.previousAttemptRecordId === undefined
-          && (execution.item !== undefined || execution.iteration !== undefined || currentRun.origin.kind === 'automation');
+          && (execution.item !== undefined || execution.iteration !== undefined || currentRun.origin.kind === 'automation'
+            || accepted.startedBy !== 'user' || startSurface === 'mcp' || startSurface === 'api' || principal.kind === 'api');
         if (!automatic) selected = await selectPressedPoolMachine(stepPlacement.poolId, requestId, signal);
         else {
           let wait = execution.invocation.poolCapacityWait;

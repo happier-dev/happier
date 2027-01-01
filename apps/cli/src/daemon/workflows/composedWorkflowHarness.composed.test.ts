@@ -1348,6 +1348,107 @@ it.each([
   }]);
 });
 
+it.each(['ui', 'rpc', 'mcp', 'api'] as const)('uses the admitted %s starter for both fresh Sessions from a direct pooled Workflow', async surface => {
+  const directory = await projectDirectory();
+  const runId = randomUUID();
+  const poolId = randomUUID();
+  const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: { agentTarget, connectedServices: null },
+    blocks: ['first', 'later'].map(id => step(id, { inputMode: 'none', execution: { conversation: { kind: 'fresh' } },
+      document: { text: '', references: [], attachments: [] } })),
+  };
+  const definitionId = randomUUID();
+  const revision = { headerVersion: 1, bodyVersion: 1 };
+  const storage = createWorkflowRunStorageTestkit({ runId, accountId, machineId, origin: { kind: 'direct' } });
+  const definitions = { get: async () => ({ definitionId, revision, definition, metadata: { title: 'Pooled Workflow' } }) };
+  const stores = new Map([[runId, storage]]);
+  const owner = createWorkflowRunActionOwner({
+    resolveAccountId: async () => accountId, definitions,
+    storage: { execute: (operation, options) => {
+      const target = stores.get(operation.runId);
+      if (!target) throw new Error(`Unexpected Run ${operation.runId}`);
+      return target.execute(operation, options);
+    } },
+    resolveEncryption: async () => ({ kind: 'available', witness: currentness }),
+    resolveMaterializationContext: async () => ({ effects: { resolveTargetAvailability: async () => true } }),
+    prepareWorkspace: async () => ({ ok: true, workspaceTarget: { project: { machineId, directory, checkoutRootPath: directory } } }),
+  });
+  const actions = createWorkflowActionExecutor({ isWorkflowFeatureEnabled: async () => true, definitions, runs: owner });
+  await expect(actions({ actionId: WORKFLOW_RUN_START_ACTION_ID_V1,
+    input: { runId, source: { kind: 'saved', definitionId, revision },
+      newSessionPlacement: { kind: 'pool', homeId: 'stable-home', poolId } },
+    context: { surface, authority: surface === 'ui' ? 'present_user' : 'account_automation',
+      callerPermissionMode: 'safe-yolo', serverId: 'stable-home',
+      actionCaller: surface === 'rpc' ? { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 } : { kind: 'host' },
+      externalActionTarget: { kind: 'machine', machineId, project: { machineId, directory } },
+    } })).resolves.toMatchObject({ admission: 'created' });
+
+  const events: string[] = [];
+  let room = false;
+  const placement = { kind: 'resolved', poolId, machineId, priorityTier: 0 };
+  vi.mocked(axios.post).mockImplementation(async (url, body) => {
+    if (String(url).endsWith('/v1/machines/pools/resolve')) {
+      events.push('press');
+      return { status: 200, data: placement };
+    }
+    if (!String(url).endsWith('/v1/machines/pools/workflow-placement')) return await writeSessionReadiness(String(url), body);
+    if (body.operation === 'select') {
+      events.push('select');
+      const result = room ? placement : { kind: 'waiting_for_capacity', poolId, blockers: [{ machineId, reason: 'machine_busy' }] };
+      return { status: 200, data: { kind: 'selected', results: [result] } };
+    }
+    expect(body).toMatchObject({ operation: 'wait', poolId, blockers: [{ machineId, reason: 'machine_busy' }] });
+    events.push('room');
+    room = true;
+    return { status: 200, data: { kind: 'changed' } };
+  });
+  const run = async (targetRunId: string, targetStorage: typeof storage) => {
+    const sessionStartup: WorkflowSessionStartup = async () => {
+      events.push('start');
+      room = false;
+      const id = randomUUID();
+      freshSessionRecords.set(id, createSessionRecordFixture({ id, active: true, machineId, encryptionMode: 'plain',
+        metadata: JSON.stringify({ machineId, path: directory, claudeSessionId: id }),
+        origin: { kind: 'run_step', runId: targetRunId }, workDepth: 1 }));
+      return { sessionId: id };
+    };
+    const coordinate = workflowDaemonProcess({ directory, storage: targetStorage, sessionInput: sessionInputBoundary(), sessionStartup });
+    await expect(coordinate({ runId: targetRunId, attempt: 0, expectedRevision: targetStorage.run().revision,
+      accountCurrentness: currentness, acceptedEnvelope: targetStorage.acceptedEnvelope()! })).resolves.toMatchObject({ state: 'succeeded' });
+  };
+  const personPlacement = ['press', 'start', 'press', 'start'];
+  await run(runId, storage);
+  expect(events).toEqual(surface === 'ui' ? personPlacement
+    : ['select', 'room', 'select', 'start', 'select', 'room', 'select', 'start']);
+
+  if (surface === 'mcp') {
+    const replayId = randomUUID();
+    const replayStorage = createWorkflowRunStorageTestkit({ runId: replayId, accountId, machineId, origin: { kind: 'direct' } });
+    stores.set(replayId, replayStorage);
+    const prepared = prepareWorkflowRunStartV1({ definition, replay: { runId } });
+    const target = { kind: 'machine' as const, machineId, project: { machineId, directory } };
+    // Supply the authenticated Home boundary used when the person presses Run again.
+    const replayAuthorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-admitted-replay', binding: {
+      serverIdentityId: 'stable-home', accountId, custodianAccountId: accountId, authentication: { kind: 'account', tokenEpoch: 0 },
+      machineId, installationId: 'workflow-installation', actionId: WORKFLOW_RUN_START_ACTION_ID_V1,
+      requestId: 'person-run-again', requestEnvelopeDigest: 'a'.repeat(43), target,
+    } });
+    await expect(actions({ actionId: WORKFLOW_RUN_START_ACTION_ID_V1,
+      input: { runId: replayId, source: prepared.source },
+      context: { surface: 'ui', authority: 'present_user', callerPermissionMode: 'safe-yolo', serverId: 'stable-home',
+        actionCaller: { kind: 'host' }, externalActionTarget: target,
+        externalActionExecutionAuthorization: { ...replayAuthorization, requesterAccountProjection: {
+          accountId, serverId: 'stable-home', accountEncryptionMode: 'plain',
+          projectAccountRowCipher: createProjectAccountRowCipherV1({ mode: 'plain', material: null, randomBytes }),
+          isCurrent: async () => true, readArtifact: async () => null,
+        } },
+      } })).resolves.toMatchObject({ admission: 'created' });
+    events.length = 0;
+    await run(replayId, replayStorage);
+    expect(events).toEqual(personPlacement);
+  }
+});
+
+
 it.each(['Try again', 'automatic retry'] as const)('starts exactly one Session on the receiver after %s', async retryMode => {
   const directory = await projectDirectory();
   const runId = randomUUID();
@@ -1938,7 +2039,8 @@ async function startWorkflowWithSelectedFreshSession(input: Readonly<{
     } } };
   });
   vi.mocked(axios.post).mockImplementation(async (url, body, options) => {
-    if (!String(url).endsWith('/v1/machines/pools/resolve')) return await writeSessionReadiness(String(url), body);
+    const automatic = String(url).endsWith('/v1/machines/pools/workflow-placement');
+    if (!automatic && !String(url).endsWith('/v1/machines/pools/resolve')) return await writeSessionReadiness(String(url), body);
     poolRequests.push(body);
     expect(options?.headers?.Authorization).toBe(`Bearer ${credentials.token}`);
     // The worker has higher priority than the lead. Home intersects the
@@ -1948,7 +2050,7 @@ async function startWorkflowWithSelectedFreshSession(input: Readonly<{
     const result = selected
       ? { kind: 'resolved', poolId, machineId: selected, priorityTier: selected === receiver ? 0 : 1 }
       : { kind: 'unavailable', poolId, reason: 'no_available_machine' };
-    return { status: 200, data: result };
+    return { status: 200, data: automatic ? { kind: 'selected', results: [result] } : result };
   });
   const prepareTarget = vi.fn(async () => ({ ok: true as const, preparedTarget: { ok: true as const, directory,
     directoryKind: 'path' as const, directoryCreationRequired: false, checkout: null } }));
@@ -2051,11 +2153,13 @@ it.each([
   expectFreshSessionPlacementRefusal(refused, code);
 });
 
-it.each(['agent', 'api'] as const)('constrains automatic fresh Session placement to Machines admitted for the %s requester', async principal => {
+it.each(['agent', 'api'] as const)('constrains fresh Session placement to Machines admitted for the %s requester', async principal => {
   const lead = 'shared-lead';
   const started = await startWorkflowWithSelectedFreshSession({ mode: 'plain', placement: 'pool', lead, leadOwner: accountId, principal });
   const allowedMachineIds = principal === 'agent' ? [lead, 'agent-approved-alternate'] : [lead];
-  expect(started.poolRequests).toEqual([expect.objectContaining({ purpose: 'workflow', poolId: started.poolId })]);
+  expect(started.poolRequests).toEqual([expect.objectContaining({
+    poolId: started.poolId, ...(principal === 'api' ? { operation: 'select' } : { purpose: 'workflow' }),
+  })]);
   expect(started.poolRequests[0]).toHaveProperty('allowedMachineIds', expect.arrayContaining(allowedMachineIds));
   expect(started.poolRequests[0]).toHaveProperty('allowedMachineIds.length', allowedMachineIds.length);
   expect(started.outcome).toMatchObject({ state: 'succeeded' });
