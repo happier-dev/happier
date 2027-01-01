@@ -270,16 +270,15 @@ export type ConnectedAccountIndexRowViewProps = ConnectedAccountIndexEntry & Rea
     serviceFact?: string | null;
 }>;
 
-/** One explanation and one available next step, shared by account rows and cards. */
+/** A wide row's explanation and its one next step, beside the account. */
 export const ConnectedAccountSignInRecovery = React.memo(function ConnectedAccountSignInRecovery(props: Readonly<{
     testID: string;
     signedOut: NonNullable<ConnectedAccountIndexEntry['signedOut']>;
     onOpen: () => void;
-    compact?: boolean;
     prominence?: 'primary' | 'secondary';
 }>) {
     return (
-        <View pointerEvents="box-none" style={[styles.fix, props.compact ? styles.fixCompact : null]}>
+        <View pointerEvents="box-none" style={styles.fix}>
             <ConnectedAccountSignInReason testID={props.testID} reason={props.signedOut.reason} />
             <ConnectedAccountSignInAction testID={props.testID} signedOut={props.signedOut}
                 onOpen={props.onOpen} prominence={props.prominence} />
@@ -352,9 +351,11 @@ export const ConnectedAccountIndexRowView = React.memo(function ConnectedAccount
             <ConnectedAccountIndexUsageBlock testID={props.testID} usage={facts.usage} align="end" />
         </View>
     );
+    // A phone's row keeps only the button beside the account and says why under it: the reason would take the name's room.
+    const reasonBelow = props.compact && props.signedOut ? props.signedOut.reason : null;
+    const SignInFix = props.compact ? ConnectedAccountSignInAction : ConnectedAccountSignInRecovery;
     const trailing = props.signedOut ? (
-        <ConnectedAccountSignInRecovery testID={props.testID} signedOut={props.signedOut}
-            onOpen={props.onOpen} compact={props.compact} prominence={props.fixProminence} />
+        <SignInFix testID={props.testID} signedOut={props.signedOut} onOpen={props.onOpen} prominence={props.fixProminence} />
     ) : usage;
     const staleOrFailed = facts.staleSince !== null || (facts.usage.kind === 'meters' && Boolean(facts.usage.error));
     return (
@@ -370,7 +371,8 @@ export const ConnectedAccountIndexRowView = React.memo(function ConnectedAccount
             keepChevronWithRightElement={!props.signedOut}
             showChevron={!props.signedOut}
             accessoryLayout="adaptive"
-            bottomElement={staleOrFailed ? <ConnectedAccountUsageFreshnessLine testID={props.testID} facts={facts} now={props.now} /> : undefined}
+            bottomElement={reasonBelow !== null ? <ConnectedAccountSignInReason testID={props.testID} reason={reasonBelow} />
+                : staleOrFailed ? <ConnectedAccountUsageFreshnessLine testID={props.testID} facts={facts} now={props.now} /> : undefined}
             bottomElementInset="text"
             showDivider={props.showDivider}
             onPress={props.onOpen}
@@ -562,10 +564,6 @@ const styles = StyleSheet.create((theme) => ({
         alignItems: 'center',
         gap: theme.space.s8,
         minHeight: 30,
-    },
-    fixCompact: {
-        flexDirection: 'column',
-        alignItems: 'flex-start',
     },
     usageLine: {
         flexDirection: 'row',

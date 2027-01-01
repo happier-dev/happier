@@ -101,6 +101,19 @@ describe('Connected account sign-in recovery', () => {
         });
     }
 
+    it('keeps a long sign-out reason out of the control beside the account on a phone', async () => {
+        const screen = await renderScreen(<ConnectedAccountIndexRowView
+            testID="account" title="Claude subscription" identityLabel={null} roles={[]}
+            signedOut={{ reason: 'Signed out · sign-in no longer accepted', action: 'Sign in again', onSignInAgain: vi.fn() }}
+            legacyServiceId={null} accountId="work" star={null} onOpen={vi.fn()} facts={facts} now={0} compact
+        />);
+        const row = screen.root.findAll((node) => Boolean(node.props.rightElement))[0]!;
+        const beside = await renderScreen(<>{row.props.rightElement}</>);
+        expect(beside.findHostByTestId('account:sign-in-again')).not.toBeNull();
+        expect(beside.getTextContent()).not.toContain('no longer accepted');
+        expect(screen.getTextContent()).toContain('Signed out · sign-in no longer accepted');
+    });
+
     it('opens the account explanation when sign-in cannot run, instead of a disabled sign-in', async () => {
         const open = vi.fn();
         const screen = await renderScreen(<ConnectedAccountIndexRowView
