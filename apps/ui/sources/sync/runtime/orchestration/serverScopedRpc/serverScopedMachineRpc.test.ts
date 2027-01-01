@@ -410,7 +410,6 @@ describe('machineRpcWithServerScope', () => {
         });
         const onIssued = vi.fn(() => {
             expect(activeEncryption.encodeRpcPayload).toHaveBeenCalledTimes(1);
-            expect(timeout).toHaveBeenCalledWith(5_000);
             expect(activeEmitWithAck).not.toHaveBeenCalled();
         });
 
@@ -424,6 +423,7 @@ describe('machineRpcWithServerScope', () => {
         })).resolves.toEqual({ decoded: 'active' });
 
         expect(onIssued).toHaveBeenCalledTimes(1);
+        expect(timeout).toHaveBeenCalledWith(5_000);
         expect(activeEmitWithAck).toHaveBeenCalledTimes(1);
         expect(createEphemeralSocketSpy).not.toHaveBeenCalled();
     });
