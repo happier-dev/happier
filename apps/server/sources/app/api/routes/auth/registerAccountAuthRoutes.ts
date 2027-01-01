@@ -94,15 +94,12 @@ export function registerAccountAuthRoutes(app: Fastify): void {
             message: z.string().check(z.minLength(1)),
         }),
     ]);
-    const authorizedV2Shape = {
+    const authorizedV2Schema = z.strictObject({
         state: z.literal('authorized'),
+        homeAccountId: z.string().check(z.minLength(1)),
         tokenEncrypted: z.string(),
         response: z.string(),
-    } as const;
-    const authorizedV2Schema = z.union([
-        z.strictObject(authorizedV2Shape),
-        z.strictObject({ ...authorizedV2Shape, homeAccountId: z.string().check(z.minLength(1)) }),
-    ]);
+    });
 
     const handleCommonRequest = async (
         request: AccountAuthRequestInput,

@@ -321,6 +321,7 @@ describe('Home QR v2 invite strict rejection', () => {
       forwardWirePayload(` ${metadata}`),
       forwardWirePayload(metadata.replace('[null]', '["https://home.example"]')),
       Buffer.from(JSON.stringify(INVITE_FORWARD)).toString('base64url'),
+      forwardWirePayload(metadata, Buffer.concat([Buffer.of(1), Buffer.alloc(64, 7)])),
       ...[Buffer.of(3), Buffer.of(1), Buffer.alloc(31, 7), Buffer.alloc(33, 7)]
         .map((prefix) => Buffer.concat([prefix, Buffer.from(metadata)]).toString('base64url')),
     ];

@@ -46,7 +46,6 @@ export class TeamCredentialDirectMaterialOperationError extends Error {
 /** The recipient's own Account material, read on the recipient's device only. */
 export type TeamCredentialDirectMaterialRecipientEncryption =
   | Readonly<{ mode: 'plain' }>
-  | Readonly<{ mode: 'e2ee'; secretKeyOrSeed: Uint8Array }>
   | Readonly<{ mode: 'e2ee'; other: Readonly<{ recipient: XWingDraft11Recipient; kem: XWingDraft11Kem }> }>
   | Readonly<{ mode: 'e2ee_unavailable' }>;
 
@@ -84,10 +83,7 @@ export type TeamCredentialDirectMaterialOpener<TOptions extends object = Record<
  */
 export function createTeamCredentialDirectMaterialClient<TOptions extends object = Record<never, never>>(dependencies: Readonly<{
   fetchCurrent(input: TeamCredentialDirectMaterialOpenInput<TOptions>): Promise<TeamCredentialDirectMaterialCurrentRead>;
-  readRecipientEncryptionMaterial(
-    signal?: AbortSignal,
-    format?: TeamCredentialDirectMaterialStoredV1['t'],
-  ): Promise<TeamCredentialDirectMaterialRecipientEncryption>;
+  readRecipientEncryptionMaterial(signal?: AbortSignal): Promise<TeamCredentialDirectMaterialRecipientEncryption>;
 }>): TeamCredentialDirectMaterialOpener<TOptions> {
   return Object.freeze({
     async open(input: TeamCredentialDirectMaterialOpenInput<TOptions>): Promise<TeamCredentialDirectMaterialOpenResult> {
@@ -102,7 +98,7 @@ export function createTeamCredentialDirectMaterialClient<TOptions extends object
       ) {
         return { ok: false, reason: 'source_changed' };
       }
-      const recipient = await dependencies.readRecipientEncryptionMaterial(input.signal, current.stored.t);
+      const recipient = await dependencies.readRecipientEncryptionMaterial(input.signal);
       const other = 'other' in recipient ? recipient.other : undefined;
       let payload;
       try {
@@ -114,7 +110,6 @@ export function createTeamCredentialDirectMaterialClient<TOptions extends object
           stored: current.stored,
           recipientMode: recipient.mode,
           expected: current.expected,
-          ...('secretKeyOrSeed' in recipient ? { recipientSecretKeyOrSeed: recipient.secretKeyOrSeed } : {}),
           ...(other ? { other } : {}),
         });
       } finally {

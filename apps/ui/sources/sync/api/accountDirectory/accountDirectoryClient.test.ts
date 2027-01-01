@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { enrollAccountFromRecoverySecretV1, type AccountPqEnrollmentV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { ENCRYPTED_DATA_KEY_OTHER_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { ENCRYPTED_DATA_KEY_OTHER_TAG, XWING_BOX_V1_OVERHEAD_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { PrivateLabelStoredV1Schema, projectPrivateLabelForRecipientV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
 import { ACCOUNT_DIRECTORY_PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
@@ -447,7 +447,11 @@ describe('account directory client', () => {
     });
 
     it('redeems against the selected runtime origin while retaining canonical Home identity', async () => {
-        endpointFetchMock.mockResolvedValue(json({ v: 1, homeServerIdentityId: 'srv_home1', sealedHomeTokenBase64Url: 'A'.repeat(43), issuedAtMs: 1, expiresAtMs: 120001 }));
+        endpointFetchMock.mockResolvedValue(json({
+            v: 1, homeServerIdentityId: 'srv_home1', homeAccountId: 'home-account',
+            sealedHomeTokenBase64Url: encodeBase64(new Uint8Array(XWING_BOX_V1_OVERHEAD_BYTES + 10).fill(ENCRYPTED_DATA_KEY_OTHER_TAG), 'base64url'),
+            issuedAtMs: 1, expiresAtMs: 120001,
+        }));
         const { redeemHomeLoginAssertion } = await import('./accountDirectoryClient');
         const { resolveHomeEnrollmentTransport } = await import('@/auth/enrollment/homeEnrollmentTransport');
         const resolved = await resolveHomeEnrollmentTransport({

@@ -73,6 +73,7 @@ import {
     upsertTeamCredentialRecipientMaterialInTx,
     withdrawTeamCredentialRecipientMaterialInTx,
 } from "./recipientMaterial";
+import { readTeamCredentialRecipientBindingsInTx } from "./recipientMaterialCurrentness";
 import { readTeamCredentialActivityInTx } from "./resourceActivity";
 import { projectTeamCredentialResourceDisplayNameForRecipient } from "./privateLabels";
 import { readTeamCredentialCatalogInTx } from './resourceRead';
@@ -82,9 +83,8 @@ import { setTeamCredentialAudienceInTx } from './resourceAudience';
 import { writeSessionTeamCredentialBindingsInTx } from './sessionBinding';
 
 
-function createE2eeAccountMaterial(
-    signing = tweetnacl.sign.keyPair(),
-) {
+function createE2eeAccountMaterial() {
+    const signing = tweetnacl.sign.keyPair();
     const content = tweetnacl.box.keyPair();
     const contentPublicKeySig = signAccountContentKeyBindingV1({
         accountSigningSecretKey: signing.secretKey,
@@ -388,23 +388,19 @@ describe("Team credential recipient material", () => {
                 v: 1, mode: "restricted", accepted: [{ kind: "home_method", methodId: "key_challenge" }],
             } } });
             // Key-challenge sign-in qualifies only an encrypted Account holding its signing key.
-            const e2eeMaterial = createE2eeAccountMaterial();
-            await db.account.update({ where: { id: fixture.recipient.id }, data: {
-                encryptionMode: "e2ee",
-                publicKey: Buffer.from(e2eeMaterial.signing.publicKey).toString("hex"),
-                contentPublicKey: Buffer.from(e2eeMaterial.contentPublicKey),
-                contentPublicKeySig: Buffer.from(e2eeMaterial.contentPublicKeySig),
-            } });
-            const encryptedStored = createTeamCredentialDirectMaterialStoredV1({
-                payload: fixture.payload, recipientMode: "e2ee",
-                recipientContentPublicKey: e2eeMaterial.contentPublicKey,
-                randomBytes: length => new Uint8Array(length).fill(17),
+            const { currentRecipient } = await createRotatedE2eeAccount({ seed: 63, existingAccountId: fixture.recipient.id });
+            const account = await db.account.findUniqueOrThrow({ where: { id: fixture.recipient.id } });
+            const binding = (await inTx(tx => readTeamCredentialRecipientBindingsInTx(tx, [account]))).get(account.id);
+            if (!binding) throw new Error("Expected the recipient's current key");
+            const encryptedStored = createTeamCredentialDirectMaterialOtherV1({
+                payload: fixture.payload, recipientPublicKey: currentRecipient.publicKey,
+                kem: await loadXWingDraft11(), randomBytes: tweetnacl.randomBytes,
             });
             await db.teamCredentialRecipientMaterial.update({
                 where: { resourceId_recipientAccountId_sourceMemberKey: {
                     resourceId: fixture.resource.id, recipientAccountId: fixture.recipient.id, sourceMemberKey: fixture.sourceMemberKey,
                 } },
-                data: { recipientMode: "e2ee", recipientContentPublicKeyFingerprint: e2eeMaterial.fingerprint,
+                data: { recipientMode: "e2ee", recipientContentPublicKeyFingerprint: binding.fingerprint,
                     storedMaterial: Buffer.from(JSON.stringify(encryptedStored)) },
             });
             const evidence = [{ kind: "home_method" as const, methodId: "key_challenge" }];
@@ -614,7 +610,6 @@ describe("Team credential recipient material", () => {
             recipients: [{
                 recipientAccountId: recipient.id,
                 recipientMode: "plain",
-                recipientContentPublicKey: null,
                 recipientContentPublicKeyFingerprint: null,
                 expectedStoredSourceVersion: sourceVersion,
             }],
@@ -828,9 +823,8 @@ describe("Team credential recipient material", () => {
             },
         })).toMatchObject({ sourceVersion: rotatedSourceVersion, material: payload.material });
 
-        // A mode transition makes the old Plain tuple stale. An encrypted recipient
-        // without an enrolled key still reads an earlier copy, but nothing new is
-        // prepared for them, so the census says their key changed.
+        // A mode transition makes the old Plain tuple stale. Nothing is prepared for
+        // an encrypted recipient without an enrolled key, so the census says their key changed.
         const e2eeMaterial = createE2eeAccountMaterial();
         await db.account.update({
             where: { id: recipient.id },
@@ -852,12 +846,7 @@ describe("Team credential recipient material", () => {
             recipients: [{ recipientAccountId: recipient.id, readiness: "recipient_binding_changed" }],
         });
 
-        const encryptedStored = createTeamCredentialDirectMaterialStoredV1({
-            payload: { ...payload, sourceVersion: rotatedSourceVersion },
-            recipientMode: "e2ee",
-            recipientContentPublicKey: e2eeMaterial.contentPublicKey,
-            randomBytes: length => new Uint8Array(length).fill(17),
-        });
+        // A copy bound to a key other than the current one is not delivered.
         await db.teamCredentialRecipientMaterial.update({
             where: {
                 resourceId_recipientAccountId_sourceMemberKey: {
@@ -869,30 +858,6 @@ describe("Team credential recipient material", () => {
             data: {
                 recipientMode: "e2ee",
                 recipientContentPublicKeyFingerprint: e2eeMaterial.fingerprint,
-                storedMaterial: Buffer.from(JSON.stringify(encryptedStored)),
-            },
-        });
-        queries.length = 0;
-        await expect(readCurrent()).resolves.toMatchObject({ ok: true, recipientMode: 'e2ee', stored: encryptedStored });
-        expect(entitlementReads()).toBe(1);
-        await expect(inTx(tx => readTeamCredentialDirectMaterialCensusInTx(tx, {
-            actorAccountId: custodian.id,
-            teamId: team.id,
-            resourceId: resource.id,
-            cursor: null,
-        }))).resolves.toMatchObject({
-            ok: true,
-            recipients: [{ recipientAccountId: recipient.id, readiness: "recipient_binding_changed" }],
-        });
-
-        // Rotating only the content key under the same Account signing key
-        // must also invalidate the old tuple in the reconstructible census.
-        const rotatedE2eeMaterial = createE2eeAccountMaterial(e2eeMaterial.signing);
-        await db.account.update({
-            where: { id: recipient.id },
-            data: {
-                contentPublicKey: Buffer.from(rotatedE2eeMaterial.contentPublicKey),
-                contentPublicKeySig: Buffer.from(rotatedE2eeMaterial.contentPublicKeySig),
             },
         });
         await expect(readCurrent()).resolves.toEqual({ ok: false, outcome: 'unavailable', reason: 'recipient_binding_changed' });
@@ -993,9 +958,8 @@ describe("Team credential recipient material", () => {
                 { recipientAccountId: waiting.id, readiness: "recipient_binding_changed" },
             ]) });
 
-        const retiredPublicKey = tweetnacl.box.keyPair.fromSecretKey(rotated.retiredContent.secretKey).publicKey;
-        const stored = createTeamCredentialDirectMaterialStoredV1({
-            recipientMode: "e2ee", recipientContentPublicKey: retiredPublicKey, randomBytes: tweetnacl.randomBytes,
+        const stored = createTeamCredentialDirectMaterialOtherV1({
+            recipientPublicKey: rotated.currentRecipient.publicKey, kem: await loadXWingDraft11(), randomBytes: tweetnacl.randomBytes,
             payload: {
                 v: 1, domain: "happier.team-credential-direct-material", homeServerIdentityId: "home",
                 teamId: team.id, resourceId: resource.id, resourceRevision: resource.revision,
@@ -1004,12 +968,10 @@ describe("Team credential recipient material", () => {
                     configuration: null, authenticationModeId: "api-key" },
             },
         });
-        const retiredFingerprint = (await db.account.findUniqueOrThrow({ where: { id: rotated.accountId },
-            select: { contentPublicKey: true } })).contentPublicKey;
         await expect(inTx(tx => upsertTeamCredentialRecipientMaterialInTx(tx, {
             actorAccountId: custodian.id, resourceId: resource.id, recipientAccountId: rotated.accountId,
             sourceMemberKey, sourceVersion, recipientMode: "e2ee",
-            recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(retiredFingerprint!),
+            recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(rotated.retiredContent.publicKey),
             stored, expectedResourceRevision: resource.revision,
             expectedStoredSourceVersion: null, expectedPublishedSourceVersion: null,
         }))).resolves.toMatchObject({ ok: false, reason: "recipient_binding_changed" });
@@ -1028,7 +990,7 @@ describe("Team credential recipient material", () => {
         try {
             const preparation = await inTx(tx => prepareTeamCredentialRecipientMaterialInTx(tx, input));
             expect(preparation).toMatchObject({ ok: true, recipients: [{
-                recipientAccountId: rotated.accountId, recipientMode: "e2ee", recipientContentPublicKey: null,
+                recipientAccountId: rotated.accountId, recipientMode: "e2ee",
                 storedTupleCurrent: false, signedXWingRecipient: { binding: { v: 2 } }, recipientEd25519Pk: expect.any(String),
             }] });
             if (!preparation.ok || !preparation.recipients[0]) throw new Error("Expected current Team Direct recipient");
@@ -1051,12 +1013,8 @@ describe("Team credential recipient material", () => {
                 expectedResourceRevision: resource.revision, expectedStoredSourceVersion: prepared.expectedStoredSourceVersion,
                 expectedPublishedSourceVersion: preparation.publishedSourceVersion,
             };
-            const predecessor = createTeamCredentialDirectMaterialStoredV1({
-                payload, recipientMode: "e2ee", recipientContentPublicKey: rotated.retiredContent.publicKey,
-                randomBytes: tweetnacl.randomBytes,
-            });
             await expect(inTx(tx => upsertTeamCredentialRecipientMaterialInTx(tx, {
-                ...publication, stored: predecessor,
+                ...publication, stored: createTeamCredentialDirectMaterialStoredV1({ payload, recipientMode: "plain" }),
             }))).resolves.toMatchObject({ ok: false, reason: "invalid_material" });
             await expect(inTx(tx => upsertTeamCredentialRecipientMaterialInTx(tx, {
                 ...publication, recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(rotated.retiredContent.publicKey),

@@ -1,4 +1,4 @@
-import { resolveAccountContentSecretKey, type AccountScopedContentCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import type { AccountScopedContentCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { createTeamCredentialDirectMaterialClient } from '@happier-dev/protocol/teams/credentials/directMaterialOpenerV1';
@@ -35,13 +35,9 @@ export function createUiTeamDirectMaterialClient(input: Readonly<{
             const { status: _status, ...ready } = current;
             return { ok: true, ...ready };
         },
-        async readRecipientEncryptionMaterial(_signal, format) {
+        async readRecipientEncryptionMaterial() {
             if (input.accountMode === 'plain') return { mode: 'plain' };
             const material = await input.readOwnerMaterial();
-            if (format !== 'encrypted-other') {
-                return material.type === 'contentRoot' ? { mode: 'e2ee_unavailable' }
-                    : { mode: 'e2ee', secretKeyOrSeed: resolveAccountContentSecretKey(material) };
-            }
             if (!material.contentRoot) return { mode: 'e2ee_unavailable' };
             const seed = deriveAccountXWingSeedV1(material.contentRoot);
             try {

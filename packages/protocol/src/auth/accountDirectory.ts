@@ -7,7 +7,7 @@ import {
   computeCanonicalDomainSeparatedDigest,
   encodeCanonicalLengthDelimited,
 } from '../crypto/canonicalDigest.js';
-import { BOX_BUNDLE_MIN_BYTES, BOX_BUNDLE_PUBLIC_KEY_BYTES } from '../crypto/boxBundleFormat.js';
+import { BOX_BUNDLE_PUBLIC_KEY_BYTES } from '../crypto/boxBundleFormat.js';
 import { XWING_BOX_V1_OVERHEAD_BYTES, XWING_DRAFT11_PUBLIC_KEY_BYTES } from '../crypto/encryptedDataKeyEnvelopeFormatV1.js';
 import { decodeHomeEnrollmentTokenOtherEnvelope } from '../crypto/homeEnrollmentTokenOther.js';
 import {
@@ -167,11 +167,6 @@ const ClientBoxPublicKeyBase64Schema = lazyZodSchema(() => z.union([
 const PublicKeyBase64UrlSchema = strictEncodedBytes('base64url', 32, 32);
 const SignatureBase64UrlSchema = strictEncodedBytes('base64url', 64, 64);
 const Sha256DigestBase64UrlSchema = strictEncodedBytes('base64url', 32, 32);
-const SealedBoxBundleHomeTokenBase64UrlSchema = strictEncodedBytes(
-  'base64url',
-  undefined,
-  ACCOUNT_DIRECTORY_MAX_HOME_LOGIN_CREDENTIAL_PLAINTEXT_BYTES + BOX_BUNDLE_MIN_BYTES,
-);
 const SealedOtherHomeTokenBase64UrlSchema = lazyZodSchema(() => z.string().check(z.refine(
   (value) => decodeHomeEnrollmentTokenOtherEnvelope(value, 'base64url', ACCOUNT_DIRECTORY_MAX_HOME_LOGIN_CREDENTIAL_PLAINTEXT_BYTES) !== null,
   'Expected a canonical X-Wing Home token envelope',
@@ -559,41 +554,29 @@ export type HomeLoginRedemptionRequestV1 = z.infer<typeof HomeLoginRedemptionReq
  * it is not the expiry of the durable ordinary Home token inside the sealed envelope.
  * The sealed plaintext is exactly `HomeLoginCredentialPayloadV1`: `{ token }`.
  */
-const HomeLoginRedemptionResponseV1CommonShape = {
+export const HomeLoginRedemptionResponseV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   homeServerIdentityId: ServerIdentityIdSchema,
+  homeAccountId: BoundedIdentifierSchema,
+  sealedHomeTokenBase64Url: SealedOtherHomeTokenBase64UrlSchema,
   issuedAtMs: TimestampMsSchema,
   expiresAtMs: TimestampMsSchema,
-} as const;
-export const HomeLoginRedemptionResponseV1Schema = lazyZodSchema(() => z.union([
-  z.strictObject({
-    ...HomeLoginRedemptionResponseV1CommonShape,
-    sealedHomeTokenBase64Url: SealedBoxBundleHomeTokenBase64UrlSchema,
-  }),
-  z.strictObject({
-    ...HomeLoginRedemptionResponseV1CommonShape,
-    homeAccountId: BoundedIdentifierSchema,
-    sealedHomeTokenBase64Url: SealedOtherHomeTokenBase64UrlSchema,
-  }),
-]).check(z.superRefine((value, context) => {
+}).check(z.superRefine((value, context) => {
   if (value.expiresAtMs <= value.issuedAtMs) {
     context.addIssue({ code: "custom", path: ['expiresAtMs'], message: 'Redemption validity expiry must be after issuance' });
   }
 })));
 export type HomeLoginRedemptionResponseV1 = z.infer<typeof HomeLoginRedemptionResponseV1Schema>;
 
-const HomeLoginRedemptionApprovalV1CommonShape = {
+export const HomeLoginRedemptionApprovalRequiredV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   outcome: z.literal('approval_required'),
   homeServerIdentityId: ServerIdentityIdSchema,
+  homeAccountId: BoundedIdentifierSchema,
   approvalId: BoundedIdentifierSchema,
   deviceLabel: z.nullable(LabelSchema),
   expiresAtMs: TimestampMsSchema,
-} as const;
-export const HomeLoginRedemptionApprovalRequiredV1Schema = lazyZodSchema(() => z.union([
-  z.strictObject(HomeLoginRedemptionApprovalV1CommonShape),
-  z.strictObject({ ...HomeLoginRedemptionApprovalV1CommonShape, homeAccountId: BoundedIdentifierSchema }),
-]));
+}));
 export type HomeLoginRedemptionApprovalRequiredV1 = z.infer<typeof HomeLoginRedemptionApprovalRequiredV1Schema>;
 
 export const HomeLoginRedemptionResultV1Schema = lazyZodSchema(() => z.union([

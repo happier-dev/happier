@@ -2040,16 +2040,17 @@ Environment.
 Genuine Team-qualified credential operations retain their feature and authentication checks;
 their composed product activation remains unverified. Brokered Team
 credential use does not publish usable credential bytes to the recipient. Direct delivery does:
-an E2EE recipient receives material encrypted to its current verified Account content-key binding,
+an E2EE recipient receives material encrypted to the X-Wing key of its current signed Account binding,
 while a plaintext recipient receives an explicit plain stored-content envelope that the live Home
 can read. A plaintext Account never receives fabricated Account E2EE material. Source, recipient,
 credential revision, configuration revision, authentication mode, and encryption binding are
 rechecked when material is written and read so a stale preparation cannot replace current material.
-Direct delivery to an encrypted Account needs its current X-Wing key. Without one,
-the source census reports `recipient_binding_changed` and the producer answers
-`recipient_unavailable`; nothing is sealed to the Account's classical key. The Home
-still accepts material stored for that classical key when it is read, until a
-recovery rotation retires the key.
+Direct delivery to an encrypted Account needs its current X-Wing key. Without one, the
+readiness census reports `recipient_binding_changed` and the preparation the source
+computer reads leaves that Account out, so nothing is sealed for it. The producer answers
+`recipient_unavailable` when it can't verify a listed Account's signed key. The Home writes
+and reads material only for the current key: a copy or an upload bound to another key gets
+`recipient_binding_changed`, until the source computer prepares the material again.
 
 In 0.3 development, a signed `session.spawn_new` can page the requester's entitled
 credential catalog for the primary Team bound at mint and the admitted execution

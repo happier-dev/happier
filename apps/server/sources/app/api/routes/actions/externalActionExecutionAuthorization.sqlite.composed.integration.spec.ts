@@ -5454,7 +5454,7 @@ describe("external Action execution authorization", () => {
                     ? { accountGrants: { create: { accountId: recipient.id, deliveryMode } } }
                     : { memberGrants: { create: { teamMembershipId: membership.id, deliveryMode } } }) } });
             const account = await db.account.findUniqueOrThrow({ where: { id: recipient.id } });
-            const recipientKey = (await inTx(tx => readTeamCredentialRecipientBindingsInTx(tx, [account]))).get(recipient.id)?.read[0];
+            const recipientKey = (await inTx(tx => readTeamCredentialRecipientBindingsInTx(tx, [account]))).get(recipient.id);
             if (!recipientKey) throw new Error('The guest has no current key');
             // The guest's own copy stays closed here; only their device could open it.
             if (!input.broker) await db.teamCredentialRecipientMaterial.create({ data: { resourceId: resource.id, recipientAccountId: recipient.id, sourceMemberKey, sourceVersion,
@@ -6524,7 +6524,7 @@ describe("external Action execution authorization", () => {
                 } });
                 const resource = await shareProvider('Shared Provider A');
                 const member = await db.account.findUniqueOrThrow({ where: { id: requester.accountId } });
-                const recipient = (await inTx(tx => readTeamCredentialRecipientBindingsInTx(tx, [member]))).get(member.id)?.write;
+                const recipient = (await inTx(tx => readTeamCredentialRecipientBindingsInTx(tx, [member]))).get(member.id);
                 if (recipient?.format !== 'encrypted-other') throw new Error('Expected the Team member’s current encryption recipient');
                 const kem = await loadXWingDraft11();
                 const key = 'fixture-provider-key';

@@ -169,7 +169,7 @@ function createApprovalContinuation(
         cancellationState: HomeLoginCancellationState;
     }>,
     approvalId: string,
-    approvedHomeAccountId: string | undefined,
+    approvedHomeAccountId: string,
     expiresAtMs: number,
 ): HomeLoginApprovalContinuation {
     // The initiating screen's cancellation signal owns only its in-flight

@@ -16,7 +16,6 @@ type DirectMaterialPreparation = Readonly<{
   expectedStoredSourceVersion: string | null;
   recipientMode: RecipientMode;
   recipientContentPublicKeyFingerprint: string | null;
-  recipientContentPublicKey?: Uint8Array;
 } & Partial<ResourceCurrentAccountRecipientV1>>;
 
 export type TeamCredentialDirectMaterialProducerInput = Readonly<{
@@ -90,12 +89,7 @@ export async function prepareTeamCredentialDirectMaterial(
       if (expected.recipientMode === 'e2ee') {
         return { ok: false, reason: 'recipient_unavailable' };
       }
-      stored = createTeamCredentialDirectMaterialStoredV1({
-        payload,
-        recipientMode: expected.recipientMode,
-        ...(expected.recipientContentPublicKey ? { recipientContentPublicKey: expected.recipientContentPublicKey } : {}),
-        randomBytes: input.randomBytes ?? randomBytes,
-      });
+      stored = createTeamCredentialDirectMaterialStoredV1({ payload, recipientMode: expected.recipientMode });
     }
   } catch {
     return { ok: false, reason: 'recipient_unavailable' };

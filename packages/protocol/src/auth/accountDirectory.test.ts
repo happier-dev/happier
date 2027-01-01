@@ -645,6 +645,12 @@ describe('Account Directory protocol DTOs', () => {
       expiresAtMs: ASSERTION.expiresAtMs,
       sealedHomeTokenBase64Url: authorized.sealedHomeTokenBase64Url,
     }).success).toBe(false);
+    const { homeAccountId: _account, ...withoutAccount } = authorized;
+    expect(HomeLoginRedemptionResultV1Schema.safeParse(withoutAccount).success).toBe(false);
+    expect(HomeLoginRedemptionResultV1Schema.safeParse({
+      v: 1, outcome: 'approval_required', homeServerIdentityId: ASSERTION.audienceHomeServerIdentityId,
+      approvalId: 'approval-1', deviceLabel: null, expiresAtMs: ASSERTION.expiresAtMs,
+    }).success).toBe(false);
     // Mixed/unknown authority fields fail closed and success never carries a discriminator or data key.
     expect(HomeLoginRedemptionResponseV1Schema.safeParse({
       ...authorized,

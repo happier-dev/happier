@@ -8770,9 +8770,9 @@ recipient and the independently admitted Account locator for an encrypted
 recipient. The Home admits `encrypted-other` Team Direct writes only for the
 recipient's current signed binding. The
 requester opens the box with its current Account content root. Matching
-0.3 Home and requester builds read the new arm. Classical tuples for an
-Account whose binding is still current remain readable, and recovery
-rotation retires the classical binding for new requests.
+0.3 Home and requester builds read this arm. The Home reads only material
+prepared for the current X-Wing binding. A copy for another key answers
+`recipient_binding_changed` until the source computer prepares it again.
 
 The unreleased 0.3 Direct material endpoint returns `team_context_required`
 and `team_visibility_required` in its existing operation-error envelope after

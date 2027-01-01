@@ -9,7 +9,7 @@ import { markRpcRequestDisposition } from '@happier-dev/sync-client';
 import { createActionExecutor} from '@happier-dev/protocol/actions/actionExecutor';
 import { tagMachineInstallationPairingCandidateV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { installationRecipientAnswerFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
-import { computeHomeQrBindingProofV2} from '@happier-dev/protocol/crypto/qrProvisioningV2';
+import { HOME_QR_REQUESTER_PUBLIC_KEY_V2_BYTES, computeHomeQrBindingProofV2 } from '@happier-dev/protocol/crypto/qrProvisioningV2';
 import { type ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
@@ -836,7 +836,7 @@ describe('UI machine connection Actions', () => {
         harness.answer(serverId, '/v1/auth/pairing/start', { body: { pairId: 'pair', expiresAt } });
         let releaseStatus!: () => void;
         const heldStatus = new Promise<void>((resolve) => { releaseStatus = resolve; });
-        const requesterPublicKey = new Uint8Array(32).fill(9);
+        const requesterPublicKey = new Uint8Array(HOME_QR_REQUESTER_PUBLIC_KEY_V2_BYTES).fill(9);
         const statusPath = '/v1/auth/pairing/status?pairId=pair';
         harness.answer(serverId, statusPath, { respondAfter: heldStatus, body: { state: 'requested', pairId: 'pair', expiresAt,
             requestedPublicKey: encodeBase64(requesterPublicKey), requestedDeviceLabel: 'Computer', homeServerIdentityId: identity,

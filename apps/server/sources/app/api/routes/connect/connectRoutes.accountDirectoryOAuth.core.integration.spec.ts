@@ -160,7 +160,6 @@ async function readHomeModeAfterDirectoryLogin(
     const assertion = HomeLoginAssertionResponseV1Schema.parse(await assertionResponse.json());
     const entered = await post(HOME_LOGIN_HTTP_PATH_V1, { v: 1, assertion });
     const redemption = HomeLoginRedemptionResponseV1Schema.parse(await entered.json());
-    if (!("homeAccountId" in redemption)) throw new Error("The Home did not name its Account");
     const home = await openDirectoryHomeLoginToken({
         redemption, assertion, secretKey: recipient.secretKey,
         admission: { homeId: serverIdentityId, accountId: redemption.homeAccountId, admissionId: getHomeLoginAdmissionId(assertion) },

@@ -52,7 +52,7 @@ import { projectSourceAuthenticationReadiness, sourceRequiresReconnect } from '.
 import {
     matchesTeamCredentialRecipientBinding,
     readTeamCredentialRecipientBindingsInTx,
-    type TeamDirectRecipientBindings,
+    type TeamDirectRecipientBinding,
 } from "./recipientMaterialCurrentness";
 import { resolveCurrentTeamCredentialUsageCapabilitiesForResource } from './usageCapabilities';
 import { classifyTeamCredentialBrokerMachineEligibility, TEAM_CREDENTIAL_BROKER_MACHINE_SELECT } from './brokerMachineEligibility';
@@ -674,7 +674,7 @@ function projectCurrentDirectMaterialReferences(input: Readonly<{
     source: ReturnType<typeof TeamCredentialSourceBindingV1Schema.parse> | null;
     sourceResolution: TeamCredentialResourceSourceResolution | null;
     materials: readonly Readonly<{ sourceMemberKey: string; sourceVersion: string; recipientMode: string; recipientContentPublicKeyFingerprint: string | null }>[];
-    recipientBinding: TeamDirectRecipientBindings | undefined;
+    recipientBinding: TeamDirectRecipientBinding | undefined;
 }>) {
     const published = parsePublishedTeamCredentialSourceVersions(input.row.directSourceVersionsJson);
     const publishedForDirect = published !== null && Object.keys(published).length > 0;
@@ -690,7 +690,7 @@ function projectCurrentDirectMaterialReferences(input: Readonly<{
             const current = currentByKey.get(material.sourceMemberKey);
             if (!current || published[material.sourceMemberKey] !== material.sourceVersion
                 || (current.sourceVersion !== null && !matchesTeamCredentialSourceVersionBasisV1(material.sourceVersion, current.sourceVersion))
-                || !recipientBinding.read.some(binding => matchesTeamCredentialRecipientBinding(material, binding))) return [];
+                || !matchesTeamCredentialRecipientBinding(material, recipientBinding)) return [];
             return [{ sourceMemberKey: material.sourceMemberKey, sourceVersion: material.sourceVersion,
                 ...(current.sourceMember.kind === 'connected_account' ? { disclosedMember: {
                     service: current.sourceMember.service, accountId: current.sourceMember.connectedAccountId,
@@ -1162,7 +1162,7 @@ async function readAdmittedTeamCredentialCatalogInTx(tx: Tx, input: Omit<Credent
         }), tx.account.findUnique({
             where: { id: input.actorAccountId },
             select: { id: true, publicKey: true, contentPublicKey: true, contentPublicKeySig: true,
-                pqRecoveryRotationProofV1: true, ...teamCredentialBrokerRecipientKeySelect },
+                ...teamCredentialBrokerRecipientKeySelect },
         }), tx.teamCredentialActivityEvent.findMany({
             where: { resourceId: { in: candidates.map(row => row.id) }, actorAccountId: input.actorAccountId, kind: 'direct_delivered' },
             select: { resourceId: true },

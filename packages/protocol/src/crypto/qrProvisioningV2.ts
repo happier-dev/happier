@@ -11,7 +11,6 @@ import {
 } from '../auth/accountDirectory.js';
 import { decodeBase64, encodeBase64 } from './base64.js';
 import { BOX_BUNDLE_PUBLIC_KEY_BYTES } from './boxBundleFormat.js';
-import { isValidBoxBundlePublicKey } from './boxPublicKeyValidation.js';
 import { XWING_DRAFT11_PUBLIC_KEY_BYTES } from './encryptedDataKeyEnvelopeFormatV1.js';
 import { createHomeEnrollmentTokenRecipient, readHomeEnrollmentTokenRecipient } from './homeEnrollmentTokenRecipient.js';
 import { encodeCanonicalLengthDelimited } from './canonicalDigest.js';
@@ -51,9 +50,9 @@ export const HOME_QR_RENDEZVOUS_DOMAIN_V2 = 'happier/qr/rendezvous/v2' as const;
 export const HOME_QR_BINDING_DOMAIN_V2 = 'happier/qr/binding/v2' as const;
 
 export const HOME_QR_SECRET_V2_BYTES = 32;
-export const HOME_QR_REQUESTER_PUBLIC_KEY_V2_BYTES = BOX_BUNDLE_PUBLIC_KEY_BYTES;
+export const HOME_QR_REQUESTER_PUBLIC_KEY_V2_BYTES = XWING_DRAFT11_PUBLIC_KEY_BYTES;
 /** A compact commitment carries the exact requester key in the displayed QR. */
-const HOME_QR_REQUESTER_IDENTITY_BYTES = 32;
+const HOME_QR_REQUESTER_COMMITMENT_BYTES = 32;
 /** Bounded invite lifetime; matches the existing pairing policy TTL clamp maximum (600s). */
 export const HOME_QR_INVITE_V2_MAX_TTL_MS = 600_000;
 /** Default pairing window, aligned with the Home pairing policy's production default. */
@@ -95,16 +94,16 @@ const HomeQrInviteV2CommonShape = {
   }))),
 } as const;
 
-const HomeQrRequesterIdentityBase64UrlV2Schema = lazyZodSchema(() => z.string().check(z.regex(/^[A-Za-z0-9_-]+$/u), z.maxLength(64), z.superRefine((value, context) => {
+const HomeQrRequesterCommitmentBase64UrlV2Schema = lazyZodSchema(() => z.string().check(z.regex(/^[A-Za-z0-9_-]+$/u), z.maxLength(64), z.superRefine((value, context) => {
     try {
-      const identity = decodeBase64(value, 'base64url');
-      if (identity.length !== HOME_QR_REQUESTER_IDENTITY_BYTES) {
-        context.addIssue({ code: "custom", message: 'Requester identity must be 32 bytes' });
-      } else if (encodeBase64(identity, 'base64url') !== value) {
-        context.addIssue({ code: "custom", message: 'Requester identity must be canonical base64url' });
+      const commitment = decodeBase64(value, 'base64url');
+      if (commitment.length !== HOME_QR_REQUESTER_COMMITMENT_BYTES) {
+        context.addIssue({ code: "custom", message: 'Requester key commitment must be 32 bytes' });
+      } else if (encodeBase64(commitment, 'base64url') !== value) {
+        context.addIssue({ code: "custom", message: 'Requester key commitment must be canonical base64url' });
       }
     } catch {
-      context.addIssue({ code: "custom", message: 'Invalid requester identity' });
+      context.addIssue({ code: "custom", message: 'Invalid requester key commitment' });
     }
   })));
 
@@ -116,12 +115,7 @@ export const HomeQrInviteV2Schema = lazyZodSchema(() => z.union([
   z.strictObject({
     ...HomeQrInviteV2CommonShape,
     direction: z.literal('requester_displays'),
-    requesterKeyCommitmentBase64Url: HomeQrRequesterIdentityBase64UrlV2Schema,
-  }),
-  z.strictObject({
-    ...HomeQrInviteV2CommonShape,
-    direction: z.literal('requester_displays'),
-    requesterPublicKeyBase64Url: HomeQrRequesterIdentityBase64UrlV2Schema,
+    requesterKeyCommitmentBase64Url: HomeQrRequesterCommitmentBase64UrlV2Schema,
   }),
 ]).check(z.superRefine((value, context) => {
   try {
@@ -263,8 +257,7 @@ function assertHomeQrBindingContextV2(context: HomeQrBindingContextV2): void {
   if (!HOME_QR_INVITE_DIRECTIONS_V2.includes(context.direction)) {
     throw new Error('Invalid Home QR invite direction');
   }
-  if (context.requesterPublicKey.length !== XWING_DRAFT11_PUBLIC_KEY_BYTES
-      && !isValidBoxBundlePublicKey(context.requesterPublicKey)) {
+  if (context.requesterPublicKey.length !== HOME_QR_REQUESTER_PUBLIC_KEY_V2_BYTES) {
     throw new Error('Invalid Home QR requester public key');
   }
   if (!Number.isSafeInteger(context.expiresAtMs) || context.expiresAtMs < 0) {
@@ -356,14 +349,13 @@ export function verifyHomeQrBindingProofV2(params: HomeQrBindingParamsV2, proofB
 /**
  * Client-neutral trusted-device admission for a requested pairing status.
  * Returns the exact requester key only after the wire, identity, expiry, optional
- * expected requester, and QR-secret-bound proof all agree.
+ * requester key commitment, and QR-secret-bound proof all agree.
  */
 export function verifyHomeQrRequesterProofV2(input: Readonly<Omit<HomeQrBindingParamsV2, 'requesterPublicKey'> & {
   issuedAtMs: number;
   nowMs: number;
   status: Extract<HomeQrPairingStatusV2, { state: 'requested' }>;
   expectedRequesterKeyCommitment?: Uint8Array;
-  expectedRequesterPublicKey?: Uint8Array;
 }>): Uint8Array | null {
   const parsedStatus = HomeQrPairingStatusV2Schema.safeParse(input.status);
   if (!parsedStatus.success || parsedStatus.data.state !== 'requested') return null;
@@ -378,12 +370,8 @@ export function verifyHomeQrRequesterProofV2(input: Readonly<Omit<HomeQrBindingP
   ) return null;
 
   const requesterPublicKey = decodeBase64(parsedStatus.data.requestedPublicKey, 'base64');
-  if (input.expectedRequesterKeyCommitment !== undefined) {
-    if (requesterPublicKey.length !== XWING_DRAFT11_PUBLIC_KEY_BYTES
-      || !equalBytesConstantTime(sha256(requesterPublicKey), input.expectedRequesterKeyCommitment)) return null;
-  }
-  if (input.expectedRequesterPublicKey !== undefined
-    && !equalBytesConstantTime(requesterPublicKey, input.expectedRequesterPublicKey)) return null;
+  if (input.expectedRequesterKeyCommitment !== undefined
+    && !equalBytesConstantTime(sha256(requesterPublicKey), input.expectedRequesterKeyCommitment)) return null;
   return verifyHomeQrBindingProofV2({
     direction: input.direction,
     qrSecret: input.qrSecret,
@@ -406,11 +394,11 @@ export function verifyHomeQrRendezvousVerifierV2(qrSecret: Uint8Array, verifier:
 }
 
 // The v2 link implies the invite version, intent and descriptor version. Within
-// the payload, one byte selects the display direction and requester identity
-// kind, followed by the raw secret, optional raw identity, and JSON metadata.
+// the payload, one byte selects the display direction, followed by the raw
+// secret, the raw requester key commitment of a requester-displayed code, and
+// JSON metadata.
 const HOME_QR_INVITE_FORWARD = 0;
-const HOME_QR_INVITE_REVERSE_PUBLIC_KEY = 1;
-const HOME_QR_INVITE_REVERSE_COMMITMENT = 2;
+const HOME_QR_INVITE_REVERSE = 2;
 
 /**
  * Canonical, lossless invite encoding. Only the outer payload uses base64url.
@@ -435,10 +423,9 @@ function encodeValidatedHomeQrInviteV2Payload(invite: HomeQrInviteV2): string {
     home.homeServerIdentityId, home.canonicalServerUrl, home.revision, endpoints,
     sharedRelayEndpointIndex >= 0 ? sharedRelayEndpointIndex : machineRelayUrls ?? null,
   ]));
-  const kind = invite.direction === 'trusted_home_displays' ? HOME_QR_INVITE_FORWARD
-    : 'requesterPublicKeyBase64Url' in invite ? HOME_QR_INVITE_REVERSE_PUBLIC_KEY : HOME_QR_INVITE_REVERSE_COMMITMENT;
+  const kind = invite.direction === 'trusted_home_displays' ? HOME_QR_INVITE_FORWARD : HOME_QR_INVITE_REVERSE;
   const requester = invite.direction === 'requester_displays'
-    ? decodeBase64('requesterPublicKeyBase64Url' in invite ? invite.requesterPublicKeyBase64Url : invite.requesterKeyCommitmentBase64Url, 'base64url')
+    ? decodeBase64(invite.requesterKeyCommitmentBase64Url, 'base64url')
     : undefined;
   const metadataOffset = 1 + HOME_QR_SECRET_V2_BYTES + (requester?.length ?? 0);
   const byteLength = metadataOffset + metadata.length;
@@ -455,9 +442,9 @@ function encodeValidatedHomeQrInviteV2Payload(invite: HomeQrInviteV2): string {
 
 function decodeHomeQrInviteV2Bytes(bytes: Uint8Array): unknown {
   const kind = bytes[0];
-  if (kind !== HOME_QR_INVITE_FORWARD && kind !== HOME_QR_INVITE_REVERSE_PUBLIC_KEY && kind !== HOME_QR_INVITE_REVERSE_COMMITMENT) return null;
+  if (kind !== HOME_QR_INVITE_FORWARD && kind !== HOME_QR_INVITE_REVERSE) return null;
   const secretEnd = 1 + HOME_QR_SECRET_V2_BYTES;
-  const metadataOffset = kind === HOME_QR_INVITE_FORWARD ? secretEnd : secretEnd + HOME_QR_REQUESTER_IDENTITY_BYTES;
+  const metadataOffset = kind === HOME_QR_INVITE_FORWARD ? secretEnd : secretEnd + HOME_QR_REQUESTER_COMMITMENT_BYTES;
   if (bytes.length <= metadataOffset) return null;
   const metadata: unknown = JSON.parse(UTF8_DECODER.decode(bytes.subarray(metadataOffset)));
   if (!Array.isArray(metadata)) return null;
@@ -478,8 +465,7 @@ function decodeHomeQrInviteV2Bytes(bytes: Uint8Array): unknown {
     machineRelayUrls = relayEndpoint?.kind === 'iroh' ? relayEndpoint.relayUrls : undefined;
   }
   const requester = kind === HOME_QR_INVITE_FORWARD ? {} : {
-    [kind === HOME_QR_INVITE_REVERSE_PUBLIC_KEY ? 'requesterPublicKeyBase64Url' : 'requesterKeyCommitmentBase64Url']:
-      encodeBase64(bytes.subarray(secretEnd, metadataOffset), 'base64url'),
+    requesterKeyCommitmentBase64Url: encodeBase64(bytes.subarray(secretEnd, metadataOffset), 'base64url'),
   };
   return {
     v: 2, intent: 'home_device',

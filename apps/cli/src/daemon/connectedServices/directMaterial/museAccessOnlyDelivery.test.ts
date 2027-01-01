@@ -40,7 +40,6 @@ describe('Muse access-only Team delivery', () => {
       const census = recipient?.census ?? {
         recipientAccountId,
         recipientMode: 'plain' as const,
-        recipientContentPublicKey: null,
         recipientContentPublicKeyFingerprint: null,
       };
       const expiresAtMs = String(Date.now() + 60_000);

@@ -108,7 +108,7 @@ describe('reconcileTeamCredentialDirectMaterial', () => {
           source, sourceMember: member, sourceCredentialIncarnation: source.credentialIncarnation,
           publishedSourceVersion, nextCursor: null,
           recipients: recipients.map(recipientAccountId => ({
-            recipientAccountId, recipientMode: 'plain', recipientContentPublicKeyFingerprint: null, recipientContentPublicKey: null,
+            recipientAccountId, recipientMode: 'plain', recipientContentPublicKeyFingerprint: null,
             expectedStoredSourceVersion: stored.get(recipientAccountId) ?? null, storedTupleCurrent: stored.has(recipientAccountId),
           })),
         }),
@@ -222,7 +222,7 @@ describe('reconcileTeamCredentialDirectMaterial', () => {
           connectionSecurityFingerprint: ProviderConnectionSecurityFingerprintV1Schema.parse('connection-security:v1:test'), credentialSlotId: 'apiKey' },
         sourceMember, sourceCredentialIncarnation: null, publishedSourceVersion: null,
         recipients: [{ recipientAccountId: 'a', recipientMode: 'plain', recipientContentPublicKeyFingerprint: null,
-          recipientContentPublicKey: null, expectedStoredSourceVersion: null, storedTupleCurrent: false }],
+          expectedStoredSourceVersion: null, storedTupleCurrent: false }],
         nextCursor: null,
       });
       const put = vi.mocked(axios.put).mockReset();
@@ -268,7 +268,7 @@ describe('reconcileTeamCredentialDirectMaterial', () => {
       homeServerIdentityId: 'home', teamId: 'team', resourceId: 'resource', resourceRevision: 4,
       source: { v: 1, kind: 'provider_connection', connectionId: sourceMember.connectionId, connectionSecurityFingerprint: ProviderConnectionSecurityFingerprintV1Schema.parse('connection-security:v1:test'), credentialSlotId: 'apiKey' },
       sourceMember, sourceCredentialIncarnation: null, publishedSourceVersion: published,
-      recipients: [{ recipientAccountId: 'a', recipientMode: 'plain', recipientContentPublicKeyFingerprint: null, recipientContentPublicKey: null, expectedStoredSourceVersion: published, storedTupleCurrent: true }],
+      recipients: [{ recipientAccountId: 'a', recipientMode: 'plain', recipientContentPublicKeyFingerprint: null, expectedStoredSourceVersion: published, storedTupleCurrent: true }],
       nextCursor: null,
     });
     const result = await reconcileTeamCredentialDirectMaterial({
@@ -319,7 +319,7 @@ describe('reconcileTeamCredentialDirectMaterial', () => {
       homeServerIdentityId: 'home', teamId: 'team', resourceId: 'resource', resourceRevision: 4,
       source: { v: 1, kind: 'provider_connection', connectionId: sourceMember.connectionId, connectionSecurityFingerprint: ProviderConnectionSecurityFingerprintV1Schema.parse('connection-security:v1:test'), credentialSlotId: 'apiKey' },
       sourceMember, sourceCredentialIncarnation: null, publishedSourceVersion: published,
-      recipients: [{ recipientAccountId: 'a', recipientMode: 'plain', recipientContentPublicKeyFingerprint: null, recipientContentPublicKey: null, expectedStoredSourceVersion: published, storedTupleCurrent: true }],
+      recipients: [{ recipientAccountId: 'a', recipientMode: 'plain', recipientContentPublicKeyFingerprint: null, expectedStoredSourceVersion: published, storedTupleCurrent: true }],
       nextCursor: null,
     });
     const withdrawPublication = vi.fn(async () => {
@@ -359,7 +359,7 @@ describe('reconcileTeamCredentialDirectMaterial', () => {
         homeServerIdentityId, teamId: 'team', resourceId: 'resource', resourceRevision: 4,
         source: { v: 1, kind: 'provider_connection', connectionId: sourceMember.connectionId, connectionSecurityFingerprint: ProviderConnectionSecurityFingerprintV1Schema.parse('connection-security:v1:test'), credentialSlotId: 'apiKey' },
         sourceMember, sourceCredentialIncarnation: null, publishedSourceVersion: 'source-v1',
-        recipients: [{ recipientAccountId: 'a', recipientMode: 'plain', recipientContentPublicKeyFingerprint: null, recipientContentPublicKey: null, expectedStoredSourceVersion: null, storedTupleCurrent: false }],
+        recipients: [{ recipientAccountId: 'a', recipientMode: 'plain', recipientContentPublicKeyFingerprint: null, expectedStoredSourceVersion: null, storedTupleCurrent: false }],
         nextCursor: 'next',
       });
     const secondPage = TeamCredentialDirectMaterialPreparationResponseV1Schema.parse({
@@ -416,8 +416,8 @@ describe('reconcileTeamCredentialDirectMaterial', () => {
       source: { v: 1, kind: 'provider_connection', connectionId: sourceMember.connectionId, connectionSecurityFingerprint: ProviderConnectionSecurityFingerprintV1Schema.parse('connection-security:v1:test'), credentialSlotId: 'apiKey' },
       sourceMember, sourceCredentialIncarnation: null, publishedSourceVersion,
       recipients: [
-        { recipientAccountId: 'a', recipientMode: 'plain', recipientContentPublicKeyFingerprint: null, recipientContentPublicKey: null, expectedStoredSourceVersion: null, storedTupleCurrent: false },
-        { recipientAccountId: 'b', recipientMode: 'plain', recipientContentPublicKeyFingerprint: null, recipientContentPublicKey: null, expectedStoredSourceVersion: null, storedTupleCurrent: false },
+        { recipientAccountId: 'a', recipientMode: 'plain', recipientContentPublicKeyFingerprint: null, expectedStoredSourceVersion: null, storedTupleCurrent: false },
+        { recipientAccountId: 'b', recipientMode: 'plain', recipientContentPublicKeyFingerprint: null, expectedStoredSourceVersion: null, storedTupleCurrent: false },
       ],
       nextCursor: null,
     });
@@ -450,9 +450,9 @@ describe('reconcileTeamCredentialDirectMaterial', () => {
       source: { v: 1, kind: 'provider_connection', connectionId: sourceMember.connectionId, connectionSecurityFingerprint: ProviderConnectionSecurityFingerprintV1Schema.parse('connection-security:v1:test'), credentialSlotId: 'apiKey' },
       sourceMember, sourceCredentialIncarnation: null, publishedSourceVersion: 'source-v2',
       recipients: [
-        { recipientAccountId: 'current', recipientMode: 'plain', recipientContentPublicKeyFingerprint: null, recipientContentPublicKey: null, expectedStoredSourceVersion: 'source-v2', storedTupleCurrent: true },
-        { recipientAccountId: 'rekeyed', recipientMode: 'plain', recipientContentPublicKeyFingerprint: null, recipientContentPublicKey: null, expectedStoredSourceVersion: 'source-v2', storedTupleCurrent: false },
-        { recipientAccountId: 'missing', recipientMode: 'plain', recipientContentPublicKeyFingerprint: null, recipientContentPublicKey: null, expectedStoredSourceVersion: null, storedTupleCurrent: false },
+        { recipientAccountId: 'current', recipientMode: 'plain', recipientContentPublicKeyFingerprint: null, expectedStoredSourceVersion: 'source-v2', storedTupleCurrent: true },
+        { recipientAccountId: 'rekeyed', recipientMode: 'plain', recipientContentPublicKeyFingerprint: null, expectedStoredSourceVersion: 'source-v2', storedTupleCurrent: false },
+        { recipientAccountId: 'missing', recipientMode: 'plain', recipientContentPublicKeyFingerprint: null, expectedStoredSourceVersion: null, storedTupleCurrent: false },
       ],
       nextCursor: null,
     });
@@ -514,7 +514,7 @@ describe('direct delivery of an account its owner shared', () => {
       connectionSecurityFingerprint: ProviderConnectionSecurityFingerprintV1Schema.parse('connection-security:v1:test'), credentialSlotId: 'apiKey' },
     sourceMember, sourceCredentialIncarnation: null, publishedSourceVersion: 'published',
     recipients: [{ recipientAccountId: 'member', recipientMode: 'plain', recipientContentPublicKeyFingerprint: null,
-      recipientContentPublicKey: null, expectedStoredSourceVersion: null, storedTupleCurrent: false }], nextCursor: null,
+      expectedStoredSourceVersion: null, storedTupleCurrent: false }], nextCursor: null,
   });
   const shared = (overrides: Partial<Parameters<typeof shareEntry>[0]> = {}) =>
     shareEntry({ teamId: 'team', resourceId: 'resource', source: page.source, routes: ['direct'], ...overrides });

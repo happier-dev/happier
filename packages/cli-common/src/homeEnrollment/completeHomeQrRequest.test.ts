@@ -2,12 +2,13 @@ import { describe, expect, it } from 'vitest';
 import tweetnacl from 'tweetnacl';
 
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { createHomeEnrollmentTokenRecipient } from '@happier-dev/protocol/crypto/homeEnrollmentTokenRecipient';
 import { openHomeQrProvisioningResponseV2 } from '@happier-dev/protocol/crypto/qrProvisioningV2';
 import { completeHomeQrRequest } from './completeHomeQrRequest.js';
 
 describe('completeHomeQrRequest', () => {
   it('authenticates the captured Home QR transcript when opening content material', async () => {
-    const receiver = tweetnacl.box.keyPair();
+    const receiver = await createHomeEnrollmentTokenRecipient(tweetnacl.randomBytes);
     const context = {
       direction: 'trusted_home_displays' as const,
       pairId: 'original-pair',
@@ -38,7 +39,7 @@ describe('completeHomeQrRequest', () => {
       { homeServerIdentityId: 'other-home' },
       { pairId: 'other-pair' },
       { direction: 'requester_displays' as const },
-      { requesterPublicKey: tweetnacl.box.keyPair().publicKey },
+      { requesterPublicKey: (await createHomeEnrollmentTokenRecipient(tweetnacl.randomBytes)).publicKey },
       { qrSecret: tweetnacl.randomBytes(32) },
     ]) {
       expect(openHomeQrProvisioningResponseV2({ ...responseContext, ...change }, payload, 2_000)).toBeNull();

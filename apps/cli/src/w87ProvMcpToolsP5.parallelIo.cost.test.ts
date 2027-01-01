@@ -313,7 +313,6 @@ describe("W87 CLI Parallel I/O P5 cost contracts", () => {
             recipientAccountId: `recipient-${idx}`,
             recipientMode: "plain" as const,
             recipientContentPublicKeyFingerprint: null,
-            recipientContentPublicKey: null,
             expectedStoredSourceVersion: null,
             storedTupleCurrent: false,
         }));

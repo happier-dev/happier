@@ -32,7 +32,6 @@ export async function createTeamCredentialDirectMaterialRecipientFixture({
     census: {
       recipientAccountId,
       recipientMode: 'e2ee' as const,
-      recipientContentPublicKey: null,
       recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(signingInput),
       recipientEd25519Pk,
       signedXWingRecipient: { binding, possessionSignature: encode(signature) },

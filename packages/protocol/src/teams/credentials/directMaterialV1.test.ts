@@ -2,7 +2,8 @@ import tweetnacl from 'tweetnacl';
 import { readTeamCredentialActionHttpPurposeV1 } from './actionHttpPurposeV1.js';
 import { describe, expect, it } from 'vitest';
 import { encodeBase64 } from '../../crypto/base64.js';
-import { sealBoxBundle } from '../../crypto/boxBundle.js';
+import { sealXWingBoxV1 } from '../../crypto/xWingBoxV1.js';
+import { createXWingDraft11Recipient, loadXWingDraft11 } from '../../crypto/xWingDraft11.js';
 
 import {
   matchesTeamCredentialSourceVersionBasisV1,
@@ -11,24 +12,14 @@ import {
   computeTeamCredentialPoolMemberSourceVersionV1,
   computeTeamCredentialProviderCredentialSlotSourceVersionV1,
   computeTeamCredentialSourceMemberKeyV1,
+  createTeamCredentialDirectMaterialOtherV1,
   createTeamCredentialDirectMaterialStoredV1,
   materializeTeamCredentialDirectMaterialV1,
-  openTeamCredentialDirectMaterialV1,
   parseTeamCredentialDirectMaterialStoredV1,
-  sealTeamCredentialDirectMaterialV1,
   TeamCredentialDirectMaterialOpenRequestV1Schema,
   TeamCredentialDirectMaterialMineResponseV1Schema,
   type TeamCredentialDirectMaterialPayloadV1,
 } from './directMaterialV1.js';
-
-function randomBytesFactory(): (length: number) => Uint8Array {
-  let next = 1;
-  return (length) => {
-    const result = new Uint8Array(length);
-    for (let i = 0; i < length; i += 1) result[i] = next++ & 0xff;
-    return result;
-  };
-}
 
 function payload(): TeamCredentialDirectMaterialPayloadV1 {
   return {
@@ -80,7 +71,7 @@ describe('Team credential direct material v1', () => {
     }).success).toBe(false);
   });
 
-  it('projects retired stored fields in plain and encrypted material without weakening recipient binding', () => {
+  it('projects retired stored fields in plain and encrypted material without weakening recipient binding', async () => {
     const original = payload();
     const retained = { ...original, retired: true, sourceMember: { ...original.sourceMember, retired: true } };
     const expected = { homeServerIdentityId: original.homeServerIdentityId, teamId: original.teamId,
@@ -88,11 +79,15 @@ describe('Team credential direct material v1', () => {
       sourceVersion: original.sourceVersion, sourceMemberKey: computeTeamCredentialSourceMemberKeyV1(original.sourceMember) };
     expect(materializeTeamCredentialDirectMaterialV1({ stored: { t: 'plain', v: retained, retired: true },
       recipientMode: 'plain', expected })).toEqual(original);
-    const secret = new Uint8Array(32).fill(7);
-    const envelope = encodeBase64(sealBoxBundle({ plaintext: new TextEncoder().encode(JSON.stringify(retained)),
-      recipientPublicKey: tweetnacl.box.keyPair.fromSecretKey(secret).publicKey, randomBytes: randomBytesFactory() }), 'base64');
-    expect(openTeamCredentialDirectMaterialV1({ envelope, recipientSecretKeyOrSeed: secret, expected })).toEqual(original);
-    expect(openTeamCredentialDirectMaterialV1({ envelope, recipientSecretKeyOrSeed: secret,
+    const other = { recipient: await createXWingDraft11Recipient(new Uint8Array(32).fill(7)), kem: await loadXWingDraft11() };
+    const stored = { t: 'encrypted-other', c: encodeBase64(sealXWingBoxV1({
+      plaintext: new TextEncoder().encode(JSON.stringify(retained)), purpose: 'team-credential',
+      context: new TextEncoder().encode(JSON.stringify([expected.homeServerIdentityId, expected.teamId, expected.resourceId,
+        expected.recipientAccountId, expected.sourceMemberKey, expected.sourceVersion])),
+      recipientPublicKey: other.recipient.publicKey, kem: other.kem, randomBytes: tweetnacl.randomBytes,
+    }), 'base64') };
+    expect(materializeTeamCredentialDirectMaterialV1({ stored, recipientMode: 'e2ee', other, expected })).toEqual(original);
+    expect(materializeTeamCredentialDirectMaterialV1({ stored, recipientMode: 'e2ee', other,
       expected: { ...expected, recipientAccountId: 'another-account' } })).toBeNull();
     expect(() => createTeamCredentialDirectMaterialStoredV1({ payload: retained, recipientMode: 'plain' })).toThrow();
   });
@@ -253,11 +248,11 @@ describe('Team credential direct material v1', () => {
     expect(materializeTeamCredentialDirectMaterialV1({
       stored,
       recipientMode: 'e2ee',
-      recipientSecretKeyOrSeed: new Uint8Array(32).fill(5),
+      expected,
     })).toBeNull();
   });
 
-  it('requires complete expected currentness for both plain and encrypted material', () => {
+  it('requires complete expected currentness', () => {
     const stored = createTeamCredentialDirectMaterialStoredV1({ payload: payload(), recipientMode: 'plain' });
     expect(materializeTeamCredentialDirectMaterialV1({ stored, recipientMode: 'plain' })).toBeNull();
     expect(materializeTeamCredentialDirectMaterialV1({
@@ -265,14 +260,6 @@ describe('Team credential direct material v1', () => {
       recipientMode: 'plain',
       expected: { resourceId: 'resource-1' },
     })).toBeNull();
-
-    const secret = new Uint8Array(32).fill(7);
-    const envelope = sealTeamCredentialDirectMaterialV1({
-      payload: payload(),
-      recipientContentPublicKey: tweetnacl.box.keyPair.fromSecretKey(secret).publicKey,
-      randomBytes: randomBytesFactory(),
-    });
-    expect(openTeamCredentialDirectMaterialV1({ envelope, recipientSecretKeyOrSeed: secret })).toBeNull();
   });
 
   it('projects retired configuration fields on read while keeping fully resolved material writes strict', () => {
@@ -346,13 +333,10 @@ describe('Team credential direct material v1', () => {
     })).not.toBe(provider);
   });
 
-  it('seals and opens E2EE material while binding every expected field', () => {
-    const secret = new Uint8Array(32).fill(7);
-    const publicKey = tweetnacl.box.keyPair.fromSecretKey(secret).publicKey;
-    const envelope = sealTeamCredentialDirectMaterialV1({
-      payload: payload(),
-      recipientContentPublicKey: publicKey,
-      randomBytes: randomBytesFactory(),
+  it('seals and opens E2EE material while binding every expected field', async () => {
+    const other = { recipient: await createXWingDraft11Recipient(new Uint8Array(32).fill(7)), kem: await loadXWingDraft11() };
+    const stored = createTeamCredentialDirectMaterialOtherV1({
+      payload: payload(), recipientPublicKey: other.recipient.publicKey, kem: other.kem, randomBytes: tweetnacl.randomBytes,
     });
     const expected = {
       homeServerIdentityId: 'home-1',
@@ -363,26 +347,17 @@ describe('Team credential direct material v1', () => {
       sourceVersion: 'source-version-1',
       sourceMemberKey: computeTeamCredentialSourceMemberKeyV1(payload().sourceMember),
     };
-    expect(openTeamCredentialDirectMaterialV1({ envelope, recipientSecretKeyOrSeed: secret, expected })).toEqual(payload());
-    expect(openTeamCredentialDirectMaterialV1({
-      envelope,
-      recipientSecretKeyOrSeed: secret,
-      expected: { ...expected, resourceId: 'other-resource' },
-    })).toBeNull();
+    expect(materializeTeamCredentialDirectMaterialV1({ stored, recipientMode: 'e2ee', other, expected })).toEqual(payload());
     expect(materializeTeamCredentialDirectMaterialV1({
-      stored: { t: 'encrypted', c: envelope },
-      recipientMode: 'e2ee',
-      recipientSecretKeyOrSeed: secret,
-      expected,
-    })).toEqual(payload());
+      stored, recipientMode: 'e2ee', other, expected: { ...expected, resourceId: 'other-resource' },
+    })).toBeNull();
+    expect(materializeTeamCredentialDirectMaterialV1({ stored, recipientMode: 'e2ee', expected })).toBeNull();
+    expect(materializeTeamCredentialDirectMaterialV1({ stored, recipientMode: 'plain', expected })).toBeNull();
   });
 
   it('rejects malformed stored shapes and does not reinterpret encrypted content as plain', () => {
     expect(() => parseTeamCredentialDirectMaterialStoredV1({ t: 'plain', v: { v: 1 } })).toThrow();
-    expect(() => parseTeamCredentialDirectMaterialStoredV1({ t: 'encrypted', c: '' })).toThrow();
-    expect(materializeTeamCredentialDirectMaterialV1({
-      stored: { t: 'encrypted', c: 'not-a-bundle' },
-      recipientMode: 'plain',
-    })).toBeNull();
+    expect(() => parseTeamCredentialDirectMaterialStoredV1({ t: 'encrypted-other', c: '' })).toThrow();
+    expect(() => parseTeamCredentialDirectMaterialStoredV1({ t: 'encrypted', c: encodeBase64(new Uint8Array(100), 'base64') })).toThrow();
   });
 });

@@ -344,7 +344,6 @@ describe('core e2e: Account Directory enrollment survives Account Service outage
     const redemption = HomeLoginRedemptionResponseV1Schema.parse(redemptionResponse.data);
     expect(redemption.homeServerIdentityId).toBe(homeIdentity);
 
-    if (!('homeAccountId' in redemption)) throw new Error('Expected the protected Home token envelope');
     const admissionId = getHomeLoginAdmissionId(assertion);
     if (admissionId === null) throw new Error('Expected the Home login assertion to carry an admission id');
     // The opener accepts only a payload that holds nothing but the token.
