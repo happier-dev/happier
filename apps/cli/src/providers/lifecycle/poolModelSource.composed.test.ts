@@ -1036,6 +1036,10 @@ it.each(['pool', 'pool in a Session', 'gateway', 'Automatic standalone', 'Automa
     }
     if (path === '/v1/account/encryption/currentness') { response.end(JSON.stringify({ mode: 'plain', version: 1, settingsVersion: 1,
       signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 })); return; }
+    if (path === '/v1/account/encryption') {
+      response.end(JSON.stringify({ mode: 'plain', updatedAt: 1 }));
+      return;
+    }
     if (path === PROVIDER_CONNECTIONS_ROWS_ROUTE_V1) { response.end(JSON.stringify({ status: 'present', revision: 1,
       content: { t: 'plain', v: savedGateway } })); return; }
     if (path.startsWith('/v1/teams/credential-resources/entitled/')) {
