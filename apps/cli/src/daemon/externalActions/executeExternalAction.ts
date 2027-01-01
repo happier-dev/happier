@@ -1232,7 +1232,8 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
   const sendSessionId = readRecord(decodedInput).sessionId;
   const pressedSend = openedOwnAccountRoot && typeof sendSessionId === 'string'
     ? sendSessionId : requesterContext?.invocation?.presentUserSessionSend;
-  const sessionCreationDefaults = managedSessionCreationTag ? controllerInvocation?.sessionCreationDefaults : ownInvocation?.sessionCreationDefaults;
+  const startInvocation = managedSessionCreationTag ? controllerInvocation : ownInvocation;
+  const sessionCreationDefaults = startInvocation?.sessionCreationDefaults;
   const patAdmission = executionAuthorization?.success && 'credentialId' in executionAuthorization.data.binding
     ? executionAuthorization.data.binding : apiTokenPrincipal;
   const keptRunStart = executionAuthorization?.success === true && isHomeKeptRunStartV1(executionAuthorization.data.binding);
@@ -1973,6 +1974,9 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
       ...(invocation.callerInputConstraints ? { callerInputConstraints: invocation.callerInputConstraints } : {}),
       ...(ownInvocation?.defaultSessionId ? { defaultSessionId: ownInvocation.defaultSessionId } : {}),
       ...(sessionCreationDefaults ? { sessionCreationDefaults } : {}),
+      ...(actionId.data === SESSION_SPAWN_NEW_ACTION_ID_V1 && startInvocation?.caller.kind === 'host' && startInvocation.admittedSessionRolesV1?.startedCrewRow
+        && startInvocation.approvalProfileId ? { approvalProfileId: startInvocation.approvalProfileId,
+          approvalProfileTeamOrGroupDerived: startInvocation.approvalProfileTeamOrGroupDerived } : {}),
       ...(actionId.data === SESSION_SPAWN_NEW_ACTION_ID_V1 && ownInvocation?.admittedSessionBirthSettings
         ? { admittedSessionBirthSettings: ownInvocation.admittedSessionBirthSettings } : {}),
       ...(actionId.data === SESSION_SPAWN_NEW_ACTION_ID_V1 && ownInvocation?.admittedPresetSecretBindingsV1

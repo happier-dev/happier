@@ -38,7 +38,8 @@ import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCreden
 import { isComputerRuntimeActionId } from '@happier-dev/protocol/actions/executor/computer';
 import { readLocalServiceControlActionRequest, resolveLocalServiceDomainActionRpcBinding } from '@happier-dev/protocol/actions/specs/localServices';
 import { LOCAL_SERVICE_ACTION_KINDS_BY_RUNTIME_ACTION } from '@happier-dev/protocol/local/services/actionIdsV1';
-import { resolveSessionApprovalProfileReferenceV1 } from '@happier-dev/protocol/actions/approvalProfiles';
+import { projectSessionParentApprovalV1, resolveSessionApprovalProfileReferenceV1 } from '@happier-dev/protocol/actions/approvalProfiles';
+import { withApprovalInvolvementV1 } from '@happier-dev/protocol/actions/approvalProfileIdV1';
 import { createUiActionAutomationPortV1 } from './actionAutomations';
 import { captureAppActionAutomationPresentation } from './actionAutomationSkipNotice';
 import { resolveApprovalReplayRoute } from './approvalReplayRoute';
@@ -3864,7 +3865,7 @@ function deferActionPort<T>(create: () => T): () => T {
       const modelSelection = agentTarget
         && readSessionModelSelectionFromMetadata(metadata, buildBackendTargetKeyV2(agentTarget)) || undefined;
       return { roles, readCrewLeadMemory: signal => readUiCrewLeadMemory(accountContext, metadata, signal),
-        parent: { agentTarget, modelSelection, ...(target ? {
+        parent: { agentTarget, modelSelection, ...projectSessionParentApprovalV1(metadata ?? {}), ...(target ? {
         executionTarget: { serverId: accountContext.serverId, machineId: target.machineId },
         directory: { kind: 'path', path: target.basePath },
       } : {}) } };
@@ -6437,10 +6438,12 @@ function deferActionPort<T>(create: () => T): () => T {
         });
         throwIfAborted(context.signal);
       }
-      if (fieldId === 'intent.approvalProfileId' && accountContext
-        && readSessionElsewhere(accountContext.accountLifetime.scope, sid)
+      const elsewhere = fieldId === 'intent.approvalProfileId' && accountContext
+        ? readSessionElsewhere(accountContext.accountLifetime.scope, sid) : null;
+      if (fieldId === 'intent.approvalProfileId' && accountContext && elsewhere
         && (context.authority !== 'present_user' || (context.actionCaller && context.actionCaller.kind !== 'host')
-          || !await tellSessionApprovalProfileElsewhere(accountContext, sid, value, context.signal))) {
+          || !await tellSessionApprovalProfileElsewhere(accountContext, sid, value && typeof value === 'object'
+            ? withApprovalInvolvementV1(elsewhere.approvalProfileId, value.level) : value, context.signal))) {
         throwIfAborted(context.signal);
         return { ok: false, errorCode: 'approval_context_unavailable',
           error: "Happier couldn't send this Approval Profile to the running Session. Try again when the computer is reachable.",
@@ -6449,6 +6452,7 @@ function deferActionPort<T>(create: () => T): () => T {
       let requestedWorkflowShares: Readonly<Record<string, number | null>> | undefined;
       const botSettingChange = fieldId === 'display.bot' && value && 'settings' in value ? value.settings : null;
       let committedBotMetadata: unknown;
+      let savedApprovalProfileId: string | null = null;
       const result = await writeUiSessionStateField({
         sessionId: sid, fieldId,
         value: fieldId === 'display.title' ? { title: String(value), updatedAt } : contextIntent ?? value,
@@ -6464,6 +6468,7 @@ function deferActionPort<T>(create: () => T): () => T {
             const next = updater(metadata, metadataRevision);
             if (fieldId === 'intent.workCapacityLimit') requestedWorkflowShares = readSessionWorkCapacityV1(next)?.requestedWorkflowShares;
             if (botSettingChange) committedBotMetadata = next;
+            if (fieldId === 'intent.approvalProfileId') savedApprovalProfileId = next.approvalProfileId ?? null;
             return next;
           }, { serverId: serverId ?? null,
             ...(fieldId === 'display.title' ? { mutationIntent: 'rename_session' as const } : {}),
@@ -6488,7 +6493,7 @@ function deferActionPort<T>(create: () => T): () => T {
         : fieldId === 'intent.memoryEnabled' ? { enabled: value }
         : fieldId === 'intent.workCapacityLimit' ? { limit: value }
         : fieldId === 'intent.voicePreference' ? { preference: value }
-        : fieldId === 'intent.approvalProfileId' ? { approvalProfileId: value }
+        : fieldId === 'intent.approvalProfileId' ? { approvalProfileId: savedApprovalProfileId }
         : fieldId === 'intent.context' ? { updated: true } : { toolCalls: value }), version: result.version };
     },
 

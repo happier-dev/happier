@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { SessionMetadata } from '@happier-dev/protocol';
+import { buildAskMeApprovalProfileIdV1, readSessionApprovalInvolvementV1 } from '@happier-dev/protocol/actions/approvalProfiles';
+import { sessionApprovalProfileBinding } from './context.js';
 
 import {
   readSessionModelSelectionIntentSourceV1,
@@ -23,6 +25,15 @@ import {
 } from './publishField.js';
 
 describe('intent session-state bindings', () => {
+  it('puts Ask me on top of a running Session’s Team rules and takes it off again', () => {
+    const metadata = { permissionMode: 'default', approvalProfileId: 'team-policy', approvalProfileTeamOrGroupDerived: true } as const;
+    const asks = sessionApprovalProfileBinding.write(metadata, { value: { level: 'ask' } });
+    expect(asks).toEqual({ ...metadata, approvalProfileId: buildAskMeApprovalProfileIdV1('team-policy') });
+    expect(readSessionApprovalInvolvementV1(asks)).toBe('ask');
+    expect(sessionApprovalProfileBinding.write(asks, { value: { level: 'imp' } })).toEqual(metadata);
+    expect(sessionApprovalProfileBinding.write(metadata, { value: { level: 'own' } })).toBe(metadata);
+  });
+
   it('reads the newest canonical-or-legacy model intent with canonical tie precedence', () => {
     const canonical = {
       v: 1 as const,

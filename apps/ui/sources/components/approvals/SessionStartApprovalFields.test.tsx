@@ -13,6 +13,7 @@ import { ActionApprovalFieldsCard } from './ActionApprovalFieldsCard';
 import { builtInApprovalProfileTitle } from './builtInApprovalProfileTitle';
 import { readActionApprovalReview } from './actionApprovalReview';
 import { describeApprovalActionFields } from './approvalFieldValues';
+import { SessionStartApprovalFields } from './SessionStartApprovalFields';
 import { isSessionStartForOwnAnswer, readApprovalRequestViewerDecision } from './approvalRequesterLabels';
 
 await loadSyncSingletonForTests();
@@ -21,12 +22,13 @@ afterEach(standardCleanup);
 const actionId = 'session.spawn_new' as const;
 const firstMessage = Array.from({ length: 200 }, (_, index) => `Line ${index + 1}`).join('\n');
 
-async function readStart(connectedServices: unknown, preview: unknown = null) {
+async function readStart(connectedServices: unknown, preview: unknown = null, startSettings?: Record<string, unknown>) {
     const actionArgs = getActionSpec(actionId).inputSchema.parse({
         executionTarget: { serverId: 'home', machineId: 'machine' }, directory: { kind: 'path', path: '/repo' },
         agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
         initialInput: { text: firstMessage }, managedCreation: { homeId: 'home', managedId: 'made-from' },
         ...(connectedServices === undefined ? {} : { connectedServices }),
+        ...(startSettings ? { startSettings } : {}),
     });
     const request = { actionId, actionArgs, preview, status: 'open' as const };
     const screen = await renderScreen(<ActionApprovalFieldsCard anatomy="page" serverId="home" request={request}
@@ -46,6 +48,26 @@ describe('a Session start waiting for its answer', () => {
         expect(text).toContain(t('machineDetailPage.security.accessClassRestricted'));
         expect(text).toContain(firstMessage);
         expect(text).not.toContain('made-from');
+    });
+
+    it('says once how much the new Session asks, and nothing when the request left that open', async () => {
+        const title = t('leveledSettings.involvement.title');
+        const text = await readStart(undefined, null, { approvalInvolvement: 'own' });
+        expect(text.split(title)).toHaveLength(2);
+        expect(text).toContain(t('leveledSettings.involvement.own'));
+        expect(text).not.toContain('startSettings');
+        expect(await readStart(undefined)).not.toContain(title);
+    });
+
+    it('keeps how much it asks in sight on a card that folds its details', async () => {
+        const request = { actionId, status: 'open' as const, preview: null, actionArgs: getActionSpec(actionId).inputSchema.parse({
+            executionTarget: { serverId: 'home', machineId: 'machine' }, directory: { kind: 'path', path: '/repo' },
+            agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } }, startSettings: { approvalInvolvement: 'own' } }) };
+        const shown: unknown[] = [];
+        const screen = await renderScreen(<SessionStartApprovalFields request={request} serverId="home" presentation={describeApprovalActionFields(request)}>
+            {presentation => { shown.push(...presentation.rows); return null; }}</SessionStartApprovalFields>);
+        expect(shown).toContainEqual(expect.objectContaining({ path: 'startSettings', lead: true }));
+        await screen.unmount();
     });
 
     it('says when no account goes along, and says nothing when the request left that choice open', async () => {
@@ -94,6 +116,15 @@ describe('an Agent start waiting for its answer', () => {
         expect(card.getTextContent()).toContain(builtInApprovalProfileTitle(profileId)!);
         await card.unmount();
     });
+});
+
+it('names the level a running Session would change to as its control does', async () => {
+    const request = { actionId: 'session.approval_profile.set' as const, status: 'open' as const, preview: null,
+        actionArgs: { sessionId: 'session-1', serverId: 'home', expectedMetadataRevision: 3, approvalInvolvement: 'own' } };
+    const screen = await renderScreen(<ActionApprovalFieldsCard anatomy="page" serverId="home" request={request} presentation={describeApprovalActionFields(request)} />);
+    expect(screen.getTextContent()).toContain(t('leveledSettings.involvement.title'));
+    expect(screen.getTextContent()).toContain(t('leveledSettings.involvement.own'));
+    await screen.unmount();
 });
 
 it('has the person read their command line’s start in full and lets them decline it', () => {

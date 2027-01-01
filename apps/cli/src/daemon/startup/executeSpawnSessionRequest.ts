@@ -13,6 +13,7 @@ import { readSessionCapabilitySelectionFromMetadataV1 } from '@happier-dev/proto
 import { SESSION_PROJECT_FILES_OPEN_CHILDREN_V1 } from '@happier-dev/protocol/sessions/creation/sessionProjectFilesOpenV1';
 import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { parseApprovalProfileIdV1 } from '@happier-dev/protocol/actions/approvalProfileIdV1';
 import { projectSessionRuntimeFailureCause, readSessionRuntimeFailureCause } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { invokeReviewedProjectOpen } from '@/workspaces/activation/invokeReviewedProjectOpen';
 import { createMemberAgentCliLaunchContext } from '@/plugins/runtime/exec/system/tools/agentCliBinding';
@@ -2828,8 +2829,9 @@ export async function executeSpawnSessionRequest(
                         ? { launchPlacement: committedLaunchSession.launchPlacement } : {}),
                     versionFloor: Math.max(admittedRequesterSettings?.settingsVersion ?? 0, options.accountSettingsVersionHint ?? 0),
                     ...(followedApprovalProfile !== undefined ? { approvalProfile: followedApprovalProfile }
-                        : suppliedStart?.approvalProfile && suppliedStart.approvalProfile.id === options.approvalProfileId
-                            ? { approvalProfile: suppliedStart.approvalProfile } : {}),
+                        : suppliedStart?.approvalProfile && options.approvalProfileId
+                            && suppliedStart.approvalProfile.id === parseApprovalProfileIdV1(options.approvalProfileId).profileId
+                            ? { approvalProfile: { ...suppliedStart.approvalProfile, id: options.approvalProfileId } } : {}),
                 }
                 : undefined;
             const subscribeLiveSessionSettings = requesterSettings ? protectedBootstrap?.subscribeLiveSessionSettings : undefined;

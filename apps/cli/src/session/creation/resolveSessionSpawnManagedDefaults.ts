@@ -6,6 +6,7 @@ import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
 import { isHomeAdmittedPresentUserHostInvocation, isPresentUserHostInvocation, isSignedSessionSpawnWithoutRequesterTeam, readInitiatingActionCallerV1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 } from '@happier-dev/protocol/bots/templates/botTemplateActionIdsV1';
 import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { parseApprovalProfileIdV1 } from '@happier-dev/protocol/actions/approvalProfileIdV1';
 import { resolveAgentSpawnPurposeDeclarations } from '@/daemon/connectedServices/requestAuth/agentPurposeDeclarations';
 import type { OrganizationPolicyLoadResult } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 import { getOrganizationPolicySessionDefaults } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
@@ -318,6 +319,7 @@ export async function resolveSessionSpawnManagedDefaults(input: SpawnDefaultSele
     : !params.authoredChoices || params.authoredChoices.executionTarget
       ? { kind: 'machine' as const, target: params.authoredChoices?.executionTarget ?? input.executionTarget }
       : undefined;
+  const authoredSettings = params.admittedInput?.startSettings;
   const resolved = resolveManagedSessionDefaults({
     ...completedContext,
     machineIsolation: params.machineIsolation,
@@ -329,6 +331,7 @@ export async function resolveSessionSpawnManagedDefaults(input: SpawnDefaultSele
     agentTargetKey: targetKey,
     explicitChoices: {
       defaultAgentTarget: params.authoredChoices ? params.authoredChoices.agentTarget : input.agentTarget,
+      ...(authoredSettings === undefined ? {} : { settings: authoredSettings }),
       ...(input.approvalProfileId === undefined ? {} : { approvalProfileId: input.approvalProfileId }),
       ...(explicitPlacement ? { placement: explicitPlacement } : {}),
       ...(explicitPermission ? { permissionModeByAgentTargetKey: { [targetKey]: explicitPermission } } : {}),
@@ -383,8 +386,7 @@ export async function resolveSessionSpawnManagedDefaults(input: SpawnDefaultSele
     && params.startContext?.approvalProfileTeamOrGroupDerived === true
     && approvalProfile.source === 'explicit'
     && typeof approvalProfile.value === 'string'
-    && approvalProfile.value === params.startContext.approvalProfileId;
-  const authoredSettings = params.admittedInput?.startSettings;
+    && parseApprovalProfileIdV1(approvalProfile.value).profileId === parseApprovalProfileIdV1(params.startContext.approvalProfileId).profileId;
   const birthSettings = resolveSessionBirthSettingsV1({
     ...completedContext,
     ...(authoredSettings ? { nearer: [{ source: 'request', settings: authoredSettings }] } : {}),

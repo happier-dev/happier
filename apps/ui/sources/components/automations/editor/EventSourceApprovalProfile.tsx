@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID, getBuiltInApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfiles';
 
-import { builtInApprovalProfileTitle } from '@/components/approvals/builtInApprovalProfileTitle';
+import { approvalProfileTitle } from '@/components/approvals/builtInApprovalProfileTitle';
 import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
 import { useTriggerApprovalHost } from '@/components/workflows/triggers/triggerApprovalHost';
 import { useApprovalProfiles } from '@/hooks/approvals/useApprovalProfiles';
@@ -30,7 +30,7 @@ export function EventSourceApprovalProfile({ scope, value, strangersCanWrite, on
         [appliedId, existingId, existingStepProfileIds]);
     const source = useApprovalProfiles(readableId(value), scope, { demand: false, alsoNamed });
     const profileName = (id: string | null | undefined) => id === null ? t('workflows.triggers.guided.profile.applies.yourSettings')
-        : builtInApprovalProfileTitle(id) ?? source.displayProfiles.find((profile) => profile.id === id)?.name;
+        : approvalProfileTitle(id, source.displayProfiles);
     const name = profileName(applied.profileId);
     const outcome = name === undefined ? undefined
         : overridden === 'workflow' ? t('workflows.triggers.guided.profile.applies.runsFollowWorkflowInstead', { profile: name })

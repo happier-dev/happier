@@ -32,7 +32,7 @@ import { createActionExecutor, readReviewStartActionResultV1 } from '@happier-de
 import type { SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { readRunSessionStartContext } from '@/daemon/agentRuntime/readRunSessionStartContext';
 import { applyAcpSessionModeIntentSessionMetadata } from '@happier-dev/agents/session/state/metadataWriters';
-import { EXECUTION_RUN_WAIT_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { EXECUTION_RUN_START_ACTION_ID_V1, EXECUTION_RUN_WAIT_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ReviewStartInputSchema } from '@happier-dev/protocol/reviews/reviewStart';
 import { ReviewCommentV1Schema } from '@happier-dev/protocol/reviews/comments/v1';
 import { sealReviewCommentSensitiveEnvelopeV1, splitReviewCommentV1 } from '@happier-dev/protocol/reviews/comments/content';
@@ -63,6 +63,10 @@ import { createTurnRequester } from '@/agent/runtime/session/turn/turnRequester'
 import { createNativeSessionBoundary } from './testkit/nativeSessionContext';
 import type { SessionTurnMutationV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 import { withAdmittedSessionRun } from './testkit/admittedSessionRun.composed';
+import { commitReceivedStart, expectTeamAsk, startWithTeamAsk } from '@/session/creation/teamAsk.testkit';
+import { resolveSessionApprovalProfileReferenceV1 } from '@happier-dev/protocol/actions/approvalProfiles';
+import { buildApprovalProfileArtifactHeaderV1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
+import { encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { registerOwnPresets } from './testkit/presetHome';
 import { MCP_SERVER_CATALOG_ROWS_ROUTE_V1, McpServerCatalogV1Schema } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
 
@@ -652,13 +656,17 @@ const startSessionInDaemon = (readFixture: () => Fixture, spawned: Parameters<Ac
       resolveTransportForSession: id => resolveSessionTransportContext({ reason: 'requester-binding', credentials, idOrPrefix: id }),
       callSessionRpcForTransport: async (_transport, method, input) => await rpc.invokeLocal(method, input) }),
   }, () => ({ agentsBackendsList }) as ActionExecutorDeps);
-  return await createActionExecutor({ resolveAgentStartContext, agentsBackendsList, sessionSpawnNew: async input => {
+  const actionsSettings = createActionSettingsProvider({ accountSettings: accountSettingsParse({}), credentials });
+  return await createActionExecutor({ resolveAgentStartContext, agentsBackendsList,
+    readApprovalProfile: id => actionsSettings.readApprovalProfile!(id), sessionSpawnNew: async input => {
     spawned.push(input);
     return reply.type === 'pending' && reply.sessionId && input.initialInput && input.sessionCreationTag
       ? { ...reply, initialInputLocalId: buildSessionSpawnInitialInputLocalIdV1({ sessionCreationTag: input.sessionCreationTag }) }
       : reply;
   } } as unknown as ActionExecutorDeps).execute(operation.actionId, operation.input, { surface: 'mcp', authority: 'account_automation',
     defaultSessionId: session.sessionId, runtimeAccountId: 'alice', serverId: 'home', bypassApprovals: true,
+    approvalProfileId: resolveSessionApprovalProfileReferenceV1(session.getMetadataSnapshot() ?? {}, witness.causalPermissionAuthority),
+    approvalProfileTeamOrGroupDerived: session.getMetadataSnapshot()?.approvalProfileTeamOrGroupDerived === true,
     ...(reply.type === 'success' || reply.type === 'pending' && reply.sessionId
       ? await readRunSessionStartContext(operation, session.sessionId, 'alice') : undefined),
     ...(operation.executionRun ? { runtimeRunId: operation.executionRun.runId, runtimeRunOccurrenceId: operation.executionRun.occurrenceId } : {}),
@@ -670,7 +678,8 @@ const startSessionInDaemon = (readFixture: () => Fixture, spawned: Parameters<Ac
 
 /** Runs `roads` from the Agent of one Run and returns what each started. */
 const startFromRun = async (caller: Readonly<Record<string, unknown>>,
-  readRoads: (fixture: Fixture, start: Readonly<Record<string, unknown>>) => readonly (readonly [string, unknown])[]) => {
+  readRoads: (fixture: Fixture, start: Readonly<Record<string, unknown>>) => readonly (readonly [string, unknown])[],
+  lead?: Pick<Parameters<typeof withAdmittedSessionRun>[0], 'parentMetadata' | 'accountSettings'>) => {
   const opened: AgentSessionOpenRequest['configuration'][] = [];
   const woken: AgentSessionOpenRequest['configuration'][] = [];
   const spawned: Parameters<ActionExecutorDeps['sessionSpawnNew']>[0][] = [];
@@ -680,8 +689,13 @@ const startFromRun = async (caller: Readonly<Record<string, unknown>>,
     job: 'Help out.', setup } }), 'admitted-session', { kind: 'upsert', row: { rowId: 'careful', label: 'Careful', as: 'subagent',
     job: 'Look, do not touch.', roleId: 'plugin:test.roles/careful-session', setup } });
   await withAdmittedSessionRun({ resume: true, tools: startSessionInDaemon(() => fixture, spawned),
-    parentMetadata: { ...crew, machineId: 'admitted-machine' }, registerHomeRoutes,
-    registerArtifactHome: (home, { accountId }) => { registerPlainArtifactRoutes(home, accountId); }, async run(current) {
+    ...(lead?.accountSettings ? { accountSettings: lead.accountSettings } : {}),
+    parentMetadata: { ...crew, ...lead?.parentMetadata, machineId: 'admitted-machine' }, registerHomeRoutes,
+    registerArtifactHome: (home, { accountId }) => {
+      const team = { kind: 'approval-profile.v1' as const, profile: { name: 'Team', actions: {} } };
+      registerPlainArtifactRoutes(home, accountId).seed('team-policy',
+        encodePlainArtifactStoredContent(buildApprovalProfileArtifactHeaderV1(team)), encodePlainArtifactStoredContent({ body: JSON.stringify(team) }));
+    }, async run(current) {
     fixture = current;
     // The Session's launch hands its tools the reader of its own Roles.
     Object.assign(fixture.session, { readRoleSources });
@@ -741,6 +755,14 @@ it('a Role, a Crew row and a new Session started by a Run\'s Agent take that Run
   expect(sessions).toEqual([expect.objectContaining({ manager: { sessionId: 'admitted-session' },
     agentTarget: expect.objectContaining({ identity: expect.objectContaining({ pluginId: 'test.c42.attribution' }) }),
     modelSelection: expect.objectContaining({ ref: expect.objectContaining({ modelId: 'run-model' }) }) })]);
+}, 180_000);
+
+it('a Session started by a Run\'s Agent keeps Ask me on top of the Team profile of the Session it belongs to', async () => {
+  const { sessions: [birth] } = await startFromRun({}, () => [
+    ['session.spawn_new', { creationKey: 'asking-session', directory: { kind: 'managed' } }],
+  ], { parentMetadata: await startWithTeamAsk(), accountSettings: { actionsSettingsV1: { v: 1, actions: {},
+    approvalWaivedSurfaces: { [EXECUTION_RUN_START_ACTION_ID_V1]: ['agent'], [SESSION_SPAWN_NEW_ACTION_ID_V1]: ['agent'] } } } });
+  expectTeamAsk(await commitReceivedStart(birth!, birth!.context!));
 }, 180_000);
 
 it('a Run\'s later turns act for the person each one came from, on every road that starts them', async () => {

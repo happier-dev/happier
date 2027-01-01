@@ -1,4 +1,5 @@
 import { readAgentAccountStartSettingsV1, retainAgentAccountStartSettingsV1 } from '@happier-dev/protocol/sessions/creation/sessionStartProvenanceV1';
+import { expectTeamAsk, startWithTeamAsk } from '@/session/creation/teamAsk.testkit';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { sourceAccountCollect, startingAccountCollect, withStartingAccountHome } from '@/session/actions/lifecycle/fork/forkCollectHome.testkit';
@@ -196,6 +197,15 @@ describe('continueSessionWithReplay canonical creation delegation', () => {
   });
 
   it('creates the child with the replay recipe and the starting Account choice', async () => {
+    const parent = await startWithTeamAsk();
+    expectTeamAsk(parent);
+    const fields = buildSessionMetadataEnvelopeCreateFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }),
+      credentials: { token: 'token', encryption: null }, accountEncryptionMode: 'plain', storedContentMode: 'plain', agentState: null,
+      metadata: { ...parent, path: '/tmp/project', host: 'fixture-host', flavor: 'codex' } });
+    mocks.fetchSessionByIdCompat.mockResolvedValue(createCurrentSessionProjectionRecordFixture({
+      ...createSessionNotificationContextFixture('parent-session'), encryptionMode: 'plain',
+      metadataLayoutVersion: fields.metadataLayoutVersion, metadata: fields.sharedMetadata.ciphertext,
+      ownerMetadata: fields.ownerMetadata, agentState: fields.agentState }));
     const spawnSession = vi.fn(async (_options: SpawnSessionOptions) => ({
       type: 'success',
       sessionId: 'replay-child',
@@ -212,6 +222,7 @@ describe('continueSessionWithReplay canonical creation delegation', () => {
 
     expect(result).toEqual({ type: 'success', sessionId: 'replay-child' });
     const creationMetadata = mocks.getOrCreateSessionByTag.mock.calls[0]?.[0]?.metadata as Record<string, unknown>;
+    expectTeamAsk(creationMetadata);
     expect(creationMetadata.sessionMessageCollect).toEqual(startingAccountCollect);
     expect(creationMetadata.forkV1).toMatchObject({
       v: 1,

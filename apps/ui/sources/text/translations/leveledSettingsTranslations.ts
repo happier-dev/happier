@@ -94,6 +94,12 @@ const en = {
     update: 'Update this app, then try again.',
     reach: 'Try again when the Home can be reached.',
   },
+  involvement: {
+    title: 'How much agents ask',
+    ask: 'Ask me',
+    imp: 'Ask me for important things',
+    own: 'Run on its own',
+  },
   source: {
     yours: 'Yours',
     yoursOnlyIn: ({ project }: Project) => `Yours, only in ${project}`,
@@ -338,6 +344,12 @@ export const leveledSettingsTranslations = {
       update: 'Actualitza aquesta aplicació i torna-ho a provar.',
       reach: 'Torna-ho a provar quan es pugui contactar amb el Home.',
     },
+    involvement: {
+      title: 'Quant pregunten els agents',
+      ask: 'Pregunta’m',
+      imp: 'Pregunta’m les coses importants',
+      own: 'Treballa pel seu compte',
+    },
     source: {
       yours: 'Teva',
       yoursOnlyIn: ({ project }: Project) => `Teva, només a ${project}`,
@@ -559,6 +571,12 @@ export const leveledSettingsTranslations = {
       usedInstead: ({ setting, place, value }: Setting & Value & { place: string }) => `„${setting}“ (${place}) konnte nicht gelesen werden. Für diese Anfrage galt „${value}“.`,
       update: 'Aktualisiere diese App und versuche es dann erneut.',
       reach: 'Versuche es erneut, sobald das Home erreichbar ist.',
+    },
+    involvement: {
+      title: 'Wie oft Agenten fragen',
+      ask: 'Frag mich',
+      imp: 'Frag mich bei Wichtigem',
+      own: 'Selbstständig arbeiten',
     },
     source: {
       yours: 'Deine',
@@ -782,6 +800,12 @@ export const leveledSettingsTranslations = {
       update: 'Actualiza esta aplicación e inténtalo de nuevo.',
       reach: 'Inténtalo de nuevo cuando se pueda contactar con el Home.',
     },
+    involvement: {
+      title: 'Cuánto preguntan los agentes',
+      ask: 'Pregúntame',
+      imp: 'Pregúntame lo importante',
+      own: 'Trabaja por su cuenta',
+    },
     source: {
       yours: 'Tuya',
       yoursOnlyIn: ({ project }: Project) => `Tuya, solo en ${project}`,
@@ -1003,6 +1027,12 @@ export const leveledSettingsTranslations = {
       usedInstead: ({ setting, place, value }: Setting & Value & { place: string }) => `Impossible de lire « ${setting} » (${place}). Cette demande a utilisé « ${value} ».`,
       update: 'Mettez cette application à jour, puis réessayez.',
       reach: 'Réessayez quand le Home sera joignable.',
+    },
+    involvement: {
+      title: 'À quel point les agents demandent',
+      ask: 'Me demander',
+      imp: 'Me demander pour l’important',
+      own: 'Travailler seul',
     },
     source: {
       yours: 'Ton choix',
@@ -1226,6 +1256,12 @@ export const leveledSettingsTranslations = {
       update: 'Aggiorna questa app e riprova.',
       reach: 'Riprova quando la Home sarà raggiungibile.',
     },
+    involvement: {
+      title: 'Quanto chiedono gli agenti',
+      ask: 'Chiedimi',
+      imp: 'Chiedimi le cose importanti',
+      own: 'Lavora in autonomia',
+    },
     source: {
       yours: 'Tua',
       yoursOnlyIn: ({ project }: Project) => `Tua, solo in ${project}`,
@@ -1447,6 +1483,12 @@ export const leveledSettingsTranslations = {
       usedInstead: ({ setting, place, value }: Setting & Value & { place: string }) => `Não foi possível ler “${setting}” (${place}). Este pedido usou “${value}”.`,
       update: 'Atualize esta aplicação e tente novamente.',
       reach: 'Tente novamente quando for possível contactar o Home.',
+    },
+    involvement: {
+      title: 'O quanto os agentes perguntam',
+      ask: 'Perguntar-me',
+      imp: 'Perguntar-me o que é importante',
+      own: 'Trabalhar por conta própria',
     },
     source: {
       yours: 'Sua',
@@ -1670,6 +1712,12 @@ export const leveledSettingsTranslations = {
       update: 'このアプリを更新してから、もう一度お試しください。',
       reach: 'Home に接続できるようになったら、もう一度お試しください。',
     },
+    involvement: {
+      title: 'エージェントが確認する頻度',
+      ask: '確認する',
+      imp: '重要なことだけ確認する',
+      own: '自分で進める',
+    },
     source: {
       yours: '自分の設定',
       yoursOnlyIn: ({ project }: Project) => `${project}だけの自分の設定`,
@@ -1891,6 +1939,12 @@ export const leveledSettingsTranslations = {
       usedInstead: ({ setting, place, value }: Setting & Value & { place: string }) => `Nie udało się odczytać „${setting}” (${place}). To polecenie użyło „${value}”.`,
       update: 'Zaktualizuj tę aplikację i spróbuj ponownie.',
       reach: 'Spróbuj ponownie, gdy Home będzie osiągalny.',
+    },
+    involvement: {
+      title: 'Jak często agenci pytają',
+      ask: 'Pytaj mnie',
+      imp: 'Pytaj mnie o ważne sprawy',
+      own: 'Pracuj samodzielnie',
     },
     source: {
       yours: 'Twoje',
@@ -2114,6 +2168,12 @@ export const leveledSettingsTranslations = {
       update: 'Обновите это приложение и попробуйте снова.',
       reach: 'Попробуйте снова, когда Home будет доступен.',
     },
+    involvement: {
+      title: 'Как часто агенты спрашивают',
+      ask: 'Спрашивать меня',
+      imp: 'Спрашивать меня о важном',
+      own: 'Работать самостоятельно',
+    },
     source: {
       yours: 'Ваше',
       yoursOnlyIn: ({ project }: Project) => `Ваше, только в проекте ${project}`,
@@ -2336,6 +2396,12 @@ export const leveledSettingsTranslations = {
       update: '请更新此应用，然后重试。',
       reach: '请在可以连接到 Home 后重试。',
     },
+    involvement: {
+      title: '智能体询问的频率',
+      ask: '询问我',
+      imp: '重要的事询问我',
+      own: '自行运行',
+    },
     source: {
       yours: '你的设置',
       yoursOnlyIn: ({ project }: Project) => `你的设置，仅限 ${project}`,
@@ -2557,6 +2623,12 @@ export const leveledSettingsTranslations = {
       usedInstead: ({ setting, place, value }: Setting & Value & { place: string }) => `無法讀取「${setting}」（${place}）。此請求使用了「${value}」。`,
       update: '請更新此應用程式，然後重試。',
       reach: '請在可以連線到 Home 後重試。',
+    },
+    involvement: {
+      title: '代理詢問的頻率',
+      ask: '詢問我',
+      imp: '重要的事詢問我',
+      own: '自行執行',
     },
     source: {
       yours: '你的設定',

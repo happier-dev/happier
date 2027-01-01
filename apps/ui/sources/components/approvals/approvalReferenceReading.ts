@@ -46,7 +46,7 @@ import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import type { OpenedManagedMachinePresetV1 } from '@/sync/ops/machines/machinePresetCollectionClient';
 import { captureLazyActionAccountContext, type LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { readApprovalProfileDescriptor } from '@/sync/engine/settings/approvalProfileCatalog';
-import { getBuiltInApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfiles';
+import { getBuiltInApprovalProfileV1, parseApprovalProfileIdV1 } from '@happier-dev/protocol/actions/approvalProfiles';
 import { useRunAnsweringEngine } from '@/components/sessions/runs/useRunAnsweringEngine';
 import { useOpenedTeamCredentialDisplayNames } from '@/components/settings/teams/credentials/teamCredentialPrivateLabels';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
@@ -122,7 +122,12 @@ import { ReviewCommentGetResponseV1Schema } from '@happier-dev/protocol/reviews/
 import { formatCalendarDate } from '@/utils/datetime/cachedIntlFormatters';
 import { nameListedAccountSignIn } from '@/components/settings/account/accountSignInPresentation';
 import { isApprovalUsageReference, readApprovalUsageText } from './approvalUsageReading';
-import { builtInApprovalProfileTitle } from '@/components/approvals/builtInApprovalProfileTitle';
+import { builtInApprovalProfileTitle, withAskMeTitle } from '@/components/approvals/builtInApprovalProfileTitle';
+
+async function readApprovalProfileTitle(account: Parameters<typeof readApprovalProfileDescriptor>[0], id: string, signal?: AbortSignal) {
+    const savedId = parseApprovalProfileIdV1(id).profileId;
+    return savedId === null ? null : withAskMeTitle(id, (await readApprovalProfileDescriptor(account, savedId, signal))?.name) ?? null;
+}
 type ApprovalReference = ApprovalActionReference;
 
 export type ApprovalReferenceReading = Readonly<{ text: string; named: boolean; resolving?: boolean; /** The account or pool is not on this Home's list. */ targetMissing?: true; subject?: 'managedMachine';
@@ -269,7 +274,7 @@ export async function readApprovalReferenceForConfirmation(reference: ApprovalRe
     if (sources.principalName !== null) account.assertCurrent();
     if (reference.kind === 'approvalProfile' && reference.id !== null && !getBuiltInApprovalProfileV1(reference.id)) {
         try {
-            sources.approvalProfileName = (await readApprovalProfileDescriptor(account, reference.id, signal))?.name;
+            sources.approvalProfileName = await readApprovalProfileTitle(account, reference.id, signal) ?? undefined;
         } catch {
             // Missing display metadata does not change what may be approved.
         }
@@ -810,7 +815,7 @@ function approvalReferenceLookup(reference: ApprovalReference | undefined): Read
     // No profile, or a built-in one, has its name already.
     const profileId = reference.kind === 'approvalProfile' && !getBuiltInApprovalProfileV1(reference.id) ? reference.id : null;
     return profileId === null ? null : { key: JSON.stringify([reference.kind, profileId]),
-        read: async account => (await readApprovalProfileDescriptor(account, profileId))?.name ?? null };
+        read: account => readApprovalProfileTitle(account, profileId) };
 }
 
 /** That one read. It always settles, named or not, so a review can hold Approve until it has. */

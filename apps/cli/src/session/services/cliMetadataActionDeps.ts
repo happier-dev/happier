@@ -377,7 +377,7 @@ export function createCliMetadataActionDeps(
           : { bot: value, ...(write.botPausedAt !== undefined ? { pausedAt: write.botPausedAt } : {}) }) : fieldId === 'display.botFace' ? { face: value }
         : fieldId === 'intent.memoryEnabled' ? { enabled: value }
         : fieldId === 'intent.workCapacityLimit' ? { limit: value }
-        : fieldId === 'intent.approvalProfileId' ? { approvalProfileId: value }
+        : fieldId === 'intent.approvalProfileId' ? { approvalProfileId: res.metadata.approvalProfileId ?? null }
         : fieldId === 'intent.voicePreference' ? { preference: value }
         : fieldId === 'intent.context' ? { work: res.metadata.work } : { toolCalls: value }), version };
     },

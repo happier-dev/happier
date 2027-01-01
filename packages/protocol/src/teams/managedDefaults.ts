@@ -1,4 +1,8 @@
 import { projectWorkStartPreferencesV1, type WorkStartPreferencesV1, type WorkStartSettingDecisionsV1 } from '../sessions/workStartPreferencesV1.js';
+import { ASK_ME_APPROVAL_PROFILE_ID, buildAskMeApprovalProfileIdV1, isSharedApprovalSourceV1, APPROVAL_INVOLVEMENT_SETTING_ID, readApprovalInvolvementChoiceV1, APPROVAL_INVOLVEMENT_PERMISSION_MODES_V1,
+  type ApprovalInvolvementV1 } from '../actions/approvalProfiles.js';
+import { loosensApprovalInvolvementV1 } from '../actions/approvalProfileIdV1.js';
+import { resolvePermissionPrivilegeOrdinal } from '../actions/permissionPrivilege.js';
 import { z } from '../zodRuntimePolicy.js';
 import { ActionAutomationNoticesV1Schema, ActionExecuteFailureSchema, createActionExecuteFailureError,
   type ActionExecuteFailure } from '../actions/actionExecutionResult.js';
@@ -321,6 +325,7 @@ export type ResolvedManagedSessionDefaults<Placement extends ManagedSessionReque
   agentTarget: ManagedDefaultDecision<AgentExecutionTargetV1>;
   startAsPresetId: ManagedDefaultDecision<string>;
   subagentsCrewId: ManagedDefaultDecision<string>;
+  approvalInvolvement: ManagedDefaultDecision<ApprovalInvolvementV1>;
   approvalProfileId: ManagedDefaultDecision<string | null> & Readonly<{ teamOrGroupDerived: boolean }>;
   placement: ManagedDefaultDecision<ManagedSessionPlacementV1 | Placement>;
   permissionMode: ManagedDefaultDecision<AgentPermissionIntentV1>;
@@ -442,6 +447,8 @@ type ResolveManagedSessionDefaultsInput<Placement extends ManagedSessionRequestP
     agentTargetKey: string; explicitChoices?: ManagedSessionExplicitChoicesV1<Placement>;
     nearerChoices?: ManagedSessionNearerChoicesV1<Placement>;
     inheritBelowProjectScope?: 'personal-project' | 'project';
+    parentPermissionMode?: AgentPermissionIntentV1;
+    parentInvolvement?: ApprovalInvolvementV1 | 'own_rules';
   }>;
 
 /** One decision per field/purpose. Defaults express intent and never confer resource access. */
@@ -563,6 +570,10 @@ function createManagedSessionFieldDecision<Placement extends ManagedSessionReque
   return decide;
 }
 
+function isFreerMode(mode: AgentPermissionIntentV1, than: AgentPermissionIntentV1): boolean {
+  return (resolvePermissionPrivilegeOrdinal(mode) ?? 0) > (resolvePermissionPrivilegeOrdinal(than) ?? 0);
+}
+
 function decideManagedSessionDefaults<Placement extends ManagedSessionRequestPlacementV1>(
   input: ResolveManagedSessionDefaultsInput<Placement>, projection: ManagedSessionDefaultsLayerProjectionV1<Placement>,
   admittedPlacement?: ResolvedManagedSessionDefaults<Placement>['placement'],
@@ -576,17 +587,61 @@ function decideManagedSessionDefaults<Placement extends ManagedSessionRequestPla
     ? model.ref
     : projectSessionModelSelectionV2ToV1(model)?.ref ?? model.ref;
   const agentSandbox = resolveManagedAgentSandbox(input);
-  const approval = decide(defaults => defaults.approvalProfileId);
+  const memberLevel = readApprovalInvolvementChoiceV1(projection.layers.find(layer => layer.source === 'member')?.defaults?.settings);
+  const looser = (source: string, level: ApprovalInvolvementV1 | undefined) =>
+    isSharedApprovalSourceV1(source) && loosensApprovalInvolvementV1(memberLevel, level);
+  const decideLevel = (include: (source: string) => boolean) => decide((defaults, source) => {
+    const level = source === 'parent' ? input.parentInvolvement === 'own_rules' ? undefined : input.parentInvolvement
+      : readApprovalInvolvementChoiceV1(defaults.settings);
+    return !include(source) || looser(source, level) ? undefined : level;
+  });
+  // What a Session asks reaches its helpers through its profile. Its level only keeps a saved one from replacing it.
+  const savedLevel = decideLevel(source => source !== 'parent');
+  const approvalInvolvement = savedLevel.value === undefined ? savedLevel : decideLevel(() => true);
+  const { value: level, source: giver } = approvalInvolvement;
+  const asks = level === 'ask';
+  // A level the organization locks is an upper limit: a stricter mode and the chosen profile stay under it.
+  const isLimit = approvalInvolvement.lock !== null;
+  const chosen = decide((defaults, source) => defaults.approvalProfileId !== undefined ? defaults.approvalProfileId
+    : asks && !isLimit && source === giver && giver !== 'parent' ? ASK_ME_APPROVAL_PROFILE_ID : undefined);
+  const shared = decide((defaults, source) => isSharedApprovalSourceV1(source) ? defaults.approvalProfileId : undefined);
+  const sharedAsk = decide((defaults, source) => (isSharedApprovalSourceV1(source) || source === 'policy')
+    && readApprovalInvolvementChoiceV1(defaults.settings) === 'ask' ? ASK_ME_APPROVAL_PROFILE_ID : undefined);
+  // Ask me goes on top of the profile a Team, Group or Project gives; it never takes that one's place.
+  // The organization's goes on top of any profile, except one the organization itself locks.
+  const onTop = chosen.value === ASK_ME_APPROVAL_PROFILE_ID
+    || asks && (isLimit ? chosen.lock === null : isSharedApprovalSourceV1(chosen.source));
+  const under = chosen.value === ASK_ME_APPROVAL_PROFILE_ID ? shared : chosen;
+  const approval = !onTop ? chosen
+    : under.value ? { ...under, value: buildAskMeApprovalProfileIdV1(under.value, sharedAsk.value ? 'team' : 'own') }
+      : sharedAsk.value ? sharedAsk : chosen;
+  const levelMode = (source: ManagedDefaultDecision<unknown>['source']) => {
+    const native = level && APPROVAL_INVOLVEMENT_PERMISSION_MODES_V1[level];
+    const ceiling = input.parentPermissionMode;
+    return native && ceiling && (source === 'parent' || !isManagedSessionStartChoiceSourceV1(source))
+      && isFreerMode(native, ceiling) ? ceiling : native;
+  };
+  const chosenMode = decide((defaults, source) => {
+    if (looser(source, readApprovalInvolvementChoiceV1(defaults.settings))) return undefined;
+    const mode = defaults.permissionModeByAgentTargetKey?.[targetKey];
+    return mode !== undefined || isLimit || source !== giver ? mode : levelMode(source);
+  });
+  const limit = isLimit && chosenMode.lock === null ? levelMode('policy') : undefined;
+  // No lock: a person may still pick a stricter mode.
+  const permissionMode = limit && (chosenMode.value === undefined || isFreerMode(chosenMode.value, limit))
+    ? { ...chosenMode, value: limit, source: 'policy' as const } : chosenMode;
   const approvalSource = approval.source === 'member' && input.memberApprovalProfileSource === 'machine' ? 'machine' : approval.source;
   return {
     agentTarget,
     startAsPresetId: decide((defaults, source) => source === 'personal-project' || source === 'project'
       ? defaults.startAsPresetId : undefined),
     subagentsCrewId: decide((defaults, source) => source === 'policy' ? undefined : defaults.subagentsCrewId),
+    approvalInvolvement,
     approvalProfileId: { ...approval, source: approvalSource,
-      teamOrGroupDerived: approvalSource === 'project' || approvalSource === 'team' || approvalSource === 'group' },
+      // An Ask me the organization gives counts like a Team's: a person's saved Allowed does not answer it.
+      teamOrGroupDerived: approval === sharedAsk || isSharedApprovalSourceV1(approvalSource) },
     placement: admittedPlacement ?? decide(defaults => defaults.placement),
-    permissionMode: decide(defaults => defaults.permissionModeByAgentTargetKey?.[targetKey]),
+    permissionMode,
     agentSandbox,
     model: decide(defaults => defaults.modelByAgentTargetKey?.[targetKey], (left, right) => sameStrictJsonValue(modelIdentity(left), modelIdentity(right))),
     connectedServices: [...purposeKeys].sort().map(key => decide(defaults =>
@@ -812,6 +867,7 @@ function projectSessionStartSettingsV1<Placement extends ManagedSessionRequestPl
 ): SessionStartSettingsV1 | undefined {
   const values: SessionStartSettingsV1 = {};
   for (const id of LEVELED_SETTING_IDS_V1) {
+    if (id === APPROVAL_INVOLVEMENT_SETTING_ID) continue;
     if (id === USAGE_LIMIT_RECOVERY_PREFERENCE_SETTING_ID) {
       const decision = birth.usageLimitRecoveryPreference;
       if (decision.status === 'available' && decision.source === 'default') continue;
@@ -885,6 +941,7 @@ export function resolveInheritedManagedSessionDefaults(input: ManagedSessionDefa
     startAsPresetId: { ...resolved.startAsPresetId, names },
     subagentsCrewId: { ...resolved.subagentsCrewId, names },
     approvalProfileId: { ...resolved.approvalProfileId, names },
+    approvalInvolvement: { ...resolved.approvalInvolvement, names },
     placement: { ...resolved.placement, names },
     permissionMode: { ...resolved.permissionMode, names },
     agentSandbox: { ...resolved.agentSandbox, names },

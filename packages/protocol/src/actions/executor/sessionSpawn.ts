@@ -1,3 +1,4 @@
+import { ASK_ME_APPROVAL_PROFILE_ID, parseApprovalProfileIdV1, readApprovalInvolvementChoiceV1, withApprovalInvolvementV1 } from '../approvalProfileIdV1.js';
 import type { ActionExecutorContext, ActionExecutorDeps } from './types.js';
 import type { ActionExecuteFailure } from '../actionExecutionResult.js';
 import { deriveSessionCreationTagV1, deriveWorkflowSessionCreationTag, PRESENT_USER_SESSION_CREATION_NAMESPACE, resolveSessionSpawnCreationKeyV1 } from '../../sessions/creation/sessionCreationIdentityV1.js';
@@ -237,7 +238,7 @@ type SessionSpawnNewArgs = Parameters<NonNullable<ActionExecutorDeps['sessionSpa
 
 export function buildSessionSpawnNewArgs(
   data: Readonly<Record<string, unknown>> & Pick<SessionSpawnNewActionInputV2,
-    'approvalProfileId' | 'configuration' | 'projectContext' | 'sourceContext'>,
+    'approvalProfileId' | 'configuration' | 'projectContext' | 'sourceContext' | 'startSettings'>,
   ctx: ActionExecutorContext,
   legacyMetadataLabel?: string,
   discussionParticipantLaunch?: DiscussionStoredParticipantLaunchV1,
@@ -248,6 +249,7 @@ export function buildSessionSpawnNewArgs(
   if (!identity.ok) return identity;
   const { creationKey, sessionCreationTag } = identity;
   const selectsNewProject = selectsNewSessionProject(data);
+  const level = readApprovalInvolvementChoiceV1(data.startSettings);
   const args: Record<string, unknown> = {
     ...data,
     // Keep an implied Workflow start's approval policy out of the Session defaults input.
@@ -255,8 +257,13 @@ export function buildSessionSpawnNewArgs(
         && (ctx.workflowSessionUsesManagedApprovalDefaults
           || (selectsNewProject ? ctx.approvalProfileId == null || ctx.actionCaller?.kind !== 'workflowRun'
             : !normalizeId(ctx.defaultSessionId) && ctx.approvalProfileId === undefined))
-        ? undefined
-        : resolveInheritedApprovalProfileIdV1(data.approvalProfileId, ctx.approvalProfileId),
+        // Another Project brings its own rules, and a starter's Ask me still goes on top of them.
+        ? selectsNewProject && level === undefined && parseApprovalProfileIdV1(ctx.approvalProfileId).askMe
+          ? ASK_ME_APPROVAL_PROFILE_ID : undefined
+        : data.approvalProfileId === undefined
+          // The level this start settled goes on top of the starter's rules, or comes off them.
+          ? withApprovalInvolvementV1(ctx.approvalProfileId, level)
+          : resolveInheritedApprovalProfileIdV1(data.approvalProfileId, ctx.approvalProfileId),
     ...(!discussionParticipant && !ctx.sessionStartRunNamespace && isAgentCaller(ctx) && data.manager === undefined && ctx.defaultSessionId
       && ctx.admittedSessionRolesV1?.startedCrewRow?.crewName === undefined
       ? { manager: { sessionId: normalizeId(ctx.defaultSessionId) } } : {}),

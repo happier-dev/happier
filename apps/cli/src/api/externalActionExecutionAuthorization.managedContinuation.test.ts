@@ -1,4 +1,6 @@
 import { installationKeysAnswerFixture, installationRecipientAnswerFixture, installationRecipientFixture, installationXWingFixture, installationKeyPairFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { ASK_ME_APPROVAL_PROFILE_ID, readSessionApprovalInvolvementV1 } from '@happier-dev/protocol/actions/approvalProfiles';
+import { commitReceivedStart } from '@/session/creation/teamAsk.testkit';
 import { answerOtherComputerSignIn } from '@/testkit/http/otherComputerSignIn';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
@@ -636,6 +638,47 @@ describe('managed continuation through the ordinary public Action transport', ()
         expect(received[0]?.sessionCreationDefaults).toEqual({
             context: {}, authoredChoices: {}, sessionMessageCollect: decision,
         });
+    });
+
+    it('opens an Ask me start on a newly made managed computer, which asks', async () => {
+        const parent = { ...root, binding: { ...root.binding, custodianAccountId: 'company', accountEncryptionMode: 'plain' as const } };
+        const target = { kind: 'machine' as const, machineId: 'guest' };
+        const agentTarget = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } };
+        let opened: { start: unknown; invocation: ExternalActionRequesterInvocationV1 | undefined } | undefined;
+        vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+            if (url.endsWith('/controller/context')) return {
+                status: 200,
+                data: { requestId: 'creation',
+                    enrollmentInstallation: { machineId: 'guest', ...installationRecipientAnswerFixture(keyPair, 'guest-installation') } },
+            };
+            const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+            const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ ...parent, binding: {
+                ...parent.binding, custodianAccountId: 'account', actionId: 'session.spawn_new', machineId: target.machineId,
+                installationId: 'guest-installation', target,
+                requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+                managedContinuation: { ...continuation, controller: { machineId: 'controller', installationId: 'installation' },
+                    acquireRequestEnvelopeDigest: parent.binding.requestEnvelopeDigest },
+            } });
+            opened = { start: 'input' in envelope ? envelope.input : undefined, invocation: openManagedCreationActionCodecV1({ authorization, envelope,
+                machineId: target.machineId, installationId: 'guest-installation', serverIdentityId: 'srv_home',
+                installationXWing: installationXWingFixture(keyPair.secretKey), includeInvocation: true })?.invocation };
+            return { status: 409, data: { code: 'action_not_admitted', requestId: 'creation' } };
+        });
+        const sent = await dispatchManagedSessionStart({ input: { ...input, agentTarget, creationKey: 'creation', startSettings: { approvalInvolvement: 'ask' } },
+            continuation, authorization: parent,
+            invocation: { caller: { kind: 'host' }, surface: 'ui', authority: 'present_user',
+                sessionCreationDefaults: { context: {}, authoredChoices: {} } },
+            installationId: 'installation', privateKey: keyPair.secretKey, serverHttpBaseUrl: 'https://home.example' });
+        if (!opened?.invocation) throw new Error(JSON.stringify(sent));
+        // The new computer runs what it opened, and nothing else says how much this Session asks.
+        const { caller, ...context } = opened.invocation;
+        let metadata: Awaited<ReturnType<typeof commitReceivedStart>> | undefined;
+        const received = await createActionExecutor({ sessionSpawnNew: async birth => {
+            metadata = await commitReceivedStart(birth, { ...context, actionCaller: caller });
+            return { type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted' };
+        } }).execute('session.spawn_new', opened.start, { ...context, actionCaller: caller, serverId: 'srv_home' });
+        expect(metadata, JSON.stringify([received, opened.start])).toMatchObject({ approvalProfileId: ASK_ME_APPROVAL_PROFILE_ID });
+        expect(readSessionApprovalInvolvementV1({ approvalProfileId: metadata!.approvalProfileId, permissionMode: metadata!.permissionMode })).toBe('ask');
     });
 
     it('uses an installation-sealed fresh child codec rather than requester or controller Account material', async () => {

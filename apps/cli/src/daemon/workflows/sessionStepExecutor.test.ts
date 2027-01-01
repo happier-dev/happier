@@ -66,6 +66,7 @@ import type { TrackedSession } from '@/daemon/types';
 import { runObservedWorkflowSessionStartup as runUnadmittedObservedWorkflowSessionStartup } from './workflowSessionStartup';
 import { runAdmittedObservedWorkflowSessionStartup as runObservedWorkflowSessionStartup } from './workflowSessionStartup.testkit';
 import { buildCommittedLaunchMetadata } from '@/agent/runtime/createSessionMetadata';
+import { expectTeamAsk, startWithTeamAsk } from '@/session/creation/teamAsk.testkit';
 import { verifyRequesterSessionCredentialBinding } from '@/daemon/sessionEncryption/requesterSessionCredentials';
 import { SessionCreationCorrespondenceV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { createPlainSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
@@ -1364,6 +1365,8 @@ describe('workflow Session step executor', () => {
       review: 'none', inlineStart: true },
     { name: 'Agent Workflow birth retains its inherited Team profile', approvalProfileId: undefined,
       review: 'none', inlineStart: true, parentAgent: true },
+    { name: 'Agent Workflow birth keeps Ask me on top of the Team profile', approvalProfileId: undefined,
+      review: 'none', inlineStart: true, parentAgent: true, teamAsk: true },
     { name: 'explicit trigger Ask limits Full access in a fresh Session', approvalProfileId: 'builtin:external_restricted',
       review: 'approve', fromWebhook: true, freshOnly: true, triggerAsk: 'yolo' as const },
     { name: 'explicit trigger Ask limits Full access in a Session start Action', approvalProfileId: 'builtin:external_restricted',
@@ -1548,7 +1551,8 @@ describe('workflow Session step executor', () => {
     setActiveAccountSettingsSnapshot({ scopeKey: resolveAccountSettingsScopeKey(credentials), source: 'network', settings,
       rawSettings: {}, settingsVersion: 1, settingsSecretsReadKeys: [], loadedAtMs: Date.now(),
       ...(artifactProfiles ? { approvalProfileCatalog: [] } : {}),
-      ...('inlineStart' in testCase ? { approvalProfileCatalog: [STORED_APPROVAL_PROFILE] } : {}),
+      ...('inlineStart' in testCase ? { approvalProfileCatalog: [STORED_APPROVAL_PROFILE,
+        { ...STORED_APPROVAL_PROFILE, id: 'team-policy', profile: { id: 'team-policy', name: 'Team' } }] } : {}),
       promptLibraryCatalog: { status: 'ready', rows: [], tombstones: [], diagnostics: [] } });
     if (artifactProfiles) {
       const { createAccountArtifactStore } = await import('@/api/artifacts/accountArtifactStore');
@@ -1630,6 +1634,8 @@ describe('workflow Session step executor', () => {
     if ('inlineStart' in testCase) {
       const accountId = 'account-1';
       const runId = 'run-profile';
+      const parent = 'teamAsk' in testCase ? await startWithTeamAsk()
+        : { approvalProfileId: 'builtin:full-trust', approvalProfileTeamOrGroupDerived: true };
       const workspace = { machineId, directory: '/repo', checkoutRootPath: '/repo' };
       const definition: WorkflowDefinitionV1 = {
         version: 1, inputs: [], defaults: { agentTarget: { kind: 'agent',
@@ -1650,7 +1656,7 @@ describe('workflow Session step executor', () => {
             ...('parentAgent' in testCase ? {} : { startApprovedBy: { accountId } }),
             actionPolicy: { authority: 'account_automation',
               ...('parentAgent' in testCase
-                ? { approvalProfileId: 'builtin:full-trust', approvalProfileTeamOrGroupDerived: true }
+                ? { approvalProfileId: parent.approvalProfileId, approvalProfileTeamOrGroupDerived: parent.approvalProfileTeamOrGroupDerived }
                 : { approvalProfileId: 'builtin:read_only' }) },
             actionRequestAttributionV1: { requestRef: 'start', requester: { serverId: 'server-1', accountId },
               persona: { serverId: 'server-1', sessionId: 'origin-session' }, origin: null } } },
@@ -1669,7 +1675,8 @@ describe('workflow Session step executor', () => {
       try {
         expect(await Promise.race([running, published])).toMatchObject({ state: 'succeeded' });
         expect(artifacts.size).toBe(0);
-        expect(launches).toMatchObject(['parentAgent' in testCase
+        if ('teamAsk' in testCase) expectTeamAsk(spawnedSessionBirthMetadata.get('new-session') ?? {});
+        else expect(launches).toMatchObject(['parentAgent' in testCase
           ? { approvalProfileId: 'builtin:full-trust', approvalProfileTeamOrGroupDerived: true }
           : { approvalProfileId }]);
       } finally {

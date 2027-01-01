@@ -62,6 +62,7 @@ import { createMcpWatchObservation, type McpWatchSession } from '@/mcp/resources
 import { MCP_WATCH_TOOL_NAME } from '@/mcp/resources/watchToolName';
 import type { StoredCredentials } from '@/persistence';
 import { createCliActionExecutorHarness } from '@/session/actions/createCliActionExecutorHarness';
+import { projectInheritedRunProfile, withoutInheritedProfile } from '@/session/actions/cliActionDeps/runStartApprovalProfile';
 import {
   createDaemonPluginActionExecutor,
   createPluginActionExecutor,
@@ -533,13 +534,17 @@ function createHappierMcpToolRuntime(
     return await runForBoundSession(
       sessionId,
       async () => await executionRuns.start(
-        request,
+        withoutInheritedProfile(request, actionOptions),
         hasCausalPermissionAuthority || actionOptions?.workDepth !== undefined
           || actionOptions?.workspaceWrites !== undefined || actionOptions?.startedCrewRow !== undefined
           || actionRequestAttributionV1 !== undefined || executionRunLaunchOrigin !== undefined
           || actionOptions?.admittedRestrictedSessionRunStart !== undefined || trackRun
+          || actionOptions?.approvalProfileId != null
           ? {
               surface: toolSurface,
+              // This Start is already decided here; its profile goes on deciding inside the Run.
+              bypassApprovals: true,
+              ...projectInheritedRunProfile(actionOptions),
               callerPermissionMode: resolveAgentCallerPermissionMode(),
               causalPermissionAuthority: actionOptions?.causalPermissionAuthority ?? null,
               ...(actionRequestAttributionV1 ? { actionRequestAttributionV1 } : {}),

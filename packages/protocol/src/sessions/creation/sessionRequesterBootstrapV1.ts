@@ -209,6 +209,8 @@ type ExternalActionRequesterInvocationV1Shape = {
   defaultSessionId: z.ZodMiniOptional<z.ZodMiniString>;
   admittedPresetSecretBindingsV1: z.ZodMiniOptional<typeof AdmittedPresetSecretBindingsV1Schema>;
   admittedSessionRolesV1: z.ZodMiniOptional<typeof SessionRolesV1Schema>;
+  approvalProfileId: z.ZodMiniOptional<typeof ApprovalProfileIdV1Schema>;
+  approvalProfileTeamOrGroupDerived: z.ZodMiniOptional<z.ZodMiniBoolean>;
   admittedSessionBirthSettings: z.ZodMiniOptional<typeof AdmittedSessionBirthSettingsV1Schema>;
   sessionCreationDefaults: z.ZodMiniOptional<z.ZodMiniObject<{
     context: typeof ManagedSessionDefaultsContextV1Schema;
@@ -286,6 +288,9 @@ export const ExternalActionRequesterInvocationV1Schema: ReturnType<typeof z.exte
   defaultSessionId: z.optional(z.string().check(z.trim(), z.minLength(1))),
   admittedPresetSecretBindingsV1: z.optional(AdmittedPresetSecretBindingsV1Schema),
   admittedSessionRolesV1: z.optional(SessionRolesV1Schema),
+  /** The lead's rules and where they come from, for a Crew member a person starts. */
+  approvalProfileId: z.optional(ApprovalProfileIdV1Schema),
+  approvalProfileTeamOrGroupDerived: z.optional(z.boolean()),
   admittedSessionBirthSettings: z.optional(AdmittedSessionBirthSettingsV1Schema),
   /** Creation-owner selection bound to this request by the existing private admission box. */
   sessionCreationDefaults: z.optional(z.strictObject({
@@ -380,6 +385,8 @@ export function projectExternalActionRequesterInvocationContextV1(
     ...(workspaceWrites !== undefined ? { workspaceWrites } : {}),
     ...(context.defaultSessionId != null ? { defaultSessionId: context.defaultSessionId } : {}),
     ...(context.admittedSessionBirthSettings ? { admittedSessionBirthSettings: context.admittedSessionBirthSettings } : {}),
+    ...(context.actionCaller?.kind === 'host' && context.admittedSessionRolesV1?.startedCrewRow && context.approvalProfileId
+      ? { approvalProfileId: context.approvalProfileId, approvalProfileTeamOrGroupDerived: context.approvalProfileTeamOrGroupDerived } : {}),
     ...(context.sessionCreationDefaults ? { sessionCreationDefaults: context.sessionCreationDefaults } : {}),
     ...(context.admittedPresetSecretBindingsV1 ? { admittedPresetSecretBindingsV1: context.admittedPresetSecretBindingsV1 } : {}),
     ...(context.admittedSessionRolesV1 ? { admittedSessionRolesV1: context.admittedSessionRolesV1 } : {}),

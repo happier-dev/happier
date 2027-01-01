@@ -16,9 +16,10 @@ import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountS
 import { useActiveServerAccountScope } from '@/sync/store/hooks';
 import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
+import { parseApprovalProfileIdV1 } from '@happier-dev/protocol/actions/approvalProfileIdV1';
 import type { ApprovalProfileV1 } from '@happier-dev/protocol/actions';
 
-import { builtInApprovalProfileTitle } from './builtInApprovalProfileTitle';
+import { approvalProfileTitle, builtInApprovalProfileTitle } from './builtInApprovalProfileTitle';
 
 export const APPROVAL_PROFILE_ACCOUNT_OPTION_ID = 'account_settings';
 export const APPROVAL_PROFILE_INHERIT_OPTION_ID = 'inherit';
@@ -129,8 +130,7 @@ export function approvalProfileChipLabel(params: Readonly<{
         return profile ? { label: t('workflows.triggers.guided.profile.machineDefaultChip', { profile: profile.name }), chosen: true }
             : { label: fieldName, chosen: false };
     }
-    const profile = params.profiles.find(row => row.id === params.value);
-    return { label: builtInApprovalProfileTitle(params.value) ?? profile?.name ?? (params.ready ? t('workflows.triggers.guided.profile.deletedName') : t('common.loading')), chosen: true };
+    return { label: approvalProfileTitle(params.value, params.profiles) ?? (params.ready ? t('workflows.triggers.guided.profile.deletedName') : t('common.loading')), chosen: true };
 }
 
 /** The profile owner's typed read drives both the picker and its missing-reference warning. */
@@ -190,7 +190,8 @@ export function ApprovalProfileSelect(props: Choice & Readonly<{
         if (disabled || !props.source.ready) return;
         setOpen(false);
         if (id === EDIT_CHOSEN_ID) {
-            if (chosen && authorsHere) router.push(buildApprovalProfileSettingsRoute(chosen.id));
+            const savedId = parseApprovalProfileIdV1(chosen?.id).profileId;
+            if (savedId && authorsHere) router.push(buildApprovalProfileSettingsRoute(savedId));
             return;
         }
         if (id === NEW_PROFILE_ID) {

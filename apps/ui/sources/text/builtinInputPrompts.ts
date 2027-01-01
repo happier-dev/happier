@@ -375,6 +375,7 @@ const ACTION_FIELD_LABEL_KEYS: Readonly<Record<string, TranslationKeyNoParams>> 
   "Administrator access": "managedMachines.identity.adminAccess",
   "After": "hunkReview.imageAfter",
   "Also revoke all API tokens": "settingsApiTokens.signOutEverywhere.revokeApiTokens",
+  'Approval involvement': 'leveledSettings.involvement.title',
   "Approval profile": "artifacts.teamReferences.kinds.approvalProfile",
   "As": "projects.scripts.adhocAs",
   "Before": "hunkReview.imageBefore",

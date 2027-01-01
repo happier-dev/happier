@@ -12,7 +12,7 @@ import { publishesReviewDecisionV1 } from '../reviews/comments/v1.js';
 import { SessionInputCausalPermissionAuthorityV1Schema } from '../sessions/messages/sessionInputCausalPermissionAuthorityV1.js';
 import { ACCOUNT_DELETE_ACTION_ID_V1 } from './accountLifecycleActionIdsV1.js';
 import { WORKFLOW_TRIGGER_ADD_ACTION_ID, WORKFLOW_TRIGGER_REMOVE_ACTION_ID, WORKFLOW_TRIGGER_UPDATE_ACTION_ID } from './workflowTriggerActionIds.js';
-import { choosesApprovalProfileV1, evaluateApprovalProfileSessionAttentionAutoDecisionV1, getBuiltInApprovalProfileV1, isExternalRestrictedApprovalProfileIdV1, resolveProfiledActionsSettingsV1, type ApprovalProfileResolutionV1, type ApprovalProfileSessionAttentionActionIdV1, type ActionTargetApprovalV1 } from './approvalProfiles.js';
+import { ASK_ME_APPROVAL_PROFILE_ID, parseApprovalProfileIdV1, readSessionApprovalInvolvementV1, choosesApprovalProfileV1, evaluateApprovalProfileSessionAttentionAutoDecisionV1, getBuiltInApprovalProfileV1, isExternalRestrictedApprovalProfileIdV1, resolveProfiledActionsSettingsV1, type ApprovalProfileResolutionV1, type ApprovalProfileSessionAttentionActionIdV1, type ActionTargetApprovalV1 } from './approvalProfiles.js';
 import { canCredentialAnswerDetachedRunV1, isAutomationApprovalRequestSurface, canRequestPresentUserApprovalForActionInputV1, requiresPresentUserExecutionAuthorityForActionInputV1 } from './decisionAuthority.js';
 import { allowsBrowserStepsV1, isBrowserStepActionIdV1, isCurrentUiContextActionId, type ActionId } from './actionIds.js';
 
@@ -47,7 +47,7 @@ import { inheritsPersonDecisionV1, isHostAdmittedReviewedChildPolicyV1 } from '.
 import { isHomeAdmittedPresentUserHostInvocation, isPresentUserHostInvocation, isTypedTerminalCommand, readInitiatingActionCallerV1 } from './invocationAuthority.js';
 import { readExplicitActionApprovalPreferenceFromSettingsV1 } from './actionApprovalPreference.js';
 import { readSessionApprovalConsentModeV1 } from './sessionApprovalConsentsV1.js';
-import { APPROVAL_PROFILE_CHOICE_FIELDS_V1 } from './approvalProfileIdV1.js';
+import { APPROVAL_PROFILE_CHOICE_FIELDS_V1, loosensApprovalInvolvementV1 } from './approvalProfileIdV1.js';
 import { PROJECT_SOURCE_UPDATE_ACTION_ID_V1 } from './specs/projectSourcesActionIdsV1.js';
 import { TEAM_POLICY_SET_ACTION_ID_V1 } from '../teams/actionIdsV1.js';
 import { asksDespiteAppPressV1, asksDespiteTypedCommandV1 } from './typedCommandActionIds.js';
@@ -223,7 +223,7 @@ export type ResolveActionApprovalRoutingArgs = Readonly<{
   approvalScope?: ActionApprovalPolicyScopeV1;
   /** Already admitted by the target owner; identity and scope come from this invocation. */
   targetApproval?: Pick<ActionTargetApprovalV1, 'databaseAgentLevel'>;
-  context?: ApprovalInvocationContext & Pick<ActionExecutorContext, 'approvalRequired' | 'actionRequestAttributionV1' | 'runtimeAccountId' | 'bypassApprovals' | 'defaultSessionId' | 'isPluginSettingsIntentCurrent' | 'machineServiceLogsResource' | 'approvalProfileId' | 'approvalProfile' | 'workflowApprovalProfileSource' | 'approvalProfileTeamOrGroupDerived' | 'approvalProfileChange' | 'workflowStartReviewedApprovalProfile' | 'admittedWorkflowStepStart' | 'projectSessionDefaultsPermissionChange' | 'workflowTriggerMutationAdmission' | 'workflowAutomationCause' | 'actionsSettings' | 'sessionApprovalConsents' | 'sessionAttentionProjectId' | 'reviewVerification' | 'causalPermissionAuthority' | 'requesterReviewRequired'> | null;
+  context?: ApprovalInvocationContext & Pick<ActionExecutorContext, 'approvalRequired' | 'actionRequestAttributionV1' | 'runtimeAccountId' | 'bypassApprovals' | 'defaultSessionId' | 'isPluginSettingsIntentCurrent' | 'machineServiceLogsResource' | 'approvalProfileId' | 'approvalProfile' | 'workflowApprovalProfileSource' | 'approvalProfileTeamOrGroupDerived' | 'approvalProfileChange' | 'callerPermissionMode' | 'workflowStartReviewedApprovalProfile' | 'admittedWorkflowStepStart' | 'projectSessionDefaultsPermissionChange' | 'workflowTriggerMutationAdmission' | 'workflowAutomationCause' | 'actionsSettings' | 'sessionApprovalConsents' | 'sessionAttentionProjectId' | 'reviewVerification' | 'causalPermissionAuthority' | 'requesterReviewRequired'> | null;
   /** Availability and Account policy were already resolved by the authenticated requester. */
   externalRequesterPolicy?: Pick<NonNullable<ActionExecutorContext['externalRequesterPolicy']>, 'approvalRequired' | 'actionChoices'>;
   requiredByPolicy?: boolean;
@@ -664,10 +664,15 @@ function changesApprovalProfile(args: ResolveActionApprovalRoutingArgs): boolean
   // A save is compared with the stored Preset, as `approvalProfileChange`.
   const savesPreset = args.actionId === 'launch_profiles.create' || args.actionId === 'launch_profiles.save';
   const { [APPROVAL_PROFILE_CHOICE_FIELDS_V1.selected]: presetProfile, ...preset } = savesPreset ? readRecord(input.profile) : {};
+  const inheritedProfile = parseApprovalProfileIdV1(args.context?.approvalProfileId);
   const differsFromInherited = (value: unknown) => (value === null || typeof value === 'string')
+    // Ask me on top of no profile only asks more.
+    && !(value === ASK_ME_APPROVAL_PROFILE_ID && inheritedProfile.profileId === null)
     && (value !== (args.context?.approvalProfileId ?? null)
       // Accepting an inherited id clears tighten-only just as choosing another id does.
       || typeof value === 'string' && args.context?.approvalProfileTeamOrGroupDerived === true);
+  const callerInvolvement = readSessionApprovalInvolvementV1({ approvalProfileId: args.context?.approvalProfileId,
+    approvalProfileTeamOrGroupDerived: args.context?.approvalProfileTeamOrGroupDerived, permissionMode: args.context?.callerPermissionMode });
   // Editing a profile's rows or a Machine default changes what a running Session's profile means.
   const triggerMutation = args.context?.workflowTriggerMutationAdmission;
   return args.context?.approvalProfileChange === true || runProfileControl
@@ -675,7 +680,8 @@ function changesApprovalProfile(args: ResolveActionApprovalRoutingArgs): boolean
     || (args.actionId === 'actions.policy.set' && input.profileChange !== undefined)
     || args.actionId === 'launch_profiles.create' && differsFromInherited(presetProfile)
     || args.spec.sideEffectClass !== 'read' && !PROFILE_DECIDED_ELSEWHERE.has(args.actionId) && (differsFromInherited(echoedProfile)
-      || choosesApprovalProfileV1(args.actionId === WORKFLOW_TRIGGER_UPDATE_ACTION_ID ? patch : savesPreset ? { ...input, profile: preset } : args.input, differsFromInherited));
+      || choosesApprovalProfileV1(args.actionId === WORKFLOW_TRIGGER_UPDATE_ACTION_ID ? patch : savesPreset ? { ...input, profile: preset } : args.input, differsFromInherited, args.actionId === 'launch_profiles.save' ? undefined
+        : level => loosensApprovalInvolvementV1(callerInvolvement, level)));
 }
 
 /** Their profile fields choose nothing here: another owner decides each of them. */
@@ -776,6 +782,7 @@ export function resolveActionApprovalRouting(args: ResolveActionApprovalRoutingA
   // below decides once on the merged settings, with the same floors and person-class defaults.
   const isExternalRestricted = isExternalRestrictedApprovalProfileIdV1(approvalProfileId)
     || isExternalRestrictedApprovalProfileIdV1(boundApprovalProfile?.profile?.id);
+  const isAskMe = parseApprovalProfileIdV1(approvalProfileId).askMe !== undefined;
   // The reviewed profile still applies to the Agent's work. Its implicit write Ask does not re-review the admitted launch.
   const reviewedWorkflowAgentStart = args.actionId === EXECUTION_RUN_START_ACTION_ID_V1
     && args.context?.admittedWorkflowStepStart === args.actionId
@@ -798,7 +805,7 @@ export function resolveActionApprovalRouting(args: ResolveActionApprovalRoutingA
     || (context?.actionCaller?.kind === 'workflowRun' && context.actionCaller.discussionModelReservation !== undefined),
   );
   const profiled = credentialActionPolicy || (!accountSettingsOnly && hasProfiledSettingsModifier
-    && (args.settings || boundApprovalProfile?.profile || isExternalRestricted || context?.sessionApprovalConsents?.rows.length))
+    && (args.settings || boundApprovalProfile?.profile || isExternalRestricted || isAskMe || context?.sessionApprovalConsents?.rows.length))
     ? resolveProfiledActionsSettingsV1(args.settings ?? { v: 1, actions: {} }, accountSettingsOnly ? undefined : approvalProfileId, {
       approvalOnly: true,
       actionId: policyActionId,
@@ -810,6 +817,10 @@ export function resolveActionApprovalRouting(args: ResolveActionApprovalRoutingA
         approvalProfileTeamOrGroupDerived: context?.approvalProfileTeamOrGroupDerived,
         context: context ?? undefined,
         restrictActionBySpec,
+        askMeActionWrites: restrictActionBySpec && (args.contributedActionWrites === true
+          || args.spec.sideEffectClass === 'write' || args.spec.sideEffectClass === 'external' || args.spec.sideEffectClass === 'danger'),
+        approvalScope: args.approvalScope,
+        ignoreGlobalWaiver: args.spec.approvalPolicy?.pluginCaptureWaiver === true,
         ...(context?.sessionApprovalConsents?.rows.length && !args.approvalReplay && args.approvalOwner !== 'receiver'
           && !approvalControl && !context.bypassApprovals && !args.explicitApprovalRequest ? {
             sessionAllowInterest: { actionId: policyActionId, scope: args.approvalScope,

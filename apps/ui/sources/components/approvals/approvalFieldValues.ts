@@ -59,6 +59,8 @@ import { formatHappierDataBytes, joinHappierFacts } from '@happier-dev/plugin-ui
 import { readVoiceSettingsDeclaration } from '@/voice/settings/voiceContributedSettingsDeclarations';
 import { describePermissionChoice, getPermissionModeOptionsForAgentType, type PermissionChoiceDescription } from '@/sync/domains/permissions/permissionModeOptions';
 import { localizeBuiltinInputFieldTitle, readBuiltinInputFieldTitle } from '@/text/builtinInputPrompts';
+import { APPROVAL_INVOLVEMENT_SETTING_ID, ApprovalInvolvementV1Schema } from '@happier-dev/protocol/actions/approvalProfileIdV1';
+import { approvalInvolvementWords } from '@/components/settings/levels/approvalInvolvementWords';
 import { resolveExecutionRunTitle } from '@/components/sessions/runs/resolveExecutionRunTitle';
 import { localServiceShareDurationLabel } from '@/sync/domains/local/services/publicPreview/presentation';
 
@@ -117,6 +119,10 @@ export function formatFieldChoice(key: string, value: unknown, actionId?: string
         if (label !== null) return { label };
     }
     if (typeof value === 'boolean') return { label: t(value ? 'common.yes' : 'common.no') };
+    if (key === APPROVAL_INVOLVEMENT_SETTING_ID) {
+        const level = ApprovalInvolvementV1Schema.safeParse(value);
+        return level.success ? { label: approvalInvolvementWords.field(level.data) } : null;
+    }
     if (isPermissionModeFieldPath(key)) {
         const option = agentId ? getPermissionModeOptionsForAgentType(agentId, 'settings').find(({ value: mode }) => mode === value) : undefined;
         return option ?? describePermissionChoice(value);

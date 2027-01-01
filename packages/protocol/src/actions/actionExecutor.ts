@@ -4119,6 +4119,9 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             ? { serverId: ctx.serverId, machineId: start.baseline.machineId } : undefined,
           directory: start.baseline.directory && !selectsNewSessionProject(input)
             ? { kind: 'path' as const, path: start.baseline.directory } : undefined,
+          approvalProfileId: ctx.approvalProfileId,
+          approvalProfileTeamOrGroupDerived: ctx.approvalProfileTeamOrGroupDerived,
+          permissionMode: start.callerPermissionCeiling,
         } : undefined;
         const { baseline } = start;
         const parentRoster = start.caller.kind === 'session' && start.crew

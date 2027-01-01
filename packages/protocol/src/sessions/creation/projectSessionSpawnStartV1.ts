@@ -8,6 +8,8 @@ import { prepareSessionStartV1, projectSessionStartPresetV1, type SessionStartRo
 import { resolveSessionModelSelectionInputRefV1 } from '../../providers/selection/v1.js';
 import { readSessionStartConnectedAccountLayersV1, type SessionSetupConnectedAccountsV1, type SessionStartConnectedServiceFactsV1 } from './sessionStartConnectedServicesV1.js';
 import { mergeSessionTeamCredentialBindingIntents } from '../../teams/credentials/sessionBindingIntentV1.js';
+import { APPROVAL_INVOLVEMENT_SETTING_ID, ASK_ME_APPROVAL_PROFILE_ID, parseApprovalProfileIdV1 } from '../../actions/approvalProfileIdV1.js';
+import type { AgentPermissionIntentV1 } from '../../runtime/permissionIntentV1.js';
 import type { SessionModelSelection } from '../../providers/selection/v2.js';
 import type { SessionExecutionTargetV1 } from './sessionExecutionTargetV1.js';
 import type { SessionDirectoryIntentV1 } from './sessionDirectoryIntentV1.js';
@@ -24,7 +26,7 @@ export type SessionStartDocumentsV1 = Readonly<{
   row?: SessionStartRowV1;
   role?: ResolvedRoleV1;
   crewId?: string;
-  parent?: Readonly<{ agentTarget?: PersistedBackendTargetRefV2; modelSelection?: SessionModelSelection; executionTarget?: SessionExecutionTargetV1; directory?: SessionDirectoryIntentV1 }>;
+  parent?: Readonly<{ agentTarget?: PersistedBackendTargetRefV2; modelSelection?: SessionModelSelection; executionTarget?: SessionExecutionTargetV1; directory?: SessionDirectoryIntentV1; permissionMode?: AgentPermissionIntentV1; approvalProfileTeamOrGroupDerived?: boolean; approvalProfileId?: string | null }>;
 }>;
 export function readSessionStartSetupConnectedAccountsV1(
   input: Pick<SessionSpawnNewActionAuthoringInputV2, 'connectedServices' | 'connectedServicesAuthIntent' | 'useOwnAccountForPurpose'>,
@@ -124,7 +126,10 @@ export function prepareSessionSpawnStartV1(input: SessionSpawnNewActionAuthoring
     composerSources: facts.composerSources,
     row,
     role: role && { ok: true, selection: role },
-    parent: parent && { target: parent.agentTarget && routeTarget(parent.agentTarget), modelSelection: parent.modelSelection, executionTarget: parent.executionTarget, directory: parent.directory },
+    parent: parent && { target: parent.agentTarget && routeTarget(parent.agentTarget), modelSelection: parent.modelSelection, executionTarget: parent.executionTarget, directory: parent.directory,
+      approvalProfileId: parent.approvalProfileId, approvalProfileTeamOrGroupDerived: parent.approvalProfileTeamOrGroupDerived,
+      permissionCeiling: parent.permissionMode,
+    },
     managed: facts.managed,
     nearerSettings: facts.nearerSettings,
     account: {
@@ -189,7 +194,13 @@ export function prepareSessionSpawnStartV1(input: SessionSpawnNewActionAuthoring
       configuration: configuration ?? undefined,
       permissionMode: fields.permissionMode,
       // An inherited profile stays with its source: a Team's may only tighten the member's own approvals.
-      approvalProfileId: isManagedSessionStartChoiceSourceV1(decision.managed.approvalProfileId.source) ? fields.approvalProfileId : undefined,
+      approvalProfileId: decision.managed.approvalProfileId.source !== 'parent'
+        && (isManagedSessionStartChoiceSourceV1(decision.managed.approvalProfileId.source)
+          || fields.approvalProfileId === ASK_ME_APPROVAL_PROFILE_ID && !decision.managed.approvalProfileId.teamOrGroupDerived)
+        ? fields.approvalProfileId : undefined,
+      // The computer that opens the Session may know a Team profile this one can't, so the level goes with the start.
+      ...(fields.approvalInvolvement && (fields.approvalInvolvement !== 'ask' || parseApprovalProfileIdV1(fields.approvalProfileId).askMe)
+        ? { startSettings: { ...input.startSettings, [APPROVAL_INVOLVEMENT_SETTING_ID]: fields.approvalInvolvement } } : {}),
       capabilitySelection: fields.capabilitySelection ?? undefined,
       transcriptStorage: fields.transcriptStorage,
       directory: fields.directory,
@@ -209,6 +220,7 @@ export function prepareSessionSpawnStartV1(input: SessionSpawnNewActionAuthoring
       }) } : {}),
       ...(role && { roleId: role.roleId }),
     };
+    if (selected.approvalProfileId === undefined) delete selected.approvalProfileId;
     return { ...decision, input: selected };
   } };
 }

@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { parseApprovalProfileIdV1 } from '@happier-dev/protocol/actions/approvalProfileIdV1';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import type { ApiTokenSettingsToken } from '@/components/settings/apiTokens/apiTokenSettingsController';
@@ -128,7 +129,7 @@ export function useApprovalProfileUsers(profileId: string | null) {
     const state = useOptionalApiTokenSettingsState();
     const tokens = state?.tokens;
     const connections = React.useMemo(() => tokens && profileId ? listApprovalProfileConnections(tokens, profileId) : [], [profileId, tokens]);
-    const project = React.useCallback((session: Session) => profileId !== null && readSessionOwnerMetadataView(session)?.approvalProfileId === profileId
+    const project = React.useCallback((session: Session) => profileId !== null && parseApprovalProfileIdV1(readSessionOwnerMetadataView(session)?.approvalProfileId).profileId === profileId
         ? [session.id, getSessionName(session)] as const : null, [profileId]);
     return { connections, sessions: useSessionRowFacts(project) };
 }

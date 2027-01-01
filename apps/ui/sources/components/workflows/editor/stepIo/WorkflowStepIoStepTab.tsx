@@ -40,7 +40,7 @@ import {
   WORKFLOW_STEP_POLICY_FIELD_IDS,
   withoutWorkflowStepEngine,
 } from '../WorkflowStepInspector';
-import { builtInApprovalProfileTitle } from '@/components/approvals/builtInApprovalProfileTitle';
+import { approvalProfileTitle } from '@/components/approvals/builtInApprovalProfileTitle';
 import { useInheritedWorkflowStepApproval } from '../useInheritedWorkflowStepApproval';
 import { useStepWorkSettings, useWorkflowStepTarget } from '../useWorkflowWorkSettings';
 import { WorkflowStepPlaceContext } from '../WorkflowProjectTargetControl';
@@ -315,7 +315,7 @@ function StepSessionFields(
   const { approvalProfileId, profileId } = props.effective;
   const inheritedWords = React.useMemo(() => ({
     approvalProfileId: inheritedApproval ?? (approvalProfileId
-      ? builtInApprovalProfileTitle(approvalProfileId) ?? approvals?.profiles.find(({ id }) => id === approvalProfileId)?.name : null) ?? null,
+      ? approvalProfileTitle(approvalProfileId, approvals?.profiles ?? []) : null) ?? null,
     ...(profileId ? {} : { profileId: null }),
   }), [approvalProfileId, approvals, inheritedApproval, profileId]);
   const inheritedSummary = useSessionAuthoringFieldSummary({ fields: inheritedPolicy, values: props.effective, words: inheritedWords, ...facts });

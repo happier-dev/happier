@@ -4,6 +4,7 @@ import { TeamComputeGetInputV1Schema, TeamComputeProvidersSetInputV1Schema, Team
   TeamComputeMachinesListInputV1Schema, TeamComputeMachinesListResultV1Schema, TeamComputeMachineStopInputV1Schema,
   TeamComputeMachineDeleteInputV1Schema, HomeComputeMachineStopResultV1Schema } from '../../home/governance/compute.js';
 import { countTeamManagedDefaultsEditsV1 } from '../../teams/team.js';
+import { APPROVAL_INVOLVEMENT_SETTING_ID } from '../approvalProfileIdV1.js';
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import { TEAM_BILLING_CANCEL_ACTION_ID_V1, TEAM_MEMBER_ADD_ACTION_ID_V1, TEAM_MEMBER_REMOVE_ACTION_ID_V1, TEAM_SEAT_REQUEST_DECIDE_ACTION_ID_V1, TEAM_SEATS_GET_ACTION_ID_V1, TEAM_SHARED_USAGE_GET_ACTION_ID_V1, TEAM_USAGE_GET_ACTION_ID_V1, TEAM_USAGE_SHARING_GET_ACTION_ID_V1, TEAM_USAGE_SHARING_SET_ACTION_ID_V1 } from '../../teams/actionIdsV1.js';
 import { describeTeamMemberSeatApproval } from './teamMemberApproval.js';
@@ -1217,12 +1218,16 @@ function createTeamActionSpecs(): TeamActionSpecs {
         value === undefined || key === 'v' || key === 'teamId' || key === 'usageBudgets');
       return budgetOnly ? 'safe' : undefined;
     },
-    // The default approval profile decides what members' later Sessions may do without asking. These saves
-    // replace the stored defaults, so leaving the profile out removes it.
+    // A replacement can change or remove an approval profile or a saved approval involvement level.
+    // The replacement body alone cannot show what an omitted choice removes.
     permissionChangingForInput: input => {
       const patch = readRecord(input);
-      return patch.managedSettings === undefined && patch.managedFixedSetting === undefined
-        && countTeamManagedDefaultsEditsV1(patch) > 0;
+      if (patch.managedFixedSetting !== undefined) return false;
+      if (patch.managedSettings === undefined) return countTeamManagedDefaultsEditsV1(patch) > 0;
+      // One named setting changes only itself; without a name every setting is replaced.
+      const { settingId, settings } = readRecord(patch.managedSettings);
+      return settingId === undefined || settingId === APPROVAL_INVOLVEMENT_SETTING_ID
+        || Object.hasOwn(readRecord(settings), APPROVAL_INVOLVEMENT_SETTING_ID);
     },
     mcp: true,
     voiceClientToolName: 'teams_policy_set',

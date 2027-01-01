@@ -1,3 +1,4 @@
+import { parseApprovalProfileIdV1 } from '../../actions/approvalProfileIdV1.js';
 import { readSessionWorkCapacityV1, SessionWorkCapacityLimitV1Schema } from '../work/workCapacityV1.js';
 import { ConnectedServiceBindingsV2Schema, type ConnectedServiceBindingsV2 } from '../../connect/connectedServiceBindings.js';
 import { RoleWorkspaceWritesV1Schema } from '../../prompts/roles/roleWorkspaceWritesV1.js';
@@ -1001,7 +1002,7 @@ export async function prepareRestrictedSessionStartV1(input: Readonly<{
     refusal = selectPresetStartSecrets(prepared, spawnInput, name => readSelectedRef(name) !== undefined, selectDefault);
   }
 
-  const approvalProfileId = spawnInput.approvalProfileId;
+  const approvalProfileId = parseApprovalProfileIdV1(spawnInput.approvalProfileId).profileId;
   let approvalProfile: SessionApprovalProfilePolicyV1 | undefined;
   if (!refusal && approvalProfileId) {
     const { getBuiltInApprovalProfileV1 } = await import('../../actions/approvalProfiles.js');

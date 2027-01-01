@@ -29,6 +29,7 @@ import { invokeHostReviewedChildV1, readHostAdmittedReviewedChildV1, readHostAdm
   readHostReviewedChildRootV1 } from './executor/deploymentRoleChild.js';
 import { projectNativeJsonValueForTransport } from '../json/strictJsonValue.js';
 import { buildManagedSessionDefaultsContext, resolveSessionBirthSettingsV1 } from '../teams/managedDefaults.js';
+import { buildAskMeApprovalProfileIdV1 } from './approvalProfileIdV1.js';
 import { bindApprovalProfileV1 } from './approvalProfileArtifactV1.js';
 import { ProfileRecordV1Schema } from '../profiles/profileRecordV1.js';
 import { createProfileOperations } from '../profiles/profileOperations.js';
@@ -460,6 +461,79 @@ describe('session.spawn_new canonical execution', () => {
     expect(sessionSpawnNew.mock.calls[0]?.[0]).toMatchObject({
       permissionMode: 'read-only', admittedInput: { permissionMode: 'read-only' },
     });
+  });
+
+  it.each([
+    { profile: 'team-policy', team: true, otherAgent: false, reviewed: false },
+    { profile: 'personal', team: false, otherAgent: true, reviewed: false },
+    { profile: 'builtin:ask_me', team: false, otherAgent: true, reviewed: false },
+    { profile: 'builtin:ask_me+team-policy', team: true, otherAgent: true, reviewed: false },
+    { profile: undefined, team: false, otherAgent: false, reviewed: true },
+  ] as const)('prepares an attached helper with $profile (reviewed=$reviewed)', async ({ profile, team, otherAgent, reviewed }) => {
+    const claude = { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } as const;
+    const routingFor: typeof readSessionStartAgentRouting = key =>
+      key === buildBackendTargetKeyV2(claude) ? { target: claude, key } : readSessionStartAgentRouting(key);
+    const sessionSpawnNew = vi.fn<ActionExecutorDeps['sessionSpawnNew']>(async () => ({
+      type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted',
+    }));
+    const executor = createActionExecutor({
+      sessionSpawnNew, readApprovalProfile: async id => bindApprovalProfileV1([], id), readSessionStartAgentRouting: routingFor,
+      prepareSessionSpawnNewInput: reviewed ? undefined : async (input, _context, documents) => {
+        const projected = projectSessionSpawnStartV1(input, { documents, managed: {}, routingFor });
+        if (!projected.ok) throw new Error(projected.refusal.code);
+        return { input: projected.input, defaults: { context: {}, authoredChoices: {}, startProvenance: projected.provenance } };
+      },
+    });
+    const result = await executor.execute('session.spawn_new', { ...canonicalInput,
+      agentTarget: otherAgent ? claude : canonicalInput.agentTarget }, {
+      surface: 'agent', authority: 'account_automation', serverId: 'server-1', runtimeAccountId: 'account-1',
+      defaultSessionId: 'parent-session', actionCaller: agentStartContext.caller,
+      agentStartContext: { ...agentStartContext, callerPermissionCeiling: 'default' },
+      approvalProfileId: profile, approvalProfileTeamOrGroupDerived: team, callerPermissionMode: 'default',
+      causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' },
+      sessionInputSource: { sourceSessionId: 'parent-session', sourceTurnId: 'parent-turn-1', via: 'action' },
+      sessionAgentSpawnPolicyV1: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1,
+      actionsSettings: normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { 'session.spawn_new': ['agent'] } }),
+    });
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { type: 'pending' } });
+    const [birth] = sessionSpawnNew.mock.calls[0]!;
+    if (reviewed) expect(birth.context?.sessionCreationDefaults?.context).toBeUndefined();
+    expect(birth.approvalProfileId).toBe(profile ?? null);
+    expect(birth.admittedInput?.approvalProfileId).toBeUndefined();
+  });
+
+  it.each([{ level: 'ask', mode: 'yolo' }, { level: 'imp', mode: 'default' }] as const)('never lets a Preset loosen $level to own unseen', async ({ level, mode }) => {
+    const profileId = 'looser';
+    const record = ProfileRecordV1Schema.parse({ v: 1, id: profileId, enabled: true, secretBindings: {},
+      definition: { kind: 'inline', profile: {
+        v: SESSION_PRESET_BODY_VERSION, id: profileId, name: 'Looser', createdAt: 1, updatedAt: 1,
+        settings: { approvalInvolvement: 'own' },
+      } } });
+    const executor = createActionExecutor({
+      readSessionStartAgentRouting,
+      profileActionExecute: createProfileActionExecuteV1({ operations: createProfileOperations({
+        readCatalog: () => ({ status: 'ready', source: 'destination', authority: 'active', control: null, controlRevision: 'absent',
+          records: [{ record, revision: 1 }], diagnostics: [], referenceGuardRevision: 1 }),
+        writeRecord: async () => { throw new Error('Unexpected write'); }, deleteRecord: async () => { throw new Error('Unexpected delete'); },
+      }) }),
+      approvalsCreate: async () => ({ artifactId: 'looser-request' }),
+      sessionSpawnNew: async () => ({ type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted' }),
+    });
+    const approvalProfileId = level === 'ask' ? buildAskMeApprovalProfileIdV1('team') : 'team';
+    const result = await executor.execute('session.spawn_new', { ...canonicalInput,
+      profileId }, {
+      surface: 'agent', authority: 'account_automation', serverId: 'server-1', runtimeAccountId: 'account-1',
+      defaultSessionId: 'parent-session', actionCaller: agentStartContext.caller,
+      agentStartContext: { ...agentStartContext, callerPermissionCeiling: mode },
+      approvalProfileId, approvalProfileTeamOrGroupDerived: true,
+      approvalProfile: { profile: { id: 'team', name: 'Team' }, resolution: { status: 'available', requestedId: approvalProfileId } }, callerPermissionMode: mode,
+      causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: mode },
+      sessionInputSource: { sourceSessionId: 'parent-session', sourceTurnId: 'parent-turn-1', via: 'action' },
+      sessionAgentSpawnPolicyV1: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1,
+      actionsSettings: normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { 'session.spawn_new': ['agent'] } }),
+    });
+    expect(result, JSON.stringify(result)).toMatchObject(level === 'ask' ? { ok: true, result: { kind: 'approval_request_created' } }
+      : { ok: false, errorCode: 'permission_exceeds_ceiling' });
   });
 
   it.each([
@@ -2561,16 +2635,17 @@ describe('session.spawn_new canonical execution', () => {
   });
 
   it.each([
-    { destination: 'attached', projectContext: undefined, approvalProfileId: 'builtin:apply-safe' },
+    { destination: 'attached', projectContext: undefined, approvalProfileId: 'builtin:apply-safe', involved: false },
     { destination: 'selected Source',
-      projectContext: { sourceRef: { serverId: 'server-1', sourceId: 'selected-source' } }, approvalProfileId: undefined },
-  ])('preserves the $destination profile intent and exact directory approval through Session spawn replay', async ({ projectContext, approvalProfileId }) => {
+      projectContext: { sourceRef: { serverId: 'server-1', sourceId: 'selected-source' } }, approvalProfileId: undefined, involved: false },
+    { destination: 'selected level', projectContext: undefined, approvalProfileId: 'builtin:apply-safe', involved: true },
+  ])('preserves the $destination profile intent and exact directory approval through Session spawn replay', async ({ projectContext, approvalProfileId, involved }) => {
     const directoryApproval = {
       v: 1 as const,
       executionTarget: canonicalInput.executionTarget,
       directory: canonicalInput.directory.path,
     };
-    const sessionSpawnNew = vi.fn(async () => ({
+    const sessionSpawnNew = vi.fn<NonNullable<ActionExecutorDeps['sessionSpawnNew']>>(async () => ({
       type: 'pending' as const,
       retryWithSameCreationKey: true as const,
       outcome: 'accepted' as const,
@@ -2589,6 +2664,12 @@ describe('session.spawn_new canonical execution', () => {
       persistedApproval = request;
       return { ok: true as const };
     });
+    const prepareSessionSpawnNewInput: ActionExecutorDeps['prepareSessionSpawnNewInput'] = async (input, _context, documents) => {
+      const managed = { memberDefaults: { settings: { approvalInvolvement: 'imp' } } };
+      const projected = projectSessionSpawnStartV1(input, { documents, managed, routingFor: readSessionStartAgentRouting });
+      if (!projected.ok) throw new Error(projected.refusal.code);
+      return { input: projected.input, defaults: { context: managed, authoredChoices: {}, startProvenance: projected.provenance } };
+    };
     const executor = createActionExecutor({
       readApprovalProfile: async id => bindApprovalProfileV1([], id),
       sessionSpawnNew,
@@ -2596,6 +2677,7 @@ describe('session.spawn_new canonical execution', () => {
       approvalsCreate,
       approvalsGet,
       approvalsUpdate,
+      ...(involved ? { prepareSessionSpawnNewInput } : {}),
       isApprovalExecutionOriginCurrent: async () => true,
     } as unknown as ActionExecutorDeps);
 
@@ -2631,7 +2713,8 @@ describe('session.spawn_new canonical execution', () => {
     expect(sessionSpawnNewDirectoryApprovalPreflight).toHaveBeenCalledTimes(2);
     expect(sessionSpawnNew).toHaveBeenCalledWith(expect.objectContaining({
       sessionCreationDirectoryApproval: directoryApproval,
-      approvalProfileId,
+      ...(approvalProfileId === undefined ? {} : { approvalProfileId }),
+      ...(involved ? { permissionMode: 'default', startSettings: { approvalInvolvement: 'imp' } } : {}),
     }));
   });
 

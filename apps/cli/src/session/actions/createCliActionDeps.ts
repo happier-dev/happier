@@ -15,7 +15,7 @@ import { readActiveMachineId } from '@/daemon/machineIdentity/machineRegistratio
 import { createConnectedServiceCredentialApi } from '@/api/client/connectedServiceCredentialApi';
 import { refuseDeploymentArtifactRead } from '@/deployments/deploymentFailure';
 import { createCliActionAutomationPortV1 } from '@/api/actionAutomations';
-import { resolveSessionApprovalProfileReferenceV1 } from '@happier-dev/protocol/actions/approvalProfiles';
+import { projectSessionParentApprovalV1, resolveSessionApprovalProfileReferenceV1 } from '@happier-dev/protocol/actions/approvalProfiles';
 import { readInitiatingActionCallerV1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { readHeldSessionApprovalConsents } from '@/settings/profiles/sessionApprovalConsentsCatalog';
 import { loadSessionApprovalConsentsV1 } from '@happier-dev/protocol/actions/sessionApprovalConsentsV1';
@@ -2963,7 +2963,8 @@ export function createCliActionDeps(params: CliActionDepsParams,
       const machineId = normalizeStringValue(raw.machineId) ?? normalizeStringValue(metadata?.machineId);
       const modelSelection = agentTarget
         && resolveSessionModelSelectionFromMetadata(metadata, buildBackendTargetKeyV2(agentTarget)) || undefined;
-      return { roles, readCrewLeadMemory, parent: { agentTarget, modelSelection, ...(serverId && machineId ? { executionTarget: { serverId, machineId } } : {}) } };
+      return { roles, readCrewLeadMemory, parent: { agentTarget, modelSelection, ...projectSessionParentApprovalV1(metadata ?? {}),
+        ...(serverId && machineId ? { executionTarget: { serverId, machineId } } : {}) } };
     },
     prepareSessionSpawnProjectFilesReview: async (...args) => (await loadSpawnActionDeps()).prepareSessionSpawnProjectFilesReview(...args),
     readCrewRecipientChoices: async (...args) => (await loadSpawnActionDeps()).readCrewRecipientChoices(...args),

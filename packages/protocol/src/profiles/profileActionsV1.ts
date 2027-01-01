@@ -16,7 +16,8 @@ import { LaunchProfileListItemV1Schema } from './listProjection.js';
 import { AiLaunchProfileSaveV1Schema, AiLaunchProfileV1Schema, AiLaunchProfileActionReadV1Schema, isHistoricalBuiltInAiLaunchProfileIdV1, isLaunchProfileV2, type AiLaunchProfileSaveV1 } from './read.js';
 import type { ActionExecuteFailure, ActionExecuteResult } from '../actions/actionExecutionResult.js';
 import type { ActionExecutorContext, ActionExecutorDeps } from '../actions/executor/types.js';
-import { EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID } from '../actions/approvalProfileIdV1.js';
+import { sameStrictJsonValue } from '../json/strictJsonValue.js';
+import { EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID, readApprovalInvolvementChoiceV1 } from '../actions/approvalProfileIdV1.js';
 import {
   DaemonProviderProfileMigrationPreviewRequestV1Schema, DaemonProviderProfileMigrationPreviewResponseV1Schema,
   DaemonProviderProfileMigrationConfirmRequestV1Schema, DaemonProviderProfileMigrationConfirmResponseV1Schema,
@@ -289,10 +290,17 @@ export async function savesOtherLaunchProfileApprovalV1(input: z.output<(typeof 
   // Only the current Preset form can hold an approval profile.
   const approvalOf = (profile: AiLaunchProfileSaveV1) => isLaunchProfileV2(profile) ? profile.approvalProfileId : undefined;
   const chosen = approvalOf(input.profile);
-  if (chosen === EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID) return false;
+  const involvementOf = (profile: AiLaunchProfileSaveV1) =>
+    isLaunchProfileV2(profile) ? readApprovalInvolvementChoiceV1(profile.settings) : undefined;
+  const level = involvementOf(input.profile);
   const current = await execute?.({ actionId: 'launch_profiles.read', input: { id: input.id } }, { ...context, onTransportIssued: undefined });
   const opened = current?.ok ? ProfileOwnerReadResultV1Schema.safeParse(current.result) : undefined;
-  return !opened?.success || opened.data.status !== 'present' || approvalOf(opened.data.profile) !== chosen;
+  if (!opened?.success || opened.data.status !== 'present') return chosen !== EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID || level !== undefined;
+  const previous = opened.data.profile;
+  if (chosen === EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID && level === undefined && involvementOf(previous) === undefined) return false;
+  return approvalOf(previous) !== chosen || involvementOf(previous) !== level
+    || level !== undefined && isLaunchProfileV2(previous) && isLaunchProfileV2(input.profile)
+      && !sameStrictJsonValue(previous.defaultPermissionModeByTargetKey ?? {}, input.profile.defaultPermissionModeByTargetKey ?? {});
 }
 
 /** Host ports perform transport/navigation; the existing domain service owns CRUD decisions. */

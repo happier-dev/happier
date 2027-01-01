@@ -4,9 +4,11 @@ import { AgentQuestionAnswerRefusalV1Schema, readAgentQuestionAnswerRefusalV1, S
 import { type ApprovalProfileActionRowV1, type ApprovalProfileV1 } from './approvalProfileActionRowV1.js';
 export { ApprovalProfileV1Schema, type ApprovalProfileV1, ApprovalProfileActionRowV1Schema, ApprovalProfileSessionAttentionBoundsV1Schema,
   type ApprovalProfileActionRowV1, type ApprovalProfileSessionAttentionBoundsV1 } from './approvalProfileActionRowV1.js';
-import { isActionEnabledByActionsSettings, projectEffectiveEnvironmentApprovalScopeV1, setActionApprovalOverride, setScopedActionApprovalPreference, tightenActionsSettingsV1,
+import { isActionEnabledByActionsSettings, normalizeActionSettingsActionId, projectEffectiveEnvironmentApprovalScopeV1, setActionApprovalOverride, setScopedActionApprovalPreference, tightenActionsSettingsV1,
   type ActionSettingsActionId, type ActionSettingsOverride, type ActionsSettingsV1 } from './actionSettings.js';
 import { readExplicitActionApprovalPreferenceFromSettingsV1 } from './actionApprovalPreference.js';
+import { parseSessionPermissionModeAlias } from '../sessions/metadata/sessionPermissionModes.js';
+import { parseAgentPermissionIntentV1Alias, type AgentPermissionIntentV1 } from '../runtime/permissionIntentV1.js';
 import { isDelegatedActionRequesterV1 } from './delegatedRequesterV1.js';
 import type { ActionApprovalPolicyScopeV1, readPersonsYesV1 } from './actionApprovalPolicy.js';
 import type { ActionExecutorContext } from './executor/types.js';
@@ -14,13 +16,19 @@ import type { DatabaseAgentLevelV1 } from '../deployments/deploymentEnvironmentD
 import type { ArtifactCallerAccessV1 } from '../artifacts/artifactAccessV1.js';
 import type { ArtifactSharingResourceV1 } from '../artifacts/artifactSharingV1.js';
 import { isDiscussionInviteActionIdV1 } from '../discussions/actionIds.js';
-import { applySessionApprovalConsentsV1 } from './sessionApprovalConsentsV1.js';
+import { applySessionApprovalConsentsV1, type BoundSessionApprovalConsentsV1 } from './sessionApprovalConsentsV1.js';
 import { FollowNeedsYouTypeV1Schema } from '../sessions/follow/sessionFollowPolicyV1.js';
 import { SESSION_TOOLS_CALL_ACTION_ID_V1 } from './actionIds.js';
 import { isActionAllowedByProfileDefaultV1, type ApprovalProfileActionDefaultV1 } from './actionReadOnlyProfile.js';
 
 import {
   APPROVAL_PROFILE_CHOICE_FIELDS_V1,
+  APPROVAL_INVOLVEMENT_SETTING_ID,
+  ApprovalInvolvementV1Schema,
+  ASK_ME_APPROVAL_PROFILE_ID,
+  buildAskMeApprovalProfileIdV1,
+  parseApprovalProfileIdV1,
+  type ApprovalInvolvementV1,
   ApprovalProfileIdV1Schema,
   EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID,
   READ_ONLY_APPROVAL_PROFILE_ID,
@@ -29,6 +37,13 @@ import {
 } from './approvalProfileIdV1.js';
 import type { SessionInputCausalPermissionAuthorityV1 } from '../sessions/messages/sessionInputCausalPermissionAuthorityV1.js';
 export {
+  APPROVAL_INVOLVEMENT_SETTING_ID,
+  readApprovalInvolvementChoiceV1,
+  ApprovalInvolvementV1Schema,
+  ASK_ME_APPROVAL_PROFILE_ID,
+  buildAskMeApprovalProfileIdV1,
+  parseApprovalProfileIdV1,
+  type ApprovalInvolvementV1,
   ApprovalProfileIdV1ProtocolSchema,
   ApprovalProfileIdV1Schema,
   ApprovalProfileResolutionV1Schema,
@@ -88,7 +103,7 @@ export const EXTERNAL_RESTRICTED_APPROVAL_PROFILE_V1: ApprovalProfileV1 = Object
 });
 
 export function isExternalRestrictedApprovalProfileIdV1(id: string | null | undefined): boolean {
-  return id === EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID;
+  return parseApprovalProfileIdV1(id).profileId === EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID;
 }
 
 export function workflowTriggerRequiresAskV1(policy: Readonly<{
@@ -98,13 +113,18 @@ export function workflowTriggerRequiresAskV1(policy: Readonly<{
   return policy?.approvalProfileSource === 'trigger' && isExternalRestrictedApprovalProfileIdV1(policy.approvalProfileId);
 }
 
-export function getBuiltInApprovalProfileV1(id: string | null | undefined): ApprovalProfileV1 | null {
+/** The bundled rules a reference names. Ask me has none of its own: it goes on top of the rules it names. */
+export function getBuiltInApprovalProfileV1(requestedId: string | null | undefined): ApprovalProfileV1 | null {
+  if (requestedId === ASK_ME_APPROVAL_PROFILE_ID) return ASK_ME_APPROVAL_PROFILE_V1;
+  const id = parseApprovalProfileIdV1(requestedId).profileId;
   if (id === EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID) {
     return EXTERNAL_RESTRICTED_APPROVAL_PROFILE_V1;
   }
   if (id === READ_ONLY_APPROVAL_PROFILE_ID) return READ_ONLY_APPROVAL_PROFILE_V1;
   return null;
 }
+
+const ASK_ME_APPROVAL_PROFILE_V1: ApprovalProfileV1 = Object.freeze({ id: ASK_ME_APPROVAL_PROFILE_ID, name: 'Ask me' });
 
 const READ_ONLY_APPROVAL_PROFILE_V1: ApprovalProfileV1 = Object.freeze({
   id: READ_ONLY_APPROVAL_PROFILE_ID,
@@ -116,13 +136,16 @@ const READ_ONLY_APPROVAL_PROFILE_V1: ApprovalProfileV1 = Object.freeze({
 });
 
 /** Reads a profile wherever an accepted input carries one: reviewers, steps, participants, Crew rows, nested starts, triggers. */
-export function choosesApprovalProfileV1(value: unknown, differsFromInherited: (profileId: unknown) => boolean): boolean {
-  if (Array.isArray(value)) return value.some(entry => choosesApprovalProfileV1(entry, differsFromInherited));
+export function choosesApprovalProfileV1(value: unknown, differsFromInherited: (profileId: unknown) => boolean,
+  changesInvolvement?: (level: ApprovalInvolvementV1) => boolean): boolean {
+  if (Array.isArray(value)) return value.some(entry => choosesApprovalProfileV1(entry, differsFromInherited, changesInvolvement));
   if (!value || typeof value !== 'object' || ArrayBuffer.isView(value)) return false;
   return Object.entries(value).some(([key, entry]) => key === APPROVAL_PROFILE_CHOICE_FIELDS_V1.selected ? differsFromInherited(entry)
     // Asking before a trigger's Run changes something only tightens it.
     : key === APPROVAL_PROFILE_CHOICE_FIELDS_V1.trigger ? entry !== EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID && differsFromInherited(entry)
-      : choosesApprovalProfileV1(entry, differsFromInherited));
+      : key === APPROVAL_INVOLVEMENT_SETTING_ID && ApprovalInvolvementV1Schema.safeParse(entry).success
+        && changesInvolvement?.(ApprovalInvolvementV1Schema.parse(entry)) === true
+      || choosesApprovalProfileV1(entry, differsFromInherited, changesInvolvement));
 }
 
 export type WorkflowApprovalProfileSelectionV1 = Readonly<{
@@ -210,7 +233,9 @@ export function resolveInheritedApprovalProfileIdV1(
   requestedId: string | null | undefined,
   inheritedId: string | null | undefined,
 ): string | null {
-  return requestedId === undefined ? inheritedId ?? null : requestedId;
+  // Ask me never takes away the rules it is added to.
+  return requestedId === undefined ? inheritedId ?? null
+    : requestedId === ASK_ME_APPROVAL_PROFILE_ID ? buildAskMeApprovalProfileIdV1(inheritedId) : requestedId;
 }
 
 /** The opened Artifact catalog row; access is decided by the Artifact transport. */
@@ -243,6 +268,40 @@ export function resolveSessionApprovalProfileReferenceV1(
   }
   return causalPermissionAuthority?.sourceAuthority?.approvalProfileId ?? null;
 }
+
+type SessionApprovalMetadata = Readonly<{
+  approvalProfileId?: unknown; permissionMode?: unknown; approvalProfileTeamOrGroupDerived?: unknown;
+}>;
+
+/** How much this Session asks, read from its profile and its native mode. */
+export function readSessionApprovalInvolvementV1(metadata: SessionApprovalMetadata,
+  sessionConsents?: Pick<BoundSessionApprovalConsentsV1, 'rows'> | null): ApprovalInvolvementV1 | 'own_rules' {
+  const profile = parseApprovalProfileIdV1(typeof metadata.approvalProfileId === 'string' ? metadata.approvalProfileId : null);
+  if (profile.askMe) return 'ask';
+  if (profile.profileId !== null && metadata.approvalProfileTeamOrGroupDerived !== true || sessionConsents?.rows.length) return 'own_rules';
+  const mode = metadata.permissionMode == null ? 'default'
+    : typeof metadata.permissionMode === 'string' ? parseSessionPermissionModeAlias(metadata.permissionMode) : null;
+  return mode === 'default' ? 'imp' : mode === 'safe-yolo' ? 'own' : 'own_rules';
+}
+
+/** The profile and the mode a Session gives the work started from it. */
+export function projectSessionParentApprovalV1(metadata: SessionApprovalMetadata) {
+  return {
+    approvalProfileId: typeof metadata.approvalProfileId === 'string' ? metadata.approvalProfileId : null,
+    approvalProfileTeamOrGroupDerived: metadata.approvalProfileTeamOrGroupDerived === true,
+    permissionMode: typeof metadata.permissionMode === 'string'
+      ? parseAgentPermissionIntentV1Alias(metadata.permissionMode) ?? undefined : undefined,
+  };
+}
+
+export function isSharedApprovalSourceV1(source: string): boolean {
+  return source === 'team' || source === 'group' || source === 'project';
+}
+
+/** The Agent's own permission mode that goes with each level, for every Agent. A mode somebody chose wins over it. */
+export const APPROVAL_INVOLVEMENT_PERMISSION_MODES_V1: Readonly<Record<ApprovalInvolvementV1, AgentPermissionIntentV1>> = {
+  ask: 'default', imp: 'default', own: 'safe-yolo',
+};
 
 const actionDefaultsByProfile = new WeakMap<ApprovalProfileV1, ApprovalProfileActionDefaultV1>();
 
@@ -344,6 +403,9 @@ export type ProfiledActionsSettingsOptionsV1 = Readonly<{
   personsYes?: ReturnType<typeof readPersonsYesV1>;
   /** True when the Action spec declares a mutating, external, or dangerous effect that the built-in External / Restricted profile must tighten. */
   restrictActionBySpec?: boolean;
+  askMeActionWrites?: boolean;
+  approvalScope?: ActionApprovalPolicyScopeV1;
+  ignoreGlobalWaiver?: boolean;
   /** The exact preference whose Session Allow provenance the router needs. */
   sessionAllowInterest?: Readonly<{ actionId: ActionSettingsActionId; scope?: ActionApprovalPolicyScopeV1; ignoreGlobalWaiver: boolean }>;
   /** Approval routing reads only the explicit rows; enablement resolves the unlisted default separately. */
@@ -402,7 +464,13 @@ export function resolveProfiledActionsSettingsV1(settings: ActionsSettingsV1, ap
     return { settings };
   }
   const isExternalRestricted = selected?.profile?.id === EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID;
-  const effectiveProfile = isExternalRestricted && selected.profile && options.actionId && options.restrictActionBySpec === true
+  const reference = parseApprovalProfileIdV1(selected?.resolution.requestedId);
+  const isAskMe = reference.askMe !== undefined;
+  const sharedAsk = reference.askMe === 'team'
+    || isAskMe && reference.profileId === null && options.approvalProfileTeamOrGroupDerived === true;
+  const askMeCandidate = isAskMe && actionId && options.askMeActionWrites && options.context?.surface === 'agent'
+    ? normalizeActionSettingsActionId(actionId) : null;
+  const effectiveProfile: ApprovalProfileV1 | null = isExternalRestricted && selected.profile && options.actionId && options.restrictActionBySpec === true
     && !selected.profile.actions?.[options.actionId]
     ? {
         ...selected.profile,
@@ -414,15 +482,23 @@ export function resolveProfiledActionsSettingsV1(settings: ActionsSettingsV1, ap
     : selected?.profile ?? null;
   const isReadOnly = effectiveProfile?.id === READ_ONLY_APPROVAL_PROFILE_ID;
   const applyProfile = options.approvalOnly ? applyApprovalProfileActionRowsV1 : applyApprovalProfileOverlayV1;
-  const tightens = options.approvalProfileTeamOrGroupDerived === true || isExternalRestricted || isReadOnly;
+  const tightens = options.approvalProfileTeamOrGroupDerived === true || isExternalRestricted || isReadOnly || isAskMe;
   const beforeSession = effectiveProfile && !tightens ? applyProfile(settings, effectiveProfile, 'full') : settings;
   const withSession = applySessionApprovalConsentsV1(beforeSession, sessionConsents);
-  const inherited = effectiveProfile && tightens ? applyProfile(withSession, effectiveProfile, 'tighten-only') : withSession;
+  const tightened = effectiveProfile && tightens ? applyProfile(withSession, effectiveProfile, 'tighten-only') : withSession;
+  const askMeAction = askMeCandidate
+    && (sharedAsk
+      || readExplicitActionApprovalPreferenceFromSettingsV1(askMeCandidate, withSession, options.context,
+        options.approvalScope, options.ignoreGlobalWaiver) !== false)
+    ? askMeCandidate : undefined;
+  const inherited = askMeAction
+    ? applyApprovalProfileActionRowsV1(tightened, { actions: { [askMeAction]: { approvalRequiredSurfaces: ['agent'] } } }, 'tighten-only')
+    : tightened;
   // An effective profile can still hold the executor's Agent step when the
   // token's own Account preference is read on its signed audience.
   const credentialSurface = options.credentialSurface;
   const keepsExecutorAsk = actionId && options.context?.surface === 'agent' && credentialSurface
-    && effectiveProfile?.actions?.[actionId]?.approvalRequiredSurfaces?.includes('agent');
+    && (askMeAction === actionId || effectiveProfile?.actions?.[actionId]?.approvalRequiredSurfaces?.includes('agent'));
   const withExecutorAsk = keepsExecutorAsk
     ? applyApprovalProfileActionRowsV1(inherited,
       { actions: { [actionId]: { approvalRequiredSurfaces: [credentialSurface] } } }, 'tighten-only')

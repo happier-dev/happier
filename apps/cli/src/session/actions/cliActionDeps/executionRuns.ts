@@ -8,6 +8,7 @@ import { readExecutionRunInputRefusal } from '@/agent/runtime/bridges/executionR
 import type { ExecutionRunActionTransportOptions } from './types';
 import type { CliActionDepsParams, CurrentMachineControlIdentity, ExecutionRunProtocolV2Requirement, ResolvedSessionTransport } from './types';
 import { executionRunAuthorityCeiling } from './machineTransport';
+import { projectInheritedRunProfile, withoutInheritedProfile } from './runStartApprovalProfile';
 import { resolveLocalSessionRpcRoute, type LocalSessionRpcActionContext } from '@/session/transport/rpc/localSessionRpcChannel';
 import { EXECUTION_RUN_ENSURE_ACTION_ID_V1, EXECUTION_RUN_GET_ACTION_ID_V1, EXECUTION_RUN_LIST_ACTION_ID_V1, EXECUTION_RUN_SEND_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, EXECUTION_RUN_STOP_ACTION_ID_V1, EXECUTION_RUN_WAIT_ACTION_ID_V1, isKeptRunContinuationActionIdV1, isReviewRunStartActionIdV1, REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, SIDE_QUESTION_PROMOTE_ACTION_ID, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { randomBytes, randomUUID } from 'node:crypto';
@@ -190,13 +191,6 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
       || opts?.requesterWorkAttributionV1 !== undefined || opts?.causalPermissionAuthority !== undefined
       || opts?.effectiveCallerPermissionMode !== undefined || opts?.reviewVerification !== undefined;
 
-  /** The context beside this request names an inherited profile; repeated in the request it would read as the caller's choice. */
-  const withoutInheritedProfile = (request: unknown, opts?: ExecutionRunActionTransportOptions): unknown => {
-    if (!opts?.approvalProfileInherited || !request || typeof request !== 'object') return request;
-    const { approvalProfileId: _inherited, ...authored } = request as Readonly<Record<string, unknown>>;
-    return authored;
-  };
-
   /** The admitting host reads the profile with its requester's access. The receiver may hold another Account's. */
   const refuseUnresolvedApprovalProfile = async (profileId: string | null | undefined, opts?: ExecutionRunActionTransportOptions) => {
     if (!profileId) return null;
@@ -242,9 +236,7 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
         ? { callerPermissionMode: opts.effectiveCallerPermissionMode } : {}),
       ...(opts?.workspaceWrites === undefined ? {} : { agentStartWorkspaceWrites: opts.workspaceWrites }),
       ...(opts?.workflowTriggerAsk ? { workflowTriggerAsk: opts.workflowTriggerAsk } : {}),
-      // What the caller inherited, so the receiver can still tell a different choice in the request.
-      ...(opts?.approvalProfileId === undefined ? {} : { approvalProfileId: opts.approvalProfileId }),
-      ...((opts?.runtimeAccountContext ?? opts)?.approvalProfileTeamOrGroupDerived ? { approvalProfileTeamOrGroupDerived: true } : {}),
+      ...projectInheritedRunProfile(opts),
       ...(opts?.executionRunLaunchOrigin ? { executionRunLaunchOrigin: opts.executionRunLaunchOrigin } : {}),
       ...(opts?.startedCrewRow ? { startedCrewRunRow: opts.startedCrewRow, startedCrewRunRole: opts.startedCrewRole } : {}),
       ...(opts?.workflowRunId ? { executionRunWorkflowRunId: opts.workflowRunId } : {}),

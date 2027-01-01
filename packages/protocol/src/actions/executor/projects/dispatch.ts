@@ -16,7 +16,8 @@ import { OpenProjectResultV1Schema, type OpenProjectInputV1Schema } from '../../
 import { prepareApprovalRequest } from '../approvalPreparation.js';
 import { computeActionReviewDigestV1 } from '../../decisionAuthority.js';
 import { isPresentUserHostInvocation, isHomeAdmittedPresentUserHostInvocation } from '../../invocationAuthority.js';
-import { projectNativeJsonValueForTransport, sameStrictJsonValue } from '../../../json/strictJsonValue.js';
+import { projectNativeJsonValueForTransport } from '../../../json/strictJsonValue.js';
+import { sameProjectDefaultsPermissionChoices } from '../../specs/governanceDefaultsApproval.js';
 import type { ProjectSessionDefaultsV1 } from '../../../projects/projectSessionDefaultsV1.js';
 import { invokeHostReviewedChildV1, readHostAdmittedReviewedParentV1 } from '../deploymentRoleChild.js';
 import { isRpcError, readRpcErrorCode, RPC_ERROR_CODES } from '../../../rpc/errors.js';
@@ -241,8 +242,7 @@ function compareProjectDefaultsForApproval(
 ): ProjectDefaultsApprovalFacts {
   return {
     ...(defaults?.approvalProfileId !== current?.approvalProfileId && { approvalProfileChange: true }),
-    ...((defaults?.startAsPresetId !== current?.startAsPresetId
-      || !sameStrictJsonValue(defaults?.permissionModeByAgentTargetKey ?? {}, current?.permissionModeByAgentTargetKey ?? {})) && { projectSessionDefaultsPermissionChange: true }),
+    ...(!sameProjectDefaultsPermissionChoices(defaults, current) && { projectSessionDefaultsPermissionChange: true }),
   };
 }
 

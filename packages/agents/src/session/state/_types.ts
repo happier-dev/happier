@@ -72,6 +72,7 @@ export type SessionStateStoredValue<F extends SessionStateFieldId> = Readonly<{
 }>;
 
 import type { SessionBotSettingsWriteV1 } from '@happier-dev/protocol/sessions/identity/sessionBotV1';
+import type { SessionApprovalInvolvementWrite } from '@happier-dev/protocol/actions/sessionStateFieldActions';
 
 export type SessionStateFieldWriteValue<F extends SessionStateFieldId> =
   F extends 'identity.runtimeDescriptor' | 'intent.role'
@@ -116,6 +117,8 @@ export type SessionStateFieldWriteValue<F extends SessionStateFieldId> =
         permissionMode: SessionStateFieldValue<F>['permissionMode'];
         updatedAt: number | null;
       }>
+    : F extends 'intent.approvalProfileId'
+      ? SessionStateFieldValue<F> | SessionApprovalInvolvementWrite
     : F extends 'display.bot'
       ? SessionStateFieldValue<F> | SessionBotSettingsWriteV1
     : F extends 'display.statusProgress'

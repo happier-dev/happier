@@ -1,3 +1,4 @@
+import { buildAskMeApprovalProfileIdV1 } from '@happier-dev/protocol/actions/approvalProfileIdV1';
 import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { ArmedWorkflowCopyV1Schema } from '@happier-dev/protocol/workflows/armedWorkflowCopyV1';
 import tweetnacl from 'tweetnacl';
@@ -2038,6 +2039,12 @@ describe('scoped workflow claim admission', () => {
           approvalProfileId: profileId, approvalProfileSource: 'trigger',
         });
 
+        // Ask me on top of a saved profile is that profile, not a deleted one.
+        const { snapshot: askSnapshot } = await runCase(storedProfile(buildAskMeApprovalProfileIdV1(profileId)));
+        expect(askSnapshot.origin?.actionPolicy).toMatchObject({
+          approvalProfileId: 'builtin:ask_me+custom:github-triage', approvalProfileSource: 'trigger',
+        });
+
         const { snapshot: stepAccount } = await runCase(storedProfile(profileId), {
           workflow: 'builtin:external_restricted', step: null,
         });
@@ -2047,6 +2054,8 @@ describe('scoped workflow claim admission', () => {
         expect(missingSnapshot.origin?.actionPolicy).toMatchObject({
           approvalProfileId: 'builtin:external_restricted', approvalProfileSource: 'outside_start',
         });
+        const { snapshot: missingAskSnapshot } = await runCase(storedProfile(buildAskMeApprovalProfileIdV1('custom:deleted')));
+        expect(missingAskSnapshot.origin?.actionPolicy).toEqual(missingSnapshot.origin?.actionPolicy);
       });
     } finally {
       restoreHttp();

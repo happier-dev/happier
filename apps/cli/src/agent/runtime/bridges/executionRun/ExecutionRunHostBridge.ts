@@ -5510,8 +5510,8 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
                 ...(params.tellLeadWhenQuietAfterMs === undefined && managedDefaults.quietReport.source !== 'default'
                   ? { quietReport: managedDefaults.quietReport } : {}),
                 approvalProfileId: managedDefaults.approvalProfileId,
-                approvalProfileTeamOrGroupDerived: params.approvalProfileId === undefined
-                  ? managedDefaults.approvalProfileTeamOrGroupDerived : params.approvalProfileTeamOrGroupDerived === true,
+                approvalProfileTeamOrGroupDerived: managedDefaults.approvalProfileTeamOrGroupDerived
+                  || params.approvalProfileId !== undefined && params.approvalProfileTeamOrGroupDerived === true,
                 // Native Runs keep their permission vocabulary across Session defaults, especially no_tools.
                 permissionMode: usesBackgroundTaskRunner || params.permissionMode === 'no_tools' || !managedDefaults.permissionMode
                   ? params.permissionMode : executionRunPermissionModeFromSessionModeV1(managedDefaults.permissionMode),

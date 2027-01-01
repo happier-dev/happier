@@ -1,3 +1,4 @@
+import { expectTeamAsk, startWithTeamAsk } from '@/session/creation/teamAsk.testkit';
 import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -101,7 +102,7 @@ describe('reopening a stopped Session of another person', () => {
 
   /** Two runners of the Session ended: one is settled, the other left its marker behind. A third may still be there. */
   async function stopGuestSession({ exiting = false, place = {}, movedAtSeq, copies = false, role, startValues, sealsSignIn = false, admittedMachineRole, birthSettings }: { admittedMachineRole?: 'use' | 'manage'; exiting?: boolean; movedAtSeq?: number; copies?: boolean;
-    birthSettings?: BirthWorkSettings; role?: ScopedSessionRequester['role']; startValues?: ScopedSessionRequester['startValues']; sealsSignIn?: boolean; place?: Partial<SessionRunnerRespawnDescriptorV1> } = {}) {
+    birthSettings?: BirthWorkSettings | Pick<SpawnSessionOptions, 'approvalProfileId' | 'approvalProfileTeamOrGroupDerived'>; role?: ScopedSessionRequester['role']; startValues?: ScopedSessionRequester['startValues']; sealsSignIn?: boolean; place?: Partial<SessionRunnerRespawnDescriptorV1> } = {}) {
     const { readOrCreateInstallationIdentity } = await import('@/daemon/identity/store');
     const { removeSessionMarker, writeSessionMarker } = await import('@/daemon/sessionRegistry');
     const { installationId } = await readOrCreateInstallationIdentity();
@@ -494,6 +495,17 @@ describe('reopening a stopped Session of another person', () => {
     expect.soft(readSessionMessageCollectV1(metadata)).toBe(birthSettings.sessionMessageCollect.afterMinutes);
     expect.soft(metadata).toHaveProperty('sessionMessageCollect', birthSettings.sessionMessageCollect);
     expect(metadata).toHaveProperty('tellLeadWhenQuietAfterMs', birthSettings.tellLeadWhenQuietAfterMs);
+  });
+
+  it('asks for an unlisted write after a guest refresh and reopen', async () => {
+    const birthSettings = await startWithTeamAsk();
+    expectTeamAsk(birthSettings);
+    await stopGuestSession({ birthSettings });
+    answer = () => detail({});
+    pending = [waitingRow('next-message', 30)];
+    await (await machine()).ended();
+    expect(started).toHaveLength(1);
+    expectTeamAsk(keepSessionStartLimits(buildCommittedLaunchMetadata({ options: started[0] }), {}));
   });
 
   it('keeps a stricter refreshed workspace limit when reopening a guest Session', () => {

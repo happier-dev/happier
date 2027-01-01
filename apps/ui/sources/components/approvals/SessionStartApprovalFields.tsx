@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { describeApprovalConnectedServices } from '@happier-dev/protocol/actions/actionApprovalPresentation';
+import { APPROVAL_INVOLVEMENT_SETTING_ID } from '@happier-dev/protocol/actions/approvalProfileIdV1';
 import { MachineAccessClassV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { SessionSpawnNewMachineActionInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
@@ -38,10 +39,11 @@ export function SessionStartApprovalFields(props: Readonly<{
         // A request that leaves the choice open is not a request without accounts, so it says nothing here.
         if (start.connectedServices !== undefined && accounts.length === 0) rows.push({ kind: 'value', path: 'connectedServices',
             title: t('actionFamilies.connected_services_configuration'), value: t('approvals.connectedAccountsNone'), lead: true });
-        if (rows.length === 0) return props.presentation;
         // The message can run long, so it stays last and nothing waits unseen beneath it.
         const isMessage = (row: ApprovalFieldRow) => row.path === 'initialInput.text';
-        const { rows: asked } = props.presentation;
+        // How much its Agent asks is in the request's own start settings; a start can ask less than the Session that wants it, so they aren't folded away.
+        const saysHowMuch = start.startSettings !== undefined && Object.hasOwn(start.startSettings, APPROVAL_INVOLVEMENT_SETTING_ID);
+        const asked = props.presentation.rows.map(row => saysHowMuch && row.path === 'startSettings' ? { ...row, lead: true as const } : row);
         return { ...props.presentation, rows: [...asked.filter(row => !isMessage(row)), ...rows, ...asked.filter(isMessage)] };
     }, [access, machine, props.presentation, start]);
     return props.children(presentation);

@@ -181,6 +181,8 @@ import { projectArmedWorkflowLaunchFactsV1 } from '@happier-dev/protocol/automat
 import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 
 import { createProductionDaemonWorkflowRuntime } from './daemonRuntime';
+import { expectTeamAsk, startWithTeamAsk } from '@/session/creation/teamAsk.testkit';
+import { projectSessionApprovalProfilePolicyV1 } from '@happier-dev/protocol/actions/approvalProfileActionRowV1';
 import { createPlainWorkflowRunKeyCensusFixture, createWorkflowRunStorageTestkit, type WorkflowRunStorageTestkitOperation } from './workflowRunStorage.testkit';
 import { prepareHeldWorkflowSessionStart } from './heldWorkflowSessionStart';
 import { readAcceptedWorkflowStep } from './heldWorkflowStepSession';
@@ -546,19 +548,23 @@ const withWaitingRule = (f: Awaited<ReturnType<typeof createFixture>>, asker: ke
 
 /** The guest's own Workflow of only Action steps, run here by the installed coordinator. */
 async function runActionSteps(f: Awaited<ReturnType<typeof createFixture>>,
-  actions: readonly Readonly<{ id: string; actionId: string; input: Record<string, WorkflowJsonValue> }>[], credentials = f.held) {
+  actions: readonly Readonly<{ id: string; actionId: string; input: Record<string, WorkflowJsonValue> }>[], credentials = f.held,
+  /** The Session whose Agent started this Workflow. */
+  starter?: Awaited<ReturnType<typeof startWithTeamAsk>>) {
   const witness = { mode: 'e2ee' as const, version: 1, contentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(new Uint8Array(32).fill(45)) };
   const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: {}, blocks: actions.map(({ id, actionId, input }) => ({ kind: 'action', id, actionId,
     input: Object.fromEntries(Object.entries(input).map(([field, value]) => [field, { kind: 'literal', value }])) })) };
   const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'e2ee', runDataKey: f.runDataKey, randomBytes,
     binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'bob', runId }, acceptedSnapshot: WorkflowAcceptedSnapshotV1Schema.parse({
-      startedBy: 'user', definition, authoredDefinition: definition, workDepth: 0, metadata: null, frozenChildren: {}, inputs: {}, machineId,
+      startedBy: starter ? 'agent' : 'user', definition, authoredDefinition: definition, workDepth: 0, metadata: null, frozenChildren: {}, inputs: {}, machineId,
       materializedLeaves: actions.map(({ id, actionId, input }) => ({ sourceKey: '$root', blockId: id, kind: 'action', actionId, selection: {},
         executionTarget: { kind: 'session' }, authoredWorkspace: { kind: 'inherit' }, actionInput: input,
         actionContract: { inputSchema: { type: 'object' }, outputSchema: { type: 'object' } } })),
       source: { kind: 'inline' }, executionTarget: { kind: 'session' },
       workspaceTarget: { project: { machineId, directory: process.cwd(), checkoutRootPath: process.cwd() } },
-      origin: { kind: 'direct', authenticatedStarterV1: { requestRef: 'guest-start', requester: { accountId: 'bob', serverId: homeId } } },
+      origin: { kind: 'direct', authenticatedStarterV1: { requestRef: 'guest-start', requester: { accountId: 'bob', serverId: homeId } },
+        ...(starter ? { actionPolicy: { authority: 'account_automation', approvalProfileId: starter.approvalProfileId,
+          approvalProfileTeamOrGroupDerived: starter.approvalProfileTeamOrGroupDerived } } : {}) },
       authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' } }) }));
   const { dataEncryptionKey } = f.held.heldWorkflowRun!.birth;
   const storage = createWorkflowRunStorageTestkit({ accountId: 'bob', machineId, runId, origin: { kind: 'direct' }, acceptedEnvelope,
@@ -1418,6 +1424,26 @@ describe('prepareHeldWorkflowSessionStart', () => {
     });
   });
 
+  it('keeps Ask me on top of the Team profile in a Session that an Agent\'s held Workflow opens', async () => {
+    await withGuestRun('guest', async f => {
+      const credentials = bindHeldWorkflowRun({ ...f.guest }, { runId, birth: { ...f.held.heldWorkflowRun!.birth,
+        approvalProfiles: [projectSessionApprovalProfilePolicyV1({ id: 'team-policy', name: 'Team' })],
+        launchFacts: projectArmedWorkflowLaunchFactsV1(accountSettingsParse({ actionsSettingsV1: { v: 1, actions: {},
+          approvalWaivedSurfaces: { [SESSION_SPAWN_NEW_ACTION_ID_V1]: ['agent'] },
+        } })) } });
+      const opened = await runActionSteps(f, [{ id: 'open', actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, input: createSessionInput() }],
+        credentials, await startWithTeamAsk());
+      expect(opened.run, JSON.stringify([opened, f.order])).toMatchObject({ state: 'succeeded' });
+      const [birth] = f.births;
+      if (!birth) throw new Error('The Home got no Session');
+      const sessionDataKey = await openResourceDataKeyEnvelope({ credentials: { encryption: { type: 'legacy', secret: secrets.guest } },
+        dataEncryptionKey: birth.dataEncryptionKey, purpose: 'session' });
+      if (!sessionDataKey) throw new Error('The guest cannot open the step Session');
+      expectTeamAsk(openWorkflowStepSessionOwnerFactsV1({ runDataKey: f.runDataKey, sessionId: birth.preparedFinalSessionId!, sessionDataKey,
+        ownerMetadata: birth.ownerMetadata })?.runtime ?? {});
+    });
+  });
+
   it('opens no Session for the Action step "Create Session" once the guest switched that Action off for Agents', async () => {
     await withGuestRun('guest', async f => {
       sentChoices('off');
@@ -1511,12 +1537,12 @@ describe('prepareHeldWorkflowSessionStart', () => {
     });
   });
 
-  it('seals the resolved approval profile for the owner when a step Session is created', async () => {
+  it.each(['builtin:read_only', 'builtin:ask_me+builtin:read_only'])('seals the resolved approval profile %s for the owner when a step Session is created', async approvalProfileId => {
     await withGuestRun('guest', async f => {
       const prepared = await f.prepare();
       const committed = await f.launch(prepared, { directory: '/repo',
         spawnActionContext: { externalActionExecutionAuthorization: prepared.authorization },
-        approvalProfileId: 'builtin:read_only', approvalProfileTeamOrGroupDerived: true });
+        approvalProfileId, approvalProfileTeamOrGroupDerived: true });
       if (!committed.ok) throw new Error('Expected the step Session');
       const [birth] = f.births;
       if (!birth) throw new Error('The Home got no Session');
@@ -1525,7 +1551,7 @@ describe('prepareHeldWorkflowSessionStart', () => {
       if (!sessionDataKey) throw new Error('The guest cannot open the step Session');
       expect(openWorkflowStepSessionOwnerFactsV1({ runDataKey: f.runDataKey, sessionId: committed.session.sessionId, sessionDataKey,
         ownerMetadata: birth.ownerMetadata })).toMatchObject({
-        runtime: { approvalProfileId: 'builtin:read_only', approvalProfileTeamOrGroupDerived: true },
+        runtime: { approvalProfileId, approvalProfileTeamOrGroupDerived: true },
       });
     });
   });

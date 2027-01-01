@@ -68,6 +68,7 @@ import { createActionExecuteFailureError, parseActionExecuteFailure, readActionE
 import {
   ApprovalProfileIdV1Schema,
   getBuiltInApprovalProfileV1,
+  parseApprovalProfileIdV1,
   resolveWorkflowApprovalProfileSelectionV1,
   workflowStepWritesIntoExistingSessionV1,
 } from '@happier-dev/protocol/actions/approvalProfiles';
@@ -4114,7 +4115,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       let approvalSelection = resolveWorkflowApprovalProfileSelectionV1({
         triggerSet: storedDefinition.data, trigger: triggerDefaultApprovalProfileId,
       });
-      const chosenProfile = approvalSelection.from === 'trigger' ? approvalSelection.profileId : undefined;
+      const chosenProfile = approvalSelection.from === 'trigger' ? parseApprovalProfileIdV1(approvalSelection.profileId).profileId : undefined;
       if (chosenProfile !== null && !getBuiltInApprovalProfileV1(chosenProfile)
         && approvalCause.kind === 'trigger' && approvalCause.triggerKind === 'pluginEvent' && !isHomeEvent
         && (await params.mayStrangersWriteEvent?.(approvalCause.evidence.eventRef) ?? true)) {

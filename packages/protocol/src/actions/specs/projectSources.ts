@@ -1,5 +1,5 @@
 import { readRecord } from '../../inputs/inputRecords.js';
-import { ProjectDefaultsApprovalHistorySchema, readReplacedDefaultsApprovalReference } from './governanceDefaultsApproval.js';
+import { ProjectDefaultsApprovalHistorySchema, projectDefaultsReviewFields, readProjectDefaultsApprovalReference, readReplacedDefaultsApprovalReference } from './governanceDefaultsApproval.js';
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 export { PROJECT_SOURCE_ACTION_IDS_V1 } from './projectSourcesActionIdsV1.js';
 import type { ActionSpecProjectionMetadata, PreNormalizedActionSpec } from '../actionSpecs.js';
@@ -231,10 +231,7 @@ export const PROJECT_SOURCE_ACTION_SPECS_V1: readonly ProjectSourceActionSpec[] 
       },
       referenceForField: (path, value, input, parent) => path === 'patch.sessionDefaults.defaults.[]'
         ? readReplacedDefaultsApprovalReference(value, readRecord(input).expectedRevision !== undefined ? parent : undefined)
-        : path === 'patch.sessionDefaults.defaults.startAsPresetId' && typeof value === 'string' ? { kind: 'launchProfile', id: value }
-        : path !== 'patch.sessionDefaults.defaults.approvalProfileId' ? undefined
-        : value === undefined ? { kind: 'approvalProfile', id: null, unset: 'notSet' }
-        : value === null || typeof value === 'string' && value.trim() ? { kind: 'approvalProfile', id: value, unset: 'eachAccountSettings' } : undefined,
+        : readProjectDefaultsApprovalReference(path, value, 'patch.sessionDefaults.defaults', 'eachAccountSettings'),
       clearInputPaths: ['patch.sessionDefaults.defaults'],
       absentInputPaths: ['patch.sessionDefaults.defaults.approvalProfileId', 'patch.sessionDefaults.defaults.[]'],
       inputHints: { fields: [{ path: 'serverId', title: 'Home id', widget: 'text', required: true },
@@ -244,8 +241,7 @@ export const PROJECT_SOURCE_ACTION_SPECS_V1: readonly ProjectSourceActionSpec[] 
         { path: 'patch.requiredReviewerAccountIds', title: 'reviewWalkthrough.requiredPeople.title', widget: 'json' },
         { path: 'patch.sessionDefaults', title: 'projects.pages.defaults', widget: 'json' },
         { path: 'patch.sessionDefaults.defaults', title: 'approvals.projectFields.sharedDefaults', widget: 'json' },
-        { path: 'patch.sessionDefaults.defaults.startAsPresetId', title: 'newSession.wizardSection.startAs', widget: 'text' },
-        { path: 'patch.sessionDefaults.defaults.preferredLocalCheckout', title: 'approvals.projectFields.checkout', widget: 'text' }] },
+        ...projectDefaultsReviewFields('patch.sessionDefaults.defaults')] },
     },
   },
   {

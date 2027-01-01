@@ -678,6 +678,10 @@ export async function openPersonAgentStartV1(input: Parameters<typeof openSessio
             return { ok: true as const, documents: { preset, role, row, crewId,
                 parent: source?.parent && { ...source.parent, modelSelection: crew.takesSessionAgent && source.parent.modelSelection } },
                 context: { ...secret.context, admittedSessionRolesV1,
+                    ...(source?.parent?.approvalProfileId && !selectsNewSessionProject(input) ? {
+                        approvalProfileId: source.parent.approvalProfileId,
+                        approvalProfileTeamOrGroupDerived: source.parent.approvalProfileTeamOrGroupDerived,
+                    } : {}),
                     ...(source?.readCrewLeadMemory ? { readCrewLeadMemory: source.readCrewLeadMemory } : {}) } };
         }
         if (input.crewRowId || input.keepRunningAsBot) {

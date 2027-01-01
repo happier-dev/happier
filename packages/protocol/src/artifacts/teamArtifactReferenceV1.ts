@@ -1,4 +1,4 @@
-import { getBuiltInApprovalProfileV1 } from '../actions/approvalProfiles.js';
+import { getBuiltInApprovalProfileV1, parseApprovalProfileIdV1 } from '../actions/approvalProfiles.js';
 import { parseSavedSecretRefV1 } from '../account/settings/savedSecretReferenceV1.js';
 import { getBuiltInBackendProfile } from '../profiles/builtInBackendProfiles.js';
 import { sameStrictJsonValue } from '../json/sameStrictJsonValue.js';
@@ -31,7 +31,8 @@ type Add = (path: Path, what: TeamReferenceKindV1, detail?: ReferenceDetail) => 
 function addRole(add: Add, path: Path, roleId: string | null | undefined, repair?: ReferenceRepair) {
   if (roleId && !Object.hasOwn(BUILT_IN_ROLES_V1, roleId) && !roleId.startsWith('plugin:')) add(path, 'role', { id: roleId, kind: ROLE_ARTIFACT_KIND_V1, repair });
 }
-function addApprovalProfile(add: Add, path: Path, id: string | null | undefined) {
+function addApprovalProfile(add: Add, path: Path, reference: string | null | undefined) {
+  const id = parseApprovalProfileIdV1(reference).profileId;
   if (id && !getBuiltInApprovalProfileV1(id)) add(path, 'approvalProfile', { id, kind: APPROVAL_PROFILE_ARTIFACT_KIND_V1 });
 }
 function addPreset(add: Add, path: Path, id: string | null | undefined, repair?: ReferenceRepair, title?: string) {

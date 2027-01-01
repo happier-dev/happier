@@ -1,6 +1,6 @@
 import { readRecord } from '../../inputs/inputRecords.js';
 import { phrase } from './approvalPhrase.js';
-import { ProjectDefaultsApprovalHistorySchema, readReplacedDefaultsApprovalReference } from './governanceDefaultsApproval.js';
+import { ProjectDefaultsApprovalHistorySchema, projectDefaultsReviewFields, readProjectDefaultsApprovalReference, readReplacedDefaultsApprovalReference } from './governanceDefaultsApproval.js';
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { OpenProjectInputV1Schema, OpenProjectResultV1Schema } from '../../projects/openProjectV1.js';
@@ -204,10 +204,7 @@ function createProjectContextActionSpecs() {
         && 'projectKey' in value && typeof value.projectKey === 'string' ? { kind: 'project', id: value.projectKey }
         : path === 'sessionDefaults.defaults.[]'
           ? readReplacedDefaultsApprovalReference(value, readRecord(input).expectedRevision !== undefined ? parent : undefined)
-        : path === 'sessionDefaults.defaults.startAsPresetId' && typeof value === 'string' ? { kind: 'launchProfile', id: value }
-        : path !== 'sessionDefaults.defaults.approvalProfileId' ? undefined
-        : value === undefined ? { kind: 'approvalProfile', id: null, unset: 'notSet' }
-        : value === null || typeof value === 'string' && value.trim() ? { kind: 'approvalProfile', id: value, unset: 'accountSettings' } : undefined,
+        : readProjectDefaultsApprovalReference(path, value, 'sessionDefaults.defaults', 'accountSettings'),
       clearInputPaths: ['sessionDefaults.defaults'],
       absentInputPaths: ['sessionDefaults.defaults.approvalProfileId', 'sessionDefaults.defaults.[]'],
       inputHints: { fields: [
@@ -217,8 +214,7 @@ function createProjectContextActionSpecs() {
         { path: 'environmentBinding', title: 'Environment binding name and Saved Secret reference (null to remove)', widget: 'json' },
         { path: 'sessionDefaults', title: 'projects.pages.defaults', widget: 'json' },
         { path: 'sessionDefaults.defaults', title: 'approvals.projectFields.yourDefaults', widget: 'json' },
-        { path: 'sessionDefaults.defaults.startAsPresetId', title: 'newSession.wizardSection.startAs', widget: 'text' },
-        { path: 'sessionDefaults.defaults.preferredLocalCheckout', title: 'approvals.projectFields.checkout', widget: 'text' },
+        ...projectDefaultsReviewFields('sessionDefaults.defaults'),
       ] },
     },
   } satisfies PreNormalizedActionSpec,

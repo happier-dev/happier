@@ -28,7 +28,7 @@ import { projectSessionStartPresetV1 } from '../sessions/creation/resolveSession
 import type { RestrictedStartLaunchProfileV1, RestrictedWorkflowOwnAgentStartV1 } from '../sessions/creation/restrictedSessionStartValuesV1.js';
 import type { ArmedWorkflowCopyV1 } from './armedWorkflowCopyV1.js';
 import { readBackgroundRunSignInNeedsV1, readWorkflowStepDefaultAccountAgentV1, type WorkflowPoolModelChoiceV1, type WorkflowSignInNeeds } from './workflowRunSignInsV1.js';
-import { getBuiltInApprovalProfileV1, resolveWorkflowApprovalProfileSelectionV1, workflowStepWritesIntoExistingSessionV1,
+import { getBuiltInApprovalProfileV1, parseApprovalProfileIdV1, resolveWorkflowApprovalProfileSelectionV1, workflowStepWritesIntoExistingSessionV1,
   type WorkflowApprovalProfileSelectionV1 } from '../actions/approvalProfiles.js';
 import type { ActionExecuteFailure } from '../actions/actionExecutionResult.js';
 import { readExternalActionRequesterAccountContentDemandV1 } from '../actions/actionSpecs.js';
@@ -178,7 +178,8 @@ export function readWorkflowDefinitionApprovalProfileIdsV1(
       if (leaf.kind !== 'action' && leaf.kind !== 'step') continue;
       const selection = { admitted, step: leaf.execution?.approvalProfileId, workflow: definition.defaults.approvalProfileId };
       const add = ({ profileId }: WorkflowApprovalProfileSelectionV1) => {
-        if (profileId && !getBuiltInApprovalProfileV1(profileId)) ids.add(profileId);
+        const savedId = parseApprovalProfileIdV1(profileId).profileId;
+        if (savedId && !getBuiltInApprovalProfileV1(savedId)) ids.add(savedId);
       };
       add(resolveWorkflowApprovalProfileSelectionV1(selection));
       // A step can bind to an existing Session at admission; its authored policy can then override the trigger.

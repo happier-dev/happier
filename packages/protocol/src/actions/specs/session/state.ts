@@ -24,6 +24,7 @@ import { SessionSpaceMembershipSetInputV1Schema, SessionSpaceMembershipSetResult
 import { SetSessionTagAssignmentsRequestSchema, PatchSessionTagAssignmentsRequestSchema } from '../../../sessions/organization/mutations.js';
 import { SESSION_ORGANIZATION_BATCH_HTTP_PATH_V1, SessionOrganizationBatchResponseV1Schema, SessionOrganizationBatchSessionIdsV1Schema } from '../../../sessions/organization/batch.js';
 import { ActionIdSchema } from '../../actionIds.js';
+import { APPROVAL_INVOLVEMENT_SETTING_ID } from '../../approvalProfileIdV1.js';
 import { type ActionInputOption } from '../../actionInputHints.js';
 import { ProviderConnectionIdSchema, ProviderModelIdSchema } from '../../../providers/ids.js';
 import { ConnectedAccountSessionModelRefV2Schema } from '../../../providers/selection/v2.js';
@@ -167,7 +168,8 @@ function createSessionStateActionSpecs() {
       { path: 'sessionId', title: 'Session id', widget: 'text', required: true },
       { path: 'serverId', title: 'Home id', widget: 'text', required: true },
       { path: 'expectedMetadataRevision', title: 'Reviewed metadata revision', widget: 'number', required: true },
-      { path: 'approvalProfileId', title: 'Approval profile id, or null to detach', widget: 'json', required: true },
+      { path: 'approvalProfileId', title: 'Approval profile id, or null to detach', widget: 'json' },
+      { path: APPROVAL_INVOLVEMENT_SETTING_ID, title: 'Approval involvement', widget: 'text' },
     ] },
     // The reviewer reads the profile by name; a detach returns the Session to the person's Account settings.
     approvalPresentation: { referenceForField: (path, value) => path === 'approvalProfileId' && (value === null || typeof value === 'string' && value.trim())

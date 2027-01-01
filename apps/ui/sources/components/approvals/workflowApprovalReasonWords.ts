@@ -2,7 +2,7 @@ import { isExternalRestrictedApprovalProfileIdV1, type ApprovalProfileV1 } from 
 import type { ApprovalExecutionOriginV1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 
 import { t } from '@/text';
-import { builtInApprovalProfileTitle } from '@/components/approvals/builtInApprovalProfileTitle';
+import { approvalProfileTitle } from '@/components/approvals/builtInApprovalProfileTitle';
 
 /**
  * Why a Workflow's request asks, in the words the person set it with. The Run records its own reason
@@ -18,7 +18,7 @@ export function formatWorkflowApprovalReason(input: Readonly<{
     // `outside_start`: strangers can write to its source and nobody chose, so it asks first too.
     if (source === 'outside_start' || (source === 'trigger' && isExternalRestrictedApprovalProfileIdV1(approvalProfileId)))
         return t('workflows.triggers.guided.profile.stranger.asking');
-    const profile = builtInApprovalProfileTitle(approvalProfileId) ?? input.profiles.find((row) => row.id === approvalProfileId)?.name;
+    const profile = approvalProfileTitle(approvalProfileId, input.profiles);
     switch (source) {
         case 'step': return profile === undefined ? t('workflows.triggers.guided.profile.applies.askStepUnnamed')
             : t('workflows.triggers.guided.profile.applies.askStep', { profile });

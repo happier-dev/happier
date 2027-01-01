@@ -1,3 +1,5 @@
+import { expectTeamAsk, startWithTeamAsk } from '@/session/creation/teamAsk.testkit';
+import { resolveForkInheritedOverridesFromMetadata } from '@/session/fork/resolveForkInheritedOverridesFromMetadata';
 import { createServer } from 'node:http';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
@@ -544,13 +546,15 @@ describe('createReplayForkSession', () => {
   });
 
   it('uses the caller spawn nonce and forwards the starting Account choice', async () => {
+    const parentMetadata = { ...await startWithTeamAsk(), sessionMessageCollect: sourceAccountCollect };
+    expectTeamAsk(parentMetadata);
     const spawnSession = vi.fn<ForkSpawnSession>()
       .mockResolvedValue({ type: 'success', sessionId: 'child-session' });
 
     const result = await withStartingAccountHome((credentials) => createReplayForkSession({
       credentials,
       parentSessionId: 'parent-session',
-      parentMetadata: { sessionMessageCollect: sourceAccountCollect },
+      parentMetadata,
       directory: '/tmp/parent-worktree',
       effectiveCutoffSeqInclusive: 3,
       spawnNonce: 'fork:stable-nonce',
@@ -559,10 +563,7 @@ describe('createReplayForkSession', () => {
       replayMaxSeedChars: undefined,
       maxTextChars: undefined,
       forkBackendResolution: createBuiltInForkResolution(),
-      inheritedForkOverrides: {
-        metadata: {},
-        spawn: {},
-      },
+      inheritedForkOverrides: resolveForkInheritedOverridesFromMetadata(parentMetadata, null),
       forkSurface: null,
       spawnSession,
     }));
@@ -572,6 +573,7 @@ describe('createReplayForkSession', () => {
       tag: 'fork:stable-nonce',
     }));
     expect(getOrCreateSessionByTagMock.mock.calls[0]?.[0].metadata.sessionMessageCollect).toEqual(startingAccountCollect);
+    expectTeamAsk(getOrCreateSessionByTagMock.mock.calls[0]?.[0].metadata);
     expect(spawnSession).toHaveBeenCalledWith(expect.objectContaining({
       spawnNonce: 'fork:stable-nonce',
     }));

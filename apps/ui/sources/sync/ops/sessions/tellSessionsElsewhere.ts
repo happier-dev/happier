@@ -1,5 +1,6 @@
 import { APPROVAL_PROFILE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
 import { projectSessionApprovalProfilePolicyV1 } from '@happier-dev/protocol/actions/approvalProfileActionRowV1';
+import { parseApprovalProfileIdV1 } from '@happier-dev/protocol/actions/approvalProfileIdV1';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { projectRequesterActionChoicesV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import type { SessionPersonChoicesV1 } from '@happier-dev/protocol/sessions/control/sessionPersonChoicesV1';
@@ -97,8 +98,9 @@ async function sendChoices(lifetime: ServerAccountScopeLifetime, payload: Sessio
 async function tellApprovalProfile(account: LazyActionAccountContext, sessionId: string, id: string | null,
     isSelected: () => boolean, signal?: AbortSignal): Promise<boolean> {
     const bound = id === null ? null : await readBoundApprovalProfile(account, id, signal);
-    if (bound && (!bound.profile || bound.profile.id !== id)) return false;
-    const approvalProfile = bound?.profile ? projectSessionApprovalProfilePolicyV1(bound.profile) : null;
+    if (bound && !bound.profile) return false;
+    // The Session there learns Ask me from the id, the rules from the profile under it.
+    const approvalProfile = bound?.profile && id !== null ? projectSessionApprovalProfilePolicyV1({ ...bound.profile, id }) : null;
     return isSelected() && await sendChoices(account.accountLifetime, { v: 1, sessionId, approvalProfile }, signal);
 }
 
@@ -242,7 +244,8 @@ export function observeActionChoicesElsewhere(lifetime: ServerAccountScopeLifeti
     const stopEdits = subscribeHomeAccountChange(event => {
         for (const sessionId of Object.keys(getStorage().getState().sessions)) {
             const id = readRunningElsewhere(scope, sessionId)?.approvalProfileId;
-            if (id && (!event.entityIds || event.entityIds.includes(id))) {
+            const savedId = parseApprovalProfileIdV1(id).profileId;
+            if (id && savedId && (!event.entityIds || event.entityIds.includes(savedId))) {
                 void tellSavedApprovalProfile(lifetime, sessionId, id).catch(() => undefined);
             }
         }

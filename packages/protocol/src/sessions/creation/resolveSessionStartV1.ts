@@ -1,3 +1,4 @@
+import { readSessionApprovalInvolvementV1 } from '../../actions/approvalProfiles.js';
 import type { AccountSettings } from '../../account/settings/accountSettings.js';
 import { resolveWorkspaceWritesV1 } from '../../prompts/roles/roleWorkspaceWritesV1.js';
 import type { ProjectSessionDefaultsV1 } from '../../projects/projectSessionDefaultsV1.js';
@@ -201,7 +202,7 @@ export type ResolveSessionStartV1Input = Readonly<{
   row?: SessionStartRowV1;
   role?: Readonly<{ ok: true; selection: ResolvedRoleV1; settings?: LeveledSettingChoicesV1 }> | Readonly<{ ok: false; refusal: RoleSelectionRefusalV1 }>;
   /** The existing inheritance owner supplies only the facets this start is entitled to inherit. */
-  parent?: StartChoicesV1;
+  parent?: StartChoicesV1 & { approvalProfileTeamOrGroupDerived?: boolean; permissionCeiling?: AgentPermissionIntentV1 };
   managed: ManagedSessionDefaultsContext;
   /** Choices authored for the work, such as a Workflow step and its enclosing Workflow. */
   nearerSettings?: readonly LeveledSettingNearerLayerV1[];
@@ -282,6 +283,8 @@ function prepareSessionStartSettingsV1(input: ResolveSessionStartV1Input) {
     [source, { settings, agentLocal }]) ?? []);
   const managed = prepareTargetKeyedManagedSessionDefaults({ ...input.managed,
     agentTargetKey: account.target?.key ?? '',
+    parentPermissionMode: parent?.permissionCeiling ?? parent?.permissionMode,
+    parentInvolvement: parent && readSessionApprovalInvolvementV1({ ...parent, permissionMode: parent.permissionCeiling }),
     nearerChoices: {
       ...authoredSettings,
       request: {
@@ -473,10 +476,12 @@ function prepareSessionStartSettingsV1(input: ResolveSessionStartV1Input) {
           [PROVIDER_REASONING_EFFORT_OPTION_ID]: { value: effort, updatedAtMs: 0 },
         } } : {}),
       } : configured;
+    const approvalInvolvement = active.approvalInvolvement.value;
     return { ok: true as const, role, provenance, managed: active, quietReport: active.quietReport,
       usageLimitRecoveryPreference: active.usageLimitRecoveryPreference,
       startSettingsApplied: active.startSettingsApplied, sessionMessageCollect: active.sessionMessageCollect, connected, fields: {
       agentTarget: target.target, modelSelection: active.model.value === undefined ? account.modelSelection : active.model.value,
+      ...(approvalInvolvement ? { approvalInvolvement } : {}),
       configuration: effectiveConfiguration, permissionMode: active.permissionMode.value ?? account.permissionMode,
       approvalProfileId: active.approvalProfileId.value === undefined ? account.approvalProfileId : active.approvalProfileId.value,
       directory: directory?.value, sessionPlacement: active.placement.value, transcriptStorage,

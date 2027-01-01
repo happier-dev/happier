@@ -3,7 +3,7 @@ import { isExternalRestrictedApprovalProfileIdV1, type ApprovalProfileV1 } from 
 import { t } from '@/text';
 
 import type { WorkflowApprovalReading } from './workflowApprovalStarts';
-import { builtInApprovalProfileTitle } from '@/components/approvals/builtInApprovalProfileTitle';
+import { approvalProfileTitle } from '@/components/approvals/builtInApprovalProfileTitle';
 
 type Outcome = Extract<WorkflowApprovalReading, { kind: 'one' }>['outcome'];
 
@@ -24,7 +24,7 @@ export function formatInheritedWorkflowApproval(input: Readonly<{
     if (reading.kind === 'followsSession') return { label: t('workflows.triggers.guided.profile.applies.followsSession') };
     const dependsOnStart = t('workflows.triggers.guided.profile.applies.dependsOnStart');
     if (reading.kind === 'varies') return { label: dependsOnStart };
-    const nameOf = (id: string) => builtInApprovalProfileTitle(id) ?? input.profiles.find((profile) => profile.id === id)?.name ?? null;
+    const nameOf = (id: string) => approvalProfileTitle(id, input.profiles) ?? null;
 
     if (reading.kind === 'byStart') {
         const inline = (outcome: Outcome) => outcome.profileId === undefined

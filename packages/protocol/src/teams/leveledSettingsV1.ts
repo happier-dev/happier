@@ -1,3 +1,4 @@
+import { APPROVAL_INVOLVEMENT_SETTING_ID, ApprovalInvolvementV1Schema } from '../actions/approvalProfileIdV1.js';
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { StrictJsonValueSchema, type JsonValue } from '../json/strictJsonValue.js';
@@ -74,6 +75,7 @@ export type AdmittedUsageLimitRecoveryPreferenceV1 = z.infer<typeof AdmittedUsag
 /** Work settings that may also stand outside a person's own preferences. The id is the Account setting's key,
  * and Account settings take their schema and default from here. */
 export const LEVELED_SETTINGS_V1 = {
+  [APPROVAL_INVOLVEMENT_SETTING_ID]: leveledSetting(ApprovalInvolvementV1Schema, 'imp', 'agent'),
   automaticFixRounds: leveledSetting(z.strictObject({ maxRounds: z.nullable(z.int().check(z.gte(0))) }),
     Object.freeze({ maxRounds: 3 }), 'job', LEVELED_SETTING_TARGETS_V1, 'coordination.automaticFixRounds',
     SESSION_START_JOB_SETTING_TARGETS),

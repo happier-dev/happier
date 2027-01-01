@@ -7,6 +7,7 @@ import {
   approvalProfileChoiceTitle,
   type ApprovalProfileDefaultChoices,
 } from '@/components/approvals/ApprovalProfileSelect';
+import { approvalProfileTitle } from '@/components/approvals/builtInApprovalProfileTitle';
 import { approvalProfileDefaultNoneTitle } from '@/components/approvals/approvalProfileDefaultChoiceCopy';
 import { sharePrincipalKey } from '@/components/sharing/sharePrincipalPresentation';
 import { useSharePrincipalNames } from '@/components/sharing/sharePrincipalNames';
@@ -120,8 +121,7 @@ export const ApprovalProfileDefaultRow = React.memo(
 
     const shown = draft ? draft.value : props.value;
     const inheritedName = inheritedId
-      ? (source.displayProfiles.find((profile) => profile.id === inheritedId)
-          ?.name ?? null)
+      ? (approvalProfileTitle(inheritedId, source.displayProfiles) ?? null)
       : null;
     const restoreSource =
       props.inherited && inheritedId
@@ -187,8 +187,7 @@ export const ApprovalProfileDefaultRow = React.memo(
     }
     const profileName =
       typeof draft?.value === 'string'
-        ? (source.displayProfiles.find((profile) => profile.id === draft.value)
-            ?.name ?? null)
+        ? (approvalProfileTitle(draft.value, source.displayProfiles) ?? null)
         : null;
     const offerShare = missing !== undefined && missing.length > 0;
     const shareIssue =
