@@ -113,7 +113,7 @@ export function HowToTrySheet(props: SheetProps) {
     ? <ModalCardFooterActions cancel={{ onPress: onClose, title: t('common.done'), testID: 'how-to-try:done' }}>
       {saved.kind === 'pullRequest' ? <RoundButton testID="how-to-try:open-pull-request" title={t('reviewTests.howToTry.showPullRequest')} onPress={openPullRequest} /> : null}
     </ModalCardFooterActions>
-    : <ModalCardFooterActions cancel={{ onPress: onClose, title: t(unread ? 'common.close' : 'reviewTests.howToTry.notNow'), testID: 'how-to-try:cancel', disabled: saving }}
+    : <ModalCardFooterActions cancel={{ onPress: onClose, display: 'secondary', title: t(unread ? 'common.close' : 'reviewTests.howToTry.notNow'), testID: 'how-to-try:cancel', disabled: saving }}
       status={same ? t('reviewTests.howToTry.same') : null} statusTestID="how-to-try:status" note={unread ? null : t('reviewTests.howToTry.note')}>
       {unread ? null : <RoundButton testID="how-to-try:save" title={t(pullRequest ? 'reviewTests.howToTry.openPullRequest' : 'reviewTests.howToTry.commit')} loading={saving} disabled={!ready} onPress={onSave} />}
     </ModalCardFooterActions>, [onClose, onSave, openPullRequest, pullRequest, ready, same, saved, saving, unread]);
@@ -140,11 +140,11 @@ export function HowToTrySheet(props: SheetProps) {
       title: item.kind === 'commit' ? t('reviewTests.howToTry.commitTo', { branch: item.branch }) : t('reviewTests.howToTry.openPullRequestLong'),
       description: item.problem ?? (item.kind === 'commit' ? t('reviewTests.howToTry.commitLine') : t('reviewTests.howToTry.pullRequestLine', { branch: item.branch })) }));
     content = <>
-      <View style={styles.box}>
+      <View style={[styles.box, styles.file]}>
         <View style={styles.head}>
-          <Icon name="file" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />
+          <Icon name="file" size={ICON_SIZE.xxs} color={theme.colors.text.tertiary} />
           <Text variant="meta" numberOfLines={1} ellipsizeMode="middle" style={[styles.path, styles.words]}>{file.path}</Text>
-          <Text variant="meta" testID="how-to-try:state" style={styles.quiet}>{`${t(place.text === null ? 'reviewTests.howToTry.newFile' : 'reviewTests.howToTry.existingFile')} ·`}</Text>
+          <Text variant="meta" testID="how-to-try:state" style={styles.path}>{`${t(place.text === null ? 'reviewTests.howToTry.newFile' : 'reviewTests.howToTry.existingFile')} ·`}</Text>
           <TextLinkButton testID="how-to-try:edit" size="meta" disabled={saving} label={t(editing ? 'common.done' : 'common.edit')} accessibilityLabel={`${t(editing ? 'common.done' : 'common.edit')}: ${file.path}`}
             onPress={() => setEditing(value => !value)} />
         </View>
@@ -154,7 +154,7 @@ export function HowToTrySheet(props: SheetProps) {
           : place.text !== null && !same ? <View testID="how-to-try:changes"><DiffViewer mode="text" oldText={place.text} newText={text} filePath={file.path} contextLines={3} wrapLines showPrefix showLineNumbers={false} /></View>
             : <View style={styles.body} testID="how-to-try:proposal">
               {frontmatter ? <Text variant="meta" selectable style={styles.frontmatter}>{frontmatter.trimEnd()}</Text> : null}
-              <MarkdownView markdown={body} selectable />
+              <MarkdownView markdown={body} selectable profile="widget" />
             </View>}
       </View>
       <HappierField label={t('reviewTests.howToTry.then')} theme={pluginTheme}>
@@ -177,21 +177,22 @@ export function HowToTrySheet(props: SheetProps) {
 /** The sheet keeps a part it isn't given, so the line that no longer holds is taken away with `null`. */
 const sheetChrome = (screenKey: 'draft' | 'saved', footer?: React.ReactNode): CustomModalChromeCardConfig => ({ kind: 'card', header: 'question',
   title: t(screenKey === 'saved' ? 'reviewTests.howToTry.savedTitle' : 'reviewTests.howToTry.title'), subtitle: screenKey === 'saved' ? null : t('reviewTests.howToTry.subtitle'),
-  screenKey, phonePresentation: 'sheet', scrollHost: 'bounded', bodyScroll: 'auto', dimensions: { size: 'md' }, testID: 'how-to-try-sheet', ...(footer ? { footer } : {}) });
+  screenKey, phonePresentation: 'sheet', scrollHost: 'bounded', bodyScroll: 'auto', dimensions: { size: 'md', width: 640 }, testID: 'how-to-try-sheet', ...(footer ? { footer } : {}) });
 
 /** Opens "Save how to try this repo" for one round. */
 export function showHowToTrySheet(props: HowToTrySheetProps): void {
   if (!props.lifetime.isCurrent()) return;
   let saving = false;
-  Modal.show({ component: HowToTrySheet, chrome: sheetChrome('draft'), props: { ...props, onSaving: (next: boolean) => { saving = next; } }, onDismissRequest: () => !saving });
+  Modal.show({ component: HowToTrySheet, webPlacement: 'top', chrome: sheetChrome('draft'), props: { ...props, onSaving: (next: boolean) => { saving = next; } }, onDismissRequest: () => !saving });
 }
 
 const styles = StyleSheet.create(theme => ({
   content: { gap: theme.space.s16 },
   box: { borderWidth: StyleSheet.hairlineWidth, borderColor: theme.colors.border.default, borderRadius: HAPPIER_CHOICE_ROW_METRICS.radiusPx, overflow: 'hidden' },
-  head: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8, paddingHorizontal: theme.space.s14, paddingVertical: theme.space.s10,
+  file: { backgroundColor: theme.colors.surface.base },
+  head: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s6, paddingHorizontal: theme.space.s10, paddingVertical: theme.space.s6,
     borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: theme.colors.border.default },
-  body: { gap: theme.space.s8, paddingHorizontal: theme.space.s14, paddingVertical: theme.space.s12 },
+  body: { paddingHorizontal: theme.space.s14, paddingVertical: theme.space.s10 },
   saved: { flexDirection: 'row', gap: theme.space.s12, paddingHorizontal: theme.space.s14, paddingVertical: theme.space.s12 },
   words: { flex: 1, minWidth: 0 },
   primary: { color: theme.colors.text.primary },
