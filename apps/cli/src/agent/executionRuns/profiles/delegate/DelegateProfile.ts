@@ -223,6 +223,25 @@ function completeDeclaredDelegateTurn({ start, rawText }: ExecutionRunProfileBou
   };
 }
 
+function completeDelegateTurn(params: ExecutionRunProfileBoundedCompleteParams): ExecutionRunProfileBoundedCompleteResult {
+  const { start, rawText, finishedAtMs, structuredOutputRecovery } = params;
+  if (start.resultContract && (start.resultContract.kind !== 'text' || rawText.trim())) {
+    return completeDeclaredDelegateTurn(params);
+  }
+  return normalizeDelegateBoundedCompletion({
+    runId: start.runId,
+    callId: start.callId,
+    sidechainId: start.sidechainId,
+    backendId: start.backendId,
+    backendTarget: start.backendTarget,
+    startedAtMs: start.startedAtMs,
+    finishedAtMs,
+    rawText,
+    sessionId: start.sessionId,
+    structuredOutputRecovery,
+  });
+}
+
 export const DelegateProfile: ExecutionRunIntentProfile = {
   intent: 'delegate',
   transcriptMaterialization: 'full',
@@ -238,22 +257,6 @@ export const DelegateProfile: ExecutionRunIntentProfile = {
       ...(rawText ? ['', 'Previous answer:', rawText] : []),
     ].join('\n');
   },
-  onBoundedComplete: (params) => {
-    const { start, rawText, finishedAtMs, structuredOutputRecovery } = params;
-    if (start.resultContract && (start.resultContract.kind !== 'text' || rawText.trim())) {
-      return completeDeclaredDelegateTurn(params);
-    }
-    return normalizeDelegateBoundedCompletion({
-      runId: start.runId,
-      callId: start.callId,
-      sidechainId: start.sidechainId,
-      backendId: start.backendId,
-      backendTarget: start.backendTarget,
-      startedAtMs: start.startedAtMs,
-      finishedAtMs,
-      rawText,
-      sessionId: start.sessionId,
-      structuredOutputRecovery,
-    });
-  },
+  onBoundedComplete: completeDelegateTurn,
+  onTurnComplete: completeDelegateTurn,
 };

@@ -38,7 +38,7 @@ import { useTriageTaskInventory } from './useTriageTaskInventory.js';
 
 /** The story under its page, which decides what the Task opens with. */
 function TaskStoryPage(props: Omit<React.ComponentProps<typeof TriageTaskStory>, 'top'>) {
-  return <TriageTaskTopScope task={props.task} review={props.review ?? null} own={false} unstarted={false} readyForReview={false} agentName={undefined}
+  return <TriageTaskTopScope task={props.task} review={props.review ?? null} own={false} unstarted={false} agentName={undefined}
     agentMark={null} acceptedBy={undefined} mergeFailure={null} narrow={props.narrow === true}>{top => <TriageTaskStory {...props} top={top} />}</TriageTaskTopScope>;
 }
 

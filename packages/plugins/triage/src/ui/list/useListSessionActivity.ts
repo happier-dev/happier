@@ -103,7 +103,7 @@ export function selectAgentState(state: SessionStateV1): AgentStateWithTaskFacts
     operational: state.operational,
     workStatus: { bucket: state.workStatus.bucket, tone: state.workStatus.tone },
     ...(workerStopWord === undefined ? {} : { workerStopWord }),
-    pieceFacts: readPieceAgentFacts({ ...state.workStatus, settled: state.settled }),
+    pieceFacts: readPieceAgentFacts(state.workStatus),
     ...(state.agent === undefined ? {} : { agent: state.agent }),
     ...(state.taskClaimFacts === undefined ? {} : { taskClaimFacts: state.taskClaimFacts }),
   };
@@ -119,7 +119,6 @@ export function readTriageStartedTaskGroup(
   return resolvePieceGroup({
     state: 'started',
     readiness,
-    resting: taker.pieceFacts.resting,
     held: taker.pieceFacts.held,
     running: taker.pieceFacts.running,
     questionWaiting: taker.taskClaimFacts?.questionPending === true

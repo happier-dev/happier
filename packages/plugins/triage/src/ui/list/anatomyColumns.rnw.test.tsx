@@ -243,13 +243,13 @@ describe('Task list status', () => {
     expect(itemOrder.indexOf(handedOver.entryId)).toBeLessThan(itemOrder.indexOf(manuallyLinked.entryId));
     expect(itemOrder.indexOf(handedOver.entryId)).toBeLessThan(itemOrder.indexOf(returned.entryId));
     expect(row(entries[2]!.title).textContent).toContain('Investigating');
-    expect(row(entries[0]!.title).textContent).toContain('Ready for review');
-    expect(row(entries[0]!.title).querySelector('[aria-label="Change status, Ready for review"]')).not.toBeNull();
+    expect(row(entries[0]!.title).textContent).toContain('In progress');
+    expect(row(entries[0]!.title).querySelector('[aria-label="Change status, In progress"]')).not.toBeNull();
     expect(row('Prepare the release').textContent).toContain('Done');
     expect(row('Prepare the release').querySelector('[aria-label="Change status, Done"]')).not.toBeNull();
     const accessibleRow = document.querySelector(`[aria-label="${entries[0]!.title}"]`)!;
     const descriptionId = accessibleRow.getAttribute('aria-describedby');
-    expect(document.getElementById(descriptionId ?? '')?.textContent).toContain('Ready for review');
+    expect(document.getElementById(descriptionId ?? '')?.textContent).toContain('In progress');
   });
 });
 

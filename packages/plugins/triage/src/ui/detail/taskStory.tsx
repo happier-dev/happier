@@ -57,7 +57,7 @@ export type TriageTaskTopV1 = Readonly<{
  * The one decision about a Task's top. Beside a list the card stands over the Task's properties, on a phone under them,
  * so the page's head and its story both draw from this.
  */
-export function TriageTaskTopScope({ task, review, own, unstarted, running, readyForReview, agentName, agentMark, assigneeName, reopenAgentName, acceptedBy, mergeFailure, narrow, requestChangesPrompt, reviewAction, entryRef, children }: Readonly<{
+export function TriageTaskTopScope({ task, review, own, unstarted, running, agentName, agentMark, assigneeName, reopenAgentName, acceptedBy, mergeFailure, narrow, requestChangesPrompt, reviewAction, entryRef, children }: Readonly<{
   task: TriageEditTaskPlacementV1;
   review: InternalTaskDetailDataV1 | null;
   /** Neither a job, nor a part of one, nor given to a person. */
@@ -66,7 +66,6 @@ export function TriageTaskTopScope({ task, review, own, unstarted, running, read
   unstarted: boolean;
   /** An agent works on it now: what the host needs to show that work. */
   running?: Omit<TaskPersonTopProps, 'ask'> | undefined;
-  readyForReview: boolean;
   reviewAction?: React.ReactNode;
   entryRef?: TriageEntryRefV1 | undefined;
   agentName: string | undefined;
@@ -80,12 +79,12 @@ export function TriageTaskTopScope({ task, review, own, unstarted, running, read
   requestChangesPrompt?: string;
   children(top: TriageTaskTopV1): React.ReactElement;
 }>): React.ReactElement {
-  const ask = useAskForChange(task.askForChange, task.changeDraftKey, task.complete?.acceptSettledWork === true, requestChangesPrompt);
+  const ask = useAskForChange(task.askForChange, task.changeDraftKey, requestChangesPrompt);
   const notes = review?.notes;
   const quotes = React.useMemo(() => readDiscussionTaskBody(notes ?? '').quotes, [notes]);
   // Its Session takes the Task while the person's words are on their way: the card keeps the result until they arrived.
   const hasResult = review?.runLink !== undefined || review?.earlierResult !== undefined;
-  const kind = ask.reopening ? 'reopen' : ask.sending !== null || readyForReview || review?.state === 'ready_for_review'
+  const kind = ask.reopening ? 'reopen' : ask.sending !== null || review?.state === 'ready_for_review'
     || (review?.state === 'completed' && hasResult) ? 'returned'
     : own && running !== undefined && review?.state === 'started' ? 'running'
       : ask.reopened !== null ? 'returned' : own && unstarted && quotes.length > 0 ? 'quotes' : null;
@@ -204,9 +203,11 @@ function TaskStoryBody(props: React.ComponentProps<typeof TriageTaskStory> & Rea
   // A whole job says what it waits for once there is something; its Tasks are where that is set (lab 13-2).
   if (blockedBy !== null && order === null && (job?.top == null || blockedBy.empty !== true)) relations.push(['blockedBy', blockedBy]);
   const agent = props.renderAgentStep();
-  // A released claim is said once, calmly, above the story: the Task is free again and nothing it kept is lost.
-  const released = props.claimRelease == null ? null : (
-    <Banner tone="info" title={text('plugins.triage.tasks.released.title', 'Released')}
+  const failed = props.review?.lastAttemptFailed === true;
+  const released = props.claimRelease == null && !failed ? null : (
+    <Banner tone={failed ? 'danger' : 'info'} title={failed
+      ? text('plugins.triage.surface.detail.agent.failed', 'Failed')
+      : text('plugins.triage.tasks.released.title', 'Released')}
       description={props.claimRelease === 'host_lost'
         ? text('plugins.triage.tasks.released.hostLost', 'The agent’s Machine went offline, so this task is free to take again. Nothing it already did is lost.')
         : text('plugins.triage.tasks.released.runEnded', 'The agent’s Run ended before it finished, so this task is free to take again. Nothing it already did is lost.')} />

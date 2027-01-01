@@ -151,16 +151,15 @@ const UNREAD_STATES: ReadonlySet<string> = new Set(['unread', 'finished_unseen']
 
 const isHeldWorker = (worker: WorkItem) => worker.stalled === true || worker.cause?.waits === true;
 
-/** What everybody on a piece says about it together: a question first, then work, then what came back or waits. */
-function readWorkersFacts(workers: readonly WorkItem[]): Pick<PieceGroupInput, 'questionWaiting' | 'running' | 'resting' | 'held' | 'lastAttempt'> {
+/** What everybody on a piece says about it together: a question first, then work, then whether its workers are waiting or ended. */
+function readWorkersFacts(workers: readonly WorkItem[]): Pick<PieceGroupInput, 'questionWaiting' | 'running' | 'held' | 'lastAttempt'> {
     const inputs = workers.map(readWorkItemGroupInput);
     if (inputs.some(({ questionWaiting }) => questionWaiting)) return { questionWaiting: true };
     // Work words a usage limit that goes on by itself as a wait; for the piece it is the same limit.
     const facts = workers.map((worker) => isHeldWorker(worker) ? { held: true } : readPieceAgentFacts({
-        state: worker.usageLimit?.state === 'waiting' ? 'usage_limited' : worker.status.state, bucket: worker.status.bucket, settled: worker.settled }));
+        state: worker.usageLimit?.state === 'waiting' ? 'usage_limited' : worker.status.state, bucket: worker.status.bucket }));
     if (facts.some(({ running }) => running)) return { running: true };
     const attempts = inputs.flatMap(({ lastAttempt }) => lastAttempt ?? []);
-    if (facts.some(({ resting }, index) => resting && inputs[index]!.lastAttempt === undefined)) return { resting: true };
     if (facts.some(({ held }) => held)) return { held: true };
     return attempts.length === 0 ? {} : { lastAttempt: attempts.includes('failed') ? 'failed' : 'stopped' };
 }

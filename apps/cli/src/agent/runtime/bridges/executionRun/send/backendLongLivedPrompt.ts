@@ -328,10 +328,11 @@ export async function sendBackendLongLivedRun(args: Readonly<{
     && !ctrl2.workflowRunId && args.handlePermissionResponseTarget
     ? ctrl2.standalonePermissionRequestStore ??= createStandaloneExecutionRunPermissionStore(args.runId)
     : undefined);
-  // A busy send can omit a caller ID. Once it starts a new turn, the host's
-  // existing native input ID also identifies its public result.
-  const nativeInputId = submittedInputId || (ctrl2.backend.subscribeRuntimeEvents || permissionRequestStore ? randomUUID() : null);
-  const localInputId = submittedInputId || (arrivedDuringTurn ? nativeInputId : null);
+  // Saved Task settlement needs the turn witness even when Start supplied no input ID.
+  const trackInput = arrivedDuringTurn || run.settleSavedTask !== undefined;
+  const nativeInputId = submittedInputId || (ctrl2.backend.subscribeRuntimeEvents || permissionRequestStore || run.settleSavedTask
+    ? randomUUID() : null);
+  const localInputId = submittedInputId || (trackInput ? nativeInputId : null);
   const previousTurnId = ctrl2.lastInputTurn?.turnId;
   const previousInputTurns = args.runs.get(args.runId)?.inputTurns;
   const releaseTurnInteraction = (): void => {

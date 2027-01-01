@@ -28,7 +28,7 @@ export type TriageReopenedV1 = Readonly<{ words: string; recipient: AskChange['r
 /** What the person writes about a returned result, and what became of it. */
 export type TriageAskForChangeV1 = ReturnType<typeof useAskForChange>;
 
-export function useAskForChange(control: TriageTaskChangeRequestControlV1 | undefined, draftKey: string | undefined, reviewingSettledWork: boolean, invocationId?: string) {
+export function useAskForChange(control: TriageTaskChangeRequestControlV1 | undefined, draftKey: string | undefined, invocationId?: string) {
   const offer: AskChange | null = control?.offered === true ? control : null;
   const text = usePluginTranslation();
   const host = usePluginHostApi();
@@ -124,7 +124,7 @@ export function useAskForChange(control: TriageTaskChangeRequestControlV1 | unde
     reopen: offer?.kind !== 'finished' ? null : { press: about === null ? start : close },
     reopening, busy, waiting, canReopen: waiting || offer?.kind === 'finished', retryingReopen: offer?.discardRetry !== undefined,
     /** What it was opened again with, until its work comes back or it is done again. */
-    reopened: offer === null || reviewingSettledWork ? reopened : null,
+    reopened: offer === null ? reopened : null,
     /** Undo answers once: afterwards the line stays without it, or goes with the Task that is done again. */
     settleUndo: (undone: boolean) => setReopened(current => undone || current === null ? null : { words: current.words, recipient: current.recipient }),
     async send(shown?: ReturnedCardShown) {

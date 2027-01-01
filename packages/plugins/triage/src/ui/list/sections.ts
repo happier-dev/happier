@@ -115,7 +115,6 @@ export type TriageListTaskFactsV1 = Readonly<{
   /** The word shown on the row; null when the source names none. */
   statusLabel: string | null;
   /** When the row shows a derived status, the workflow menu still selects the stored state. */
-  storedStatusLabel?: string;
   /** The selected connection’s edition, used to confirm a status write. */
   version?: number;
   /** The current worker’s localized Work word. */
@@ -341,15 +340,8 @@ export function planTriageListItemsV1(input: Readonly<{
     if (input.tasks?.isGroupTask?.(row.key) === true
       || task.statusLabel !== internalTaskStateV1('started').nativeLabel) return { row, task };
     const attempt = input.readStartedTaskGroup?.(row.key, task.readiness);
-    if (attempt !== 'ready_for_review') {
-      const stoppedWord = attempt === 'stopped' ? agentStatesOf(row.key)[0]?.workerStopWord : undefined;
-      return { row, task: stoppedWord === undefined ? task : Object.freeze({ ...task, stoppedWord }) };
-    }
-    const statusLabel = internalTaskStateV1('ready_for_review').nativeLabel;
-    return {
-      row: Object.freeze({ ...row, lifecycleLabel: presentTriageStatusWordV1(statusLabel, input.display?.text ?? englishText) }),
-      task: Object.freeze({ ...task, statusLabel, storedStatusLabel: task.statusLabel }),
-    };
+    const stoppedWord = attempt === 'stopped' ? agentStatesOf(row.key)[0]?.workerStopWord : undefined;
+    return { row, task: stoppedWord === undefined ? task : Object.freeze({ ...task, stoppedWord }) };
   };
   const items: TriageListItemV1[] = input.pins.filter((pin) => {
     const key = triageEntryRowKey(pin.entryRef);
@@ -552,7 +544,6 @@ function sameTaskFacts(left: TriageListTaskFactsV1 | null | undefined, right: Tr
   return left.category === right.category
     && left.settledCategory === right.settledCategory
     && left.statusLabel === right.statusLabel
-    && left.storedStatusLabel === right.storedStatusLabel
     && left.version === right.version
     && left.stoppedWord === right.stoppedWord
     && left.assigneeLabel === right.assigneeLabel

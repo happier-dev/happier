@@ -179,11 +179,12 @@ export type RetainedExecutionRunRecord = z.infer<typeof RetainedExecutionRunReco
 export function projectRetainedExecutionRunState(run: ExecutionRunState): RetainedExecutionRunRecord['state'] {
   // Materialized auth, transient registrations, Account settings and turn authority
   // are deliberately not restart inputs. Resume re-resolves current material.
+  // Task settlement belongs to the live Run that admitted the attempt.
   const { runtimeSettings: _settings, requesterWorkAttributionV1: _attribution, projectSetup: _setup,
     executionAuthorization: _authorization, retainedExecutionAuthorizationToken: _retainedAuthorization,
     guestWorkKey: _guestWorkKey, scmComparisonOperations: _comparisonOperations,
     actionInvocation: _invocation, requesterReviewPorts: _reviewPorts, workflowUsage: _workflowUsage,
-    broughtStartContent, launch, ...state } = run;
+    settleSavedTask: _settleTask, broughtStartContent, launch, ...state } = run;
   const { connectedServicesRegistration: _registration, connectedServicesSelectionAgent: _agent, ...selection } = launch ?? {};
   // Keep the omission notice for a resume on a host that lacks the opened content.
   const omissions = new Set(state.startContentOmissions);

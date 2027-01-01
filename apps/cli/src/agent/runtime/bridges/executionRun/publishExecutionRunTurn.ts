@@ -4,6 +4,7 @@ import {
   resolveExecutionRunIntentProfileFromCatalog,
   type ExecutionRunProfileContributionCatalog,
 } from '@/agent/executionRuns/profiles/intentRegistry';
+import { DelegateProfile } from '@/agent/executionRuns/profiles/delegate/DelegateProfile';
 import type { ExecutionRunBackendController } from '@/agent/executionRuns/controllers/types';
 import type { ACPProvider } from '@/api/session/sessionMessageTypes';
 import type { ExecutionRunProfileResultContract } from '@happier-dev/protocol/execution/runs/resultContract';
@@ -62,6 +63,10 @@ export async function publishExecutionRunTurn(args: Readonly<{
   const profile = args.profileCatalog
     ? resolveExecutionRunIntentProfileFromCatalog(args.profileCatalog, run.intent, run.profileId, run.profileSourceCustody)
     : resolveExecutionRunIntentProfile(run.intent);
+  // Delegate replies already have a raw or streamed transcript owner. Only a
+  // saved Task needs the composed answer retained as a result of a running turn.
+  const recordsDelegateTaskAnswer = profile === DelegateProfile;
+  if (recordsDelegateTaskAnswer && (!run.settleSavedTask || run.runClass !== 'long_lived')) return false;
   const params = {
     start: { ...run, ...buildExecutionRunProfileStartParams(run), resultContract: args.resultContract },
     turnId: args.turnId,
@@ -131,11 +136,13 @@ export async function publishExecutionRunTurn(args: Readonly<{
     summary: completion.summary, latestToolResult: completion.toolResultOutput,
     ...(completion.structuredMeta ? { structuredMeta: completion.structuredMeta } : {}),
   };
-  // The turn already reads as completed, so its answer is readable before the transcript has it.
-  // publishedTurn still waits for that write: a restart relies on it.
+  // The answer is readable before transcript materialization finishes.
+  // For a saved Delegate Task, the host records the completed result here and
+  // leaves transcript delivery and exact reply acknowledgement to the caller.
   const pending = args.runs.get(args.runId);
   if (!args.started && pending?.status === 'running') args.runs.set(args.runId, { ...pending, ...answer });
-  if (profile.transcriptMaterialization !== 'none' && completion.transcriptMaterialization !== 'none' && !answerAlreadyCommitted) {
+  if (!recordsDelegateTaskAnswer && profile.transcriptMaterialization !== 'none'
+    && completion.transcriptMaterialization !== 'none' && !answerAlreadyCommitted) {
     await args.sendAcp(args.parentProvider, {
       type: 'message', message: completion.summary, sidechainId: run.sidechainId,
     }, {
@@ -221,5 +228,5 @@ export async function publishExecutionRunTurn(args: Readonly<{
       args.onPublicStateUpdated?.(args.runId);
     }
   }
-  return true;
+  return !recordsDelegateTaskAnswer;
 }

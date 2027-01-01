@@ -1,3 +1,4 @@
+import type { projectWorkerTaskReturnV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import { type RoleWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
 import type { SharedRunWorkspaceDraft } from '@/agent/runtime/session/process/executionRunSnapshotProtocol';
 import type { NativeSessionDirectoryResult } from '@/rpc/handlers/fileSystem/sessionDirectoryEffect';
@@ -280,7 +281,13 @@ export type InterruptedExecutionRunInput = Readonly<{
   reachedAgent: boolean;
 }>;
 
+/** Settles the saved Task of this live Start. Without an answer, releases its take. */
+export type SettleDelegatedRunTask = (
+  outcome?: 'failed' | ReturnType<typeof projectWorkerTaskReturnV1>,
+) => Promise<void>;
+
 export type ExecutionRunState = Readonly<{
+  settleSavedTask?: SettleDelegatedRunTask;
   guestWorkKey?: string;
   /** Private input saved only while the scheduler owns the Run's quota wait. */
   interruptedInput?: InterruptedExecutionRunInput;

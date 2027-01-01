@@ -4886,9 +4886,7 @@ describe('opening a row into the source detail', () => {
         await act(async () => { finishRead(null); });
     });
 
-    it.each([
-        { settled: false, word: 'In progress' }, { settled: true, word: 'Ready for review' },
-    ])('shows whose running Task stands on the issue ($word) and opens the Task', async ({ settled, word }) => {
+    it('shows whose Task stays In progress on the issue after its Session settles and opens the Task', async () => {
         const scope = { serverId: 'task-home', accountId: 'task-viewer' };
         const taskId = 'a53badec-991d-4c1a-8747-078c17d09b5f';
         const about = { source: SOURCE, kindId: 'pull-request', collisionScope: 'example/repository', entryId: '17' };
@@ -4903,7 +4901,7 @@ describe('opening a row into the source detail', () => {
         const shell = await mountShell({
             fixPullRequestState: 'unprojected', accountData: true, responsible: true,
             readSession: ({ sessionId }) => ({ sessionId, title: 'Fix', lifecycle: 'active', runtime: 'idle', operational: 'ready',
-                pendingPermissions: [], ...(settled ? { settled } : {}),
+                pendingPermissions: [], settled: true,
                 workStatus: { state: 'ready', bucket: 'idle', tone: 'neutral', attentionType: null, word: 'Ready' } }),
             peopleDirectory: ({ enabled }) => ({ status: enabled ? 'ready' : 'idle', retry() {},
                 people: enabled ? [{ accountId: 'bob', name: 'Bob Stone' }] : [] }),
@@ -4918,7 +4916,7 @@ describe('opening a row into the source detail', () => {
         });
         await openTheRow(shell);
         const tasks = () => document.querySelector('[data-testid="triage-story-linked-tasks"]');
-        await vi.waitFor(() => expect(tasks()?.textContent ?? '').toContain(`Bob Stone · ${word}`));
+        await vi.waitFor(() => expect(tasks()?.textContent ?? '').toContain('Bob Stone · In progress'));
         expect(tasks()?.querySelector('[aria-label="Bob Stone"], [data-testid*="avatar"]')).not.toBeNull();
         await expect(shell.queryByRole('button', { name: 'Open Session' })).resolves.toBeUndefined();
         await act(async () => { await shell.press(await shell.getByRole('button', { name: 'Open the Task' })); });
@@ -6549,19 +6547,15 @@ describe.each([
     });
 });
 
-it('shows FOLLOW readiness once on the Task page while keeping the saved status in the menu', async () => {
+it('keeps the saved status on the Task page after its Session settles without returning', async () => {
     const graph = await graphFixture();
     try {
         startGraphTaskWithPi(graph, 'old');
         const page = await openGraphPage(graph, 'old', { readSession: graphPiSession() });
         await expect(page.findByRole('tab', { name: 'Session' })).resolves.toBeDefined();
-        await vi.waitFor(async () => {
-            expect(await page.queryByRole('button', { name: 'Change status, Ready for review' }),
-                document.body.textContent ?? '').toBeDefined();
-        });
-        await expect(page.getByRole('button', { name: 'Mark as done' })).resolves.toBeDefined();
-        expect((await page.queryAllByRole('button')).filter(button => button.name === 'Mark as done')).toHaveLength(1);
-        await pressGraphButton(page, 'Change status, Ready for review');
+        await expect(page.findByRole('button', { name: 'Change status, In progress' })).resolves.toBeDefined();
+        await expect(page.queryByRole('button', { name: 'Mark as done' })).resolves.toBeUndefined();
+        await pressGraphButton(page, 'Change status, In progress');
         await expect(page.getByRole('menuitemradio', { name: 'In progress', state: { checked: true } })).resolves.toBeDefined();
         expect(graph.readStored('old').state).toBe('started');
     } finally { await graph.kit.dispose(); }
@@ -6578,17 +6572,18 @@ it('says what the list row knows while the Task is read, and offers no second St
         } };
         const page = await openGraphPage({ ...graph, kit }, 'old', { query: 'Existing task', readSession: graphPiSession() });
         await measureFillRegion(1200);
-        await seesText('Ready for review');
+        await seesText('In progress');
         await pressGraphButton(page, 'Existing task');
         await vi.waitFor(() => {
             expect(document.body.textContent).toContain('Reading this task');
         });
         const buttons = await page.queryAllByRole('button');
         // The list row's own mark, and the page's status beside it.
-        expect(buttons.filter(button => button.name === 'Change status, Ready for review')).toHaveLength(2);
+        expect(buttons.filter(button => button.name === 'Change status, In progress')).toHaveLength(2);
         expect(buttons.filter(button => button.name?.startsWith('Start') === true)).toEqual([]);
         read.resolve();
-        await expect(page.findByRole('button', { name: 'Mark as done' })).resolves.toBeDefined();
+        await seesText('Pi’s work');
+        await expect(page.queryByRole('button', { name: 'Mark as done' })).resolves.toBeUndefined();
     } finally { read.resolve(); await graph.kit.dispose(); }
 });
 
@@ -7588,7 +7583,7 @@ it('still says who did a Task and leads to that chat after it was marked as done
         const { linkedSessions: _links, ...task } = graph.readStored('old');
         graph.rows.get('todo.old')!.value = task;
         const page = await openGraphPage(graph, 'old', { readSession: graphPiSession() });
-        await pressGraphButton(page, 'Mark as done');
+        await pressGraphMenu(page, 'Mark as done');
         await vi.waitFor(() => expect(graph.readStored('old').state).toBe('completed'));
         await expect(page.findByRole('button', { name: 'Change status, Done' })).resolves.toBeDefined();
         await vi.waitFor(() => expect(document.body.textContent).toContain('Pi’s work'));
@@ -7674,11 +7669,8 @@ it('shows the worker on the Task and the earlier permission on its own Session c
                     attentionType: 'approval', word: 'Permission required' },
                 pendingPermissions: [{ requestId: 'permission', toolName: 'Bash', summary: 'Check the migration', answers: ['allowOnce'] }] }
             : currentSession(input) });
-        await vi.waitFor(async () => {
-            expect(await page.queryByRole('button', { name: 'Change status, Ready for review' }),
-                document.body.textContent ?? '').toBeDefined();
-        });
-        expect(document.body.textContent).toContain('Pi’s work');
+        await expect(page.findByRole('button', { name: 'Change status, In progress' })).resolves.toBeDefined();
+        await seesText('Pi’s work');
         const earlier = document.querySelector('[data-testid="triage-session-card-earlier"]');
         expect(earlier?.textContent).toContain('Codex needs you');
         await expect(page.getByRole('button', { name: 'Open Earlier work' })).resolves.toBeDefined();
@@ -7788,7 +7780,7 @@ it.each([true, false])('shows the bound Session question on a returned Task only
     } finally { await graph.kit.dispose(); }
 });
 
-it('credits the saved result after the successor settles a turn', async () => {
+it('shows the previous result as earlier work after the successor settles without returning', async () => {
     const graph = await graphFixture();
     try {
         const { parentId: _parent, ...task } = graph.readStored('old');
@@ -7796,6 +7788,7 @@ it('credits the saved result after the successor settles a turn', async () => {
             attemptBinding: { sessionId: 'session' }, claimedAt: 3,
             assignee: { kind: 'session', sessionId: 'session' },
             settledClaim: { expectedVersion: 1, attempt: { sessionId: 'former' } },
+            lastReturned: { by: { sessionId: 'former' }, version: 2 },
             report: 'Saved report from the earlier attempt',
             linkedSessions: {
                 former: { title: 'Earlier attempt', linkedAt: 2 },
@@ -7807,11 +7800,10 @@ it('credits the saved result after the successor settles a turn', async () => {
             readSession: input => input.sessionId === 'former' ? graphPermissionSession('former', 'Earlier attempt') : currentSession(input),
         });
         await vi.waitFor(async () => expect(await page.queryByText('Saved report from the earlier attempt')).toBeDefined());
-        await expect(page.findByRole('button', { name: 'Change status, Ready for review' })).resolves.toBeDefined();
-        await vi.waitFor(() => {
-            const result = document.querySelector('[data-testid="triage-task-review"]');
-            expect(result?.textContent).toContain('from CodexSaved report from the earlier attempt');
-        });
+        await expect(page.findByRole('button', { name: 'Change status, In progress' })).resolves.toBeDefined();
+        await expect(page.getByText('Earlier result')).resolves.toBeDefined();
+        await expect(page.getByRole('button', { name: 'Open its Session' })).resolves.toBeDefined();
+        await expect(page.queryByRole('button', { name: 'Accept' })).resolves.toBeUndefined();
     } finally { await graph.kit.dispose(); }
 });
 
@@ -7984,7 +7976,7 @@ it.each([false, true])('accepts what came back on the Task page and says who did
     } finally { await graph.kit.dispose(); }
 });
 
-it.each(['chat-only turn', 'another Return'] as const)('S56 reviews a correction after a %s', async outcome => {
+it.each(['chat-only turn', 'another Return'] as const)('S56 waits for a new Return after asking for a correction (%s)', async outcome => {
     const graph = await graphFixture();
     const attempt = { sessionId: 'session' };
     const version = () => graph.rows.get('todo.old')!.version;
@@ -8066,23 +8058,17 @@ it.each(['chat-only turn', 'another Return'] as const)('S56 reviews a correction
 
         page = await open('old', false, true);
         await vi.waitFor(async () => expect((await page.queryAllByRole('button'))
-            .filter(button => button.name === 'Change status, Ready for review')).toHaveLength(2));
+            .filter(button => button.name === 'Change status, In progress')).toHaveLength(2));
         expect(await graph.invoke('tasks.internal.read', { taskId: 'old' })).toMatchObject({ status: 'applied', todo: {
             state: 'started', lastReturned: { by: attempt, version: firstReturn },
         } });
         expect(graph.readStored('old').report).toBe(firstReport);
-        await page.findByRole('button', { name: 'Accept' });
         await seesText('Earlier result');
         await seesText(firstReport ?? 'A result, without a report.');
-        if (outcome === 'chat-only turn') {
-            await pressGraphButton(page, 'Accept');
-            await vi.waitFor(async () => expect(await graph.invoke('tasks.internal.read', { taskId: 'old' })).toMatchObject({
-                status: 'applied', todo: { state: 'completed', lastReturned: { by: attempt, version: firstReturn } },
-            }));
-            expect(graph.readStored('old').returnAcceptances ?? []).toEqual([]);
-            return;
-        }
-        await ask(page, 'Please also add the source.');
+        expect(await page.queryByRole('button', { name: 'Accept' })).toBeUndefined();
+        expect(await page.queryByRole('button', { name: 'Ask for a change' })).toBeUndefined();
+        expect(graph.readStored('old').returnAcceptances ?? []).toEqual([]);
+        if (outcome === 'chat-only turn') return;
         await leaveGraphPage(page);
 
         expect(await returnTask('Corrected date and source')).toMatchObject({
@@ -8091,6 +8077,8 @@ it.each(['chat-only turn', 'another Return'] as const)('S56 reviews a correction
         const secondReturn = version();
         expect(secondReturn).toBeGreaterThan(firstReturn);
         page = await open('old', false, true);
+        await vi.waitFor(async () => expect((await page.queryAllByRole('button'))
+            .filter(button => button.name === 'Change status, Ready for review')).toHaveLength(2));
         await seesText('Corrected date and source');
         expect(document.body.textContent).not.toContain('First work report');
         await pressGraphButton(page, 'Accept');
@@ -8116,17 +8104,16 @@ it('takes a yes back from the card that says it, and the Task asks for it again'
     } finally { await graph.kit.dispose(); }
 });
 
-it('says what a yes did also when the Task is ready only because its Agent finished', async () => {
+it('keeps a claimed job part out of review when its Agent finished without returning', async () => {
     const graph = await graphFixture();
     try {
         startGraphTaskWithPi(graph, 'old');
         graph.rows.get('todo.old')!.value = { ...graph.readStored('old'), parentId: 'other' };
         const page = await openGraphPage(graph, 'old', { readSession: graphPiSession() });
-        await pressGraphButton(page, 'Accept');
-        await vi.waitFor(() => expect(graph.readStored('old').state).toBe('completed'));
-        await seesText('You accepted “Existing task”');
-        await pressGraphButton(page, 'Undo');
-        await vi.waitFor(() => expect(graph.readStored('old')).toMatchObject({ state: 'ready_for_review', done: false }));
+        await page.findByRole('button', { name: 'Change status, In progress' });
+        await seesText('Pi’s work');
+        await expect(page.queryByRole('button', { name: 'Accept' })).resolves.toBeUndefined();
+        expect(graph.readStored('old').state).toBe('started');
     } finally { await graph.kit.dispose(); }
 });
 
@@ -8139,21 +8126,20 @@ it.each([
     const acceptStarted = vi.fn();
     const deletion = delayGraphDeletion(graph, 'spare');
     try {
-        if (plain) startGraphTaskWithPi(graph, 'old');
-        else returnGraphTask(graph, 'Both emails are written.', 3, { merged: true });
+        returnGraphTask(graph, 'Both emails are written.', 3, plain ? undefined : { merged: true });
         graph.rows.get('todo.old')!.value = { ...graph.readStored('old'), parentId: 'other' };
         graph.rows.set('todo.spare', { version: 1, value: {
             ...graph.readStored('destination'), id: 'spare', title: 'Spare task', parentId: 'old',
             state: 'completed', done: true, completedAt: Date.now(),
         } });
-        const page = await openGraphPage(graph, 'old', { readSession: plain ? graphPiSession() : undefined, holdDelete: true, executeAction: async ({ action }) => {
+        const page = await openGraphPage(graph, 'old', { holdDelete: true, executeAction: async ({ action }) => {
             if (action === TRIAGE_TASKS_TRANSITION_ACTION_LOCAL_ID_V1) {
                 acceptStarted();
                 await answer.promise;
             }
             return undefined;
         } });
-        if (!plain) await seesText('Both emails are written.');
+        await seesText('Both emails are written.');
         const label = plain ? 'Mark as done' : 'Accept';
         const accept = await vi.waitFor(async () => {
             const button = [...document.querySelectorAll<HTMLElement>('button, [role="button"]')]
@@ -8178,7 +8164,7 @@ it.each([
         if (!deleteFirst) await holdDeletion();
         await act(async () => { answer.resolve(); });
         await vi.waitFor(() => expect(graph.readStored('old')).toMatchObject({
-            state: 'completed', ...(plain ? {} : { returnAcceptances: [YES] }),
+            state: 'completed', returnAcceptances: [YES],
         }));
         const notice = document.querySelectorAll('[data-testid="triage-job-notice"]');
         expect(notice).toHaveLength(1);

@@ -1,6 +1,7 @@
 import { resolvePieceGroup, type PieceGroup } from '@happier-dev/plugin-ui/presentation';
 import type { InternalTaskListOutput, InternalTaskPlanCreateInputSchema } from '@happier-dev/protocol/actions/internalTaskActions';
-import { classifyWorkerUpdateEventV1, type WorkerUpdateV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
+import type { ExecutionRunIntent } from '@happier-dev/protocol/execution/runs/runPrimitives';
+import { classifyWorkerUpdateEventV1, projectWorkerTaskReturnV1, type WorkerUpdateV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import type { TaskResourceAddressV1 } from '@happier-dev/protocol/todos/taskResourceV1';
 import { savedWorkRunNameV1 } from '@happier-dev/protocol/todos/todoPlanSaveV1';
 import type { Message } from '@happier-dev/session-core/messages';
@@ -27,7 +28,7 @@ export type WorkTasksToSaveInput = Readonly<{
     latestWorkerUpdates?: LatestWorkerUpdates;
     readMessage?: (id: string) => Message | undefined;
     /** Use the activity owner's Run intent. Undefined means the Run's intent has yet to load. */
-    isSideQuestion: (item: WorkItem) => boolean | undefined;
+    readRunIntent: (item: WorkItem) => ExecutionRunIntent | undefined;
 }>;
 
 function readAttempt(item: WorkItem, lead: string, piece: WorkPiece | undefined): Attempt | undefined {
@@ -65,7 +66,8 @@ function* readCandidates(input: WorkTasksToSaveInput, includeRepresented = false
     const leadKey = readWorkSessionKey(sessionId);
     for (const item of workItems(projection)) {
         if (item.kind === 'session' ? item.managerSessionId !== sessionId : item.timelineStarterKey !== leadKey) continue;
-        if (item.kind === 'background_run' && input.isSideQuestion(item) !== false) continue;
+        const runIntent = item.kind === 'background_run' ? input.readRunIntent(item) : undefined;
+        if (item.kind === 'background_run' && (runIntent === undefined || runIntent === 'side_question')) continue;
         const isRepresented = isOnWorkPiece(projection, item.key, 'task');
         if (isRepresented && !includeRepresented) continue;
         const represented = projection.piecesByWorkerKey.get(item.key)?.filter(piece => piece.assignedKey !== item.key);
@@ -82,13 +84,13 @@ function* readCandidates(input: WorkTasksToSaveInput, includeRepresented = false
         const event = update && classifyWorkerUpdateEventV1(update);
         const failed = lastAttempt !== undefined || event === 'failed_or_stopped';
         const returned = state === 'completed' || state === 'ready_for_review' || event === 'finished';
-        if (working || failed || returned || isRepresented) yield { item, title, attempt, working, failed, returned, update, groupInput,
+        if (working || failed || returned || isRepresented) yield { item, title, attempt, working, failed, returned, update, groupInput, runIntent,
             about: piece?.ref.kind === 'source' ? piece.ref.entryRef : undefined };
     }
 }
 
 /** The closed menu asks only for as many candidates as its words need, from existing Work facts. */
-export function hasWorkTasksToSave(input: Pick<WorkTasksToSaveInput, 'sessionId' | 'projection' | 'isSideQuestion'>, atLeast = 1): boolean {
+export function hasWorkTasksToSave(input: Pick<WorkTasksToSaveInput, 'sessionId' | 'projection' | 'readRunIntent'>, atLeast = 1): boolean {
     const candidates = readCandidates(input);
     for (let found = 0; found < atLeast; found += 1) if (candidates.next().done) return false;
     return true;
@@ -97,7 +99,7 @@ export function hasWorkTasksToSave(input: Pick<WorkTasksToSaveInput, 'sessionId'
 /** Read the open sheet's existing sources by exact worker identity. No subscription or Task request here. */
 export function projectWorkTasksToSave(input: WorkTasksToSaveInput, includeRepresented = false): WorkTasksToSave {
     const candidates: { part: WorkTaskSavePart; started: number }[] = [];
-    for (const { item, title, attempt, working, failed, returned, update, groupInput, about } of readCandidates(input, includeRepresented)) {
+    for (const { item, title, attempt, working, failed, returned, update, groupInput, runIntent, about } of readCandidates(input, includeRepresented)) {
         const key = attempt.runId ? savedWorkRunNameV1(attempt.runId) : item.key;
         let work: Work | undefined;
         let endedAttempt: Attempt | undefined;
@@ -106,13 +108,12 @@ export function projectWorkTasksToSave(input: WorkTasksToSaveInput, includeRepre
         } else if (failed || returned) {
             const unreadableAnswer = update?.workerKind === 'execution_run'
                 ? readUnreadableRunAnswer(update.executionRunOutcome?.error) : null;
-            const report = update && !isWorkerResultFailure(update, unreadableAnswer) ? readWorkerResult(update).text : undefined;
-            const results = update?.deliverables?.flatMap(deliverable =>
-                (deliverable.kind === 'artifact' || deliverable.kind === 'screenshot') && deliverable.bodyVersion !== undefined
-                    ? [{ artifactId: deliverable.artifactId, bodyVersion: deliverable.bodyVersion }] : []);
-            if (!failed || report?.trim() || results?.length) {
-                work = { state: 'returned', attempt, ...(report?.trim() ? { report } : {}),
-                    ...(results?.length ? { results } : {}) };
+            const text = update && !isWorkerResultFailure(update, unreadableAnswer)
+                ? runIntent === 'delegate' ? update.result : readWorkerResult(update).text
+                : undefined;
+            const answer = projectWorkerTaskReturnV1({ result: text, deliverables: update?.deliverables });
+            if (!failed || answer.report || answer.results) {
+                work = { state: 'returned', attempt, ...answer };
             } else {
                 endedAttempt = attempt;
             }

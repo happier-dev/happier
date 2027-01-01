@@ -88,7 +88,6 @@ export function useTriageJobActivity(model: TriageJobModel | null, listReads?: T
         brandPluginId: state?.agent?.brand?.pluginId,
         running: states.some(other => other.pieceFacts.running === true
           || other.scope !== null && other.operational === 'action_required' && other.lifecycle === 'active' && other.runtime === 'working'),
-        resting: taken?.resting,
         held: taken?.held,
         questionWaiting: state?.operational === 'permission_required'
           || (state?.scope == null ? waitsForPerson(state) : state.scope.has(piece.key)),

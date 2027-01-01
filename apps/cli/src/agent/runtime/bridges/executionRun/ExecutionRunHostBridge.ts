@@ -3773,9 +3773,13 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     const { projectSetup, workflowUsage } = known ?? {};
     const broughtStartContent = record.ownerPid === process.pid ? known?.broughtStartContent : undefined;
     const reviewAdmission = record.ownerPid === process.pid && known ? keptReviewAdmission(known) : undefined;
+    // Refreshing this host's own terminal occurrence keeps its live Task handoff.
+    const settleSavedTask = record.state.terminalOccurrenceId
+      && record.state.terminalOccurrenceId === known?.terminalOccurrenceId ? known.settleSavedTask : undefined;
     this.runs.set(runId, { ...record.state, ...(projectSetup ? { projectSetup } : {}), ...(workflowUsage ? { workflowUsage } : {}),
       ...(broughtStartContent ? { broughtStartContent, startContentOmissions: known?.startContentOmissions } : {}),
       ...(reviewAdmission ? { executionAuthorization: reviewAdmission } : {}),
+      ...(settleSavedTask ? { settleSavedTask } : {}),
       ...(record.requesterWorkAttributionV1 ? { requesterWorkAttributionV1: record.requesterWorkAttributionV1 } : {}),
       ...(record.state.sessionId === null && record.executionAuthorizationToken
         ? { retainedExecutionAuthorizationToken: record.executionAuthorizationToken } : {}),
@@ -4348,7 +4352,9 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     const ownPublication = publication && !pending;
     if (ownPublication) {
       this.reportPublications.set(runId, publication);
-      if (controllerAtSettlement?.cancelled) stopPublication?.();
+      const run = this.runs.get(runId);
+      const canReturnCompletedTurn = next.status === 'cancelled' && run?.runClass === 'long_lived' && run.settleSavedTask;
+      if (controllerAtSettlement?.cancelled && !canReturnCompletedTurn) stopPublication?.();
       if (controllerAtSettlement) controllerAtSettlement.stopReportPublication = stopPublication;
     }
     const parentSession = this.sessionInteractionHost?.session;
@@ -7165,7 +7171,11 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     const cancelRetainedWait = intent !== 'dispose' && (waiting || this.runs.get(runId)?.interruptedInput);
     const pending = this.reportPublications.get(runId);
     const run = this.runs.get(runId);
-    const stopping = this.reportArtifacts && run?.status === 'running' ? pending ?? new AbortController() : undefined;
+    // A long-lived helper can still return a finished turn when stopped. Interrupt any
+    // file publication already in progress, while leaving its final Task return free to keep files.
+    const stopping = this.reportArtifacts && run?.status === 'running'
+      ? pending ?? (run.runClass === 'long_lived' && run.settleSavedTask ? undefined : new AbortController())
+      : undefined;
     const reportStopRun = intent !== 'dispose' && stopping ? run : undefined;
     if (stopping) {
       this.reportPublications.set(runId, stopping);

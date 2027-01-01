@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { Buffer } from 'node:buffer';
-import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createActionExecuteFailureError, readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 import type { ACPMessageData, ACPProvider } from '@/api/session/sessionMessageTypes';
 import type { ExecutionRunIntentProfile, ExecutionRunStructuredMeta } from '@/agent/executionRuns/profiles/ExecutionRunIntentProfile';
@@ -18,12 +18,12 @@ import {
   writeExecutionRunMarker,
   type RetainedExecutionRunWorkerUpdate,
 } from '@/daemon/executionRunRegistry';
-import { composeExecutionRunWorkerUpdate } from './executionRunWorkerUpdate';
+import { composeExecutionRunWorkerReport, composeExecutionRunWorkerUpdate } from './executionRunWorkerUpdate';
 import { readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { PAIRING_CONTENT_RELINK_REQUIRED } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import type { ExecutionRunResumeHandle } from '@happier-dev/protocol';
 import { parseDelegateOutputV1 } from '@happier-dev/protocol/messages/structured/delegateOutputV1';
-import { SessionUpdatePostInputV1Schema, workerDeliverableResultMaxLengthV1, workerDeliverablesBelongToSessionV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
+import { projectWorkerTaskReturnV1, SessionUpdatePostInputV1Schema, workerDeliverableResultMaxLengthV1, workerDeliverablesBelongToSessionV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import { keepReportFiles, reportHasFilesToKeep } from '@/session/services/keepReportFiles';
 import type { ExecutionRunTranscriptPublisher } from './executionRunTranscriptPublisher';
 import {
@@ -35,6 +35,7 @@ import {
 import { buildExecutionRunConnectedServicesCleanupReceipt } from './connectedServicesCleanupReceipt';
 import type { ReviewRoundSettlementDelivery, ReviewRunCommentService } from '@/agent/executionRuns/profiles/review/reviewComments';
 import { materializeReviewFindings, readExecutionRunWorkflowReviewContext, readReviewFindingsMaterializationError } from './materializeReviewFindings';
+import { isExecutionRunResultSettled } from './retainedState';
 import { projectExecutionRunPublicState } from './publicState';
 import { createExecutionRunSidechainStreamText } from './sidechainStreamText';
 import { projectExecutionRunError, readExecutionRunRuntimeIssue } from './errors';
@@ -180,6 +181,14 @@ export async function finishExecutionRun(args: Readonly<{
     runId: args.runId, retained: existing.inputTurns, controller,
     reader: createExecutionRunOccurrenceWitnessRegistry(args.controllers).reader,
   });
+  // Stop still cancels the Run. A last turn whose answer was already published can return its Task.
+  const returningPublishedAnswer = existing.settleSavedTask !== undefined && existing.runClass === 'long_lived'
+    && next.status === 'cancelled' && next.error === undefined
+    && isExecutionRunResultSettled({ ...existing, inputTurns });
+  if (returningPublishedAnswer) {
+    toolResult = { output: existing.latestToolResult };
+    structuredMeta = existing.structuredMeta;
+  }
   const reviewContext = readExecutionRunWorkflowReviewContext(controller?.kind === 'backend' ? controller : undefined);
   // Closing a retained runtime can settle the exact output already published by
   // its last turn. Reusing that host-owned object must not repeat comment writes.
@@ -196,7 +205,7 @@ export async function finishExecutionRun(args: Readonly<{
   toolResult = projected.toolResult;
   structuredMeta = projected.structuredMeta;
 
-  if (args.reportArtifacts && !reusesPublishedResult && next.status !== 'cancelled') {
+  if (args.reportArtifacts && (returningPublishedAnswer || (!reusesPublishedResult && next.status !== 'cancelled'))) {
     const delegate = structuredMeta?.kind === 'delegate_output.v1' ? parseDelegateOutputV1(structuredMeta.payload) : null;
     const report = delegate?.workerReport ?? SessionUpdatePostInputV1Schema.safeParse(toolResult.output).data;
     if (report && reportHasFilesToKeep(report.deliverables)
@@ -211,7 +220,7 @@ export async function finishExecutionRun(args: Readonly<{
         ...args.reportArtifacts(existing),
       });
       // Explicit Stop owns the unfinished file report. Session disposal retains the answer.
-      if (args.reportPublicationSignal?.reason === explicitExecutionRunReportStop) return false;
+      if (!returningPublishedAnswer && args.reportPublicationSignal?.reason === explicitExecutionRunReportStop) return false;
       if (kept !== report) {
         terminalEventId = eventId ?? terminalEventId;
         const keptReport = { ...kept, summary: kept.summary.slice(0, workerDeliverableResultMaxLengthV1(kept.deliverables, kept)) };
@@ -235,8 +244,10 @@ export async function finishExecutionRun(args: Readonly<{
   })();
 
   const ownedVendorSessionId = controller?.kind === 'backend' ? controller.backend.readOwnedVendorSessionId?.() : null;
+  const { settleSavedTask, ...activeRun } = existing;
   let updated: ExecutionRunState = {
-    ...existing,
+    ...activeRun,
+    ...(existing.retentionPolicy === 'resumable' && settleSavedTask ? { settleSavedTask } : {}),
     ...(ownedVendorSessionId ? { ownedVendorSessionId } : {}),
     terminalOccurrenceId: terminalEventId,
     ...(inputTurns ? { inputTurns } : {}),
@@ -359,6 +370,24 @@ export async function finishExecutionRun(args: Readonly<{
     }
   }
   args.runs.set(args.runId, updated);
+  // The existing terminal signal owns this handoff. Task storage can fail independently of the Run.
+  let parentWorkerUpdate: ReturnType<typeof composeExecutionRunWorkerUpdate>;
+  if (settleSavedTask) {
+    const taskRun = updated;
+    void settlement.promise.then(() => {
+      if (taskRun.status === 'failed' || taskRun.status === 'timeout') return settleSavedTask('failed');
+      if (!taskRun.sessionId || (taskRun.status !== 'succeeded'
+        && !(taskRun.status === 'cancelled' && returningPublishedAnswer))) return settleSavedTask();
+      const workerReport = parentWorkerUpdate?.update
+        ?? composeExecutionRunWorkerReport({ ...taskRun, status: taskRun.status }, taskRun.sessionId);
+      const answer = projectWorkerTaskReturnV1(workerReport);
+      return settleSavedTask(answer.report || answer.results ? answer : undefined);
+    }).catch((error: unknown) => {
+      logger.warnLocalFile('[ExecutionRun] Could not settle the saved Task of an ended Run', {
+        runId: args.runId, code: readActionErrorCodeV1(error),
+      });
+    });
+  }
   // Queue a delayed Review write behind the answer it describes.
   deliverReviewRound?.();
   await args.settleRequests?.(updated, currentController);
@@ -371,7 +400,7 @@ export async function finishExecutionRun(args: Readonly<{
     updated.launch?.connectedServicesRegistration,
   );
   const { requestedConfiguration, resolvedSelection, launchOrigin } = projectExecutionRunPublicState(updated);
-  const parentWorkerUpdate = composeExecutionRunWorkerUpdate(updated, terminalEventId);
+  parentWorkerUpdate = composeExecutionRunWorkerUpdate(updated, terminalEventId);
   const markerPayload = {
     pid: process.pid,
     ...(updated.requesterWorkAttributionV1 ? { requesterWorkAttributionV1: updated.requesterWorkAttributionV1 } : {}),

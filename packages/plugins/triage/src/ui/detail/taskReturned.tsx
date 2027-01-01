@@ -151,7 +151,7 @@ export function TriageTaskCompletion({ complete, acceptance, inJob, narrow }: Re
   narrow?: boolean;
 }>): React.ReactElement {
   const text = usePluginTranslation();
-  const accepts = complete.acceptSettledWork === true || (acceptance?.pullRequest === undefined ? inJob : acceptance.asked === true);
+  const accepts = acceptance?.pullRequest === undefined ? inJob : acceptance.asked === true;
   return <>
     <TriageReturnedStep narrow={narrow}>
       <Action.Control action={complete.action} controller={complete.controller} variant={accepts ? 'primary' : 'secondary'}

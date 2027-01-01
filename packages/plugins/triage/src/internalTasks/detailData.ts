@@ -71,6 +71,7 @@ export type InternalTaskDetailDataV1 = Readonly<{
   /** The page shows the messages its notes begin with at its top, so the mounted Notes surface leaves them out. */
   quotesAtTop?: true;
   state?: string;
+  lastAttemptFailed?: true;
   savedJobLeadSessionId?: string;
   group?: true;
   /** A worker returned it or handed it over. */
@@ -163,6 +164,7 @@ export function readInternalTaskDetailDataV1(
         ...(typeof pause.reason === 'string' ? { reason: pause.reason } : {}),
         ...(pause.limitReached === true ? { limitReached: true } : {}) } } : {}),
     ...(nonEmptyString(record.state) ? { state: record.state } : {}),
+    ...(record.lastAttemptFailed === true ? { lastAttemptFailed: true as const } : {}),
     ...(nonEmptyString(record.savedJobLeadSessionId) ? { savedJobLeadSessionId: record.savedJobLeadSessionId } : {}),
     ...(record.group === true ? { group: true as const } : {}),
     ...(record.hasEarlierWork === true ? { hasEarlierWork: true } : {}),

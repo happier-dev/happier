@@ -241,7 +241,7 @@ export type TriageDetailRegionProps = Readonly<{
   taskInventory?: TriageTaskInventory;
   exactReadFailure?: Readonly<{ failure?: PluginError }>;
   /** What the Task's list row already says of its worker, until this page has read the Task itself. */
-  listedWork?: Readonly<{ readyForReview: boolean; agent?: Readonly<{ displayName: string; brand?: Readonly<{ pluginId: string }> }> }>;
+  listedAgent?: Readonly<{ displayName: string; brand?: Readonly<{ pluginId: string }> }> | undefined;
   manageSources?: () => void;
   sourceBinding?: Readonly<{ sourceInstanceId: string; configurationRowId: string }>;
   /** The mounted Account's configured instance for this exact selection. */
@@ -1899,16 +1899,13 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
   const workSessionId = liveSessionId ?? [taskReview?.assignedAgent?.sessionId, taskReview?.earlierResult?.by.sessionId, ...linkedSessionIds]
     .find(sessionId => sessionId !== undefined && linkedSessionIds.includes(sessionId));
   const workSession = linkedSessionStates.get(workSessionId ?? '') ?? liveSession;
-  // Until the Task and its worker's chat are read, the page says what the list row beside it says.
-  const listedWork = taskDetailData === undefined && detail?.kind === 'reading' && isInternalTaskReferenceV1(row.entryRef) ? props.listedWork : undefined;
-  const listedTaskGroup = props.listedWork?.readyForReview === true ? 'ready_for_review' : null;
+  // During the initial Task read, the list can still name the assigned agent.
+  const listedAgent = taskDetailData === undefined && detail?.kind === 'reading' && isInternalTaskReferenceV1(row.entryRef) ? props.listedAgent : undefined;
   const startedTaskGroup = React.useMemo(() => {
-    if (listedWork !== undefined) return listedTaskGroup;
-    if (taskReview?.state !== 'started' || claimedSessionId === undefined) return null;
-    if (liveSession.state === null) return liveSession.status === 'loading' ? listedTaskGroup : null;
+    if (taskReview?.state !== 'started' || claimedSessionId === undefined || liveSession.state === null) return null;
     return readTriageStartedTaskGroup(selectAgentState(liveSession.state), snapshot?.taskReadiness);
-  }, [taskReview?.state, claimedSessionId, liveSession.state, liveSession.status, listedWork, listedTaskGroup, snapshot?.taskReadiness]);
-  const returnedSessionId = taskReview?.state === 'ready_for_review' || startedTaskGroup === 'ready_for_review' ? workSessionId : undefined;
+  }, [taskReview?.state, claimedSessionId, liveSession.state, snapshot?.taskReadiness]);
+  const returnedSessionId = taskReview?.state === 'ready_for_review' ? workSessionId : undefined;
   const pause = taskReview?.pause;
   const pauseActor = pause?.limitReached === true ? undefined : pause?.by;
   const pausePersonId = pauseActor?.kind === 'person' ? pauseActor.accountId : undefined;
@@ -2032,9 +2029,9 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
   // Somebody has begun: what comes next is known once the Task is read, and it's seldom another Start.
   const startedStillReading = isInternalTaskReferenceV1(row.entryRef) && detail?.kind === 'reading'
     && snapshot?.state.presentation === 'active' && snapshot.state.stage === 'started';
-  const assignedAgent = taskReview?.assignedAgent === undefined ? listedWork?.agent?.displayName
+  const assignedAgent = taskReview?.assignedAgent === undefined ? listedAgent?.displayName
     : linkedSessionStates.get(taskReview.assignedAgent.sessionId ?? '')?.state?.agent?.displayName ?? text('plugins.triage.surface.column.agent', 'Agent');
-  const assignedAgentBrand = (linkedSessionStates.get(assignedSessionId ?? '')?.state?.agent ?? listedWork?.agent)?.brand?.pluginId;
+  const assignedAgentBrand = (linkedSessionStates.get(assignedSessionId ?? '')?.state?.agent ?? listedAgent)?.brand?.pluginId;
   const agentAtWork = activeClaim !== undefined
     || statusSessionIds.some((sessionId) => {
       const state = linkedSessionStates.get(sessionId)?.state;
@@ -2273,7 +2270,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
   const ask = taskReview?.ask;
   const hasAsk = ask !== undefined;
   const personHasTask = hasAsk && (ask.answer === undefined
-    || (ask.answer === 'taken' && taskReview?.state === 'started' && startedTaskGroup !== 'ready_for_review'));
+    || (ask.answer === 'taken' && taskReview?.state === 'started'));
   // Where a Happier Task offers Start. A Task with a worker changes hands only through "Hand over…", and a finished
   // one is opened again first, so neither offers a plain Start; while a person is asked or has it, Start waits in the menu.
   const taskStart = !isInternalTaskReferenceV1(row.entryRef) ? 'first'
@@ -2705,7 +2702,6 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
   // story holds a second copy of its state.
   return (
     <TriageEditTaskScope key={`task-fields:${selected === null ? 'unavailable' : deriveTriageDetailMountInstanceKey(row.entryRef, selected.sourceInstanceId)}`}
-      startedTaskReadyForReview={startedTaskGroup === 'ready_for_review'}
       stoppedWord={startedTaskGroup === 'stopped' && liveSession.state !== null ? readTriageTaskWorkerStopWord(liveSession.state) : undefined}
       taskFields={taskFields}
       taskVersion={taskVersion}
@@ -2734,7 +2730,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
       return <TriageTaskTopScope task={task} review={taskReview} entryRef={row.entryRef} reviewAction={returnedPrReviewButton} requestChangesPrompt={props.actions.read.value.taskDefaults?.requestChangesPrompt} own={ordinaryTask && job.path.length === 0 && isInternalTaskReferenceV1(row.entryRef) && !hasAsk}
         running={activeClaim === undefined || personTop === null || pause !== undefined ? undefined : personTop}
         unstarted={taskStart === 'first' && (taskReview?.state === 'unstarted' || taskReview?.state === 'backlog') && taskReview.hasEarlierWork !== true && linkedSessionIds.length === 0}
-        readyForReview={startedTaskGroup === 'ready_for_review'} narrow={props.pushed === true}
+        narrow={props.pushed === true}
         agentName={returnedAgent?.displayName} reopenAgentName={reopenAgentName} assigneeName={taskPersonId === undefined || taskPersonId === context.accountScope?.accountId ? undefined : task.assigneeNames?.get(taskPersonId) ?? undefined}
         acceptedBy={taskAcceptedBy} mergeFailure={ownMerge === undefined ? null : mergeFailure}
         agentMark={returnedAgent?.brand === undefined ? null : <BrandMark pluginId={returnedAgent.brand.pluginId} size="small" externallyLabelled />}>{(top) => {

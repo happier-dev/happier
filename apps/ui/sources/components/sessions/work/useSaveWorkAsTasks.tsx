@@ -19,7 +19,7 @@ import { hasWorkTasksToSave, projectWorkTasksToSave, readWorkTasksAlreadyReprese
 import { useWorkShowPreference, useWorkViewPreference } from './workViewPreference';
 
 type Sources = Pick<SessionWorkSources, 'projection' | 'agentActivity' | 'operationBinding' | 'taskItems'>;
-type Work = Pick<WorkTasksToSaveInput, 'sessionId' | 'projection' | 'isSideQuestion'>;
+type Work = Pick<WorkTasksToSaveInput, 'sessionId' | 'projection' | 'readRunIntent'>;
 type Offer = WorkTasksPress['offer'];
 
 function countParts(parts: Offer['parts']): WorkTasksCounts {
@@ -104,9 +104,9 @@ export function useSaveWorkAsTasks(input: Readonly<{
     // The Activity resolver stays stable while its entry and Run data change.
     const work = React.useMemo<Work | null>(() => own && projection && readSubagentForEntry ? {
         sessionId, projection,
-        isSideQuestion: item => {
+        readRunIntent: item => {
             const run = item.open.kind === 'agent_activity' ? readSubagentForEntry(item.open.entryId)?.runRef : undefined;
-            return run ? run.intent === 'side_question' : undefined;
+            return run?.intent;
         },
     } : null, [activityEntries, activitySubagents, own, projection, readSubagentForEntry, sessionId]);
     const offered = React.useMemo(() => work !== null && (hasWorkTasksToSave(work)

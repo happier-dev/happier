@@ -230,7 +230,7 @@ describe('pieces and agents in the views of a Session’s work', () => {
         await screen.unmount();
     }, 180_000);
 
-    it('says a started Task came back only when that is known of whoever took it', async () => {
+    it('keeps a started Task out of review when its worker finishes a turn without returning it', async () => {
         const { projectWork } = await import('./workProjection');
         const now = 100;
         const report = (id: string, facts: Parameters<typeof createSessionListRenderableSessionFixture>[0]) => ({
@@ -252,7 +252,7 @@ describe('pieces and agents in the views of a Session’s work', () => {
             describeAgentStatus: entry => entry.status, describeProgress: () => '',
         });
         expect(projection.pieces.map(({ title, group }) => [title, group])).toEqual([
-            ['back', 'ready_for_review'], ['read', 'ready_for_review'], ['leads', 'working'], ['asleep', 'working'], ['nobody', 'working'],
+            ['back', 'working'], ['read', 'working'], ['leads', 'working'], ['asleep', 'working'], ['nobody', 'working'],
         ]);
         expect(projection.sessions.find(({ key }) => key === 'session:back')?.status.state).toBe('unread');
     }, 180_000);

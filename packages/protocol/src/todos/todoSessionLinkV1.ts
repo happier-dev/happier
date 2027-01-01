@@ -132,7 +132,7 @@ export const TodoClaimMutationV1ProtocolSchema = defineProtocolUnion([
     replaceAttempt: TodoClaimAttemptBindingV1ProtocolSchema.optional(), takeKey: taskIdentity.optional(),
     requestChanges: defineProtocolLiteral(true).optional(), returnVersion: taskVersion.optional() }, { policy: 'closed' }),
   defineProtocolObject({ kind: defineProtocolLiteral('release'), attemptBinding: TodoClaimAttemptBindingV1ProtocolSchema.optional(),
-    beforeTake: TodoBeforeTakeV1ProtocolSchema.optional() }, { policy: 'closed' }),
+    beforeTake: TodoBeforeTakeV1ProtocolSchema.optional(), attemptFailed: defineProtocolLiteral(true).optional() }, { policy: 'closed' }),
   taskReturnClaim,
   defineProtocolObject({ kind: defineProtocolLiteral('merge') }, { policy: 'closed' }),
   defineProtocolObject({ kind: defineProtocolLiteral('accept'), returnVersion: taskVersion }, { policy: 'closed' }),
@@ -198,6 +198,7 @@ const TodoItemBodyV1Schema = lazyZodSchema(() => z.strictObject({
   completedAt: z.optional(z.number()), completedBy: z.optional(asProtocolZod(taskCompletionActor)),
   linkedSessions: z.optional(z.record(z.string(), linkedSession)),
   attemptBinding: z.optional(todoClaimAttempt), claimedAt: z.optional(z.number()),
+  lastAttemptFailed: z.optional(z.literal(true)),
   // Outgoing workers still count toward Usage after the active claim or last return is replaced.
   formerWorkers: z.optional(z.array(z.string().check(z.minLength(1)))),
   /** A Work save retained a released attempt before anybody could take this Task. */
@@ -644,9 +645,12 @@ export function transitionTodoClaimV1(todo: TodoItemV1, state: TodoStateV1,
   } else {
     if (state !== 'unstarted' || !todo.attemptBinding) return { ok: false, reason: 'invalid_input' };
     if (claim.attemptBinding && !sameTodoAttempt(claim.attemptBinding, todo.attemptBinding)) return { ok: false, reason: 'task_claim_lost' };
+    if (claim.attemptFailed && (claimant?.runId === undefined || !sameTodoAttempt(claimant, todo.attemptBinding))) {
+      return { ok: false, reason: 'task_claim_lost' };
+    }
   }
   const beforeTake = claim.kind === 'release' ? claim.beforeTake : undefined;
-  if (claim.kind === 'release' && beforeTake && !claim.attemptBinding) return { ok: false, reason: 'invalid_input' };
+  if (claim.kind === 'release' && beforeTake && (!claim.attemptBinding || claim.attemptFailed)) return { ok: false, reason: 'invalid_input' };
   const updated = transitionTodoItemV1(todo, beforeTake?.state ?? state, now, completedBy);
   delete updated.attemptBinding;
   delete updated.claimedAt;
@@ -678,6 +682,7 @@ export function transitionTodoClaimV1(todo: TodoItemV1, state: TodoStateV1,
       }
     } else {
       clearTodoWorkerAssignee(updated, todo.attemptBinding);
+      if (claim.attemptFailed) updated.lastAttemptFailed = true;
     }
   }
   return { ok: true, todo: updated };
@@ -836,6 +841,7 @@ export function updateTodoItemV1(todo: TodoItemV1, patch: TodoItemPatchV1, now: 
 export function transitionTodoItemV1(todo: TodoItemV1, state: TodoStateV1, now: number, completedBy?: TodoCompletionActorV1): TodoItemV1 {
   const updated = { ...normalizeTodoResponsiblePerson(TodoItemV1StoredSchema.parse(todo)), state: TodoStateV1Schema.parse(state), updatedAt: now };
   delete updated.workSaveEndedAttempt;
+  if (state !== 'unstarted') delete updated.lastAttemptFailed;
   updated.done = state === 'completed' || state === 'canceled';
   if (state === 'canceled') clearTodoWorkerAssignee(updated, todo.attemptBinding ?? todo.settledClaim?.attempt);
   if (updated.done || state === 'ready_for_review') {

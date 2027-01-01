@@ -183,11 +183,11 @@ it.each([
   } finally { await act(async () => { await fixture.dispose(); }); }
 });
 
-it('says a started piece came back only when that is known of the Session that took it', async () => {
+it('keeps a claimed piece out of review when its lead Session finishes a turn', async () => {
   const scope = { serverId: 'home', accountId: 'owner' };
   const root = { id: 'job', title: 'Job', state: 'unstarted', done: false, createdAt: 1, updatedAt: 1, readiness: { ready: true } } as const;
   const taken = (id: string, sessionId: string) => ({ ...root, id, parentId: 'job', state: 'started' as const,
-    attemptBinding: { sessionId }, claimedAt: 2, linkedSessions: { rested: { title: 'Linked', linkedAt: 1 } } });
+    attemptBinding: { sessionId, runId: `run-${id}` }, claimedAt: 2, linkedSessions: { rested: { title: 'Linked', linkedAt: 1 } } });
   const list: TaskList = { status: 'ok', scope, undoneOrder: [], completedOrder: [], todos: [
     { ...root, group: true }, taken('back', 'rested'), taken('leads', 'leading'), taken('away', 'asleep'), taken('held', 'limited'), taken('told', 'ended'),
     { ...taken('alone', 'ended'), linkedSessions: {} },
@@ -227,7 +227,7 @@ it('says a started piece came back only when that is known of the Session that t
   }); });
   try {
     expect(current!.model!.pieces.map(piece => [piece.ref.entryId, piece.group]))
-      .toEqual([['back', 'ready_for_review'], ['leads', 'working'], ['away', 'working'], ['held', 'waiting'], ['told', 'stopped'], ['alone', 'stopped']]);
+      .toEqual([['back', 'working'], ['leads', 'working'], ['away', 'working'], ['held', 'waiting'], ['told', 'stopped'], ['alone', 'stopped']]);
   } finally { await act(async () => { await fixture.dispose(); }); }
 });
 

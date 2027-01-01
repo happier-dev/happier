@@ -297,6 +297,19 @@ export const WorkerUpdateV1Schema = lazyZodSchema(() => z.discriminatedUnion('wo
 })));
 export type WorkerUpdateV1 = z.infer<typeof WorkerUpdateV1Schema>;
 
+/** A saved Task carries the authored answer and exact versions of the evidence it can open. */
+export function projectWorkerTaskReturnV1(
+  update: Pick<WorkerUpdateV1, 'result' | 'deliverables'>,
+): { report?: string; results?: WorkerKeptArtifactAddressV1[] } {
+  const results = update.deliverables?.flatMap(deliverable =>
+    (deliverable.kind === 'artifact' || deliverable.kind === 'screenshot') && deliverable.bodyVersion !== undefined
+      ? [{ artifactId: deliverable.artifactId, bodyVersion: deliverable.bodyVersion }] : []);
+  return {
+    ...(update.result?.trim() ? { report: update.result } : {}),
+    ...(results?.length ? { results } : {}),
+  };
+}
+
 /** A Run report's content-free headline; clients compare against it to say the outcome in their own words. */
 export function composeExecutionRunWorkerUpdateHeadlineV1(
   status: Extract<WorkerUpdateV1, { workerKind: 'execution_run' }>['ownerState'],
