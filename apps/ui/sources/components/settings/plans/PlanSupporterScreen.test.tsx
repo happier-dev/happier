@@ -2480,6 +2480,7 @@ describe('PlanSupporterScreen', () => {
         try {
             const screen = await renderScreen(<PlanSupporterScreen plans supporter={false} />);
             await vi.waitFor(() => expect(screen.findHostByTestId('plan-ladder-switch-interval')).not.toBeNull());
+            expect(screen.getTextContent()).toContain(t(interval === 'year' ? 'planInterval.keepYearly' : 'planInterval.keepMonthly'));
             const before = modal.show!.mock.calls.length;
             await screen.pressByTestIdAsync('plan-ladder-switch-interval');
             await vi.waitFor(() => expect(changeRequests).toEqual([
