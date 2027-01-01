@@ -12122,6 +12122,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.column.task": "Attività",
   "plugins.triage.tasks.complete": "Segna come fatta",
   "plugins.triage.tasks.completed": "Fatto",
+  "plugins.triage.tasks.copyJob": "Copia il lavoro nel sistema di tracciamento",
+  "plugins.triage.tasks.copyJob.homeAccess": "Questa istanza Happier può leggere il materiale privato copiato lì.",
   "plugins.triage.tasks.create": "Crea attività",
   "plugins.triage.tasks.createAndAsk": "Crea e chiedi",
   "plugins.triage.tasks.createAndStart": "Crea e avvia",

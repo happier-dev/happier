@@ -12122,6 +12122,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.column.task": "Tarefa",
   "plugins.triage.tasks.complete": "Marcar como concluída",
   "plugins.triage.tasks.completed": "Concluído",
+  "plugins.triage.tasks.copyJob": "Copiar o trabalho para o gestor de incidências",
+  "plugins.triage.tasks.copyJob.homeAccess": "Esta instância do Happier pode ler o material privado copiado para lá.",
   "plugins.triage.tasks.create": "Criar tarefa",
   "plugins.triage.tasks.createAndAsk": "Criar e perguntar",
   "plugins.triage.tasks.createAndStart": "Criar e iniciar",

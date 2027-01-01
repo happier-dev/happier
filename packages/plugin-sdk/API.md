@@ -3252,6 +3252,7 @@
 | `./protocol` | `InternalTaskBaseUnavailableV1` | type | any |
 | `./protocol` | `InternalTaskBaseUnavailableV1ProtocolSchema` | value | any |
 | `./protocol` | `InternalTaskGraphPreviewV1ProtocolSchema` | value | any |
+| `./protocol` | `InternalTaskPlanCreateInputV1ProtocolSchema` | value | any |
 | `./protocol` | `InternalTaskStartAdmissionV1` | type | any |
 | `./protocol` | `InternalTaskStartAdmissionV1ProtocolSchema` | value | any |
 | `./protocol` | `InternalTaskStartBaseV1` | type | any |
@@ -3406,6 +3407,7 @@
 | `./protocol` | `TRIAGE_SESSION_HANDOFF_ACTION_REF_V1` | value | any |
 | `./protocol` | `TRIAGE_SINGLE_LINE_STRING_PATTERN_V1` | value | any |
 | `./protocol` | `TRIAGE_SOURCE_INSTANCE_ID_PATTERN_V1` | value | any |
+| `./protocol` | `TRIAGE_TASKS_COPY_JOB_ACTION_LOCAL_ID_V1` | value | any |
 | `./protocol` | `TRIAGE_TASKS_READ_ORIGIN_ERROR_ACTION_LOCAL_ID_V1` | value | any |
 | `./protocol` | `TRIAGE_TASKS_TRANSITION_ACTION_LOCAL_ID_V1` | value | any |
 | `./protocol` | `TodoAcceptanceActorV1ProtocolSchema` | value | any |

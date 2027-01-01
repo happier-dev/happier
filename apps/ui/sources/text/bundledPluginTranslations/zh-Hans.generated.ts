@@ -12122,6 +12122,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.column.task": "任务",
   "plugins.triage.tasks.complete": "标记为已完成",
   "plugins.triage.tasks.completed": "已完成",
+  "plugins.triage.tasks.copyJob": "将作业复制到事项跟踪器",
+  "plugins.triage.tasks.copyJob.homeAccess": "此 Happier 主站可以读取复制到该处的私密内容。",
   "plugins.triage.tasks.create": "创建任务",
   "plugins.triage.tasks.createAndAsk": "创建并询问",
   "plugins.triage.tasks.createAndStart": "创建并开始",

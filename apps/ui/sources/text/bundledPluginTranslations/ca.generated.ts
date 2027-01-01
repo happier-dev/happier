@@ -12122,6 +12122,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.column.task": "Tasca",
   "plugins.triage.tasks.complete": "Marca com a feta",
   "plugins.triage.tasks.completed": "Fet",
+  "plugins.triage.tasks.copyJob": "Copia la feina al gestor d’incidències",
+  "plugins.triage.tasks.copyJob.homeAccess": "Aquest Home pot llegir el material privat que s’hi copia.",
   "plugins.triage.tasks.create": "Crea una tasca",
   "plugins.triage.tasks.createAndAsk": "Crea i pregunta",
   "plugins.triage.tasks.createAndStart": "Crea i inicia",

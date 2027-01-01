@@ -12122,6 +12122,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.column.task": "Задача",
   "plugins.triage.tasks.complete": "Отметить готовой",
   "plugins.triage.tasks.completed": "Готово",
+  "plugins.triage.tasks.copyJob": "Скопировать работу в трекер задач",
+  "plugins.triage.tasks.copyJob.homeAccess": "Этот сервер Happier может читать скопированные туда приватные материалы.",
   "plugins.triage.tasks.create": "Создать задачу",
   "plugins.triage.tasks.createAndAsk": "Создать и спросить",
   "plugins.triage.tasks.createAndStart": "Создать и запустить",
