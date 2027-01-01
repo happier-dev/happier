@@ -54,6 +54,9 @@ import {
 import { applyAccountSettingsSavedSecretMutation } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
+import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
+import { usePluginMachineExecutionOriginSelection } from '@/sync/domains/machines/administration/usePluginExecutionOriginSelection';
 import {
     describe,
     expect,
@@ -103,6 +106,7 @@ import type { PluginReactNativeExecutableExport } from '@/components/plugins/rea
 import { createPluginUiProjectedActionResolver, type PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
 import type { DispatchPluginSurfaceActionInput, PluginSurfaceContributedActionTransport, PluginSurfaceHostActionExecute } from './pluginSurfaceActionDispatch';
 import type { PluginPage } from '@/components/plugins/pages/pluginPages';
+import { isPluginSurfaceMachineConnectionPending } from '@/components/plugins/shared/pluginSurfaceInteractionAvailability';
 import { ActionExecuteFailureSchema, ActionFailureCauseV1Schema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ReviewCommentV1Schema } from '@happier-dev/protocol/reviews/comments/v1';
 import { SessionTargetV1ProtocolSchema } from '@happier-dev/protocol/actions/sessionTargetV1';
@@ -1877,6 +1881,14 @@ describe('Account Action placement through the executable dispatcher', () => {
         { coldBinding: false, settlement: 'ready' },
         { coldBinding: true, settlement: 'ready' },
         { coldBinding: true, settlement: 'ready-with-account-caller' },
+        { coldBinding: true, settlement: 'auto-inventory' },
+        { coldBinding: true, settlement: 'auto-presence' },
+        { coldBinding: true, settlement: 'auto-projection' },
+        { coldBinding: true, settlement: 'auto-none' },
+        { coldBinding: true, settlement: 'auto-multiple' },
+        { coldBinding: true, settlement: 'auto-late-page' },
+        { coldBinding: true, settlement: 'auto-computer-gone' },
+        { coldBinding: true, settlement: 'auto-page-closed' },
         { coldBinding: true, settlement: 'current' },
         { coldBinding: false, settlement: 'current' },
         { coldBinding: true, settlement: 'offline' },
@@ -1886,9 +1898,37 @@ describe('Account Action placement through the executable dispatcher', () => {
         { coldBinding: true, settlement: 'declaration-withdrawn' },
         { coldBinding: true, settlement: 'declaration-replaced' },
     ] as const)('waits for the mounted Machine settlement before nested Account continuation dispatch ($settlement, cold binding=$coldBinding)', async ({ coldBinding, settlement }) => {
-        const accountLifetime = clientAccountLifetime();
-        await publishManageMachine(accountLifetime.scope);
-        const currentRead = settlement === 'current' || settlement === 'offline';
+        const auto = settlement.startsWith('auto-');
+        const accountLifetime = auto ? clientAccountLifetime(rpcHomes.get('server-client-action')!.id) : clientAccountLifetime();
+        const scope = accountLifetime.scope;
+        const fleet = [1, 2].map(index => createMachineFixture({
+            id: `machine-${settlement}-${index}`, activeAt: Date.now(), presenceProtocolVersion: 1,
+        }));
+        const autoSources = (settlement === 'auto-multiple' ? fleet : fleet.slice(0, 1)).map(row => ({
+            source: { origin: { serverIdentityId: CLIENT_ACTION_ORIGIN.serverIdentityId,
+                sourceRef: { machineId: row.id, pluginId: CALLER_PLUGIN_ID, sourceCustody: TARGET_SOURCE_CUSTODY } },
+                serverId: scope.serverId, occurrenceId: 'machine-lease-current', version: '1.2.3' },
+            releaseContent: 'matched' as const, validation: { kind: 'admitted' as const },
+        }));
+        if (auto) {
+            const storage = getStorage();
+            const { profileScope, machines, machineRecordsByServerId, machineDisplayById, machinePresenceById,
+                machinePresenceByServerId, machineListByServerId, machineListStatusByServerId } = storage.getState();
+            onTestFinished(() => storage.setState({ profileScope, machines, machineRecordsByServerId, machineDisplayById,
+                machinePresenceById, machinePresenceByServerId, machineListByServerId, machineListStatusByServerId }));
+            if (settlement === 'auto-multiple' || settlement === 'auto-none' || settlement === 'auto-projection' || settlement === 'auto-late-page') {
+                await publishMachineInventoryForTest(scope, settlement === 'auto-multiple' ? fleet
+                    : settlement === 'auto-none' ? [] : fleet.slice(0, 1));
+            } else {
+                // App hydration can publish a list before its first authoritative presence answer.
+                storage.setState({ profileScope: scope, machines: {},
+                    machineListByServerId: { [scope.serverId]: settlement === 'auto-presence' ? fleet.slice(0, 1) : [] },
+                    machineListStatusByServerId: { [scope.serverId]: 'loading' } });
+            }
+        } else {
+            await publishManageMachine(scope);
+        }
+        const currentRead = auto || settlement === 'current' || settlement === 'offline';
         const sourceId = 'acme.provider-source';
         let provider = PluginProjectedActionV2Schema.parse({ ...resolveDaemonTargetAction({ pluginId: sourceId, localId: 'list' }), surfaces: ['plugin'], readOnly: true });
         let providerCurrent = true;
@@ -1923,7 +1963,7 @@ describe('Account Action placement through the executable dispatcher', () => {
                     return await context.services.actions.execute({ pluginId: sourceId, localId: 'list' }, {},
                         currentRead ? { machineAvailability: 'current' } : undefined);
                 } catch (error) {
-                    if (settlement !== 'current' || !isPluginError(error)) throw error;
+                    if ((!auto && settlement !== 'current') || !isPluginError(error)) throw error;
                     return { unavailable: error.code };
                 }
             } });
@@ -1942,23 +1982,78 @@ describe('Account Action placement through the executable dispatcher', () => {
         type Admission = { daemonReady: boolean; originCurrent: boolean; pending: boolean; bound: boolean; machineId?: string;
             targetSourceCustody?: typeof selected.sourceCustody | typeof TARGET_SOURCE_CUSTODY };
         const cancellation = new AbortController();
+        let projectionReady = settlement !== 'auto-projection';
+        const establishingTargets = [{ serverIdentityId: CLIENT_ACTION_ORIGIN.serverIdentityId, machineId: fleet[0]!.id }];
+        let selection: ReturnType<typeof usePluginMachineExecutionOriginSelection> | undefined;
         const hook = await renderHook((admission: Admission) => {
             const offline = settlement === 'offline' && !admission.daemonReady;
+            const originSelection = usePluginMachineExecutionOriginSelection({ pluginId: CALLER_PLUGIN_ID, accountLifetime,
+                enabled: auto, includeMachineCandidates: false, sourceCandidates: projectionReady ? autoSources : undefined,
+                establishingTargets: projectionReady ? undefined : establishingTargets, autoPick: settlement !== 'auto-multiple' });
+            selection = originSelection;
+            const autoMachine = originSelection.selectedOrigin?.sourceRef?.machineId ?? null;
+            const daemonReady = auto ? autoMachine !== null : admission.daemonReady;
             return useBoundPluginSurfaceController({
-                facts: { ...facts, daemonOccurrenceId: admission.bound ? 'machine-lease-current' : undefined,
-                    executionOrigin: offline || settlement === 'ready-with-account-caller' ? null : facts.executionOrigin,
+                facts: { ...facts, daemonOccurrenceId: (auto ? daemonReady : admission.bound) ? 'machine-lease-current' : undefined,
+                    executionOrigin: offline || auto || settlement === 'ready-with-account-caller' ? null : facts.executionOrigin,
                     targetSourceCustody: admission.targetSourceCustody ?? selected.sourceCustody,
-                    machineId: offline ? null : admission.machineId ?? facts.machineId,
+                    machineId: auto ? autoMachine : offline ? null : admission.machineId ?? facts.machineId,
                     ...(offline ? { homeMachineOutage: { kind: 'offline' as const, machineId: facts.machineId,
                         sentence: 'The source computer is offline.' } }
-                        : { daemonConnectionFailure: { code: 'timeout', reasonCode: 'plugin_machine_unreachable' } as const }),
-                    daemonReachable: admission.daemonReady && admission.originCurrent,
-                    daemonInteractionEnabled: admission.daemonReady, isDaemonConnectionPending: () => admission.pending },
+                        : !auto ? { daemonConnectionFailure: { code: 'timeout', reasonCode: 'plugin_machine_unreachable' } as const } : {}),
+                    daemonReachable: daemonReady && admission.originCurrent,
+                    daemonInteractionEnabled: daemonReady,
+                    isDaemonConnectionPending: () => auto ? isPluginSurfaceMachineConnectionPending({
+                        needsMachineExecution: true, executionLoading: originSelection.loading, targetReadRequired: false,
+                        targetReadReady: false, targetReadLoading: false, machineId: autoMachine,
+                    }) : admission.pending },
                 binding: { executeContributedAction: machine, isExecutionOriginCurrent: () => admission.originCurrent },
             });
         }, { initialProps: { daemonReady: false, originCurrent: true, pending: settlement !== 'offline', bound: !coldBinding } });
+        let unmounted = false;
         try {
             const controller = hook.getCurrent();
+            if (settlement === 'auto-late-page') {
+                // App Shell and Auto are ready before the page bundle opens its own
+                // client and sends its first Action through the hosted bridge.
+                expect(selection).toMatchObject({ loading: false, state: { kind: 'selected', selectionSource: 'auto' } });
+                expect(controller.canInteractWithDaemon()).toBe(true);
+                expect(entered).toBe(0);
+                const { createPluginHostedWebHostApiBridgeHandler } = await import('../hostApi/hostedWebAdapter');
+                const { createPluginUiHostApiClientFromTransport } = await import(
+                    '../../../../../../packages/plugin-sdk/src/ui/clientTransport');
+                const identity = { instanceId: 'auto-late-page', mountNonce: 'late-page-renderer' };
+                const bridge = createPluginHostedWebHostApiBridgeHandler({
+                    identity, surface: controller.surfaceContext, requestIdPrefix: 'late-page',
+                    handleRequest: controller.hostApi.handleRequest,
+                    canonicalHostApi: { identity, methods: controller.hostApi.admissionMethods,
+                        surface: createPluginSurfaceContextFixture({ mount: { kind: 'destination',
+                            destination: { pluginId: CALLER_PLUGIN_ID, localId: 'panel' }, container: 'rightPane' },
+                            target: { kind: 'app' } }) },
+                });
+                let sequence = 1;
+                let receive: ((reply: unknown) => void) | undefined;
+                const send = (kind: Parameters<typeof bridge>[0]['kind'], payload: Parameters<typeof bridge>[0]['payload']) =>
+                    bridge({ version: 1, identity, sequence: sequence++, kind, payload });
+                try {
+                    await send('ready', { ready: true });
+                    const client = await createPluginUiHostApiClientFromTransport({ identity, signal: cancellation.signal,
+                        transport: {
+                            subscribe: listener => { receive = listener; return { dispose() { receive = undefined; } }; },
+                            send: async payload => {
+                                const response = await send('hostApi', payload);
+                                if (response.kind === 'result') receive?.(response.payload);
+                            },
+                        },
+                    });
+                    await expect(client.executeAction!({ pluginId: CALLER_PLUGIN_ID, localId: activation.action.id }, {}))
+                        .resolves.toEqual({ rows: ['provider'] });
+                    expect(entered).toBe(1);
+                    expect(machine).toHaveBeenCalledTimes(1);
+                    expect(machine.mock.calls[0]?.[0]).toBe(fleet[0]!.id);
+                } finally { bridge.dispose(); }
+                return;
+            }
             expect(controller.isRequesterAdmitted()).toBe(true);
             expect(controller.interactive).toBe(true);
             expect(controller.canInteractWithDaemon()).toBe(false);
@@ -2018,6 +2113,47 @@ describe('Account Action placement through the executable dispatcher', () => {
             await vi.waitFor(() => expect(entered).toBe(1));
             await act(async () => {});
             expect(machine).not.toHaveBeenCalled();
+            if (auto) {
+                expect(selection?.selectedOrigin).toBeNull();
+                if (settlement === 'auto-multiple' || settlement === 'auto-none') {
+                    expect(selection).toMatchObject({ loading: false,
+                        state: { kind: settlement === 'auto-multiple' ? 'selectionRequired' : 'unavailable' } });
+                    await expect(read).resolves.toEqual({ unavailable: 'plugin_action_machine_required' });
+                    expect(machine).not.toHaveBeenCalled();
+                    return;
+                }
+                expect(selection?.loading).toBe(true);
+                const prematureResult = settled ? await read : undefined;
+                if (settlement === 'auto-page-closed') {
+                    expect(prematureResult).toBeUndefined();
+                    await hook.unmount();
+                    unmounted = true;
+                    await expect(read).resolves.toMatchObject({ code: 'unavailable', diagnostics: ['plugin_action_aborted'] });
+                    expect(machine).not.toHaveBeenCalled();
+                    return;
+                }
+                if (settlement === 'auto-computer-gone') {
+                    expect(prematureResult).toBeUndefined();
+                    await act(async () => publishMachineInventoryForTest(scope, []));
+                    expect(selection).toMatchObject({ loading: false, state: { kind: 'unavailable' } });
+                    await expect(read).resolves.toEqual({ unavailable: 'plugin_action_machine_required' });
+                    expect(machine).not.toHaveBeenCalled();
+                    return;
+                }
+                if (settlement === 'auto-projection') {
+                    projectionReady = true;
+                    await hook.rerender();
+                } else {
+                    await act(async () => publishMachineInventoryForTest(scope, fleet.slice(0, 1)));
+                }
+                expect(selection).toMatchObject({ loading: false, state: { kind: 'selected', selectionSource: 'auto' } });
+                expect(prematureResult, 'the original read settled before Auto had an answer').toBeUndefined();
+                await expect(read).resolves.toEqual({ rows: ['provider'] });
+                expect(entered).toBe(1);
+                expect(machine).toHaveBeenCalledTimes(1);
+                expect(machine.mock.calls[0]?.[0]).toBe(fleet[0]!.id);
+                return;
+            }
             if (settlement !== 'current') expect(enteredSignal?.aborted).toBe(false);
             if (settlement === 'current') {
                 await vi.waitFor(() => expect(settled, 'a current-availability read must settle without a Machine readiness edge').toBe(true));
@@ -2081,7 +2217,7 @@ describe('Account Action placement through the executable dispatcher', () => {
             expect(entered).toBe(1);
             expect(machine).toHaveBeenCalledTimes(settlement === 'ready-with-account-caller' ? 2 : 1);
             expect(machine.mock.calls[0]?.[0]).toBe(CLIENT_ACTION_ORIGIN.materializationRef.machineId);
-        } finally { cancellation.abort(); await hook.unmount(); await activation.composition.unload(); accountLifetime.retire(); }
+        } finally { cancellation.abort(); if (!unmounted) await hook.unmount(); await activation.composition.unload(); accountLifetime.retire(); }
     });
 
     it('does not replay an entered Account handler that throws an unavailable diagnostic while its Machine is pending', async () => {

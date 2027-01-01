@@ -4307,7 +4307,8 @@ export function createPluginSurfaceActionHostApi(input: Readonly<{
             const request: PluginUiHostApiRequestEnvelopeV1 = { version: 1,
                 requestId: options.requestId ?? 'nested-action-admission', surface: input.surfaceContext,
                 method: 'executeAction', payload: { action: identity } };
-            if (!daemon || options.machineAvailability !== 'current') await hostApi.waitForConnectionSettlement?.({ code: 'unavailable',
+            // Current availability can skip readiness only once the invocation has a Machine to check.
+            if (!daemon || options.machineAvailability !== 'current' || !requestedTarget) await hostApi.waitForConnectionSettlement?.({ code: 'unavailable',
                 diagnostics: [daemon ? 'plugin_surface_contributed_action_unavailable' : 'plugin_surface_client_action_unavailable'] }, request,
                 { signal: options.signal, expectedContributedAction: options.expectedAction });
             if (options.signal?.aborted) return preInvocationFailure('unavailable', 'plugin_ui_invocation_aborted');
