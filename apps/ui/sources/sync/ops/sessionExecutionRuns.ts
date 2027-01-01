@@ -48,6 +48,7 @@ import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSession
 import { isActionAccountScopeChangedError } from '@/sync/domains/scope/actionAccountScopeError';
 import { notifyExecutionRunActivity, settleObservedFinishedRun } from '@/sync/runtime/executionRuns/executionRunActivityBus';
 import { readMachineControlTargetForSession } from '@/sync/ops/sessionMachineTarget';
+import { isSessionAccessOwner } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import { storage } from '@/sync/domains/state/storage';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import {
@@ -314,7 +315,9 @@ export async function sessionExecutionRunStart(sessionId: string,
         if (!serverId) return createExecutionRunHomeUnavailableResult();
         const expectedMachineId = opts?.expectedMachineId?.trim() || null;
         let startMachineId: string | undefined;
-        if (expectedMachineId || opts?.onStartMachine) {
+        let startSession = storage.getState().sessions[sessionId];
+        if (expectedMachineId || opts?.onStartMachine
+            || (!opts?.usesSessionSelection && startSession?.encryptionMode === 'e2ee')) {
             let currentTarget = readMachineControlTargetForSession({ serverId, sessionId });
             // A cold Action need not have opened the Session in the UI. Read its
             // accepted metadata through the exact-Home reader, without a new cache.
@@ -328,6 +331,7 @@ export async function sessionExecutionRunStart(sessionId: string,
                     isCurrent: captured.accountLifetime.isCurrent, signal: opts?.signal }));
                 account.assertCurrent();
                 opts?.signal?.throwIfAborted();
+                startSession = session;
                 const state = storage.getState();
                 currentTarget = resolveMachineControlTargetForSessionFromState({ ...state,
                     sessions: { [sessionId]: { ...session, serverId } },
@@ -343,13 +347,29 @@ export async function sessionExecutionRunStart(sessionId: string,
                 };
             }
         }
-        const response = await executionRunSessionRpc<unknown, typeof request | ExecutionRunEnsureOrStartRequest>({
+        let payload: unknown = protectedStart ?? request;
+        if (startMachineId && !opts?.usesSessionSelection && startSession?.encryptionMode === 'e2ee'
+            && isSessionAccessOwner(startSession.access, startSession.accessLevel)) {
+            account ??= await captureLazyActionAccountContext(serverId, opts?.signal);
+            if (opts?.scope && account.accountId !== opts.scope.accountId) {
+                return { ok: false, error: 'action_account_scope_changed', errorCode: 'action_account_scope_changed' };
+            }
+            const { prepareUiSessionRunWorkKeyHandoff } = await import('@/sync/api/externalActionAccountTransport');
+            const guestWorkKeyHandoff = await prepareUiSessionRunWorkKeyHandoff({
+                account, sessionId, machineId: startMachineId, request: payload, signal: opts?.signal,
+            });
+            if (guestWorkKeyHandoff) {
+                const sealedStart = { ...(protectedStart?.start ?? request), guestWorkKeyHandoff };
+                payload = protectedStart ? { ...protectedStart, start: sealedStart } : sealedStart;
+            }
+        }
+        const response = await executionRunSessionRpc<unknown, unknown>({
             sessionId,
             serverId,
             ...(account ? { scope: account.accountLifetime.scope } : {}),
             ...(opts?.scope ? { scope: opts.scope } : {}),
             method: protectedStart ? SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE_OR_START_PROVIDER_SAFE_V1 : SESSION_RPC_METHODS.EXECUTION_RUN_START,
-            payload: protectedStart ?? request,
+            payload,
             // Admission owns its preparation lifetime; progress follows the returned Run.
             timeoutMs: null,
             signal: opts?.signal,

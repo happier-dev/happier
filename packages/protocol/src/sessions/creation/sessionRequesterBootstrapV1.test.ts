@@ -55,6 +55,24 @@ describe('requester bootstrap installation confidentiality', () => {
     });
   });
 
+  it('opens the work key only for its exact attached Run start and installation', async () => {
+    const installed = tweetnacl.sign.keyPair();
+    const other = tweetnacl.sign.keyPair();
+    const guestWorkKey = tweetnacl.randomBytes(32);
+    const scope = { homeId: 'home', accountId: 'guest', sessionId: 'session', machineId: 'machine', installationId: 'installation' };
+    const request = { sessionId: scope.sessionId, intent: 'delegate', instructions: 'Describe the change' };
+    const handoff = bootstrap.sealSessionRunStartWorkKeyV1({ ...scope, ...installationRecipientFixture(installed),
+      requestId: '2a5fba82-d860-4f0e-8e02-edce7ca39d93', request, guestWorkKey, randomBytes: tweetnacl.randomBytes,
+      executorKeyPin: { machineId: scope.machineId, ...installationKeyFingerprintsFixture(installed.publicKey) },
+    });
+    const installationXWing = installationXWingFixture(installed.secretKey);
+    expect(bootstrap.openSessionRunStartWorkKeyV1({ ...scope, handoff, request, installationXWing })).toEqual(guestWorkKey);
+    expect(bootstrap.openSessionRunStartWorkKeyV1({ ...scope, handoff, installationXWing,
+      request: { ...request, instructions: 'Describe something else' },
+    })).toBeNull();
+    expect(bootstrap.openSessionRunStartWorkKeyV1({ ...scope, handoff, request, installationXWing: installationXWingFixture(other.secretKey) })).toBeNull();
+  });
+
   it('carries a current-format API-token invocation and only its exact Session key to the pinned installation', () => {
     const installed = tweetnacl.sign.keyPair();
     const otherInstallation = tweetnacl.sign.keyPair();

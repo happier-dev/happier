@@ -45,6 +45,10 @@ import { ExecutionRunCancelTurnRequestSchema } from '@happier-dev/protocol/execu
 import { ExecutionRunGetRequestSchema, ExecutionRunListRequestSchema, isExecutionRunActive, readExecutionRunStartRunCreation, withExecutionRunStartFailureDetails, ExecutionRunTransportErrorCodeSchema, type ExecutionRunStartFailureDetailsV1 } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { LaunchProfileRevisionV1Schema } from '@happier-dev/protocol/profiles/launchProfileRevisionV1';
 import { ExecutionRunAuthoredLaunchOriginSchema, ExecutionRunStartAdmissionRequestSchema, isExecutionRunDraftLaunchOriginV1, readExecutionRunBackgroundTaskIdV1 } from '@happier-dev/protocol/execution/runs/startRequest';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { openSessionRunStartWorkKeyV1, SessionRunStartWorkKeyHandoffV1Schema } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { withInstallationXWingIdentity } from '@/daemon/externalActions/openInstalledControllerCodec';
+import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
 import { canSaveOwnTokenReview, canUseLocalRuntimeReviewAccount, carriesNonLocalRequesterAuthority, projectRpcRequesterWorkAttribution, readAdmittedActionRequesterAccountId, withoutSessionOwnerReceipt } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { resolveHostRequesterAgentExecutionIdentity, selectHostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { readClaimedWorkflowWorkProof, readDetachedWorkProof, readRetainedVerifiedExternalActionRequester, readScopedWorkIngress } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
@@ -898,6 +902,9 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
         : admittedRequester ? { admittedAccountId: admittedRequester.admittedAccountId,
           admittedWithoutAccount: admittedRequester.admittedWithoutAccount } : readRunAdmission(sessionId, caller,
           attachedRequesterAuthorization ?? actionOptions?.externalActionExecutionAuthorization);
+      if (invocation?.admittedSessionRunWorkKey && caller?.admittedSessionRunStarter?.accountId !== runAdmission.admittedAccountId) {
+        return beforeStart(refuseActionOnSessionWithoutRequesterSignInV1());
+      }
       const scopedWorkIngress = readScopedWorkIngress(caller);
       const attachedWorkIngress = readRetainedVerifiedExternalActionRequester(attachedRequesterAuthorization) ?? scopedWorkIngress;
       const requesterAccountId = runAdmission.admittedAccountId ?? requesterWorkAttributionV1?.accountId;
@@ -2200,6 +2207,44 @@ export function createExecutionRunRpcActionExecutor(
   return {
     execute: async (actionId, input, callerContext) => {
       const host = params.context;
+      const operand = readRecord(input);
+      const wrappedStart = actionId === EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1 && !operand.runId && operand.resume !== true;
+      const directStart = actionId === EXECUTION_RUN_START_ACTION_ID_V1;
+      const startOperand = wrappedStart ? readRecord(operand.start) : operand;
+      let sessionStarter: RpcActionExecutorContext['admittedSessionRunStarter'];
+      if ('guestWorkKeyHandoff' in startOperand) {
+        const { guestWorkKeyHandoff, ...start } = startOperand;
+        const refuse = () => ({ ...refuseActionOnSessionWithoutRequesterSignInV1(),
+          details: withExecutionRunStartFailureDetails(undefined, 'noRunCreated') });
+        const admission = callerContext?.machineAdmission;
+        const homeId = host.readHomeServerIdentityId?.();
+        const sessionId = host.sessionId;
+        const machineId = host.machineId;
+        const accountId = host.guestSessionRequesterAccountId ?? host.runtimeAccountId;
+        if ((!directStart && !wrappedStart) || !homeId || !sessionId || !machineId || !accountId
+          || !isPresentSessionOwnerRunRequest(host, callerContext) || callerContext.admittedSessionRunStarter
+          || callerContext.agentAuthoredContent || callerContext.contentFromAnotherPerson
+          || (callerContext.actingAccountId && callerContext.actingAccountId !== accountId)
+          || (admission ? admission.actorAccountId !== accountId || admission.custodianAccountId === accountId
+            || admission.machineId !== machineId : !host.guestSessionRequesterAccountId)) return refuse();
+        const sessionScope = { ...callerContext, defaultSessionId: sessionId };
+        if (resolveExecutionRunScope(operand, sessionScope) !== sessionId
+          || resolveExecutionRunScope(start, sessionScope) !== sessionId) return refuse();
+        const handoff = SessionRunStartWorkKeyHandoffV1Schema.safeParse(guestWorkKeyHandoff);
+        const installation = readInstallationIdentityIfExistsSync();
+        if (!handoff.success || !installation || (admission && installation.installationId !== admission.installationId)) return refuse();
+        input = wrappedStart ? { ...operand, start } : start;
+        const { installationId } = installation;
+        const guestWorkKey = await withInstallationXWingIdentity(installation, installationXWing =>
+          openSessionRunStartWorkKeyV1({ handoff: handoff.data, installationXWing,
+            homeId, accountId, machineId, installationId, sessionId, request: input }));
+        if (!guestWorkKey) return refuse();
+        try {
+          sessionStarter = { sessionId, accountId, guestWorkKey: encodeBase64(guestWorkKey) };
+        } finally {
+          guestWorkKey.fill(0);
+        }
+      }
       const starter = callerContext?.admittedSessionRunStarter;
       const guestRequester = host.guestSessionRequesterAccountId;
       // The private Session channel restored this Review's scoped loan for the guest.
@@ -2473,6 +2518,9 @@ export function createExecutionRunRpcActionExecutor(
         };
       }
       // The settings just read, or the protected snapshot, supply Action governance and native launch.
+      if (sessionStarter && callerContext) {
+        callerContext = { ...callerContext, admittedSessionRunStarter: sessionStarter };
+      }
       let context: RpcActionExecutorContext & RunInvocationContext = skipsRunSettings
         ? callerContext ?? {}
         : withHostActionsSettings(actionsSettingsProvider, callerContext ?? {}, {
@@ -2480,7 +2528,7 @@ export function createExecutionRunRpcActionExecutor(
           admittedRestrictedStart: admittedRestrictedStart ? restrictedStart : undefined,
           admittedScopedReviewAccountId: admittedScopedReview ? starter.accountId : undefined,
           keptReviewAdmission,
-          admittedSessionRunWorkKey: admittedGuestStart ? starter.guestWorkKey : undefined,
+          admittedSessionRunWorkKey: admittedGuestStart || sessionStarter ? callerContext?.admittedSessionRunStarter?.guestWorkKey : undefined,
         });
       const executor = context.actionAutomationPort
         ? createActionExecutor({ ...deps, actionAutomations: context.actionAutomationPort }) : defaultExecutor;

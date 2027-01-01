@@ -10,9 +10,13 @@ import type { CliActionDepsParams, CurrentMachineControlIdentity, ExecutionRunPr
 import { executionRunAuthorityCeiling } from './machineTransport';
 import { resolveLocalSessionRpcRoute, type LocalSessionRpcActionContext } from '@/session/transport/rpc/localSessionRpcChannel';
 import { EXECUTION_RUN_ENSURE_ACTION_ID_V1, EXECUTION_RUN_GET_ACTION_ID_V1, EXECUTION_RUN_LIST_ACTION_ID_V1, EXECUTION_RUN_SEND_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, EXECUTION_RUN_STOP_ACTION_ID_V1, EXECUTION_RUN_WAIT_ACTION_ID_V1, isKeptRunContinuationActionIdV1, isReviewRunStartActionIdV1, REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, SIDE_QUESTION_PROMOTE_ACTION_ID, type ActionId } from '@happier-dev/protocol/actions/actionIds';
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import type { ActionExecutorDeps, ActionExecutorContext } from '@happier-dev/protocol';
 import { withExecutionRunStartFailureDetails, ExecutionRunGetResponseSchema, ExecutionRunGetRequestSchema, ExecutionRunWaitResultSchema, type ExecutionRunStartTargetUnavailableReason } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { deriveScopedWorkProofKeyV1 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { loadInstallationRecipientV1, verifyFullGuestSessionMachineRowRecipientV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
+import { sealSessionRunStartWorkKeyV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { MACHINE_ACCESS_CLASS_HTTP_HEADER_V1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { MachineAvailabilityDiagnosticV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
@@ -1172,6 +1176,45 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
         }
         request = withSignInsBroughtAlong(transport.sessionId, request, opts);
       }
+      let handoff: ReturnType<typeof sealSessionRunStartWorkKeyV1> | undefined;
+      if (!localActionContext && !('externalAction' in rpcAuthority && rpcAuthority.externalAction) && role === 'owner' && machineId
+        && transport.rawSession.encryptionMode === 'e2ee' && transport.accountEncryptionCurrentness?.mode === 'e2ee'
+        && opts?.surface === 'cli'
+        && isPresentUserHostInvocation(opts) && params.credentials) {
+        const { readExternalActionInstalledMachineResult, readOwnContentRoot, readOwnInstalledExecutorKeyPin } =
+          await import('@/api/externalActionExecutionAuthorization');
+        const installed = await readExternalActionInstalledMachineResult({
+          serverHttpBaseUrl: params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl(), machineId,
+          headers: { Authorization: `Bearer ${params.token}`, [MACHINE_ACCESS_CLASS_HTTP_HEADER_V1]: '1' },
+          signal: opts.signal,
+        });
+        if (installed.ok && installed.machine.accessClass === 'full') {
+          const { machine } = installed;
+          const custodianAccountId = machine.access?.custodian.accountId;
+          const accountId = readAccountIdFromToken(params.token);
+          if (accountId && custodianAccountId && custodianAccountId !== accountId) {
+            const own = readOwnContentRoot(params.credentials);
+            const homeId = transport.homeServerIdentityId;
+            if (!own || own.accountId !== accountId || !homeId) return unavailable('local_account_admission_unavailable');
+            const scope = { homeId, accountId, sessionId: transport.sessionId, machineId, installationId: machine.installationId };
+            const verified = await verifyFullGuestSessionMachineRowRecipientV1({
+              ...scope, serverIdentityId: homeId, custodianAccountId,
+            }, machine);
+            if (!verified) return unavailable('admitted_machine_mismatch');
+            const recipient = await loadInstallationRecipientV1(verified);
+            const executorKeyPin = await readOwnInstalledExecutorKeyPin(machine, params.credentials, 'e2ee');
+            opts.signal?.throwIfAborted();
+            const guestWorkKey = deriveScopedWorkProofKeyV1(own.contentRoot, scope);
+            try {
+              handoff = sealSessionRunStartWorkKeyV1({
+                ...scope, ...recipient, request, requestId: randomUUID(), guestWorkKey, executorKeyPin, randomBytes,
+              });
+            } finally {
+              guestWorkKey.fill(0);
+            }
+          }
+        }
+      }
       const { startExecutionRun } = await import("@/session/services/executionRuns");
       const start = (input: ExecutionRunStartRequest) => startExecutionRun({
         ...transport,
@@ -1180,7 +1223,7 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
         ...rpcAuthority,
         // This Start is already decided here; its profile goes on deciding inside the Run.
         localActionContext: localActionContext && { ...localActionContext, bypassApprovals: true },
-        request: localActionContext ? withoutInheritedProfile(input, opts) as typeof input : input,
+        request: localActionContext ? withoutInheritedProfile(input, opts) : handoff ? { ...input, guestWorkKeyHandoff: handoff } : input,
         ...(opts?.signal ? { signal: opts.signal } : {}),
       });
       const started = review && localRoute ? await startAdmittedAttachedReview(transport.sessionId, localRoute.hostPid, review, request, opts, start)

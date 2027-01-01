@@ -3709,8 +3709,7 @@ async function prepareOriginalAccountAction(
           const recipient = startRecipient ?? await readAuthorizationRecipientV1(minted.authorization);
           if (!recipient || authorization.managedFiniteWake) return fail('admission_unavailable', 'dispatch.controller_codec');
           const startsScopedWork = provesScopedRunWork && actionId === EXECUTION_RUN_START_ACTION_ID_V1
-            || encryptedReview && (requestedRestrictedAttachedReview
-              || readRecord(readRecord(input.input).target).kind === 'detached')
+            || encryptedReview
             || restrictedWorkflowBirth !== undefined
             || encryptedRestrictedSpawn && signedForeign && invocation?.authority === 'present_user' && invocation.caller.kind === 'host';
           const scopedWorkKeys = startsScopedWork || provesScopedRunWork

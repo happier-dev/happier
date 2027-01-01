@@ -186,6 +186,7 @@ import { isMachineReportedOfflineV1 } from '@happier-dev/protocol/machines/machi
 import { MachinePublishedRowV1Schema, type MachinePublishedRowV1 } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
 import type { ManagedMachinePrivateCreationSetupV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import { readManagedCreationSetupSecrets } from '@/sync/api/machines/readManagedCreationSetupSecrets';
+import { sealSessionRunStartWorkKeyV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { readMachineActionBootstrap, readMachineRows } from '@/sync/api/machines/machineRowsApi';
 import { readOwnMachineExecutorKeyPinV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { holdsReplacedAccountKeys } from '@/auth/encryption/createEncryptionFromAuthCredentials';
@@ -920,6 +921,50 @@ export function readCurrentOwnActionMachine(account: LazyActionAccountContext, m
 async function selectUiStartProviderConnection(account: LazyActionAccountContext, machineId: string, connectionId: string, signal?: AbortSignal) {
     return selectProviderConnectionForActionV1({ connectionId, machineId,
         snapshot: await readProviderCatalogForAction(account.accountLifetime.scope, signal) });
+}
+
+export async function prepareUiSessionRunWorkKeyHandoff(input: Readonly<{
+    account: LazyActionAccountContext;
+    sessionId: string;
+    machineId: string;
+    request: unknown;
+    signal?: AbortSignal;
+}>): Promise<ReturnType<typeof sealSessionRunStartWorkKeyV1> | undefined> {
+    const { account, sessionId, machineId, request, signal } = input;
+    if (account.credentialAuthorityKind !== 'account' || readCurrentOwnActionMachine(account, machineId)) return undefined;
+    const { encryption, accountMode } = await account.resolveAccountEncryption(signal);
+    if (accountMode !== 'e2ee') return undefined;
+    const machine = await readMachineActionBootstrap({ request: account.request, machineId, includeAccessClass: true, signal });
+    const custodianAccountId = machine?.access?.custodian.accountId;
+    if (!machine || machine.accessClass !== 'full' || !custodianAccountId || custodianAccountId === account.accountId) return undefined;
+    const { serverIdentityId: homeId, accountId } = account;
+    const { installationId } = machine;
+    if (!homeId || !installationId || !encryption || machine.access?.accessState !== 'ready'
+        || machine.revokedAt || machine.replacedByMachineId)
+        throw createActionExecuteFailureError({ ...failure('requester_account_material_unavailable'), effectAttempted: false });
+    const scope = { homeId, accountId, machineId, sessionId, installationId };
+    const placement = await readSessionGuestInstallationTarget(account, accountId, sessionId, signal);
+    if (!placement || placement.machineId !== machineId || placement.installationId !== installationId
+        || placement.custodianAccountId !== custodianAccountId)
+        throw createActionExecuteFailureError({ ...failure('admission_unavailable'), effectAttempted: false });
+    const verified = await verifyGuestSessionInstallationRecipientV1({
+        binding: { ...scope, serverIdentityId: homeId, custodianAccountId },
+        installation: placement.installation,
+    });
+    if (!verified) throw createActionExecuteFailureError({ ...failure('admission_unavailable'), effectAttempted: false });
+    const recipient = await loadInstallationRecipientV1(verified);
+    const keys = await encryption.readScopedWorkProofKeys(scope, signal, false);
+    try {
+        account.assertCurrent();
+        signal?.throwIfAborted();
+        const [guestWorkKey] = keys;
+        if (!guestWorkKey)
+            throw createActionExecuteFailureError({ ...failure('requester_account_material_unavailable'), effectAttempted: false });
+        return sealSessionRunStartWorkKeyV1({ ...scope, ...recipient, request, requestId: randomUUID(),
+            executorKeyPin: readOpenedExecutorKeyPin(account, machineId, true), randomBytes: getRandomBytes, guestWorkKey });
+    } finally {
+        for (const key of keys) key.fill(0);
+    }
 }
 
 export async function prepareUiSessionModelTransitionProvider(input: Readonly<{
@@ -3569,7 +3614,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 if (refused) return refused;
             }
             const startsScopedWork = scopedRunWork && root.actionId === EXECUTION_RUN_START_ACTION_ID_V1
-                || encryptedReviewStart && (root.restrictedTarget || readRecord(readRecord(params.input).target).kind === 'detached')
+                || encryptedReviewStart
                 || restrictedWorkflowBirth !== undefined
                 || encryptedRestrictedSpawn && signedForeign && account.credentialAuthorityKind === 'account'
                     && invocation?.authority === 'present_user' && invocation.caller.kind === 'host';

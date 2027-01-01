@@ -504,6 +504,7 @@ export type ResolvedSessionTransport = Extract<
     Awaited<ReturnType<typeof resolveSessionTransportContext>>,
     Readonly<{ ok: true }>
   > & Readonly<{
+    homeServerIdentityId?: string | null;
     heldSessionOwnerMetadata?: Record<string, unknown> | null;
     heldSessionPersonStoppedAt?: number;
     heldSessionKeptForReopen?: true;

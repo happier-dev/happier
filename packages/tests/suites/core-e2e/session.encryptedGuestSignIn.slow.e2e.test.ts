@@ -1543,6 +1543,76 @@ it("starts a guest Session with a saved secret in a Workflow Preset on a shared 
   expect(await filesContaining(dirname(fixture.server.proc.stdoutPath), [value])).toEqual([]);
 }, 900_000);
 
+it('lists and reopens the encrypted guest’s attached Run and Review Run through the CLI after a restart', async () => {
+  const workspaceDir = createRunDirs({ runLabel: 'core' }).testDir(`retained-attached-runs-${randomUUID()}`);
+  await initGitRepo({ repoDir: workspaceDir });
+  await writeFile(join(workspaceDir, 'README.md'), 'Committed line\n');
+  execGit(workspaceDir, ['add', 'README.md']);
+  execGit(workspaceDir, ['commit', '-m', 'Create the Review baseline']);
+  await writeFile(join(workspaceDir, 'README.md'), 'Changed line\n');
+
+  const shared = await shareComputer('review-json', workspaceDir, { approveInstallationWithRecoveryKey: true });
+  const { fixture, guest, machine, testDir, connectedServices } = shared;
+  const cliHomeDir = join(testDir, 'attached-run-cli');
+  const cli = await enrollProjectDaemonHome({
+    account: guest, homeDir: cliHomeDir, testDir: join(testDir, 'attached-run-login'),
+    serverUrl: fixture.actionServerApiUrl, serverId: fixture.serverId, sourceOptions: fixture.sourceOptions,
+  });
+  const command = (label: string, args: string[]) => runCliJson({
+    testDir, cliHomeDir, serverUrl: fixture.actionServerApiUrl, webappUrl: fixture.server.baseUrl,
+    env: { ...process.env, NODE_OPTIONS: fixture.sourceOptions }, label, acceptedExitCodes: [1],
+    launchOptions: { preferSourceEntrypoint: true, skipSharedDepsBuild: true },
+    args: [...args, '--json'],
+  });
+  const { sessionId, ordinaryRunId, appRunId, reviewRunId } = await guest.withPersonActionClient(async (execute, _compose, openSession) => {
+    const { start, act } = guestCalls(execute, shared);
+    const sessionId = await start();
+    const ordinary = await command('start-attached-run', ['actions', 'invoke', 'execution.run.start',
+      '--server-id', cli.serverId, '--input-json', JSON.stringify({
+        sessionId, intent: 'delegate', backendTarget: agentTarget, instructions: 'Describe the change.',
+        permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming',
+        launchOrigin: { kind: 'session', sessionId, draftCorrelationId: randomUUID() },
+      }), '--yes']);
+    expect(ordinary).toMatchObject({ ok: true });
+    const { ExecutionRunStartResponseSchema } = await import('@happier-dev/protocol/execution/runs/index');
+    const ordinaryRunId = ExecutionRunStartResponseSchema.parse(ordinary.ok ? ordinary.data : null).runId;
+    await openSession(sessionId);
+    const appRun = await act('execution.run.start', {
+      sessionId, intent: 'delegate', backendTarget: agentTarget, instructions: 'Describe the change from the App.',
+      permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming',
+      launchOrigin: { kind: 'session', sessionId, draftCorrelationId: randomUUID() },
+    });
+    const appRunId = ExecutionRunStartResponseSchema.parse(appRun).runId;
+    const reviewers = [{ kind: 'engine' as const, engineId: 'claude', connectedServices }];
+    const review = readReviewStartActionResultV1(await act('review.start', { sessionId, reviewers,
+      instructions: 'Review the changed line.', changeType: 'uncommitted', reviewCommentAuthorIntent: 'open' }), { reviewers });
+    if (review.kind !== 'native' || review.runs.length !== 1) throw new Error('Review did not start a Run');
+    const reviewRunId = review.runs[0]!.runId;
+    await act('session.stop', { sessionId });
+    return { sessionId, ordinaryRunId, appRunId, reviewRunId };
+  });
+  await waitFor(async () => !(await fetchSessionV2(fixture.server.baseUrl, guest.auth.token, sessionId)).active,
+    { context: 'the guest’s Session stopped' });
+
+  const runs = [['ordinary', ordinaryRunId], ['App', appRunId], ['review', reviewRunId]] as const;
+  const assertReadable = async (label: string) => {
+    const listed = await command(`${label}-list`, ['session', 'run', 'list', sessionId]);
+    for (const [kind, runId] of runs) {
+      expect.soft(listed, `${label}: List includes the ${kind} Run`)
+        .toMatchObject({ ok: true, data: { runs: expect.arrayContaining([expect.objectContaining({ runId })]) } });
+    }
+    for (const [kind, runId] of runs) {
+      const got = await command(`${label}-get-${kind}`, ['session', 'run', 'get', sessionId, runId]);
+      expect.soft(got, `${label}: Get reads the ${kind} Run`).toMatchObject({ ok: true, data: { run: { runId } } });
+      const waited = await command(`${label}-wait-${kind}`, ['session', 'run', 'wait', sessionId, runId]);
+      expect.soft(waited, `${label}: Wait reads the ${kind} Run`).toMatchObject({ ok: true, data: { sessionId, runId } });
+    }
+  };
+  await assertReadable('before-restart');
+  await machine.restart();
+  await assertReadable('after-restart');
+}, 900_000);
+
 it("saves an encrypted guest's Review from somebody else's computer where the guest can read it, and a new round of it", async () => {
   const workspaceDir = createRunDirs({ runLabel: 'core' }).testDir(`encrypted-guest-review-${randomUUID()}`);
   await initGitRepo({ repoDir: workspaceDir });

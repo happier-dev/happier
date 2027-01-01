@@ -57,6 +57,7 @@ import { computeCanonicalDomainSeparatedDigest } from '../../crypto/canonicalDig
 import { ManagedWakeTargetV1Schema, type ManagedWakeTargetV1 } from '../../machines/managed/managedIntentV1.js';
 import type { AccessibleMachineAccessV1 } from '../../machines/machineAccessV1.js';
 import { SessionOwnerMetadataEnvelopeV1Schema } from '../metadata/sessionMetadataSchemasV1.js';
+import { projectNativeJsonValueForTransport } from '../../json/strictJsonValue.js';
 import { RequesterBootstrapPublicKeyV1Schema, SessionRequesterBootstrapCredentialsV1Schema, SessionRequesterInstallationSealedBootstrapV1Schema } from './sessionRequesterBootstrapSchemasV1.js';
 import { ExternalActionPrivateRequesterCallerV1Schema, ExternalActionRequesterInvocationBaseV1Schema } from './externalActionRequesterInvocationBaseV1.js';
 import { PrivateMountedSelectedActionInputV1Schema } from '../../plugins/ui/selectedActionInput.js';
@@ -1524,6 +1525,58 @@ export function openSessionModelTransitionProviderV1(input: SessionModelTransiti
     input.sealed, sessionModelTransitionProviderContext(input), input.installationXWing,
   ));
   return selected.success && selected.data.machineId === input.machineId ? selected.data : null;
+}
+
+type SessionRunStartWorkKeyHandoffV1 = Readonly<{
+  requestId: string;
+  sealed: z.infer<typeof SessionRequesterInstallationSealedBootstrapV1Schema>;
+}>;
+
+/** Optional opaque start input carried through the encrypted Session RPC. */
+export const SessionRunStartWorkKeyHandoffV1Schema: z.ZodMiniType<SessionRunStartWorkKeyHandoffV1> = lazyZodSchema(() => z.strictObject({
+  requestId: z.string().check(z.uuid()),
+  sealed: SessionRequesterInstallationSealedBootstrapV1Schema,
+}));
+type SessionRunStartWorkKeyScope = SessionModelTransitionProviderScope & Readonly<{
+  request: unknown;
+  requestId: string;
+}>;
+
+function sessionRunStartWorkKeyContext({ homeId, accountId, sessionId, machineId, installationId, request, requestId }:
+  SessionRunStartWorkKeyScope): Uint8Array {
+  return installationBoxTextEncoder.encode(createCanonicalJsonSigningInput({
+    kind: 'session_run_start_work_key', homeId, accountId, sessionId, machineId, installationId, requestId,
+    startDigest: computeCanonicalDomainSeparatedDigest('happier-session-run-start-v1', [
+      createCanonicalJsonSigningInput(projectNativeJsonValueForTransport(request)),
+    ]),
+  }));
+}
+
+export function sealSessionRunStartWorkKeyV1(input: InstallationSealerInput & SessionRunStartWorkKeyScope & Readonly<{
+  guestWorkKey: Uint8Array;
+}>): SessionRunStartWorkKeyHandoffV1 {
+  const guestWorkKey = ManagedControllerCodecPlaintextV1Schema.shape.guestWorkKey.parse(encodeBase64(input.guestWorkKey));
+  return { requestId: input.requestId, sealed: prepareInstallationSealer(input)(
+    guestWorkKey, sessionRunStartWorkKeyContext(input),
+  ) };
+}
+
+export function openSessionRunStartWorkKeyV1(input: Omit<SessionRunStartWorkKeyScope, 'requestId'> & Readonly<{
+  handoff: SessionRunStartWorkKeyHandoffV1;
+  installationXWing: InstallationXWingOpenerV1;
+}>): Uint8Array | null {
+  const { requestId, sealed } = input.handoff;
+  if (sealed.installationId !== input.installationId) return null;
+  const context = sessionRunStartWorkKeyContext({ ...input, requestId });
+  let value: unknown;
+  try {
+    value = openInstallationSealedValue(sealed, context, input.installationXWing);
+  } catch (error) {
+    if (error instanceof SyntaxError) return null;
+    throw error;
+  }
+  const opened = ManagedControllerCodecPlaintextV1Schema.shape.guestWorkKey.safeParse(value);
+  return opened.success && opened.data ? decodeBase64(opened.data) : null;
 }
 
 function projectRequesterAccountContextPurpose(input: ExternalActionRequesterAccountContextPurposeV1, machineId: string) {

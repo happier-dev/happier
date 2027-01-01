@@ -181,8 +181,8 @@ export async function loadInstallationKeysV1(keys: Readonly<{
     installationXWing: { publicKey: decodeBase64(keys.installationXWingPublicKey, 'base64url'), kem: await loadXWingDraft11() } };
 }
 
-/** Convert an exact Machine row into the common installation sealing input. */
-export async function loadMachineRowRecipientV1(row: Readonly<{
+/** Read the published keys from an exact Machine row. */
+function readMachineRowRecipientKeysV1(row: Readonly<{
   installationId?: string | null;
   installationPublicKey?: unknown;
   installationXWingPublicKey?: unknown;
@@ -192,9 +192,15 @@ export async function loadMachineRowRecipientV1(row: Readonly<{
   if (!xWing.success) return null;
   const publicKey = decodeCanonicalPaddedBase64(row.installationPublicKey, ED25519_PUBLIC_KEY_BYTES, ED25519_PUBLIC_KEY_BYTES);
   if (!publicKey || !isValidEd25519PublicKey(publicKey)) return null;
-  return { installationId: row.installationId, installationXWingPublicKey: xWing.data,
-    ...await loadInstallationKeysV1({ installationPublicKey: encodeBase64(publicKey, 'base64url'),
-      installationXWingPublicKey: xWing.data }) };
+  return { installationId: row.installationId, installationPublicKey: encodeBase64(publicKey, 'base64url'),
+    installationXWingPublicKey: xWing.data };
+}
+
+/** Convert an exact Machine row into the common installation sealing input. */
+export async function loadMachineRowRecipientV1(row: Parameters<typeof readMachineRowRecipientKeysV1>[0]) {
+  const keys = readMachineRowRecipientKeysV1(row);
+  return keys && { installationId: keys.installationId, installationXWingPublicKey: keys.installationXWingPublicKey,
+    ...await loadInstallationKeysV1(keys) };
 }
 
 /** The verified recipient in the form every installation sealer takes. */
@@ -239,6 +245,16 @@ export async function verifyGuestSessionInstallationRecipientV1(input: GuestSess
   if (binding.accountId === binding.custodianAccountId
     || installation.accessClass !== 'full' && (!installation.custodianRecipient || !installation.installationBinding)) return null;
   return verifyInstallationRecipientV1(input);
+}
+
+/** Verify a Full installation named by the existing exact Machine publication. */
+export async function verifyFullGuestSessionMachineRowRecipientV1(
+  binding: GuestSessionInstallationRecipientInput['binding'],
+  row: Parameters<typeof readMachineRowRecipientKeysV1>[0] & Readonly<{ accessClass?: string }>,
+): ReturnType<typeof verifyGuestSessionInstallationRecipientV1> {
+  const keys = readMachineRowRecipientKeysV1(row);
+  return keys && row.accessClass === 'full'
+    ? await verifyGuestSessionInstallationRecipientV1({ binding, installation: { ...keys, accessClass: 'full' } }) : null;
 }
 
 type RestrictedSpawnRecipientInput = Readonly<{
