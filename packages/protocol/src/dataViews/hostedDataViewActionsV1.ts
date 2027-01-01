@@ -1,31 +1,21 @@
+import { HostedDataViewDeliveryBindingV1Schema, HostedDataViewDeliverySelectionV1Schema } from './brokerDataViewDeliveryPinV1.js';
 import { BrokerDataViewSealedRunProjectionV1Schema } from './brokerDataViewDeliveryV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
 import { HostedTermsAcceptanceSchema } from '../auth/hostedTermsAcceptance.js';
-import { asProtocolZod, projectZodProtocolSchema } from '../plugins/actions/internalProtocolZodAdapter.js';
-import { PluginCollectionContractRefV1Schema } from '../plugins/data/collectionContractRefV1.js';
-import { PluginIdSchema } from '../plugins/pluginId.js';
+import { projectZodProtocolSchema } from '../plugins/actions/internalProtocolZodAdapter.js';
 
 const id = z.string().check(z.minLength(1));
 const positiveInt = z.number().check(z.int(), z.positive());
 
-export const HostedDataViewDeliveryBindingV1Schema = z.strictObject({
-  connectionId: id,
-  connectionRevision: positiveInt,
-  destinationDigest: z.string().check(z.regex(/^[a-f0-9]{64}$/)),
-  credentialResourceId: id,
-  credentialRevision: positiveInt,
-});
-export const HostedDataViewDeliveryBindingV1ProtocolSchema = projectZodProtocolSchema(HostedDataViewDeliveryBindingV1Schema);
-export type HostedDataViewDeliveryBindingV1 = z.infer<typeof HostedDataViewDeliveryBindingV1Schema>;
-
-export const HostedDataViewDeliverySelectionV1Schema = z.strictObject({
-  binding: HostedDataViewDeliveryBindingV1Schema,
-  connectionContract: PluginCollectionContractRefV1Schema,
-  providerPluginId: asProtocolZod(PluginIdSchema),
-});
-export type HostedDataViewDeliverySelectionV1 = z.infer<typeof HostedDataViewDeliverySelectionV1Schema>;
+export {
+  HostedDataViewDeliveryBindingV1ProtocolSchema,
+  HostedDataViewDeliveryBindingV1Schema,
+  HostedDataViewDeliverySelectionV1Schema,
+  type HostedDataViewDeliveryBindingV1,
+  type HostedDataViewDeliverySelectionV1,
+} from './brokerDataViewDeliveryPinV1.js';
 
 export const HOSTED_DATA_VIEW_PREPARE_DELIVERY_PATH_V1 = '/v3/data-views/hosted/delivery/prepare' as const;
 export const HostedDataViewPrepareDeliveryInputV1Schema = z.strictObject({

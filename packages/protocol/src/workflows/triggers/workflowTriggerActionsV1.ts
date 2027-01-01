@@ -26,7 +26,7 @@ import { isAccountSessionLifecycleTriggerV1, AutomationTriggerDefinitionInputSch
 import { AutomationTriggerIdSchema, AutomationTriggerRevisionSchema } from '../../automations/automationTriggerIdentity.js';
 import { OPAQUE_CURSOR_SCHEMA } from '../../automations/automationActionSpecsV1.js';
 import { HostedTermsAcceptanceSchema } from '../../auth/hostedTermsAcceptance.js';
-import { HostedDataViewDeliverySelectionV1Schema } from '../../dataViews/hostedDataViewActionsV1.js';
+import { HostedDataViewDeliverySelectionV1Schema } from '../../dataViews/brokerDataViewDeliveryPinV1.js';
 import { AutomationEventSourceStatusV1Schema } from '../../automations/automationEventSourceStatusV1.js';
 import { AutomationHealthCheckSubjectV1Schema } from '../../automations/automationSubjectV1.js';
 import { AutomationTriggerReferenceV1Schema } from '../../automations/automationTriggerIdentity.js';
