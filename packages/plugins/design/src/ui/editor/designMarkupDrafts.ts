@@ -33,18 +33,26 @@ export function designFeedbackDraftKey(ref: CanvasNodeRefV1['ref'] | Readonly<{ 
   return `designFeedback:${JSON.stringify(identity)}`;
 }
 
-const ProposalAskDraftSchema = z.object({ proposalId: z.string(), discussionId: z.string(), text: z.string() });
-export type DesignProposalAskDraft = z.infer<typeof ProposalAskDraftSchema>;
+const ProposalAskDraftsSchema = z.record(z.string(), z.string());
+export type DesignProposalAskDrafts = z.infer<typeof ProposalAskDraftsSchema>;
 
-export async function readDesignProposalAskDraft(device: DesignDraftDevice) {
-  const result = await device.request({ operation: 'read', key: `${device.key}:proposalAsk` });
-  if (result.status !== 'ready') throw new Error('Design draft unavailable');
-  return ProposalAskDraftSchema.safeParse(result.value).data;
+function proposalAskDraftKey(device: DesignDraftDevice) {
+  return `${device.key}:proposalAsk`;
 }
 
-export async function writeDesignProposalAskDraft(device: DesignDraftDevice, draft: DesignProposalAskDraft | null) {
-  const key = `${device.key}:proposalAsk`;
-  const result = await device.request(draft ? { operation: 'write', key, value: draft } : { operation: 'remove', key });
+export async function readDesignProposalAskDrafts(device: DesignDraftDevice) {
+  const result = await device.request({ operation: 'read', key: proposalAskDraftKey(device) });
+  if (result.status !== 'ready') throw new Error('Design draft unavailable');
+  return ProposalAskDraftsSchema.safeParse(result.value).data;
+}
+
+export async function writeDesignProposalAskDraft(device: DesignDraftDevice, proposalId: string, text: string) {
+  const result = await device.request({
+    operation: 'update',
+    key: proposalAskDraftKey(device),
+    initial: {},
+    ...(text ? { set: { [proposalId]: text } } : { unset: [proposalId] }),
+  });
   if (result.status !== 'ready') throw new Error('Design draft unavailable');
 }
 

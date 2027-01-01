@@ -78,6 +78,20 @@ function homeActions(home: Fixture) {
     });
 }
 
+function deviceDraftHost() {
+    const kept = new Map<string, JsonValue>();
+    return async (state: PluginUiDeviceStateRequestV1) => {
+        if (state.operation === 'write') kept.set(state.key, state.value);
+        if (state.operation === 'remove') kept.delete(state.key);
+        if (state.operation === 'update') {
+            const next = { ...(kept.get(state.key) as Record<string, JsonValue> ?? state.initial), ...state.set };
+            for (const field of state.unset ?? []) delete next[field];
+            kept.set(state.key, next);
+        }
+        return { status: 'ready' as const, value: kept.get(state.key) ?? null };
+    };
+}
+
 it('accepts the second proposal that came while the design was closed, and hands over exactly the chosen version', async () => {
     const picture = createDesignPackageAssetV1('image/png', Uint8Array.of(137, 80, 78, 71));
     const home = await createDesignMixFixture({ pictures: [picture] });
@@ -93,7 +107,7 @@ it('accepts the second proposal that came while the design was closed, and hands
     const openSideChat = vi.fn(async (_request: unknown) => {});
     const publish = vi.fn<NonNullable<PluginUiHostApi['publishCurrentUiContext']>>();
     let notify: ((event: MountedAction) => void) | undefined;
-    const kept = new Map<string, JsonValue>();
+    const deviceState = deviceDraftHost();
     const request = async (operation: { operation: string; arguments: readonly unknown[] }) => ({ kind: 'data', value: operation.operation === 'artifact.blob.read'
         ? Buffer.from(home.storedBodyAt(ref.artifactId, (operation.arguments[0] as { revision: typeof revision }).revision).bytes!).toString('base64') : null });
     async function openDetails(shown = revision, round?: { runId: string; round: number }, proposal?: ProposalRef) {
@@ -108,12 +122,7 @@ it('accepts the second proposal that came while the design was closed, and hands
             signal: view.signal,
             hostApi: { executeAction, openSideChat, publishCurrentUiContext: publish,
                 watchCurrentUiAction: async (listener: typeof notify) => { notify = listener; return { dispose() {} }; },
-                async deviceState(state: PluginUiDeviceStateRequestV1) {
-                    if (state.operation === 'write') kept.set(state.key, state.value);
-                    if (state.operation === 'remove') kept.delete(state.key);
-                    if (state.operation === 'update') kept.set(state.key, { ...(kept.get(state.key) as Record<string, JsonValue> ?? state.initial), ...state.set });
-                    return { status: 'ready' as const, value: kept.get(state.key) ?? null };
-                } },
+                deviceState },
         }));
         return view;
     }
@@ -852,12 +861,12 @@ it('advances the reviewed proposal when its requested adjustment arrives', async
     expect(JSON.parse(secondDelivered.attachments[0]!.context!)).toMatchObject({ parentMessageRef: result.message.messageRef });
 });
 
-it('keeps a second Ask and its original proposal through a reply and reopening', async () => {
+it.each(['send the original Ask', 'cancel in the original proposal', 'cancel in the reply'] as const)('preserves proposal-specific Ask drafts through a reply and reopening to %s', async outcome => {
     const home = await createDesignMixFixture({ proposalSessionId: session.sessionId });
     onTestFinished(home.dispose);
     const first = await home.invoke(DESIGN_ACTION_IDS.proposalsCreate, { ...change('Opening idea'), target: target() } as Invocation) as { firstMessage: { messageRef: ProposalRef } };
     let notify!: (event: MountedAction) => void;
-    const kept = new Map<string, JsonValue>();
+    const deviceState = deviceDraftHost();
     async function open(initialProposalRef = first.firstMessage.messageRef) {
         const view = surface();
         await act(async () => { view.detach = mountDesignEditor({
@@ -865,12 +874,7 @@ it('keeps a second Ask and its original proposal through a reply and reopening',
             executeAction: homeActions(home), opened: { artifactId: ref.artifactId, revision, title: 'Plans', work: home.rows.get(ref.artifactId)! },
             initialProposalRef, refinement: true,
             hostApi: { publishCurrentUiContext: vi.fn(), openSideChat: vi.fn(async () => {}),
-                async deviceState(state: PluginUiDeviceStateRequestV1) {
-                    if (state.operation === 'write') kept.set(state.key, state.value);
-                    if (state.operation === 'remove') kept.delete(state.key);
-                    if (state.operation === 'update') kept.set(state.key, { ...(kept.get(state.key) as Record<string, JsonValue> ?? state.initial), ...state.set });
-                    return { status: 'ready' as const, value: kept.get(state.key) ?? null };
-                },
+                deviceState,
                 watchCurrentUiAction: async listener => { notify = listener; return { dispose() {} }; } },
         }); });
         return view;
@@ -883,33 +887,59 @@ it('keeps a second Ask and its original proposal through a reply and reopening',
     const firstDelivered = await home.resolveAttachment(firstSent.input.attachments![0]!);
     expect(JSON.parse(firstDelivered.attachments[0]!.context!)).toMatchObject({ parentMessageRef: first.firstMessage.messageRef });
 
-    await view.press('Ask for another change');
     const field = (page: typeof view) => page.element.querySelector<HTMLTextAreaElement>('textarea[aria-label="Ask for another change"]');
-    await act(async () => {
-        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field(view), 'Use a stronger verb.');
-        field(view)!.dispatchEvent(new Event('input', { bubbles: true }));
-    });
+    async function typeAsk(page: typeof view, text: string) {
+        if (!field(page)) await page.press('Ask for another change');
+        await act(async () => {
+            Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field(page), text);
+            field(page)!.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+    }
+    const originalText = 'Use a stronger verb.';
+    const replyText = 'Different adjustment on reply.';
+    await typeAsk(view, originalText);
     const adjustment = { ...change('Shorter'), target: target(), parentMessageRef: first.firstMessage.messageRef };
     const result = await home.invoke(DESIGN_ACTION_IDS.proposalsCreate, adjustment as Invocation) as { message: { messageRef: ProposalRef } };
     await act(async () => notify({ action: DESIGN_ACTION_IDS.proposalsCreate, input: adjustment as JsonValue, result }));
 
-    expect.soft(field(view)?.value).toBe('Use a stronger verb.');
+    expect(field(view)?.value).toBe(originalText);
+    if (outcome !== 'send the original Ask') {
+        await view.press('Agent proposed a change · Review');
+        expect(view.review()).toContain('Why Shorter');
+        expect(field(view)).toBeNull();
+        await typeAsk(view, replyText);
+
+        const cancelOriginal = outcome === 'cancel in the original proposal';
+        if (cancelOriginal) await view.close();
+        const cancelling = cancelOriginal ? await open() : view;
+        expect(cancelling.review()).toContain(cancelOriginal ? 'Why Opening idea' : 'Why Shorter');
+        if (!field(cancelling)) await cancelling.press('Ask for another change');
+        expect(field(cancelling)?.value).toBe(cancelOriginal ? originalText : replyText);
+        await cancelling.press('Cancel');
+        await cancelling.press('Ask for another change');
+        if (!field(cancelling)) await cancelling.press('Ask for another change');
+        expect(field(cancelling)?.value).toBe('');
+        await cancelling.close();
+
+        const survivor = await open(cancelOriginal ? result.message.messageRef : first.firstMessage.messageRef);
+        expect(survivor.review()).toContain(cancelOriginal ? 'Why Shorter' : 'Why Opening idea');
+        if (!field(survivor)) await survivor.press('Ask for another change');
+        expect(field(survivor)?.value).toBe(cancelOriginal ? replyText : originalText);
+        expect(home.sends).toHaveLength(1);
+        return;
+    }
     expect(home.sends).toHaveLength(1);
     await view.close();
     const reopened = await open(result.message.messageRef);
     if (!field(reopened)) await reopened.press('Ask for another change');
-    expect(field(reopened)?.value).toBe('Use a stronger verb.');
+    expect(field(reopened)?.value).toBe(originalText);
     await reopened.press('Send');
     const secondSent = home.sends.at(-1)!;
     const secondDelivered = await home.resolveAttachment(secondSent.input.attachments![0]!);
     expect(JSON.parse(secondDelivered.attachments[0]!.context!)).toMatchObject({ parentMessageRef: first.firstMessage.messageRef });
     expect(home.sends).toHaveLength(2);
 
-    await reopened.press('Ask for another change');
-    await act(async () => {
-        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field(reopened), 'Discard these words.');
-        field(reopened)!.dispatchEvent(new Event('input', { bubbles: true }));
-    });
+    await typeAsk(reopened, 'Discard these words.');
     await reopened.press('Cancel');
     await reopened.close();
     const afterCancel = await open(result.message.messageRef);
