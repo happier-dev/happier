@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
+import { resolveManagedGuestCliBuildIdentity } from '@happier-dev/cli-common/systemTasks/nativeRemoteSshBootstrap';
+import { projectSessionRuntimeFailureCause } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { projectSessionSpawnNewRefusalFailureV1, type SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { preloadTranslations, t } from '@/text';
 import { presentSessionCredentialReconnectFailure, resolveSessionSpawnNewActionFailureMessage, resolveSessionSpawnNewOperationFailureMessage,
   resolveSessionSpawnNewResultFailureMessage } from './sessionSpawnFailurePresentation';
@@ -32,6 +34,27 @@ describe('isolation refusal on a member’s session start (UI-LOGIC-R8, B-LAUNCH
     expect(message).toContain(refusal.launchError.message);
     expect(message).toContain(refusal.launchError.code);
     expect(message).not.toContain(t('newSession.failedToStart'));
+  });
+  it('shows why a sandbox cannot start when its Home lacks the guest package', async () => {
+    await preloadTranslations('en');
+    const code = 'guest_payload_missing';
+    const failure: unknown = await resolveManagedGuestCliBuildIdentity({
+      guestCli: { source: 'home-payload', line: '0.3', channel: 'preview' },
+      homeUrl: 'https://home.test', target: { os: 'linux', arch: 'x64' },
+    }).catch((error: unknown) => error);
+    expect(failure).toMatchObject({ code });
+    if (!(failure instanceof Error)) throw new Error('Expected the Home payload refusal');
+    const result = {
+      type: 'error', code: 'spawn_failed', retryable: false,
+      launchError: { kind: 'launch_error', code, message: failure.message,
+        failureCause: projectSessionRuntimeFailureCause(failure, 'client_start', 'session.target.prepare') },
+    } satisfies SessionSpawnNewResultV1;
+    const action = projectSessionSpawnNewRefusalFailureV1(result);
+    expect(resolveSessionSpawnNewResultFailureMessage(result, undefined, 'details')).toBe(t('managedMachines.creation.homeFilesMissing'));
+    expect(resolveSessionSpawnNewActionFailureMessage(action, 'details')).toBe(t('managedMachines.creation.homeFilesMissing'));
+    expect(resolveSessionSpawnNewOperationFailureMessage({ result, error: {
+      errorCode: action.errorCode, error: action.error, failureCause: action.failureCause,
+    } }, 'details')).toBe(t('managedMachines.creation.homeFilesMissing'));
   });
   it('passes the launch refusal through when the chosen connected account is unavailable', async () => {
     await preloadTranslations('en');

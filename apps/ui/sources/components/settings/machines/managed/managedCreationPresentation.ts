@@ -58,7 +58,6 @@ export function describeManagedCreationFailureCode(
 ): string | undefined {
     if (error.code === 'dedicated_identity_unsupported') return t('managedMachines.creation.serverImageUnsupported');
     if (error.code === 'machine_registration_unconfirmed') return t('managedMachines.creation.registrationUnconfirmed');
-    if (error.code === 'guest_payload_missing') return t('managedMachines.creation.homeFilesMissing');
     if (error.code === 'plan_changed') return t('managedMachines.creation.setupChanged');
     if (error.code === 'resource_absent_under_current_key') return t('managedMachines.creation.absentUnderCurrentKey', {});
     if (error.code === 'resource_mismatch') return t('session.startFailure.cause.resource_mismatch');

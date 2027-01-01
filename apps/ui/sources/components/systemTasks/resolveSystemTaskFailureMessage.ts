@@ -18,6 +18,7 @@ const SYSTEM_TASK_FAILURE_TRANSLATION_KEYS: Readonly<Record<string, TranslationK
     [VERCEL_RESOURCE_STOPPED_CODE]: 'managedMachines.creation.vercelSessionEnded',
     home_not_guest_reachable: 'managedMachines.creation.homeNotGuestReachable',
     managed_guest_cli_signed_release_missing: 'managedMachines.creation.signedReleaseMissing',
+    guest_payload_missing: 'managedMachines.creation.homeFilesMissing',
     preset_limit_reached: 'machinePresets.limitWaits',
     pool_no_available_machine: 'machinePresets.poolNoMachine',
     remote_cli_update_required: 'setupOnboarding.remoteSshChecklist.remoteCliUpdateRequired',
