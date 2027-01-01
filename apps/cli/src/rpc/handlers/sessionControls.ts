@@ -581,10 +581,10 @@ export function registerSessionControlHandlers(
           if (!opts.goalConditionWriter?.canWriteGoalConditions()) return unsupported(method);
           const answer = await opts.goalConditionWriter.updateGoalConditions({
             ...(metReviewConditionIds ? { metReviewConditionIds: [...metReviewConditionIds] } : { completeByPerson: true as const }), expectedRevision: goal.revision ?? null,
-          }, context.signal);
+          }, context?.signal);
           if (!answer) return unsupported(method);
           if (answer.ok === false) return { ...answer, error: answer.errorCode };
-          return await tellAgentGoalFinished(goal, answer, context.signal);
+          return await tellAgentGoalFinished(goal, answer, context?.signal);
         }
       }
       if (typeof opts.sessionRuntimeControls?.setGoal !== 'function') {

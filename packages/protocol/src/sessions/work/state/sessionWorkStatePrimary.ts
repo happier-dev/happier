@@ -7,7 +7,7 @@ import type { SessionGoalSetRequestV1 } from './sessionWorkStateRpc.js';
 import { SessionWorkStateItemV1Schema, type SessionWorkStateItemV1, type SessionWorkStateV1, type SessionWorkStateWriteItemV1 } from './sessionWorkStateV1.js';
 
 export const SESSION_GOAL_REVISION_CONFLICT = 'goal_revision_conflict' as const;
-export const SESSION_GOAL_CONDITIONS_OPEN = 'goal_conditions_open';
+export const SESSION_GOAL_CONDITIONS_OPEN = 'goal_conditions_open' as const;
 
 export function readSessionWorkStatePrimaryGoalV1(workState: SessionWorkStateV1 | null) {
   return workState ? readSessionWorkStatePrimaryItemV1(workState.items.filter(item => item.kind === 'goal'), workState.primaryItemId) : null;
