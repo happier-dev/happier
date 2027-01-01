@@ -31,7 +31,7 @@ function ConsoleStep(props: Readonly<{ step: string; wholeLine: boolean; linkLab
     // The mark wins wherever it is: a one-line title links only its destination too.
     const marked = splitConsoleStep(props.step);
     const link = (label: string) => (
-        <TextLinkButton presentation="inline" label={label} trailingIcon="arrow-square-out"
+        <TextLinkButton presentation="prose" label={label} trailingIcon="arrow-square-out"
             testID="connected-account-manual:open-console" onPress={props.onOpen} />
     );
     if (marked) return <Text style={styles.stepText}>{marked.before}{link(marked.label)}{marked.after}</Text>;

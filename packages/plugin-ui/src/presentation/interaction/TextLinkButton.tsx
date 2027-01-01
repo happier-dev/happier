@@ -93,9 +93,15 @@ export function HappierTextLinkButton(props: HappierTextLinkButtonProps): ReactN
   return props.note ? <props.Text style={props.note.style}>{`${props.note.text} · `}{action}</props.Text> : action;
 }
 
+/** A glyph in a text stands on the baseline; this centres it on the words. */
+const PROSE_GLYPH = { transform: [{ translateY: 2 }] } as const;
+
 /** A box inside a text is one unbreakable block on every platform, so this link has none: it is text in the text. */
 function ProseLink(props: HappierTextLinkButtonProps): ReactNode {
-  const words = <props.Text style={{ ...props.labelStyle, textDecorationLine: 'underline' }}>{props.label}</props.Text>;
+  const words = <>
+    <props.Text style={{ ...props.labelStyle, textDecorationLine: 'underline' }}>{props.label}</props.Text>
+    {props.trailing ? <>{'\u00a0'}<View style={PROSE_GLYPH}>{props.trailing}</View></> : null}
+  </>;
   if (Platform.OS !== 'web') return (
     <HappierText testID={props.testID} nativeID={props.nativeID} accessibilityRole="link"
       accessibilityLabel={props.accessibilityLabel ?? props.label}
@@ -114,7 +120,8 @@ function ProseLink(props: HappierTextLinkButtonProps): ReactNode {
       // Its neighbours are the sentence's own lines, so the hit area stays on the words.
       hitReach={{ left: 0, right: 0, top: 0, bottom: 0 }}
       style={(state) => ({
-        display: 'inline',
+        // The web's own value: React Native's style type doesn't know it, React Native Web lays it out.
+        display: 'inline' as never,
         borderRadius: 4,
         opacity: state.disabled ? 0.4 : state.pressed ? HAPPIER_PRESS_FEEDBACK_V1.opacity : 1,
         ...happierFocusRingStyle({ visible: state.focused, color: props.focusColor }),

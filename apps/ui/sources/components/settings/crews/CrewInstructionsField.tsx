@@ -23,7 +23,7 @@ export function CrewRoleInstructions({ testID, roleName, instructions, onOpenRol
     const [before, after] = t('crews.instructionsFrom', { name: NAME_PLACE }).split(NAME_PLACE);
     return <View style={styles.role}>
         <Text variant="label">{before}{onOpenRole
-            ? <TextLinkButton testID={`${testID}.role`} presentation="inline" label={roleName} onPress={onOpenRole} />
+            ? <TextLinkButton testID={`${testID}.role`} presentation="prose" label={roleName} onPress={onOpenRole} />
             : roleName}{after}</Text>
         <View style={styles.quote}>
             <Text variant="reading" numberOfLines={open ? undefined : 4}>{instructions}</Text>

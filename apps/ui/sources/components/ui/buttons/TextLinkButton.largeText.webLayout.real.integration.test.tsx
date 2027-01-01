@@ -16,6 +16,7 @@ vi.mock('react-native-unistyles', async () => {
   const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
   return createUnistylesMock();
 });
+vi.unmock('@/components/ui/icons/Icon');
 // The in-app text size is device-local storage, outside the link owner.
 vi.mock('@/sync/store/hooks', () => ({ useLocalSetting: () => 1 }));
 
@@ -76,6 +77,26 @@ describe('an inline text link, as a browser lays it out', () => {
     expect(text.height).toBeGreaterThan(happierPageTextMetrics('rowDescription').lineHeight);
     expect(link.receivesPointer).toBe(true);
     expect(layout.rect('note').top).toBeGreaterThanOrEqual(link.bottom - 0.5);
+  });
+  it('starts on the line of its sentence and wraps with it, its glyph after the last word', async () => {
+    const { ConnectedAccountGuide } = await import('@/components/settings/connectedServices/account/ConnectedAccountGuide');
+    const label = 'Northern Research account access token settings';
+    host = document.createElement('div');
+    document.body.appendChild(host);
+    root = createRoot(host);
+    await act(async () => {
+      root!.render(<View style={{ width: 300 }}>
+        <ConnectedAccountGuide guide={{ consoleUrl: 'https://tokens.example', steps: [`Create a token in your [${label}].`, 'Paste it here.'] }} />
+      </View>);
+    });
+    const words = 'Create a token in your .';
+    const layout = await measureWebLayout(host, { viewport: { width: 390, height: 300 }, texts: [words, label] });
+    const sentence = layout.textRects(words)[0]!;
+    const link = layout.textRects(label)[0]!;
+    expect(link.top, 'the first words stay on the sentence\u2019s line').toBeLessThan(sentence.top + 10);
+    expect(link.height).toBeGreaterThan(happierPageTextMetrics('rowDescription').lineHeight);
+    expect(host.querySelector('[data-testid="connected-account-manual:open-console"] svg'),
+      'the way out of the app is still marked').not.toBeNull();
   });
   it('is exactly one row-description line at the default text size', async () => {
     const layout = await measureWebLayout(await renderLinkAboveText(), {

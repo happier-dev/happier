@@ -36,8 +36,8 @@ function TextLinkButtonText(props: React.ComponentProps<HappierTextLinkButtonPro
 export const TextLinkButton = React.memo(function TextLinkButton(
   props: Readonly<{
     label: string;
-    /** A regular, permanently underlined link in the surrounding sentence's ink. */
-    presentation?: 'standalone' | 'inline';
+    /** A regular, permanently underlined link in the surrounding sentence's ink; `prose` breaks across lines with its words. */
+    presentation?: 'standalone' | 'inline' | 'prose';
     /** An inline link that is the sentence's subject (a title): semibold, over a faint underline. */
     emphasis?: 'semiBold';
     onPress: () => unknown;
@@ -87,7 +87,7 @@ export const TextLinkButton = React.memo(function TextLinkButton(
       minimumTargetSize={HAPPIER_POINTER_MINIMUM_INTERACTIVE_TARGET_SIZE}
       Text={TextLinkButtonText}
       labelStyle={{
-        ...Typography.default(emphasis ?? (props.presentation === 'inline' || props.size === 'body' ? 'regular' : 'semiBold')),
+        ...Typography.default(emphasis ?? (props.presentation === 'inline' || props.presentation === 'prose' || props.size === 'body' ? 'regular' : 'semiBold')),
         ...(emphasis ? { textDecorationColor: theme.colors.border.strong } : null),
         ...(props.size === 'meta' || props.size === 'label' ? resolveStepMetrics(props.size) : happierPageTextMetrics('rowDescription')),
         color: ink,
