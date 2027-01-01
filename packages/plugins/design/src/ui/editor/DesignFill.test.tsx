@@ -364,14 +364,22 @@ describe('Design Fill', () => {
     expect(kit.applied).toEqual([expect.objectContaining({ rows: manualRows })]);
   });
 
-  it.each([false, true])('Bulk: submits the pending file without typing (added row: %s)', async addRow => {
-    const kit = await mountKit();
+  it.each(['untouched', 'studio', 'touch'] as const)('Bulk (%s): shows and submits the completed file without typing', async surface => {
+    const kit = await mountKit(surface === 'touch' ? 'touch' : 'studio');
     await kit.press('Fill');
     await kit.press('Bulk');
     const pending = await chooseBulkFile(kit, 'pending.csv');
-    if (addRow) await kit.press('Add row');
+    const cell = () => kit.host.querySelector<HTMLInputElement>('input[aria-label="Row 1 headline"]');
+    if (surface !== 'untouched') {
+      await kit.press('Add row');
+      await kit.press(surface === 'touch' ? 'Select row 1' : 'Row 1 headline');
+      expect(cell()?.value).toBe('');
+    }
     await act(async () => pending.resolve(csvRows));
 
+    await kit.press(surface === 'touch' ? 'Select row 1' : 'Row 1 headline');
+    expect(cell()?.value).toBe('Spring');
+    expect(kit.host.textContent).toContain('Summer');
     await kit.press('Create 2 slides');
     expect(kit.applied).toEqual([expect.objectContaining({ rows: importedRows })]);
   });
@@ -911,9 +919,15 @@ describe('Design Fill', () => {
     expect(kit.host.textContent).toContain('Upload expired.');
     expect(kit.host.textContent).toContain('Row 4');
     expect(kit.host.querySelector('[role=alert]')?.textContent).toBe('Row 3 · Headline: Fill in this field.');
+    const pendingRetryFile = await chooseBulkFile(kit, 'retry-replacement.csv');
     await kit.press('Retry 1 failed row');
+    await act(async () => pendingRetryFile.resolve('headline\nReplacement during retry'));
+
     expect(attempts).toEqual(['Saved', 'Refused', 'Unconfirmed']);
     expect(kit.host.textContent).toContain('Approval was withdrawn.');
+    expect(kit.host.textContent).toContain('1 design created');
+    const resultCell = chrome === 'touch' ? 'Select row 2' : 'Row 2 headline';
+    expect(kit.host.querySelector(`[aria-label="${resultCell}"]`)?.textContent).toContain('Refused');
     await kit.press('Retry 1 failed row');
     expect(attempts).toEqual(['Saved', 'Refused', 'Unconfirmed', 'Refused']);
     expect(saved).toEqual(['Saved', 'Unconfirmed', 'Refused']);
