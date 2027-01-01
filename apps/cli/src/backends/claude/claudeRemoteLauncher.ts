@@ -7,6 +7,7 @@ import {
     claudeRemoteDispatch,
     type ClaudeRemoteRunnerKind,
 } from "./remote/claudeRemoteDispatch";
+import type { ClaudeSdkCapabilities } from './remote/claudeRemoteAgentSdk';
 import { ClaudeResumeSessionUnavailableError, resolveClaudeSessionTranscriptPath } from './utils/claudeCheckSession';
 import {
     prepareClaudeUnifiedStartupLifecycle,
@@ -64,6 +65,7 @@ import { readClaudeSdkResultFailureCode } from './remote/resultTurnBoundary';
 import { formatClaudeMessageForInk } from "@/ui/messageFormatterInk";
 import { logger } from "@/ui/logger";
 import { SDKToLogConverter } from "./utils/sdkToLogConverter";
+import { createClaudeSDKMetadataPublisher } from './sdk/metadataPublisher';
 import type { EnhancedMode, PermissionMode } from "./loop";
 import { RawJSONLines } from "@/backends/claude/types";
 import { OutgoingMessageQueue } from "./utils/OutgoingMessageQueue";
@@ -395,6 +397,7 @@ export async function claudeRemoteLauncher(
     session: Session,
     options: Readonly<{
         initialMode?: EnhancedMode;
+        sdkMetadataPublisher?: ReturnType<typeof createClaudeSDKMetadataPublisher>;
         /**
          * Runner termination. Aborting ends the launcher through the same launch abort as a user
          * abort (which stops the Claude child), so its teardown and flush run while the session
@@ -404,6 +407,7 @@ export async function claudeRemoteLauncher(
     }> = {},
 ): Promise<'switch' | 'exit'> {
     logger.debug('[claudeRemoteLauncher] Starting remote launcher');
+    const sdkMetadataPublisher = options.sdkMetadataPublisher ?? createClaudeSDKMetadataPublisher(session.client);
     const turnAssistantPreviewTracker = createTurnAssistantPreviewTracker();
     // Resolve the Claude Unified TUI runtime-control feature gate once per launch. It defaults ON
     // (riding the unified-mode opt-in); the env flag is a kill-switch that restores the legacy
@@ -1886,27 +1890,16 @@ export async function claudeRemoteLauncher(
                             'checkpoint_captured',
                         );
                     },
-                    onCapabilities: (caps: any) => {
-                        if (!caps || typeof caps !== 'object') return;
+                    onCapabilities: (caps: ClaudeSdkCapabilities) => {
                         goalWorkStateSource.applySlashCommands(caps.slashCommands);
-                        updateMetadataBestEffort(
-                            session.client,
-                            (metadata) => {
-                                const modelsMetadata = buildClaudeSessionModelsMetadataFromSupportedModels({
-                                    modelsRaw: caps.models,
-                                    reconcileModels: session.reconcileSessionModels,
-                                    metadata,
-                                });
-                                return {
-                                    ...metadata,
-                                    ...(Array.isArray(caps.slashCommands) ? { slashCommands: caps.slashCommands } : {}),
-                                    ...(Array.isArray(caps.slashCommandDetails) ? { slashCommandDetails: caps.slashCommandDetails } : {}),
-                                    ...(modelsMetadata ?? {}),
-                                };
-                            },
-                            '[remote]',
-                            'capabilities_update',
-                        );
+                        sdkMetadataPublisher.publishLive({
+                            ...(caps.slashCommands ? { slashCommands: caps.slashCommands } : {}),
+                            ...(caps.slashCommandDetails ? { slashCommandDetails: caps.slashCommandDetails } : {}),
+                        }, (metadata) => buildClaudeSessionModelsMetadataFromSupportedModels({
+                            modelsRaw: caps.models,
+                            reconcileModels: session.reconcileSessionModels,
+                            metadata,
+                        }));
                     },
                     onThinkingChange: session.onThinkingChange,
                     onProviderTurnFailed: session.failCurrentTaskTurn,
