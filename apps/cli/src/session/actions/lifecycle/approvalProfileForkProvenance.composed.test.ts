@@ -1,3 +1,4 @@
+import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import axios from 'axios';
 import { installationRecipientAnswerFixture, installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
@@ -162,7 +163,7 @@ describe('approval profile provenance through Session lifecycle Actions', () => 
       const url = String(value);
       if (url.endsWith('/v1/features') || url.endsWith('/v1/features/authenticated')) return Response.json({ features: {}, capabilities: {
         encryption: { storagePolicy: 'optional', allowAccountOptOut: true, defaultAccountMode: mode },
-        serverIdentity: { serverIdentityId: 'srv_fixture' },
+        ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: 'srv_fixture' },
       } });
       if (new URL(url).pathname === '/v1/account/profile') return Response.json({ id: 'fixture-account' });
       if (url.endsWith(AUTOMATION_ACTION_INDEX_HTTP_PATH_V1)) return Response.json(ActionAutomationIndexV1Schema.parse({ v: 1, rows: [] }));

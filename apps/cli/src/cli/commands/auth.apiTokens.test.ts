@@ -1,3 +1,4 @@
+import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
 import { randomBytes } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fastify from 'fastify';
@@ -73,7 +74,7 @@ function offerFeatureDescriptor(homeId: string): void {
     const [input] = args;
     const url = input instanceof Request ? input.url : String(input);
     if (url.endsWith('/v1/features') || url.endsWith('/v1/features/authenticated')) {
-      return Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: homeId } } });
+      return Response.json({ features: {}, capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: homeId } } });
     }
     return await nativeFetch(...args);
   });
@@ -184,7 +185,7 @@ describe('trusted auth api-tokens commands', () => {
     vi.stubGlobal('fetch', async (url: string | URL | Request) => {
       const href = url instanceof Request ? url.url : String(url);
       if (href.endsWith('/v1/features')) {
-        return Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_cli_token_home' } } });
+        return Response.json({ features: {}, capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: 'srv_cli_token_home' } } });
       }
       throw new Error(`Unexpected fetch ${href}`);
     });
@@ -250,7 +251,7 @@ describe('trusted auth api-tokens commands', () => {
       const [input] = args;
       const url = input instanceof Request ? input.url : String(input);
       if (url.endsWith('/v1/features') || url.endsWith('/v1/features/authenticated')) {
-        return Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_cli_token_home' } } });
+        return Response.json({ features: {}, capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: 'srv_cli_token_home' } } });
       }
       return await nativeFetch(...args);
     });
