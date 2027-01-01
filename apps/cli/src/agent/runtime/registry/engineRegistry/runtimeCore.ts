@@ -1042,13 +1042,10 @@ export async function resolveBackendRuntimeCore(params: Readonly<{
                                             models: publications.services.models,
                                             modes: publications.services.modes,
                                             transformAgentRequest: transformNativeAgentRequest,
+                                            ...(options.scope === 'session_owned'
+                                                ? { attachedRunPermissionMode: options.permissionMode } : {}),
                                             ...(params.resolveNativeAgentAcpHostLaunch
-                                                ? {
-                                                    resolveHostLaunch: params.resolveNativeAgentAcpHostLaunch,
-                                                    ...(options.scope === 'session_owned'
-                                                        ? { attachedRunPermissionMode: options.permissionMode } : {}),
-                                                }
-                                                : {}),
+                                                ? { resolveHostLaunch: params.resolveNativeAgentAcpHostLaunch } : {}),
                                             readOnlyPermissionModeConfigOptionId,
                                             ...(params.nativeAgentAcpRuntimeDefinition
                                                 ? { runtimeDefinition: params.nativeAgentAcpRuntimeDefinition }

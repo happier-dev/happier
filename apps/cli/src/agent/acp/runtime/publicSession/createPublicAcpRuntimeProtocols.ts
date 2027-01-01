@@ -102,7 +102,7 @@ export function createPublicAcpRuntimeProtocols(params: Readonly<{
   ) => Promise<Readonly<Record<string, unknown>>>;
   /** Host-only executable custody for Account-configured ACP. */
   resolveHostLaunch?: PublicAcpHostLaunchResolver;
-  /** Launch permission of a Session-owned configured ACP Run. */
+  /** Launch permission of a Session-owned Run. */
   attachedRunPermissionMode?: PublicAcpComposerDependencies['attachedRunPermissionMode'];
   /** Definition-local behavior admitted by the canonical Account catalog. */
   runtimeDefinition?: AgentAcpRuntimeDefinition;

@@ -3435,8 +3435,12 @@ async function createPublicAcpConversationFromAwaitableAdapter(
         }
         permissionIntent = executionRunPermissionIntentV1(authority.effectiveCallerPermissionMode);
       }
-      if (permissionIntent !== undefined) {
-        const admittedPermissionIntent = readWorkspacePermissionIntent(currentConfiguration, permissionIntent) ?? permissionIntent;
+      const admittedPermissionIntent = permissionIntent === undefined ? undefined
+        : readWorkspacePermissionIntent(currentConfiguration, permissionIntent) ?? permissionIntent;
+      // A bundled Agent can own its policy through launch options or its permission handler.
+      // Its attached conversation applies an ACP mode only for intents it maps to ACP modes.
+      if (admittedPermissionIntent !== undefined && (attachedRunPermissionMode === undefined
+        || dependencies.resolveHostLaunch || permissionMapping?.[admittedPermissionIntent] !== undefined)) {
         const apply = async (): Promise<AgentSessionConfigurationResult> => {
           const currentPermissionIntent = readWorkspacePermissionIntent(currentConfiguration) ?? 'default';
           const launchPermissionIntent = readWorkspacePermissionIntent(request.configuration) ?? 'default';

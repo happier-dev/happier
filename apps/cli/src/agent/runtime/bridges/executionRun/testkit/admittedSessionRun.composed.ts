@@ -203,6 +203,7 @@ type AdmittedSessionRunOptions = Readonly<{
   observeUsagePost?: (authorization: string | undefined, body: unknown) => void;
   observeSessionUsageEmit?: (body: unknown) => void;
   runtimePluginIds?: readonly string[];
+  runtimeConnectedAccounts?: import('@/plugins/runtime/invocation/services/connectedAccounts').StablePluginConnectedAccountsOwner;
   parentCapabilitySelection?: import('@happier-dev/protocol').SessionCapabilitySelectionV1;
   parentMetadata?: Partial<import('@/api/types').Metadata>;
   parentProject?: Readonly<{
@@ -1193,6 +1194,7 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
     controller: pluginReloadController,
     runtimeOptions: {
       ...(options?.runtimePluginIds ? { pluginIds: [plugin.manifest.id, ...options.runtimePluginIds] } : {}),
+      ...(options?.runtimeConnectedAccounts ? { connectedAccounts: options.runtimeConnectedAccounts } : {}),
       ...(options?.machineRunAgentIsolation ? { agentIsolation: options.machineRunAgentIsolation(attribution) } : {}),
     },
     plugins: [{
