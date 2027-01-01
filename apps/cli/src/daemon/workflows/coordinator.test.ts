@@ -12,7 +12,7 @@ import {
   createActionExecutor, createWorkflowDefinitionActions, type WorkflowDefinitionArtifactOperations,
 } from '@happier-dev/protocol/actions';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
-import { InternalTaskReadInputSchema, InternalTaskTransitionInputSchema, InternalTaskSnapshotSchema } from '@happier-dev/protocol/actions/internalTaskActions';
+import { InternalTaskReadInputSchema, InternalTaskReadOutputSchema, InternalTaskTransitionInputSchema, InternalTaskSnapshotSchema } from '@happier-dev/protocol/actions/internalTaskActions';
 import { WORK_A_LABELLED_QUEUE_EXAMPLE_V1, LABELLED_TASK_EVENT_SEED_V1 } from '@happier-dev/protocol/workflows/builtins/taskWorkExamples';
 import { ActionDefinitionV1Schema } from '@happier-dev/protocol/actions/actionDefinitionV1';
 import { createCommittedContributedActionSchemaReader, projectDaemonContributedActionDefinition } from '@/plugins/runtime/invocation/actions/createCommittedContributedActionDeps';
@@ -1329,7 +1329,7 @@ describe('workflow coordinator', () => {
     expect(executions).toEqual(['first']);
   });
 
-  it.each(['acquire-failure', 'work-failure', 'cancel-after-claim', 'builder-declines', 'release-failure'] as const)(
+  it.each(['acquire-failure', 'work-failure', 'cancel-after-claim', 'builder-declines', 'release-failure', 'task-gone'] as const)(
     'settles the labelled Task queue claim after %s', async scenario => {
       const store = createInMemoryWorkflowCoordinatorStore();
       const runId = `real-task-cleanup-${scenario}`;
@@ -1339,11 +1339,14 @@ describe('workflow coordinator', () => {
         defaults: { ...WORK_A_LABELLED_QUEUE_EXAMPLE_V1.defaults, agentTarget } };
       const transitions: { input: ReturnType<typeof InternalTaskTransitionInputSchema.parse>; claimant: unknown }[] = [];
       const scope = { serverId: 'home', accountId: 'owner' };
+      const address = { taskId: 'task-1', ownerAccountId: 'owner' };
+      const executedSteps: string[] = [];
       const snapshot = (version: number, state: 'unstarted' | 'started') => InternalTaskSnapshotSchema.parse({
         id: 'task-1', title: 'The labelled Task', done: false, createdAt: 1, updatedAt: 1, version, state,
       });
       const coordinator = createWorkflowCoordinator({ store, resolveWorkspace,
         executeStep: async ({ step: current, onSessionReady }) => {
+          executedSteps.push(current.id);
           if (current.id === 'acquire-work-session') {
             if (scenario === 'acquire-failure') return { kind: 'failed', code: 'acquire_failed' };
             if (!onSessionReady) throw new Error('Expected the acquired Session producer');
@@ -1361,8 +1364,16 @@ describe('workflow coordinator', () => {
             // Action executor, reference resolver and coordinator beneath it.
             internalTaskAction: async ({ actionId, input, claimant }) => {
               if (actionId === 'tasks.internal.read') {
-                expect(InternalTaskReadInputSchema.parse(input)).toEqual({ taskId: 'task-1', ownerAccountId: 'owner' });
-                return { status: 'applied', scope, todo: snapshot(17, 'unstarted') };
+                expect(InternalTaskReadInputSchema.parse(input)).toEqual({ ...address, start: {} });
+                // The start read precedes the claim. Settlement uses the take result.
+                expect(transitions).toEqual([]);
+                if (scenario === 'task-gone') {
+                  return InternalTaskReadOutputSchema.parse({ status: 'refused', reason: 'task_not_found' });
+                }
+                const todo = snapshot(17, 'unstarted');
+                return InternalTaskReadOutputSchema.parse({ status: 'applied', scope, todo,
+                  start: { task: address, scope, version: todo.version, base: { source: 'project' } },
+                });
               }
               if (actionId !== 'tasks.internal.transition') throw new Error(`Unexpected Task Action: ${actionId}`);
               const parsed = InternalTaskTransitionInputSchema.parse(input);
@@ -1399,7 +1410,10 @@ describe('workflow coordinator', () => {
         await expect(coordinator.run({ ...run, cancelCleanup: true })).resolves.toEqual({ state: 'cancelled' });
       } else {
         const outcome = await coordinator.run(run);
-        if (scenario === 'builder-declines') {
+        if (scenario === 'task-gone') {
+          expect(outcome).toEqual({ state: 'failed', reason: 'task_not_found' });
+          expect(executedSteps).toEqual([]);
+        } else if (scenario === 'builder-declines') {
           expect(transitions.at(-1)?.input.claim).toEqual({ kind: 'release' });
           expect(outcome).toMatchObject({ state: 'skipped', skippedReason: 'no_work' });
         } else if (scenario === 'release-failure') {
@@ -1409,7 +1423,7 @@ describe('workflow coordinator', () => {
             reason: scenario === 'acquire-failure' ? 'acquire_failed' : 'work_failed' });
         }
       }
-      expect(transitions).toEqual(scenario === 'acquire-failure' ? [] : [
+      expect(transitions).toEqual(scenario === 'acquire-failure' || scenario === 'task-gone' ? [] : [
         { input: { taskId: 'task-1', ownerAccountId: 'owner', expectedVersion: 17, state: 'started', claim: { kind: 'take' } },
           claimant: { sessionId: 'task-worker-session', runId } },
         { input: { taskId: 'task-1', ownerAccountId: 'owner', expectedVersion: 18, state: 'unstarted', claim: { kind: 'release' } },
