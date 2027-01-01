@@ -18,7 +18,7 @@ import { artifactReadResponse } from '@/testkit/http/artifactHome';
 import { readCarrierMutation } from '@/api/artifacts/accountArtifactStore.testkit';
 import { createSocketTransportAdapter } from '@happier-dev/sync-client';
 import { createApiSessionSocketStub, createSealedRpcSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
-import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { SessionPendingMessageComposerAdmissionPrepareRequestV1Schema } from '@happier-dev/protocol/sessions/userMessageRpc';
 import { createTargetComposerAttachmentRegistry } from '@/plugins/runtime/lifecycle/contributions/targetComposerAttachments';
 import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
@@ -106,7 +106,15 @@ describe('CLI host Message admission', () => {
     expect(acceptedUnder).toMatchObject({ authorityCeiling: 'account_automation' });
   });
 
-  it.each(['own', 'other'] as const)('wakes a stopped Session for a plugin message with an attachment only for %s Account', async requester => {
+  it.each([
+    { name: 'idle stopped', requester: 'own', pressed: true, stopped: false, archived: false },
+    { name: 'stopped by the person', requester: 'own', pressed: true, stopped: true, archived: false },
+    { name: 'archived', requester: 'own', pressed: true, stopped: false, archived: true },
+    { name: 'stopped without a press', requester: 'own', pressed: false, stopped: true, archived: false },
+    { name: 'different requester', requester: 'other', pressed: true, stopped: true, archived: false },
+    { name: 'idle stopped after an ordinary plugin Action', requester: 'own', pressed: false, stopped: false, archived: false },
+    { name: 'stopped with its Machine removed', requester: 'own', pressed: true, stopped: true, archived: false, missingMachine: true },
+  ])('delivers a plugin handoff with an attachment to a Session that is $name', async ({ requester, pressed, stopped, archived, missingMachine }) => {
     const sessionId = 'cmv3attachmentwakeaaaaaaa';
     const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
     const accountId = requester === 'own' ? 'owner' : 'guest';
@@ -117,19 +125,50 @@ describe('CLI host Message admission', () => {
       serverIdentityId: 'home', machineId: 'machine-1', custodianAccountId: 'owner', installationId: 'installation-1',
       actionId: 'action.invoke', requestId: 'press-1', target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1({
         v: 1, requestId: 'press-1', target, input: {} }), accountEncryptionMode: 'plain' } });
+    const starts: unknown[] = [];
+    const actionCaller = { kind: 'plugin', pluginId: 'acme.plugin', contributionLocalId: 'send' } as const;
     http.get.mockImplementation(async (url: string) => {
+      if (url.endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
       if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
       if (url.endsWith('/pending')) return { status: 200, data: { pending: [] } };
       if (url.includes('/messages/by-local-id/')) throw Object.assign(new Error('Missing input'), {
         isAxiosError: true, response: { status: 404, data: { error: 'Message not found' } },
       });
       if (url.endsWith(`/v2/sessions/${sessionId}`)) return { status: 200, data: { session: createSessionRecordFixture({
-        id: sessionId, active: false, encryptionMode: 'plain', machineId: 'machine-1',
-        metadata: JSON.stringify({ machineId: 'machine-1', path: '/work', flavor: 'claude' }),
+        id: sessionId, active: starts.length > 0, encryptionMode: 'plain', machineId: 'machine-1',
+        ...(archived ? { archivedAt: 12 } : {}),
+        metadata: JSON.stringify({ machineId: 'machine-1', path: '/work', flavor: 'claude',
+          ...(stopped ? { sessionExplicitStopV1: { v: 1, cause: 'explicit_stop', requestId: 'prior-stop', requestedAtMs: 1 } } : {}),
+        }),
       }) } };
+      if (url.endsWith('/v1/machines/machine-1')) {
+        if (missingMachine) return { status: 404, data: {} };
+        return { status: 200, data: {
+          machine: { ...ExternalActionMachineBootstrapV1Schema.parse({ id: 'machine-1', kind: 'persistent',
+            active: true, managedMachineRef: null, dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
+            revokedAt: null, replacedByMachineId: null }), presenceProtocolVersion: 1 },
+        } };
+      }
       throw new Error(`Unexpected attachment HTTP read: ${url}`);
     });
-    const started: unknown[] = [];
+    sockets.connect.mockImplementation((options: { authorityCeiling?: 'account_automation' }) => {
+      const socket = createSealedRpcSocketStub(null, ({ method, params }) => {
+        if (method === `machine-1:${RPC_METHODS.SPAWN_HAPPY_SESSION}`) {
+          expect(options.authorityCeiling).toBe('account_automation');
+          starts.push(params);
+          return { type: 'success', sessionId };
+        }
+        if (method.endsWith(SESSION_RPC_METHODS.SESSION_PENDING_MESSAGE_COMPOSER_ADMISSION_PREPARE_V1)) {
+          expect(starts).toHaveLength(1);
+          const input = SessionPendingMessageComposerAdmissionPrepareRequestV1Schema.parse(params);
+          return { ok: true, text: input.text, structuredInput: input.structuredInput, stagedMediaHandles: [] };
+        }
+        if (method.endsWith(SESSION_RPC_METHODS.SESSION_PENDING_MESSAGE_COMPOSER_ADMISSION_ACCEPTED_V1)) return { ok: true };
+        throw new Error(`Unexpected attachment RPC: ${method}`);
+      });
+      return { socket, transport: createSocketTransportAdapter(socket) };
+    });
+    let pendingInput: unknown;
     const deps = createCliActionDeps({
       token, credentials: { token, encryption: null }, sessionId, mode: 'plain', ctx: null,
       serverIdentityId: 'home', externalActionMachineRequestPrivateKey: new Uint8Array(64),
@@ -141,20 +180,34 @@ describe('CLI host Message admission', () => {
         resolveOccurrenceLifecycle: () => ({ isCurrent: () => true, retirementSignal: new AbortController().signal }),
         createInvocationContext: () => { throw new Error('The receiving Session prepares the attachment'); },
       }),
-      machineActionDirectTargetTransport: { machineId: 'machine-1', invoke: async (_method, request) => {
-        started.push(request);
-        return { type: 'success', sessionId };
-      } },
-      machineAdmissionTransport: async request => ({ status: 'accepted', localId: request.localId }),
+      machineAdmissionTransport: async request => {
+        pendingInput = request;
+        return { status: 'accepted', localId: request.localId };
+      },
     });
-    await deps.sessionSendMessage({
+    const delivery = await deps.sessionSendMessage({
       sessionId, message: 'Build this', callerSurface: 'plugin', idempotencyKey: 'message-wake',
-      actionCaller: { kind: 'plugin', pluginId: 'acme.plugin', contributionLocalId: 'send' },
+      actionCaller,
       requestedAction: { v: 1, kind: 'enqueue' },
-      context: { surface: 'plugin', authority: 'present_user', externalActionTarget: target, externalActionExecutionAuthorization: root },
+      context: { surface: 'plugin', authority: 'account_automation', actionCaller,
+        externalActionTarget: target, externalActionExecutionAuthorization: root,
+        ...(pressed ? { presentUserSessionSend: sessionId, mountedHostedUiEffect: true } : {}) },
       attachments: [{ attachmentLocalId: 'entry', value: { key: 'entry-1', value: 'Notes', presentation: { label: 'Notes' } } }],
     });
-    expect(started).toHaveLength(requester === 'own' ? 1 : 0);
+    if (archived || requester === 'other' || stopped && !pressed || missingMachine) {
+      expect(delivery).toMatchObject({ status: 'rejected' });
+      expect(starts).toEqual([]);
+      expect(pendingInput).toBeUndefined();
+      return;
+    }
+    expect(delivery, JSON.stringify({ delivery, starts: starts.length })).toMatchObject({ status: 'accepted' });
+    expect(starts).toHaveLength(1);
+    expect(starts[0]).toMatchObject({ type: 'resume-session', sessionId,
+      ...(pressed ? { executionAuthorization: { provenance: 'user_request' } } : {}),
+    });
+    expect(pendingInput).toMatchObject({ sessionId, targetMachineId: 'machine-1',
+      content: { t: 'plain', v: { content: { type: 'text', text: 'Build this' } } },
+    });
   });
 
   it.each([false, true])('admits Workflow Message input with its retained source authority (mediated=%s)', async mediated => {

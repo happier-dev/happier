@@ -338,8 +338,11 @@ export function createCliSessionActionTransport(
       ? authorization.requestedAt : undefined;
     const automaticWake = input.effectActionId === 'session.user_action.answer' || input.effectActionId === 'session.message.send'
       || input.effectActionId === SESSION_ROLLBACK_ACTION_ID_V1;
-    // Answer, message and rewind may wake their lost host. Explicit Resume owns clearing Stop.
-    const executionAuthority = automaticWake ? 'account_automation' as const : input.executionAuthority ?? input.context?.authority;
+    // Attachment preparation wakes before the confirmed Send can enter Pending.
+    const pressedMessageWake = input.effectActionId === 'session.message.send'
+      && input.context?.presentUserSessionSend === input.transport.sessionId;
+    const executionAuthority = pressedMessageWake ? 'present_user' : automaticWake ? 'account_automation'
+      : input.executionAuthority ?? input.context?.authority;
     const author = { ...(executionAuthority ? { executionAuthority } : {}),
       ...(!automaticWake && input.context ? { actionContext: input.context } : {}) };
     const localPersonStopAt = input.transport.heldSessionPersonStoppedAt;
