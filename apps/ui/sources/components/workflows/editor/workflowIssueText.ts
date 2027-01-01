@@ -85,6 +85,8 @@ export function formatWorkflowIssueText(
                 : t('workflows.issue.fieldInvalid', { field: label });
         }
     }
+    const goneInput = draft !== undefined && issue.code === 'missing_reference' ? readGoneInput(draft, issue.path) : null;
+    if (goneInput !== null) return t('workflows.issue.inputGone', { input: goneInput });
     const gone = draft !== undefined && issue.code === 'missing_reference' ? readGoneResultField(draft, issue.path) : null;
     if (gone !== null) return t('workflows.issue.fieldGone', gone);
     if (draft !== undefined && (issue.code === 'invalid_reference_scope' || issue.code === 'missing_reference')) {
@@ -120,18 +122,28 @@ function readActionFieldTitle(draft: WorkflowEditorDraft | undefined, issue: Par
     return title === undefined ? undefined : localizeBuiltinInputFieldTitle(title);
 }
 
+function readDraftReference(draft: WorkflowEditorDraft, path: string) {
+    let value: unknown = draft;
+    for (const segment of path.split('/').slice(1)) {
+        value = Object(value)[segment.replace(/~1/gu, '/').replace(/~0/gu, '~')];
+    }
+    return WorkflowValueReferenceSchema.safeParse(value).data;
+}
+
+/** The workflow input a value still reads after its declaration was removed: the issue's path ends at its name. */
+function readGoneInput(draft: WorkflowEditorDraft, path: string): string | null {
+    const reference = path.endsWith('/name') ? readDraftReference(draft, path.slice(0, -'/name'.length)) : undefined;
+    return reference?.kind === 'input' ? formatWorkflowFieldLabel(reference.name) : null;
+}
+
 /** The field a value reads from a step that still exists but no longer returns it: the issue's path ends at that field. */
 function readGoneResultField(draft: WorkflowEditorDraft, path: string): Readonly<{ field: string; step: string }> | null {
     const [, at, index] = /^(.*)\/path\/(\d+)$/u.exec(path) ?? [];
     if (at === undefined || index === undefined) return null;
-    let value: unknown = draft;
-    for (const segment of at.split('/').slice(1)) {
-        value = Object(value)[segment.replace(/~1/gu, '/').replace(/~0/gu, '~')];
-    }
-    const reference = WorkflowValueReferenceSchema.safeParse(value);
-    if (!reference.success || reference.data.kind !== 'result') return null;
-    const source = findWorkflowBlock(draft, reference.data.producer.blockId);
-    const field = reference.data.path[Number(index)];
+    const reference = readDraftReference(draft, at);
+    if (reference?.kind !== 'result') return null;
+    const source = findWorkflowBlock(draft, reference.producer.blockId);
+    const field = reference.path[Number(index)];
     return source === null || field === undefined ? null
         : { field: formatWorkflowFieldLabel(String(field)), step: workflowBlockCardName(source) };
 }

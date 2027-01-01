@@ -212,6 +212,18 @@ describe('Action text field seam', () => {
       .toBe(t('workflows.issue.fieldGone', { field: 'Score', step: 'Analysis' }));
   });
 
+  it('names the removed workflow input a value still reads', () => {
+    const action: WorkflowActionLeafV1 = {
+      kind: 'action',
+      id: 'notify',
+      actionId: 'notifications.notify_me',
+      input: { message: { kind: 'input', name: 'childText' } },
+    };
+    const draft = createWorkflowEditorDraft({ draftId: 'gone-input', blocks: [action] });
+    const [issue] = workflowIssuesForBlock(validateWorkflowEditorDraft(draft), action.id, draft);
+    expect(formatWorkflowIssueText(issue!, draft)).toBe(t('workflows.issue.inputGone', { input: 'Child Text' }));
+  });
+
   it("says a value is missing without naming the condition's place as a field", () => {
     const plain = formatWorkflowIssueText({ code: 'missing_required_input', path: '' });
     for (const place of ['when', 'onlyWhen', 'repetition/stopWhen']) {

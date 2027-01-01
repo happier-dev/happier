@@ -10676,6 +10676,8 @@ describe('WorkflowEditorHostScreen Debug in editor (Plan D UD4)', () => {
         expect(screen.findByTestId('workflow-editor-step-io-output-pane')).toBeNull();
         expect(screen.getTextContent()).toContain('workflows.run.failedStepOnlySentence');
         expect(screen.getTextContent()).not.toContain('workflows.run.debugRun.failedAt');
+        // This saved version has no step that calls the child any more.
+        expect(screen.getTextContent()).toContain('workflows.editor.removedBlock');
         await screen.pressByTestIdAsync('workflow-editor-debug-open-child-attempt');
         const serverId = getStorage().getState().profileScope!.serverId;
         expect(routerSpy.push).toHaveBeenLastCalledWith(createWorkflowInvocationRoute(runId, sourceAttemptId, serverId));

@@ -196,7 +196,7 @@ import { isSideChatOpenPresented } from '@/components/sessions/sideChat/sideChat
 import { useDetailsPaneAvailable } from '@/components/appShell/panes/details/detailsPaneAvailability';
 import { useWorkflowAgentRevision } from '../authoring/useWorkflowAgentRevision';
 import type { WorkflowTestStepRequest, WorkflowTestStepSource } from '../editor/stepIo/WorkflowStepIoOverlay';
-import { draftForWorkflowTestStep, projectWorkflowTestStepCut, workflowEditorBlockIdForRunOccurrence } from '../editor/stepIo/workflowStepOccurrence';
+import { draftForWorkflowTestStep, projectWorkflowTestStepCut, workflowEditorBlockIdForRunOccurrence, workflowEditorCallingBlockIdForRunOccurrence } from '../editor/stepIo/workflowStepOccurrence';
 import { buildWorkflowAgentAuthoringSeed } from '@/sync/domains/workflows/workflowAgentAuthoringSeed';
 import { glassSurfaceBackgroundColor } from '@/components/ui/glass/glassSurfacePaint';
 import { useMachineListForServer } from '@/sync/domains/state/storage';
@@ -652,6 +652,11 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         : listWorkflowBlockOrdinalsV1(workflowDefinitionInvocationBlocksV1(draft)).get(debugBlockId) ?? null);
     const debugBlockRemoved = useWorkflowEditorSelector(draftStore, draft =>
         debugBlockId !== null && draft !== null && findWorkflowBlock(draft, debugBlockId) === null);
+    const debugCallerId = debugRun === null ? null : workflowEditorCallingBlockIdForRunOccurrence(debugRun.fromOccurrencePath);
+    const debugCallerRemoved = useWorkflowEditorSelector(draftStore, draft =>
+        debugCallerId !== null && draft !== null && findWorkflowBlock(draft, debugCallerId) === null);
+    const debugCaller = !debugCallerRemoved || debugCallerId === null || debugRunSeed === null ? null
+        : findWorkflowBlock(debugRunSeed.sourceStructure.definition, debugCallerId);
     /** The body reads a present draft; between this screen's write and its re-render it keeps the last one. */
     const bodyDraftStore = React.useMemo((): WorkflowEditorDraftStore => {
         let shown: WorkflowEditorDraft | null = null;
@@ -3739,6 +3744,8 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                                     : debugChildSource === undefined
                                         ? t('workflows.run.debugRun.failedAt', { step: debugRunSeed.stepLabel })
                                         : t('workflows.run.failedStepOnlySentence', { step: debugRunSeed.stepLabel }),
+                                    ...(debugCallerRemoved ? [t('workflows.editor.removedBlock',
+                                        { block: debugCaller === null ? debugCallerId ?? '' : workflowBlockReferenceLabel(debugCaller) })] : []),
                                     ...(!debugBlockRemoved && debugReplayEligible && debugRunSeed.testStep === undefined
                                         ? [t('workflows.run.debugRun.reuseNote')] : [])].join(' ')}
                                 // The draft stays as it is; only the Run shown over it goes.

@@ -999,6 +999,94 @@ describe('editor workflow composer', () => {
         }
     });
 
+    it.each(['changed', 'deleted'] as const)('keeps the edits when the repository file was %s before Save', async elsewhere => {
+        const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+        const { storeRepositoryWorkflowTargetSeed } = await import('@/sync/domains/workflows/workflowRepositoryEditorSeed');
+        const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
+        const { WorkflowRepositoryEditorRoute } = await import('./WorkflowRepositoryEditor');
+        const { WorkflowEditorBody } = await import('./WorkflowEditorBody');
+        const { Modal } = await import('@/modal');
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (!lifetime) throw new Error('Expected the active Account');
+        const path = '.happier/workflows/refresh.yaml';
+        const workflow = `repo:${path}`;
+        const project = { machineId: 'repository-machine', directory: '/repository' };
+        const definition = savedAgentDefinition();
+        const document = (id: string) => ({ kind: 'happier.workflow', version: 1, title: 'Refresh', description: 'Kept',
+            definition: { ...definition, blocks: [{ ...definition.blocks[0]!, id }] } });
+        let disk: Readonly<{ digest: string; id: string }> | null = { digest: 'a'.repeat(64), id: 'opened' };
+        const writes: Readonly<{ expectedHash: string | null }>[] = [];
+        const readBoundary = await answerExternalActionAccountForHome(home, appliedHome.serverId, {
+            machineId: project.machineId, tokenEpoch: 0, actionId: 'workflow.definition.get',
+            execute: () => ({ workflow, path, digest: disk!.digest, consent: 'trusted', document: document(disk!.id), yaml: `# ${disk!.id}\n` }),
+            failure: () => disk === null ? { errorCode: 'source_unavailable', error: 'source_unavailable' } : null,
+        });
+        const writeBoundary = await answerExternalActionAccountForHome(home, appliedHome.serverId, {
+            machineId: project.machineId, tokenEpoch: 0, actionId: 'workflow.definition.update',
+            execute: input => {
+                writes.push(input as { expectedHash: string | null });
+                if (writes.length > 1) disk = { digest: 'c'.repeat(64), id: 'edited' };
+                return { workflow, path, digest: 'c'.repeat(64), consent: 'trusted' };
+            },
+            failure: () => writes.length > 1 ? null : { errorCode: 'currentness_conflict', error: 'currentness_conflict',
+                details: { errorCode: elsewhere === 'deleted' ? 'expected_file_missing' : 'hash_mismatch' } },
+        });
+        runBoundaries.set(new URL(appliedHome.serverUrl).origin, { ...readBoundary,
+            async handle(url, init) { return await readBoundary.handle(url, init) ?? writeBoundary.handle(url, init); } });
+        const screen = await renderScreen(<AppPaneProvider>
+            <WorkflowRepositoryEditorRoute seedId={storeRepositoryWorkflowTargetSeed({ workflow, project }, lifetime)} lifetime={lifetime} />
+        </AppPaneProvider>);
+        const confirm = vi.spyOn(Modal, 'confirm');
+        const prefix = 'workflow-repository-editor';
+        try {
+            await waitForHomeGovernance(() => expect(screen.root.findAllByType(WorkflowEditorBody)).toHaveLength(1));
+            const body = () => screen.root.findByType(WorkflowEditorBody);
+            const ids = () => body().props.draftStore.get().blocks.map(block => block.id);
+            const failure = () => screen.root.findAllByType(SurfaceStateCard).find(card => card.props.kind === 'error');
+            const opened = body().props.draftStore.get();
+            await act(async () => body().props.onChange({ ...opened, blocks: [{ ...opened.blocks[0]!, id: 'edited' }] }));
+            disk = elsewhere === 'deleted' ? null : { digest: 'b'.repeat(64), id: 'elsewhere' };
+            await act(async () => { body().props.onSave?.(); });
+            await waitForHomeGovernance(() => expect(failure()).toBeDefined());
+            expect(ids()).toEqual(['edited']);
+            if (elsewhere === 'deleted') {
+                expect(failure()!.props).toMatchObject({ title: 'workflows.destination.repository.fileDeleted',
+                    reason: 'workflows.save.conflictBody', action: undefined });
+                // Nothing is saved any more, so going back to the opened steps leaves Save available.
+                await act(async () => body().props.history?.undo());
+                expect(body().props.saveStatus?.kind).toBe('unsaved');
+                await act(async () => body().props.history?.redo());
+                await waitForHomeGovernance(() => expect(body().props.onSave).toBeDefined());
+                await act(async () => { body().props.onSave?.(); });
+                await waitForHomeGovernance(() => expect(body().props.saveStatus?.kind).toBe('saved'));
+                expect(writes).toMatchObject([{ expectedHash: 'a'.repeat(64) },
+                    { expectedHash: null, title: 'Refresh', description: 'Kept', definition: { blocks: [{ id: 'edited' }] } }]);
+                expect(failure()).toBeUndefined();
+                expect(confirm).not.toHaveBeenCalled();
+                return;
+            }
+            expect(failure()!.props.title).toBe('workflows.save.conflictTitle');
+            await waitForHomeGovernance(() => expect(screen.findByTestId('modal-card-close')).not.toBeNull());
+            await screen.pressByTestIdAsync('modal-card-close');
+            expect(failure()!.props.reason).toBe('workflows.destination.repository.refreshThenUndo');
+            await act(async () => failure()!.props.action!.onPress());
+            await waitForHomeGovernance(() => expect(ids()).toEqual(['elsewhere']));
+            expect(confirm).not.toHaveBeenCalled();
+            expect(body().props.saveStatus?.kind).toBe('saved');
+            expect(failure()).toBeUndefined();
+            // What the line says: Undo brings the edits back, and they can then be saved over that version.
+            await act(async () => body().props.history?.undo());
+            expect(ids()).toEqual(['edited']);
+            expect(body().props.saveStatus?.kind).toBe('unsaved');
+            await act(async () => { body().props.onSave?.(); });
+            await waitForHomeGovernance(() => expect(body().props.saveStatus?.kind).toBe('saved'));
+            expect(writes.map(write => write.expectedHash)).toEqual(['a'.repeat(64), 'b'.repeat(64)]);
+        } finally {
+            confirm.mockRestore();
+            await screen.unmount();
+        }
+    });
+
     it.each([false, true])('compares an edited repository draft with the file on disk (invalid YAML: %s)', async (invalidYaml) => {
         const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
         const { storeRepositoryWorkflowTargetSeed } = await import('@/sync/domains/workflows/workflowRepositoryEditorSeed');
@@ -1704,9 +1792,12 @@ describe('editor workflow composer', () => {
     });
 
     it.each([
-        { name: 'whose step was removed', scope: [], notice: 'debug-removed' },
-        { name: 'for a step inside a child Workflow', scope: [{ kind: 'workflow' as const, blockId: 'child' }], notice: 'debug-child-step' },
-    ])('names the step when Debug opens a repository Workflow $name at 390 px', async ({ scope, notice }) => {
+        { name: 'whose step was removed', scope: [], notice: 'debug-removed', title: 'workflows.editor.removedBlock', reason: undefined },
+        { name: 'for a step inside a child Workflow', scope: [{ kind: 'workflow' as const, blockId: 'analyze' }], notice: 'debug-child-step',
+            title: 'workflows.run.failedStepOnlySentence', reason: undefined },
+        { name: 'whose step that called the child Workflow was removed', scope: [{ kind: 'workflow' as const, blockId: 'child' }], notice: 'debug-removed',
+            title: 'workflows.run.failedStepOnlySentence', reason: 'workflows.editor.removedBlock' },
+    ])('names the step when Debug opens a repository Workflow $name at 390 px', async ({ scope, notice, title, reason }) => {
         viewport.width = 390;
         const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
         const { storeRepositoryWorkflowTargetSeed } = await import('@/sync/domains/workflows/workflowRepositoryEditorSeed');
@@ -1729,6 +1820,9 @@ describe('editor workflow composer', () => {
         </AppPaneProvider>);
         try {
             await waitForHomeGovernance(() => expect(screen.findByTestId(`workflow-repository-editor-${notice}`)).not.toBeNull());
+            const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
+            expect(screen.root.findAllByType(SurfaceStateCard).find(card => card.props.testID === `workflow-repository-editor-${notice}`)?.props)
+                .toMatchObject({ title, ...(reason === undefined ? {} : { reason }) });
             expect(screen.findByTestId('workflow-repository-editor-step-io-close')).toBeNull();
         } finally {
             await screen.unmount();
@@ -2874,10 +2968,21 @@ describe('editor workflow composer', () => {
                     expect(writes).toEqual([{ workflow, expectedHash: originalDigest, yaml: repaired }]);
                     expect(writeFailures).toMatchObject([{ errorCode: 'currentness_conflict', details: { errorCode: 'hash_mismatch' } }]);
                     expect(editor().props.value).toBe(repaired);
-                    expect(screen.root.findAllByType(SurfaceStateCard).some(card => card.props.kind === 'error')).toBe(true);
+                    const failure = () => screen.root.findAllByType(SurfaceStateCard).find(card => card.props.kind === 'error');
+                    expect(failure()?.props.reason).toBe('workflows.save.conflictBody');
                     expect(await readFile(join(rootPath, path), 'utf8')).toBe(external);
                     expect(rows.size).toBe(0);
                     expect(reads).toEqual([{ workflow: controlWorkflow }, { workflow }, { workflow }]);
+                    // Edited YAML has no Undo across Refresh, so Refresh says what is lost and asks.
+                    const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValueOnce(false as never).mockResolvedValueOnce(true as never);
+                    try {
+                        await act(async () => failure()!.props.action!.onPress());
+                        await waitForHomeGovernance(() => expect(confirm).toHaveBeenCalledWith('common.discardChanges', 'common.unsavedChangesWarning',
+                            { confirmText: 'common.discard', cancelText: 'common.keepEditing', destructive: true }));
+                        expect(editor().props.value).toBe(repaired);
+                        await act(async () => failure()!.props.action!.onPress());
+                        await waitForHomeGovernance(() => expect(editor().props.value).toBe(external));
+                    } finally { confirm.mockRestore(); }
                 } finally { modal.mockRestore(); }
                 return;
             }

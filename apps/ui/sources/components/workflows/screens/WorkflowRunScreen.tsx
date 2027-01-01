@@ -135,6 +135,7 @@ import {
     buildWorkflowReviewedRunSeed,
     storeWorkflowReviewedRunSeed,
 } from '@/sync/domains/workflows/workflowReviewedRunSeed';
+import { workflowEditorCallingBlockIdForRunOccurrence } from '../editor/stepIo/workflowStepOccurrence';
 import { storeWorkflowDebugRunSeed } from '@/sync/domains/workflows/workflowDebugRunSeed';
 import { useWorkflowCompletionMoment } from '../run/useWorkflowCompletionMoment';
 import { useWorkflowAnnouncements } from '../accessibility/useWorkflowAnnouncements';
@@ -163,7 +164,7 @@ import type { WorkflowRunReuseChoice, WorkflowRunReuseReview } from '../run/Work
 import { useRefusedRepositoryRunReview } from '../run/useRefusedRepositoryRunReview';
 import { describeScheduledRepositoryRunRefusal, isPullRequestStartedWorkflowRun } from '../presentation/repositoryWorkflowPresentation';
 import { createRepositoryWorkflowEditorRoute } from '@/sync/domains/workflows/workflowRepositoryEditorSeed';
-import { walkWorkflowBlocks } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
+import { findWorkflowBlock, walkWorkflowBlocks } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { WorkflowRunAgentOverrideField, type WorkflowRunAgentChoice } from '../run/WorkflowRunAgentOverrideField';
 import { WorkflowStartRefusal } from '../run/WorkflowStartRefusal';
 import { useOpenExecutionRunDetails } from '@/components/sessions/runs/useOpenExecutionRunDetails';
@@ -2661,9 +2662,14 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
             invocationPath: progress.invocationPath,
         });
         const stepLabel = childContext ? workflowBlockReferenceLabel(childContext.block) : progress.invocationPath.blockId;
-        if (acceptedSource?.kind === 'repo') return createRepositoryWorkflowEditorRoute({
-            project, workflow: acceptedSource.workflow, debugRun: { runId: summary.id, stepLabel, ...occurrence },
-        }, accountLifetime);
+        if (acceptedSource?.kind === 'repo') {
+            const callerId = workflowEditorCallingBlockIdForRunOccurrence(progress.invocationPath);
+            const caller = callerId === null ? null : findWorkflowBlock(visibleDefinition, callerId);
+            return createRepositoryWorkflowEditorRoute({
+                project, workflow: acceptedSource.workflow, debugRun: { runId: summary.id, stepLabel,
+                    ...(caller === null ? {} : { callingStepLabel: workflowBlockReferenceLabel(caller) }), ...occurrence },
+            }, accountLifetime);
+        }
         if (summary.sourceArtifactId === null) return null;
         const prepared = prepareWorkflowRunStartV1({ definition: visibleDefinition, acceptedContext: visibleAcceptedContext });
         return { pathname: '/workflows/[id]', params: {

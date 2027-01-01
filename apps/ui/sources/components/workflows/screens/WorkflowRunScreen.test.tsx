@@ -3233,6 +3233,44 @@ describe('WorkflowRunScreen', () => {
             await screen.unmount();
         }
     });
+    it('names the step that called the child Workflow when Debug opens its repository file', async () => {
+        const run = createWorkflowRunSummaryFixture({ state: 'failed', workflowCustodyState: 'settled', sourceArtifactId: null });
+        const workflowRef = 'repo:.happier/workflows/child.yaml';
+        const definition = createWorkflowDefinitionFixture({ blocks: [{ kind: 'workflow', id: 'child-call', name: 'Ask the child', workflowRef, input: {} }] });
+        const child = createWorkflowDefinitionFixture({ blocks: [{ ...DEFINITION.blocks[0]!, name: 'Child review' }] });
+        const project = { machineId: 'repository-machine', directory: '/repository', workspaceRefId: 'repository-workspace' };
+        const admitted = await materializeWorkflowAcceptedSnapshotV1({
+            definition,
+            admission: { kind: 'user' },
+            ingressContext: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' } } },
+            effects: { resolveTargetAvailability: async () => true,
+                readWorkflowDefinition: async () => ({ definition: child, sourceKey: workflowRef, version: 1 }) },
+            context: { ...ACCEPTED_CONTEXT, machineId: project.machineId,
+                source: { kind: 'repo', workflow: 'repo:.happier/workflows/review.yaml', digest: 'c'.repeat(64) },
+                workspaceTarget: { project: { ...project, checkoutRootPath: '/repository' } },
+                authorization: { principal: { kind: 'host' } } },
+        });
+        if (!admitted.ok) throw new Error(`Nested Run fixture admission failed: ${JSON.stringify(admitted.error)}`);
+        const failed = createWorkflowInvocationIndexFixture({ runId: run.id, lifecycle: 'failed', sequence: '1' });
+        const fromOccurrencePath = { blockId: 'analyze', scope: [{ kind: 'workflow', blockId: 'child-call' }] };
+        const screen = await renderRunScreen({ run, acceptedSnapshot: admitted.snapshot, failedInvocation: failed,
+            failedInvocationDetails: [{ index: failed, parentRevision: run.revision, progress: WorkflowProgressEnvelopeV1Schema.parse({
+                kind: 'happier.workflow-progress.v1', blockKind: 'step', attempt: failed.attempt,
+                logicalInvocationRecordId: failed.id, invocationPath: fromOccurrencePath,
+            }) }] });
+        try {
+            await vi.waitFor(() => expect(readContentProps()?.selectedInvocationId).toBe(failed.id));
+            const debug = requireDefined(readContentProps()?.onDebugInEditor, 'Expected Debug for the failed child step');
+            await act(async () => debug());
+            const route = routerSpy.push.mock.calls.at(-1)?.[0] as { params: { repositoryEditorContextId: string } };
+            const { readRepositoryWorkflowEditorContext } = await import('@/sync/domains/workflows/workflowRepositoryEditorSeed');
+            expect(readRepositoryWorkflowEditorContext(route.params.repositoryEditorContextId, storeState.state.profileScope)).toMatchObject({
+                debugRun: { fromOccurrencePath, stepLabel: 'Child review', callingStepLabel: 'Ask the child' },
+            });
+        } finally {
+            await screen.unmount();
+        }
+    });
     it('opens the exact detached execution inspector rather than an unclaimed destination', async () => {
         const screen = await renderSelectedPermissionRequests();
         await act(async () => { await readContentProps()?.onOpenExecutionRun?.('exec-exact'); });

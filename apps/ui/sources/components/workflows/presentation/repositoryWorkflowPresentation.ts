@@ -77,6 +77,17 @@ export function resolveRepositoryWorkflowProblem(error: unknown, file?: string) 
         message: issue ? formatWorkflowIssueText(issue) : problem.message };
 }
 
+/** Why a Save did not write the file. The edits stay in the editor either way. */
+export function resolveRepositoryWorkflowSaveProblem(error: unknown, path: string, creating: boolean) {
+    const problem: ReturnType<typeof resolveRepositoryWorkflowProblem> & Readonly<{ fileDeleted?: boolean; fileChanged?: boolean }> = resolveRepositoryWorkflowProblem(error);
+    if (problem.code !== 'currentness_conflict') return problem;
+    const message = t('workflows.save.conflictBody');
+    const details = error instanceof WorkflowActionError ? error.rawDetails : undefined;
+    return details && typeof details === 'object' && 'errorCode' in details && details.errorCode === 'expected_file_missing'
+        ? { ...problem, title: t('workflows.destination.repository.fileDeleted', { file: workflowRepositoryFileNameV1(path) }), message, fileDeleted: true }
+        : { ...problem, title: t('workflows.save.conflictTitle'), message, fileChanged: !creating };
+}
+
 /** Why a repository file could not be read; a read that got no usable answer says nothing about the file itself. */
 export function describeRepositoryWorkflowReadFailure(error: unknown, workflow: string, machine: string | null): string {
     const code = error instanceof WorkflowActionError ? error.rawCode : null;

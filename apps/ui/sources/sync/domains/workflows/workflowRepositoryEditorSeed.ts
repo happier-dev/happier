@@ -13,7 +13,8 @@ export type RepositoryEditorSeed = Readonly<{
     newSuite?: Readonly<{ tests: readonly WorkflowSuiteTestReference[] }>;
     /** A test that isn't saved yet: its first Save writes the file that was chosen for it. */
     newTest?: Readonly<{ document: WorkflowDocumentV1; path: string }>;
-    debugRun?: Readonly<{ runId: string; stepLabel?: string }> & WorkflowDebugOccurrence;
+    /** `callingStepLabel` names this file's step that called the child Workflow the occurrence ran in. */
+    debugRun?: Readonly<{ runId: string; stepLabel?: string; callingStepLabel?: string }> & WorkflowDebugOccurrence;
 }>;
 const REPOSITORY_EDITOR_SEED = 'workflow-repository-editor';
 const REPOSITORY_EDITOR_CONTEXT = 'workflow-repository-editor-context';

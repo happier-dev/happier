@@ -35,6 +35,8 @@ export const en = {
         waitingSeveral: ({ files }: { files: string }) => `${files} are waiting for your approval.`,
         approvedNow: "Its files are approved now.",
         fileNotRead: ({ file }: { file: string }) => `${file} couldn’t be read just now.`,
+        fileDeleted: ({ file }: { file: string }) => `${file} was deleted. Save to create it again.`,
+        refreshThenUndo: 'Your edits are still here. Refresh loads the version in the checkout. Use Undo afterward to bring your edits back.',
         pullRequestStart: "GitHub pull request",
         pullRequestSentence: "a GitHub pull request opens or changes",
         pullRequestStartDescription: ({ repository }: { repository: string | null }) => repository === null ? "When one opens or changes" : `When one opens or changes in ${repository}`,

@@ -38,6 +38,11 @@ export function workflowEditorBlockIdForRunOccurrence(path: WorkflowInvocationPa
   return path.scope.some(entry => entry.kind === 'workflow') ? null : path.blockId;
 }
 
+/** The step of this draft that called the child Workflow an occurrence ran in; null for a step of the draft itself. */
+export function workflowEditorCallingBlockIdForRunOccurrence(path: WorkflowInvocationPathV1): string | null {
+  return path.scope.find(entry => entry.kind === 'workflow')?.blockId ?? null;
+}
+
 type WorkflowInvocationScopeEntry = WorkflowInvocationPathV1['scope'][number];
 
 /** The block that owns a list, and the scope entry an invocation inside that list carries for it, if any. */
