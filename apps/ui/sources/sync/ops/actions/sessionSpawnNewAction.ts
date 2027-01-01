@@ -251,7 +251,7 @@ export function executeSessionSpawnNewAction(
     executor?: Parameters<typeof createFrontDoorActionExecute>[0],
 ): Promise<SessionSpawnNewActionResult>;
 export function executeSessionSpawnNewAction(
-    input: StrictSessionSpawnNewInput,
+    input: Omit<StrictSessionSpawnNewInput, 'executionTarget'> & { executionTarget?: SessionSpawnNewInputV2['executionTarget'] },
     context: UiActionExecutorContext,
     executor?: Parameters<typeof createFrontDoorActionExecute>[0],
     observation?: SessionSpawnNewActionObservation,

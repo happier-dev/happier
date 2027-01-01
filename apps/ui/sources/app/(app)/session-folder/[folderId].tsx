@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { projectSessionSectionV1 } from '@happier-dev/protocol/sessions/organization/folders';
+import { projectSessionOrganizationFolderTreeV1 } from '@happier-dev/protocol/sessions/organization/folders';
 
 import { WorkspaceRouteEntry } from '@/components/appShell/workspace/createWorkspaceRouteEntry';
 import { DestinationBodyLoading } from '@/components/appShell/workspace/DestinationBodyLoading';
@@ -67,7 +67,9 @@ function FolderWorkRoute({ serverId, folderId }: Readonly<{ serverId: string; fo
     const router = useRouter();
     const presented = useIsPresented();
     const organization = useSessionOrganizationProjection(serverId);
-    const folder = organization?.foldersById[folderId];
+    const folders = organization?.foldersById;
+    const section = React.useMemo(() => folders ? projectSessionOrganizationFolderTreeV1(Object.values(folders)).get(folderId) : undefined,
+        [folderId, folders]);
     const assignments = organization?.folderAssignmentsBySessionId;
     const sessionIds = React.useMemo(() => Object.entries(assignments ?? {}).flatMap(([sessionId, assignedFolderId]) =>
         assignedFolderId === folderId ? [sessionId] : []), [assignments, folderId]);
@@ -79,7 +81,6 @@ function FolderWorkRoute({ serverId, folderId }: Readonly<{ serverId: string; fo
     if (!sources.operationBinding?.isCurrent() || !organization?.folderAssignmentsComplete) {
         return failed ? <Text>{t('sessionsList.unavailableSection')}</Text> : <DestinationBodyLoading routeServerId={serverId} />;
     }
-    const section = folder && folder.archivedAt === null ? projectSessionSectionV1(folder) : null;
     const display = section && (section.parentId || section.project) ? section.displayState : null;
     if (!display || display.status !== 'available') {
         return <Text>{t('sessionsList.unavailableSection')}</Text>;
@@ -87,7 +88,7 @@ function FolderWorkRoute({ serverId, folderId }: Readonly<{ serverId: string; fo
     return <>
         {/* The page heads itself: on a phone its own head carries the way back. */}
         <Stack.Screen options={{ title: display.value.name, headerShown: false }} />
-        <SessionWorkView key={sources.operationBinding.scope.accountId} folder={{ folderId, name: display.value.name, sources, onOpenSession: openSession }} />
+        <SessionWorkView key={sources.operationBinding.scope.accountId} folder={{ folderId, name: display.value.name, workspace: section?.project, sources, onOpenSession: openSession }} />
     </>;
 }
 

@@ -141,6 +141,7 @@ export type FolderWorkSources = Readonly<{
     kind: 'folder';
     operationBinding?: ServerAccountScopeLifetime;
     projection: WorkProjection;
+    projectMembers: (leadId: string, previous?: WorkProjection) => WorkProjection;
 }>;
 
 const SessionWorkSourcesContext = React.createContext<SessionWorkSources | null>(null);
@@ -532,17 +533,19 @@ export function useFolderWorkSourcesOwner(serverId: string, sessionIds: readonly
         serverId: home.id, reportIds, enabled, effectiveHomeKeys: home.keys, targetsActiveServer: home.active,
         operationBinding, folder: true,
     });
+    const projectMembers = React.useCallback((leadId?: string, previous?: WorkProjection) => projectWork({
+        sessionId: null, serverId: home.id, accountId: enabled ? operationBinding?.accountId : null,
+        reportSessions: leadId ? reportSessions.filter(row => row.sessionId !== leadId) : reportSessions,
+        agentEntries: [], managedRuns: [], workflowHeadlineRuns: [],
+        ownTriggerRunIds: NO_WORK_TRIGGER_RUNS, describeAgentStatus, describeProgress,
+    }, previous), [enabled, home.id, operationBinding, reportSessions]);
     const previous = React.useRef<{ binding: typeof operationBinding; projection: WorkProjection } | null>(null);
     const projection = React.useMemo(() => {
-        const next = projectWork({
-            sessionId: null, serverId: home.id, accountId: enabled ? operationBinding?.accountId : null,
-            reportSessions, agentEntries: [], managedRuns: [], workflowHeadlineRuns: [],
-            ownTriggerRunIds: NO_WORK_TRIGGER_RUNS, describeAgentStatus, describeProgress,
-        }, previous.current?.binding === operationBinding ? previous.current?.projection : undefined);
+        const next = projectMembers(undefined, previous.current?.binding === operationBinding ? previous.current?.projection : undefined);
         previous.current = { binding: operationBinding, projection: next };
         return next;
-    }, [enabled, home.id, operationBinding, reportSessions]);
-    return React.useMemo(() => ({ kind: 'folder', operationBinding, projection }), [operationBinding, projection]);
+    }, [operationBinding, projectMembers]);
+    return React.useMemo(() => ({ kind: 'folder', operationBinding, projection, projectMembers }), [operationBinding, projection, projectMembers]);
 }
 
 /**

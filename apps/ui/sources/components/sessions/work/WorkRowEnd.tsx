@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { useUnistyles } from 'react-native-unistyles';
+import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 
 import { isSessionReminderMenuItemId } from '@/components/reminders/laterMenu/handleSessionReminderMenuSelection';
 import { useLaterMenu } from '@/components/reminders/laterMenu/useLaterMenu';
@@ -25,6 +26,7 @@ export const WriteToLeadContext = React.createContext<(() => void) | null>(null)
 export const SaveWorkAsTasksContext = React.createContext<(() => void) | null>(null);
 
 export const FolderWorkRowActionsContext = React.createContext<Readonly<{
+    leadRefusals?: ReadonlyMap<string, string>;
     leadNames?: ReadonlyMap<string, string>;
     /** One lead has them all: the page's head names it once. */
     oneLead?: boolean;
@@ -37,8 +39,11 @@ export const FolderWorkRowActionsContext = React.createContext<Readonly<{
 /** "Reports to Nora's plan", for a Session of a folder that somebody outside it leads. */
 export function useFolderLeadNote(item: WorkItem | undefined): string | null {
     const folderActions = React.useContext(FolderWorkRowActionsContext);
-    if (!folderActions || folderActions.oneLead || !item?.folderSession || !item.managerSessionId) return null;
-    return t('sessionWork.row.reportsTo', { lead: folderActions.leadNames?.get(item.managerSessionId) ?? t('common.unavailable') });
+    if (!folderActions || !item?.folderSession || item.open.kind !== 'session') return null;
+    const refusal = folderActions.leadRefusals?.get(item.open.sessionId) ?? null;
+    const lead = folderActions.oneLead || !item.managerSessionId ? null
+        : t('sessionWork.row.reportsTo', { lead: folderActions.leadNames?.get(item.managerSessionId) ?? t('common.unavailable') });
+    return joinHappierFacts(lead, refusal) || null;
 }
 
 export type WorkRowAction = DropdownMenuItem & Readonly<{ onSelect: () => void }>;

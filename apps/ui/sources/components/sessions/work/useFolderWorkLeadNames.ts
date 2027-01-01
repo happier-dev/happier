@@ -24,5 +24,5 @@ export function useFolderWorkLeadNames(binding: ServerAccountScopeLifetime | und
     const lead = leadAddresses.find(({ sessionId }) => sessions.every(item => item.managerSessionId === sessionId
         || (item.open.kind === 'session' && item.open.sessionId === sessionId)));
     const leadName = lead ? names.get(lead.sessionId) : undefined;
-    return { leadName, names };
+    return { leadId: leadName ? lead?.sessionId : undefined, leadName, names };
 }

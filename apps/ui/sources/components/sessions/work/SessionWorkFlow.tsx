@@ -20,6 +20,7 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import { useWorkPieceVerbs, type WorkPieceOutcome } from './useWorkPieceVerbs';
 import { WorkFailureCards } from './WorkFailureCards';
+import type { WorkFlowSteps } from './folderWorkSteps';
 import { groupWorkForBoard, indexWorkItems, readPieceWorkers, type WorkBoardEntry } from './workBoardEntries';
 import { isFinishedPiece, readWorkFlow, readWorkFlowReach, type WorkFlow, type WorkFlowPart } from './workFlow';
 import { WorkPieceOutcomeTray } from './WorkPieceOutcomeTray';
@@ -60,6 +61,8 @@ const ROOT = 'all of it';
  */
 export const SessionWorkFlow = React.memo(function SessionWorkFlow(props: Readonly<{
     projection: WorkProjection; onOpenItem: (item: WorkItem) => void; lead?: Lead;
+    /** The boxes are steps everything here passes, not parts of a job: what the head says, and which stay closed at first. */
+    steps?: Omit<WorkFlowSteps, 'projection'>;
     /** Which of the two the cards show: the work, whoever is on it, or both. */ show?: WorkPieceFilter;
 }>) {
     const { projection } = props;
@@ -94,17 +97,17 @@ export const SessionWorkFlow = React.memo(function SessionWorkFlow(props: Readon
             part.pieces.some(({ key }) => flow.before.get(key)?.includes(blocker.piece.key))
             && part.pieces.filter(({ key }) => flow.before.has(key) || flow.behind.has(key)).length > 3).map(({ key }) => key))]);
     }, [flow, parts, wide]);
-    const isOpen = (key: string) => bare || (folds.get(key) ?? openAtFirst.has(key));
+    const isOpen = (key: string) => bare || (folds.get(key) ?? (props.steps ? !props.steps.closed.has(key) : openAtFirst.has(key)));
     const toggle = (key: string) => setFolds(current => new Map(current).set(key, !isOpen(key)));
     // Which piece waits for which other is what Flow draws already.
     const causes = React.useMemo(() => groupPiecesByCause(projection).filter(({ cause }) => cause.repair?.kind !== 'piece'), [projection]);
     const repair = useRepairWorkCause(projection, props.onOpenItem);
-    const picture = { bare, chosen, entryByKey, flow, isOpen, lead: bare ? undefined : props.lead, line, show: props.show ?? 'everything', onPress: press, onToggle: toggle, width };
+    const picture = { bare, chosen, entryByKey, flow, isOpen, lead: bare ? undefined : props.lead, line, show: props.show ?? 'everything', steps: props.steps !== undefined, onPress: press, onToggle: toggle, width };
     return (
         <CoreCollectionScope renderPageScroller={passThroughScroller}>
             <View testID="session-work-flow" onLayout={event => setWidth(Math.round(event.nativeEvent.layout.width))}>
                 {width === 0 ? null : <>
-                    <FlowHead flow={flow} chosen={chosen} projection={projection} wide={wide} onOpen={open} onOpenItem={props.onOpenItem} onShowAll={() => setPressed(null)} />
+                    <FlowHead flow={flow} steps={props.steps} chosen={chosen} projection={projection} wide={wide} onOpen={open} onOpenItem={props.onOpenItem} onShowAll={() => setPressed(null)} />
                     {wide ? <WideFlow {...picture} /> : <NarrowFlow {...picture} projection={projection} onOpen={open} />}
                     {causes.length === 0 ? null : <View style={styles.rest}>
                         <Text variant="label" emphasis="semiBold" accessibilityRole="header">{t('stepIn.flow.rest')}</Text>
@@ -118,7 +121,7 @@ export const SessionWorkFlow = React.memo(function SessionWorkFlow(props: Readon
 
 /** One sentence: what holds up the most, or what the pressed piece waits for and what waits for it. */
 function FlowHead(props: Readonly<{
-    flow: WorkFlow; chosen: WorkPiece | null; projection: WorkProjection; wide: boolean; onOpen: OpenPiece; onOpenItem: (item: WorkItem) => void; onShowAll: () => void;
+    flow: WorkFlow; steps?: Omit<WorkFlowSteps, 'projection'>; chosen: WorkPiece | null; projection: WorkProjection; wide: boolean; onOpen: OpenPiece; onOpenItem: (item: WorkItem) => void; onShowAll: () => void;
 }>) {
     const { chosen, flow, projection } = props;
     const blocker = flow.blocker?.piece ?? null;
@@ -142,6 +145,9 @@ function FlowHead(props: Readonly<{
             <RoundButton testID="session-work-flow-open" size="small" display="secondary" title={t('stepIn.flow.open')} onPress={() => props.onOpen(chosen)} />
             <RoundButton testID="session-work-flow-all" size="small" display="inverted" title={t('stepIn.flow.showAll')} onPress={props.onShowAll} />
         </>;
+    } else if (props.steps) {
+        title = props.steps.title;
+        words = props.steps.words;
     } else if (blocker !== null) {
         const { count, first } = flow.blocker!;
         const [worker] = readPieceWorkers(blocker, itemByKey);
@@ -194,6 +200,7 @@ function BlockerAction(props: Readonly<{ piece: WorkPiece; worked: boolean; proj
 }
 
 type PictureProps = Readonly<{
+    /** The boxes are steps, not parts of a job. */ steps: boolean;
     flow: WorkFlow; entryByKey: ReadonlyMap<string, FlowEntry>; width: number; lead: Lead | undefined; bare: boolean; show: WorkPieceFilter;
     /** The pressed piece, and with it everything before and behind it. */
     chosen: WorkPiece | null; line: ReadonlySet<string> | null;
@@ -291,7 +298,7 @@ function WideFlow(props: PictureProps) {
             {lead ? <Placed name={ROOT} box={boxes.get(ROOT)!} onHeight={measure}><RootBox lead={lead} count={flow.pieceByKey.size} /></Placed> : null}
             {flow.rows.flat().map(part => (
                 <Placed key={part.key} name={part.key} box={boxes.get(part.key)!} onHeight={measure}>
-                    <PartBox part={part} flow={flow} open={isOpen(part.key)} slim={slimmest.get(part.key)!} leaves={first === part.key && strong.length > 0 ? line ? colors.text : colors.secondaryText : undefined} onToggle={() => props.onToggle(part.key)}>
+                    <PartBox step={props.steps} part={part} flow={flow} open={isOpen(part.key)} slim={slimmest.get(part.key)!} leaves={first === part.key && strong.length > 0 ? line ? colors.text : colors.secondaryText : undefined} onToggle={() => props.onToggle(part.key)}>
                         <View style={styles.inside}>
                             <PartPieces part={part} depths={depths} flow={flow} entryByKey={entryByKey} blockerKey={blockerKey} chosenKey={chosen?.key} line={line} show={props.show} onPress={props.onPress} />
                         </View>
@@ -323,16 +330,16 @@ function RootBox(props: Readonly<{ lead: Lead; count: number }>) {
 }
 
 /** One part: closed with how far it is and a small mark for each piece, open around its pieces. */
-function PartBox(props: React.PropsWithChildren<Readonly<{ part: WorkFlowPart; flow: WorkFlow; open: boolean; slim: boolean; onToggle: () => void;
+function PartBox(props: React.PropsWithChildren<Readonly<{ part: WorkFlowPart; flow: WorkFlow; /** A step says how many are at it. */ step: boolean; open: boolean; slim: boolean; onToggle: () => void;
     /** The colour of the line that leaves the first piece for another box. */ leaves?: string | undefined }>>) {
     const { flow, open, part, slim } = props;
     const theme = useWorkTheme();
     const title = part.title ?? t('sessionWork.overview.others');
-    const summary = t('workStatus.items.tally', { done: String(part.pieces.filter(({ group }) => group === 'done').length), total: String(part.pieces.length) });
+    const summary = props.step ? String(part.pieces.length) : t('workStatus.items.tally', { done: String(part.pieces.filter(({ group }) => group === 'done').length), total: String(part.pieces.length) });
     const asking = part.pieces.filter(({ group }) => group === 'needs_you').length;
     const blocker = flow.blocker?.piece;
     const held = blocker === undefined ? 0 : part.pieces.filter(piece => !isFinishedPiece(piece) && flow.before.get(piece.key)?.includes(blocker.key)).length;
-    const said = asking > 0 ? t('sessionWork.map.counts.needsYou', { count: String(asking) })
+    const said = props.step ? null : asking > 0 ? t('sessionWork.map.counts.needsYou', { count: String(asking) })
         : held > 0 ? t('stepIn.flow.waitFor', { count: held, name: blocker!.title }) : null;
     const note = said === null ? null : <>
         {asking > 0 ? <PieceMark state="needs_you" size={14} theme={theme} /> : null}
@@ -446,7 +453,7 @@ function NarrowFlow(props: PictureProps & Readonly<{ projection: WorkProjection;
                 <React.Fragment key={row}>
                     {row > 0 || lead ? between : null}
                     <View style={styles.stack}>{parts.map(part => (
-                        <PartBox key={part.key} part={part} flow={flow} open={isOpen(part.key)} slim={false} onToggle={() => props.onToggle(part.key)}><View style={styles.steps}>{steps(part)}</View></PartBox>
+                        <PartBox step={props.steps} key={part.key} part={part} flow={flow} open={isOpen(part.key)} slim={false} onToggle={() => props.onToggle(part.key)}><View style={styles.steps}>{steps(part)}</View></PartBox>
                     ))}</View>
                 </React.Fragment>
             ))}

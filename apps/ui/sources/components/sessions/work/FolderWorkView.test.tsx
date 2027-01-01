@@ -3,7 +3,7 @@ import { act } from 'react-test-renderer';
 import { afterEach, expect, it, vi } from 'vitest';
 import { SessionMessageSendResultV1Schema } from '@happier-dev/protocol';
 import { ExternalActionRequestEnvelopeV1Schema, getActionSpec } from '@happier-dev/protocol/actions';
-import { SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_STOP_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, SESSION_STOP_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 
 import { installSessionSubagentCommonModuleMocks } from '@/components/sessions/agents/sessionSubagentTestHelpers';
 import { matchWorkspaceDestinationRoute } from '@/components/appShell/workspace/workspaceRoutes';
@@ -11,9 +11,17 @@ import { buildSessionOrganizationSnapshotFromLegacyTestSettings } from '@/compon
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 import { createSessionAccessFixture, createSessionFixture, pressTestInstanceAsync, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
 import { createPlainSessionByIdResponseFixture, createSessionViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
+import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
+import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createEmptyAccountBootstrapHttpResponse, createEmptyAccountMigrationCensusHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
+import { rememberLastUsedBackendSelection } from '@/sync/domains/state/newSessionTargetUiState';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { readNewSessionDraftFromRepository } from '@/components/sessions/composer/newSessionDraftRepositoryAdapter';
 import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
 
 import { buildSessionFolderWorkHref } from './sessionFolderWorkRoute';
@@ -26,13 +34,15 @@ installSessionSubagentCommonModuleMocks({
             translate: (key, params) => key === 'sessionWork.folder.noLead' || key.startsWith('session.participants.bulk.summary')
                 || key === 'sessionWork.folder.summaryUnconfirmed' ? `${key}(${params?.count})`
                 : key === 'stepIn.show.ledBy' ? `${key}(${params?.count}, ${params?.lead})`
+                : key === 'sessionWork.folder.leadInstruction' ? 'Lead these from here. They keep what they have.'
+                : key === 'errors.errorWithCode' ? `${params?.message} (${params?.code})`
                 : key === 'sessionWork.row.reportsTo' ? `${key}(${params?.lead})` : key,
         });
     },
     storage: () => vi.importActual<typeof import('@/sync/domains/state/storage')>('@/sync/domains/state/storage'),
 });
-const { back, params, push, readRow } = vi.hoisted(() => ({
-    params: {} as { serverId?: string; folderId?: string }, push: vi.fn(), back: vi.fn(), readRow: vi.fn(),
+const { back, params, push, readRow, machineRpc } = vi.hoisted(() => ({
+    params: {} as { serverId?: string; folderId?: string }, push: vi.fn(), back: vi.fn(), readRow: vi.fn(), machineRpc: vi.fn(),
 }));
 vi.mock('expo-router', async () => {
     const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
@@ -49,6 +59,24 @@ vi.mock('@/utils/sessions/sessionUtils', async (importOriginal) => {
         return actual.getSessionWorkContextParts(...args);
     } };
 });
+vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', async () => {
+    const { createServerScopedMachineRpcBoundaryMock } = await import('@/dev/testkit/mocks/serverScopedRpc');
+    const { createExistingSessionDirectoryPreflightResult } = await import('@/dev/testkit/fixtures/sessionFixtures');
+    const { RPC_METHODS } = await import('@happier-dev/protocol/rpc');
+    return createServerScopedMachineRpcBoundaryMock(async ({ method, payload }) => {
+        machineRpc(method);
+        if (method === RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT) {
+            return createExistingSessionDirectoryPreflightResult(payload);
+        }
+        if (method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
+            return { protocolVersion: 1, projection: { v: 2, generation: 1, familiesById: {}, agentsById: {
+                codex: { id: 'codex', title: 'Codex', identity: { pluginId: 'happier.agent.codex', localId: 'codex' },
+                    capabilities: { surfaces: [], sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } } },
+            } } };
+        }
+        throw new Error(`Unexpected Machine RPC: ${method}`);
+    });
+});
 installDisconnectedServerSocketBoundary();
 afterEach(standardCleanup);
 
@@ -58,25 +86,84 @@ const { storage } = await import('@/sync/domains/state/storage');
 const { WorkspaceRouteBody } = await import('@/app/(app)/session-folder/[folderId]');
 
 it.each([
-    'work controls', 'a new send beside a failure', 'another lead', 'Board menu', 'a question',
+    'work controls', 'a new send beside a failure', 'another lead', 'Board menu', 'a question', 'starts a new lead and retries a refusal', 'shows the start failure before adoption', 'opens New Session without saved placement',
 ] as const)(
     'opens independent folder work and exercises %s', async (scenario) => {
     const phoneScenario = scenario !== 'work controls' && scenario !== 'a new send beside a failure';
+    const rejectsStart = scenario === 'shows the start failure before adoption';
+    const leading = scenario === 'starts a new lead and retries a refusal' || rejectsStart;
     const currentLeads = new Map<string, string>();
+    const relationWrites: string[] = [];
+    const births: unknown[] = [];
+    const requestPaths: string[] = [];
+    const folderId = 'folder-one';
+    const title = 'Independent Sessions';
+    const serverUrl = phoneScenario ? 'https://work-folder-lead.test' : 'https://work-folder.test';
+    const serverIdentityId = phoneScenario ? 'srv_work_folder_lead' : 'srv_work_folder';
+    const accountId = phoneScenario ? 'folder-lead-account' : 'folder-account';
+    const machine = createMachineFixture({ id: 'lead-machine', active: true, activeAt: Date.now() });
+    let refuse = true;
+    const spawn = leading ? await createExternalActionAccountHttpBoundary({
+        serverUrl, serverIdentityId, accountId, machineId: machine.id, machine,
+        installationId: 'lead-installation', actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, tokenEpoch: 0,
+        requesterInvocation: 'optional',
+        execute(input) {
+            births.push(input);
+            if (rejectsStart) return { type: 'error', code: 'spawn_failed', retryable: false };
+            sessions.push(createSessionFixture({ id: 'new-lead', serverId, runtimePlacement: { kind: 'home' },
+                metadata: { name: title, host: 'runner', path: '/work', flavor: 'codex' } }));
+            publishMembers([...ids, 'new-lead'], 2);
+            return { type: 'success', disposition: 'created', sessionId: 'new-lead',
+                executionTarget: { serverId: serverIdentityId, machineId: machine.id },
+                organizationPlacement: { sectionId: folderId, tagIds: [] },
+                initialInput: { status: 'accepted', localId: 'lead-instruction' } };
+        },
+    }) : null;
     if (scenario === 'another lead') currentLeads.set('member-1', 'outside');
     const sent: { id: string; message: string }[] = [];
     const stopped: string[] = [];
     let mixedAttempt = false;
     let sessions: ReturnType<typeof createSessionFixture>[] = [];
     const home = await restoreServerAccountForTest({
-        serverUrl: phoneScenario ? 'https://work-folder-lead.test' : 'https://work-folder.test',
-        serverIdentityId: phoneScenario ? 'srv_work_folder_lead' : 'srv_work_folder',
-        accountId: phoneScenario ? 'folder-lead-account' : 'folder-account',
+        serverUrl, serverIdentityId, accountId,
+        ...(leading ? { credentials: { token: createAccountTokenForTests(accountId, { currentAccount: true }) } } : {}),
         request: createSessionReadBatchFetchBoundary(async (url, init) => {
             const path = new URL(String(url)).pathname;
+            if (leading) requestPaths.push(path);
             if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
             if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
-            if (path === '/v2/account/settings') return Response.json({ content: null, version: 0 });
+            if (path === '/v2/account/settings') return Response.json(leading
+                ? { content: { t: 'plain', v: { actionsSettingsV1: { v: 1, approvalWaivedSurfaces: {
+                    [SESSION_SPAWN_NEW_ACTION_ID_V1]: ['ui'],
+                    'session.manager.set': ['ui'],
+                } } } }, version: 2 } : { content: null, version: 0 });
+            if (spawn) {
+                if (path === '/v1/features' || path === '/v1/features/authenticated') {
+                    return Response.json(createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId } } }));
+                }
+                const response = await spawn.handle(new URL(String(url)), init);
+                if (response) return response;
+                const bootstrap = createEmptyAccountBootstrapHttpResponse(path, init) ?? createEmptyAccountMigrationCensusHttpResponse(path, init);
+                if (bootstrap) return bootstrap;
+            }
+            const eligibility = /^\/v1\/sessions\/(member-\d+)\/manager\/options$/.exec(path);
+            if (leading && eligibility) {
+                const sessionId = eligibility[1]!;
+                return Response.json({ sessionId, currentManagerSessionId: currentLeads.get(sessionId) ?? null,
+                    candidates: [refuse && sessionId === 'member-1' ? { sessionId: 'new-lead', allowed: false, reason: 'pairwise' }
+                        : { sessionId: 'new-lead', allowed: true }] });
+            }
+            const write = /^\/v1\/sessions\/(member-\d+)\/manager$/.exec(path);
+            if (leading && write) {
+                const sessionId = write[1]!;
+                const body = JSON.parse(String(init?.body));
+                if (body.expectedManagerSessionId !== (currentLeads.get(sessionId) ?? null)) {
+                    return Response.json({ ok: false, error: 'manager_cas_conflict' }, { status: 409 });
+                }
+                currentLeads.set(sessionId, body.managerSessionId);
+                relationWrites.push(sessionId);
+                return Response.json({ ok: true, sessionId, managerSessionId: body.managerSessionId, attachedAt: 1 });
+            }
             const session = sessions.find(row => path === `/v2/sessions/${row.id}`);
             if (session) {
                 const fixture = createPlainSessionByIdResponseFixture(session);
@@ -115,7 +202,7 @@ it.each([
             ...(currentLeads.has(id) ? { manager: { sessionId: currentLeads.get(id)! } } : {}),
             metadata: { name: `Folder member ${index}`, host: 'runner', path: '/work', flavor: 'codex' },
             active: true, activeAt: now, presence: 'online', latestTurnId: id,
-            latestTurnStatus: 'in_progress', latestTurnStatusObservedAt: now,
+            latestTurnStatus: leading && id === 'member-2' ? 'completed' : 'in_progress', latestTurnStatusObservedAt: now,
             ...(scenario === 'a question' && index === 0 ? {
                 viewer: createSessionViewerFixture({ attention: { needsAttention: true, reasons: ['user_action_required'], primary: 'user_action_required', presentation: 'full' } }),
                 agentState: { requests: { asks: { tool: 'AskUserQuestion', kind: 'user_action', createdAt: now, turnId: id,
@@ -136,13 +223,11 @@ it.each([
         sessions: Object.fromEntries(inventory.map(session => [session.id, session])),
         sessionListRowsByServerId: { [serverId]: rows },
     });
-    const title = 'Independent Sessions';
-    const folderId = 'folder-one';
     const otherFolderId = 'another-folder';
     const publishMembers = (members: readonly string[], version: number) => {
         const snapshot = buildSessionOrganizationSnapshotFromLegacyTestSettings({
             serverId, sessionFoldersV1: { folders: [
-                { id: 'parent', workspace: null, parentId: null, name: 'Parent', createdAt: 1, updatedAt: 1 },
+                { id: 'parent', workspace: leading ? { t: 'workspaceScope', serverId, machineId: machine.id, rootPath: '/work' } : null, parentId: null, name: 'Parent', createdAt: 1, updatedAt: 1 },
                 { id: folderId, workspace: null, parentId: 'parent', name: title, createdAt: 1, updatedAt: 1 },
                 { id: otherFolderId, workspace: null, parentId: 'parent', name: 'Other', createdAt: 1, updatedAt: 1 },
             ] },
@@ -150,7 +235,19 @@ it.each([
         });
         storage.getState().applySessionOrganizationSnapshot(serverId, { ...snapshot, version }, { includeAllFolderAssignments: true });
     };
-    await act(async () => publishMembers(ids, 1));
+    await act(async () => {
+        if (spawn) {
+            await publishMachineInventoryForTest({ serverId, accountId }, [spawn.machineProjection]);
+            rememberLastUsedBackendSelection({ serverId, accountId }, { lastUsedAgent: 'codex',
+                lastUsedBackendTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } });
+            await storage.getState().activateSettingsScope({ serverId, accountId });
+            storage.getState().applySettingsLocal({ actionsSettingsV1: { v: 1, approvalWaivedSurfaces: {
+                [SESSION_SPAWN_NEW_ACTION_ID_V1]: ['ui'],
+                'session.manager.set': ['ui'],
+            } } });
+        }
+        publishMembers(ids, 1);
+    });
     const render = (folder = folderId) => {
         const address = buildSessionFolderWorkHref(serverId, folder);
         const route = matchWorkspaceDestinationRoute(address);
@@ -172,7 +269,79 @@ it.each([
             expect(first.getTextContent()).toContain(title);
             expect(first.findByTestId(phoneScenario ? 'session-work-wide-list' : 'session-work-board:column:working')).toBeTruthy();
         });
-        expect(first.findByTestId('folder-work-lead')).toBeNull();
+        if (scenario === 'opens New Session without saved placement') {
+            await first.pressByTestIdAsync('folder-work-lead');
+            await vi.waitFor(() => {
+                expect(push).toHaveBeenLastCalledWith({
+                    pathname: '/new', params: expect.objectContaining({ sectionId: folderId, draftId: expect.any(String) }),
+                });
+                const draftId = push.mock.lastCall?.[0].params.draftId;
+                expect(readNewSessionDraftFromRepository({ scope: { serverId, accountId }, draftId })?.input)
+                    .toBe('Lead these from here. They keep what they have.');
+            });
+            expect(currentLeads.size).toBe(0);
+            return;
+        }
+        if (rejectsStart) {
+            await first.pressByTestIdAsync('folder-work-lead');
+            await vi.waitFor(() => expect(first.getTextContent()).toContain('newSession.failedToStart'));
+            expect(births).toHaveLength(1);
+            expect(relationWrites).toEqual([]);
+            expect(requestPaths.some(path => path.endsWith('/manager/options'))).toBe(false);
+            expect(first.findByTestId('folder-work-lead')).toBeTruthy();
+            return;
+        }
+        if (leading) {
+            await first.pressByTestIdAsync('folder-work-lead');
+            await vi.waitFor(() => {
+                expect(births, JSON.stringify({
+                    screen: first.getTextContent(), routes: push.mock.calls.map(([route]) => route), requestPaths: [...new Set(requestPaths)], machineRpc: machineRpc.mock.calls, approval: vi.mocked(Modal.show).mock.lastCall?.[0]?.component?.name,
+                })).toEqual([expect.objectContaining({ title, agentTarget: expect.objectContaining({ identity: { pluginId: 'happier.agent.codex', localId: 'codex' } }), initialInput: expect.objectContaining({
+                    text: 'Lead these from here. They keep what they have.',
+                }), organizationPlacement: { sectionId: folderId, tagIds: [] } })]);
+                expect(relationWrites.sort(), JSON.stringify({
+                    screen: first.getTextContent(), requestPaths: [...new Set(requestPaths)],
+                    leadRow: storage.getState().sessionListRowsByServerId[serverId]?.['new-lead']?.id,
+                    leadSession: storage.getState().sessions['new-lead']?.serverId,
+                    approval: vi.mocked(Modal.show).mock.lastCall?.[0]?.component?.name,
+                })).toEqual(['member-0', 'member-2']);
+                expect(first.getTextContent()).toContain('entityDragDrop.reasons.pairwise');
+            });
+            expect(first.findByTestId('folder-work-lead-started')).toBeNull();
+            refuse = false;
+            await first.pressByTestIdAsync('folder-work-lead');
+            await vi.waitFor(() => {
+                expect([...currentLeads]).toHaveLength(3);
+                expect(new Set(currentLeads.values())).toEqual(new Set(['new-lead']));
+                expect(first.findByTestId('folder-work-lead')).toBeNull();
+                expect(first.getTextContent()).toContain('stepIn.show.ledBy(3, Codex)');
+                expect(first.getTextContent()).toContain('Folder member 1');
+                expect(first.findByTestId('folder-work-view:map')).toBeTruthy();
+                expect(first.findByTestId('folder-work-view:flow')).toBeTruthy();
+                // The words go to the lead now; asking who should get them is over.
+                expect(first.findByTestId('folder-work-message.input')?.props.placeholder).toBe('sessionWork.computers.writeTo');
+                expect(first.findByTestId('folder-work-to-all')).toBeNull();
+                // It says that nobody started again, until somebody closes it.
+                expect(first.findByTestId('folder-work-lead-started')).toBeTruthy();
+            });
+            await first.pressByTestIdAsync('folder-work-lead-started-close');
+            // Every Session stands on the Map, and in Flow at the step it has reached.
+            await first.pressByTestIdAsync('folder-work-view:map');
+            expect(ids.map(id => first.findByTestId(`folder-work-map-session:session:${id}`) !== null)).toEqual([true, true, true]);
+            expect(first.getTextContent()).toContain('workStatus.pieces.ready_for_review');
+            expect(first.getTextContent()).not.toContain('workStatus.pieces.done');
+            await first.pressByTestIdAsync('folder-work-view:flow');
+            await act(async () => first.findByTestId('session-work-flow')?.props.onLayout({ nativeEvent: { layout: { width: 390, height: 600 } } }));
+            expect(first.findByTestId('session-work-flow-part:step:working')).toBeTruthy();
+            await first.pressByTestIdAsync('folder-work-view:list');
+            expect(first.findByTestId('folder-work-lead-started')).toBeNull();
+            expect(births).toHaveLength(1);
+            expect(relationWrites.sort()).toEqual(['member-0', 'member-1', 'member-2']);
+            await act(async () => first.changeTextByTestId('folder-work-message.input', 'Start with the dishwasher'));
+            await pressTestInstanceAsync(first.findByTestId('folder-work-message.send')!);
+            await vi.waitFor(() => expect(sent).toEqual([{ id: 'new-lead', message: 'Start with the dishwasher' }]));
+            return;
+        }
         if (phoneScenario) {
             if (scenario === 'a question') {
                 await vi.waitFor(() => expect(first.findByTestId('session-work-question:session:member-0')).toBeTruthy());

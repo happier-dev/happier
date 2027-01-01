@@ -285,6 +285,7 @@ import { NewSessionInstructionsPreparationError } from '@/components/sessions/ne
 import { SessionPromptStackV1Schema, writeSessionContextIntentV1ToMetadata, type SessionPromptStackV1 } from '@happier-dev/protocol/sessions/context/sessionContextV1';
 import { buildSessionInstructionsContextIntentV1 } from '@happier-dev/protocol/actions/sessionStateFieldActions';
 import { readNewSessionDraftFromRepository, replaceNewSessionDraftPostCreateAction, takeNewSessionDraftPostCreateAction, writeNewSessionInstructionsToRepository } from '@/components/sessions/composer/newSessionDraftRepositoryAdapter';
+import { readNewSessionFolderLeadFollowUp } from '../newSessionFolderLeadFollowUp';
 import { machinePageHref } from '@/components/settings/machines/collection/machineCollectionModel';
 export type CreatedSessionFollowUpContext = Readonly<{
     sessionId: string;
@@ -1316,6 +1317,15 @@ export function useCreateNewSession(params: Readonly<{
         let submittedInstructionsPrepared = false;
         const submittedDraftScope = current.draftScope;
         const submittedDraftId = current.draftId;
+        const folderLeadFollowUp = submittedDraftScope && submittedDraftId
+            ? readNewSessionFolderLeadFollowUp(submittedDraftId, submittedDraftScope) : undefined;
+        if (folderLeadFollowUp) {
+            const originalFollowUp = opts?.afterCreated;
+            opts = { ...opts, afterCreated: async created => {
+                await originalFollowUp?.(created);
+                await folderLeadFollowUp(created);
+            } };
+        }
         const submittedRecord = current.recordAssociation;
         const resolveRecordAssociationKey = embeddedHost?.resolveRecordAssociationKey
             ?? (submittedRecord ? (scope: ServerAccountScope, signal: AbortSignal) =>

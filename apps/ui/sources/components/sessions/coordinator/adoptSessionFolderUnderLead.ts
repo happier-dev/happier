@@ -28,6 +28,7 @@ export async function adoptSessionFolderUnderLead(
     intent: SessionFolderLeadIntent,
     chooseLead: () => Promise<ReadyFolderLead | null>,
     signal?: AbortSignal,
+    options?: Readonly<{ unmanagedOnly: true }>,
 ): Promise<SessionFolderAdoptionResult> {
     const account = await captureActionAccountTransport(intent, signal).catch(() => null);
     if (!account) return { kind: 'unavailable' };
@@ -45,7 +46,8 @@ export async function adoptSessionFolderUnderLead(
             if (assignment.folderId !== intent.folderId || assignment.sessionId === lead.sessionId
                 || !sessionOrganizationTupleKeyBelongsToServer(key, serverId)) continue;
             const session = readSessionRelationRecord(sessions, assignment.sessionId, serverId, sessionListRowsByServerId);
-            if (readPutUnderSessionRestriction(session) !== 'archived') members.push(assignment.sessionId);
+            const restriction = readPutUnderSessionRestriction(session);
+            if (restriction !== 'archived' && !(options?.unmanagedOnly && restriction === 'read')) members.push(assignment.sessionId);
         }
         const rows: AdoptionRow[] = [];
         for (const sessionId of members) {
@@ -53,6 +55,7 @@ export async function adoptSessionFolderUnderLead(
             const key = buildSessionOrganizationSessionKey(serverId, sessionId);
             const outcome = await putSessionUnderLead({
                 serverId, sessionId, managerSessionId: lead.sessionId, accountId: scope.accountId, signal,
+                unmanagedOnly: options?.unmanagedOnly,
                 isStillSelected: () => account.accountLifetime.isCurrent()
                     && getStorage().getState().sessionOrganizationFolderAssignmentsBySessionKey[key]?.folderId === intent.folderId,
                 onRefusal: refusal => {
@@ -63,7 +66,8 @@ export async function adoptSessionFolderUnderLead(
             });
             if (outcome === 'applied' || outcome === 'canceled') rows.push({ kind: outcome, sessionId });
         }
-        return { kind: 'finished', rows };
+        return account.accountLifetime.isCurrent() && !signal?.aborted
+            ? { kind: 'finished', rows } : { kind: 'canceled' };
     } finally {
         account.dispose();
     }
