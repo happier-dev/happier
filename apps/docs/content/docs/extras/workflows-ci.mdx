@@ -230,6 +230,26 @@ Two settings in a suite's definition decide what follows a result:
 | `pullRequests` | A suite started for a GitHub pull request sets a status there, and comments when something fails. If no test matches, it never reports success. Use `status: false` or `comment: 'off'` to stop either. `pictures: 'failed'` adds a picture of each failed browser test, taken from its film at the moment it failed; `'all'` also adds one of each other browser test, taken at its end. This doesn't keep the films of passed tests. The pictures are uploaded to GitHub with your own GitHub connection, not with a GitHub App. On a public repository everybody can see these pictures, including what a signed-in test page shows |
 | `automaticLocatorRepair` | After a red Run, Happier looks for a repair to a control it no longer finds and proposes it for review. Use `false` to stop it. Runs that a fork's pull request started never start this search. A Run started with an API Token starts it only with a full-access token, because the search starts an Agent with steps of its own |
 
+### Start a suite for each pull request
+
+In 0.3 development builds, a suite that is a file in the repository can start
+when a GitHub pull request opens or gets a new commit. Approve the file version
+once and switch the trigger on. After that, a pull request from the same
+repository runs the suite without asking you, and its status and comment are
+posted to the commit that was tested.
+
+The suite and the tests it calls are read from the pull request's base commit,
+so a pull request can't change what runs. Happier still asks when:
+
+- the pull request comes from a fork. Your answer covers that one commit
+- the suite's file, or a repository Workflow it calls, changed since you approved it
+- you chose **Ask** for an Action the suite uses
+- a step uses a value from the event, such as the title or branch name
+- a step writes anything else to GitHub, such as a push or a pull request
+
+To stop further starts, switch the trigger off or withdraw your approval of the
+file.
+
 ## Retry or investigate
 
 If the start response is lost, repeat the same request with the same
