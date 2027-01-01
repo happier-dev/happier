@@ -816,7 +816,7 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
             if (!comments.some(comment => comment.id === selected)) selected = null;
         }
         review = newest.review;
-        if (typeof notice === 'object' || notice === FAILURE_COPY.network_error || notice === FAILURE_COPY.comment_missing
+        if (typeof notice === 'object' || notice === FAILURE_COPY.comment_missing
             || notice === FAILURE_COPY.comments_disabled || notice === FAILURE_COPY.unavailable) notice = null;
         newestReadFailure = null;
     }
@@ -835,11 +835,7 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
             };
             const first = await client.list();
             // An opening read must still settle if an overlapping write fails without changing the review.
-            let writeNotice: typeof notice = null;
-            if (!loaded && writing) {
-                await Promise.allSettled([writing]);
-                writeNotice = notice;
-            }
+            if (!loaded && writing) await Promise.allSettled([writing]);
             if (!isCurrent()) return;
             const result = first.ok ? await readLoadedRange(first.value, previous, overlappingRows, isCurrent, restart) : first;
             if (!result || !isCurrent()) return;
@@ -848,7 +844,6 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
                 fail(result.failure, 'newest');
             } else {
                 acceptNewest(result.value, previous);
-                notice ??= writeNotice;
             }
             render();
         }

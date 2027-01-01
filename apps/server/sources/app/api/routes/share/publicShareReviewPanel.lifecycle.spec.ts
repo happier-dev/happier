@@ -2106,6 +2106,44 @@ it("retries the first comments read without clearing the guest's draft", async (
   }
 });
 
+it("keeps a failed reply notice across a successful reread until the same reply is retried", async () => {
+  const panel = document.createElement("aside");
+  const controller = new AbortController();
+  onTestFinished(() => controller.abort());
+  const parent = plainComment("parent", "Reply target", 1);
+  const posted = { ...plainComment("posted", "Send this reply", 2), replyTo: parent.id };
+  const sent: string[] = [];
+  let reread = false;
+  const fetch: typeof globalThis.fetch = async (_url, options) => {
+    if (options?.method === "POST") {
+      sent.push(String(options.body));
+      return sent.length === 1 ? new Response(null, { status: 503 }) : Response.json({ comment: posted });
+    }
+    return Response.json({ ...openReview, nextBeforeSeq: null,
+      comments: [parent, ...(sent.length > 1 ? [posted] : reread ? [plainComment("new", "Newly read comment", 3)] : [])],
+    });
+  };
+  mountPublicShareReviewPanel(panel, { client: createPanelClient(fetch), review: openReview,
+    encrypted: false, storage: null, signal: controller.signal });
+  await vi.waitFor(() => expect(panel.textContent).toContain("Reply target"));
+  typeIn(panel, 'input[autocomplete="name"]', "Guest");
+  clickButton(threadFor(panel, "Reply target"), "Reply");
+  typeIn(panel, replyEditor, "Send this reply");
+  panel.querySelector<HTMLButtonElement>(sendReply)!.click();
+  const status = panel.querySelector<HTMLElement>("[data-comments-status]")!;
+  await vi.waitFor(() => expect(status.hidden).toBe(false));
+
+  reread = true;
+  document.dispatchEvent(new Event("visibilitychange"));
+  await vi.waitFor(() => expect(panel.textContent).toContain("Newly read comment"));
+  expect(status.hidden).toBe(false);
+  expect(panel.querySelector<HTMLTextAreaElement>(replyEditor)?.value).toBe("Send this reply");
+  panel.querySelector<HTMLButtonElement>(sendReply)!.click();
+  await vi.waitFor(() => expect(panel.querySelector("[data-comment-reply]")?.textContent).toContain("Send this reply"));
+  expect(sent).toEqual([sent[0], sent[0]]);
+  expect(status.hidden).toBe(true);
+});
+
 it.each([false, true])("clears a recovered earlier page's outage (independent write outage: %s)", async writeFailed => {
   const panel = document.createElement("aside");
   const controller = new AbortController();
