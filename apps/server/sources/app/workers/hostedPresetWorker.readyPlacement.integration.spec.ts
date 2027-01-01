@@ -1131,7 +1131,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
         registerAutomationV3Routes(app);
         await app.ready();
         try {
-            const scheduledAt = Date.now() - 1_000;
+            const scheduledAt = Date.now() + 60_000;
             const payload = {
                 automationId, name: 'Home escrow Workflow', enabled: true, termsAcceptance,
                 triggers: transport === 'SSH retirement' || transport === 'SSH Broker' ? [{ triggerId: randomUUID(), trigger: {
@@ -1278,7 +1278,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                     emitHostedPresetWake({ kind: 'machine', machineId: allocated.enrolledMachineId });
                     await worker.settled();
                     expect(ssh.connections).toHaveLength(connections);
-                    expect(await runAutomationScheduleWorkerPass({ now: new Date() })).toMatchObject({ failed: false, progressed: true });
+                    expect(await runAutomationScheduleWorkerPass({ now: new Date(scheduledAt) })).toMatchObject({ failed: false, progressed: true });
                     const second = await db.automationRun.findFirstOrThrow({ where: { automationId, causeScheduledFor: new Date(scheduledAt) } });
                     const secondStart = await start(second.id);
                     expect(secondStart).toMatchObject({ status: 'available', grant: { armingGrantId: scope.armingGrantId } });
