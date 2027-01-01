@@ -2,7 +2,7 @@ import * as React from 'react';
 import { Banner, Button, Row, Stack, Status, usePluginHostApi, usePluginTranslation } from '@happier-dev/plugin-ui';
 import type { TaskWriteResult } from './taskWrite.js';
 import { ActionFailureDetails } from '../ActionFailureDetails.js';
-import { isTaskVersionConflict, taskRefusalSentence, taskWriteMessage, taskSourceLinkLabel, type TaskWriteMessageContext, type TaskWritePresentationResult } from '../taskWriteMessage.js';
+import { failedTaskWriteSentence, isTaskVersionConflict, taskRefusalSentence, taskWriteMessage, taskSourceLinkLabel, type TaskWriteMessageContext, type TaskWritePresentationResult } from '../taskWriteMessage.js';
 
 export function TaskWriteFailureDetails({ result, reasonBannerFallback, showReason }: Readonly<{
   result: Exclude<TaskWritePresentationResult, { kind: 'applied' }> | null;
@@ -37,7 +37,7 @@ export function TaskWriteNotice({ result, checking, onCheckAgain, sourceUrl, ses
   const { assignment } = result;
   const message = taskWriteMessage(text, { ...result, message: undefined }, context);
   if (result.kind === 'failed' && !assignment?.grantApplied) {
-    return <TaskWriteFailureDetails result={result} reasonBannerFallback={message} />;
+    return <TaskWriteFailureDetails result={{ ...result, message: failedTaskWriteSentence(text, result, context) }} reasonBannerFallback={message} />;
   }
   const conflict = isTaskVersionConflict(result);
   let heading: string | undefined;

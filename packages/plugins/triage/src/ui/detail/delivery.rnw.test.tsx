@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import * as React from 'react';
+import { act } from 'react';
 import { createPluginUiTestkit, createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
 import { defineUiSurface } from '@happier-dev/plugin-ui';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
@@ -9,6 +10,7 @@ import { createTriageSourceV1Fixture } from '@happier-dev/triage-protocol/testin
 import { describe, expect, it, vi } from 'vitest';
 
 import { TRIAGE_READ_ENTRY_DETAIL_ACTION_LOCAL_ID_V1 } from '../../actions/entryDetailProtocol.js';
+import { TRIAGE_TASKS_TRANSITION_ACTION_LOCAL_ID_V1 } from '../../actions/tasksProtocol.js';
 import { testkitEntryRef, testkitObservation, testkitPresentOutcome, testkitSnapshot } from '../../corpus/testkit/observations.test-support.js';
 import { foldTriageListWindow, TRIAGE_LIST_DEFAULT_LENS_V1 } from '../../projection/listWindow.js';
 import { projectPullRequestStatusFactsV1 } from '../../sessions/pullRequestGlance/glanceModel.js';
@@ -187,8 +189,9 @@ describe('where a pull request stands', () => {
           id: 'task', title: 'Postcodes', done: true, state: 'completed', createdAt: 1, updatedAt: 2, version: 3, about: issue, links: [],
           lastReturned: { by: { sessionId: 'returner' }, version: 3 }, report: 'Norway can pay again. I tried twelve countries.',
           ...(ended === 'answered' ? {} : { handoff: { taskId: 'task', kind: 'mark_completed_on_merge', returnVersion: 3, attempt: { sessionId: 'returner' }, prRef: { url: url('pull/48') } } }) }] } as never;
+        if (id === TRIAGE_TASKS_TRANSITION_ACTION_LOCAL_ID_V1) return { kind: 'failed', failure: { class: 'permission', code: 'github_forbidden' } } as never;
         return await new Promise<never>(() => {});
-      } },
+      }, presentActionFailure: async ({ failure }) => ({ reason: failure.message ?? 'Request failed.', nextStep: null, technicalDetails: [] }) },
     });
     try {
       const step = ended === 'answered' ? 'triage-story-answer' : 'triage-story-still-open';
@@ -201,6 +204,13 @@ describe('where a pull request stands', () => {
         await expect(kit.getByRole('button', { name: 'Copy' })).resolves.toBeDefined();
         expect(words('triage-story-fix-pr')).toBeUndefined();
       } else expect(words(step)).toContain('#47 is still openMerging didn’t close it.');
+      // The source says no: its reason stands beside the button that was pressed, once, and the button is there to press again.
+      const name = moves === 'Done' ? 'Move #47 to Done' : 'Close #47';
+      await act(async () => { await kit.press(await kit.getByRole('button', { name })); });
+      const refusal = 'refused this. The account you signed in with isn’t allowed to change it.';
+      await vi.waitFor(() => expect(words(step), document.body.textContent ?? '').toContain(refusal));
+      expect(document.body.textContent!.split(refusal)).toHaveLength(2);
+      await expect(kit.getByRole('button', { name })).resolves.toBeDefined();
     } finally { await kit.dispose(); }
   });
 

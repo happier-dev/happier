@@ -1,6 +1,6 @@
 import { presentActionFailure, type PluginUiActionFailureV1, type PluginUiHeldAction, type PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import type { PluginTranslate } from '@happier-dev/plugin-ui';
-import type { TriageTaskWriteResultV1 } from '@happier-dev/triage-protocol/v1';
+import type { TriageSourceFailureV1, TriageTaskWriteResultV1 } from '@happier-dev/triage-protocol/v1';
 
 export type TaskWriteMessageContext = Readonly<{ sourceName?: string; operation: 'create' | 'edit'; target?: string | null; transitionObserved?: boolean }>;
 
@@ -52,12 +52,32 @@ export function taskWriteMessage(text: PluginTranslate, result: TaskWritePresent
       '{source} may have created this task. Check it before creating another.', { source: context.sourceName })
       : text('plugins.triage.tasks.write.uncertainEdit',
         '{source} may have saved your changes. Check it before saving again.', { source: context.sourceName });
+  } else if (result.kind === 'failed' && context?.sourceName !== undefined) {
+    headline = sourceWriteFailureSentence(text, result.failure.class, context.sourceName);
   } else {
     headline = text(`plugins.triage.tasks.write.${result.kind}`, result.kind === 'applied' ? 'Saved at the source'
       : result.kind === 'uncertain' ? 'The source may have saved this. Check it before creating or saving again.'
         : result.kind === 'refused' ? 'This change is not available for this task.' : 'The source could not save this change.');
   }
   return result.kind === 'applied' || result.message === undefined ? headline : `${headline} ${result.message}`;
+}
+
+/** A source's own answer to a write, by the class it gave. */
+function sourceWriteFailureSentence(text: PluginTranslate, failureClass: TriageSourceFailureV1['class'], source: string): string {
+  switch (failureClass) {
+    case 'permission': return text('plugins.triage.tasks.write.failedPermission',
+      '{source} refused this. The account you signed in with isn’t allowed to change it.', { source });
+    case 'authentication': return text('plugins.triage.tasks.write.failedSignIn',
+      '{source} refused this. Your sign-in there no longer works, so sign in again.', { source });
+    case 'rateLimit': return text('plugins.triage.tasks.write.failedWait', '{source} asks us to wait. Try again in a moment.', { source });
+    default: return text('plugins.triage.tasks.write.failedAt', '{source} could not save this change.', { source });
+  }
+}
+
+/** What the App says when it has no words of its own for the code; a Home that did not answer has them. */
+export function failedTaskWriteSentence(text: PluginTranslate, result: Extract<TaskWritePresentationResult, { kind: 'failed' }>,
+  context?: TaskWriteMessageContext): string | undefined {
+  return result.message ?? (isHomeUnreachable(result) ? undefined : taskWriteMessage(text, result, context));
 }
 
 /** The Home did not answer: nothing was sent, and nothing about it needs details. */
@@ -71,8 +91,9 @@ export async function taskWriteNoticeMessage(host: PluginUiHostApi | Pick<Plugin
   const fallback = taskWriteMessage(text, result, context);
   if (result.kind !== 'failed' || result.failure?.code === undefined) return fallback;
   const { code, requestId } = result.failure;
+  const message = failedTaskWriteSentence(text, result, context);
   const failure: PluginUiActionFailureV1 = { ok: false, errorCode: code,
-    ...(result.message === undefined ? {} : { message: result.message }),
+    ...(message === undefined ? {} : { message }),
     ...((result.requestId ?? requestId) === undefined ? {} : { requestId: result.requestId ?? requestId }),
   };
   return await presentedFailureWords(host, failure) ?? fallback;

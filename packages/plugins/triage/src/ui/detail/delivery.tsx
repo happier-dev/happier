@@ -145,7 +145,7 @@ function NextCard(props: Readonly<{ title: string; line: string; children: React
 
 /** The fix is in and the issue is still open: the last step before the agent's work (lab story 10, "It’s still open"). */
 export function TriageIssueStillOpen(props: Readonly<{
-  issue?: string; chapter?: number; merged: boolean; close: React.ReactNode;
+  issue?: string; chapter?: number; merged: boolean; close: React.ReactNode; closeNotice?: React.ReactNode;
 }>): React.ReactElement {
   const text = usePluginTranslation();
   const title = text('plugins.triage.stands.stillOpen', 'It’s still open');
@@ -157,6 +157,7 @@ export function TriageIssueStillOpen(props: Readonly<{
         title={props.issue === undefined ? text('plugins.triage.stands.issueStillOpen', 'The issue is still open')
           : text('plugins.triage.stands.namedStillOpen', '{issue} is still open', { issue: props.issue })}>
         <Row gap="small" wrap>{props.close}</Row>
+        {props.closeNotice}
       </NextCard>
     </Step>
   );
@@ -164,7 +165,7 @@ export function TriageIssueStillOpen(props: Readonly<{
 
 /** Work that ended without a pull request: the reason, and its words for the issue (lab story 10, "The answer"). */
 export function TriageIssueAnswer(props: Readonly<{
-  returned: TriageWhatCameBack; chapter?: number; close: React.ReactNode; narrow?: boolean;
+  returned: TriageWhatCameBack; chapter?: number; close: React.ReactNode; closeNotice?: React.ReactNode; narrow?: boolean;
 }>): React.ReactElement | null {
   const text = usePluginTranslation();
   const draft = props.returned?.commentDraft;
@@ -179,6 +180,7 @@ export function TriageIssueAnswer(props: Readonly<{
           line={text('plugins.triage.cameBack.commentLine', 'Nothing is posted by itself. Copy it, change what you like, and post it there.')}>
           <Card padding="medium"><Text selectable value={draft} /></Card>
           <Row gap="small" wrap><Action.Copy variant="secondary" value={draft} />{props.close}</Row>
+          {props.closeNotice}
         </NextCard>
       </Stack>
     </Step>

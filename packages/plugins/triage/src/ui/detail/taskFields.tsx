@@ -120,6 +120,8 @@ function taskStatusMenu(transitions: readonly TaskTransition[],
 type TaskTransition = Pick<NonNullable<TriageTaskCapabilitiesV1['transitions']>[number], 'id' | 'label' | 'requiredFields'>
   & Partial<Pick<NonNullable<TriageTaskCapabilitiesV1['transitions']>[number], 'state'>>;
 /** Field gathering is shared by row and detail; only the native Action authorizes and writes. */
+type TaskWriteSettled = NonNullable<ReturnType<typeof useTriageTaskCommit>['result']>;
+
 function useTaskTransitionFields(write: ReturnType<typeof useTriageTaskCommit>, address: Readonly<{
   entryRef: TriageEntryRefV1; sourceInstanceId: string; lastKnownLocator: TriageEntryLocatorV1; expectedVersion?: number;
 }> | null, disabled: boolean, surface: 'row' | 'page', sourceName?: string) {
@@ -134,9 +136,9 @@ function useTaskTransitionFields(write: ReturnType<typeof useTriageTaskCommit>, 
     return write.prepare(TRIAGE_TASKS_TRANSITION_ACTION_LOCAL_ID_V1,
       buildTriageTaskTransitionV1(address, transition.id, fieldValues), { label: word(transition), state: transition.state });
   };
-  const settle = (execution: PluginUiActionControlExecution, target: string) => {
+  const settle = (execution: PluginUiActionControlExecution, target: string, onSettled?: (result: TaskWriteSettled) => void) => {
     const result = write.settle(execution);
-    if (result !== undefined) setSelected(null);
+    if (result !== undefined) { setSelected(null); onSettled?.(result); }
     if (result === undefined || result.kind === 'applied') return result;
     if (surface === 'row') {
       void taskWriteNoticeMessage(host, text, result, { sourceName, operation: 'edit', target })
@@ -149,12 +151,9 @@ function useTaskTransitionFields(write: ReturnType<typeof useTriageTaskCommit>, 
     prepare: () => prepare(transition), onSettled: execution => settle(execution, word(transition)),
   });
   /** The same transition write as a titled `Action.Control`'s controller (a Button carries no binding). */
-  const control = (transition: TaskTransition, onApplied: (result: NonNullable<ReturnType<typeof useTriageTaskCommit>['result']>) => void): PluginUiActionControlController => ({
+  const control = (transition: TaskTransition, onSettled?: (result: TaskWriteSettled) => void): PluginUiActionControlController => ({
     prepare: () => prepare(transition),
-    onSettled: execution => {
-      const result = settle(execution, word(transition));
-      if (result?.kind === 'applied') onApplied(result);
-    },
+    onSettled: execution => { settle(execution, word(transition), onSettled); },
   });
   const fields = selected?.requiredFields ?? [];
   const unsupported = fields.some(field => field.kind === 'unsupported');
@@ -1121,6 +1120,8 @@ export type TriageEditTaskPlacementV1 = Readonly<{
   changeDraftKey?: string;
   /** The press that ends the source's entry; filled where it is the next thing to do. */
   sourceCompletion?: ((variant: 'primary' | 'secondary') => React.ReactNode) | null;
+  /** What that press came to, said beside it. */
+  sourceCompletionNotice?: React.ReactNode;
 }>;
 
 const NO_RELATION_CANDIDATES: ReturnType<typeof triageTaskRelationCandidatesV1> = new Map();
@@ -1290,6 +1291,8 @@ export function TriageEditTaskScope(props: Readonly<{
   const editing = editingDraft !== null;
   const [statusOpen, setStatusOpen] = React.useState(false);
   const [saidAtBlockers, setSaidAtBlockers] = React.useState(false);
+  /** What the last press on "Close …" came to: as long as it is this task's newest write, it is said beside that button. */
+  const [closePress, setClosePress] = React.useState<TaskWriteSettled | null>(null);
   const [changedSincePress, setChangedSincePress] = React.useState(false);
   const preparedMove = React.useRef<Awaited<ReturnType<typeof prepareTriageTaskMove>> | null>(null);
   // A tabbed source's story may carry the properties in its first step; until it claims them they stay above it.
@@ -1534,7 +1537,7 @@ export function TriageEditTaskScope(props: Readonly<{
       : (sourceDone.requiredFields?.length ?? 0) > 0
         ? <Button title={closeTitle} variant={variant} disabled={statusDisabled} onPress={() => workflow.select(sourceDone)} />
         : <Action.Control action={TRIAGE_TASKS_TRANSITION_ACTION_LOCAL_ID_V1} title={closeTitle} variant={variant}
-          disabled={statusDisabled} controller={workflow.control(sourceDone, () => undefined)} />;
+          disabled={statusDisabled} controller={workflow.control(sourceDone, setClosePress)} />;
   const propertyValues = values ?? {};
   const priorityFact = snapshot.facts.find((fact) => fact.id === 'priority');
   const properties = editing ? [] : projectTriageTaskPropertiesV1({
@@ -1622,6 +1625,7 @@ export function TriageEditTaskScope(props: Readonly<{
     leading={stopped === null ? status : <Row gap="small" align="center">{status}{stopped}</Row>} trailing={trailing}
     accessibilityLabel={text('plugins.triage.tasks.properties', 'Task properties')} testID={TRIAGE_TASK_PROPERTIES_TEST_ID_V1} />;
   const noticeAtBlockers = saidAtBlockers && blockers !== null;
+  const noticeAtClose = sourceCompletion !== null && closePress !== null && closePress === write.result;
   // A Happier Task has no other source: its new status, field or "You accepted it." already says that it is saved.
   const linkOpen = write.sessionLink === 'failed' || write.sessionLink === 'unknown';
   const writeSaid = happierTask && write.result?.kind === 'applied' && !linkOpen ? null : write.result;
@@ -1644,10 +1648,10 @@ export function TriageEditTaskScope(props: Readonly<{
       ? <Banner tone="warning" title={accessWarning.message} testID="triage-task-access-refused" /> : null}
   </>;
   const hasNotice = showAccessWarning || write.createdTaskNotAsked !== null || writeSaid !== null;
-  const controls = editing || (workflow.form === null && !readFailed && (!hasNotice || noticeAtBlockers)) ? null : <Stack gap="medium">
+  const controls = editing || (workflow.form === null && !readFailed && (!hasNotice || noticeAtBlockers || noticeAtClose)) ? null : <Stack gap="medium">
     {workflow.form}
     {valuesNotice}
-    {noticeAtBlockers ? null : notice}
+    {noticeAtBlockers || noticeAtClose ? null : notice}
   </Stack>;
   const relations: TriageEditTaskPlacementV1['relations'] = {
     blockedBy: blockers === null ? null : {
@@ -1728,7 +1732,7 @@ export function TriageEditTaskScope(props: Readonly<{
   const completion: PluginUiActionControlController | null = completeTransition === undefined ? null
     : settledAttempt === undefined && acceptanceVersion === undefined ? workflow.control(completeTransition,
       // Inside a job this step is an Accept too; on its own the Task is only ticked off, and its status says so.
-      () => { if (props.parentNamed) publishAccepted?.(); }) : {
+      result => { if (result.kind === 'applied' && props.parentNamed) publishAccepted?.(); }) : {
       // Bind the yes to the Task on screen. Only an explicit Return has a new edition to accept.
       prepare: () => {
         setChangedSincePress(false);
@@ -1764,7 +1768,7 @@ export function TriageEditTaskScope(props: Readonly<{
     : transitions.find(transition => transition.state !== undefined
       && triageTaskStatusCategoryV1(transition.state) === 'unstarted' && (transition.requiredFields?.length ?? 0) === 0);
   const reopen = reopenTransition === undefined ? null
-    : { action: TRIAGE_TASKS_TRANSITION_ACTION_LOCAL_ID_V1, controller: workflow.control(reopenTransition, () => undefined), disabled: statusDisabled };
+    : { action: TRIAGE_TASKS_TRANSITION_ACTION_LOCAL_ID_V1, controller: workflow.control(reopenTransition), disabled: statusDisabled };
   const doneTransition = !happierTask || complete !== null || actionCategory === 'completed' || actionCategory === 'canceled' ? undefined
     : transitions.find(transition => transition.state !== undefined
       && triageTaskStatusCategoryV1(transition.state) === 'completed' && (transition.requiredFields?.length ?? 0) === 0);
@@ -1833,10 +1837,12 @@ export function TriageEditTaskScope(props: Readonly<{
       }
     } };
   const changeDraftKey = canAskForChange ? taskChangeDraftKey(context.mount, address.entryRef, address.sourceInstanceId) : undefined;
-  if (!storyPlacement) return place({ lead, controls, relations, edit, form, tested, complete, reopen, markDone, askForChange, changeDraftKey, sourceCompletion }, null);
+  if (!storyPlacement) return place({ lead, controls, relations, edit, form, tested, complete, reopen, markDone, askForChange, changeDraftKey, sourceCompletion,
+    sourceCompletionNotice: noticeAtClose ? notice : null }, null);
   // The story placement keeps the same row (polish-1130 §2, owner-approved 11-30 (5)): the state leads the pills on
   // both routes; only the transition's fields and the write's outcome move into the story's first step.
-  return place({ lead, controls: factsClaimed || props.reading === true ? null : controls, relations, edit, form, tested, complete, reopen, markDone, askForChange, changeDraftKey, sourceCompletion },
+  return place({ lead, controls: factsClaimed || props.reading === true ? null : controls, relations, edit, form, tested, complete, reopen, markDone, askForChange, changeDraftKey, sourceCompletion,
+    sourceCompletionNotice: noticeAtClose ? notice : null },
     { facts: controls, claim: claimFacts });
 }
 

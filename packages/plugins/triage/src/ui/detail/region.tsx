@@ -2471,8 +2471,8 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
                   {task.relations.subTasks?.list('section') ?? null}
                   {answered && noFixYet ? null : fixPullRequestStep}
                   {!answered ? null : <TriageIssueAnswer returned={delivery.whatCameBack} narrow={props.pushed === true}
-                    {...(workflowSubject === 'issue' ? { chapter: noFixYet ? 2 : 3 } : {})} close={sourceCompletion?.('secondary')} />}
-                  {answered || sourceCompletion === null ? null : <TriageIssueStillOpen close={sourceCompletion('primary')} merged={mergedFix}
+                    {...(workflowSubject === 'issue' ? { chapter: noFixYet ? 2 : 3 } : {})} close={sourceCompletion?.('secondary')} closeNotice={task.sourceCompletionNotice} />}
+                  {answered || sourceCompletion === null ? null : <TriageIssueStillOpen close={sourceCompletion('primary')} closeNotice={task.sourceCompletionNotice} merged={mergedFix}
                     {...(snapshot?.designation === undefined ? {} : { issue: snapshot.designation })}
                     {...(workflowSubject === 'issue' ? { chapter: 3 } : {})} />}
                   <TriageAgentStep
@@ -2621,7 +2621,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
       {sessionFocus || !pinned || sourcePrimaryWrite?.failedChecks === undefined ? null
         : <TriageFailedCheckReadiness write={sourcePrimaryWrite} sourceLabel={header.sourceLabel ?? undefined} flush />}
       {sessionFocus ? null : task.controls}
-      {composition.kind === 'whole' && delivery.suggestSourceCompletion ? task.sourceCompletion?.('primary') : null}
+      {composition.kind === 'whole' && delivery.suggestSourceCompletion ? <>{task.sourceCompletion?.('primary')}{task.sourceCompletionNotice}</> : null}
       {/* Without an action row there is no ⋯ to open the source's changes from: they stay under the facts. */}
       {sessionFocus || actionRegionShown ? null : sourceActions}
     </>
