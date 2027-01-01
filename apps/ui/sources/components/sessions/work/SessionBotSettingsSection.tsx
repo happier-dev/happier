@@ -10,11 +10,9 @@ import { SessionBotFace } from '@/components/sessions/bots/face/SessionBotFace';
 import { useSessionApprovalInvolvement } from '@/components/sessions/composer/useSessionApprovalInvolvement';
 import { AuthoredLeveledSettings, type LeveledSettingsOfBot } from '@/components/settings/levels/AuthoredLeveledSettings';
 import { LeveledSettingPlacesContext } from '@/components/settings/levels/leveledSettingPlaces';
-import { OFFERED_LEVELED_SETTING_IDS } from '@/components/settings/levels/offeredLeveledSettings';
 import { useOpenTeamDefaults } from '@/components/settings/teams/defaults/useOpenTeamDefaults';
 import { useProjectNameOnPage } from '@/hooks/projects/projectNameOnPage';
 import { useSessionManagedDefaults } from '@/hooks/session/useSessionManagedDefaults';
-import { useLeveledSettingGroupNames } from '@/hooks/settings/useLeveledSettingGroupNames';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import type { Session } from '@/sync/domains/state/storageTypes';
@@ -81,7 +79,6 @@ export const SessionBotSettingsSection = React.memo(function SessionBotSettingsS
 
     const { ownerMetadata, read, projectRead, projectSelection, scope } = useSessionManagedDefaults({ session, serverId, enabled: adding || Object.keys(settings ?? {}).length > 0 });
     const projectName = useProjectNameOnPage({ project: projectSelection.project, path: ownerMetadata?.path, sourceName: projectRead.data?.source?.name });
-    const groupNames = useLeveledSettingGroupNames(scope, read.context, OFFERED_LEVELED_SETTING_IDS);
     const openTeam = useOpenTeamDefaults(serverId, read.context.primaryTeamId);
     const places = React.useMemo(() => ({ openTeam }), [openTeam]);
     const accountScope = useAccountSettingsScope();
@@ -89,7 +86,7 @@ export const SessionBotSettingsSection = React.memo(function SessionBotSettingsS
     const [botName] = useSessionDisplayTitles([{ sessionId: session.id, serverId }]);
     const face = readSessionBotFaceFacts(session, serverId);
     const bot: LeveledSettingsOfBot = {
-        context: read.context, scope, groupNames,
+        context: read.context, scope,
         names: {
             projectName, teamName: projectRead.data?.teamName ?? read.context.teamName,
             organization: read.context.policyDefaults?.organization, botName: botName ?? undefined,

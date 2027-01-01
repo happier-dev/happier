@@ -200,7 +200,7 @@ export async function loadManagedSessionDefaultsContextV1(input: ProjectSessionD
   // Keep the first Project failure visible to the Save caller.
   if (readFailures.team) unavailableDefaults.push(readFailures.team);
   if (readFailures.home) unavailableDefaults.push(readFailures.home);
-  if (!primaryTeamId && readFailures.project && (projectRef || input.sharedTeamIds?.length)) {
+  if (!primaryTeamId && readFailures.project) {
     // The failed Source may identify a Team requirement, and no other Team may answer for it.
     readFailures.team = readFailures.project;
   }

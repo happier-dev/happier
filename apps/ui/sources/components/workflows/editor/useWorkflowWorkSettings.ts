@@ -69,24 +69,29 @@ export function useWorkflowStepTarget(runsIn: WorkflowStepRunsIn, workflowTarget
 export function useStepWorkSettings(input: Readonly<{
     step: WorkflowStep;
     workflowSettings: LeveledSettingChoicesV1 | undefined;
+    workflowProfileId?: WorkflowStepExecutionSelection['profileId'];
+    writesIntoExistingSession?: boolean;
     effective: Pick<WorkflowStepExecutionSelection, 'profileId' | 'conversation'>;
     facts: SessionAuthoringControlFacts | undefined;
     target: WorkflowRunAsTargetKind;
 }>): Readonly<{ ids: readonly WorkflowSettingId[]; decide: DecideWorkSetting }> {
     const reading = React.useContext(WorkflowStepPlaceContext)?.workSettings;
     const own = input.step.execution?.settings;
-    const { effective, facts, workflowSettings } = input;
+    const { effective, facts, workflowSettings, workflowProfileId, writesIntoExistingSession } = input;
     const { conversation, profileId } = effective;
     const decide = React.useMemo((): DecideWorkSetting => {
         const step = { source: 'step', settings: own } as const;
         const continuing = conversation && conversation.kind !== 'fresh';
-        const preset = readPreset(profileId, facts);
+        const stepPreset = readPreset(profileId, facts);
+        const workStartPreset = readPreset(writesIntoExistingSession ? undefined : workflowProfileId, facts);
         return id => {
-            if (continuing && !isWorkStartSetting(id)) return decideWorkSetting(id, { reading, nearer: [step], complete: false });
+            const workStart = isWorkStartSetting(id);
+            if (continuing && !workStart) return decideWorkSetting(id, { reading, nearer: [step], complete: false });
+            const preset = workStart ? workStartPreset : stepPreset;
             return decideWorkSetting(id, { reading, complete: preset.known,
                 nearer: [step, { source: 'workflow', settings: workflowSettings }, preset.layer] });
         };
-    }, [conversation, facts, own, profileId, reading, workflowSettings]);
+    }, [conversation, facts, own, profileId, reading, workflowSettings, workflowProfileId, writesIntoExistingSession]);
     const ids = input.target === 'detached_run' ? WORKFLOW_SETTINGS_WITHOUT_SESSION_IDS
         : input.step.inputMode === 'none' ? WITHOUT_WORK_START_IDS : WORKFLOW_SETTING_IDS;
     return { ids, decide };

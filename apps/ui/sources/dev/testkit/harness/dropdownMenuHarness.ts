@@ -24,6 +24,12 @@ async function withBrowserWindow(run: () => Promise<void>) {
     }
 }
 
+/** Opens the menu without choosing a row, so a test can observe demand while it is open. */
+export async function openDropdownMenu(screen: Screen, triggerTestID: string) {
+    expect(menuOwning(screen, triggerTestID), triggerTestID).toBeTruthy();
+    await withBrowserWindow(() => act(async () => { menuOwning(screen, triggerTestID)!.props.onOpenChange(true); }));
+}
+
 /** Closes the menu owning `triggerTestID` without a choice, for one that opened by itself. */
 export async function dismissDropdownMenu(screen: Screen, triggerTestID: string) {
     expect(menuOwning(screen, triggerTestID), triggerTestID).toBeTruthy();

@@ -6,10 +6,12 @@ import { ManagedSessionDefaultsContextV1Schema, resolveLeveledSettingV1, resolve
 import { ManagedSessionDefaultsV1Schema } from '../teams/managedSessionDefaultsV1.js';
 
 describe('demanded project Session defaults context', () => {
-  it('retains the failed Source as an unread Team lock for a named Project without an explicit Team', async () => {
+  it.each([undefined, { serverId: 'home', projectKey: 'named-project' }])(
+    'retains a failed Source as an unread Team requirement (private Project: %j)', async projectRef => {
     const failure: ActionExecuteFailure = { ok: false, effectAttempted: false, errorCode: 'source_unavailable', error: 'source_unavailable' };
+    const id = 'coordinationHelperQuietReport';
     const loaded = await loadManagedSessionDefaultsContextV1({
-      projectRef: { serverId: 'home', projectKey: 'named-project' },
+      projectRef,
       sourceRef: { serverId: 'home', sourceId: 'unread-source' },
     }, {
       readPersonalDefaults: async () => null,
@@ -17,10 +19,10 @@ describe('demanded project Session defaults context', () => {
       readHome: async () => ({ homeDefaults: null }),
     });
     expect(loaded.unavailableDefaults).toEqual([failure]);
-    expect(loaded.context.readFailures).toEqual({ project: failure, team: failure, group: failure });
-    expect(resolveLeveledSettingV1({ ...loaded.context, id: 'coordinationHelperQuietReport' })).toMatchObject({
-      status: 'unavailable', source: 'team', failure,
-    });
+    const { context } = ProjectSessionDefaultsGetOutputV1Schema.parse(loaded);
+    expect(resolveLeveledSettingV1({
+      ...context, id, nearer: [{ source: 'request', settings: { [id]: { afterMinutes: 10 } } }],
+    })).toMatchObject({ status: 'unavailable', source: 'team', failure });
   });
 
   it.each([false, true])('holds the Team choice when a selected Source cannot be read (private row: %s)', async hasPrivateRow => {

@@ -132,7 +132,7 @@ export function describeLeveledBotSettingChoice(
     effective: {
       ...(current ? { status: 'available' as const, source: current.source, value: current.value }
         : { status: 'unavailable' as const, source: 'bot' }),
-      lock: null, groupConflict: false,
+      lock: current?.fixed ? { organization: '' } : null, groupConflict: false,
     },
   };
 }

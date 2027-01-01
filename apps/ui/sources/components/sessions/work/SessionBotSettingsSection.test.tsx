@@ -4,12 +4,13 @@ import { buildAskMeApprovalProfileIdV1 } from '@happier-dev/protocol/actions/app
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { SessionMetadataOwnerPatchV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 
-import { act, renderScreen, standardCleanup } from '@/dev/testkit';
+import { act, renderScreen, standardCleanup, teamGroupFixture, teamPolicyFixture, teamSummaryFixture } from '@/dev/testkit';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { applyProjectAccountRowsFixture } from '@/dev/testkit/fixtures/projectAccountRows';
-import { createPlainSessionCurrentProjectionRecordFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
-import { chooseDropdownMenuItem, dismissDropdownMenu } from '@/dev/testkit/harness/dropdownMenuHarness';
-import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createPlainSessionCurrentProjectionRecordFixture, createSessionAccessFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { getTeamSnapshot } from '@/sync/store/teams/teamsSnapshots';
+import { chooseDropdownMenuItem, dismissDropdownMenu, openDropdownMenu } from '@/dev/testkit/harness/dropdownMenuHarness';
+import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 
@@ -30,7 +31,7 @@ const row = `session-bot-settings-${id}`;
 const sessionId = 'c123456789012345678901234';
 
 /** `source`: the Bot works in a Project somebody shares under this name, which has its own 20 minutes. */
-async function renderBot(source?: string) {
+async function renderBot(source?: string, grouped = false) {
     const credentials = { token: createAccountTokenForTests('bot-owner', { currentAccount: true }) };
     const serverUrl = 'https://bot-settings-section.test';
     const serverId = await homes.addHome({ name: 'Bot Home', serverUrl, accountId: 'bot-owner', currentAccount: true, accountEncryptionMode: 'plain', credentials });
@@ -46,7 +47,17 @@ async function renderBot(source?: string) {
             sessionDefaults: { revision: 1, defaults: { settings: { [id]: { afterMinutes: 20 } } } } } });
         homes.answer(serverId, `POST ${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/read`, { body: { status: 'absent' } });
     }
-    const metadata = { path: '/repo', host: 'host', bot: { kind: 'bot' as const }, ...(source ? { machineId: 'computer' } : {}) };
+    const teamId = 'operations';
+    const groupId = 'reviewers';
+    if (grouped) {
+        homes.answer(serverId, '/v1/teams/get', { body: teamSummaryFixture({
+            id: teamId, managedDefaultsGroupIds: [groupId], policy: teamPolicyFixture({
+                managedDefaults: { team: {}, groups: { [groupId]: { settings: { automaticFixRounds: { maxRounds: 2 } } } } },
+            }),
+        }) });
+        homes.answer(serverId, '/v1/teams/groups/get', { body: teamGroupFixture({ teamId, id: groupId }) });
+    }
+    const metadata = { ...(grouped ? { work: { settings: { [id]: { afterMinutes: 10 } } } } : {}), path: '/repo', host: 'host', bot: { kind: 'bot' as const }, ...(source ? { machineId: 'computer' } : {}) };
     let record = createPlainSessionCurrentProjectionRecordFixture({ id: sessionId, metadata, metadataVersion: 4 });
     const home = { refuses: false, writes: 0 };
     for (const suffix of ['', '?accessProjectionVersion=1']) homes.answer(serverId, `GET /v2/sessions/${sessionId}${suffix}`, {
@@ -65,7 +76,9 @@ async function renderBot(source?: string) {
     getStorage().getState().activateProfileScope({ serverId, accountId: 'bot-owner' });
     if (source) await act(async () => applyProjectAccountRowsFixture(getStorage(), { workspaceRefs: [{ id: 'checkout', serverId, projectKey: 'web',
         machineId: 'computer', rootPath: '/repo', label: null, createdAtMs: 1, lastOpenedAtMs: null, source: { sourceId: 'source-web', revision: 1 } }] }));
-    const session = createSessionFixture({ id: sessionId, serverId, metadata, metadataVersion: 4, ...(source ? { projectKey: 'web' } : {}) });
+    const session = createSessionFixture({ id: sessionId, serverId, metadata, metadataVersion: 4,
+        ...(grouped ? { access: { ...createSessionAccessFixture(), primaryTeamId: teamId } } : {}),
+        ...(source ? { projectKey: 'web' } : {}) });
     getStorage().setState({ sessions: { [sessionId]: session }, sessionLocalStateScope: { serverId, accountId: 'bot-owner' } });
     function Info() {
         const current = getStorage()(state => state.sessions[sessionId]);
@@ -73,7 +86,7 @@ async function renderBot(source?: string) {
     }
     const stored = () => record.ownerMetadata?.t === 'plain' ? record.ownerMetadata.v.work?.settings : undefined;
     const profile = () => record.ownerMetadata?.t === 'plain' ? record.ownerMetadata.v.runtime?.approvalProfileId : undefined;
-    return { screen: await renderScreen(<Info />), reopen: () => renderScreen(<Info />), stored, profile, home };
+    return { screen: await renderScreen(<Info />), reopen: () => renderScreen(<Info />), stored, profile, home, serverId, teamId };
 }
 
 it('stores each answer for a Bot at once, nothing before one is chosen, and takes it out again', async () => {
@@ -184,3 +197,20 @@ it('goes back to what is stored when the Home refuses a change, and says so', as
     await act(async () => { await vi.waitFor(() => expect(screen.findByTestId(`${row}.failure`)).toBeTruthy(), { timeout: 20_000 }); });
     expect(stored()).toEqual({ [id]: { afterMinutes: 10 } });
 }, 40_000);
+
+
+it('loads a Group for an eligible setting only when the picker is opened', async () => {
+    const { screen, serverId, teamId } = await renderBot(undefined, true);
+    const scope = { serverId, accountId: 'bot-owner' };
+    const groupReads = () => homes.requestsFor('/v1/teams/groups/get');
+    await waitForHomeGovernance(() => expect(getTeamSnapshot(scope, { serverId, teamId })?.data).toBeTruthy());
+    expect(screen.findByTestId(row)).toBeTruthy();
+    expect(screen.findByTestId('session-bot-settings-automaticFixRounds')).toBeNull();
+    expect(groupReads()).toHaveLength(0);
+
+    await openDropdownMenu(screen, 'session-bot-settings-add');
+    await waitForHomeGovernance(() => expect(groupReads()).toHaveLength(1));
+    expect(screen.findByTestId('session-bot-settings-automaticFixRounds')).toBeNull();
+    await chooseDropdownMenuItem(screen, 'session-bot-settings-add', 'automaticFixRounds');
+    expect(screen.findByTestId('session-bot-settings-automaticFixRounds')).toBeTruthy();
+});

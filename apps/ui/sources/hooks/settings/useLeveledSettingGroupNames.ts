@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import type { ManagedSessionDefaultsContext } from '@happier-dev/protocol/teams/managedDefaults';
 
 import { useRetainedTeamGroupDisplayNames } from '@/hooks/teams/useTeamGroupDisplayNames';
@@ -13,18 +14,18 @@ const NO_GROUP_IDS: readonly string[] = Object.freeze([]);
  */
 export function useLeveledSettingGroupNames(scope: ServerAccountScope | null,
     context: Pick<ManagedSessionDefaultsContext, 'primaryTeamId' | 'groupIds' | 'teamDefaults'> | null | undefined,
-    settingIds: readonly string[], groupIds: readonly string[] = context?.groupIds ?? NO_GROUP_IDS): ReadonlyMap<string, string | null> {
+    settingIds: readonly string[], groupIds?: readonly string[]): ReadonlyMap<string, string | null> {
     const serverId = scope?.serverId;
     const accountId = scope?.accountId;
     const teamId = context?.primaryTeamId ?? null;
-    const chose = JSON.stringify(groupIds.filter(groupId => {
+    const chose = useShallow((ids: readonly string[]) => ids)((groupIds ?? context?.groupIds ?? NO_GROUP_IDS).filter(groupId => {
         const settings = context?.teamDefaults?.groups[groupId]?.settings;
         return settings !== undefined && settingIds.some(id => Object.hasOwn(settings, id));
     }));
     React.useEffect(() => {
         if (!serverId || !accountId || !teamId) return;
-        const stops = (JSON.parse(chose) as string[]).map(groupId => observeTeamGroup({ serverId, accountId }, { serverId, teamId }, groupId));
+        const stops = chose.map(groupId => observeTeamGroup({ serverId, accountId }, { serverId, teamId }, groupId));
         return () => stops.forEach(stop => stop());
     }, [accountId, chose, serverId, teamId]);
-    return useRetainedTeamGroupDisplayNames(scope, teamId, groupIds);
+    return useRetainedTeamGroupDisplayNames(scope, teamId, groupIds ?? chose);
 }

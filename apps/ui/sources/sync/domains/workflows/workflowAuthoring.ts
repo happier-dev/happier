@@ -293,16 +293,14 @@ export function workflowStepWritesIntoExistingSession(definition: WorkflowStepLi
 }
 
 function readWorkflowStepLineage(definition: WorkflowStepLineageSource): (step: WorkflowStep) => boolean {
-  const steps = new Map(walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(definition))
-    .flatMap((block) => block.kind === 'step' ? [[block.id, block] as const] : []));
   const known = new Map<string, boolean>();
   const writes = (step: WorkflowStep): boolean => {
     const settled = known.get(step.id);
     if (settled !== undefined) return settled;
     known.set(step.id, false); // A continuation cycle never reaches an existing Session.
     const result = workflowStepWritesIntoExistingSessionV1(resolveEffectiveWorkflowStepExecution(definition, step).conversation, (producerId) => {
-      const producer = steps.get(producerId);
-      return producer !== undefined && writes(producer);
+      const producer = getWorkflowDraftBlockIndex(definition).blocksById.get(producerId);
+      return producer?.kind === 'step' && writes(producer);
     });
     known.set(step.id, result);
     return result;
