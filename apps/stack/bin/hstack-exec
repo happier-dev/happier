@@ -332,15 +332,13 @@ run_here() {
 }
 
 # Whether a shell command may write into sources: it generates, builds or edits something, or sends output to a file
-# that is not in a temporary folder. Names of test files say nothing about it.
+# that is not in a temporary folder. Names of test files say nothing about it, and a script counts by its name.
 writes_sources() { # command
   case " $1" in *[\ /]sh\ *|*[\ /]bash\ *) ;; *) return 1 ;; esac
-  edits "$(sed -E 's/node [a-z./]*run-vitest-with-heartbeat\.mjs//g' <<<"$1")" 'generate|install|build|prepare|update|'
+  sed -E "$elsewhere; /generate|install|build|prepare|update/! s,(^|[^[:alnum:]_/.-])node (--?[a-z][^ ]* )*[[:alnum:]_/.-]+\.mjs,,g; s,(^|[^[:alnum:]_.-])set -[a-z]+,,g" <<<"$1" \
+    | grep -Eq 'generate|install|build|prepare|update|>|[.]sh|(^|[^[:alnum:]_/.-])(node|python3?|perl|tee|cp|mv|dd|ln|git|patch|sed|tar|truncate|-u)([[:space:]]|$)'
 }
-edits() { # command, more words that count
-  sed -E "s/[^ \"']+\.(test|spec)\.[cm]?[jt]sx?//g; s,[0-9&]?>>? *[\"']?(&[0-9]|/dev/|/tmp/|[$]\{?TMPDIR),,g" <<<"$1" \
-    | grep -Eq "$2"'[<>]|[.]sh|(^|[^[:alnum:]_/.-])(node|python3?|perl|tee|cp|mv|dd|ln|git|patch|sed|tar|truncate|-u|-e)([[:space:]]|$)'
-}
+elsewhere="s/[^ \"']+\.(test|spec)\.[cm]?[jt]sx?//g; s,[0-9&]?>>? *[\"']?(&[0-9]|/dev/|/tmp/|[$]\{?TMPDIR),,g"
 
 # Every file of every checkout is kept once on a worker, by the name of its content in Git. This puts those a run needs into
 # its folder and prints the names of the contents that are missing; with "take" it first adds those from its input. A test gets
@@ -584,9 +582,8 @@ serve() { # checkout-id folder size places needs command...
   # The caller leaves the line now, so that the next one can take another place.
   echo ready
   # A hard link takes no time and no disk, but a write into it reaches every run that shares the file. So only tests and type
-  # checks, which don't write sources, get links; there too, what a build may write again in place is a real copy. Pictures,
-  # archives and fonts are nobody's to edit: 0.4 of the 1.8 GB of sources.
-  copied='^(?!.*\.(png|webp|jpe?g|gif|mp4|webm|gz|zip|otf|ttf|woff2?|wasm)$|.*'$test_files')'
+  # checks, which don't write sources, get plain links; there too, what a build may write again in place is a real copy.
+  copied='^'
   case " $*" in
     *test*|*typecheck*|*runTypeScriptCli*) writes_sources "$*" || copied='generated|(^|/)package\.json$' ;;
   esac
@@ -596,17 +593,16 @@ serve() { # checkout-id folder size places needs command...
   # Only the published command line needs its declarations, and writing them takes half an hour. What publishes says so itself.
   [ -z "$for_tests" ] && [[ ! "$*" =~ apps/cli\ (run\ )?build(\ |\;|$) ]] || export HAPPIER_WORKSPACE_BUILD_MODE="${HAPPIER_WORKSPACE_BUILD_MODE:-source-dev}"
   run=$base/runs/$place
-  # Copies would take 1.8 GB in each place, so they get a folder of their own that goes with the run.
-  if [ "${copied:0:1}" = '^' ]; then
+  # Any other command gets a folder of its own that goes with the run, and the code as read-only links: writing into one fails,
+  # replacing it works. What generators make are copies, and so are fixtures: tests copy them, and a copy of a read-only file
+  # cannot be written a second time. Only a command that says itself that it writes into files gets copies of the code too, 1 GB:
+  # on 1 January 2027 eleven runs at a time had them on one worker, and one or two of these named such a file. Pictures,
+  # archives and fonts are nobody's to edit.
+  if [ "$copied" = '^' ]; then
     run=$run.own; export HAPPIER_WORKSPACE_CHECKOUT_ONCE=1
-    # A build writes its output, and of the code only what generators make. The other code comes as read-only links, as test
-    # files do: 0.6 of the 0.95 GB that a run copied at its start on 31 December 2026.
-    # A script of the repository counts as a build here; a command that edits by itself still gets copies.
-    # So do fixtures: tests copy them, and a copy of a read-only file cannot be written a second time.
-    if [[ $* = *[Bb]uil* || $* = *generate* ]] && ! edits "$(sed -E 's,(^|[^[:alnum:]_/.-])node (--?[a-z][^ ]* )*[[:alnum:]_/.-]+\.mjs,,g' <<<"$*")"; then
-      test_files='\.[cm]?[jt]sx?$'
-      copied='^(?!.*\.(png|webp|jpe?g|gif|mp4|webm|gz|zip|otf|ttf|woff2?|wasm)$|(?!.*(generated|/fixtures/|index\.browser\.ts$)).*'$test_files')'
-    fi
+    sed -E "$elsewhere" <<<"$*" | grep -Eq '(^|[^[:alnum:]_/.-])(python3?|perl|tee|cp|dd|truncate)[[:space:]]|writeFile|appendFile|> *["'\'']?([.]/)?(apps|packages|scripts|sources|src|docs)/' \
+      || test_files='\.[cm]?[jt]sx?$'
+    copied='^(?!.*\.(png|webp|jpe?g|gif|mp4|webm|gz|zip|otf|ttf|woff2?|wasm)$|(?!.*(generated|/fixtures/|index\.browser\.ts$)).*'$test_files')'
   fi
   [ -e "$run/.git/kept" ] || discard "$run"
   # Copying would otherwise go into the folder that is still there.
@@ -840,7 +836,7 @@ run_there() {
   # Launchers that wait share what a worker answered.
   answers=$id/direct-tests/answers-13; mkdir -p "$answers" || exit 1; id=${id%/.git}
   id=${id##*/}-$(printf %s "$(hostname):$id" | cksum | cut -d' ' -f1)
-  functions=$(declare -p needed_disk test_files; declare -f say discard tidy made_files end_programs after_me end_run link_modules lock writes_sources edits kept_files free_disk_mb trim_cache trim_kept memory_gb free_memory emergency_memory default_places free_here starts_left lacks cpu_room probe_worker name_tests run_scoped build_native serve)
+  functions=$(declare -p needed_disk test_files elsewhere; declare -f say discard tidy made_files end_programs after_me end_run link_modules lock writes_sources kept_files free_disk_mb trim_cache trim_kept memory_gb free_memory emergency_memory default_places free_here starts_left lacks cpu_room probe_worker name_tests run_scoped build_native serve)
   # Runs that wait for the same thing go in the order they came. Each holds a lock on its mark, so one that was killed counts no more.
   turn=
   if [ -z "$target" ]; then

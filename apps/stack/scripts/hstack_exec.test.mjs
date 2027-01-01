@@ -260,9 +260,10 @@ test('a worker gets the files as they are now and keeps nothing of the run', { s
     const id = createHash('sha1').update(`blob ${Buffer.byteLength(text)}\0${text}`).digest('hex');
     return join(worker, '.happier-stack/run/files', id.slice(0, 2), id);
   };
-  const file = kept('module.exports = require("./new");\n');
+  // Kept read-only for runs that are no tests.
+  const file = `${kept('module.exports = require("./new");\n')}.test`;
   assert.equal(readFileSync(file, 'utf8'), 'module.exports = require("./new");\n');
-  assert.equal(statSync(file).mode & 0o777, 0o644);
+  assert.equal(statSync(file).mode & 0o777, 0o444);
   assert.match(readFileSync(kept(readFileSync(join(repo, 'packages/a/package.json'), 'utf8')), 'utf8'), /1\.0\.0/);
 });
 
@@ -1372,6 +1373,7 @@ test('a worker uses live memory even while another run is starting', { skip, tim
   const free = gb => writeFileSync(join(base, 'worker-bin/awk'), `#!/bin/sh
 case "$*" in *MemAvailable*/proc/meminfo) echo ${gb} ;; *MemTotal*/proc/meminfo) echo 64 ;; *memory.max*) ;; *) exec ${awk} "$@" ;; esac
 `, { mode: 0o755 });
+  writeFileSync(join(base, 'worker-bin/df'), '#!/bin/sh\necho head; echo disk 0 0 500000000 0% /\n', { mode: 0o755 });
   free(20);
   const first = start('--worker', '--', 'sh', '-c', 'echo runs; sleep 6; echo ended');
   let said = '';
@@ -1818,7 +1820,7 @@ test('runs do not wait while another one copies all its files', { skip, timeout:
   assert.equal(await ended, 'copied\n');
 });
 
-test('a run shares the files it cannot write in place: pictures always, sources in tests, also inside a shell', { skip }, t => {
+test('a run shares the files it cannot write in place, and copies the sources only where its command writes into them', { skip }, t => {
   const { run, write } = checkout(t);
   write('packages/a/logo.png', 'picture');
   const count = 'stat -c %h packages/a/src/index.js packages/a/logo.png';
@@ -1828,10 +1830,16 @@ test('a run shares the files it cannot write in place: pictures always, sources 
     return result.stdout.trim().split('\n').map(links => Number(links) > 1);
   };
   const inShell = script => shared('sh', '-c', `vitest() { :; }; ${script}; ${count}`);
-  assert.deepEqual(shared(...count.split(' ')), [false, true]);
+  assert.deepEqual(shared(...count.split(' ')), [true, true]);
   assert.deepEqual(inShell('X=1 vitest run >"$TMPDIR/log" 2>&1; rm -f "$TMPDIR/log"; vitest run src/build.test.js'), [true, true]);
   // A build gets the sources as read-only links: see the test of what a place keeps.
   assert.deepEqual(inShell(': generate:all; vitest run'), [true, true]);
+  const place = script => run('--target=w', '--', 'sh', '-c', `vitest() { :; }; ${script}; pwd`).stdout.trim();
+  for (const reads of ['set -eu; vitest run', 'node -e 1; vitest run', 'vitest run >new.txt']) assert.deepEqual(inShell(reads), [true, true], reads);
+  write('scripts/check.mjs', '');
+  assert.doesNotMatch(place('set -u; node scripts/check.mjs; vitest run <package.json'), /\.own$/, 'as without a shell');
+  write('scripts/generate-all.mjs', '');
+  assert.match(place('node scripts/generate-all.mjs; vitest run'), /\.own$/);
   for (const writes of ['vitest run; echo 1 >>packages/a/new.js', 'vitest run; cp packages/a/logo.png packages/a/new.png']) {
     assert.deepEqual(inShell(writes), [false, true], writes);
   }
