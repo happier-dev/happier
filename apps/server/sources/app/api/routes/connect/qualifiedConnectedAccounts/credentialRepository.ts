@@ -2467,7 +2467,7 @@ export async function listQualifiedConnectedAccountSourceOffersInTx(
     credentialIncarnation: string;
     label: string;
     secretLocation?: 'broker';
-    authenticationModeId: string;
+    authenticationModeId: string | null;
     directExportSupport: "supported" | "unsupported";
     directExportFailure?: ConnectedAccountDirectExportProjectionV1['directExportFailure'];
 }>>> {

@@ -1,4 +1,4 @@
-import type { QualifiedConnectedAccountServiceRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
+import type { QualifiedConnectedAccountServiceRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { hostedBrokerPluginDeclarations } from '@happier-dev/protocol/broker/hostedBrokerPluginDeclarations.generated';
 
 type Declaration = Readonly<{

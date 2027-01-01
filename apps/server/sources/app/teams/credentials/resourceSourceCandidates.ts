@@ -136,6 +136,7 @@ export async function listTeamCredentialSourceCandidatesInTx(
     for (const account of accounts) {
         if (account.secretLocation === 'broker' && input.brokerSources !== 'v1') continue;
         const brokerHeldDirect = account.secretLocation === 'broker' && input.teamId !== null
+            && account.authenticationModeId !== null
             && isBrokerTypedAccountModeV1(account.ref.service, account.authenticationModeId);
         const source = TeamCredentialSourceBindingV1Schema.parse({
             v: 1,

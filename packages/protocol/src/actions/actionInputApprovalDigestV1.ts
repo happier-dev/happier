@@ -3,10 +3,12 @@ import type { QualifiedPluginActionId } from '../plugins/actions/qualifiedAction
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { computeCanonicalDomainSeparatedDigest } from '../crypto/canonicalDigest.js';
 import { projectNativeJsonValueForTransport } from '../json/strictJsonValue.js';
+import type { TEAM_CREDENTIAL_BROKER_SHARE_VALUE_ACTION_ID_V1 } from '../teams/credentials/actionIdsV1.js';
 import type { ActionResolvedSessionTargetsV1 } from './sessionTargetV1.js';
 
 /** Exact admitted operands, including their domain revision, bound by the approval owner. */
-export function computeActionInputApprovalDigestV1(actionId: ActionId | QualifiedPluginActionId, input: unknown,
+export function computeActionInputApprovalDigestV1(
+  actionId: ActionId | QualifiedPluginActionId | typeof TEAM_CREDENTIAL_BROKER_SHARE_VALUE_ACTION_ID_V1, input: unknown,
   sessionTargetsV1?: ActionResolvedSessionTargetsV1): string {
   // Native schema outputs may retain optional undefined members that transport omits.
   const parts = [actionId, createCanonicalJsonSigningInput(projectNativeJsonValueForTransport(input))];
