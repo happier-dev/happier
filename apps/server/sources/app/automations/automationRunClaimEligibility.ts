@@ -39,6 +39,10 @@ export function runAssignmentClaimWhere(machineId: string): Prisma.AutomationRun
 const machineClaimStates = ['claimed', 'running'] as const;
 const pendingPauseState = 'pause_requested';
 
+export function automationRunClaimCandidateStateWhere(): Pick<Prisma.AutomationRunWhereInput, 'state'> {
+    return { state: { in: ['queued', ...machineClaimStates, pendingPauseState] } };
+}
+
 export function occupiesAutomationRuleSlot(state: string, custody: string | null): boolean {
     return machineClaimStates.some(claimState => claimState === state)
         || (state === pendingPauseState && custody === 'pending');

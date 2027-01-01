@@ -48,6 +48,7 @@ import { lockScopedAutomationTriggersInTx } from "./automationScopedTrigger";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { AUTOMATION_RUN_RELEASED_STATES } from "./automationTypes";
 import {
+    automationRunClaimCandidateStateWhere,
     buildAutomationRuleOccupancyWhere,
     buildAutomationRunClaimEligibilityBaseWhere,
     leasedAutomationRunClaimStateWhere,
@@ -924,6 +925,10 @@ async function findClaimCandidates(params: FindClaimCandidatesParams & Readonly<
     const before = params.beforePressedRun;
     const where: Prisma.AutomationRunWhereInput = {
         ...(params.runIds ? { id: { in: [...params.runIds] } } : {}),
+        // SQLite can bound the account/state/due-date index before it reads lease and custody fields.
+        ...(params.runIds === undefined && !params.restrictedRunId && getDbProviderFromEnv(process.env, 'postgres') === 'sqlite'
+            ? automationRunClaimCandidateStateWhere()
+            : {}),
         ...expectedRunTriggerCauseWhere(params.expectedTriggerKind),
         AND: [eligibility, ...(!params.pressedClaim ? [{ NOT: { assignments: { some: {
             machineId: params.machineId, ...keptWorkflowRunAssignmentWhere(),
