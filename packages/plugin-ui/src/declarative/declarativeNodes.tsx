@@ -1,5 +1,6 @@
 import * as React from 'react';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
+import { readPluginUiResourceError, type PluginUiResourceError } from '../hostApi/resourceStore.js';
 import { Button } from '../components/Button.js';
 import { resolvePluginLocalizedStringV2Text } from '@happier-dev/plugin-sdk/manifest';
 import { HappierActionPanel, HappierActionPanelSection } from '../presentation/interaction/ActionPanel.js';
@@ -208,7 +209,7 @@ export type DeclarativeTablePaging = Readonly<{
     read: (input: JsonValue, signal: AbortSignal) => Promise<unknown>;
     more: string;
     loadMore: string;
-    failed: string;
+    failed: string | ((error: PluginUiResourceError) => string);
 }>;
 
 export type DeclarativeNodeRenderContext = Readonly<{
@@ -439,7 +440,8 @@ function PagedDeclarativeTable({ base, initial, path, context, paging }: Readonl
         next: TableNode['next'];
         incomplete: TableNode['incomplete'];
         rows?: readonly unknown[];
-        status?: 'loading' | 'failed';
+        status?: 'loading';
+        error?: PluginUiResourceError;
     }>();
     React.useEffect(() => () => {
         request.current?.abort();
@@ -480,8 +482,8 @@ function PagedDeclarativeTable({ base, initial, path, context, paging }: Readonl
             const shown = current?.rows ?? readDataRows(initial.data.value, initial.rows);
             const incoming = readDataRows(parsed.data.value, parsed.rows);
             setPage({ ...attempt, next: parsed.next, incomplete: parsed.incomplete, rows: [...shown, ...incoming] });
-        } catch {
-            if (!controller.signal.aborted) setPage({ ...attempt, status: 'failed' });
+        } catch (error) {
+            if (!controller.signal.aborted) setPage({ ...attempt, error: readPluginUiResourceError(error) });
         } finally {
             if (request.current === controller) request.current = null;
         }
@@ -491,7 +493,7 @@ function PagedDeclarativeTable({ base, initial, path, context, paging }: Readonl
         {next === undefined ? null : <>
             <context.host.Text>{paging.more}</context.host.Text>
             <Button title={paging.loadMore} variant="secondary" busy={current?.status === 'loading'} onPress={loadMore} />
-            {current?.status === 'failed' ? <context.host.Text>{paging.failed}</context.host.Text> : null}
+            {current?.error ? <context.host.Text>{typeof paging.failed === 'string' ? paging.failed : paging.failed(current.error)}</context.host.Text> : null}
         </>}
     </HappierStack>;
 }

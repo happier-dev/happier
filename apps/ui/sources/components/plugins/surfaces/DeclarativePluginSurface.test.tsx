@@ -1,3 +1,4 @@
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
 import { projectHappierUiEnvironment } from '../../../../../../packages/plugin-ui/src/environment/projectEnvironment';
 import * as React from 'react';
@@ -631,6 +632,34 @@ describe('DeclarativePluginSurface document source feedback', () => {
         const stale = await render('stale');
         expect(stale.getTextContent()).toContain('Last value 3');
         expect(stale.findByTestId('plugin-declarative-document-source-status:stale')).toBeTruthy();
+    });
+
+    it('uses the requester sign-in failure reason when loading the next table page', async () => {
+        const code = 'requester_account_material_unavailable';
+        const model = PluginDeclarativeProjectedModelV1Schema.parse({
+            ...textModel,
+            root: {
+                kind: 'table', path: 'root', order: 0,
+                data: { kind: 'value', value: { rows: [{ value: 'First row' }] } },
+                rows: ['rows'], columns: [{ label: 'Order', field: { path: ['value'], type: 'string' } }],
+                incomplete: true, next: 'next',
+            },
+        });
+        const screen = await render('available', vi.fn(), model, createWidgetSnapshotCaptureSlot(), async () => {
+            throw new PluginError({
+                code,
+                failureCause: { phase: 'execution_authorization', errorClass: 'Error', errorCode: code,
+                    httpStatus: null, nativeErrorReason: 'session_runs_without_requester_sign_in' },
+            });
+        });
+
+        const loadMore = screen.findByProps({ title: t('common.loadMore') });
+        expect(loadMore).toBeTruthy();
+        await act(async () => { loadMore?.props.onPress(); });
+
+        expect(screen.getTextContent()).toContain(t('errors.sessionOnOthersMachineUnavailable'));
+        expect(screen.getTextContent()).toContain('First row');
+        expect(screen.findByProps({ title: t('common.loadMore') })).toBeTruthy();
     });
 
     it('offers the Resource Retry while keeping the rest of a live error document mounted', async () => {

@@ -251,7 +251,7 @@ export function pluginUiResourceReferenceLabel(reference: PluginUiResourceRefere
     : 'hostRead' in reference ? reference.hostRead : `${reference.pluginId}/${reference.localId}`;
 }
 
-function readError(error: unknown): PluginUiResourceError {
+export function readPluginUiResourceError(error: unknown): PluginUiResourceError {
   const candidate = error && typeof error === 'object'
     ? error as Readonly<{ code?: unknown; diagnostics?: unknown; message?: unknown; retryable?: unknown;
       failureCause?: unknown; requestId?: unknown; effectAttempted?: unknown }>
@@ -491,7 +491,7 @@ export function createPluginUiResourceStore(input: Readonly<{
             value = projection.decode(next.value, value, entry.contentSource);
             decodeError = undefined;
           } catch (error) {
-            decodeError = readError(error);
+            decodeError = readPluginUiResourceError(error);
           }
         }
         const { value: _bytes, ...dimensions } = next;
@@ -781,7 +781,7 @@ export function createPluginUiResourceStore(input: Readonly<{
         if (!isEntryCurrent(entry) || controller.signal.aborted) return;
         const previous = entry.snapshot;
         const retryable = isRetryableResourceReadFailure(error);
-        publishResourceFailure(entry, readError(error), previous.subscription, 'idle', undefined, failureContent);
+        publishResourceFailure(entry, readPluginUiResourceError(error), previous.subscription, 'idle', undefined, failureContent);
         settleRefreshWaiters(entry);
         if (!retryable) {
           // A terminal read failure cannot be made current by replaying a
@@ -1033,7 +1033,7 @@ export function createPluginUiResourceStore(input: Readonly<{
         entry.watchController = null;
         entry.watchEstablishing = false;
         const failure = classifyWatchOpenFailure(error);
-        const resourceError = readError(error);
+        const resourceError = readPluginUiResourceError(error);
         entry.watchUnsupported = failure.unsupported;
         entry.watchFailureTerminal = !failure.unsupported && !failure.retryable;
         const previous = entry.snapshot;

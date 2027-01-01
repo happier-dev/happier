@@ -236,6 +236,21 @@ describe('the page of a saved Data View', () => {
         expect(chart()).toBeNull();
     });
 
+    it('keeps the first page and explains a refused continuation using the read failure copy', async () => {
+        const first = ordersPerDay([[date('2026-01-02'), number('7')]]);
+        Object.assign(first.result.results[0]!.completeness, { complete: false, reason: 'page',
+            continuation: { kind: 'rerun', snapshot: false, input: 'original', demand: { rows: 1, window: { kind: 'rows', offset: 1 } } } });
+        const page = await openPage(await readFromComputer(ANALYTICS_VIEW_DETAIL_RESOURCE_ID, first), {
+            readNext: async () => { throw new PluginError({ code: 'database_connection_wrong_machine' }); },
+        });
+        const firstPageRows = cells();
+        expect(firstPageRows).toContain('7');
+        await page.press(await page.getByRole('button', { name: 'Load more' }));
+        await vi.waitFor(() => expect(document.body.textContent).toContain('Choose the computer you used to save it'));
+        expect(cells()).toEqual(firstPageRows);
+        expect(await page.queryByRole('button', { name: 'Load more' })).toBeTruthy();
+    });
+
     it('preserves date-shaped SQLite text when one value is not a real day', async () => {
         const view = ordersPerDay([[text('2026-02-31'), number('7')], [text('2026-02-28'), number('12')]]);
         Object.assign(view.result.results[0]!.columns[0]!, { nativeType: 'TEXT', semanticType: 'text' });

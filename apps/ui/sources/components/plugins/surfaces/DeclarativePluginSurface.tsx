@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { resolvePluginSurfaceStatePresentation } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 import type { DeclarativeTablePaging } from '@happier-dev/plugin-ui/declarative';
 import { SurfaceStateCard, type SurfaceStateAction } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useSurfaceStateCardSize } from '@/components/ui/surfaces/surfaceStateSize';
@@ -1576,7 +1577,15 @@ export function DeclarativePluginSurface(props: Readonly<{
             read: props.readTablePage,
             more: t('widgetDefinition.moreInSource'),
             loadMore: t('common.loadMore'),
-            failed: t('common.error'),
+            failed: error => {
+                const failure = resolvePluginSurfaceStatePresentation({
+                    state: 'failedRetry',
+                    reasonCode: error.code,
+                    diagnostics: error.diagnostics,
+                    failureCause: error.failureCause,
+                });
+                return failure.card?.reason ?? failure.card?.title ?? t('common.error');
+            },
         } } : {}),
         resolveAction,
         renderField,

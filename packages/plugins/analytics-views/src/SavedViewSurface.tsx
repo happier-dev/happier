@@ -161,7 +161,8 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
                 read: readRows,
                 more: t('plugins.analyticsViews.page.moreAtSource', 'More results are available from the source.'),
                 loadMore: t('plugins.analyticsViews.page.loadMore', 'Load more'),
-                failed: t('plugins.analyticsViews.page.loadMoreFailed', 'Couldn’t load more results.'),
+                failed: error => resourceFailureText(error, t)
+                    ?? t('plugins.analyticsViews.page.loadMoreFailed', 'Couldn’t load more results.'),
             } : undefined, localize)}</ContentInset>}
             {page.described && detail.sourceRevision !== undefined ? <ContentInset><Text variant="meta" tone="secondary"
                 value={t('plugins.analyticsViews.page.revision', 'Saved query revision {revision}', { revision: String(detail.sourceRevision) })} /></ContentInset> : null}
