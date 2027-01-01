@@ -53,6 +53,21 @@ describe("Sentry OpenTelemetry instrumentation lifecycle", () => {
         expect(Boolean((pg.Client.prototype.query as { __wrapped?: boolean }).__wrapped)).toBe(false);
     });
 
+    it("instruments what is imported later without a second loader thread", () => {
+        const probe = runRealNodeEsmProbe(String.raw`
+            import module from 'node:module';
+            import { prepareServerSentryInstrumentation } from './sources/app/monitoring/sentry.ts';
+            let loaderThreads = 0;
+            const register = module.register;
+            module.register = (...args) => { loaderThreads++; return register(...args); };
+            module.syncBuiltinESMExports();
+            prepareServerSentryInstrumentation();
+            const { Client } = await import('pg');
+            console.log(JSON.stringify({ loaderThreads, postgres: Boolean(Client.prototype.query.__wrapped) }));
+        `);
+        expect(probe).toEqual({ loaderThreads: 0, postgres: true });
+    });
+
     it("unpatches pg.Client.prototype.query in a real Node ESM + tsx runtime when SENTRY_DSN is unset or tracesSampleRate=0", () => {
         const disabled = runRealNodeEsmProbe(String.raw`
             import { initializeServerSentry, prepareServerSentryInstrumentation } from './sources/app/monitoring/sentry.ts';
@@ -64,6 +79,15 @@ describe("Sentry OpenTelemetry instrumentation lifecycle", () => {
             console.log(JSON.stringify({ before, after }));
         `);
         expect(disabled).toEqual({ before: true, after: false });
+
+        const importedAfterwards = runRealNodeEsmProbe(String.raw`
+            import { initializeServerSentry, prepareServerSentryInstrumentation } from './sources/app/monitoring/sentry.ts';
+            prepareServerSentryInstrumentation();
+            initializeServerSentry({});
+            const { Client } = await import('pg');
+            console.log(JSON.stringify({ wrapped: Boolean(Client.prototype.query.__wrapped) }));
+        `);
+        expect(importedAfterwards).toEqual({ wrapped: false });
 
         const tracingOff = runRealNodeEsmProbe(String.raw`
             import * as Sentry from '@sentry/node';
