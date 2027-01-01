@@ -294,6 +294,7 @@ async function mountFeedback(
             || localId === GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.pendingReviewSubmit
             || localId === GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.pendingReviewDelete) {
             mutationInputs.push({ localId, input: actionInput });
+            if (localId === GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.pendingReviewDelete) answers.reviews = { kind: 'reviews', rows: [] };
             const review = actionInput as { reviewId: string };
             return { kind: 'applied', effect: 'changed', review: { id: review.reviewId, state: 'DISMISSED' } };
           }
@@ -820,6 +821,11 @@ describe('the mounted GitHub Feedback plane', () => {
     expect(await detail.queryByRole('button', { name: 'Start a review' })).toBeUndefined();
     expect(githubControls.get(detail)!.presentation('Delete draft review')).toMatchObject({ disabled: false });
     expect(await detail.getByRole('button', { name: 'Submit me · Not submitted yet' })).toMatchObject({ role: 'button' });
+    // On a phone the sentence keeps its line: the worded buttons stand under it, never beside it.
+    let shared: Element = [...document.querySelectorAll('[aria-label]')]
+      .find((element) => element.getAttribute('aria-label') === 'Submit me · Not submitted yet')!;
+    while (!shared.textContent!.includes('Not submitted yet')) shared = shared.parentElement!;
+    expect(getComputedStyle(shared).flexDirection).toBe('column');
   });
 
   it('describes an unavailable Start review Action in words', async () => {
@@ -879,6 +885,21 @@ describe('the mounted GitHub Feedback plane', () => {
     expect(await detail.queryByRole('button', { name: 'Start a review' })).toBeUndefined();
   });
 
+  it('takes a deleted draft review off the page at once and offers a new one', async () => {
+    answers.reviews = { kind: 'reviews', rows: [{ id: 'PRR_draft', author: 'me', body: 'Two notes.', state: 'PENDING' }] };
+    const detail = await mountFeedback(launchInput('pull-request'));
+    await openFeedback(detail);
+    await expect(detail.getByText('Two notes.')).resolves.toBeDefined();
+
+    // GitHub's own time of the pull request doesn't move for a draft, so no later reading beat would notice.
+    await act(async () => { await githubControls.get(detail)!.press('Delete draft review'); });
+
+    await vi.waitFor(async () => {
+      expect(await detail.queryByText('Two notes.')).toBeUndefined();
+      expect(await detail.getByRole('button', { name: 'Start a review' })).toBeDefined();
+    });
+  });
+
   it('submits or deletes the viewer\'s pending review by its own id', async () => {
     answers.reviews = {
       kind: 'reviews',
@@ -892,7 +913,6 @@ describe('the mounted GitHub Feedback plane', () => {
 
     expect(await detail.queryByRole('button', { name: 'Start a review' })).toBeUndefined();
 
-    await act(async () => { await githubControls.get(detail)!.press('Delete draft review'); });
     await act(async () => { await detail.press(await detail.getByRole('button', { name: 'Submit me · Not submitted yet' })); });
     await act(async () => { await detail.press(await detail.getByRole('radio', { name: 'Approve' })); });
     // The Actions panel also owns a disabled control with this title; press the enabled lifecycle form.
@@ -900,11 +920,12 @@ describe('the mounted GitHub Feedback plane', () => {
       .find(control => control.presentation.title === 'Submit review' && !control.presentation.disabled);
     expect(submit).toBeDefined();
     await act(async () => { await githubControls.get(detail)!.pressById(submit!.id); });
+    await act(async () => { await githubControls.get(detail)!.press('Delete draft review'); });
 
     expect(mutationInputs).toEqual([
-      { localId: GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.pendingReviewDelete, input: expect.objectContaining({ reviewId: 'PRR_draft' }) },
       { localId: GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.pendingReviewSubmit,
         input: expect.objectContaining({ reviewId: 'PRR_draft', verdict: 'approve', headRevision: 'b'.repeat(40) }) },
+      { localId: GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.pendingReviewDelete, input: expect.objectContaining({ reviewId: 'PRR_draft' }) },
     ]);
   });
 

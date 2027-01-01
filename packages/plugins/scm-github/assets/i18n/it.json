@@ -245,6 +245,7 @@
   "plugins.github.ui.mutations.refused.not_mergeable": "GitHub non unirà questa pull request in questo momento.",
   "plugins.github.ui.mutations.refused.merge_method_not_allowed": "Questo repository non consente quel metodo di unione.",
   "plugins.github.ui.mutations.uncertain": "Esito sconosciuto",
+  "plugins.github.ui.mutations.notAccepted": "GitHub non ha accettato questa modifica. Controlla ciò che hai inserito.",
   "plugins.github.ui.mutations.rate.limited": "GitHub sta limitando le richieste.",
   "plugins.github.ui.mutations.rate.limitedUntil": "GitHub sta limitando le richieste fino alle {time}.",
   "plugins.github.ui.mutations.rate.uncertain": "GitHub sta limitando le richieste. La modifica potrebbe non essere stata applicata. Riapri questa voce per controllare.",

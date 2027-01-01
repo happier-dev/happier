@@ -852,7 +852,7 @@ describe('registered GitHub pending review parity', () => {
       mutation: 'dismissPullRequestReview', variables: { reviewId, message: 'Superseded' }, state: 'DISMISSED' },
   ] as const;
   function reviewTransport(operation: typeof operations[number], options: Readonly<{
-    foreign?: boolean; lost?: boolean; forbidden?: boolean; advanced?: boolean; renamed?: boolean;
+    foreign?: boolean; lost?: boolean; forbidden?: boolean; advanced?: boolean; renamed?: boolean; unprocessable?: string;
     signal?: AbortSignal;
     holdWrite?: (response: StubHttpResponse, signal: AbortSignal | undefined) => Promise<StubHttpResponse>;
   }> = {}) {
@@ -877,6 +877,8 @@ describe('registered GitHub pending review parity', () => {
         } } });
         if (options.lost) throw new Error('response lost');
         if (options.forbidden) return json({ data: null, errors: [{ type: 'FORBIDDEN', message: 'Forbidden' }] });
+        if (options.unprocessable !== undefined) return json({ data: { [operation.mutation]: null },
+          errors: [{ type: 'UNPROCESSABLE', path: [operation.mutation], message: options.unprocessable }] });
         const response = json({ data: { [operation.mutation]: { pullRequestReview: { id: reviewId, state: operation.state, body: 'Saved' } } } });
         return options.holdWrite?.(response, http?.signal) ?? response;
       }
@@ -885,6 +887,20 @@ describe('registered GitHub pending review parity', () => {
   }
   const sentMutations = (stub: StubGithubTransport) => stub.requests.filter(request => request.method === 'POST'
     && (readRecordedJsonBody(request) as { query?: string })?.query?.startsWith('mutation'));
+  it.each([
+    // GitHub's own words of 1 January 2027 for a draft review on one's own pull request.
+    { message: 'Could not request_changes for pull request review. Can not request changes on your own pull request',
+      failure: { class: 'permission', code: 'github_review_own_pull_request' } },
+    { message: 'Could not approve for pull request review. Can not approve your own pull request',
+      failure: { class: 'permission', code: 'github_review_own_pull_request' } },
+    { message: 'Body is too long', failure: { class: 'unsupportedContract', code: 'github_unprocessable' } },
+  ])('reports a draft review GitHub refused to submit as refused, not as unknown: $message', async ({ message, failure }) => {
+    const operation = operations[1];
+    const stub = reviewTransport(operation, { unprocessable: message });
+    expect(await invokeRegisteredGithubMutation(operation.id, stateInput(operation.fields), stub))
+      .toMatchObject({ kind: 'failed', failure });
+    expect(sentMutations(stub)).toHaveLength(1);
+  });
   it('refuses submission when the PR moved beyond the selected pending-review commit', async () => {
     const operation = operations[1];
     const stub = reviewTransport(operation, { advanced: true });

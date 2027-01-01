@@ -245,6 +245,7 @@
   "plugins.github.ui.mutations.refused.not_mergeable": "GitHub は現時点でこのプルリクエストをマージしません。",
   "plugins.github.ui.mutations.refused.merge_method_not_allowed": "このリポジトリはそのマージ方法を許可していません。",
   "plugins.github.ui.mutations.uncertain": "結果は不明です",
+  "plugins.github.ui.mutations.notAccepted": "GitHub はこの変更を受け付けませんでした。入力内容を確認してください。",
   "plugins.github.ui.mutations.rate.limited": "GitHub がリクエストを制限しています。",
   "plugins.github.ui.mutations.rate.limitedUntil": "GitHub が {time} までリクエストを制限しています。",
   "plugins.github.ui.mutations.rate.uncertain": "GitHub がリクエストを制限しています。変更が反映されていない可能性があります。この項目を開き直して確認してください。",

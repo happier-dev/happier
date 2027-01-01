@@ -245,6 +245,7 @@
   "plugins.github.ui.mutations.refused.not_mergeable": "GitHub 目前不会合并此拉取请求。",
   "plugins.github.ui.mutations.refused.merge_method_not_allowed": "此仓库不允许该合并方式。",
   "plugins.github.ui.mutations.uncertain": "结果未知",
+  "plugins.github.ui.mutations.notAccepted": "GitHub 未接受此更改。请检查你输入的内容。",
   "plugins.github.ui.mutations.rate.limited": "GitHub 正在限制请求。",
   "plugins.github.ui.mutations.rate.limitedUntil": "GitHub 正在限制请求，直到 {time}。",
   "plugins.github.ui.mutations.rate.uncertain": "GitHub 正在限制请求。此更改可能未生效。请重新打开此条目查看。",

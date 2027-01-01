@@ -79,7 +79,7 @@ export const GITHUB_RESPONSE_FAILURE_CODE = Object.freeze({
 
 /** GitHub names the permission a rejected request required on this response header. */
 const ACCEPTED_PERMISSIONS_HEADER = 'x-accepted-github-permissions';
-const OWN_PULL_REQUEST_REVIEW_MESSAGE = /^(?:review )?can\s*not (?:approve|request changes on) your own pull request[.!]?$/iu;
+const OWN_PULL_REQUEST_REVIEW_MESSAGE = /^(?:review |could not \w+ for pull request review\. )?can\s*not (?:approve|request changes on) your own pull request[.!]?$/iu;
 
 /** GitHub header grammar: commas form a required set; semicolons separate alternatives. */
 function readAcceptedGithubPermissions(headers: Readonly<Record<string, string>>): string | undefined {
@@ -127,6 +127,18 @@ export function classifyGithubResponseFacts(
   ).value });
 }
 
+/** GitHub read the request and refused it: REST says so with `422`, GraphQL with the error type `UNPROCESSABLE`. */
+export function classifyGithubUnprocessable(messages: readonly string[]): GithubResponseFailureV1 {
+  if (messages.some(message => OWN_PULL_REQUEST_REVIEW_MESSAGE.test(message.trim()))) {
+    return Object.freeze({
+      class: 'permission',
+      code: GITHUB_RESPONSE_FAILURE_CODE.reviewOwnPullRequest,
+      detail: 'GitHub blocks approving or requesting changes on your own pull request. Post a comment or ask another account to review.',
+    });
+  }
+  return Object.freeze({ class: 'unsupportedContract', code: GITHUB_RESPONSE_FAILURE_CODE.unprocessable });
+}
+
 function classifyGithubResponseStatus(facts: GithubResponseFactsV1, nowMs: number): GithubResponseFailureV1 {
   // Every throttle family GitHub publishes, wherever it reports it: the primary
   // and secondary limits, and a content-creation `422` GitHub itself says to
@@ -162,14 +174,7 @@ function classifyGithubResponseStatus(facts: GithubResponseFactsV1, nowMs: numbe
     return Object.freeze({ class: 'unknown', code: GITHUB_RESPONSE_FAILURE_CODE.gone });
   }
   if (facts.status === 422) {
-    if (facts.messages.some(message => OWN_PULL_REQUEST_REVIEW_MESSAGE.test(message.trim()))) {
-      return Object.freeze({
-        class: 'permission',
-        code: GITHUB_RESPONSE_FAILURE_CODE.reviewOwnPullRequest,
-        detail: 'GitHub blocks approving or requesting changes on your own pull request. Post a comment or ask another account to review.',
-      });
-    }
-    return Object.freeze({ class: 'unsupportedContract', code: GITHUB_RESPONSE_FAILURE_CODE.unprocessable });
+    return classifyGithubUnprocessable(facts.messages);
   }
   if (facts.status >= 500) {
     return Object.freeze({ class: 'transient', code: GITHUB_RESPONSE_FAILURE_CODE.serverError });

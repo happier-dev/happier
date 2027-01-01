@@ -40,6 +40,10 @@ export function describeGithubWriteFailure(
   if (failure.code === GITHUB_RESPONSE_FAILURE_CODE.reviewOwnPullRequest && failure.detail !== undefined) {
     return text(`plugins.triage.sourceFailure.${failure.code}`, failure.detail);
   }
+  // GitHub read the request and refused its values (the author as reviewer, an unknown name): this version is fine.
+  if (failure.code === GITHUB_RESPONSE_FAILURE_CODE.unprocessable) {
+    return text('plugins.github.ui.mutations.notAccepted', 'GitHub did not accept this change. Check what you entered.');
+  }
   return failureDescription(failure, fallback, text);
 }
 

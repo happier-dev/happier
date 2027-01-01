@@ -245,6 +245,7 @@
   "plugins.github.ui.mutations.refused.not_mergeable": "GitHub will not merge this pull request right now.",
   "plugins.github.ui.mutations.refused.merge_method_not_allowed": "This repository does not allow that merge method.",
   "plugins.github.ui.mutations.uncertain": "Outcome unknown",
+  "plugins.github.ui.mutations.notAccepted": "GitHub did not accept this change. Check what you entered.",
   "plugins.github.ui.mutations.rate.limited": "GitHub is limiting requests.",
   "plugins.github.ui.mutations.rate.limitedUntil": "GitHub is limiting requests until {time}.",
   "plugins.github.ui.mutations.rate.uncertain": "GitHub is limiting requests. This change may not have gone through. Open this entry again to check.",

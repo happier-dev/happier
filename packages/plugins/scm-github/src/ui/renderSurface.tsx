@@ -3314,11 +3314,12 @@ function GithubPendingReviewCreateWrite({ context, draftKey }: Readonly<{
  * A review's own lifecycle, beside its words as github.com keeps it: a submitted approval or change request can be
  * dismissed (with a reason); the viewer's pending review can be submitted or deleted. A comment review has neither.
  */
-function GithubReviewLifecycleActions({ context, reviewId, state, item }: Readonly<{
+function GithubReviewLifecycleActions({ context, reviewId, state, item, refresh }: Readonly<{
   context: GithubRemarkEditContextV1;
   reviewId: string;
   state: string;
   item: string;
+  refresh: () => void;
 }>): React.ReactElement | null {
   const text = usePluginTranslation();
   const normalized = state.trim().toUpperCase();
@@ -3338,7 +3339,7 @@ function GithubReviewLifecycleActions({ context, reviewId, state, item }: Readon
         <Button title="Submit" titleKey="plugins.github.ui.review.submit" variant="plain"
           accessibilityLabel={text('plugins.github.ui.review.submitItem', 'Submit {item}', { item })}
           onPress={() => context.edits.openReview(reviewId, 'submit')} />
-        <Action.Control action={remove.action} controller={remove.controllerFor(payload)}
+        <Action.Control action={remove.action} controller={remove.controllerFor(payload, refresh)}
           title="Delete draft review" titleKey="plugins.github.ui.review.deleteDraft" variant="plain"
           disabled={payload === null || remove.pending} />
       </Row>
@@ -3348,10 +3349,11 @@ function GithubReviewLifecycleActions({ context, reviewId, state, item }: Readon
 }
 
 /** The dismiss reason or the pending review's verdict, open in place of the review's words until it settles. */
-function GithubReviewLifecycleForm({ context, reviewId, form }: Readonly<{
+function GithubReviewLifecycleForm({ context, reviewId, form, refresh }: Readonly<{
   context: GithubRemarkEditContextV1;
   reviewId: string;
   form: 'dismiss' | 'submit';
+  refresh: () => void;
 }>): React.ReactElement {
   const text = usePluginTranslation();
   const [message, setMessage] = React.useState('');
@@ -3365,7 +3367,7 @@ function GithubReviewLifecycleForm({ context, reviewId, form }: Readonly<{
   const payload = form === 'dismiss'
     ? buildGithubReviewDismissInputV1(context.input, reviewId, message)
     : verdict === null ? null : buildGithubPendingReviewSubmitInputV1(context.input, reviewId, verdict, message);
-  const onApplied = (): void => context.edits.closeReview();
+  const onApplied = (): void => { context.edits.closeReview(); refresh(); };
   return (
     <Stack gap="small">
       {form === 'submit' ? (
@@ -3431,8 +3433,9 @@ function remarkEvent(text: PluginTranslate, remark: Readonly<{
   /** Present when GitHub lets this viewer edit the remark and its whole body was read. */
   edit?: Readonly<{ context: GithubRemarkEditContextV1; target: GithubCommentEditTargetKindV1 }>;
   remove?: Readonly<{ context: GithubRemarkEditContextV1; target: GithubCommentDeleteTargetKindV1 }>;
-  /** A review's own lifecycle: dismissing a submitted verdict, or submitting or deleting a pending one. */
-  review?: Readonly<{ context: GithubRemarkEditContextV1; state: string }>;
+  /** A review's own lifecycle: dismissing a submitted verdict, or submitting or deleting a pending one.
+   * `refresh` reads the reviews again after such a write: a draft doesn't move the pull request's own time on GitHub. */
+  review?: Readonly<{ context: GithubRemarkEditContextV1; state: string; refresh: () => void }>;
 }>): TriageActivityEventV1 {
   const actor = remark.author ?? text('plugins.github.ui.someone', 'Someone');
   const item = `${actor} · ${remark.summary}`;
@@ -3443,7 +3446,10 @@ function remarkEvent(text: PluginTranslate, remark: Readonly<{
   const reviewForm = review !== undefined && review.context.edits.reviewForm?.id === remark.id
     ? review.context.edits.reviewForm.form : null;
   const reviewActions = review === undefined || reviewForm !== null || editing ? null
-    : <GithubReviewLifecycleActions context={review.context} reviewId={remark.id} state={review.state} item={item} />;
+    : <GithubReviewLifecycleActions context={review.context} reviewId={remark.id} state={review.state} item={item} refresh={review.refresh} />;
+  // A draft carries worded buttons and their result: they stand under the sentence, which keeps its line on a phone.
+  const draftActions = review?.state.trim().toUpperCase() === 'PENDING' ? reviewActions : null;
+  const quietReviewActions = draftActions === null ? reviewActions : null;
   const editAction = edit === undefined || editing || reviewForm !== null ? null
     : <GithubRemarkEditButton edits={edit.context.edits} id={remark.id} item={item} />;
   const remove = remark.remove;
@@ -3466,15 +3472,16 @@ function remarkEvent(text: PluginTranslate, remark: Readonly<{
         ),
       }
       : review !== undefined && reviewForm !== null
-        ? { inset: <GithubReviewLifecycleForm context={review.context} reviewId={remark.id} form={reviewForm} /> }
+        ? { inset: <GithubReviewLifecycleForm context={review.context} reviewId={remark.id} form={reviewForm} refresh={review.refresh} /> }
       : body === ''
         ? remark.kind === 'comment'
           ? { detail: text('plugins.github.ui.commentNoText', 'This comment carries no text.') }
           : {}
         : { quote: <GithubOverviewMarkdown body={body} /> }),
-    ...(editAction === null && removeAction === null && reviewActions === null
+    ...(draftActions === null ? {} : { inset: draftActions }),
+    ...(editAction === null && removeAction === null && quietReviewActions === null
       ? {}
-      : { actions: <Row gap="small">{editAction}{removeAction}{reviewActions}</Row> }),
+      : { actions: <Row gap="small">{editAction}{removeAction}{quietReviewActions}</Row> }),
     href: remark.webUrl,
     hrefLabel: text('plugins.github.ui.openOnGithub', 'Open {item} on GitHub', { item }),
   };
@@ -3713,6 +3720,7 @@ type GithubFeedbackWriteContextV1 = Readonly<{
 /** The write context plus the stream's one remark-edit owner, which thread replies share. */
 type GithubFeedbackEventContextV1 = GithubFeedbackWriteContextV1 & Readonly<{
   editContext: GithubRemarkEditContextV1;
+  refreshReviews: () => void;
 }>;
 
 /** One feedback finding as one Activity event; a line conversation keeps its replies and controls under it. */
@@ -3744,7 +3752,7 @@ function feedbackFindingEvent(
       kind: 'review',
       summary: reviewStateText(text, finding.state),
       ...(finding.editable ? { edit: { context: context.editContext, target: 'review' as const } } : {}),
-      review: { context: context.editContext, state: finding.state },
+      review: { context: context.editContext, state: finding.state, refresh: context.refreshReviews },
     });
   }
   if (finding.resource === 'thread') {
@@ -4023,7 +4031,8 @@ function useGithubFeedbackStream(context: GithubFeedbackWriteContextV1): GithubA
   const checks = useGithubChecks();
   const edits = useGithubRemarkEdits();
   const { onObserved } = context;
-  const eventContext: GithubFeedbackEventContextV1 = { ...context, editContext: { edits, input, onObserved } };
+  const eventContext: GithubFeedbackEventContextV1 = { ...context, editContext: { edits, input, onObserved },
+    refreshReviews: reviews.refresh };
   const { observation } = input;
   const currentChecks = checks.state.kind === 'ready'
     ? checks.state.value.rowState ?? null

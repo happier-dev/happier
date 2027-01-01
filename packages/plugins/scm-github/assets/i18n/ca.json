@@ -245,6 +245,7 @@
   "plugins.github.ui.mutations.refused.not_mergeable": "GitHub no fusionarà aquesta pull request ara mateix.",
   "plugins.github.ui.mutations.refused.merge_method_not_allowed": "Aquest repositori no permet aquest mètode de fusió.",
   "plugins.github.ui.mutations.uncertain": "Resultat desconegut",
+  "plugins.github.ui.mutations.notAccepted": "GitHub no ha acceptat aquest canvi. Revisa el que has introduït.",
   "plugins.github.ui.mutations.rate.limited": "GitHub limita les sol·licituds.",
   "plugins.github.ui.mutations.rate.limitedUntil": "GitHub limita les sol·licituds fins a {time}.",
   "plugins.github.ui.mutations.rate.uncertain": "GitHub limita les sol·licituds. És possible que el canvi no s’hagi aplicat. Torna a obrir aquesta entrada per comprovar-ho.",

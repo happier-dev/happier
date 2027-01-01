@@ -245,6 +245,7 @@
   "plugins.github.ui.mutations.refused.not_mergeable": "GitHub nie scali teraz tego pull requesta.",
   "plugins.github.ui.mutations.refused.merge_method_not_allowed": "To repozytorium nie zezwala na tę metodę scalania.",
   "plugins.github.ui.mutations.uncertain": "Nieznany wynik",
+  "plugins.github.ui.mutations.notAccepted": "GitHub nie przyjął tej zmiany. Sprawdź wpisane dane.",
   "plugins.github.ui.mutations.rate.limited": "GitHub ogranicza liczbę żądań.",
   "plugins.github.ui.mutations.rate.limitedUntil": "GitHub ogranicza liczbę żądań do {time}.",
   "plugins.github.ui.mutations.rate.uncertain": "GitHub ogranicza liczbę żądań. Zmiana mogła nie zostać zastosowana. Otwórz ten element ponownie, aby to sprawdzić.",

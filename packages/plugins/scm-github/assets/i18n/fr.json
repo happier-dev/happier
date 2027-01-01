@@ -245,6 +245,7 @@
   "plugins.github.ui.mutations.refused.not_mergeable": "GitHub ne fusionnera pas cette pull request pour l’instant.",
   "plugins.github.ui.mutations.refused.merge_method_not_allowed": "Ce dépôt n’autorise pas cette méthode de fusion.",
   "plugins.github.ui.mutations.uncertain": "Résultat inconnu",
+  "plugins.github.ui.mutations.notAccepted": "GitHub n’a pas accepté cette modification. Vérifiez votre saisie.",
   "plugins.github.ui.mutations.rate.limited": "GitHub limite les requêtes.",
   "plugins.github.ui.mutations.rate.limitedUntil": "GitHub limite les requêtes jusqu’à {time}.",
   "plugins.github.ui.mutations.rate.uncertain": "GitHub limite les requêtes. La modification a peut-être échoué. Rouvrez cette entrée pour vérifier.",

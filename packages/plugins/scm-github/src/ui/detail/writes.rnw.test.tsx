@@ -2125,6 +2125,20 @@ describe('the GitHub write-parity controls', () => {
     await expect(issue.queryByText('GitHub is limiting requests.')).resolves.toBeUndefined();
   });
 
+  it('says that GitHub did not accept what was entered', async () => {
+    const detail = await mountWritableDetail({ presentation: 'active', nativeLabel: 'Open' });
+    await openRow(detail, 'Reviewers');
+    const input = document.querySelector<HTMLInputElement>('input[aria-label="Reviewer user logins"]');
+    expect(input).not.toBeNull();
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'octocat');
+      input!.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    nextResult = { kind: 'failed', failure: { class: 'unsupportedContract', code: 'github_unprocessable' } };
+    await act(async () => { await actionHost(detail).press('Request review'); });
+    await expect(detail.getByText('GitHub did not accept this change. Check what you entered.')).resolves.toBeDefined();
+  });
+
   it('offers an issue its relationships and a pull request its closing references', async () => {
     nextOverview = {
       kind: 'overview', kindId: 'issue', observedAtMs: 1_760_000_800_000, title: 'Normalizer drops a field',

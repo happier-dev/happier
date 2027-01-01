@@ -245,6 +245,7 @@
   "plugins.github.ui.mutations.refused.not_mergeable": "GitHub 目前不會合併此拉取請求。",
   "plugins.github.ui.mutations.refused.merge_method_not_allowed": "此儲存庫不允許該合併方式。",
   "plugins.github.ui.mutations.uncertain": "結果未知",
+  "plugins.github.ui.mutations.notAccepted": "GitHub 未接受此變更。請檢查你輸入的內容。",
   "plugins.github.ui.mutations.rate.limited": "GitHub 正在限制請求。",
   "plugins.github.ui.mutations.rate.limitedUntil": "GitHub 正在限制請求，直到 {time}。",
   "plugins.github.ui.mutations.rate.uncertain": "GitHub 正在限制請求。這項變更可能未生效。請重新開啟此項目查看。",

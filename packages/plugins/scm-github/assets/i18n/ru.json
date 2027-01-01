@@ -245,6 +245,7 @@
   "plugins.github.ui.mutations.refused.not_mergeable": "GitHub сейчас не будет выполнять слияние этого пул-реквеста.",
   "plugins.github.ui.mutations.refused.merge_method_not_allowed": "Этот репозиторий не разрешает такой способ слияния.",
   "plugins.github.ui.mutations.uncertain": "Результат неизвестен",
+  "plugins.github.ui.mutations.notAccepted": "GitHub не принял это изменение. Проверьте введённые данные.",
   "plugins.github.ui.mutations.rate.limited": "GitHub ограничивает число запросов.",
   "plugins.github.ui.mutations.rate.limitedUntil": "GitHub ограничивает число запросов до {time}.",
   "plugins.github.ui.mutations.rate.uncertain": "GitHub ограничивает число запросов. Возможно, изменение не применилось. Снова откройте этот элемент, чтобы проверить.",

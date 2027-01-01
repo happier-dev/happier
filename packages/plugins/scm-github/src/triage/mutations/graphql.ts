@@ -15,7 +15,7 @@ import {
 } from '../errors.js';
 import { buildGithubApiUrl } from '../locator.js';
 import { toTriageFailure } from '../mapping/protocol.js';
-import type { GithubResponseFailureV1 } from '../../observations/githubResponseFailure.js';
+import { classifyGithubUnprocessable, type GithubResponseFailureV1 } from '../../observations/githubResponseFailure.js';
 
 /**
  * The one GraphQL request this vertical makes, and the one place its answer is
@@ -81,7 +81,7 @@ export function classifyGithubGraphqlError(errors: readonly unknown[]): GithubRe
     case 'RATE_LIMITED':
       return Object.freeze({ class: 'rateLimit', code: 'github_rate_limited' });
     case 'UNPROCESSABLE':
-      return Object.freeze({ class: 'unsupportedContract', code: 'github_unprocessable' });
+      return classifyGithubUnprocessable(typeof first?.message === 'string' ? [first.message] : []);
     default:
       return Object.freeze({ class: 'unknown', code: 'github_graphql_error' });
   }
@@ -175,9 +175,9 @@ export async function sendGithubGraphqlRequest(
     const nowMs = dependencies.now();
     const retryAfterMs = failure.class === 'rateLimit' ? readGithubRetryAfterMs(response.headers, nowMs) : null;
     const data = isRecord(body.data) ? body.data : null;
-    const path: unknown = failure.class === 'permission' && body.errors.length === 1
+    const path: unknown = (failure.class === 'permission' || failure.code === 'github_unprocessable') && body.errors.length === 1
       ? body.errors.find(isRecord)?.path : undefined;
-    // GitHub may deny the sole mutation field itself and return it as null.
+    // GitHub may deny or refuse the sole mutation field itself and return it as null.
     // A nested field error can occur while reading the result of a completed write.
     const deniedMutation = data !== null && Array.isArray(path) && path.length === 1
       && typeof path[0] === 'string' && data[path[0]] === null && Object.keys(data).length === 1;
