@@ -37,6 +37,7 @@ import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessi
 import { SessionMessageSendResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { buildSessionMessagesPath, SessionMessagesPageV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
+import { ProjectManifestV1Schema } from '@happier-dev/protocol/workspaces/projectSetup/projectManifestV1';
 import { WorkflowTriggerWriteResultV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { resolveOrganizationPolicyFilePath } from '@happier-dev/cli-common/organizationPolicy/readOrganizationPolicyFile';
 import { decodeJwtPayload, readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
@@ -178,6 +179,7 @@ process.stdin.emit = function(event, ...args) {
 /** A Team member and the Machine another member shares with them, on one real Home. */
 async function shareMachineWithMember(onStartMint: () => void = () => {}, options: Readonly<{
   plain?: boolean;
+  captureStartupInstructions?: boolean;
   permissionPrompt?: boolean;
   selectAgentKey?: boolean;
   openCode?: boolean;
@@ -197,6 +199,7 @@ async function shareMachineWithMember(onStartMint: () => void = () => {}, option
   onTestFinished(() => fixture.stop());
   const permissionPath = join(workspace.path, 'approved.txt');
   const vendor = await createIsolatedFakeClaudeControlShim({ testDir, captureEnvironmentKeys: [], logFullStdin: !options.observeSignInCustody,
+    captureStartupInstructions: options.captureStartupInstructions,
     ...(options.permissionPrompt ? { scenario: 'permission-redirect-write', permissionWritePath: permissionPath } : {}) });
 
   type Person = Awaited<ReturnType<typeof fixture.createAccount>>;
@@ -434,6 +437,41 @@ it.each([
     mcp: { servers: [tool] },
   });
 });
+
+it('keeps Account Project compute guidance out of a Restricted App start', async () => {
+  const { accept, fixture, grantMachine, machine, member, owner, socketMessages, start, vendor, workspace } =
+    await shareMachineWithMember(undefined, { captureStartupInstructions: true });
+  const script = 'portable-root-check';
+  const subfolder = join(workspace.path, 'subfolder');
+  await mkdir(subfolder);
+  await mkdir(join(workspace.path, '.happier'));
+  await writeFile(join(workspace.path, '.happier', 'project.json'), JSON.stringify(ProjectManifestV1Schema.parse({
+    version: 1,
+    scripts: { [script]: { execution: 'portable', source: { kind: 'command', command: 'printf checked' } } },
+  })));
+  expect(await accept(owner.executeAsPerson('projects.open', {
+    ...machine.target, source: { kind: 'folder', path: workspace.path }, materialization: { kind: 'attach' },
+  }), 'Open the owner’s Project')).toMatchObject({ kind: 'opened' });
+
+  await grantMachine('restricted');
+  const started = SessionSpawnNewActionResultV1Schema.parse(await accept(
+    start('app', { directory: { kind: 'path', path: subfolder } }), 'Restricted App start'));
+  if (started.type !== 'success') throw new Error(`Session did not start (${started.type})`);
+  expect(socketMessages().some(message => {
+    const authorization = ExternalActionExecutionAuthorizationV1Schema.safeParse(findSealedAuthorization(message.replace(/^\d+/u, '')));
+    return authorization.success && authorization.data.binding.actionId === 'session.spawn_new'
+      && authorization.data.binding.restrictedSessionSpawnCodec === true && authorization.data.binding.sealsRequesterSignIn !== true;
+  })).toBe(true);
+
+  const { sessionId } = started;
+  await accept(member.executeAsPerson('session.message.send', { sessionId, message: 'Inspect the selected folder' }), 'Guest turn');
+  await fixture.assertSessionAgentOutput(member, sessionId);
+  const prompts = (await readFakeClaudeLogEvents(vendor.logPath))
+    .filter(event => event.type === 'startup_instructions').map(event => String(event.text));
+  expect(prompts.some(prompt => prompt.length > 0)).toBe(true);
+  expect(prompts.some(prompt => prompt.includes(script)), 'guest received Account Project compute guidance').toBe(false);
+});
+
 
 it.each(['plain', 'encrypted'] as const)('approves and resumes a Full-share Session as its guest (%s)', async (mode) => {
   const { accept, fixture, machine, member, owner, permissionPath, shareFull, start, vendor } =
