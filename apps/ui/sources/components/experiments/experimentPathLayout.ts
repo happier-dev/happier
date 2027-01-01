@@ -44,6 +44,8 @@ export type ExperimentPathLayout = Readonly<{
     pictures: readonly Readonly<{ id: string; x: number; y: number; width: number; height: number }>[];
     /** Too many tries for words below the ground: they stay in the list and in the open try. */
     dense: boolean;
+    /** How many lines may say what came of a try: a narrow column needs one more. */
+    outcomeLines: number;
     /** The room of a step's own words: a figure that needs two lines has them. */
     wordsHeight: number;
 }>;
@@ -64,7 +66,7 @@ const SMALL = { wordsHeight: 74, captionsHeight: 2 } as const;
 /** Under a page's ground without words: only the room to the dock. */
 const BARE_GROUND_PX = 16;
 const STEP_UNITS = 1.55;
-/** A version beside the one being measured carries only its name. */
+/** A version that waits beside the one being measured carries only its name. */
 const BESIDE_UNITS = 1.1;
 /** From one dot to the next. */
 const DOT_STEP_PX = 11;
@@ -73,12 +75,17 @@ const MINIMUM_POST_PX = 24;
 /** Room for what is still to come; versions side by side and an ended path have nothing to come. */
 const MINIMUM_UNITS = 7.6;
 const MINIMUM_UNITS_SETTLED = 4.6;
-/** A narrower column can't hold the words of a try. */
-const MINIMUM_CAPTION_PX = 60;
+/** A narrower column can't hold the words of a try: about nine of them still have theirs beside an open one. */
+const MINIMUM_CAPTION_PX = 54;
+/** Below this what came of a try ("Better too, but not the best") needs a third line. */
+const NARROW_CAPTION_PX = 96;
+const CAPTION_LINE_PX = 16;
 /** The figure of a step ("−0.2 s") is never cut: its widest character and the room at its sides. */
 const FIGURE_CHARACTER_PX = 14;
 const FIGURE_ROOM_PX = 14;
-const LONGEST_FIGURE = 10;
+/** A space, a point or a comma is narrow. */
+const FIGURE_NARROW_PX = 6;
+const LONGEST_FIGURE_PX = 140;
 /** A longer figure goes on in a second line. */
 const FIGURE_LINE_PX = 28;
 /** What words keep free before a hanging mark: half of it and a gap. */
@@ -106,6 +113,7 @@ const PICTURE_LIFT_PX = 4;
 
 /** One that didn't hold stands where it was measured first; its words say both numbers. */
 const markValue = (item: ExperimentTry) => readExperimentNotHeld(item)?.first ?? item.value;
+const figurePx = (text: string) => [...text].reduce((sum, character) => sum + (/[\s.,]/.test(character) ? FIGURE_NARROW_PX : FIGURE_CHARACTER_PX), 0);
 const valueWidth = (text: string) => VALUE_INSETS_PX + VALUE_CHARACTER_PX * text.length;
 /** The line of a number that hangs far enough down stands below the words of its step. */
 const isBelowWords = (y: number, stepY: number, wordsHeight: number) => y - VALUE_LINE_PX / 2 >= stepY + wordsHeight;
@@ -146,27 +154,33 @@ export function layoutExperimentPath(view: ExperimentView, size: Readonly<{ widt
 
     const { depthX, depthY } = EXPERIMENT_PATH_METRICS;
 
-    const besideSteps = (view.beside?.length ?? 0) * BESIDE_UNITS / STEP_UNITS;
-    const units = groups.reduce((sum, group) => sum + STEP_UNITS + group.posts.length, 0) + ((view.current ? 1 : 0) + besideSteps) * STEP_UNITS;
+    /** In steps: one that waits carries only its name, and with a number it is as wide as any step. */
+    const openWidth = ({ item, value }: (typeof openTries)[number]) => item === view.current || value !== null ? 1 : BESIDE_UNITS / STEP_UNITS;
+    const openSteps = openTries.reduce((sum, place) => sum + openWidth(place), 0);
+    const units = groups.reduce((sum, group) => sum + STEP_UNITS + group.posts.length, 0) + openSteps * STEP_UNITS;
     const evenUnit = (size.width - depthX) / Math.max(units, view.compared || view.end !== null ? MINIMUM_UNITS_SETTLED : MINIMUM_UNITS);
     // On a narrow page the steps keep room for their figure, and what didn't help shares the rest.
-    const stepCount = groups.length + (view.current ? 1 : 0) + besideSteps;
+    const stepCount = groups.length + openSteps;
     const postCount = groups.reduce((sum, group) => sum + group.posts.length, 0);
-    const figures = groups.map(({ item, value }) => {
+    const figures = [...openTries.map(({ value }) => value === null ? '' : view.measure.format(value)), ...groups.map(({ item, value }) => {
         if (item === null && before === null) return '';
         const from = item ? readExperimentTryBase(view, item) : null;
         return from === null ? view.measure.format(value) : view.measure.formatChange(from, value);
-    });
-    const longest = Math.max(...figures.map((figure) => figure.length));
-    const figureWidth = FIGURE_ROOM_PX + FIGURE_CHARACTER_PX * Math.min(LONGEST_FIGURE, longest);
-    const narrow = !size.small && postCount > 0 && STEP_UNITS * evenUnit < figureWidth;
+    })];
+    const longest = Math.max(...figures.map(figurePx));
+    const figureWidth = FIGURE_ROOM_PX + Math.min(LONGEST_FIGURE_PX, longest);
+    /** Where something was tried from every step, a figure reaches on to the first mark that hangs there. */
+    const reach = openTries.length === 0 && groups.every((group) => group.posts.length > 0) ? Math.max(0, evenUnit / 2 - HANGING_MARK_ROOM_PX) : 0;
+    const narrow = !size.small && postCount > 0 && STEP_UNITS * evenUnit + reach < figureWidth;
     const narrowPost = (size.width - depthX - stepCount * figureWidth) / Math.max(1, postCount);
-    const keepsFigures = narrow && narrowPost >= MINIMUM_POST_PX;
+    // A figure can go on in a second line, and the words below the ground can't: they go first.
+    const keepsFigures = narrow && narrowPost >= (evenUnit >= MINIMUM_CAPTION_PX ? MINIMUM_CAPTION_PX : MINIMUM_POST_PX);
     const stepWidth = keepsFigures ? figureWidth : STEP_UNITS * evenUnit;
     const unit = keepsFigures ? narrowPost : evenUnit;
     const dense = size.small === true || (postCount > 0 && unit < MINIMUM_CAPTION_PX);
-    const { captionsHeight } = size.small ? SMALL : EXPERIMENT_PATH_METRICS;
-    const wordsHeight = size.small ? SMALL.wordsHeight : EXPERIMENT_PATH_METRICS.wordsHeight + (FIGURE_ROOM_PX + FIGURE_CHARACTER_PX * longest > stepWidth ? FIGURE_LINE_PX : 0);
+    const narrowWords = !dense && unit < NARROW_CAPTION_PX;
+    const captionsHeight = size.small ? SMALL.captionsHeight : EXPERIMENT_PATH_METRICS.captionsHeight + (narrowWords ? CAPTION_LINE_PX : 0);
+    const wordsHeight = size.small ? SMALL.wordsHeight : EXPERIMENT_PATH_METRICS.wordsHeight + (FIGURE_ROOM_PX + longest > stepWidth + (keepsFigures ? 0 : reach) ? FIGURE_LINE_PX : 0);
     const groundY = size.height - (size.small || (!dense && postCount > 0) ? captionsHeight : BARE_GROUND_PX);
     const room = Math.max(0, groundY - wordsHeight - size.topRoom);
     const yOf = (value: number) => groundY - wordsHeight - room * Math.min(1, Math.max(0, (gain(value) - lowest) / span));
@@ -230,7 +244,7 @@ export function layoutExperimentPath(view: ExperimentView, size: Readonly<{ widt
     }
     const openY = placeOf(best, view.tries.find((item) => item.id === view.bestId)?.order);
     const open = openTries.map(({ item, value }) => {
-        const width = item === view.current ? stepWidth : stepWidth * BESIDE_UNITS / STEP_UNITS;
+        const width = stepWidth * openWidth({ item, value });
         const times = value === null || size.small ? [] : item.readings.find((reading) => reading.label === 'with')!.values;
         const middle = x + width / 2;
         const place = { item, x, width, value, y: value === null ? openY : placeOf(value, item.order),
@@ -293,6 +307,7 @@ export function layoutExperimentPath(view: ExperimentView, size: Readonly<{ widt
         targetReached: target !== null && view.reached,
         earlier,
         dense,
+        outcomeLines: narrowWords ? 3 : 2,
         wordsHeight,
     };
 }

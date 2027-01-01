@@ -80,6 +80,8 @@ export const experiments: ExperimentsCopy = {
   outcomeNotConfirmed: "再現しませんでした",
   outcomeLeftOut: "あなたが除外しました",
   outcomeUnmeasured: "測定できず",
+  endedUnmeasured: "これを測定する前に終わりました",
+  endedUnjudged: "これを比較する前に終わりました",
   slowerBody: ({ difference }) => `以前より${difference}遅くなりました。`,
   keptBody: ({ change }) => `それまでの最良と比べて${change}。`,
   brokeBody: ({ change }) => `${change}でしたが、守るべきものが壊れました。`,

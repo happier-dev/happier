@@ -37,7 +37,7 @@ const OWN_BAR = Object.freeze({ headerShown: false });
 
 export type ExperimentPageView = 'path' | 'list' | 'steps';
 /** It ended before it was good enough, and could go on. */
-const MORE_ENDS: ReadonlySet<ExperimentEnd> = new Set(['tries', 'money', 'time', 'stuck', 'nothing_better', 'fell_short', 'stopped']);
+const MORE_ENDS: ReadonlySet<ExperimentEnd> = new Set(['tries', 'money', 'time', 'stuck', 'nothing_better', 'fell_short', 'stopped', 'failed']);
 const MAIN_MINIMUM_PX = 620;
 const DETAILS_WIDTH_PX = 400;
 /** Beside the title there is room for the whole toolbar, and in the dock for the message beside what happens now. */
@@ -163,6 +163,8 @@ export function ExperimentPage(props: Readonly<{
     const comparison = openId === null || !view.compared ? undefined : props.reviewByTry?.get(openId)?.comparisonHref;
     const openReview = readReview(openId) ?? (comparison && props.onOpenReviewHref && !(bestReview && openId === view.bestId)
         ? { state: null, onPress: () => props.onOpenReviewHref!(comparison, openId!) } : undefined);
+    /** The main way on: on a phone it has a line of its own over the two others. */
+    const goOnFrom = goOn && best !== null ? <RoundButton testID="experiment-go-on" size="normal" style={beside ? undefined : styles.ownLine} title={t('experiments.goOnFrom', { value: view.measure.format(best) })} onPress={goOn.onStart} /> : null;
     const ended = view.end === null ? null : view.before.problem !== undefined
         ? <View style={styles.controls}>
             {props.onMeasureToday ? <RoundButton testID="experiment-measure-today" size="normal" display="secondary" title={t('experiments.measureAgain')} onPress={props.onMeasureToday} /> : null}
@@ -170,9 +172,10 @@ export function ExperimentPage(props: Readonly<{
         </View>
         : view.confirmed === 'did_not_hold'
         ? <View style={grow ? [styles.controls, styles.share] : styles.controls}>
+            {beside ? null : goOnFrom}
             {props.onMeasureAgain ? <RoundButton testID="experiment-measure-again" size="normal" style={grow} display="secondary" title={t('experiments.measureAgain')} onPress={props.onMeasureAgain} /> : null}
             {view.bestId !== null && best !== null && !keptAnyway && props.onKeepVersion ? <RoundButton testID="experiment-keep-remaining" size="normal" style={grow} {...(goOn ? { display: 'secondary' as const } : {})} title={t('experiments.keepValue', { value: view.measure.format(best) })} onPress={() => props.onKeepVersion!(view.bestId!)} /> : null}
-            {goOn && best !== null ? <RoundButton testID="experiment-go-on" size="normal" style={grow} title={t('experiments.goOnFrom', { value: view.measure.format(best) })} onPress={goOn.onStart} /> : null}
+            {beside ? goOnFrom : null}
         </View>
         : view.bestId === null ? null
         : view.confirmed === 'held' ? bestReview ? <ExperimentReviewButton action={bestReview} size="normal" style={grow} /> : null
@@ -316,6 +319,7 @@ const styles = StyleSheet.create((theme) => ({
     limitNear: { marginLeft: 0, marginTop: theme.space.s12 },
     share: { flexGrow: 1, flexShrink: 1, flexWrap: 'wrap' },
     grow: { flexGrow: 1 },
+    ownLine: { flexGrow: 1, flexBasis: '100%' },
     limitWords: { flexShrink: 1 },
     phoneEnding: { flexDirection: 'row', justifyContent: 'flex-end', marginTop: theme.space.s12 },
     phoneLead: { paddingHorizontal: theme.space.s16, paddingTop: theme.space.s12, gap: theme.space.s16 },

@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { type LayoutChangeEvent, View } from 'react-native';
+import { type LayoutChangeEvent, Platform, type TextStyle, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Circle, Defs, Line, LinearGradient, Path, Pattern, Rect, Stop, Svg } from 'react-native-svg';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
@@ -16,6 +16,13 @@ import { EXPERIMENT_BEFORE_ID, isExperimentGain, isExperimentTryBroken, readExpe
 const MARK_RADIUS = M.markRadius;
 /** One time it was measured: 8 px wide inside its ring. */
 const DOT_RADIUS = 5;
+const CAPTION_OVERHANG_PX = 8;
+// React Native Web breaks a long word, ends it with dots, and keeps a text inside its column.
+const WEB_WHOLE_WORDS: TextStyle & { overflowWrap: 'normal'; wordBreak: 'normal'; textOverflow: 'clip' } = { overflowWrap: 'normal', wordBreak: 'normal', textOverflow: 'clip', maxWidth: '200%' };
+const WHOLE_WORDS = Platform.OS === 'web' ? WEB_WHOLE_WORDS : null;
+/** What came of it stands in a row where every neighbour may be long, so a word too long for its column ends in "…". */
+const WEB_OWN_COLUMN: TextStyle & { overflowWrap: 'normal'; wordBreak: 'normal' } = { overflowWrap: 'normal', wordBreak: 'normal' };
+const OWN_COLUMN = Platform.OS === 'web' ? WEB_OWN_COLUMN : null;
 /** In a list a narrower step carries only its number; its name would be two letters. */
 const SMALL_NAME_MIN_PX = 96;
 /** Above the highest step its picture needs room, unless the line of good enough stands above it. */
@@ -189,7 +196,7 @@ export const ExperimentPath = React.memo(function ExperimentPath(props: Readonly
                             <HappierPressable key={item.id} testID={`experiment-step-${item.id}`} accessibilityRole="button" selected={openId === item.id}
                                 accessibilityLabel={[item.name, value === null ? null : measure.format(value), describeExperimentOpenTry(view, item)].filter(Boolean).join(', ')} onPress={() => onOpen(item.id)}
                                 style={[styles.words, { left: x, top: y, width, height: layout.groundY - y }]}>
-                                {value === null ? null : <Text variant={small ? 'label' : 'title'} emphasis={small ? 'semiBold' : undefined} numberOfLines={1} style={styles.figure}>{small ? measure.formatBare(value) : measure.format(value)}</Text>}
+                                {value === null ? null : <Text variant={small ? 'label' : 'title'} emphasis={small ? 'semiBold' : undefined} numberOfLines={small ? 1 : 2} style={styles.figure}>{small ? measure.formatBare(value) : measure.format(value)}</Text>}
                                 {small && width < SMALL_NAME_MIN_PX ? null : <Text variant="body" emphasis={small ? undefined : 'medium'} numberOfLines={small ? 1 : 2} style={small ? styles.quiet : undefined}>{item.name}</Text>}
                                 {small || !followed || currentNumber === item.name ? null : <Text variant="meta" style={styles.quiet}>{currentNumber}</Text>}
                             </HappierPressable>
@@ -212,8 +219,8 @@ export const ExperimentPath = React.memo(function ExperimentPath(props: Readonly
                                 ) : null}
                                 {layout.dense ? null : (
                                     <View style={[styles.caption, { top: layout.groundY - top + 4 }, openId === post.id ? styles.captionOpen : null]}>
-                                        <Text variant="meta" emphasis="medium" numberOfLines={view.visitors ? 2 : 3} style={[styles.centered, openId === post.id ? styles.underlined : null]}>{post.item.name}</Text>
-                                        <Text variant="meta" numberOfLines={view.visitors ? 3 : 2} style={[styles.centered, broken ? { color: danger } : styles.quiet]}>{view.visitors ? reason : describeExperimentNotHeld(post.item, view) ?? describeExperimentOutcome(post.item, view)}</Text>
+                                        <Text variant="meta" emphasis="medium" numberOfLines={view.visitors ? 2 : 3} style={[styles.centered, WHOLE_WORDS, openId === post.id ? styles.underlined : null]}>{post.item.name}</Text>
+                                        <Text variant="meta" numberOfLines={view.visitors ? 3 : layout.outcomeLines} style={[styles.ownColumn, OWN_COLUMN, broken ? { color: danger } : styles.quiet]}>{view.visitors ? reason : describeExperimentNotHeld(post.item, view) ?? describeExperimentOutcome(post.item, view)}</Text>
                                     </View>
                                 )}
                             </HappierPressable>
@@ -256,6 +263,11 @@ const styles = StyleSheet.create((theme) => ({
     postValue: { position: 'absolute', paddingHorizontal: 3, fontVariant: ['tabular-nums'] },
     caption: { position: 'absolute', left: 0, right: 0, paddingVertical: theme.space.s4, borderRadius: theme.borderRadius.md },
     captionOpen: { backgroundColor: theme.colors.surface.inset },
-    centered: { textAlign: 'center' },
+    /**
+     * It keeps off its neighbours. A long word is never broken: it may stand out a little, and so may the three dots of a
+     * name that is cut, so the box is wider than its lines.
+     */
+    ownColumn: { textAlign: 'center' },
+    centered: { textAlign: 'center', marginHorizontal: -CAPTION_OVERHANG_PX, paddingHorizontal: CAPTION_OVERHANG_PX + 1 },
     underlined: { textDecorationLine: 'underline' },
 }));

@@ -55,6 +55,18 @@ const sideScript = { ...script, id: 'try-3', order: 3, baseId: null };
 const sideCode = { ...code, id: 'try-3', order: 3, baseId: null, outcome: 'worse' as const, improved: true, value: 2.4, readings: [around(3.4, 'before'), around(2.4, 'with')] };
 
 const base = { title: 'Product page under 2 seconds', measure, before: { value: 3.4, readings: [3.3, 3.4, 3.5, 3.4, 3.6] }, maxTries: 12, reached: false, paused: false, end: null, confirmed: null } as const;
+const milliseconds = (value: number) => `${value} ms`;
+const search = { ...base, title: 'Make the teapot search answer in under 60 ms', maxTries: 10, before: { value: 400, readings: [400] }, measure: { ...measure, target: 60, aim: null, format: milliseconds, formatBare: String, formatSpelled: (value: number) => `${value} milliseconds`,
+    formatChange: (from: number, to: number) => `${to < from ? '−' : '+'}${milliseconds(Math.abs(from - to))}`, formatTarget: (value: number) => `under ${milliseconds(value)}` } };
+const searchReading = (value: number, label: 'before' | 'with' | 'again') => ({ label, value, values: [value] });
+const searchTry = (order: number, name: string, value: number | null, outcome: ExperimentTry['outcome'], rest: Partial<ExperimentTry> = {}): ExperimentTry => ({ id: `try-${order}`, order, name, baseId: order > 3 ? 'try-1' : null, value, outcome, readings: value === null ? [] : [searchReading(order > 3 ? 100 : 400, 'before'), searchReading(value, 'with')], ...rest });
+const letter = searchTry(1, 'Look up the first letter first', 100, 'kept', { improved: true, readings: [searchReading(400, 'before'), searchReading(100, 'with'), searchReading(100, 'again')] });
+const SEARCHED = [
+    searchTry(2, 'Skip three shelves', 160, 'worse', { improved: true }), searchTry(3, 'All teapots are sorted by price before anything is compared', 400, 'tie'),
+    searchTry(4, 'The search asks a second shop for its teapots and waits', 760, 'worse'), searchTry(5, 'Remember the last answer', 400, 'worse'), searchTry(6, 'Read every shelf twice', 760, 'worse'),
+    searchTry(7, 'Skip three shelves again', 160, 'worse'), searchTry(8, 'Ask two shops at once', 160, 'unresolved', { reason: t('experiments.endedUnjudged') }), searchTry(9, 'Sort only the teapots that are left', null, 'unmeasured', { reason: t('experiments.endedUnmeasured') }),
+];
+const searched = (order: number, name: string, value: number): ExperimentCurrentTry => ({ id: `try-${order}`, order, name, baseId: order > 3 ? 'try-1' : null, stage: 'measured', readingsDone: 1, readingsTotal: 1, readings: [searchReading(order > 3 ? 100 : 400, 'before'), searchReading(value, 'with')] });
 /** The ideas of the lab, in the order they are found. */
 const IDEAS = [
     ['Send less', 'Smaller pictures', 'They are three times too wide'], ['Do it later', 'Reviews later', 'Nobody sees them at first'], ['Ask less often', 'Keep pictures longer', 'They load again on every visit'], ['Build it differently', 'Pages made in advance', 'Each is put together while they wait'],
@@ -94,6 +106,15 @@ const SCENES: Readonly<Record<string, ExperimentView>> = {
     limit: { ...base, tries: [pictures, reviews, prices, cache, memory], bestId: reviews.id, current: null, end: 'tries', confirmed: 'held', maxTries: 5, spending: '€3.16 of €6' },
     fell: { ...base, tries: [pictures, reviews, prices, cache, memory, ready, script, { ...code, value: 2.4, outcome: 'not_confirmed', lesson: 'The copy it was measured on still had the pictures from the try before.',
         readings: [around(2, 'before'), around(1.8, 'with'), { label: 'again', value: 2.4, values: [2.3, 2.4, 2.4, 2.5, 2.7] }] }], bestId: ready.id, current: null, end: 'tries', confirmed: 'did_not_hold', spending: '€3.61 of €6' },
+    /** Over before its last result, with a better one: the person stopped it, or it broke off. */
+    stopped: { ...base, tries: [pictures, reviews, prices, cache, memory], bestId: reviews.id, current: null, end: 'stopped', spending: '€3.16 of €6' },
+    get broke_off() { return { ...this.stopped!, end: 'failed' as const, endReason: 'This computer is offline.' }; },
+    /** Nine tries with the numbers of a fast search, and its versions while they are measured. */
+    nine: { ...search, tries: [letter, ...SEARCHED], bestId: letter.id, current: null, end: 'stopped' },
+    get nine_fell() { return { ...this.nine!, tries: [letter, ...SEARCHED.slice(0, 2), { ...SEARCHED[2]!, value: 130, outcome: 'not_confirmed' as const, readings: [searchReading(400, 'before'), searchReading(80, 'with'), searchReading(130, 'again')] }], end: 'tries' as const, confirmed: 'did_not_hold' as const }; },
+    searching: { ...search, tries: [], bestId: null, current: searched(1, 'Skip three shelves', 220), beside: [searched(2, 'All teapots are sorted by price before anything is compared', 760), searched(3, 'Look up the first letter first', 100)] },
+    searching_more: { ...search, tries: [letter, ...SEARCHED.slice(0, 4)], bestId: letter.id, current: searched(6, 'Skip three shelves', 220), beside: [searched(7, 'All teapots are sorted by price before anything is compared', 760), searched(8, 'Keep the last answer', 400)] },
+    get checking() { return { ...this.running!, current: { ...this.running!.current!, stage: 'checking' as const, readingsDone: 5 } }; },
     first: { ...base, tries: [], bestId: null, spending: '€0.10 of €6', current: { id: 'try-1', order: 1, name: pictures.name, change: pictures.change, baseId: null, stage: 'making', readingsDone: 0, readingsTotal: 5, readings: [] } },
     nothing: { ...base, tries: [{ ...cache, order: 1, value: 3.4, baseId: null, readings: [around(3.4, 'before'), around(3.4, 'with')] }, { ...memory, order: 2, value: 3.7, baseId: null, readings: [around(3.4, 'before'), around(3.7, 'with')] }], bestId: null, current: null, end: 'nothing_better', spending: '€0.84 of €6' },
     compared: { ...base, title: 'Which way to load the product page', compared: true, maxTries: null, current: null, reached: true, end: 'reached', confirmed: 'held', spending: '€1.26 of €6', bestId: 'try-2', tries: [
@@ -186,7 +207,7 @@ export function ExperimentPageSpecimen(props: Readonly<{ scene?: string; view?: 
     const [told, setTold] = React.useState<string | null>(null);
     const [problem, setProblem] = React.useState<string | null>(null);
     const [again, setAgain] = React.useState<readonly string[]>(onlooker ? [cache.id] : []);
-    const [target, setTarget] = React.useState(measure.target!);
+    const [target, setTarget] = React.useState(scene.measure.target ?? measure.target!);
     const [openedMs] = React.useState(Date.now);
     const [limits, setLimits] = React.useState({ tries: scene.maxTries ?? 12, endsAtMs: openedMs + 4 * 3_600_000 });
     const asks = scene.asksAfterId != null;

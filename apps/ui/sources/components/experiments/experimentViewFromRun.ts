@@ -75,6 +75,9 @@ export type ExperimentViewLabels = Readonly<{
     unresolvedName: (name: string) => string;
     /** Says that the best one was measured again and nobody knows whether it holds. */
     unanswered: string;
+    /** Says that the experiment was over before this one had its number, or before it was compared. */
+    endedUnmeasured: string;
+    endedUnjudged: string;
     target: (comparator: ExperimentComparator, value: string) => string;
     describeUsage: (attempt: ExperimentAttempt) => string | null;
     /** With the block that stopped, its name says what didn't finish when its reason has no words. */
@@ -155,11 +158,12 @@ function createMeasure(rule: Rule | undefined, primary: Condition | undefined, u
 const isOver = (step: ExperimentStep | undefined) => step !== undefined && isTerminalWorkflowInvocationLifecycleV1(step.lifecycle);
 
 /** Where one of several versions of a round is: each is made, measured and changed once more on its own, and only one is measured at a time. */
-function readVersionStage(attempt: ExperimentAttempt, measured: number): ExperimentStage {
+function readVersionStage(attempt: ExperimentAttempt, measured: number, complete: boolean): ExperimentStage {
     if (attempt.evaluation || attempt.check && !isOver(attempt.check)) return 'checking';
     if (attempt.state === 'completed') return 'measured';
     if (attempt.measurement === undefined) return isOver(attempt.build) ? 'waiting' : attempt.build?.lifecycle === 'waiting_for_capacity' ? 'queued' : 'making';
     if (attempt.refinement && !isOver(attempt.refinement)) return 'making';
+    if (complete) return 'measured';
     // Its next sample may wait for a sample of another version; its own measurement has begun all the same.
     return measured === 0 && attempt.measurement.lifecycle === 'waiting_for_capacity' ? 'waiting' : 'measuring';
 }
@@ -167,12 +171,14 @@ function readVersionStage(attempt: ExperimentAttempt, measured: number): Experim
 /** The one a person follows: what needs them, else what is being measured or checked, else the first one still being made. */
 const FOLLOWED: readonly ExperimentStage[] = ['needs_you', 'measuring', 'checking', 'making', 'queued', 'waiting', 'measured'];
 
-function readStage(attempt: ExperimentAttempt, measured: number): ExperimentStage {
+function readStage(attempt: ExperimentAttempt, measured: number, repeats: number | undefined): ExperimentStage {
     if (attempt.state === 'waiting') return 'needs_you';
-    if (attempt.scope.roundIndex !== undefined) return readVersionStage(attempt, measured);
+    // Every reading is there: nothing is being measured any more, also before the next step has begun.
+    const complete = repeats !== undefined && measured >= repeats;
+    if (attempt.scope.roundIndex !== undefined) return readVersionStage(attempt, measured, complete);
     const latest = attempt.evaluation ?? attempt.measurement ?? attempt.build;
     if (latest ? latest.lifecycle === 'waiting_for_capacity' : attempt.state === 'queued') return 'queued';
-    if (attempt.evaluation) return 'checking';
+    if (attempt.evaluation || complete) return 'checking';
     return attempt.measurement ? 'measuring' : 'making';
 }
 
@@ -215,6 +221,17 @@ function isEndedByPerson(run: ExperimentRun): boolean {
     return run.state === 'cancelled' || (outcome?.kind === 'stop_condition' && outcome.arm === 3);
 }
 
+/** Nobody knows whether its last step finished, or it broke off where it can't go on: over all the same. */
+function isBrokenOff(run: ExperimentRun, paused: boolean): boolean {
+    return run.state === 'failed' || run.state === 'outcome_uncertain' || run.state === 'interrupted' && !paused;
+}
+
+/** The experiment ended around it: one of its steps was never begun, or was cut off. Its own failure is told by its own reason. */
+function isCutOff(attempt: ExperimentAttempt): boolean {
+    return attempt.state === 'queued' || attempt.state === 'running' || attempt.state === 'waiting' || attempt.state === 'cancelled'
+        || [attempt.build, attempt.measurement, attempt.evaluation].some((step) => step?.lifecycle === 'cancelled');
+}
+
 function isGoodEnough(value: number | null, goal: Condition | undefined): boolean {
     const target = toNumber(goal?.target);
     if (value === null || target === null) return false;
@@ -230,10 +247,7 @@ function isGoodEnough(value: number | null, goal: Condition | undefined): boolea
 
 function readEnd(run: ExperimentRun, reached: boolean, held: boolean, better: boolean, paused: boolean): ExperimentEnd | null {
     if (run.state === 'cancelled') return 'stopped';
-    // Nobody knows whether its last step finished, and it doesn't go on: over all the same.
-    if (run.state === 'failed' || run.state === 'outcome_uncertain') return 'failed';
-    // It broke off. Where it can go on, it is paused; where it can't, this is the end.
-    if (run.state === 'interrupted' && !paused) return 'failed';
+    if (isBrokenOff(run, paused)) return 'failed';
     if (run.state !== 'succeeded') return null;
     if (reached) return 'reached';
     const outcome = run.endReason && 'outcome' in run.endReason ? run.endReason.outcome : undefined;
@@ -348,8 +362,8 @@ export function readExperimentView(run: ExperimentRun, labels: ExperimentViewLab
         if (leftOut) return [leftOut.round];
         return attempt.question?.result === 'leave_out' ? [roundOf(attempt)] : [];
     }));
-    // The best one so far is the choice while the evaluator's final result is still pending, and stays so for a person who ended the tries.
-    const provisional = confirmed !== 'did_not_hold' && ((keptVersion.status === 'pending' && !isTerminalAutomationRunStateV3(run.state)) || (keptVersion.status !== 'kept' && isEndedByPerson(run)))
+    // The best one so far is the choice while the evaluator's final result is still pending, and stays so where that result never came: a person ended the tries, or they broke off.
+    const provisional = confirmed !== 'did_not_hold' && ((keptVersion.status === 'pending' && !isTerminalAutomationRunStateV3(run.state)) || (keptVersion.status !== 'kept' && (isEndedByPerson(run) || isBrokenOff(run, labels.paused))))
         ? compared ? run.attempts.find((attempt) => attempt.scope.index === comparison?.selectedIndex)
             : findLast(run.attempts, (attempt) => isRoundGain(attempt, read(evaluationSchema, attempt.evaluation))
                 && !leftOutRounds.has(roundOf(attempt)))
@@ -425,7 +439,7 @@ export function readExperimentView(run: ExperimentRun, labels: ExperimentViewLab
         const unjudged = attempt.state === 'completed' && attempt.scope.roundIndex !== undefined && attempt.scope.roundIndex === latestRound && !isOver(attempt.evaluation);
         if (goesOn && !asked && (attempt.state === 'queued' || attempt.state === 'running' || attempt.state === 'waiting' || unjudged)) {
             if (attempt.collectsIdeas) collectsIdeas = true;
-            else open.push({ ...shared, stage: readStage(attempt, measured.length), readingsDone: measured.length, readingsTotal: Math.max(admitted?.repeats ?? 1, measured.length) });
+            else open.push({ ...shared, stage: readStage(attempt, measured.length, admitted?.repeats), readingsDone: measured.length, readingsTotal: Math.max(admitted?.repeats ?? 1, measured.length) });
             continue;
         }
         const gain = isRoundGain(attempt, evaluation);
@@ -460,12 +474,14 @@ export function readExperimentView(run: ExperimentRun, labels: ExperimentViewLab
         // The number that counts breaks nothing by falling short: it isn't there yet. Where it didn't hold, its two numbers say so.
         const missed = unmet !== undefined && unmet.id === primary?.id && !unmet.mustStay ? toNumber(primary.target) : null;
         const cost = labels.describeUsage(attempt);
+        const cutOff = !goesOn && isCutOff(attempt);
+        const readingProblem = measured.length ? undefined : readReadingProblem(attempt.readings, attempt.measurement, primary, conditions);
         const reason = candidate?.reason === 'measurement_changed' ? labels.measurementChanged
-            : outcome === 'unmeasured' ? problem(measured.length ? undefined : readReadingProblem(attempt.readings, attempt.measurement, primary, conditions), attempt.measurement) ?? labels.describeUnmeasured(attempt)
+            : outcome === 'unmeasured' ? (cutOff && !readingProblem && attempt.measurement?.lifecycle !== 'failed' ? labels.endedUnmeasured : undefined) ?? problem(readingProblem, attempt.measurement) ?? labels.describeUnmeasured(attempt)
             ?? (beforeProblem && measured.length ? labels.nothingToCompare : undefined)
             : outcome === 'broke' && firstBroke ? labels.brokeName(firstBroke.name)
                 : unanswered ? labels.unanswered
-                : outcome === 'unresolved' ? (candidate ? undefined : labels.describeUnmeasured(attempt)) ?? (firstUnknown ? labels.unresolvedName(firstUnknown.name) : undefined)
+                : outcome === 'unresolved' ? (candidate ? undefined : cutOff || !goesOn && !isOver(attempt.evaluation) && attempt.state === 'completed' ? labels.endedUnjudged : labels.describeUnmeasured(attempt)) ?? (firstUnknown ? labels.unresolvedName(firstUnknown.name) : undefined)
                 : unmet ? missed !== null ? didNotHold ? undefined : labels.notGoodEnough(measure.formatTarget(missed)) : labels.brokeName(unmet.name) : undefined;
         values.set(id, { values: measured, value });
         tries.push({

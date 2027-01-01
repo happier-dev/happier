@@ -36,7 +36,7 @@ const revisions = ['a', 'b', 'c', 'd', 'e', 'f'].map((char) => char.repeat(40));
 
 const labels: ExperimentViewLabels = {
     title: 'Checkout experiment', maxTries: 6, paused: false, tryName: (order) => `Try ${order}`,
-    versionName: (order) => `Version ${order}`, brokeName: (name) => `Broke: ${name}`, notGoodEnough: (target) => `Not yet: ${target}`, unresolvedName: (name) => `Nobody knows: ${name}`, unanswered: 'No answer',
+    versionName: (order) => `Version ${order}`, brokeName: (name) => `Broke: ${name}`, notGoodEnough: (target) => `Not yet: ${target}`, unresolvedName: (name) => `Nobody knows: ${name}`, unanswered: 'No answer', endedUnmeasured: 'Ended unmeasured', endedUnjudged: 'Ended unjudged',
     measurementChanged: describeExperimentMeasurementChanged(),
     target: (comparator, value) => `${comparator} ${value}`,
     describeUsage: () => null, describeUnmeasured: ({ reason }) => reason?.code,
@@ -331,6 +331,8 @@ describe('experiment Run page evidence', () => {
         // Changed once more with what the others learned: what it measures now is the changed one.
         const refined = [...await run.measurements('measure', version(0), revisions[1]!, samples(speed, 3), 'repeat-measure', 1)];
         expect(refined).toHaveLength(1);
+        // Everything of it is measured, and its next change has yet to begin.
+        expect(shown().open[0]).toEqual(['Prices', 'measured']);
         run.row(refine, version(0), { blockKind: 'step' }, 'running');
         expect(shown().open[0]).toEqual(['Prices', 'making']);
         run.row(refine, version(0), made('Prices, sooner'));
@@ -634,6 +636,37 @@ describe('experiment Run page evidence', () => {
         const view = run.view();
         expect(view).toMatchObject({ end: 'stopped', bestId: 'trials:0' });
         expect(view.asksAfterId).toBeUndefined();
+    });
+
+    it.each([['cancelled', 'stopped'], ['failed', 'failed'], ['interrupted', 'failed'], ['outcome_uncertain', 'failed']] as const)('keeps the best one so far of an experiment that was %s before its last result', async (state, end) => {
+        const run = improve();
+        await run.trial(samples(speed, 2.4));
+        await run.trial(samples(speed, 3.9));
+        const view = run.view(state);
+        expect(view).toMatchObject({ end, bestId: 'trials:0', confirmed: null });
+        expect(describeExperimentHeadline(view).sentence).toContain(t('experiments.headlineBetter', { now: '2.4', before: '3.4 seconds' }));
+    });
+
+    it('does not offer the best one of an experiment that ended early once it did not hold', async () => {
+        const run = improve();
+        await run.trial(samples(speed, 1.8));
+        await run.confirm(samples(speed, 3.9));
+        expect(run.view('failed')).toMatchObject({ bestId: null, confirmed: 'did_not_hold' });
+    });
+
+    it.each(['cancelled', 'failed'] as const)('says what an open try had not reached when the experiment was %s', async (state) => {
+        const run = improve({ guards: [card], before: [...samples(speed, 3.4), ...samples(card, 100)] });
+        // Measured, and never judged.
+        const measured = run.frame(0, 'cancelled', { code: 'action_canceled' });
+        await run.admit(measured);
+        await run.measurements('measure', measured, revisions[1]!, samples(speed, 1.8), 'repeat-measure');
+        run.frame(1, 'running');
+        run.frame(2, 'cancelled', { code: 'action_canceled' });
+        expect(run.view(state).tries).toMatchObject([
+            { outcome: 'unresolved', value: 1.8, reason: 'Ended unjudged' },
+            { outcome: 'unmeasured', value: null, reason: 'Ended unmeasured' },
+            { outcome: 'unmeasured', value: null, reason: 'Ended unmeasured' },
+        ]);
     });
 
     it('does not call the best one broken because it is not good enough yet', async () => {
@@ -941,6 +974,15 @@ describe('experiment Run page evidence', () => {
             expect(over.current, state).toBeNull();
             expect(over.tries.map(({ name, outcome }) => [name, outcome]), state).toEqual([['Try a cache', 'unmeasured']]);
         }
+    });
+
+    it('is done measuring once the only reading is there, although nobody judged it yet', async () => {
+        const run = improve();
+        const scope = run.frame(0, 'running');
+        await run.admit(scope);
+        run.row('build', scope, { blockKind: 'step', result: { idea: 'Try a cache', change: 'Cache rates', lesson: 'Profile' } });
+        await run.measurements('measure', scope, revisions[1]!, samples(speed, 2.4), 'repeat-measure');
+        expect(run.view('running').current).toMatchObject({ stage: 'checking', readingsDone: 1, readingsTotal: 1 });
     });
 
     it('keeps measuring the second of five readings until the evaluator opens', async () => {

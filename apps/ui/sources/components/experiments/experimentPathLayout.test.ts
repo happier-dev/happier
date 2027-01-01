@@ -190,6 +190,20 @@ describe('layoutExperimentPath', () => {
         expect(draw(3).earlier!.wordsFrom).toBe(0);
     });
 
+    it('gives a version beside the others the room of its number once it has one', () => {
+        const open = (order: number, value?: number) => ({ id: `v${order}`, order, name: `v${order}`, baseId: null, stage: 'measured' as const, readingsDone: 1, readingsTotal: 1,
+            readings: value === undefined ? [] : [{ label: 'with' as const, values: [value], value }] });
+        const { open: [waits, current, measured] } = layoutExperimentPath(view([], null, { current: open(2, 8), beside: [open(1), open(3, 9)] }), size)!;
+        expect(measured!.width).toBe(current!.width);
+        expect(waits!.width).toBeLessThan(current!.width);
+    });
+
+    it('keeps the names of nine tries beside an open one', () => {
+        const words = measure({ format: (value) => `${value} ms`, formatChange: (from, to) => `−${from - to} ms` });
+        const tries = [attempt('best', 100, 'kept'), ...Array.from({ length: 8 }, (_, index) => attempt(`worse-${index}`, 760, 'worse', 'best'))];
+        expect(layoutExperimentPath(view(tries, 'best', { measure: words, end: 'stopped', before: { value: 400, readings: [] } }), { ...size, width: 656 })!).toMatchObject({ dense: false, wordsHeight: EXPERIMENT_PATH_METRICS.wordsHeight });
+    });
+
     it('gives a figure that is too long for its step a second line, and every other word its room below it', () => {
         const draw = (change: string) => layoutExperimentPath(view([attempt('better', 8, 'kept')], 'better', { end: 'reached', measure: measure({ formatChange: () => change }) }), { ...size, width: 500 })!;
         const short = draw('+58.78'), long = draw('+58.78 sign-ups a week');

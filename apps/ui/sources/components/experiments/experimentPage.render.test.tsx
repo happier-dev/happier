@@ -282,6 +282,20 @@ describe('the page of one experiment', () => {
         expect(await text('ended')).not.toContain('Go on with');
     });
 
+    it('offers the best one and more tries after an early end, and keeps its reason', async () => {
+        const { ExperimentPageSpecimen } = await import('@/components/dev/experiments/ExperimentPageSpecimen');
+        const page = async (scene: string) => renderScreen(<AppPaneProvider><ExperimentPageSpecimen scene={scene} /></AppPaneProvider>);
+        const broke = await page('broke_off');
+        for (const screen of [broke, await page('stopped')]) {
+            expect(screen.findByTestId('experiment-keep')).not.toBeNull();
+            expect(screen.findByTestId('experiment-more')).not.toBeNull();
+            expect(screen.getTextContent()).toContain('2.8 s with “Load the reviews later”.');
+            expect(screen.getTextContent()).not.toContain(t('experiments.endStays'));
+        }
+        expect(broke.getTextContent()).toContain(t('experiments.endFailed'));
+        expect(broke.getTextContent()).toContain('This computer is offline.');
+    });
+
     it('goes on again after what was kept could not be measured, and says that instead of a failure', async () => {
         const { ExperimentPageSpecimen } = await import('@/components/dev/experiments/ExperimentPageSpecimen');
         const page = async (scene: string) => (await renderScreen(<AppPaneProvider><ExperimentPageSpecimen scene={scene} /></AppPaneProvider>));
