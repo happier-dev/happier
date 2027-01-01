@@ -1018,6 +1018,35 @@ case "$*" in *MemAvailable*/proc/meminfo) echo 60 ;; *MemTotal*/proc/meminfo) ec
   assert.equal(await Promise.race([new Promise(resolve => child.once('close', resolve)), sleep(20_000, 'still waiting')]), 0);
 });
 
+test('a test in a small place may fill as much memory of its own as on GitHub', { skip, timeout: 60_000 }, t => {
+  const { run } = checkout(t);
+  const shown = run('--target=w', '--', 'node', '-p', 'Math.round(require("v8").getHeapStatistics().heap_size_limit / 2 ** 30)', 'a.test.js');
+  assert.equal(shown.stdout, '4\n', shown.stderr);
+});
+
+test('large runs that just started count until they can have shown their memory', { skip, timeout: 90_000 }, async t => {
+  const { base, start, worker } = checkout(t);
+  writeFileSync(join(base, 'workers.json'), JSON.stringify({ targets: [{ name: 'w', ssh: 'w' }] }));
+  // 25 GB beyond what stays free: enough for two that may take 10 each.
+  writeFileSync(join(base, 'worker-bin/awk'), `#!/bin/sh
+case "$*" in *MemAvailable*/proc/meminfo) echo 35 ;; *MemTotal*/proc/meminfo) echo 250 ;; *memory.max*) ;; *) exec ${awk} "$@" ;; esac
+`, { mode: 0o755 });
+  const places = join(worker, '.happier-stack/run/places');
+  const started = new Set();
+  for (const name of ['a', 'b', 'c']) {
+    const child = start('--target=w', '--large', '--', 'sh', '-c', `echo ${name}; sleep 60`);
+    child.stdout.on('data', () => started.add(name));
+    t.after(() => child.kill());
+  }
+  for (let i = 0; i < 300 && started.size < 2; i++) await sleep(100);
+  await sleep(6000);
+  assert.equal(started.size, 2);
+  const earlier = new Date(Date.now() - 240_000);
+  for (const name of readdirSync(places).filter(name => name.endsWith('.list'))) utimesSync(join(places, name), earlier, earlier);
+  for (let i = 0; i < 300 && started.size < 3; i++) await sleep(100);
+  assert.equal(started.size, 3, 'the third one starts once the others are older');
+});
+
 test('runs go in the order they came; --queue-first counts as an hour earlier and --queue-last as an hour later', { skip, timeout: 60_000 }, async t => {
   const { base, start, worker } = checkout(t);
   writeFileSync(join(base, 'workers.json'), JSON.stringify({ targets: [{ name: 'w', ssh: 'w', places: 1, smallPlaces: 1 }] }));
@@ -1342,7 +1371,7 @@ test('a worker uses live memory even while another run is starting', { skip, tim
   const free = gb => writeFileSync(join(base, 'worker-bin/awk'), `#!/bin/sh
 case "$*" in *MemAvailable*/proc/meminfo) echo ${gb} ;; *MemTotal*/proc/meminfo) echo 64 ;; *memory.max*) ;; *) exec ${awk} "$@" ;; esac
 `, { mode: 0o755 });
-  free(10);
+  free(20);
   const first = start('--worker', '--', 'sh', '-c', 'echo runs; sleep 6; echo ended');
   let said = '';
   first.stdout.on('data', data => { said += data; });

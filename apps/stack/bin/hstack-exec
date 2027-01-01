@@ -248,6 +248,8 @@ run_scoped() { # memory-limit folders(newline separated) command...
   # took 19.9 GB without this limit, 13.7 GB with it, in the same time. In a small run the programs beside them need room
   # too: with 7, every second build of the protocol package was killed at 8 GB; with 5 it stayed below 5.5.
   export GOMEMLIMIT="${GOMEMLIMIT:-$([ "$limit" = 8G ] && echo 5 || echo 7)GiB}"
+  # Node sees the 8 GB of a small run and ends a test at 2.2 GB of its own objects. Elsewhere, as on GitHub, it takes 4.
+  export NODE_OPTIONS="--max-old-space-size=4096${NODE_OPTIONS:+ $NODE_OPTIONS}"
   # Vitest starts several thread pools of one thread per CPU core, and pnpm asks for huge pages.
   # On a large host both cost more system time than the test itself.
   export RAYON_NUM_THREADS="${RAYON_NUM_THREADS:-8}" TOKIO_WORKER_THREADS="${TOKIO_WORKER_THREADS:-4}"
@@ -498,6 +500,16 @@ free_here() { # size places
   echo "$free"
 }
 
+# How many more large runs may start now. One takes about 7 GB, seldom more than 10, but only after three minutes; until
+# then it counts with 10. Ten that came within three minutes on 31 December 2026 were all let in by the free memory they
+# saw, and the load went to 635. The list of files of a run that was let in says when; it is made anew for its command.
+starts_left() {
+  local left=$((${memory:-0} / 10)) young
+  young=$(find "$HOME/.happier-stack/run/places" -maxdepth 1 -name 'large-*.list' -mmin -3 | wc -l)
+  [ "$left" -ge 1 ] || left=1
+  echo $((left - young))
+}
+
 # Says what this worker lacks of what a run needs: docker, browsers that start with their sandbox, a type of computer.
 lacks() {
   case "$1" in *",$(uname -m)") ;; *,*) echo "its type is $(uname -m), needs ${1##*,}"; return ;; esac
@@ -522,6 +534,10 @@ probe_worker() { # caller size needs places allow-self
   if [ "${memory:-0}" -le 0 ]; then echo "$memory GB $what"; return; fi
   free=$(free_here "$2" "${4:-$(default_places)}")
   [ "$free" -gt 0 ] || { echo "all ${4:-$(default_places)} places for $2 runs are taken"; return; }
+  if [ "$2" = large ]; then
+    left=$(starts_left); [ "$left" -gt 0 ] || { echo 'the large runs that just started have not shown their memory yet'; return; }
+    [ "$free" -le "$left" ] || free=$left
+  fi
   echo "$memory $free"
 }
 
@@ -556,6 +572,9 @@ serve() { # checkout-id folder size places needs command...
       # The probe can be stale. Use actual pressure at admission, including other runs already growing.
       free_memory "$(emergency_memory)"
       [ "${memory:-1}" -gt 0 ] && cpu_room && taken=1
+      # First the mark, then the look: of those that come in the same moment, each sees the others.
+      list=$base/places/$place.list; rm -rf "$list"; [ -z "$taken" ] || mkdir "$list"
+      [ "$size" = small ] || [ -z "$taken" ] || [ "$(starts_left)" -ge 0 ] || { rmdir "$list"; taken=''; }
       break
     done
   fi
@@ -591,7 +610,7 @@ serve() { # checkout-id folder size places needs command...
   [ -e "$run/.git/kept" ] || discard "$run"
   # Copying would otherwise go into the folder that is still there.
   if [ -e "$run" ] && [ ! -e "$run/.git/kept" ]; then say "could not remove $run on $(hostname); remove it there by hand"; exit 75; fi
-  list=$base/places/$place.list; rm -rf "$list"; mkdir -p "$run" "$list" || exit 1
+  mkdir -p "$run" || exit 1
   # The caller names every file with its content, and sends the contents this worker does not have.
   read -r bytes; head -c "$bytes" | gzip -dc >"$list/files"
   case "$run" in *.own) ;; *) tidy "$run" "$list/files" || { discard "$run"; mkdir "$run"; tidy "$run" "$list/files"; } || exit 1 ;; esac
@@ -718,7 +737,7 @@ serve() { # checkout-id folder size places needs command...
   # The declarations that type checks read, by the sources of the packages (prepareReferencedTypecheckDeclarations.mjs).
   printf %s "$base/cache/declarations-$(grep -E '^[^ ]+ [^ ]+ (packages/|scripts/workspaces/|pnpm-[^/]*$|package\.json$|tsconfig[^/]*$)' \
     "$list/files" | grep -vE ' packages/tests/|\.(test|spec)\.' | LC_ALL=C sort | cksum | tr ' ' -).tar.gz" >"$run/.git/declarations"
-  rm -rf "$list"
+  rm -rf "$list"; [ "$size" = small ] || mkdir "$list"
   temporary=$(mktemp -d /tmp/hs.XXXXXX); export TMPDIR="$temporary" HSTACK_RUNNING=worker
   packages=$(awk '/^[^ ]/ { skip = /^importers:/ } !skip' "$run/pnpm-lock.yaml" | cksum | tr ' ' -)
   # Translating the sources takes most of the time of a test run, so all runs share what Vitest keeps. Our patch to Vitest
@@ -747,7 +766,7 @@ serve() { # checkout-id folder size places needs command...
   name_tests "$run" "$@"
   run_scoped "$limit" "$run
 $temporary" "${command[@]}" </dev/null
-  status=$?
+  status=$?; rm -rf "$list"
   # 255 is how ssh reports a lost connection.
   [ "$status" != 255 ] || status=1
   exit "$status"
@@ -820,7 +839,7 @@ run_there() {
   # Launchers that wait share what a worker answered.
   answers=$id/direct-tests/answers-13; mkdir -p "$answers" || exit 1; id=${id%/.git}
   id=${id##*/}-$(printf %s "$(hostname):$id" | cksum | cut -d' ' -f1)
-  functions=$(declare -p needed_disk test_files; declare -f say discard tidy made_files end_programs after_me end_run link_modules lock writes_sources edits kept_files free_disk_mb trim_cache trim_kept memory_gb free_memory emergency_memory default_places free_here lacks cpu_room probe_worker name_tests run_scoped build_native serve)
+  functions=$(declare -p needed_disk test_files; declare -f say discard tidy made_files end_programs after_me end_run link_modules lock writes_sources edits kept_files free_disk_mb trim_cache trim_kept memory_gb free_memory emergency_memory default_places free_here starts_left lacks cpu_room probe_worker name_tests run_scoped build_native serve)
   # Runs that wait for the same thing go in the order they came. Each holds a lock on its mark, so one that was killed counts no more.
   turn=
   if [ -z "$target" ]; then
