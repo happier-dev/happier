@@ -206,14 +206,15 @@ function StepAgentPicker({ taskId, title, planned, label, mark, picked, scope, s
     const listScope = React.useMemo(() => showBots
         ? { sessionListRowsByServerId: resolveSessionListHomeSubscriptionKeys(scope.serverId) }
         : EMPTY_STORAGE_SCOPE, [showBots, scope.serverId]);
-    const coldShares = useStorage(state => {
+    const botCandidates = useStorage(state => {
         if (!showBots) return [];
         const rows = readSessionListRowsForServerId(state.sessionListRowsByServerId, scope.serverId);
-        return Object.values(rows ?? {}).flatMap(row => row.metadata === null && row.access?.role === 'recipient'
-            && isWritableSessionSelectionCandidate(row) && isSessionVisible({ serverId: scope.serverId, sessionId: row.id }) ? [row.id] : []);
+        return Object.values(rows ?? {}).flatMap(row => isWritableSessionSelectionCandidate(row)
+            && isSessionVisible({ serverId: scope.serverId, sessionId: row.id }) ? [row.id] : []);
     }, listScope, shallow);
-    useSessionContentDemand(coldShares.map(sessionId => ({ serverId: scope.serverId, sessionId })), {
-        tag: 'plans.pickSharedBot', hydrate: 'unsettled', contentDemand: 'list-display',
+    // The Session-encrypted display can identify a Bot even when its Account-owned name is already known.
+    useSessionContentDemand(botCandidates.map(sessionId => ({ serverId: scope.serverId, sessionId })), {
+        tag: 'plans.pickBot', hydrate: 'unsettled', contentDemand: 'list-display',
     });
     const bots = useOrderedBots(showBots, true);
     const botNames = useOrderedBotNames(bots);
