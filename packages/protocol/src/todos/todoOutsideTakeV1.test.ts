@@ -388,17 +388,16 @@ describe('taking an outside issue', () => {
     expect([...rows.values()]).toEqual([bobs]);
   });
 
-  it('returns both unfinished Tasks when one is saved here for Bob', async () => {
+  it('takes the requester’s Task beside unstarted work saved here for Bob', async () => {
     const { port, rows } = planGraphFixture();
     const bobs = { key: 'todo.bobs', version: 4, value: { ...createTodoItemV1({ id: 'bobs', title: 'Fix it later', about }, 1), owner: 'bob' } };
     const mine = { key: 'todo.mine', version: 2, value: { ...createTodoItemV1({ id: 'mine', title: 'Fix it now', about }, 1), owner: 'account' } };
     rows.set(bobs.key, bobs);
     rows.set(mine.key, mine);
-    await expect(start(port, 'worker')).resolves.toMatchObject({ status: 'task_choices', choices: expect.arrayContaining([
-      { task: { ownerAccountId: 'account', taskId: 'bobs' }, title: bobs.value.title },
-      { task: { ownerAccountId: 'account', taskId: 'mine' }, title: mine.value.title },
-    ]) });
-    expect([...rows.values()]).toEqual([bobs, mine]);
+    await expect(start(port, 'worker')).resolves.toMatchObject({
+      status: 'applied', todo: { id: 'mine', attemptBinding: { sessionId: 'worker' } },
+    });
+    expect(rows.get(bobs.key)).toEqual(bobs);
   });
 
   it('takes new work when only a job for the issue matches and preserves its other pieces', async () => {
@@ -410,13 +409,19 @@ describe('taking an outside issue', () => {
     expect(rows.get('todo.piece')).toMatchObject({ version: 3 });
   });
 
-  it.each(['idle', 'paused', 'paused parent'] as const)('handles a colleague’s %s view-only Task', async state => {
+  it.each([
+    { state: 'idle', access: 'view' },
+    { state: 'idle', access: 'edit' },
+    { state: 'paused', access: 'view' },
+    { state: 'paused parent', access: 'view' },
+    { state: 'paused parent', access: 'edit' },
+  ] as const)('handles a colleague’s $state Task with $access access', async ({ state, access }) => {
     const { port, rows } = planGraphFixture();
     const accountId = 'account';
     const hold = { at: 1, by: { kind: 'person', accountId: 'colleague' } };
     const todo = { ...createTodoItemV1({ id: 'colleague-task', title: 'The colleague Task', about }, 1),
       ...(state === 'paused' ? { hold } : state === 'paused parent' ? { parentId: 'job' } : {}) };
-    const resource = { ownerAccountId: 'colleague', taskId: todo.id, version: 4, access: 'view',
+    const resource = { ownerAccountId: 'colleague', taskId: todo.id, version: 4, access,
       encryptionMode: 'e2ee', encryptedDataKey: encodeBase64(new Uint8Array(ENCRYPTED_DATA_KEY_ENVELOPE_V1_BYTES)),
       content: { t: 'encrypted', k: 'task', c: JSON.stringify(todo) } };
     const parent = { ...resource, taskId: 'job', content: { ...resource.content, c: JSON.stringify({
@@ -433,8 +438,8 @@ describe('taking an outside issue', () => {
           }
           if (method === 'GET' && path === '/v1/tasks/colleague/job' && state === 'paused parent') return { status: 200, body: parent };
           expect(path).toBe('/v1/tasks/colleague/colleague-task');
-          return method === 'GET' ? { status: 200, body: resource }
-            : { status: 403, body: { error: 'task_access_forbidden' } };
+          expect(method).toBe('GET');
+          return { status: 200, body: resource };
         },
         crypto: { randomBytes: length => new Uint8Array(length), openKey: async () => new Uint8Array(32),
           openAccount: async () => { throw new Error('Shared content uses its own key'); },

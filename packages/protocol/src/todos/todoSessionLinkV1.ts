@@ -427,8 +427,8 @@ export function resolveTodoReadinessV1(todo: Pick<TodoItemV1, 'done' | 'state' |
 }
 
 /**
- * Reuse existing work about the issue from the inventory the requester can read.
- * Only the requester's own loose work can use the outside archived-worker replacement.
+ * Reuse the requester's own loose work. Readable work in progress, on hold,
+ * or awaiting review also participates in the decision.
  */
 export function selectTodoOutsideTakeV1<T extends Readonly<{
   todo: Pick<TodoItemV1, 'id' | 'done' | 'parentId' | 'group' | 'about' | 'assignee' | 'owner'
@@ -452,7 +452,7 @@ export function selectTodoOutsideTakeV1<T extends Readonly<{
     if (placement?.looseOnly && !isLoose(row)) return false;
     if (todo.done || todo.about === undefined || !sameTriageEntryReference(todo.about, about)
       || todo.group || (!todo.attemptBinding && isParent(row))) return false;
-    if (access !== 'view' || todo.attemptBinding || todo.hold || resolveTodoStateV1(todo) === 'ready_for_review') return true;
+    if ((isLoose(row) && access !== 'view') || todo.attemptBinding || todo.hold || resolveTodoStateV1(todo) === 'ready_for_review') return true;
     const readiness = readReadiness?.(row);
     return readiness?.ready === false && readiness.reason === 'on_hold';
   });

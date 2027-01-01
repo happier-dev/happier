@@ -3274,9 +3274,11 @@ async function openOutsideIssueTriage(observeWorkflowStorage?: Parameters<typeof
     },
     ui: { renderers: [{ id: 'detail', kind: 'declarative', root: { kind: 'text', text: 'Source detail' } }] },
     contributesTo: { [TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1]: { sources: { [source.localId]: contribute({
-      descriptor: { ...sourceFixture.descriptor, accountDataInstance: {
-        sourceInstanceId, configurationRowId: 'guest-tracker', draft,
-      } },
+      descriptor: {
+        ...sourceFixture.descriptor,
+        kinds: sourceFixture.descriptor.kinds.map(kind => kind.id === localRef.kindId ? { ...kind, task: true } : kind),
+        accountDataInstance: { sourceInstanceId, configurationRowId: 'guest-tracker', draft },
+      },
       operations: { listInstances: operations.listInstances.bind('discover'), scan: operations.scan.bind('scan'),
         get: operations.get.bind('get') }, surfaces: { detail: { renderer: 'detail' } },
     }) } } },

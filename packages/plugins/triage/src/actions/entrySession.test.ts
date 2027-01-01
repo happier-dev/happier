@@ -2422,13 +2422,15 @@ describe('the Session-start Action a mounted header can actually press', () => {
         }, false, false);
         const sharedContext = await createContext(collections, undefined, executeShared, false, true);
         await expect(invoke(bind('shared-session'), 'denied', denied)).rejects.toMatchObject({ code: 'not_found' });
-        const sharedClaim = await invoke(bind('shared-session'), 'shared-send', sharedContext);
-        expect(sharedClaim.taskClaim).toMatchObject({ task: sharedAddress, version: 5 });
-        expect(shared).toMatchObject({ version: 5, content: { t: 'plain', v: {
+        const sharedBefore = shared;
+        const requesterClaim = await invoke(bind('shared-session'), 'shared-send', sharedContext);
+        expect(requesterClaim.taskClaim).toMatchObject({
+            task: { ownerAccountId: scope.accountId, taskId: 'requester-task' }, version: 0,
+        });
+        expect(shared).toEqual(sharedBefore);
+        expect(rows.get('todo.requester-task')).toMatchObject({ version: 0, value: {
             state: 'started', attemptBinding: { sessionId: 'shared-session' }, takeReceipt: { requester: 'requester' },
-        } } });
-        expect(rows.has('todo.requester-task')).toBe(false);
-        expect(rows.size).toBe(2);
+        } });
     });
 
     it('gives the shared Task to the selected Session and releases only the returned attempt', async () => {

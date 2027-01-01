@@ -706,7 +706,7 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
               && matchesTodoTakeIdentityV1({ todo, key: takeKey, requester: args.scope.accountId, attempt: outsideClaim.attemptBinding }));
           }
           if (selected === undefined) {
-            const graph = candidates.some(({ todo, access }) => access === 'view' && todo.parentId !== undefined)
+            const graph = candidates.some(({ todo }) => todo.parentId !== undefined)
               ? await readTodoReadinessGraphV1([], { rows: candidates, unavailable }, args.scope.accountId)
               : undefined;
             const selection = selectTodoOutsideTakeV1(candidates, args.scope.accountId, about, row => graph?.readiness(row),
