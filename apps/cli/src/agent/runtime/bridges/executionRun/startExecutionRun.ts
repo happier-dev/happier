@@ -1,5 +1,5 @@
 import { resolveWorkspaceWritesV1, type RoleWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
-import type { PrepareExecutionRunWorkspaceTarget, SettleDelegatedRunTask } from './executionRunTypes';
+import type { PrepareExecutionRunWorkspaceTarget, SavedDelegatedRunTask } from './executionRunTypes';
 import { readOpenedLaunchProfileRevisionV1 } from '@happier-dev/protocol/profiles/launchProfileRevisionV1';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createSessionStartFolderMissingFailure } from '@happier-dev/protocol/sessions/creation/sessionCreationTargetPreparationV1';
@@ -403,7 +403,7 @@ type StartExecutionRunArgs = Readonly<{
   admitStart?: (runId: string) => Promise<ExternalActionExecutionAuthorizationV1 | void>;
   onUncreatedRunStartEnded?: (runId: string) => void;
   /** Save a required Task and bind it to this attempt before opening the Run. */
-  saveAndTakeTask?: (runId: string) => Promise<void | SettleDelegatedRunTask>;
+  saveAndTakeTask?: (runId: string) => Promise<void | SavedDelegatedRunTask>;
   /** Restore a request-bound identity before its existing-Run lookup. */
   recoverRetainedRun?: (runId: string) => Promise<void>;
   createRuntime: (opts: {
@@ -1193,9 +1193,9 @@ async function startAdmittedExecutionRunInWorkspace(
     })
     : undefined;
 
-  let settleSavedTask: void | SettleDelegatedRunTask = undefined;
+  let savedTask: void | SavedDelegatedRunTask = undefined;
   if (args.saveAndTakeTask) {
-    settleSavedTask = await args.saveAndTakeTask(runId);
+    savedTask = await args.saveAndTakeTask(runId);
     // The Account mutation yielded. A matching request may now own this Run.
     const existing = args.runs.get(runId);
     if (existing) {
@@ -1213,7 +1213,9 @@ async function startAdmittedExecutionRunInWorkspace(
     }
     args.runs.set(runId, {
       runId,
-      ...(settleSavedTask ? { settleSavedTask } : {}),
+      ...(savedTask ? { settleSavedTask: savedTask.settleSavedTask } : {}),
+      ...(args.params.retentionPolicy === 'resumable' && savedTask?.savedTaskAdmission
+        ? { savedTaskAdmission: savedTask.savedTaskAdmission } : {}),
       ...(args.params.guestWorkKey ? { guestWorkKey: args.params.guestWorkKey } : {}),
       ...(args.params.actionInvocation ? { actionInvocation: args.params.actionInvocation } : {}),
       ...(executionAuthorization ? { executionAuthorization } : {}),
@@ -2234,7 +2236,7 @@ async function startAdmittedExecutionRunInWorkspace(
     if (!args.runs.has(runId)) {
       args.budgetRegistry?.releaseExecutionRun(runId);
       try {
-        await settleSavedTask?.();
+        await savedTask?.settleSavedTask();
       } catch {
         logger.warnLocalFile('[EXECUTION RUN] Task release failed after Start refusal', { runId });
       }

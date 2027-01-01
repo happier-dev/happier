@@ -546,6 +546,7 @@ async function prepareExecutionRunManagerStartParams(
 }
 
 export type ExecutionRunHostBridgeOptions = Readonly<{
+  restoreSavedTaskSettlement?: (run: ExecutionRunState) => ExecutionRunState['settleSavedTask'];
   readMachineMetadataSnapshot?: () => import('@happier-dev/protocol/machines/machineMetadataFieldV1').MachineMetadataFieldReadV1;
   admitStart?: (worker?: import('@/daemon/controlClient').DaemonExecutionRunWorker & {
     poolWorkerStart?: ExecutionRunManagerStartParams['poolWorkerStart'];
@@ -759,6 +760,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
   private readonly readModelWithdrawal: ExecutionRunHostBridgeOptions['readModelWithdrawal'];
   private readonly machineId: string | null;
   private readonly runtimeAccountId: string | undefined;
+  private readonly restoreSavedTaskSettlement: ExecutionRunHostBridgeOptions['restoreSavedTaskSettlement'];
   private readonly resolveProvidersFeatureEnabled: ExecutionRunHostBridgeOptions['resolveProvidersFeatureEnabled'];
   private readonly resolveAccountSettingsSnapshot: ExecutionRunHostBridgeOptions['resolveAccountSettingsSnapshot'];
   private readonly resolveAccountSettings: ExecutionRunHostBridgeOptions['resolveAccountSettings'];
@@ -2234,6 +2236,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       stop: runId => this.stop(runId), waitForChange: (runId, signal) => this.waitForRunStateChange(runId, signal),
       subscribe: listener => { this.runStateChangeWaiters.add(listener); return () => { this.runStateChangeWaiters.delete(listener); }; } });
     this.admitStart = opts.admitStart;
+    this.restoreSavedTaskSettlement = opts.restoreSavedTaskSettlement;
     this.settleStart = opts.settleStart;
     this.parentProvider = opts.parentProvider;
     this.cwd = opts.cwd;
@@ -3787,8 +3790,9 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     const broughtStartContent = record.ownerPid === process.pid ? known?.broughtStartContent : undefined;
     const reviewAdmission = record.ownerPid === process.pid && known ? keptReviewAdmission(known) : undefined;
     // Refreshing this host's own terminal occurrence keeps its live Task handoff.
-    const settleSavedTask = record.state.terminalOccurrenceId
+    const liveSettlement = record.state.terminalOccurrenceId
       && record.state.terminalOccurrenceId === known?.terminalOccurrenceId ? known.settleSavedTask : undefined;
+    const settleSavedTask = liveSettlement ?? this.restoreSavedTaskSettlement?.(record.state);
     this.runs.set(runId, { ...record.state, ...(projectSetup ? { projectSetup } : {}), ...(workflowUsage ? { workflowUsage } : {}),
       ...(broughtStartContent ? { broughtStartContent, startContentOmissions: known?.startContentOmissions } : {}),
       ...(reviewAdmission ? { executionAuthorization: reviewAdmission } : {}),

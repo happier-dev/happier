@@ -63,7 +63,7 @@ function fixture() {
 
 it('reuses the released Always Task when a manual Save uses the canonical Run name', async () => {
   const { rows, executor, context } = fixture();
-  const release = await saveAndTakeDelegatedRunTask({
+  const { settleSavedTask } = await saveAndTakeDelegatedRunTask({
     resolveExecutor: async () => executor,
     context,
     runId: 'helper-1',
@@ -71,7 +71,7 @@ it('reuses the released Always Task when a manual Save uses the canonical Run na
     title: 'Build',
     instructions: 'Build',
   });
-  await release();
+  await settleSavedTask();
 
   const taskRows = () => [...rows.values()].filter(row => row.key.startsWith('todo.') && row.key !== 'todo.index' && row.value !== null);
   expect(taskRows()).toHaveLength(1);
@@ -131,6 +131,6 @@ it('starts every helper of an Agent that starts several at once', async () => {
   expect(held()).toEqual(['a', 'b', 'c', 'd']);
 
   // The later saves raised the version of the earlier Tasks; a failed start still gives its own Task back.
-  await releases[0]!();
+  await releases[0]!.settleSavedTask();
   expect(held()).toEqual(['b', 'c', 'd']);
 });

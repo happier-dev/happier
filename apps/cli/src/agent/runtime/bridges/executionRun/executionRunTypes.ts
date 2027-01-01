@@ -287,13 +287,19 @@ export type InterruptedExecutionRunInput = Readonly<{
   reachedAgent: boolean;
 }>;
 
-/** Settles the saved Task of this live Start. Without an answer, releases its take. */
+/** Settles the saved Task of this Run. Without an answer, releases its take. */
 export type SettleDelegatedRunTask = (
   outcome?: 'failed' | ReturnType<typeof projectWorkerTaskReturnV1>,
 ) => Promise<void>;
 
+export type SavedDelegatedRunTask = Readonly<{
+  settleSavedTask: SettleDelegatedRunTask;
+  savedTaskAdmission?: import('./retainedState').SavedDelegatedRunTaskAdmission;
+}>;
+
 export type ExecutionRunState = Readonly<{
   settleSavedTask?: SettleDelegatedRunTask;
+  savedTaskAdmission?: SavedDelegatedRunTask['savedTaskAdmission'];
   guestWorkKey?: string;
   /** Private input saved only while the scheduler owns the Run's quota wait. */
   interruptedInput?: InterruptedExecutionRunInput;

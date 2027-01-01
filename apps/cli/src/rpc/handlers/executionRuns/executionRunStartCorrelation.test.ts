@@ -1,3 +1,4 @@
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
 import { ActionSurfaceSchema } from '@happier-dev/protocol/actions/metadata';
 import { ActionsSettingsV1Schema, normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
@@ -24,6 +25,7 @@ import { resolveExecutionRunPolicy } from '@/agent/executionRuns/policy/executio
 import { buildExecutionRunProfileCatalog } from '@/agent/executionRuns/profiles/intentRegistry';
 import type { ExecutionRunHostRuntime } from '@/agent/runtime/bridges/executionRun/executionRunHostRuntime';
 import { createTestExecutionRunHostRuntime } from '@/agent/runtime/bridges/executionRun/testkit';
+import { readRetainedExecutionRunRecord } from '@/daemon/executionRunRegistry';
 import { ExecutionBudgetRegistry } from '@/daemon/executionBudget/ExecutionBudgetRegistry';
 import { reloadConfiguration } from '@/configuration';
 import { createCapabilitiesService } from '@/capabilities/service';
@@ -377,15 +379,24 @@ describe('execution.run.start correlation freedom', () => {
     'save retry', 'released replay', 'completed replay', 'definite refusal', 'release failed', 'saved plan', 'lead title',
     'returned job part', 'shared while working', 'self-returned', 'failed Run', 'initialization failed', 'stopped Run', 'new claimant',
     'finished long-lived turn', 'interrupted long-lived turn', 'resumed Run', 'resumed after new claimant', 'resumed after return',
+    'resumed after host loss', 'resumed with a different Account after host loss',
+    'resumed with a different Home after host loss', 'resumed after release and restart',
   ] as const)('settles an Always Delegate Start and its Task: %s', async scenario => {
     const sessionId = 'session-owner';
-    const scope = { serverId: 'home', accountId: 'owner' };
+    const wrongAccount = scenario === 'resumed with a different Account after host loss';
+    const wrongHome = scenario === 'resumed with a different Home after host loss';
+    const releasedBeforeRestart = scenario === 'resumed after release and restart';
+    const restarting = scenario === 'resumed after host loss' || wrongAccount || wrongHome || releasedBeforeRestart;
+    const installedAccountId = 'installed-owner';
+    const scope = { serverId: 'home-identity', accountId: restarting ? 'session-requester' : 'owner' };
+    const localHomeProfileId = restarting ? 'local-home-profile' : scope.serverId;
     const instructions = 'Inspect the change.';
-    const rows = new Map<string, { key: string; value: unknown; version: number }>();
+    type Row = { key: string; value: unknown; version: number };
+    const rows = new Map<string, Row>();
     let refuseSave = scenario === 'save retry';
     let refusedReleases = 0;
     let refusedSaves = 0;
-    const port: AccountJsonKvCollectionPort = {
+    const createPort = (rows: Map<string, Row>): AccountJsonKvCollectionPort => ({
       read: async key => rows.get(key) ?? { value: null, version: -1 },
       list: async prefix => [...rows.values()].filter(row => row.key.startsWith(prefix)),
       mutate: async mutations => {
@@ -410,7 +421,8 @@ describe('execution.run.start correlation freedom', () => {
         });
         return { success: true, results };
       },
-    };
+    });
+    const port = createPort(rows);
     const team = { kind: 'team', teamId: 'delegates' } as const;
     let teamAccess = false;
     const taskResources = (accountId: string): TaskResourceClientOptionsV1 => {
@@ -464,8 +476,8 @@ describe('execution.run.start correlation freedom', () => {
     const turn = Promise.withResolvers<void>();
     const followup = Promise.withResolvers<void>();
     const longLived = scenario === 'finished long-lived turn' || scenario === 'interrupted long-lived turn';
-    const resumeAfterFailure = scenario === 'resumed Run' || scenario === 'resumed after new claimant';
-    const resumable = longLived || resumeAfterFailure || scenario === 'resumed after return';
+    const resumeAfterFailure = scenario === 'resumed Run' || scenario === 'resumed after new claimant' || releasedBeforeRestart;
+    const resumable = longLived || resumeAfterFailure || scenario === 'resumed after return' || restarting;
     const startupError = 'Claude Agent SDK process exited during initialization (exitCode=1)';
     runtimeFactoryMock.createExecutionRunBridgeRuntime.mockImplementation(() => {
       let isFollowup = false;
@@ -497,15 +509,16 @@ describe('execution.run.start correlation freedom', () => {
       return runtime;
     });
     const observeReturn = vi.fn<(result: Awaited<ReturnType<typeof executeInternalTaskAction>>) => void>();
-    const ownAccount = createActionExecutor({
+    const createAccountExecutor = (boundScope: typeof scope, boundPort: AccountJsonKvCollectionPort) => createActionExecutor({
       readActionsSettings: () => normalizeActionsSettingsV1({
         v: 1, actions: {}, approvalWaivedSurfaces: { 'tasks.internal.create': ['agent'], 'tasks.internal.transition': ['agent'] },
       }),
       sessionList: async () => ({ sessions: [] }),
       sessionSendMessage: async input => ({ status: 'accepted', localId: input.localId }),
-      internalTaskAction: async ({ actionId, input, claimant }) => {
+      internalTaskAction: async ({ actionId, input, claimant, context }) => {
+        if (restarting && !wrongAccount) expect(context.runtimeAccountId).toBe(boundScope.accountId);
         const result = await executeInternalTaskAction({
-          actionId, input, claimant, scope, port, resources: sharedResources, requireCurrent() {}, createId: () => 'unused',
+          actionId, input, claimant, scope: boundScope, port: boundPort, resources: sharedResources, requireCurrent() {}, createId: () => 'unused',
         });
         if (actionId === INTERNAL_TASK_TRANSITION_ACTION_ID_V1
           && InternalTaskTransitionInputSchema.parse(input).claim?.kind === 'result') {
@@ -514,6 +527,7 @@ describe('execution.run.start correlation freedom', () => {
         return result;
       },
     });
+    const ownAccount = createAccountExecutor(scope, port);
     const budgetRegistry = new ExecutionBudgetRegistry();
     if (scenario === 'definite refusal' || scenario === 'release failed') {
       // Inject an owner failure at the last pre-registration operation.
@@ -524,11 +538,15 @@ describe('execution.run.start correlation freedom', () => {
     const manager = new ExecutionRunHostBridge({
       parentProvider: TEST_BACKEND_ID, cwd: process.cwd(), sendAcp: async () => {}, getNowMs: () => 1_700_000_000_000,
       resolveRunReportPolicy: async () => ({ preset: 'important' }),
+      ...(restarting ? { runtimeAccountId: installedAccountId } : {}),
       budgetRegistry,
     });
+    let freshHost: ExecutionRunHostBridge | undefined;
+    let runRegistration: ReturnType<typeof registerExecutionRunRpcHandlers> | undefined;
     const executor = createExecutionRunRpcActionExecutor({
       manager,
-      context: { sessionId, cwd: process.cwd(), serverId: scope.serverId, runtimeAccountId: scope.accountId,
+      context: { sessionId, cwd: process.cwd(), serverId: localHomeProfileId, runtimeAccountId: scope.accountId,
+        readHomeServerIdentityId: () => scope.serverId,
         resolveOwnAccountActionExecutor: async () => ownAccount,
         getSessionMetadata: () => scenario === 'lead title' ? {
           summary: { text: 'Release the update', updatedAt: 1 }, name: 'Old Session name',
@@ -669,6 +687,84 @@ describe('execution.run.start correlation freedom', () => {
         results: [{ artifactId: evidence.artifactId, bodyVersion: evidence.bodyVersion }],
         runLink: attemptBinding, lastReturned: { by: attemptBinding },
       };
+      if (restarting) {
+        expect(scope.accountId).not.toBe(installedAccountId);
+        if (releasedBeforeRestart) {
+          turn.resolve();
+          await manager.waitForTerminal(run!.runId);
+          await vi.waitFor(async () => expect(await readTask()).toMatchObject({ state: 'unstarted', lastAttemptFailed: true }));
+        }
+        const taskBeforeRestore = await readTask();
+        await vi.waitFor(async () => expect((await readRetainedExecutionRunRecord(run!.runId))?.state).toMatchObject({
+          status: releasedBeforeRestart ? 'failed' : 'running',
+          resumeHandle: { providerSessionId: 'delegate-provider-session' },
+        }));
+
+        const wrongScope = wrongAccount || wrongHome;
+        const restoredScope = {
+          accountId: wrongAccount ? installedAccountId : scope.accountId,
+          serverId: wrongHome ? 'other-home-identity' : scope.serverId,
+        };
+        const otherRows = new Map<string, Row>();
+        if (wrongScope) {
+          // The other Account or Home can have the same Task id and attempt.
+          for (const [key, row] of rows) {
+            otherRows.set(key, key === `todo.${task.id}` ? { ...row, value: { ...readRecord(row.value), title: 'Other Task' } } : row);
+          }
+        }
+        const readOtherTask = () => executeInternalTaskAction({
+          actionId: 'tasks.internal.read', input: { taskId: task.id }, scope: restoredScope, port: createPort(otherRows),
+          requireCurrent() {}, createId: () => 'unused',
+        });
+        const expectedOtherTask = { status: 'applied', todo: { title: 'Other Task', state: 'started', attemptBinding } };
+        if (wrongScope) await expect(readOtherTask()).resolves.toMatchObject(expectedOtherTask);
+        const resolveAccountExecutor = vi.fn(async () => wrongScope
+          ? createAccountExecutor(restoredScope, createPort(otherRows)) : ownAccount);
+        let restoredHomeIdentity: string | null = null;
+        const restoredHosts: ExecutionRunHostBridge[] = [];
+        runRegistration = registerExecutionRunRpcHandlers({ registerHandler: vi.fn() }, {
+          sessionId, cwd: process.cwd(), parentProvider: TEST_BACKEND_ID, sendAcp: async () => {},
+          serverId: localHomeProfileId, runtimeAccountId: restoredScope.accountId,
+          readHomeServerIdentityId: () => restoredHomeIdentity,
+          resolveOwnAccountActionExecutor: resolveAccountExecutor,
+          executionRunProfileCatalog: buildExecutionRunProfileCatalog(),
+          resolveRunReportPolicy: async () => ({ preset: 'important' }),
+          onManagerCreated: host => { restoredHosts.push(host); },
+        });
+        freshHost = restoredHosts[0];
+        if (!freshHost) throw new Error('No restored Run host');
+        await freshHost.recoverRetainedRuns(() => false);
+        expect(freshHost.get(run!.runId)).toMatchObject(releasedBeforeRestart
+          ? { status: 'failed' }
+          : { status: 'failed', error: { code: 'execution_run_host_lost' } });
+        expect(await readTask()).toEqual(taskBeforeRestore);
+        expect(resolveAccountExecutor).not.toHaveBeenCalled();
+
+        restoredHomeIdentity = restoredScope.serverId;
+        const sent = freshHost.send(run!.runId, { message: 'Follow up on the change.', localInputId: 'after-host-loss', resume: true });
+        await vi.waitFor(() => expect(providerInputs).toHaveLength(2));
+        followup.resolve();
+        expect(await sent).toMatchObject({ ok: true });
+        await freshHost.waitForTerminal(run!.runId);
+        expect(freshHost.get(run!.runId)).toMatchObject({ status: 'succeeded', summary: 'The follow-up answer.' });
+        if (wrongScope) {
+          expect(resolveAccountExecutor).not.toHaveBeenCalled();
+          expect(await readTask()).toEqual(taskBeforeRestore);
+          await expect(readOtherTask()).resolves.toMatchObject(expectedOtherTask);
+          return;
+        }
+        if (releasedBeforeRestart) {
+          await vi.waitFor(() => expect(observeReturn).toHaveBeenCalledWith(
+            expect.objectContaining({ status: 'refused', reason: 'task_claim_lost' }),
+          ));
+          expect(await readTask()).toEqual(taskBeforeRestore);
+          return;
+        }
+        await vi.waitFor(async () => expect(await readTask()).toMatchObject({
+          ...expectedReturn, report: fullAnswer.replace(report, 'The follow-up answer.'),
+        }));
+        return;
+      }
       if (scenario === 'shared while working') {
         const recipient = { ...scope, accountId: 'teammate' };
         const readAsRecipient = () => executeInternalTaskAction({
@@ -813,6 +909,8 @@ describe('execution.run.start correlation freedom', () => {
     } finally {
       turn.resolve();
       followup.resolve();
+      runRegistration?.dispose();
+      await freshHost?.dispose();
       await manager.dispose();
     }
   });

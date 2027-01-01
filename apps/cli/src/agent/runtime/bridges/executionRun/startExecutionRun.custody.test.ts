@@ -666,7 +666,7 @@ describe('execution run start transcript custody', () => {
         finishRun: async () => {},
         executeBoundedRun: async () => { throw new Error('retained run must not execute bounded work'); },
         send: async () => ({ ok: true }),
-        saveAndTakeTask: async () => releaseTaskTake,
+        saveAndTakeTask: async () => ({ settleSavedTask: releaseTaskTake }),
         enqueueRetainedRunInitialInput,
         attachRetainedRunSessionInput,
         voiceAgentManager,

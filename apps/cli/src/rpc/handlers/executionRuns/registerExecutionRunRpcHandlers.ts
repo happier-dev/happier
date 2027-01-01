@@ -23,6 +23,7 @@ import type {
 } from '@/agent/executionRuns/profiles/intentRegistry';
 import { resolveExecutionRunPolicy } from '@/agent/executionRuns/policy/executionRunPolicy';
 import { acquireExecutionRunRuntimeSnapshot } from './acquireExecutionRunRuntimeSnapshot';
+import { restoreSavedTaskSettlement } from './saveAndTakeDelegatedRunTask';
 import type { ExecutionBudgetRegistry } from '@/daemon/executionBudget/ExecutionBudgetRegistry';
 import { createExecutionBudgetRegistry } from '@/daemon/executionBudget/createExecutionBudgetRegistry';
 import type { BrowserDaemonControlRoutes } from '@/daemon/browser/control/routes';
@@ -235,6 +236,7 @@ export function registerExecutionRunRpcHandlers(
     : undefined;
   const budgetRegistry = ctx.budgetRegistry ?? createExecutionBudgetRegistry();
   const host = new ExecutionRunHostBridge({
+    restoreSavedTaskSettlement: run => restoreSavedTaskSettlement(run, ctx),
     reportArtifacts: createExecutionRunReportArtifacts({ sessionActionParams: ctx.reportArtifactSession,
       runtimeAccountId: ctx.runtimeAccountId, readOwnerAccountCredentials: ctx.readPromptCredentials }),
     readMachineMetadataSnapshot: ctx.readMachineMetadataSnapshot,

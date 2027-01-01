@@ -1,6 +1,7 @@
 import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import { AsyncLock } from '@happier-dev/agent-session-host/asyncLock';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
+import type { SessionInputCausalPermissionAuthorityV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { sameTodoAttempt } from '@happier-dev/protocol/todos/todoSessionLinkV1';
 import { savedWorkRunNameV1 } from '@happier-dev/protocol/todos/todoPlanSaveV1';
 import {
@@ -16,7 +17,7 @@ import {
   InternalTaskCreateOutputSchema, InternalTaskReadOutputSchema, InternalTaskTransitionOutputSchema,
 } from '@happier-dev/protocol/actions/internalTaskActions';
 
-import type { SettleDelegatedRunTask } from '@/agent/runtime/bridges/executionRun/executionRunTypes';
+import type { ExecutionRunState, SavedDelegatedRunTask, SettleDelegatedRunTask } from '@/agent/runtime/bridges/executionRun/executionRunTypes';
 
 import type { ExecutionRunRpcHandlerContext } from './registerExecutionRunRpcHandlers';
 
@@ -36,7 +37,9 @@ const taskWrites = new AsyncLock();
 
 type DelegatedRunTaskInput = Readonly<{
   resolveExecutor: ExecutionRunRpcHandlerContext['resolveOwnAccountActionExecutor'];
-  context: ActionExecutorContext;
+  context: Omit<ActionExecutorContext, 'causalPermissionAuthority'> & {
+    causalPermissionAuthority?: SessionInputCausalPermissionAuthorityV1;
+  };
   runId: string;
   sessionId: string;
   taskId?: string;
@@ -45,12 +48,36 @@ type DelegatedRunTaskInput = Readonly<{
   instructions?: string;
 }>;
 
-export async function saveAndTakeDelegatedRunTask(input: DelegatedRunTaskInput): Promise<SettleDelegatedRunTask> {
-  const settle = await taskWrites.inLock(() => saveAndTake(input));
-  return report => taskWrites.inLock(() => settle(report));
+type TaskExecutor = NonNullable<Awaited<ReturnType<NonNullable<DelegatedRunTaskInput['resolveExecutor']>>>>;
+type TaskRead = Extract<ReturnType<typeof InternalTaskReadOutputSchema.parse>, { status: 'applied' }>;
+
+async function takeTask(
+  executor: TaskExecutor,
+  taskId: string,
+  attempt: { sessionId: string; runId: string },
+  current: TaskRead,
+  actionContext: ActionExecutorContext,
+  replaceAttempt?: TaskRead['todo']['attemptBinding'],
+) {
+  const { runId } = attempt;
+  if (current.todo.version === undefined) refuse('task_version_unavailable');
+  const taken = InternalTaskTransitionOutputSchema.parse(taskActionOutput(await executor.execute(
+    INTERNAL_TASK_TRANSITION_ACTION_ID_V1,
+    { taskId, scope: current.scope, expectedVersion: current.todo.version,
+      state: 'started', claim: { kind: 'take', attemptBinding: attempt, takeKey: runId,
+        ...(replaceAttempt === undefined ? {} : { replaceAttempt }) } },
+    actionContext,
+  )));
+  if (taken.status !== 'applied') refuse('reason' in taken ? taken.reason : 'task_take_unavailable');
+  if (!taken.claimOwnedByCall) refuse('task_claim_lost');
+  return taken;
 }
 
-async function saveAndTake(input: DelegatedRunTaskInput): Promise<SettleDelegatedRunTask> {
+export function saveAndTakeDelegatedRunTask(input: DelegatedRunTaskInput): Promise<SavedDelegatedRunTask> {
+  return taskWrites.inLock(() => saveAndTake(input));
+}
+
+async function saveAndTake(input: DelegatedRunTaskInput): Promise<SavedDelegatedRunTask> {
   const { context, runId, sessionId } = input;
   const executor = await input.resolveExecutor?.(context.signal);
   if (!executor) refuse('requester_account_context_unavailable');
@@ -83,31 +110,56 @@ async function saveAndTake(input: DelegatedRunTaskInput): Promise<SettleDelegate
     { ...context, actionRequestId: JSON.stringify([runId, INTERNAL_TASK_READ_ACTION_ID_V1]) },
   )));
   if (existing.status !== 'applied') refuse('reason' in existing ? existing.reason : 'task_save_unavailable');
-  const take = async (
-    current: Extract<ReturnType<typeof InternalTaskReadOutputSchema.parse>, { status: 'applied' }>,
-    actionContext: ActionExecutorContext,
-    replaceAttempt?: typeof existing.todo.attemptBinding,
-  ) => {
-    if (current.todo.version === undefined) refuse('task_version_unavailable');
-    const taken = InternalTaskTransitionOutputSchema.parse(taskActionOutput(await executor.execute(
-      INTERNAL_TASK_TRANSITION_ACTION_ID_V1,
-      { taskId, scope: current.scope, expectedVersion: current.todo.version,
-        state: 'started', claim: { kind: 'take', attemptBinding: attempt, takeKey: runId,
-          ...(replaceAttempt === undefined ? {} : { replaceAttempt }) } },
-      actionContext,
-    )));
-    if (taken.status !== 'applied') refuse('reason' in taken ? taken.reason : 'task_take_unavailable');
-    if (!taken.claimOwnedByCall) refuse('task_claim_lost');
-    return taken;
-  };
   if (input.taskId !== undefined && existing.todo.savedLeadSessionId !== sessionId) refuse('task_claim_lost');
   const previousAttempt = existing.todo.attemptBinding;
-  await take(existing, { ...context, actionRequestId: JSON.stringify([runId, INTERNAL_TASK_TRANSITION_ACTION_ID_V1]) },
+  await takeTask(executor, taskId, attempt, existing, { ...context, actionRequestId: JSON.stringify([runId, INTERNAL_TASK_TRANSITION_ACTION_ID_V1]) },
     previousAttempt?.sessionId === sessionId && previousAttempt.runId === undefined ? previousAttempt : undefined);
 
+  const { actionCaller, actionRequestAttributionV1, surface, authority, approvalProfileId,
+    approvalProfileTeamOrGroupDerived, causalPermissionAuthority } = context;
+  const settle = createSettlement(taskId, attempt, context);
+  return {
+    settleSavedTask: outcome => taskWrites.inLock(() => settle(executor, outcome)),
+    ...(actionCaller?.kind === 'session' && actionCaller.sessionId === sessionId && actionRequestAttributionV1
+      && (surface === 'agent' || surface === 'mcp') ? {
+        savedTaskAdmission: { taskId, actionCaller, actionRequestAttributionV1, surface, authority, approvalProfileId,
+          approvalProfileTeamOrGroupDerived, causalPermissionAuthority },
+      } : {}),
+  };
+}
+
+export function restoreSavedTaskSettlement(
+  run: ExecutionRunState,
+  host: Pick<ExecutionRunRpcHandlerContext, 'sessionId' | 'runtimeAccountId' | 'readHomeServerIdentityId' | 'serverId'
+    | 'resolveOwnAccountActionExecutor'>,
+): SettleDelegatedRunTask | undefined {
+  const admission = run.savedTaskAdmission;
+  if (!admission || run.sessionId === null || run.sessionId !== host.sessionId) return;
+  const requester = admission.actionRequestAttributionV1.requester;
+  if (!requester || requester.accountId !== host.runtimeAccountId
+    || requester.serverId !== (host.readHomeServerIdentityId?.() ?? host.serverId)) return;
+
+  const { taskId, ...context } = admission;
+  const settle = createSettlement(taskId, { sessionId: run.sessionId, runId: run.runId }, {
+    ...context, defaultSessionId: run.sessionId, runtimeAccountId: requester.accountId,
+    serverId: host.serverId, serverIdentityId: requester.serverId,
+  });
+  return outcome => taskWrites.inLock(async () => {
+    const executor = await host.resolveOwnAccountActionExecutor?.();
+    if (!executor) refuse('requester_account_context_unavailable');
+    await settle(executor, outcome);
+  });
+}
+
+function createSettlement(
+  taskId: string,
+  attempt: { sessionId: string; runId: string },
+  context: ActionExecutorContext,
+): (executor: TaskExecutor, ...outcome: Parameters<SettleDelegatedRunTask>) => Promise<void> {
+  const { runId } = attempt;
   let released = false;
   let returnedFromVersion: number | undefined;
-  return async outcome => {
+  return async (executor, outcome) => {
     const answer = outcome === 'failed' ? undefined : outcome;
     const effect = answer === undefined ? 'release' : 'return';
     const settledContext = { ...context, runtimeRunId: runId, signal: undefined };
@@ -124,7 +176,7 @@ async function saveAndTake(input: DelegatedRunTaskInput): Promise<SettleDelegate
     // The Task owner adjudicates the take and receives any later return as a replay.
     let expectedVersion = returnedFromVersion ?? current.todo.version;
     if (answer !== undefined && released && current.todo.state === 'unstarted' && !current.todo.attemptBinding) {
-      const taken = await take(current, { ...settledContext,
+      const taken = await takeTask(executor, taskId, attempt, current, { ...settledContext,
         actionRequestId: JSON.stringify([runId, INTERNAL_TASK_TRANSITION_ACTION_ID_V1, 'retake']) });
       released = false;
       expectedVersion = taken.todo.version;

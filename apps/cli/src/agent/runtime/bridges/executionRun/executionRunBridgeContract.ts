@@ -37,7 +37,7 @@ import type {
   ExecutionRunReviewRoundCustody,
   ExecutionRunStartResult,
   ExecutionRunState,
-  SettleDelegatedRunTask,
+  SavedDelegatedRunTask,
 } from './executionRunTypes';
 import type { ExecutionRunUserTranscriptDirective } from '@happier-dev/protocol';
 import type { ExecutionRunEnsureFailureDetails } from './ensureExecutionRun';
@@ -64,7 +64,7 @@ export type ExecutionRunStartCaller = Pick<ActionExecutorContext,
     parentUsageLimitRecoveryPreference?: UsageLimitRecoveryAdmissionV1 | null;
     /** The direct agent caller is the exact Session hosting this attached Run. */
     directLeadSessionCaller?: true;
-    saveAndTakeTask?: (runId: string) => Promise<void | SettleDelegatedRunTask>;
+    saveAndTakeTask?: (runId: string) => Promise<void | SavedDelegatedRunTask>;
     appliedSessionSelection?: Extract<import('./runtime/openInputs').ExecutionRunAppliedParentSelection, { status: 'applied' }>;
     heldCrewStart?: import('@happier-dev/protocol/sessions/crews/crewRowStartAvailabilityV1').RetainedCrewRunSetupV1;
     heldStartEnvironment?: import('@happier-dev/protocol/workflows/workflowRunSignInsV1').RunStartEnvironmentV1;

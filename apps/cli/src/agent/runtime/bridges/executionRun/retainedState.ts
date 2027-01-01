@@ -2,6 +2,9 @@ import { RoleWorkspaceWritesV1Schema } from '@happier-dev/protocol/prompts/roles
 import { AdmittedAgentAccountSettingsV1Schema } from '@happier-dev/protocol/sessions/creation/sessionStartProvenanceV1';
 import { UsageLimitRecoveryAdmissionV1Schema } from '@happier-dev/protocol/teams/managedDefaults';
 import { z } from 'zod/mini';
+import { ActionRequiredAuthoritySchema } from '@happier-dev/protocol/actions/metadata';
+import { AgentStartSessionCallerV1Schema } from '@happier-dev/protocol/account/settings/agentStartSessionCallerV1';
+import { TaskResourceAddressV1Schema } from '@happier-dev/protocol/todos/taskResourceAddressV1';
 import { HeldExecutionRunAgentSchema } from '@/subprocess/supervision/sessionHolder';
 import { parseDelegateOutputV1 } from '@happier-dev/protocol/messages/structured/delegateOutputV1';
 import { SessionUpdatePostInputV1Schema, type WorkerDeliverableReferenceV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
@@ -48,6 +51,18 @@ export function readRetainedExecutionRunStarter(run: ExecutionRunState | undefin
         launchOrigin: run.launch?.launchOrigin,
     });
 }
+
+const SavedDelegatedRunTaskAdmissionSchema = z.strictObject({
+  taskId: TaskResourceAddressV1Schema.shape.taskId,
+  actionCaller: asHostProtocolZod(AgentStartSessionCallerV1Schema),
+  actionRequestAttributionV1: ActionRequestAttributionV1Schema,
+  surface: z.enum(['agent', 'mcp']),
+  authority: z.optional(ActionRequiredAuthoritySchema),
+  approvalProfileId: z.optional(z.nullable(ApprovalProfileIdV1Schema)),
+  approvalProfileTeamOrGroupDerived: z.optional(z.boolean()),
+  causalPermissionAuthority: z.optional(asHostProtocolZod(SessionInputCausalPermissionAuthorityV1Schema)),
+});
+export type SavedDelegatedRunTaskAdmission = z.infer<typeof SavedDelegatedRunTaskAdmissionSchema>;
 
 /** Private lifecycle custody, independent of the daemon's disposable visibility marker. */
 const RetainedRunStateSchema = z.strictObject({
@@ -115,6 +130,7 @@ const RetainedRunStateSchema = z.strictObject({
   reviewWorkPreparedCwd: z.optional(z.string().check(z.minLength(1))),
   reviewWorkMember: z.optional(AgentIsolationMemberNativeIdentitySchema),
   terminalOccurrenceId: z.optional(z.string().check(z.minLength(1))),
+  savedTaskAdmission: z.optional(SavedDelegatedRunTaskAdmissionSchema),
   ownedVendorSessionId: z.optional(z.string().check(z.minLength(1))),
   attention: z.optional(ExecutionRunPermissionAttentionSchema),
   turnInFlight: ExecutionRunPublicStateSchema.shape.turnInFlight,
@@ -184,7 +200,7 @@ export type RetainedExecutionRunRecord = z.infer<typeof RetainedExecutionRunReco
 export function projectRetainedExecutionRunState(run: ExecutionRunState): RetainedExecutionRunRecord['state'] {
   // Materialized auth, transient registrations, Account settings and turn authority
   // are deliberately not restart inputs. Resume re-resolves current material.
-  // Task settlement belongs to the live Run that admitted the attempt.
+  // Keep the admitted Task context. Each host binds its own settlement callback.
   const { runtimeSettings: _settings, requesterWorkAttributionV1: _attribution, projectSetup: _setup,
     executionAuthorization: _authorization, retainedExecutionAuthorizationToken: _retainedAuthorization,
     guestWorkKey: _guestWorkKey, scmComparisonOperations: _comparisonOperations,
