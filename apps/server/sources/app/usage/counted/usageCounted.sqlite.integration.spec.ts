@@ -1,3 +1,4 @@
+import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as wait } from 'node:timers/promises';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { UsageAnalyticsQueryRequestSchema, UsageEventIngestRequestSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
@@ -546,6 +547,19 @@ it('lets other coherent reads through during a long conversation and stops betwe
     let pages = 0;
     const restore = observeSqliteRequests({ before: request => { if (isPage(request)) pages++; } });
     const pause = pauseSqliteRequest(isPage, 'after');
+    const pageStatements: Array<{ sql: string; args: Parameters<ReturnType<DatabaseSync['prepare']>['all']> }> = [];
+    const prepare = DatabaseSync.prototype.prepare;
+    const spy = vi.spyOn(DatabaseSync.prototype, 'prepare').mockImplementation(function (this: DatabaseSync, sql: string) {
+        const statement = prepare.call(this, sql);
+        if (/^\s*SELECT\b/i.test(sql) && sql.includes('UsageEvent') && /\bIN\s*\(/i.test(sql)) {
+            const all = statement.all;
+            statement.all = function (...args) {
+                pageStatements.push({ sql, args });
+                return all.apply(this, args);
+            };
+        }
+        return statement;
+    });
     const stop = new AbortController();
     const counting = countUsageConversation(id, undefined, stop.signal);
     counting.catch(() => {});
@@ -560,7 +574,15 @@ it('lets other coherent reads through during a long conversation and stops betwe
         expect(await countUsageConversation(id)).toBe(true);
         expect(await db.usageCounted.findMany({ where: { conversationId: id, contributionId: { not: null } } }))
             .toMatchObject([{ totalTokens: 400, events: 400 }]);
+        expect(pageStatements).toHaveLength(pages);
+        for (const { sql, args } of pageStatements) {
+            const plan = await db.$queryRawUnsafe<Array<{ detail: string }>>('EXPLAIN QUERY PLAN ' + sql, ...args);
+            expect(plan.map(row => row.detail)).toEqual([
+                expect.stringMatching(/SEARCH .*sqlite_autoindex_UsageEvent_1 \(id=\?\)/),
+            ]);
+        }
     } finally {
+        spy.mockRestore();
         pause.restore();
         restore();
         await counting.catch(() => {});

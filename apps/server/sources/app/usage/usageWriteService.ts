@@ -684,6 +684,10 @@ async function hasNativeSessionLinkWitnessInTx(tx: Tx, accountId: string, subjec
         : await readOwnedUsageSessionInTx(tx, { accountId, sessionId: subject.linkedSessionId }, externalIdentityTag !== undefined);
     if (!session) return false;
     if (externalIdentityTag !== undefined && session.externalIdentityTag === externalIdentityTag) return true;
+    if (getDbProviderFromEnv(process.env, 'postgres') === 'sqlite') {
+        return (await readSqliteNativeLinkWitnessesInTx(tx, accountId,
+            JSON.stringify([nativeLinkWitnessQueryCandidate('', subject)]))).length > 0;
+    }
     const candidate = await tx.usageEvent.findFirst({
         where: {
             accountId,
@@ -924,6 +928,34 @@ function nativeUsageLinkKey({ subject, externalIdentityTag }: NativeUsageLinkCan
         subject.sourceRootKey, subject.nativeSessionKey, externalIdentityTag]);
 }
 
+function nativeLinkWitnessQueryCandidate(key: string, subject: UsageNativeAccountingSubject) {
+    return { k: key, sid: subject.linkedSessionId, mid: subject.machineId, pid: subject.agent.pluginId,
+        lid: subject.agent.localId, root: subject.sourceRootKey, nsk: subject.nativeSessionKey };
+}
+
+function readSqliteNativeLinkWitnessesInTx(tx: Tx, accountId: string, payload: string) {
+    // All witnesses have object metadata. Match the retained subject index's predicate so SQLite
+    // can find the matching native key and root before reading any candidate's remaining fields.
+    return tx.$queryRaw<{ key: string }[]>(prismaRuntime.sql`
+        SELECT DISTINCT json_extract(c.value, '$.k') AS "key"
+        FROM json_each(${payload}) AS c
+        WHERE EXISTS (
+            SELECT 1 FROM "UsageEvent" e
+            WHERE e."accountId" = ${accountId}
+              AND e."sessionId" = json_extract(c.value, '$.sid')
+              AND e."machineId" = json_extract(c.value, '$.mid')
+              AND CASE WHEN json_valid(e."metadata") THEN json_type(e."metadata") END = 'object'
+              AND json_extract(e."metadata", '$.captureOrigin') = 'runtime'
+              AND json_extract(e."metadata", '$.accountingSubject.kind') = 'native'
+              AND json_extract(e."metadata", '$.accountingSubject.machineId') = json_extract(c.value, '$.mid')
+              AND json_extract(e."metadata", '$.accountingSubject.agent.pluginId') = json_extract(c.value, '$.pid')
+              AND json_extract(e."metadata", '$.accountingSubject.agent.localId') = json_extract(c.value, '$.lid')
+              AND json_extract(e."metadata", '$.accountingSubject.sourceRootKey') = json_extract(c.value, '$.root')
+              AND json_extract(e."metadata", '$.accountingSubject.nativeSessionKey') = json_extract(c.value, '$.nsk')
+        )
+    `);
+}
+
 async function readNativeUsageBatchLinkWitnesses(tx: Tx, accountId: string, events: readonly NativeUsageEvent[],
     authority: NativeUsageBatchAuthority, provider: ReturnType<typeof getDbProviderFromEnv>): Promise<ReadonlyMap<string, boolean>> {
     const witnesses = new Map<string, boolean>();
@@ -951,15 +983,7 @@ async function readNativeUsageBatchLinkWitnesses(tx: Tx, accountId: string, even
         pending.push({ key, candidate });
     }
     if (pending.length === 0) return witnesses;
-    const payload = JSON.stringify(pending.map(({ key, candidate: { subject } }) => ({
-        k: key,
-        sid: subject.linkedSessionId!,
-        mid: subject.machineId,
-        pid: subject.agent.pluginId,
-        lid: subject.agent.localId,
-        root: subject.sourceRootKey,
-        nsk: subject.nativeSessionKey,
-    })));
+    const payload = JSON.stringify(pending.map(({ key, candidate: { subject } }) => nativeLinkWitnessQueryCandidate(key, subject)));
     if (provider === 'postgres' || provider === 'pglite') {
         const matched = await tx.$queryRaw<{ key: string }[]>(prismaRuntime.sql`
             SELECT DISTINCT c.k AS key
@@ -983,25 +1007,7 @@ async function readNativeUsageBatchLinkWitnesses(tx: Tx, accountId: string, even
         return witnesses;
     }
     if (provider === 'sqlite') {
-        const matched = await tx.$queryRaw<{ key: string }[]>(prismaRuntime.sql`
-            SELECT DISTINCT json_extract(c.value, '$.k') AS "key"
-            FROM json_each(${payload}) AS c
-            WHERE EXISTS (
-                SELECT 1 FROM "UsageEvent" e
-                WHERE e."accountId" = ${accountId}
-                  AND e."sessionId" = json_extract(c.value, '$.sid')
-                  AND e."machineId" = json_extract(c.value, '$.mid')
-                  AND json_valid(e."metadata") = 1
-                  AND json_extract(e."metadata", '$.captureOrigin') = 'runtime'
-                  AND json_extract(e."metadata", '$.accountingSubject.kind') = 'native'
-                  AND json_extract(e."metadata", '$.accountingSubject.machineId') = json_extract(c.value, '$.mid')
-                  AND json_extract(e."metadata", '$.accountingSubject.agent.pluginId') = json_extract(c.value, '$.pid')
-                  AND json_extract(e."metadata", '$.accountingSubject.agent.localId') = json_extract(c.value, '$.lid')
-                  AND json_extract(e."metadata", '$.accountingSubject.sourceRootKey') = json_extract(c.value, '$.root')
-                  AND json_extract(e."metadata", '$.accountingSubject.nativeSessionKey') = json_extract(c.value, '$.nsk')
-            )
-        `);
-        for (const row of matched) witnesses.set(row.key, true);
+        for (const row of await readSqliteNativeLinkWitnessesInTx(tx, accountId, payload)) witnesses.set(row.key, true);
         return witnesses;
     }
     if (provider === 'mysql') {
