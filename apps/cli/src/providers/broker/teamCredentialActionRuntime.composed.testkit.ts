@@ -28,6 +28,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol';
+import { decodeBase64 } from 'privacy-kit';
 import type { StoredCredentials } from '@/persistence';
 import { sealMachineInstallationKeySelfBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { createMachineDataEncryptionKeyV1, decodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
@@ -37,6 +38,12 @@ import { buildAuthoredAccountActionRelease } from '@/plugins/runtime/accountPlug
 import { requireDaemonEntrypoint } from '@/plugins/testkit/admittedRuntime';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { createDaemonExternalActionContributedInvoker } from '@/daemon/externalActions/createDaemonExternalActionContributedInvoker';
+import * as machineServices from '../../../../../packages/plugins/machine-services/src/index';
+import { createRequesterBoundDeploymentActionDeps } from '@/daemon/externalActions/deploymentActionDeps';
+import { createOwnServerDeploymentRuntimeForHost } from '@/deployments/targets/ownServer/ownServerDeploymentHostRuntime';
+import * as vercel from '../../../../../packages/plugins/deploy-vercel/src/index';
+import { PLUGIN as VERCEL_MACHINE_PLUGIN, PLUGIN_MANIFEST as VERCEL_MACHINE } from '../../../../../packages/plugins/machine-vercel/src/manifest';
+import { EXTERNAL_ACTION_REVIEWED_CHILD_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
 import * as railway from '../../../../../packages/plugins/deploy-railway/src/index';
 import { PLUGIN as RAILWAY_MACHINE_PLUGIN, PLUGIN_MANIFEST as RAILWAY_MACHINE } from '../../../../../packages/plugins/machine-railway/src/manifest';
 import { PluginManifestV2Schema } from '@happier-dev/protocol/plugins/manifest/v2';
@@ -66,6 +73,20 @@ import { projectConnectedAccountActionFormOptions } from '@happier-dev/cli-commo
 import { connectedAccountActionFormSelectionV1JsonSchema } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
 
 const brokerProvider = vi.hoisted(() => ({ requests: [] as Array<{ authorization: string | null; body: string | undefined }> }));
+const vercelProvider = vi.hoisted(() => ({
+  requests: [] as Array<{ method: string; path: string; authorization: string | null }>,
+  fetch(url: string, init?: { headers?: HeadersInit; method?: string }) {
+    const path = new URL(url).pathname;
+    vercelProvider.requests.push({ method: init?.method ?? 'GET', path,
+      authorization: new Headers(init?.headers).get('authorization') });
+    if (path === '/v10/projects') return Response.json({ projects: [{ id: 'prj_orders', accountId: 'team_orders', name: 'orders' }], pagination: { next: null } });
+    if (path === '/v9/projects/prj_orders/custom-environments') return Response.json({ environments: [] });
+    if (path === '/v9/projects/prj_orders') return Response.json({ id: 'prj_orders', accountId: 'team_orders', name: 'orders' });
+    if (path === '/v10/projects/prj_orders/env') return Response.json({ envs: [] });
+    if (path === '/v7/deployments') return Response.json({ deployments: [], pagination: { count: 0, next: null, prev: null } });
+    throw new Error(`Unexpected Vercel provider path ${path}`);
+  },
+}));
 const railwayProvider = vi.hoisted(() => ({
   workspaceAvailable: true,
   requests: [] as Array<{ authorization: string | null; operation: 'workspaces' | 'projectCreate'; variables: unknown }>,
@@ -89,6 +110,7 @@ const railwayProvider = vi.hoisted(() => ({
 vi.mock('undici', async importOriginal => {
   const original = await importOriginal<typeof import('undici')>();
   return { ...original, fetch: async (url: Parameters<typeof original.fetch>[0], init?: Parameters<typeof original.fetch>[1]) => {
+    if (new URL(String(url)).origin === 'https://api.vercel.com') return vercelProvider.fetch(String(url), { headers: init?.headers as HeadersInit, method: init?.method });
     if (String(url) === 'https://backboard.railway.com/graphql/v2') return railwayProvider.fetch({ headers: init?.headers as HeadersInit, body: init?.body });
     if (new URL(String(url)).origin !== 'https://cloud.example.test') return await original.fetch(url, init);
     brokerProvider.requests.push({ authorization: new Headers(init?.headers as HeadersInit).get('authorization'),
@@ -98,9 +120,10 @@ vi.mock('undici', async importOriginal => {
 });
 
 
-export async function startTeamCredentialActionRuntimeFixture({ personalShare, railwayRole, requesterMode = 'plain' }: Readonly<{
+export async function startTeamCredentialActionRuntimeFixture({ personalShare, railwayRole, vercelTeam = false, requesterMode = 'plain' }: Readonly<{
   personalShare: boolean;
   railwayRole: 'member' | 'owner' | null;
+  vercelTeam?: boolean;
   requesterMode?: 'plain' | 'e2ee';
 }>) {
   const server = '../../../../server/sources/';
@@ -123,7 +146,8 @@ export async function startTeamCredentialActionRuntimeFixture({ personalShare, r
   const homeId = 'srv_two_account_declared_action';
   const home = await createLightSqliteHarness({ tempDirPrefix: 'two-account-broker-', initAuth: true, initEncrypt: true, env: {
     HAPPIER_FEATURE_TEAMS__ENABLED: '1', HAPPIER_FEATURE_TEAMS_CREDENTIAL_RESOURCES__ENABLED: '1',
-    HAPPIER_FEATURE_CONNECTED_SERVICES__ENABLED: '1', HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
+    HAPPIER_FEATURE_CONNECTED_SERVICES__ENABLED: '1',
+    ...(vercelTeam ? { HAPPIER_FEATURE_PROJECTS__ENABLED: '1', HAPPIER_FEATURE_DEPLOYMENTS__ENABLED: '1' } : {}), HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
     HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED: '1', HAPPIER_SERVER_IDENTITY_ID: homeId,
   } });
   let closePresence: (() => Promise<void>) | undefined;
@@ -136,7 +160,9 @@ export async function startTeamCredentialActionRuntimeFixture({ personalShare, r
       await import(server + 'testkit/accountEncryption');
     return await createEnrolledE2eeFixtureAccount();
   })() : null;
-  const manifest = railwayRole ? railway.manifest : PluginManifestV2Schema.parse({ schemaVersion: 2, id: 'example.cloud', version: '1.0.0',
+  const portable = vercelTeam ? { deployment: vercel, machine: VERCEL_MACHINE, activateMachine: VERCEL_MACHINE_PLUGIN.activate, platform: 'vercel' }
+    : railwayRole ? { deployment: railway, machine: RAILWAY_MACHINE, activateMachine: RAILWAY_MACHINE_PLUGIN.activate, platform: 'railway' } : null;
+  const manifest = portable ? portable.deployment.manifest : PluginManifestV2Schema.parse({ schemaVersion: 2, id: 'example.cloud', version: '1.0.0',
     displayName: 'Cloud', engines: { happier: '>=0.0.0' }, runtime: { apiVersion: 1 },
     entrypoints: { daemon: './daemon.mjs' }, hostAccess: { required: [
       { id: 'cloud-api', capability: 'connectedAccounts', reason: 'Use the selected cloud account',
@@ -157,19 +183,41 @@ export async function startTeamCredentialActionRuntimeFixture({ personalShare, r
     }] } });
   const shared = await createTeamDirectActionMaterialFixture({ manifest, deliveryMode: 'brokered', homeServerIdentityId: homeId, personalShare,
     ...(encryptedRequester ? { recipientAccountId: encryptedRequester.id } : {}),
-    ...(railwayRole ? { actionId: 'project-create', purposeId: 'cloud-api', serviceId: 'railway-account',
+    ...(vercelTeam ? { actionId: 'targets-inspect-v1', purposeId: 'deploy.manage', serviceId: 'vercel-account',
+      servicePluginId: VERCEL_MACHINE.id, authenticationModeId: 'token' } : railwayRole ? { actionId: 'project-create', purposeId: 'cloud-api', serviceId: 'railway-account',
       servicePluginId: RAILWAY_MACHINE.id, authenticationModeId: 'token' } : {}),
   });
   if (!shared.broker) throw new Error('Missing real custodian Machine');
   if (railwayRole === 'owner') {
     await db.teamMembership.updateMany({ where: { teamId: shared.team.id, accountId: shared.recipient.id }, data: { role: 'owner' } });
   }
+  let share = shared.resource;
+  if (vercelTeam) {
+    const { mutateQualifiedConnectedAccountConfiguration }: typeof import('../../../../server/sources/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository') =
+      await import(server + 'app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository');
+    const configured = await mutateQualifiedConnectedAccountConfiguration({ accountId: shared.custodian.id,
+      target: { kind: 'account', ref: shared.sourceAccount }, expectedCredentialRevision: shared.primary.credentialRevision,
+      expectedConfigurationRevision: null, replacementContentEnvelope: { t: 'plain', v: { values: { teamId: 'team_orders' }, secretRefs: {} } } });
+    if (configured.status !== 'written') throw new Error(`Fixture Vercel configuration refused: ${configured.status}`);
+    const audience = await inTx(tx => setTeamCredentialAudienceInTx(tx, {
+      actorAccountId: shared.custodian.id, authentication: shared.input.authentication,
+      input: { resourceId: share.id, expectedRevision: share.revision, allMembersAllowedRoutes: ['brokered'],
+        groupGrants: [], memberGrants: [], accountGrants: [] },
+    }));
+    if (!audience.ok) throw new Error('Could not share the Vercel connection with the Team');
+    share = await db.teamCredentialResource.findUniqueOrThrow({ where: { id: share.id } });
+  }
   const app = createAuthenticatedTestApp({ authentication: 'real' });
   registerTeamCredentialResourceRoutes(app);
   registerQualifiedConnectedAccountCredentialRoutesV4(app); accountRoutes(app); featuresRoutes(app); changesRoutes(app);
+  if (vercelTeam) {
+    const { registerDeploymentRoutes }: typeof import('../../../../server/sources/app/api/routes/deployments/deploymentRoutes') =
+      await import(server + 'app/api/routes/deployments/deploymentRoutes');
+    registerDeploymentRoutes(app);
+  }
   const pluginPackages = resolve(import.meta.dirname, '../../../../../packages/plugins');
-  let publishRailwayRelease: ((credentials: StoredCredentials) => Promise<void>) | undefined;
-  if (railwayRole) {
+  let publishPortableRelease: ((credentials: StoredCredentials) => Promise<void>) | undefined;
+  if (portable) {
     const { registerAccountSignInRoutes }: typeof import('../../../../server/sources/app/api/routes/auth/registerAccountSignInRoutes') =
       await import(server + 'app/api/routes/auth/registerAccountSignInRoutes');
     const { registerAccountSecurityRoutes }: typeof import('../../../../server/sources/app/api/routes/auth/registerAccountSecurityRoutes') =
@@ -199,21 +247,21 @@ export async function startTeamCredentialActionRuntimeFixture({ personalShare, r
       resolveHostingCapability: () => ({ enabled: true, maxArtifactBytes: 10 * 1024 * 1024, maxAccountBytes: 50 * 1024 * 1024 }),
     });
     registerPluginAvailabilityRoutes(app, { operations });
-    const projectRoot = join(pluginPackages, 'deploy-railway');
+    const projectRoot = join(pluginPackages, `deploy-${portable.platform}`);
     const release = await buildAuthoredAccountActionRelease({
-      manifest: railway.manifest, artifactId: 'account-runtime', accountArtifactId: crypto.randomUUID(),
+      manifest: portable.deployment.manifest, artifactId: 'account-runtime', accountArtifactId: crypto.randomUUID(),
       manifestExport: null, activateExport: 'activateAccount', archiveDigestCharacter: 'a',
-      source: { manifest: railway.manifest, projectRoot, entryPath: join(projectRoot, 'src/accountRuntime.ts') },
+      source: { manifest: portable.deployment.manifest, projectRoot, entryPath: join(projectRoot, 'src/accountRuntime.ts') },
     });
-    publishRailwayRelease = async credentials => {
+    publishPortableRelease = async credentials => {
       for (const accountId of [shared.recipient.id, shared.custodian.id]) {
         await operations.publishRelease({ accountId, input: { facts: release.release, sourceClass: 'registryPackage' } });
         const intent = { desiredVersion: release.release.ref.version, offlineUiHosting: 'enabled', enabled: true, writableCollections: [] };
-        await db.accountPluginIntent.upsert({ where: { accountId_pluginId: { accountId, pluginId: railway.manifest.id } },
-          update: intent, create: { accountId, pluginId: railway.manifest.id, ...intent } });
+        await db.accountPluginIntent.upsert({ where: { accountId_pluginId: { accountId, pluginId: portable.deployment.manifest.id } },
+          update: intent, create: { accountId, pluginId: portable.deployment.manifest.id, ...intent } });
         for (const slot of release.release.uiSlots) {
           const artifact = release.hostedArtifacts.find(candidate => candidate.graphArtifactId === slot.artifactId);
-          if (!artifact) throw new Error('Missing compiled Railway Account artifact');
+          if (!artifact) throw new Error('Missing compiled deployment Account artifact');
           const { header } = artifact.archive;
           const body = encodePluginUiArtifactArchiveBodyV1(artifact.archive.body);
           const stored = accountId === encryptedRequester?.id
@@ -226,10 +274,13 @@ export async function startTeamCredentialActionRuntimeFixture({ personalShare, r
       }
     };
     railwayProvider.requests.length = 0;
+    vercelProvider.requests.length = 0;
     railwayProvider.workspaceAvailable = true;
     const realFetch = globalThis.fetch;
     const fetchBoundary = vi.spyOn(globalThis, 'fetch').mockImplementation((url, init) => String(url) === 'https://backboard.railway.com/graphql/v2'
-      ? Promise.resolve(railwayProvider.fetch(init)) : realFetch(url, init));
+      ? Promise.resolve(railwayProvider.fetch(init))
+      : vercelTeam && new URL(String(url)).origin === 'https://api.vercel.com'
+        ? Promise.resolve(vercelProvider.fetch(String(url), init)) : realFetch(url, init));
     onTestFinished(() => { fetchBoundary.mockRestore(); });
   }
   const homeRefusals: Array<{ path: string; status: number; code: unknown; phase: unknown }> = [];
@@ -263,7 +314,7 @@ export async function startTeamCredentialActionRuntimeFixture({ personalShare, r
   const recipientCredentials = encryptedRequester && requesterSignIn
     ? { ...requesterSignIn, encryption: encryptedRequester.cliEncryption }
     : { token: recipientToken, encryption: null };
-  if (publishRailwayRelease) await runWithServerHttpBaseUrl(serverUrl, () => publishRailwayRelease(recipientCredentials));
+  if (publishPortableRelease) await runWithServerHttpBaseUrl(serverUrl, () => publishPortableRelease(recipientCredentials));
   const custodianCredentials = { token: await createAccountTokenForTests(shared.custodian.id, { kind: 'account', authority: 'present_user' }), encryption: null } as const;
   const directory = await mkdtemp(join(tmpdir(), 'two-account-broker-runtime-'));
   onTestFinished(() => rm(directory, { recursive: true, force: true }));
@@ -273,16 +324,23 @@ export async function startTeamCredentialActionRuntimeFixture({ personalShare, r
   const identity = await readOrCreateInstallationIdentity(identityPath);
   const keys = { publicKey: Buffer.from(identity.publicKey, 'base64url'), secretKey: Buffer.from(identity.privateKey, 'base64url') };
   const installationId = identity.installationId;
-  if (railwayRole) {
+  if (portable) {
     const originalInstallationFile = configuration.installationIdentityFile;
     if (!Reflect.set(configuration, 'installationIdentityFile', identityPath)) throw new Error('Could not configure the test installation');
     onTestFinished(() => { Reflect.set(configuration, 'installationIdentityFile', originalInstallationFile); });
   }
-  const installationXWingPublicKey = railwayRole
+  const installationXWingPublicKey = portable
     ? Buffer.from(await readInstallationXWingPublicKey(identity, identityPath), 'base64url')
     : installationXWingPublicKeyFixture(keys.publicKey);
-  const custodianKeys = nacl.sign.keyPair();
-  const custodianInstallationId = crypto.randomUUID();
+  const custodianIdentityPath = join(directory, 'custodian-installation.json');
+  const custodianIdentity = vercelTeam ? await readOrCreateInstallationIdentity(custodianIdentityPath) : null;
+  const custodianKeys = custodianIdentity
+    ? { publicKey: Buffer.from(custodianIdentity.publicKey, 'base64url'), secretKey: Buffer.from(custodianIdentity.privateKey, 'base64url') }
+    : nacl.sign.keyPair();
+  const custodianInstallationId = custodianIdentity?.installationId ?? crypto.randomUUID();
+  const custodianXWingPublicKey = custodianIdentity
+    ? Buffer.from(await readInstallationXWingPublicKey(custodianIdentity, custodianIdentityPath), 'base64url')
+    : installationXWingPublicKeyFixture(custodianKeys.publicKey);
   const machineEncryption = encryptedRequester ? createMachineDataEncryptionKeyV1({
     contentRoot: encryptedRequester.cliEncryption.contentRoot, randomBytes: nacl.randomBytes,
   }) : null;
@@ -299,52 +357,62 @@ export async function startTeamCredentialActionRuntimeFixture({ personalShare, r
   await db.machine.update({ where: { id: shared.machine.id }, data: { installationId, installationPublicKey: keys.publicKey, installationXWingPublicKey,
     ...encryptedMachine,
     operationProtocolCapabilitiesRevision: 1, operationProtocolCapabilities: {
-      ...(railwayRole ? { externalActionExecutionAuthorization: { protocolVersions: [1] } } : {}),
+      ...(portable ? { externalActionExecutionAuthorization: { protocolVersions: [1] } } : {}),
       irohMachineEndpoint: { protocolVersions: [1], ...source.endpoint },
     } } });
   await db.machine.update({ where: { id: shared.broker.id }, data: { installationId: custodianInstallationId,
-    installationPublicKey: custodianKeys.publicKey, installationXWingPublicKey: installationXWingPublicKeyFixture(custodianKeys.publicKey), operationProtocolCapabilitiesRevision: 1,
-    operationProtocolCapabilities: { providerBrokerIngress: { protocolVersions: [1, 3] }, irohMachineEndpoint: { protocolVersions: [1], ...target.endpoint } } } });
+    installationPublicKey: custodianKeys.publicKey, installationXWingPublicKey: custodianXWingPublicKey, operationProtocolCapabilitiesRevision: 1,
+    operationProtocolCapabilities: {
+      ...(vercelTeam ? { externalActionExecutionAuthorization: { protocolVersions: [1] } } : {}),
+      providerBrokerIngress: { protocolVersions: [1, 3] }, irohMachineEndpoint: { protocolVersions: [1], ...target.endpoint } } } });
   const requesterSocket = await presence.connect({ baseUrl: serverUrl, accountId: shared.recipient.id,
     machineId: shared.machine.id, installationId, keys });
-  await presence.connect({ baseUrl: serverUrl, accountId: shared.custodian.id,
+  const custodianSocket = await presence.connect({ baseUrl: serverUrl, accountId: shared.custodian.id,
     machineId: shared.broker.id, installationId: custodianInstallationId, keys: custodianKeys });
   const signing = resolvePeerMediationGrantSigningConfig(process.env);
   if (!signing.ok) throw new Error('Real Home route signing capability unavailable');
   const trustRoots = [signing.capability];
-  const openTunnel = createProviderBrokerMachineCarrierTunnelOpen({ accountId: shared.recipient.id,
-    localMachineId: shared.machine.id, runtime: source, resolveTrustRoots: () => trustRoots });
   let opened: Extract<ProviderBrokerActionOpenResponseV3, { ok: true }> | undefined;
   let activeOpen: ProviderBrokerActionOpenResponseV3 | undefined;
   let homeOpenAttempts = 0;
   let homeAdmissionAttempts = 0;
   let opening: { request: ProviderBrokerActionOpenRequestV3; requestHeaders: Readonly<Record<string, string>> } | undefined;
+  const brokerOpens: Array<{ consumer: ProviderBrokerActionOpenRequestV3['consumer']; inputDigest: string; reviewedChild: boolean; outcome: string }> = [];
   const cleanupDiagnostics: Parameters<typeof logger.warnLocalFile>[] = [];
-  if (!railwayRole) {
+  if (!portable) {
     const cleanupDiagnostic = vi.spyOn(logger, 'warnLocalFile').mockImplementation((...args) => { cleanupDiagnostics.push(args); });
     onTestFinished(() => { cleanupDiagnostic.mockRestore(); });
   }
-  const brokerExecute = createTeamCredentialBrokerActionPurposeExecutor({ initiatorMachineId: shared.machine.id,
-    openTunnel: async request => {
-      const tunnel = await openTunnel(request);
-      if (railwayRole) return tunnel;
-      return { ...tunnel, close: async () => {
-        await tunnel.close();
-        throw new Error('injected tunnel cleanup failure');
-      } };
-    },
-    openBroker: async (request, signal, requestHeaders) => {
-      homeOpenAttempts++;
-      const result = await openTeamCredentialProviderBroker({ token: recipientCredentials.token, serverBaseUrl: serverUrl,
-        request, signal, requestHeaders });
-      if (result.ok && !railwayRole) {
-        opened = result;
-        opening = { request, requestHeaders };
-        activeOpen = await openTeamCredentialProviderBroker({ token: recipientCredentials.token, serverBaseUrl: serverUrl,
-          request, signal, requestHeaders });
-      }
-      return result;
-    } });
+  const createTunnel = (accountId: string, machineId: string, runtime: typeof source) =>
+    createProviderBrokerMachineCarrierTunnelOpen({ accountId, localMachineId: machineId, runtime, resolveTrustRoots: () => trustRoots });
+  const openTunnel = createTunnel(shared.recipient.id, shared.machine.id, source);
+  const createBrokerExecute = (token: string, machineId: string, tunnelOpen: typeof openTunnel) =>
+    createTeamCredentialBrokerActionPurposeExecutor({ initiatorMachineId: machineId,
+      openTunnel: async request => {
+        const tunnel = await tunnelOpen(request);
+        if (portable) return tunnel;
+        return { ...tunnel, close: async () => {
+          await tunnel.close();
+          throw new Error('injected tunnel cleanup failure');
+        } };
+      },
+      ...(vercelTeam ? { fetchImpl: (url, init) => fetch(url, init) } : {}),
+      openBroker: async (request, signal, requestHeaders) => {
+        homeOpenAttempts++;
+        const result = await openTeamCredentialProviderBroker({ token, serverBaseUrl: serverUrl, request, signal, requestHeaders });
+        brokerOpens.push({ consumer: request.consumer, inputDigest: request.inputDigest, reviewedChild: EXTERNAL_ACTION_REVIEWED_CHILD_HEADER in requestHeaders,
+          outcome: result.ok ? 'opened' : result.reasonCode });
+        if (result.ok && !portable) {
+          opened = result;
+          opening = { request, requestHeaders };
+          activeOpen = await openTeamCredentialProviderBroker({ token, serverBaseUrl: serverUrl, request, signal, requestHeaders });
+        }
+        return result;
+      },
+    });
+  const brokerExecute = createBrokerExecute(recipientCredentials.token, shared.machine.id, openTunnel);
+  const ownerBrokerExecute = vercelTeam ? createBrokerExecute(custodianCredentials.token, shared.broker.id,
+    createTunnel(shared.custodian.id, shared.broker.id, target)) : undefined;
   const moduleSource = `let invocations = 0;
 export function readActionInvocationCount() { return invocations; }
 export function activate(api) {
@@ -362,19 +430,22 @@ api.actions.register('options', async (input, context) => {
   return JSON.parse(new TextDecoder().decode(response.body));
 });
 }`;
-  const readRailwayPluginFiles = async (declaredManifest: typeof railway.manifest | typeof RAILWAY_MACHINE, folder: string) => {
+  const readPortablePluginFiles = async (declaredManifest: typeof manifest, folder: string) => {
     const assets = readDeclaredPackageAssetsV1(declaredManifest);
-    if (!assets) throw new Error('Invalid authored Railway package assets');
+    if (!assets) throw new Error('Invalid authored deployment package assets');
     const files = await Promise.all(assets.map(async ({ path }) => [path, await readFile(join(pluginPackages, folder, path))] as const));
     return { ...Object.fromEntries(files), [requireDaemonEntrypoint(declaredManifest)]: 'export {};' };
   };
-  const railwayPlugins = railwayRole ? [
-    { manifest: railway.manifest, files: await readRailwayPluginFiles(railway.manifest, 'deploy-railway'),
-      instantiateCommittedModule: () => ({ activate: railway.activate }) },
-    { manifest: RAILWAY_MACHINE, files: await readRailwayPluginFiles(RAILWAY_MACHINE, 'machine-railway'),
-      instantiateCommittedModule: () => ({ activate: RAILWAY_MACHINE_PLUGIN.activate }) },
+  const portablePlugins = portable ? [
+    { manifest: portable.deployment.manifest, files: await readPortablePluginFiles(portable.deployment.manifest, `deploy-${portable.platform}`),
+      instantiateCommittedModule: () => ({ activate: portable.deployment.activate }) },
+    { manifest: portable.machine, files: await readPortablePluginFiles(portable.machine, `machine-${portable.platform}`),
+      instantiateCommittedModule: () => ({ activate: portable.activateMachine }) },
+    ...(vercelTeam ? [{ manifest: machineServices.manifest, files: await readPortablePluginFiles(machineServices.manifest, 'machine-services'),
+      instantiateCommittedModule: () => ({ activate: machineServices.activate }) }] : []),
   ] : null;
   const createRuntime = async (credentials: typeof recipientCredentials, machineId: string, name: string, requester: boolean) => {
+    const executeBrokered = requester ? brokerExecute : ownerBrokerExecute;
     const happyHomeDir = join(directory, name);
     const controller = createPluginReloadController({ happyHomeDir });
     onTestFinished(() => controller.shutdown());
@@ -394,16 +465,16 @@ api.actions.register('options', async (input, context) => {
       },
       reloadController: controller, resolveQualifiedConnectedAccountV4Support: async () => resolveQualifiedConnectedAccountAtomicV4Negotiation(
         await fetchServerFeaturesSnapshot({ serverUrl, token: credentials.token })),
-      ...(requester ? { executeTeamCredentialBrokerAction: brokerExecute } : {}) });
+      ...(executeBrokered ? { executeTeamCredentialBrokerAction: executeBrokered } : {}) });
     const runtime = await runWithServerHttpBaseUrl(serverUrl, () => createAuthoredAdmittedPluginRuntimeFixture({ happyHomeDir, controller,
-      plugins: railwayPlugins ?? [{ manifest, files: { 'daemon.mjs': moduleSource } }],
+      plugins: portablePlugins ?? [{ manifest, files: { 'daemon.mjs': moduleSource } }],
       resolveContributes: async homeDir => createResolvedContributionRegistry(projectLoadedPluginContributes({
         loadResult: await loadInstalledPlugins({ happyHomeDir: homeDir }), provenance: 'external' })),
       runtimeOptions: { connectedAccounts: purposes.owner, actionFormConnectedAccounts: purposes,
-        ...(railwayRole ? { resolveCurrentMachineId: () => machineId,
+        ...(portable ? { resolveCurrentMachineId: () => machineId,
           deploymentAccountExecution: { credentials, serverUrl, serverId: homeId, serverIdentityId: homeId, machineId,
             connectedAccountPurposes: purposes, isCurrent: async () => true },
-          ...(requester ? { executeTeamCredentialBrokerAction: brokerExecute } : {}),
+          ...(executeBrokered ? { executeTeamCredentialBrokerAction: executeBrokered } : {}),
         } : {}),
         scopedActionRuntime: { credentials, actionsSettingsProvider: createActionSettingsProvider() } },
     }));
@@ -425,7 +496,7 @@ api.actions.register('options', async (input, context) => {
           serverId: homeId, serverIdentityId: homeId, serverUrl, machineId: shared.broker.id, isCurrent: async () => !request.signal.aborted } },
       }, registry => {
         // Daemon Actions run in the leased native registry, never a composed Account host.
-        if (!railwayRole) expect(registry).toBe(custodian.lease.registry);
+        if (!portable) expect(registry).toBe(custodian.lease.registry);
         return read(registry);
       })) }),
       admit: async (request, signal) => {
@@ -450,6 +521,7 @@ api.actions.register('options', async (input, context) => {
     const catalog = await inTx(tx => readTeamCredentialDiscoveryInTx(tx, {
       actorAccountId, authentication: shared.input.authentication,
       teamIds: personalShare ? [] : [shared.team.id], includeAccountShares: true,
+      ...(vercelTeam ? { includeOwnBrokeredTeamShares: true } : {}),
     }));
     if (!catalog.ok) throw new Error('Credential discovery failed');
     return projectConnectedAccountActionFormOptions({ inventory: [], serviceRefs: [shared.sourceAccount.service],
@@ -460,31 +532,45 @@ api.actions.register('options', async (input, context) => {
   };
   const revokeAudience = () => inTx(tx => setTeamCredentialAudienceInTx(tx, {
     actorAccountId: shared.custodian.id, authentication: shared.input.authentication,
-    input: { resourceId: shared.resource.id, expectedRevision: shared.resource.revision, allMembersAllowedRoutes: null,
+    input: { resourceId: share.id, expectedRevision: share.revision, allMembersAllowedRoutes: null,
       groupGrants: [], memberGrants: [], accountGrants: [] },
   }));
-  const createRailwayExecutor = (credentials: Parameters<typeof createCliActionExecutorFromCredentials>[0]['credentials']) => {
-    const invokeContributedAction = createDaemonExternalActionContributedInvoker({
-      acquireRuntimeRegistryLease: () => recipient.controller.acquireRuntimeRegistry({ resolveRuntimeRegistry: async () => recipient.registry }),
-    });
-    return createCliActionExecutorFromCredentials({
-      credentials,
-      accountPluginActions: true, pluginActionExecutionOwner: 'current_process',
-      machineId: shared.machine.id, serverId: homeId, serverIdentityId: homeId, serverApiUrl: serverUrl,
-      externalActionMachineInstallationId: installationId, externalActionMachineRequestPrivateKey: keys.secretKey,
-      executeTeamCredentialBrokerAction: brokerExecute,
-      invokeContributedAction: request => invokeContributedAction(request),
-    });
-  };
   const receivedActionIds: string[] = [];
-  if (railwayRole) {
-    const installedCredentials = { ...recipientCredentials, credentialProvenance: 'stored_session' } as const;
-    const executor = createRailwayExecutor(installedCredentials);
-    const machineId = shared.machine.id;
+  const registerRequester = async ({ socket, machineId, installationId, keys, credentials, accountId, encryption, runtime, executeBrokered }: Readonly<{
+    socket: typeof requesterSocket; machineId: string; installationId: string; keys: { secretKey: Uint8Array };
+    credentials: typeof recipientCredentials; accountId: string; encryption: typeof machineEncryption;
+    runtime: typeof recipient; executeBrokered: typeof brokerExecute;
+  }>) => {
+    const createExecutor = (credentials: Parameters<typeof createCliActionExecutorFromCredentials>[0]['credentials']) => {
+      const acquirePluginRuntimeRegistryLease = () => runtime.controller.acquireRuntimeRegistry({
+        resolveRuntimeRegistry: async () => runtime.registry,
+      });
+      const invokeContributedAction = createDaemonExternalActionContributedInvoker({
+        acquireRuntimeRegistryLease: acquirePluginRuntimeRegistryLease,
+      });
+      const host = {
+        credentials, installedCredentials, machineId, serverId: homeId, serverHttpBaseUrl: serverUrl,
+        acquirePluginRuntimeRegistryLease,
+        resolveRequesterIdentity: async () => ({ kind: 'unknown', reason: 'requester_authority_unavailable' } as const),
+      };
+      return createCliActionExecutorFromCredentials({
+        credentials,
+        ...(vercelTeam ? createRequesterBoundDeploymentActionDeps({
+          ...host, runtime: createOwnServerDeploymentRuntimeForHost(host),
+        }) : {}),
+        accountPluginActions: true, pluginActionExecutionOwner: 'current_process',
+        machineId, serverId: homeId, serverIdentityId: homeId, serverApiUrl: serverUrl,
+        externalActionMachineInstallationId: installationId, externalActionMachineRequestPrivateKey: keys.secretKey,
+        executeTeamCredentialBrokerAction: executeBrokered,
+        invokeContributedAction: request => invokeContributedAction(request),
+      });
+    };
+    const installedCredentials = { ...credentials, credentialProvenance: 'stored_session' } as const;
+    const executor = createExecutor(installedCredentials);
     const resolveAuthenticatedAccountId = async (signal?: AbortSignal) =>
       (await fetchAccountProfile({ token: installedCredentials.token, projection: 'self', signal })).id;
     const rpc = new RpcHandlerManager({ scopePrefix: machineId, localMachineId: machineId,
-      ...(machineEncryption ? { encryptionMode: 'e2ee', ...machineEncryption } : { encryptionMode: 'plain' }),
+      ...(encryption ? { encryptionMode: 'e2ee', ...encryption } : { encryptionMode: 'plain' }),
       authorizeRequest: (request, source) => authorizeMachineRpcRequest(request, {
         machineId, resolveInstallationId: () => installationId, resolveCustodianAccountId: resolveAuthenticatedAccountId,
         resolveHomeServerIdentityId: async () => homeId,
@@ -495,38 +581,84 @@ api.actions.register('options', async (input, context) => {
     registerExternalActionRpcHandler(rpc, {
       machineId, currentServerId: homeId, currentServerHttpBaseUrl: serverUrl,
       resolveAccountId: resolveAuthenticatedAccountId, resolveInstallationId: () => installationId,
-      receivingCustody: createInstalledAccountActionCustody(installedCredentials, shared.recipient.id),
+      receivingCustody: createInstalledAccountActionCustody(installedCredentials, accountId),
       resolveEncryption: async () => {
         const own = projectInstalledAccountEncryption(installedCredentials);
         return own && { ...own, serverIdentityId: homeId, resolveAuthenticatedOwnAccountId: resolveAuthenticatedAccountId };
       },
-      isFinalShutdown: () => !requesterSocket.connected, externalActionMachineRequestPrivateKey: keys.secretKey,
+      isFinalShutdown: () => !socket.connected, externalActionMachineRequestPrivateKey: keys.secretKey,
       verifyExecutionAuthorization: args => verifyExternalActionExecutionAuthorizationCurrent({
         ...args, privateKey: keys.secretKey, installationId, serverHttpBaseUrl: serverUrl,
       }),
       prepareRequesterAccountContext: request => prepareInstalledRequesterAccountActionContext({
         ...request, purpose: request.purpose ?? { kind: 'external_action' },
         machineId, serverId: homeId, serverHttpBaseUrl: serverUrl, ownCredentials: installedCredentials,
-        resolveCurrentMachineExecutionOriginContext: async () => requesterSocket.connected ? { machineId, serverIdentityId: homeId } : null,
+        resolveCurrentMachineExecutionOriginContext: async () => socket.connected ? { machineId, serverIdentityId: homeId } : null,
         resolveAuthenticatedOwnAccountId: resolveAuthenticatedAccountId,
-        createExecutor: admitted => createRailwayExecutor(admitted.credentials),
+        createExecutor: admitted => createExecutor(admitted.credentials),
       }),
       resolveTarget: createDaemonExternalActionTargetResolver({ credentials: installedCredentials, serverApiUrl: serverUrl }),
       executor,
     });
-    const method = `${shared.machine.id}:${EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1}`;
-    requesterSocket.on(SOCKET_RPC_EVENTS.REQUEST, async (packet: SocketRpcRequestPayload, acknowledge: (response: unknown) => void) => {
+    const method = `${machineId}:${EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1}`;
+    socket.on(SOCKET_RPC_EVENTS.REQUEST, async (packet: SocketRpcRequestPayload, acknowledge: (response: unknown) => void) => {
       if (packet.method !== method) return;
       const observed = ExternalActionDaemonDispatchRequestSchema.safeParse(packet.params);
       if (observed.success) receivedActionIds.push(observed.data.actionId);
-      await runWithServerHttpBaseUrl(serverUrl, () => rpc.handleRequest(packet, acknowledge, 'authenticated_home_socket'));
+      const originalIdentityPath = configuration.installationIdentityFile;
+      const receivingIdentityPath = machineId === shared.machine.id ? identityPath : custodianIdentityPath;
+      if (!Reflect.set(configuration, 'installationIdentityFile', receivingIdentityPath)) throw new Error('Could not configure the receiving installation');
+      try {
+        await runWithServerHttpBaseUrl(serverUrl, () => rpc.handleRequest(packet, acknowledge, 'authenticated_home_socket'));
+      } finally {
+        Reflect.set(configuration, 'installationIdentityFile', originalIdentityPath);
+      }
     });
-    const registered = once(requesterSocket, SOCKET_RPC_EVENTS.REGISTERED);
-    requesterSocket.emit(SOCKET_RPC_EVENTS.REGISTER, { method });
+    const registered = once(socket, SOCKET_RPC_EVENTS.REGISTERED);
+    socket.emit(SOCKET_RPC_EVENTS.REGISTER, { method });
     await registered;
-  }
+  };
+  if (portable) await registerRequester({ socket: requesterSocket, machineId: shared.machine.id, installationId, keys,
+    credentials: recipientCredentials, accountId: shared.recipient.id, encryption: machineEncryption, runtime: recipient, executeBrokered: brokerExecute });
+  if (ownerBrokerExecute) await registerRequester({ socket: custodianSocket, machineId: shared.broker.id, installationId: custodianInstallationId,
+    keys: custodianKeys, credentials: custodianCredentials, accountId: shared.custodian.id, encryption: null, runtime: custodian,
+    executeBrokered: ownerBrokerExecute });
+  const createSavedEnvironment = async (controllerMachineId: string) => {
+    const { createProjectSourceInTx }: typeof import('../../../../server/sources/app/projects/sources/projectSourceService') =
+      await import(server + 'app/projects/sources/projectSourceService');
+    const { createArtifact }: typeof import('../../../../server/sources/app/artifacts/artifactWriteService') =
+      await import(server + 'app/artifacts/artifactWriteService');
+    const { createDeploymentEnvironmentInTx }: typeof import('../../../../server/sources/app/deployments/deploymentEnvironmentService') =
+      await import(server + 'app/deployments/deploymentEnvironmentService');
+    const owner = shared.custodian.id;
+    const source = await inTx(tx => createProjectSourceInTx(tx, owner, {
+      serverId: homeId, requestKey: crypto.randomUUID(), name: 'Orders', audience: [],
+      owner: { kind: 'team', teamId: shared.team.id },
+      repository: { provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
+        repository: { nameWithOwner: 'team/orders', cloneUrl: 'https://github.com/team/orders.git' }, protocol: 'https' },
+    }, shared.input.authentication));
+    if (!source.ok) throw new Error(`Fixture Project Source refused: ${source.error}`);
+    const kind = 'deployment-environment.v1';
+    const content = { name: 'Orders', retainPreviousDeployments: 1, definition: { kind: 'repository', ref: 'main' }, bindings: [] };
+    const artifact = await createArtifact({ actorUserId: owner, artifactId: crypto.randomUUID(), kind: `v1:other:${kind}`,
+      header: decodeBase64(encodePlainArtifactStoredContent({ kind, title: 'Orders' })),
+      body: decodeBase64(encodePlainArtifactStoredContent({ body: JSON.stringify(content) })),
+      dataEncryptionKey: decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) });
+    if (!artifact.ok) throw new Error(`Fixture Environment artifact refused: ${artifact.error}`);
+    await db.artifactGrant.create({ data: { principalKind: 'team', teamId: shared.team.id, accessLevel: 'admin',
+      createdByAccountId: owner, artifactId: artifact.artifact.id } });
+    await db.machineGrant.create({ data: { principalKind: 'team', teamId: shared.team.id, accessLevel: 'admin',
+      createdByAccountId: owner, machineId: controllerMachineId } });
+    const environment = await inTx(tx => createDeploymentEnvironmentInTx(tx, owner, {
+      serverId: homeId, projectSourceId: source.source.id, requestKey: crypto.randomUUID(), protection: 'nonProduction',
+      purpose: 'standard', deployerMode: 'managers', controllerMachineId,
+      contentArtifactId: artifact.artifact.id, contentHeaderVersion: 1, contentBodyVersion: 1,
+    }, shared.input.authentication));
+    if (!environment.ok) throw new Error(`Fixture Environment refused: ${environment.error}`);
+    return environment;
+  };
   return { app, serverUrl, homeId, shared, recipientCredentials, installationId, keys, manifest, recipient, custodian,
-    brokerProvider, railwayProvider, cleanupDiagnostics, openTunnel, listOptions, revokeAudience, receivedActionIds,
+    custodianCredentials, createSavedEnvironment, brokerOpens, brokerProvider, railwayProvider, vercelProvider, cleanupDiagnostics, openTunnel, listOptions, revokeAudience, receivedActionIds,
     setWorkspaceAvailable(available: boolean) { railwayProvider.workspaceAvailable = available; },
     get directMaterialReads() { return directMaterialReads; },
     get homeRefusals() { return homeRefusals; },

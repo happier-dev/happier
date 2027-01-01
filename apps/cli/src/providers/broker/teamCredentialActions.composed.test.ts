@@ -26,6 +26,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ACTION_INVOKE_ACTION_ID_V1, ACTION_OPTIONS_RESOLVE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { DEPLOYMENT_TARGET_LINK_ACTION_ID_V1, DEPLOYMENT_OBSERVATION_GET_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { bindPresentUserActionConfirmationV1 } from '@happier-dev/protocol/actions/executor/approvalReview';
 import { projectExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
@@ -251,6 +252,132 @@ describe('two-Account finite broker Action through the real generic registry and
     expect(read).toHaveBeenCalledOnce();
     expect(diagnostic).toHaveBeenCalledWith('[provider-broker-action]', { stage: 'dispose', outcome: 'failed' });
   });
+
+  it.each([
+    { requesterMode: 'plain', actorKind: 'owner' },
+    { requesterMode: 'plain', actorKind: 'member' },
+    { requesterMode: 'e2ee', actorKind: 'member' },
+  ] as const)('checks a brokered Vercel project as a $requesterMode $actorKind', async ({ requesterMode, actorKind }) => {
+    const fixture = await startTeamCredentialActionRuntimeFixture({ personalShare: false, railwayRole: null, vercelTeam: true, requesterMode });
+    const { shared, homeId, serverUrl } = fixture;
+    if (!shared.broker) throw new Error('Missing broker Machine');
+    const action = { pluginId: fixture.manifest.id, localId: 'targets-inspect-v1' };
+    let phase = 'discover Team connection';
+    onTestFailed(() => console.error({ phase, brokerOpens: JSON.stringify(fixture.brokerOpens), homeRefusals: fixture.homeRefusals,
+      requests: fixture.vercelProvider.requests.map(({ method, path }) => ({ method, path })) }));
+    const execute = async (accountId: string, machineId: string, credentials: typeof fixture.recipientCredentials,
+      actionId: ActionId, input: unknown) => {
+      const requestId = crypto.randomUUID();
+      const target = { kind: 'machine' as const, machineId };
+      const context = { surface: 'ui' as const, authority: 'present_user' as const, actionCaller: { kind: 'host' as const },
+        runtimeAccountId: accountId, serverId: homeId, serverIdentityId: homeId, externalActionTarget: target, actionRequestId: requestId };
+      const invocation = projectExternalActionRequesterInvocationV1({
+        actionId, context, account: { accountId, serverId: homeId }, target,
+      });
+      if (!invocation) throw new Error('Vercel requester invocation unavailable');
+      await import('../../../../ui/sources/dev/vitestSetup');
+      const { captureLazyActionAccountContext } = await import('../../../../ui/sources/sync/ops/actions/actionAccountContext');
+      const { executeOriginalAccountMachineAction } = await import('../../../../ui/sources/sync/api/externalActionAccountTransport');
+      const { upsertServerProfile, setServerProfileIdentityForUrl, removeServerProfile } = await import('../../../../ui/sources/sync/domains/server/serverProfiles');
+      const { TokenStorage } = await import('../../../../ui/sources/auth/storage/tokenStorage');
+      const profile = await upsertServerProfile({ serverUrl });
+      await setServerProfileIdentityForUrl(serverUrl, homeId);
+      const encryption = credentials.encryption;
+      const storage = vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue({
+        token: credentials.token,
+        ...('refreshCredential' in credentials ? { refreshCredential: credentials.refreshCredential } : {}),
+        ...(encryption?.type === 'dataKey' && encryption.contentRoot ? { encryption: {
+          machineKey: Buffer.from(encryption.machineKey).toString('base64'),
+          publicKey: Buffer.from(encryption.publicKey).toString('base64'),
+          contentRoot: Buffer.from(encryption.contentRoot).toString('base64'),
+        } } : {}),
+      });
+      const signal = AbortSignal.timeout(90_000);
+      const account = await captureLazyActionAccountContext(profile.id, signal);
+      let result;
+      try {
+        result = await executeOriginalAccountMachineAction({ account, actionId, input, requestId, machineId,
+          machineTarget: target, invocation, requesterContext: context, authority: 'present_user', signal });
+      } finally {
+        account.dispose();
+        storage.mockRestore();
+        await removeServerProfile(profile.id);
+      }
+      return { result, requestId };
+    };
+    const actor = actorKind === 'owner'
+      ? { accountId: shared.custodian.id, machineId: shared.broker.id, credentials: fixture.custodianCredentials }
+      : { accountId: shared.recipient.id, machineId: shared.machine.id, credentials: fixture.recipientCredentials };
+    {
+      phase = 'list Vercel projects for Check';
+      const [option] = await fixture.listOptions(actor.accountId);
+      expect(option?.value).toMatchObject({ teamId: shared.team.id,
+        selection: { source: 'team_resource', resourceId: shared.resource.id, deliveryMode: 'brokered' } });
+      if (!option) throw new Error('Missing Team connection option');
+      const credentialRef = option.value;
+      const credentialPrincipal = { kind: 'team', teamId: shared.team.id, purpose: { consumer: action, purpose: 'deploy.manage' },
+        selection: { source: 'team_resource', resourceId: shared.resource.id, deliveryMode: 'brokered' } };
+      phase = 'prepare the existing Team Environment';
+      const environment = actorKind === 'member' && requesterMode === 'plain'
+        ? await fixture.createSavedEnvironment(actor.machineId) : null;
+      const draftInput = { v: 1, serverId: homeId, credentialRef, credentialPrincipal, providerAccountId: 'team_orders',
+        sourceMethod: 'upload', providerEnvironment: { kind: 'native', selection: { kind: 'preview' } },
+        ...(environment ? { environmentId: environment.environmentId, expectedRevision: environment.revision } : {}) };
+      phase = 'Check the Vercel project';
+      const checked = await execute(actor.accountId, actor.machineId, actor.credentials, ACTION_INVOKE_ACTION_ID_V1,
+        { action, input: { ...draftInput, projectId: 'prj_orders' } });
+      expect(checked.result, JSON.stringify(checked.result)).toMatchObject({ ok: true, result: {
+        providerIdentity: { providerAccountId: 'team_orders', providerResourceId: 'prj_orders' },
+        preparedNative: { projectName: 'orders' },
+      } });
+      if (!checked.result.ok) throw new Error('Missing inspected provider');
+      const { readDeploymentTargetInspectionV1 } = await import('@happier-dev/deployments');
+      expect(readDeploymentTargetInspectionV1(checked.result.result)).toMatchObject({ kind: 'ready' });
+      const optionsOpens = fixture.brokerOpens.filter(open => open.consumer.actionId === formatQualifiedPluginActionId({
+        pluginId: action.pluginId, localId: 'target-options-read',
+      }));
+      expect(optionsOpens.length).toBeGreaterThan(1);
+      expect(new Set(optionsOpens.map(open => open.inputDigest)).size).toBe(optionsOpens.length);
+      for (const open of optionsOpens) {
+        expect(open).toMatchObject({ outcome: 'opened', reviewedChild: false,
+          consumer: { operationId: checked.requestId, pluginVersion: fixture.manifest.version } });
+      }
+      expect(fixture.brokerOpens.at(-1)).toMatchObject({ outcome: 'opened', consumer: {
+        operationId: checked.requestId, actionId: formatQualifiedPluginActionId(action), pluginVersion: fixture.manifest.version,
+      } });
+      if (actorKind === 'owner') {
+        phase = 'Link the checked Vercel project';
+        const linkEnvironment = await fixture.createSavedEnvironment(actor.machineId);
+        const { buildPlatformTargetLinkInput } = await import('../../../../ui/sources/components/projects/deployments/platformTargetLink');
+        const { DeploymentTargetLinkProviderContentV1Schema } = await import('@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1');
+        const linkInput = buildPlatformTargetLinkInput({
+          target: { targetId: 'runtime', pluginId: action.pluginId, targetKind: 'vercel' },
+          environment: { id: linkEnvironment.environmentId, revision: linkEnvironment.revision },
+          provider: DeploymentTargetLinkProviderContentV1Schema.parse(checked.result.result),
+        });
+        const linked = await execute(actor.accountId, actor.machineId, actor.credentials, DEPLOYMENT_TARGET_LINK_ACTION_ID_V1,
+          { ...linkInput, serverId: homeId, requestKey: crypto.randomUUID() });
+        expect(linked.result, JSON.stringify(linked.result)).toMatchObject({ ok: true, result: { ok: true } });
+        if (!linked.result.ok) throw new Error('Missing target link');
+        const { DeploymentActionOutputSchemasV1 } = await import('@happier-dev/protocol/deployments/deploymentActionsV1');
+        const link = DeploymentActionOutputSchemasV1[DEPLOYMENT_TARGET_LINK_ACTION_ID_V1].parse(linked.result.result);
+        if (!link.ok) throw new Error('Missing target link');
+        expect(link.environmentId).toBe(linkEnvironment.environmentId);
+
+        phase = 'Read Vercel variables from the linked project';
+        const variables = await execute(actor.accountId, actor.machineId, actor.credentials, DEPLOYMENT_OBSERVATION_GET_ACTION_ID_V1,
+          { serverId: homeId, environmentId: link.environmentId, targetLinkId: link.targetLinkId, variables: true });
+        expect(variables.result, JSON.stringify(variables.result)).toMatchObject({
+          ok: true, result: { ok: true, providerVariables: { v: 1, variables: [] } },
+        });
+        expect(fixture.vercelProvider.requests).toContainEqual({
+          method: 'GET', path: '/v10/projects/prj_orders/env', authorization: 'Bearer shared-token',
+        });
+      }
+    }
+    expect(fixture.directMaterialReads).toBe(0);
+    expect(fixture.vercelProvider.requests.every(request => request.method === 'GET' && request.authorization === 'Bearer shared-token')).toBe(true);
+  }, 180_000);
 
   it.each([
     { title: 'executes a Team share and refuses the same signed grant after withdrawal', personalShare: false, railwayRole: null },

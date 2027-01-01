@@ -468,6 +468,8 @@ describe('finite Team Action single-use Home admission', () => {
         try {
             await expect(open(create, inspect)).resolves.toMatchObject({ status: 200, body: { ok: false, reasonCode: 'action_not_declared' } });
             await expect(open(create, create)).resolves.toMatchObject({ status: 200, body: { ok: false, reasonCode: 'action_not_declared' } });
+            await expect(open(create, 'target-options-read')).resolves.toMatchObject({ status: 200, body: { ok: false, reasonCode: 'action_not_declared' } });
+            await expect(open(inspect, create)).resolves.toMatchObject({ status: 200, body: { ok: false, reasonCode: 'action_not_declared' } });
             await expect.soft(open(inspect, inspect)).resolves.toMatchObject({ status: 200, body: { ok: true, authority: { payload: {
                 initiator: { accountId: actor.id }, target: { custodianAccountId: shared.custodian.id },
             } } } });

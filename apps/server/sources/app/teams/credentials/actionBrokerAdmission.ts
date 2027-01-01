@@ -198,7 +198,9 @@ export async function openTeamCredentialActionBroker(input: TeamCredentialAction
                 sessionId: null,
                 turnId: null,
                 observedAt: new Date(input.nowMs),
-                requestId: admissionKey,
+                // Each option field or page may use the same read Action within one Check.
+                // Keep one live grant per consumer and meter each distinct input once.
+                requestId: declaration.inspectOptionsRead ? `${admissionKey}:${request.inputDigest}` : admissionKey,
                 modelId: null,
                 usageRoute: 'brokered_action',
                 authority: {
