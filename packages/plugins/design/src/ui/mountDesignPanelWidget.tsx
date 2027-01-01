@@ -77,7 +77,7 @@ type MountInput = Readonly<{
     prepareMix?: (parts: readonly DesignMixPart[], candidates: readonly DesignPanelCandidateSelection[], controls: {
         preview: (preview: DesignPanelMix | undefined) => void;
         clearSelection: () => Promise<void>;
-        notice: (notice: DesignPanelNotice) => void;
+        notice: (notice: DesignPanelNotice, scope?: 'composition') => void;
         refuse: (failure: unknown) => void;
         readPinned: (source: NonNullable<DesignMixPart['source']>) => Promise<DesignArtifactEditorOpened>;
         refresh: (candidate: DesignPanelCandidateSelection, revision: ArtifactRevisionV1) => Promise<void>;
@@ -396,7 +396,7 @@ function PanelResults({ input, signal, visitorTest, rows: panelRows, improvement
     const [draftNotice, setDraftNotice] = useState<DesignPanelNotice>();
     const [mixPreview, setMixPreview] = useState<DesignPanelMix>();
     const [activeExplore, setActiveExplore] = useState(false);
-    const [notice, setNotice] = useState<DesignPanelNotice>();
+    const [notice, setNotice] = useState<DesignPanelNotice & { isCurrent?: () => boolean }>();
     const [refusal, setRefusal] = useState<{ part: string; reason: string; onRemove: () => void }>();
     const [staleByIndex, setStaleByIndex] = useState<ReadonlyMap<number, { candidate: DesignPanelCandidateSelection; run: OpenLatest }>>(() => new Map());
     const stale = focusedRow && staleByIndex.get(focusedRow.index);
@@ -591,9 +591,9 @@ function PanelResults({ input, signal, visitorTest, rows: panelRows, improvement
         if (!value.selecting || !sameMixParts(latestSelection.current.parts, value.parts)) {
             setMixPreview(preview => preview?.outcome ? preview : undefined);
             setRefusal(undefined);
+            latestSelection.current.parts = value.parts;
         }
-        latestSelection.current.parts = value.parts;
-        setMixParts(value.parts);
+        setMixParts(latestSelection.current.parts);
         setMixOpen(value.selecting);
     }
     useEffect(() => {
@@ -830,13 +830,23 @@ function PanelResults({ input, signal, visitorTest, rows: panelRows, improvement
     async function previewMix() {
         setRefusal(undefined);
         setNotice(undefined);
+        const selection = latestSelection.current;
+        const isCurrent = () => latestSelection.current === selection && selection.parts === mixParts;
         try {
             await input.prepareMix?.(mixParts, results.candidates, {
                 preview(value) {
                     if (!value || value.outcome || sameMixParts(latestSelection.current.parts, mixParts)) setMixPreview(value);
                 },
                 clearSelection: () => clearCurrentSelection(mixParts),
-                notice: setNotice,
+                notice(value, scope) {
+                    if (!scope) setNotice(value);
+                    else if (isCurrent() && value.action) {
+                        const { action } = value;
+                        setNotice({ ...value, isCurrent, action: { ...action, onPress() {
+                            if (isCurrent()) action.onPress();
+                        } } });
+                    }
+                },
                 refuse: presentRefusal,
                 readPinned,
                 async refresh(candidate, revision) {
@@ -947,7 +957,7 @@ function PanelResults({ input, signal, visitorTest, rows: panelRows, improvement
                 },
                 refusal,
             } : undefined}
-            notice={panelNotice(cardAction.failure, draftNotice ?? notice, observationFailure?.reload ? observationFailure : focusedReviewFailure ?? observationFailure, reviewFailure)} />
+            notice={panelNotice(cardAction.failure, draftNotice ?? (notice?.isCurrent?.() === false ? undefined : notice), observationFailure?.reload ? observationFailure : focusedReviewFailure ?? observationFailure, reviewFailure)} />
         <DesignImproveSheetHost setup={improving} models={models} onClose={() => {
             setCardAction(current => current.improving === improving ? { ...current, improving: undefined } : current);
         }} />

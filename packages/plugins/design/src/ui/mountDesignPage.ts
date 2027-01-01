@@ -1336,7 +1336,7 @@ export async function mountDesignPage(context: RenderContext) {
                             return;
                         }
                         controls.notice({ tone: 'failed', text: await refusalText(error, say('plugins.design.ui.theMixCouldNotBe', 'The Mix could not be completed.')),
-                            ...(needsMedia ? { action: { label: applyLabel, onPress: () => saveMix() } } : {}) });
+                            ...(needsMedia ? { action: { label: applyLabel, onPress: () => saveMix() } } : {}) }, needsMedia ? 'composition' : undefined);
                     }).finally(() => {
                         busy = false;
                         if (!signal.aborted) publishPreview();

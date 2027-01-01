@@ -6101,7 +6101,10 @@ describe('Design Panel journeys from the mounted card', () => {
         { usage: 'never used', access: 'edit', attempt: 'Build this' },
         { usage: 'never used', access: 'edit', attempt: 'Propose' },
         { usage: 'never used', access: 'comment', attempt: 'Propose' },
-    ] as const)('recovers from $attempt with a picked image $usage by a destination with $access access', async ({ usage, access, attempt }) => {
+        { usage: 'never used', access: 'edit', attempt: 'Propose', leave: 'cancel' },
+        { usage: 'never used', access: 'edit', attempt: 'Propose', leave: 'change parts' },
+    ] as const)('recovers from $attempt with a picked image $usage by a destination with $access access ($leave)', async (scenario) => {
+        const { usage, access, attempt } = scenario;
         const bytes = Uint8Array.of(137, 80, 78, 71, 13, 10, 26, 10);
         const pictures = ['local-cover', 'source-cover'].map(assetId => ({ assetId, mime: 'image/png', bytes }));
         const native = await createDesignMixFixture({ targetSession, pictures, team: attempt === 'Propose', teamAccess: access });
@@ -6159,6 +6162,18 @@ describe('Design Panel journeys from the mounted card', () => {
             if (attempt === 'Build this') expect(refusal?.textContent).toContain('Apply this Mix before sending it to the agent.');
             if (attempt === 'Propose') {
                 expect(refusal?.querySelector('button')?.textContent).toBe('Apply to Pricing');
+                if ('leave' in scenario) {
+                    await page.click('Back to parts');
+                    if (scenario.leave === 'cancel') await page.click('Cancel');
+                    else await page.pick(['ArrowDown', ' ']);
+                    const staleApply = [...page.element.querySelectorAll<HTMLButtonElement>('[role=alert] button')]
+                        .find(button => button.textContent?.trim() === 'Apply to Pricing');
+                    await act(async () => staleApply?.click());
+                    expect(native.revisions.get('destination')?.bodyVersion).toBe(1);
+                    expect(staleApply).toBeUndefined();
+                    expect(page.element.textContent).toContain(scenario.leave === 'cancel' ? 'Select parts' : 'Cancel');
+                    return;
+                }
                 await page.click('Apply to Pricing', refusal!);
             } else await page.click('Apply to Pricing');
         } else await page.click('Apply to Pricing');
