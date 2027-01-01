@@ -207,7 +207,7 @@ export type ViewCheckCopy = Readonly<{
     /** The limit's own row, whose value stands beside it. */
     crosses: (params: Pick<Limit, 'side'>) => string;
     /** What happened, over the page: past its limit, and the day. */
-    pastOn: (params: Limit & Readonly<{ day: string }>) => string;
+    pastOn: (params: Readonly<{ value: string; day: string }>) => string;
     firstLook: (params: Readonly<{ date: string }>) => string;
     latestLimit: (params: Limit) => string;
     /** A fact's label; its value is `toldCount`. */

@@ -164,7 +164,7 @@ export const viewChecks = createViewCheckTranslations({
     openCheck: ({ name }) => `Open the check of ${name}`,
     tellsYou: ({ name, side, limit, row }) => `Tells you when ${name} is ${side} ${limit}${row ? `, ${row}` : ''}`,
     crosses: ({ side }) => side === 'above' ? 'Rises above' : 'Falls below',
-    pastOn: ({ side, limit, day }) => `${side === 'above' ? 'Above' : 'Below'} ${limit} on ${day}`,
+    pastOn: ({ value, day }) => `${value} on ${day}`,
     firstLook: ({ date }) => `First check ${date}`,
     latestLimit: ({ side, limit }) => `latest · limit ${side} ${limit}`,
     toldYou: 'It told you',

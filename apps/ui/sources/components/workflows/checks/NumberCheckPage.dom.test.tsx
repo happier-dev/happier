@@ -73,7 +73,7 @@ it('says that a quiet check has nothing to tell, and when it looks again', async
 it('keeps a corrected crossing visible when the two looks did not write an Inbox notice', async () => {
     measureCharts();
     const page = await openPage('page-skipped');
-    expect(page.text('number-check.past')).toContain('Below 50 on ');
+    expect(page.text('number-check.past')).toContain('38 on ');
     expect(page.text('number-check.facts')).toContain('38');
     expect(page.text('number-check.facts')).toContain('Not yet');
     await page.shown('number-check.chart.latest');
@@ -85,7 +85,7 @@ it('keeps a corrected crossing visible when the two looks did not write an Inbox
 it('counts and shows the notice actually written, even when the current limit differs', async () => {
     measureCharts();
     const page = await openPage('page-told');
-    expect(page.text('number-check.past')).toContain('Below 50 on ');
+    expect(page.text('number-check.past')).toContain('41 on ');
     expect(page.text('number-check.facts')).toContain('41');
     expect(page.text('number-check.facts')).toContain('Once');
     expect(page.text('view-check.message')).toContain('The daily order check');
@@ -102,7 +102,7 @@ it('opens at an older crossing with what was read and sent that day, while the r
     expect(page.text('number-check.crossing')).toContain('Below 55');
     expect(page.text('number-check.crossing')).not.toContain('38');
     await page.shown('number-check.crossing.chart.told');
-    expect(page.text('number-check.past')).toContain('Below 50 on ');
+    expect(page.text('number-check.past')).toContain('38 on ');
     expect(page.text('number-check.then')).toContain('There were 38 orders when the limit was 50.');
 });
 
@@ -120,7 +120,7 @@ it('opens the same from a result that told, and only from one of those', async (
     // Its row names the limit of that day, not today's.
     expect(older.textContent).toMatch(/Below\s55/u);
     await page.press(older.dataset.testid!);
-    expect(page.text('number-check.past')).toContain('Below 50 on ');
+    expect(page.text('number-check.past')).toContain('38 on ');
     expect(page.text('number-check.crossing')).toContain('There were 41 orders when the limit was 55.');
 });
 
@@ -196,6 +196,19 @@ it('writes the number before a fall above its peak, clear of the line, also righ
     expect(peak).toBeLessThan(parseFloat(dot.style.top));
     const word = [...dot.parentElement!.children].find(child => child.textContent === '37') as HTMLElement;
     expect(parseFloat(word.style.top) + parseFloat(word.style.height)).toBeLessThanOrEqual(peak);
+});
+
+it('writes a low number it fell back to beneath its point, not on the line', async () => {
+    measureCharts();
+    const { CheckToldChart } = await import('@/components/workflows/checks/CheckToldChart');
+    const DAY = 86_400_000;
+    const values = [120, 90, 1180, 1240, 240];
+    const curve = { pointIndex: 4, limit: { side: 'above' as const, value: 1000 }, points: values.map((value, index) => ({ value, periodStart: index * DAY, periodEnd: (index + 1) * DAY })) };
+    const page = await renderPage(<div data-testid="number-check.page"><CheckToldChart testID="back" name="Paid back" curve={curve} phone onPress={() => {}} /></div>);
+    await page.shown('back.told');
+    const dot = page.find('back.told')!;
+    const word = [...dot.parentElement!.children].find(child => child.textContent === '240') as HTMLElement;
+    expect(parseFloat(word.style.top)).toBeGreaterThan(parseFloat(dot.style.top) + parseFloat(dot.style.height) / 2);
 });
 
 it('tells when no number comes once somebody wants that', async () => {

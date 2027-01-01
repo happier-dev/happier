@@ -9,7 +9,7 @@ import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemePro
 import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
 
-import { CHECK_PLOT_HEIGHT_PHONE_PX, CHECK_PLOT_HEIGHT_PX } from './CheckLimitChart';
+import { CHECK_PLOT_HEIGHT_PHONE_PX } from './CheckLimitChart';
 import { formatCheckNumber, formatCheckPeriod } from './checkFormat';
 import { placeLimitMark, readCurveBeyondLimit, readCurveMarks, readCurveRange } from './checkCurve';
 import { checkDomain } from './viewCheck';
@@ -24,6 +24,11 @@ const VALUE_HEIGHT_PX = 20;
 const VALUE_GAP_PX = 6;
 /** Clear of its point still: a number near either end of the plot stands this close rather than on the line. */
 const VALUE_LEAST_GAP_PX = 2;
+/** How far a low number's line box may reach past the bottom of the plot: its digits still end above the dates. */
+const VALUE_BELOW_PLOT_PX = 6;
+/** What was told is a small picture under its sentence (agents-at-work lab, story 9), lower than the window's chart. */
+const TOLD_HEIGHT_PX = 143;
+const TOLD_HEIGHT_PHONE_PX = 116;
 const LINE_PX = 2.25;
 const HOLLOW_PX = 14;
 const LATEST_PX = 10;
@@ -73,7 +78,7 @@ export const CheckToldChart = React.memo(function CheckToldChart(props: CurvePro
     const scaleTicks = React.useMemo(() => domain.ticks.map(value => ({ value, label: formatCheckNumber(value) })), [domain]);
     const renderOverlay = React.useCallback((plot: Plot) => <ToldOverlay testID={testID} plot={plot} curve={curve} />, [curve, testID]);
     return <CurveChart testID={testID} name={name} drawn={curve} onPress={props.onPress} ahead={0} variant="line" washFrom={domain.min} domain={domain} scaleTicks={scaleTicks} axisTicks={axisTicks}
-        viewportHeight={phone ? CHECK_PLOT_HEIGHT_PHONE_PX : CHECK_PLOT_HEIGHT_PX} showGrid
+        viewportHeight={phone ? TOLD_HEIGHT_PHONE_PX : TOLD_HEIGHT_PX} showGrid
         scaleGutter={12 + SCALE_CHARACTER_PX * Math.max(...scaleTicks.map(({ label }) => label.length))} renderPlotOverlay={renderOverlay} />;
 });
 
@@ -179,7 +184,7 @@ function ToldOverlay(props: Readonly<{ testID: string; plot: Plot; curve: Workfl
             const width = VALUE_CHARACTER_PX * word.length;
             const at = yAt(value);
             const room = VALUE_GAP_PX + VALUE_HEIGHT_PX;
-            const lowest = yAt(min) - VALUE_HEIGHT_PX;
+            const lowest = yAt(min) - VALUE_HEIGHT_PX + VALUE_BELOW_PLOT_PX;
             const below = under && at + VALUE_LEAST_GAP_PX <= lowest;
             // Just under the top of the plot a peak's number reaches past it: beneath its point it would stand on the line.
             const above = at - room < yAt(max) ? at - VALUE_HEIGHT_PX - VALUE_LEAST_GAP_PX : at - room;

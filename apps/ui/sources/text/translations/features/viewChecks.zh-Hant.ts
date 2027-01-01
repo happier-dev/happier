@@ -159,7 +159,7 @@ export const viewChecks = createViewCheckTranslations({
     openCheck: ({ name }) => `開啟${name}的檢查`,
     tellsYou: ({ name, side, limit, row }) => `當${name}${row ?? ''}${side} ${limit} 時告訴你`,
     crosses: ({ side }) => side === 'above' ? '升至高於' : '降至低於',
-    pastOn: ({ side, limit, day }) => `${day}${side === 'above' ? '高於' : '低於'} ${limit}`,
+    pastOn: ({ value, day }) => `${day}為 ${value}`,
     firstLook: ({ date }) => `首次檢查 ${date}`,
     latestLimit: ({ side, limit }) => `最新 · 界限${side} ${limit}`,
     toldYou: '通知過你',

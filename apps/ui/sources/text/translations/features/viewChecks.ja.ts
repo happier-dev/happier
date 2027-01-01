@@ -158,7 +158,7 @@ export const viewChecks = createViewCheckTranslations({
     openCheck: ({ name }) => `${name}のチェックを開く`,
     tellsYou: ({ name, side, limit, row }) => `${name}が${row ? `${row}で` : ''}${limit}${side}らお知らせします`,
     crosses: ({ side }) => side === 'above' ? '上回ったら' : '下回ったら',
-    pastOn: ({ side, limit, day }) => `${day}に${limit}を${side === 'above' ? '上回りました' : '下回りました'}`,
+    pastOn: ({ value, day }) => `${day}は${value}`,
     firstLook: ({ date }) => `最初のチェック ${date}`,
     latestLimit: ({ side, limit }) => `最新 · しきい値 ${limit}より${side === 'above' ? '上' : '下'}`,
     toldYou: 'お知らせ',

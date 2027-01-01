@@ -161,7 +161,7 @@ export const viewChecks = createViewCheckTranslations({
     openCheck: ({ name }) => `Otwórz sprawdzenie: ${name}`,
     tellsYou: ({ name, side, limit, row }) => `Powie Ci, gdy ${name} będzie ${side} ${limit}${row ? `, ${row}` : ''}`,
     crosses: ({ side }) => side === 'above' ? 'Rośnie powyżej' : 'Spada poniżej',
-    pastOn: ({ side, limit, day }) => `${side === 'above' ? 'Powyżej' : 'Poniżej'} ${limit}: ${day}`,
+    pastOn: ({ value, day }) => `${value} (${day})`,
     firstLook: ({ date }) => `Pierwsze sprawdzenie ${date}`,
     latestLimit: ({ side, limit }) => `ostatnio · granica ${side} ${limit}`,
     toldYou: 'Powiadomienia',

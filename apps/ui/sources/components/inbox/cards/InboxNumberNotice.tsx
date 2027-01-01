@@ -159,13 +159,13 @@ export const InboxNumberNotice = React.memo(function InboxNumberNotice(props: Re
 });
 
 const styles = StyleSheet.create((theme) => ({
-  root: { paddingHorizontal: HAPPIER_WORK_PAGE_ROW_METRICS.trailingInsetPx },
+  root: { paddingHorizontal: HAPPIER_WORK_PAGE_ROW_METRICS.trailingInsetPx, paddingTop: theme.space.s6 },
   // The row and what is under it bring the page's own inset, so the card's edge stands on the column.
   between: { paddingVertical: theme.space.s8, paddingHorizontal: HAPPIER_WORK_PAGE_ROW_METRICS.trailingInsetPx },
   card: { paddingTop: theme.space.s8, paddingBottom: theme.space.s16 },
   headed: { paddingTop: theme.space.s4 },
   mark: { width: 28, height: 28, borderRadius: theme.borderRadius.md, alignItems: 'center', justifyContent: 'center', backgroundColor: theme.colors.state.attention.background },
-  menu: { marginRight: 'auto', marginLeft: -theme.space.s4 },
+  menu: { marginRight: 'auto', marginLeft: -theme.space.s8 },
   look: { gap: theme.space.s4, paddingTop: theme.space.s12 },
   quiet: { color: theme.colors.text.secondary },
   actions: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'flex-end', gap: theme.space.s8, paddingTop: theme.space.s12 },
