@@ -12,6 +12,14 @@ import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountSco
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import * as privacyKit from "privacy-kit";
 import { createHash } from "node:crypto";
+import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import type { ActionsService, ActionExecutionOptions } from '@happier-dev/plugin-sdk/actions';
+import type { StorageService } from '@happier-dev/plugin-sdk/storage';
+import * as design from '@happier-dev/plugins-design/manifest';
+import { DESIGN_ACTION_IDS } from '@happier-dev/plugins-design/action-ids';
+import { ArtifactHttpReadV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
+import { ArtifactBodyEnvelopeV1StoredSchema, ArtifactBlobStoredContentV1Schema } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
+import { designCoverFixtureJpeg, uploadDesignCoverFixture } from '@/testkit/designCoverHttp';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, ARTIFACT_HTML_BUNDLE_MIME_V1, encodePlainArtifactStoredContent, decodePlainArtifactStoredContent, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION, buildAccountStoredContentCompatibilityHttpHeadersV1, StoredContentPublicShareCreateResponseV1Schema } from "@happier-dev/protocol";
 import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
 import { sealPublicShareDataKeyV1, openPublicShareDataKeyV1, sealSessionDataKeyBundleV0, openSessionDataKeyBundleV0 } from "@happier-dev/protocol";
@@ -59,7 +67,7 @@ import { CLOUD_DESIGN_PREVIEW_PUBLICATIONS_PATH_V1, CloudDesignPreviewPublicatio
 import { createWorkflowDefinitionActions } from '@happier-dev/protocol/actions/executor/workflowDefinitions';
 import { createActionExecutor, createWorkflowActionExecutor, normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions';
 import { createArtifactPublicLinkActionsV1, type ArtifactPublicLinkIssuedV1 } from '@happier-dev/protocol/actions/executor/artifactPublicLinkActions';
-import { ArtifactActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
+import { ArtifactActionInputSchemasV1, ArtifactActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { bindSessionAccessActionHttpRequestV1 } from '@happier-dev/protocol/actions/sessionAccessActionFamily';
 import { projectSessionPublicLinkActionResultV1, projectSessionPublicLinkUpdateActionResultV1 } from '@happier-dev/protocol/sessions/access/sessionAccessActionsV1';
 import type { ArtifactIdScopeV1 } from '@happier-dev/protocol/artifacts/idScope';
@@ -1283,8 +1291,8 @@ describe("stored-content public share owner (real SQLite)", () => {
 
     it('keeps an answer about photos when the owner changed them while the guest was writing', async () => {
         const { ownerId, dataEncryptionKey } = await prepareArtifactOwner('plain', new Uint8Array(32), 225);
-        const artifactId = crypto.randomUUID();
-        const header = { kind: 'design_preview.v1', title: 'Three photographs' };
+        const sourceId = crypto.randomUUID();
+        const header = { kind: 'design_work.v1', title: 'Three photographs' };
         const frameIds = ['first', 'second', 'third'];
         const photoNode = (frameId: string) => `photo-${frameId}`;
         const assetId = 'photo';
@@ -1307,12 +1315,122 @@ describe("stored-content public share owner (real SQLite)", () => {
             sha256: createHash('sha256').update(packed).digest('hex'), sizeBytes: packed.byteLength };
         const bytes = (value: unknown) => privacyKit.decodeBase64(encodePlainArtifactStoredContent(value));
         expect(await createArtifact({
-            artifactId, actorUserId: ownerId, kind: tryDeriveArtifactStoredKindV1(header), header: bytes(header), body: bytes({ body }),
+            artifactId: sourceId, actorUserId: ownerId, kind: tryDeriveArtifactStoredKindV1(header), header: bytes(header), body: bytes({ body }),
             dataEncryptionKey: privacyKit.decodeBase64(dataEncryptionKey),
             blob: { blobId, content: { t: 'plain', v: privacyKit.encodeBase64(packed) } },
         })).toMatchObject({ ok: true });
 
-        await withAuthenticatedTestApp(publicShareRoutes, async app => {
+        await withAuthenticatedTestApp(app => { publicShareRoutes(app); artifactsRoutes(app); }, async app => {
+            const ownerHeaders = { 'x-test-user-id': ownerId };
+            const cover = await uploadDesignCoverFixture(app, { artifactId: sourceId, headers: ownerHeaders });
+            expect(cover.response.statusCode, cover.response.body).toBe(200);
+            expect(cover.response.json()).toEqual({ status: 'saved' });
+            const readCover = (id: string) => app.inject({ url: `/v1/artifacts/${id}/cover/1`, headers: ownerHeaders });
+            expect((await readCover(sourceId)).json().content).toEqual({ t: 'plain', v: cover.bytes.toString('base64') });
+            expect((await app.inject({ url: `/v1/artifacts/${sourceId}/cover/1` })).statusCode).toBe(401);
+
+            const noCover = (content: string) => {
+                expect(content).not.toContain(designCoverFixtureJpeg);
+                expect(content).not.toContain(cover.blobId);
+                expect(content).not.toContain(cover.bytes.toString('base64'));
+            };
+            const read = async (id: string) => {
+                const response = await app.inject({ url: `/v1/artifacts/${id}`, headers: ownerHeaders });
+                expect(response.statusCode, response.body).toBe(200);
+                noCover(response.body);
+                const row = ArtifactHttpReadV1Schema.parse(response.json());
+                const header = decodePlainArtifactStoredContent(row.header);
+                const { body } = ArtifactBodyEnvelopeV1StoredSchema.parse(decodePlainArtifactStoredContent(row.body));
+                return { artifactId: id, access: row.access, header, body,
+                    revision: { headerVersion: row.headerVersion, bodyVersion: row.bodyVersion } };
+            };
+            const readBlob = async (id: string, blobId: string) => {
+                const response = await app.inject({ url: `/v1/artifacts/${id}/blobs/${blobId}`, headers: ownerHeaders });
+                expect(response.statusCode, response.body).toBe(200);
+                const content = ArtifactBlobStoredContentV1Schema.parse(response.json().content);
+                if (content.t !== 'plain') throw new Error('Expected the plain fixture package');
+                const packageBytes = privacyKit.decodeBase64(content.v);
+                noCover(Buffer.from(packageBytes).toString('utf8'));
+                expect(Buffer.from(packageBytes).includes(Buffer.from(designCoverFixtureJpeg, 'base64'))).toBe(false);
+                return packageBytes;
+            };
+            // Use the real Home read and write owners at the plugin's host transport boundary.
+            const actions = {
+                async execute(id: string, value: unknown, options?: ActionExecutionOptions) {
+                    if (id === 'artifact.get') {
+                        const { artifactId } = ArtifactActionInputSchemasV1[id].parse(value);
+                        const artifact = await read(artifactId);
+                        if (artifact.body && typeof artifact.body === 'object') {
+                            options?.artifactBinaryTransfer?.opened?.(artifactId, await readBlob(artifactId, artifact.body.blobId));
+                        }
+                        return { artifact };
+                    }
+                    if (id === 'artifact.create') {
+                        const input = ArtifactActionInputSchemasV1[id].parse(value);
+                        const artifactId = input.artifactId ?? crypto.randomUUID();
+                        const transfer = 'uploadHandle' in input
+                            ? options?.artifactBinaryTransfer?.consume?.({ artifactId, uploadHandle: input.uploadHandle }) : null;
+                        const blobId = crypto.randomUUID();
+                        const body = 'body' in input ? input.body : transfer && {
+                            blobId, sizeBytes: transfer.bytes.length, mime: transfer.mime,
+                            sha256: createHash('sha256').update(transfer.bytes).digest('hex'),
+                        };
+                        if (body === undefined || body === null) throw new Error('Design action supplied no body');
+                        const created = await createArtifact({ artifactId, actorUserId: ownerId,
+                            kind: tryDeriveArtifactStoredKindV1(input.header), header: bytes(input.header), body: bytes({ body }),
+                            dataEncryptionKey: privacyKit.decodeBase64(dataEncryptionKey),
+                            ...(transfer ? { blob: { blobId, content: { t: 'plain' as const, v: privacyKit.encodeBase64(transfer.bytes) } } } : {}),
+                        });
+                        expect(created).toMatchObject({ ok: true });
+                        return { artifactId, revision: { headerVersion: 1, bodyVersion: 1 } };
+                    }
+                    throw new Error(`Unexpected Home Action ${id}`);
+                },
+            } as ActionsService;
+            // Design settings and Preview association use the plugin storage boundary.
+            const storage = { account: { kv: { async get() { return null; } },
+                collection: () => ({ async put() {} }) } } as unknown as StorageService;
+            const kit = await createPluginTestkit({ manifest: design.manifest, module: design, services: { actions, storage } });
+            const ref = { serverId: 'home', artifactId: sourceId };
+            const caller = { accountScope: { serverId: ref.serverId, accountId: ownerId }, surface: 'ui' } as const;
+            let artifactId: string;
+            let previewBlobId: string;
+            try {
+                const exported = await kit.invokeAction(DESIGN_ACTION_IDS.exportCode, { ref, frameId: 'first', format: 'html-css' }, caller);
+                expect(exported).toMatchObject({ code: expect.stringContaining(privacyKit.encodeBase64(image)) });
+                noCover(JSON.stringify(exported));
+
+                // This is the Design Store freeze Action used by the App's Share flow.
+                const store = await kit.invokeAction(DESIGN_ACTION_IDS.previewFreeze, { ref }, caller) as { contentBase64: string };
+                const frozen = Buffer.from(store.contentBase64, 'base64');
+                expect(frozen.includes(Buffer.from(image))).toBe(true);
+                expect(frozen.includes(Buffer.from(designCoverFixtureJpeg, 'base64'))).toBe(false);
+                noCover(frozen.toString('utf8'));
+
+                const copy = await kit.invokeAction(DESIGN_ACTION_IDS.duplicate, { ref, destination: 'personal', title: 'Copy' }, caller) as { artifactId: string };
+                const applied = await kit.invokeAction(DESIGN_ACTION_IDS.templateApply, { ref, title: 'Template copy',
+                    output: 'per-row', rows: [{ values: {} }] }, caller) as { works: { ref: { artifactId: string } }[] };
+                for (const id of [copy.artifactId, applied.works[0]!.ref.artifactId]) {
+                    expect(id).not.toBe(sourceId);
+                    const saved = await read(id);
+                    expect(saved.body).toMatchObject({ mime: body.mime });
+                    if (!saved.body || typeof saved.body !== 'object') throw new Error('Expected copied Design package');
+                    const copied = await readBlob(id, saved.body.blobId);
+                    expect(Buffer.from(copied).includes(Buffer.from(image))).toBe(true);
+                    expect((await readCover(id)).statusCode).toBe(404);
+                }
+
+                const preview = await kit.invokeAction(DESIGN_ACTION_IDS.previewPublish, { ref,
+                    expectedRevision: { headerVersion: 1, bodyVersion: 1 } }, caller) as { ref: { artifactId: string } };
+                artifactId = preview.ref.artifactId;
+                const saved = await read(artifactId);
+                if (!saved.body || typeof saved.body !== 'object') throw new Error('Expected frozen Design package');
+                previewBlobId = saved.body.blobId;
+                expect((await readCover(artifactId)).statusCode).toBe(404);
+                await readBlob(artifactId, previewBlobId);
+            } finally { await kit.dispose(); }
+
+
             const lookupId = crypto.randomUUID();
             const link = await app.inject({ method: 'POST', url: '/v1/public-shares', headers: { 'x-test-user-id': ownerId },
                 payload: { subject: { kind: 'artifact', id: artifactId }, lookupId, keyDerivation: 'fragment_v1', commentMode: 'open' } });
@@ -1322,7 +1440,14 @@ describe("stored-content public share owner (real SQLite)", () => {
             const headers = { host: new URL(viewerOrigin).host, 'x-public-share-guest-secret': 'A'.repeat(43) };
             const opened = await app.inject({ url: `${url}/content`, headers });
             expect(opened.statusCode, opened.body).toBe(200);
-            expect(opened.json().content.blob).toMatchObject({ blobId });
+            expect(opened.json().content.blob).toMatchObject({ blobId: previewBlobId });
+            noCover(opened.body);
+            const anonymousPackage = ArtifactBlobStoredContentV1Schema.parse(opened.json().content.blob.content);
+            if (anonymousPackage.t !== 'plain') throw new Error('Expected a plain frozen package');
+            const guestBytes = Buffer.from(anonymousPackage.v, 'base64');
+            expect(guestBytes.includes(Buffer.from(image))).toBe(true);
+            expect(guestBytes.includes(Buffer.from(designCoverFixtureJpeg, 'base64'))).toBe(false);
+            noCover(guestBytes.toString('utf8'));
             const endpoint = `${url}/comments`;
             const marks = frameIds.map(frameId => ({ frameId, nodeId: photoNode(frameId), x: 0.25, y: 0.8 }));
             const content = (photoMarks: typeof marks) => ({

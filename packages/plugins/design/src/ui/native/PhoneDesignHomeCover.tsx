@@ -5,7 +5,7 @@ import {
   useOptionalArtifactCoverPresenter,
 } from '@happier-dev/plugin-ui/advanced';
 
-import { compilePhoneDesignCover } from './compileDesignWorkCover.js';
+import { compileDesignCoverPicture, compilePhoneDesignCover } from './compileDesignWorkCover.js';
 import type { DesignCatalogRow } from './designCatalog.js';
 import { DesignWorkCoverView, type DesignCover, type DesignCovers } from './DesignSpecimenCards.js';
 
@@ -18,13 +18,17 @@ export function PhoneDesignHomeCover({ row, covers, aspect }: Readonly<{
   const theme = usePluginTheme();
   const Picture = useOptionalArtifactCoverPresenter()?.Picture;
   const cover = row.cover?.kind === 'work' ? row.cover.cover : undefined;
-  const { id, seq, updatedAt } = row;
+  const { id, seq, updatedAt, bodyVersion } = row;
   const revision = seq === undefined ? `updated:${updatedAt}` : `seq:${seq}`;
   const prepare = useCallback(async (signal: AbortSignal) => {
-    const prepared = await covers.preparePhoneWork({ id, seq, updatedAt });
+    const address = { id, seq, updatedAt, bodyVersion };
+    const picture = await covers.readPhonePicture(address, signal);
+    if (signal.aborted) return null;
+    if (picture) return () => compileDesignCoverPicture(picture);
+    const prepared = await covers.preparePhoneWork(address);
     if (!prepared || signal.aborted) return null;
     return () => compilePhoneDesignCover(prepared.tiles, colorScheme, prepared.media);
-  }, [colorScheme, covers, id, seq, updatedAt]);
+  }, [colorScheme, covers, id, seq, updatedAt, bodyVersion]);
   return (
     <Stack style={{ flex: 1 }}>
       <DesignWorkCoverView cover={cover ?? { frameCount: 0, frames: [], modes: [] }}

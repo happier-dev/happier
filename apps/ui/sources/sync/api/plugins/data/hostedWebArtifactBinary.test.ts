@@ -6,6 +6,9 @@ vi.mock('socket.io-client', async (importOriginal) =>
 installDisconnectedServerSocketBoundary();
 import { PluginHostedWebArtifactBinaryOperationV1Schema } from '@happier-dev/protocol/plugins/data/hostedWebAccountDataBridgeV1';
 
+import { ARTIFACT_UPLOAD_PATH_V1 } from '@happier-dev/transfers';
+import { DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { retainOpenedDesignCoverWrite } from '@/sync/engine/artifacts/syncArtifacts';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 
 import { DESIGN_HOME_ID, DESIGN_PAGE_ID, DESIGN_PLUGIN_ID } from '@happier-dev/plugins-design/action-ids';
@@ -126,6 +129,58 @@ describe('hosted Artifact staged package custody', () => {
             ])).resolves.toEqual([Uint8Array.of(1, 2, 3), Uint8Array.of(4, 5, 6)]);
         } finally {
             mount.dispose();
+            await page.dispose();
+        }
+    });
+
+    it('uploads a drawn cover through both the hosted editor and the mounted browser reader', async () => {
+        const accountId = 'cover-writer';
+        const uploads: Array<{ method: string | undefined; authorized: boolean }> = [];
+        const page = await restoreServerAccountForTest({
+            serverUrl: 'https://design-cover-write.test', accountId, retainFailedColdRestore: true,
+            async request(url, init) {
+                if (new URL(String(url)).pathname !== ARTIFACT_UPLOAD_PATH_V1) return null;
+                uploads.push({
+                    method: init?.method,
+                    authorized: new Headers(init?.headers).get('authorization')?.startsWith('Bearer ') === true,
+                });
+                return Response.json({ status: 'saved' });
+            },
+        });
+        const scope = { serverId: page.home.id, accountId };
+        const caller = {
+            surface: 'plugin' as const, serverId: scope.serverId, expectedAccountId: scope.accountId,
+            actionCaller: { kind: 'plugin' as const, pluginId: DESIGN_PLUGIN_ID, occurrenceId: 'installed', contributionLocalId: DESIGN_HOME_ID },
+        };
+        try {
+            for (const mountedReads of [undefined, 'designCovers'] as const) {
+                const binary = createHostedWebArtifactBinary({
+                    pluginId: DESIGN_PLUGIN_ID, mountedReads,
+                    accountLifetime: { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) },
+                });
+                const mount = binary.mount();
+                try {
+                    const artifact = {
+                        id: 'my-work', isDecrypted: true, headerVersion: 1, bodyVersion: 2,
+                        access: 'owner', storageMode: 'plain', kindHint: DESIGN_WORK_ARTIFACT_KIND_V1,
+                    } as DecryptedArtifact;
+                    const picture = { artifactId: artifact.id, bodyVersion: mountedReads ? 2 : 3,
+                        frameCount: 1, aspects: [1.5], jpeg: '/9j/2Q==' };
+                    binary.captureFor(caller, { artifactId: artifact.id })?.(artifact, undefined,
+                        retainOpenedDesignCoverWrite(artifact, new Map()));
+                    if (mountedReads) {
+                        const save = binary.mountedReader().saveDesignCover;
+                        expect(save).toBeTypeOf('function');
+                        await save?.(picture);
+                    } else {
+                        await mount.handle({ kind: 'data', operation: 'artifact.designCover.save', arguments: [picture] });
+                    }
+                } finally {
+                    mount.dispose();
+                }
+            }
+            expect(uploads).toEqual([{ method: 'POST', authorized: true }, { method: 'POST', authorized: true }]);
+        } finally {
             await page.dispose();
         }
     });

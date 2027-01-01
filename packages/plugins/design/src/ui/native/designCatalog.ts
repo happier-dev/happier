@@ -30,6 +30,7 @@ export type DesignCatalogRow = Readonly<{
   personalLibrary?: true;
   publicAudience?: 'none' | 'retained' | 'unknown';
   hasBinaryBody?: true;
+  bodyVersion?: number;
   seq?: number;
   updatedAt: number;
 }>;
@@ -76,6 +77,7 @@ export function readDesignCatalogPage(
     const teamId = owner?.kind === 'team' ? owner.teamId : null;
     const seq = ArtifactDocumentV1Schema.shape.seq.safeParse(item.seq);
     const binary = ArtifactDocumentV1Schema.shape.hasBinaryBody.safeParse(item.hasBinaryBody);
+    const version = ArtifactDocumentV1Schema.shape.revision.shape.bodyVersion.safeParse(item.bodyVersion);
     const team = ArtifactDocumentV1Schema.shape.sharedWithTeamScope.safeParse(item.sharedWithTeamScope);
     const teamShared = team.success && team.data !== undefined;
     // Absent for somebody who can only view it, and when the list couldn't open its details.
@@ -100,6 +102,7 @@ export function readDesignCatalogPage(
         ? { personalLibrary: true as const }
         : {}),
       ...(seq.success ? { seq: seq.data } : {}),
+      ...(version.success ? { bodyVersion: version.data } : {}),
       ...(binary.success && binary.data ? { hasBinaryBody: true as const } : {}),
       updatedAt: typeof item.updatedAt === 'number' ? item.updatedAt : 0,
     });
@@ -227,6 +230,7 @@ export type DesignWorkCoverMedia = Readonly<{
   fontFaces: readonly DesignPackageFontFaceV1[];
 }>;
 export type DesignWorkCover = Readonly<{
+  picture?: Readonly<{ jpeg: string; aspects: readonly number[] }>;
   frameCount: number;
   frames: readonly DesignCoverFrame[];
   modes: readonly DesignTokenModeV1[];

@@ -964,7 +964,7 @@ export function DesignHomePage({
     [inOpenFolder, ownerFilter, searched],
   );
   const visibleRows = useMemo(() => scopedRows.filter((row) => inDesignCatalogScope(row, scope)), [scope, scopedRows]);
-  const covers = useDesignCovers(hostApi, rows);
+  const covers = useDesignCovers(hostApi, rows, true);
   const coverPresenter = useOptionalArtifactCoverPresenter();
   const usesNativeCovers = coverPresenter !== undefined;
   const { active: coverListActive } = usePluginSurfaceActivity();

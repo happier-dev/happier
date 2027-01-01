@@ -8,6 +8,7 @@ import { resolveChromiumExecutable } from '@/dev/testkit/render/measureWebLayout
 import { createDesignPackageAssetV1 } from '../../../../../../packages/plugins/design/src/artifacts/designPackageV1';
 import type { DesignLayerV1 } from '../../../../../../packages/plugins/design/src/artifacts/designMarkup';
 import { compileDesignRenderSvg } from '../../../../../../packages/plugins/design/src/render/compileDesignRenderDocument';
+import { compileDesignCoverPicture } from '../../../../../../packages/plugins/design/src/ui/native/compileDesignWorkCover';
 import { ARTIFACT_COVER_PAGE } from './artifactCoverPage';
 
 const viewport = { width: 300, height: 140 };
@@ -96,6 +97,55 @@ it('paints the authorized embedded image and the requested web font in actual co
         expect(withFont?.png).not.toBe(fallback?.png);
         expect(failures).toEqual([]);
         expect(external).toEqual([]);
+    } finally {
+        await browser.close();
+    }
+});
+
+it('crops both sides of an embedded JPEG strip in the network-closed native cover compositor', async () => {
+    const browser = await chromium.launch({ executablePath: resolveChromiumExecutable() });
+    try {
+        const page = await browser.newPage();
+        await page.setContent(buildArtifactHtmlDocumentV1(artifactHtmlBundleFromBodyV1(ARTIFACT_COVER_PAGE), {
+            requestedCapabilities: { network: 'none' },
+        }));
+        const jpeg = await page.evaluate(() => {
+            const canvas = document.createElement('canvas');
+            canvas.width = 120;
+            canvas.height = 40;
+            const context = canvas.getContext('2d')!;
+            context.fillStyle = '#ff0000';
+            context.fillRect(0, 0, 40, 40);
+            context.fillStyle = '#0000ff';
+            context.fillRect(40, 0, 80, 40);
+            return canvas.toDataURL('image/jpeg', 0.8).split(',')[1]!;
+        });
+        const frames = compileDesignCoverPicture({ jpeg, aspects: [1, 2] });
+        const colors = await page.evaluate(async ({ frames, size }) => {
+            const png = await new Promise<string | null>(resolve => {
+                Object.assign(window, { ReactNativeWebView: {
+                    postMessage: (value: string) => resolve(JSON.parse(value).png),
+                } });
+                window.dispatchEvent(new MessageEvent('message', {
+                    data: JSON.stringify({ id: 1, frames, ...size, backgroundColor: '#171717' }),
+                }));
+            });
+            if (!png) return null;
+            const image = new Image();
+            image.src = 'data:image/png;base64,' + png;
+            await image.decode();
+            const canvas = document.createElement('canvas');
+            canvas.width = size.width;
+            canvas.height = size.height;
+            const context = canvas.getContext('2d')!;
+            context.drawImage(image, 0, 0);
+            const rgbAt = (x: number) => Array.from(context.getImageData(x, size.height / 2, 1, 1).data.slice(0, 3));
+            return [rgbAt(80), rgbAt(270)];
+        }, { frames, size: pageSize });
+        expect(colors?.[0]?.[0]).toBeGreaterThan(240);
+        expect(colors?.[0]?.[2]).toBeLessThan(15);
+        expect(colors?.[1]?.[0]).toBeLessThan(15);
+        expect(colors?.[1]?.[2]).toBeGreaterThan(240);
     } finally {
         await browser.close();
     }

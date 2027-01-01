@@ -1,3 +1,4 @@
+import { readBoundDesignCoverV1, type DesignCoverAddressV1, type DesignCoverPictureV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { PluginHostedWebBridgeEnvelopeV1Schema as canonicalPluginHostedWebBridgeEnvelopeV1Schema } from '@happier-dev/protocol/plugins/ui/hostedWebBridge';
 import { PLUGIN_HOSTED_WEB_MOUNTED_RENDER_KIND_V1 } from '@happier-dev/protocol/plugins/ui/mountedRenderBridgeKindV1';
 import { buildArtifactHtmlDocumentV1 as canonicalBuildArtifactHtmlDocumentV1 } from '@happier-dev/protocol/artifacts/artifactHtmlDocumentV1';
@@ -60,6 +61,8 @@ type ArtifactBinaryTransport = Readonly<{
     request(operation: PluginHostedWebArtifactBinaryOperationV1, options?: TransferOptions): Promise<PluginHostedWebAccountDataBridgeResponseV1>;
 }>;
 export type HostedWebArtifactBinaryClient = Readonly<{
+    readDesignCover?(address: DesignCoverAddressV1, options?: TransferOptions): Promise<DesignCoverPictureV1 | null>;
+    saveDesignCover?(picture: DesignCoverPictureV1, options?: TransferOptions): Promise<void>;
     read(input: ReadArtifactBinary, options?: TransferOptions): Promise<Uint8Array>;
     releaseRead(input: ReadArtifactBinary): Promise<void>;
     withStagedUpload<T>(input: StageArtifactBinary, save: (uploadHandle: string) => Promise<T>, options?: TransferOptions): Promise<T>;
@@ -82,6 +85,13 @@ export function createHostedWebArtifactBinaryClient(
         await request({ kind: 'data', operation: 'artifact.blob.release', arguments: [input] });
     };
     return Object.freeze<HostedWebArtifactBinaryClient>({
+        async readDesignCover(address, options) {
+            const answer = await request({ kind: 'data', operation: 'artifact.designCover.read', arguments: [address] }, options);
+            return answer ? readBoundDesignCoverV1(JSON.parse(answer), address) : null;
+        },
+        async saveDesignCover(picture, options) {
+            await request({ kind: 'data', operation: 'artifact.designCover.save', arguments: [picture] }, options);
+        },
         async read(input, options) {
             try {
                 return decodeBase64(await request({ kind: 'data', operation: 'artifact.blob.read', arguments: [input] }, options));

@@ -1,3 +1,4 @@
+import { DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { ANALYTICS_VIEW_ARTIFACT_KIND_V1, readDesignPreviewFrozenV1, readDesignPreviewPhotoDeliveryV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { createActionExecuteFailureError, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readAccountResourceSealRecipient } from '@/sync/api/account/readAccountResourceSealRecipient';
@@ -621,7 +622,7 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
                     }
                     if ((capture || opened) && isAddressedArtifactReadAllowedV1(document)) {
                         const read = account.retainArtifactBinaryRead(artifact);
-                        capture?.(artifact, read);
+                        capture?.(artifact, read, artifact.kindHint === DESIGN_WORK_ARTIFACT_KIND_V1 ? account.retainDesignCoverWrite(artifact) : undefined);
                         if (opened && read) opened(document.artifactId, await account.readCapturedArtifactBinary(read, signal),
                             readArtifactBodyEditionFactsV1(artifact.provenance));
                     }
@@ -655,7 +656,7 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
                     const items = page.items.map(item => {
                         const header = projectArtifactListItemV1(item.availability && item.kindHint
                             ? { ...item, header: { kind: item.kindHint } } : item,
-                        { includeReturned: args.returned !== undefined });
+                        { includeReturned: args.returned !== undefined, includeBodyVersion: item.kindHint === DESIGN_WORK_ARTIFACT_KIND_V1 ? true : undefined });
                         return teamBucket && item.kindHint !== undefined ? { ...header, kindHint: item.kindHint } : header;
                     });
                     return { items, ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),

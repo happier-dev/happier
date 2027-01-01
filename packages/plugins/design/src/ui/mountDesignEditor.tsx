@@ -37,7 +37,8 @@ import { listDesignArtifacts, readDesignSystemDocument, readListedDesignSystem, 
 import { designLibraryPreviews } from './editor/designLibraryPreviews.js';
 import { fileDesignArtifact } from './designArtifactFolder.js';
 import { DesignStoreUpdate, type DesignStoreUpdatePresentation } from './DesignStoreUpdate.js';
-import { readDesignCatalogPage, type DesignCatalogRow } from './native/designCatalog.js';
+import { afterDesignCoverPaint, makeDesignCoverJpeg } from './native/compileDesignWorkCover.js';
+import { designWorkCover, readDesignCatalogPage, type DesignCatalogRow } from './native/designCatalog.js';
 import { describeDesignLibraryAudience, type DesignLibraryContents, type DesignLibraryDestination, type DesignLibraryDestinationPage, type DesignLibraryInsertItem, type DesignLibraryProjectSetup, type DesignLibrarySaveRequest } from './editor/DesignLibrary.js';
 import {
   designLibrarySystemIds, projectDesignLibraryPlacements, type DesignLibraryPlacement, type DesignLibrarySnapshot,
@@ -209,7 +210,7 @@ export type DesignRepoBuildEditorSource = Readonly<{
 
 export type DesignEditorMountInput = Readonly<{
   accountEncryptionMode?: 'plain' | 'e2ee';
-  binary?: Pick<HostedWebArtifactBinaryClient, 'withStagedUpload'> & Partial<Pick<HostedWebArtifactBinaryClient, 'read' | 'releaseRead'>>;
+  binary?: Pick<HostedWebArtifactBinaryClient, 'withStagedUpload'> & Partial<Pick<HostedWebArtifactBinaryClient, 'read' | 'releaseRead' | 'saveDesignCover'>>;
   element: HTMLElement;
   executeAction: ExecuteAction;
   initialDiscussions?: ReturnType<typeof readDesignCanvasDiscussions>;
@@ -451,6 +452,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   const options = { signal: input.signal };
   const hostClipboard = input.hostApi?.writeClipboard?.bind(input.hostApi);
   const copyText = hostClipboard ? (text: string) => hostClipboard(text, options) : copyDesignText;
+  let coverRevision: number | undefined;
   let committed: DesignWorkV1 | undefined = input.opened.work;
   let work = input.opened.work;
   const fillDraft = createDesignFillDraft(() => work.parameters);
@@ -2232,6 +2234,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     }
     if (repo) return adoptRepoMutation(result, repo, keepReopen);
     const revision = readRevision(result);
+    if (revision.bodyVersion > artifactBasis().revision.bodyVersion) coverRevision = revision.bodyVersion;
     adoptArtifactRevision(revision);
     if (root && !input.signal.aborted) await input.onSavedRevision?.(revision);
     if (refresh ?? what) await reopen(typeof refresh === 'object' ? refresh : undefined, revision);
@@ -3497,6 +3500,28 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     return designWorkWithEffectiveTokens(designWorkWithEffectiveViewports(snapshot, breakpointProjection), repoTokenModes);
   }
 
+  function scheduleSavedCover() {
+    const save = input.binary?.saveDesignCover;
+    if (!save || !artifact || !editable() || coverRevision === undefined || work !== committed) return;
+    if (artifact.revision.bodyVersion < coverRevision) return;
+    const bodyVersion = coverRevision;
+    coverRevision = undefined;
+    if (artifact.revision.bodyVersion !== bodyVersion) return;
+    const artifactId = artifact.ref.artifactId;
+    const savedWork = work;
+    const savedMedia = media;
+    const document = input.element.ownerDocument;
+    afterDesignCoverPaint(document, input.signal, () => {
+      if (stopped() || artifact?.revision.bodyVersion !== bodyVersion || committed !== savedWork || work !== savedWork) return;
+      const cover = designWorkCover(savedWork);
+      void makeDesignCoverJpeg(document, cover, savedMedia, input.signal).then(async picture => {
+        if (picture && !stopped() && artifact?.revision.bodyVersion === bodyVersion && committed === savedWork && work === savedWork) {
+          await save({ ...picture, artifactId, bodyVersion, frameCount: cover.frameCount }, options);
+        }
+      }).catch(() => undefined);
+    });
+  }
+
   function render() {
     // An optimistic edit may still be refused. Snapshot-only changes retire orphaned keys.
     if (!writes && work === committed) fillDraft.reconcile(work.parameters);
@@ -3555,6 +3580,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     const photos = photosOpen ? readDesignReviewAlbum(displayWork) : undefined;
     if (!photos) photosOpen = false;
     if (photos) {
+      scheduleSavedCover();
       const editAlbum = editable();
       const shareWork = editAlbum ? shareChoices.find(({ id }) => id === 'work') : undefined;
       root?.render(<DesignDiscussionDemand.Provider value={currentDiscussionDemand(editAlbum)}>
@@ -3832,6 +3858,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         </DesignStoreUpdate>
       : editor();
     root?.render(<DesignPresenceSource.Provider value={presence}>{body}</DesignPresenceSource.Provider>);
+    scheduleSavedCover();
   }
 
   function readRevision(result: unknown) {
@@ -4097,6 +4124,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     const next = setDesignWorkViewports(snapshot, viewports, revision.bodyVersion);
     layerHistory.invalidate(entry => historyLost(entry, snapshot, next));
     committed = next;
+    coverRevision = revision.bodyVersion;
     adoptArtifactRevision(revision);
     await input.onSavedRevision?.(revision);
   }

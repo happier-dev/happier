@@ -45,6 +45,7 @@ import { designExecute } from './designNativeActions.js';
 import { DESIGN_FRAME_PAPER, type DesignFontFace } from '../../render/renderDesignFrame.js';
 import { DesignFramePreview } from '../designPanelCard.js';
 import { say } from '../designText.js';
+import { afterDesignCoverPaint, designCoverFrameHeight, designCoverSlices, makeDesignCoverJpeg } from './compileDesignWorkCover.js';
 
 export type DesignSystemFace = Readonly<{
   modes: readonly DesignTokenModeV1[];
@@ -151,7 +152,21 @@ async function readCover(
   live: boolean,
   binary: DesignArtifactBinary | undefined,
   signal: AbortSignal,
+  scheduleBackfill: ((draw: () => Promise<void>) => void) | undefined,
 ): Promise<DesignCover | undefined> {
+  if (live && row.kind === 'work' && row.bodyVersion !== undefined && binary?.readDesignCover) {
+    try {
+      const picture = await binary.readDesignCover({ artifactId: row.id, bodyVersion: row.bodyVersion }, { signal });
+      if (picture) {
+        const image = document.createElement('img');
+        image.src = `data:image/jpeg;base64,${picture.jpeg}`;
+        await image.decode();
+        signal.throwIfAborted();
+        return { kind: 'work', cover: { frames: picture.aspects.map((aspect, index) => ({ id: String(index), aspect, blocks: [] })),
+          modes: [], frameCount: picture.frameCount, picture } };
+      }
+    } catch { if (signal.aborted) return undefined; }
+  }
   let answered = false;
   const read: typeof execute = async (...call) => {
     const answer = await execute(...call);
@@ -178,18 +193,26 @@ async function readCover(
       );
       if (!matchesCoverVersion(row, artifact)) return undefined;
       const cover = designWorkCover(work);
+      const save = binary?.saveDesignCover;
+      if (scheduleBackfill && live && save && row.writable && artifact.access && artifact.access !== 'view') {
+        scheduleBackfill(async () => {
+          const picture = await makeDesignCoverJpeg(document, cover, media, signal);
+          if (picture && !signal.aborted) await save({ ...picture, artifactId: row.id, bodyVersion: artifact.revision.bodyVersion,
+            frameCount: cover.frameCount }, { signal });
+        });
+      }
       const paint = media && coverMedia(work, cover.frames, media);
       return { kind: 'work', cover: paint ? { ...cover, media: paint } : cover };
     }
-    const document = await readDesignSystemDocument(
+    const system = await readDesignSystemDocument(
       read,
       carrier,
       row.id,
       {},
       { signal },
     );
-    if (!matchesCoverVersion(row, document)) return undefined;
-    return { kind: 'system', face: designSystemFace(document.system) };
+    if (!matchesCoverVersion(row, system)) return undefined;
+    return { kind: 'system', face: designSystemFace(system.system) };
   } catch {
     // A record that was read but cannot be drawn here stays quiet; one that could not be read may be, the next time.
     return answered ? { kind: 'none' } : undefined;
@@ -222,7 +245,8 @@ type PhoneWorkCover = Readonly<{
 }>;
 type PhoneWorkRow = Pick<DesignCatalogRow, 'id' | 'seq' | 'updatedAt'>;
 
-function createDesignCovers(execute: ReturnType<typeof designExecute>, live: boolean, binary: DesignArtifactBinary | undefined) {
+function createDesignCovers(execute: ReturnType<typeof designExecute>, live: boolean, binary: DesignArtifactBinary | undefined,
+  backfill: boolean) {
   const read = new Map<string, DesignCover>();
   const inFlight = new Map<string, AbortController>();
   const phoneWork = new Map<string, {
@@ -238,6 +262,17 @@ function createDesignCovers(execute: ReturnType<typeof designExecute>, live: boo
   };
 
   return {
+    async readPhonePicture(row: PhoneWorkRow & { bodyVersion?: number }, signal: AbortSignal) {
+      if (row.bodyVersion === undefined || !binary?.readDesignCover) return null;
+      try {
+        const picture = await binary.readDesignCover({ artifactId: row.id, bodyVersion: row.bodyVersion }, { signal });
+        if (!picture || signal.aborted) return null;
+        publish(designCoverKey({ ...row, kind: 'work' }), { kind: 'work', cover: { frames: [], modes: [], frameCount: picture.frameCount } });
+        return picture;
+      } catch {
+        return null;
+      }
+    },
     preparePhoneWork(row: PhoneWorkRow) {
       const key = designCoverKey({ ...row, kind: 'work' });
       const existing = phoneWork.get(key);
@@ -275,12 +310,22 @@ function createDesignCovers(execute: ReturnType<typeof designExecute>, live: boo
       if (read.has(key) || inFlight.has(key) || phoneWork.has(key)) return;
       const controller = new AbortController();
       inFlight.set(key, controller);
-      void readCover(execute, row, live, live ? binary : undefined, controller.signal).then(cover => {
+      let scheduled = false;
+      const complete = () => {
+        if (inFlight.get(key) === controller) inFlight.delete(key);
+      };
+      const scheduleBackfill = backfill ? (draw: () => Promise<void>) => {
+        scheduled = true;
+        afterDesignCoverPaint(document, controller.signal, () => {
+          void draw().catch(() => undefined).finally(complete);
+        });
+      } : undefined;
+      void readCover(execute, row, live, live ? binary : undefined, controller.signal, scheduleBackfill).then(cover => {
         if (controller.signal.aborted) {
           if (cover?.kind === 'work') cover.cover.media?.release();
           return;
         }
-        inFlight.delete(key);
+        if (!scheduled) complete();
         if (cover) publish(key, cover);
       });
     },
@@ -306,10 +351,11 @@ function createDesignCovers(execute: ReturnType<typeof designExecute>, live: boo
 }
 
 /** The covers of the listed records, read once each as their cards come into view; superseded in-flight reads abort. */
-export function useDesignCovers(hostApi: PluginUiHostApi, rows: readonly DesignCatalogRow[]): DesignCovers {
+export function useDesignCovers(hostApi: PluginUiHostApi, rows: readonly DesignCatalogRow[], backfill = false): DesignCovers {
   const live = drawsLive(useSurfaceContext().platform);
   const binary = usePluginUiDataClientOrNull()?.artifactBinary;
-  const covers = useMemo(() => createDesignCovers(designExecute(hostApi), live, binary), [hostApi, live, binary]);
+  const covers = useMemo(() => createDesignCovers(designExecute(hostApi), live, binary, backfill),
+    [hostApi, live, binary, backfill]);
   useEffect(() => { covers.keep(new Set(rows.map(designCoverKey))); }, [covers, rows]);
   useEffect(() => () => covers.keep(new Set()), [covers]);
   return covers;
@@ -464,8 +510,10 @@ export function DesignWorkCoverView(
   const frames = props.cover.frames;
   // Every frame shares one height, as tall as the box allows (78%) unless the row of frames must narrow to fit (86%).
   const total = frames.reduce((sum, frame) => sum + frame.aspect, 0) || 1;
-  const scale = Math.min((0.78 * 100) / props.aspect, (mini ? 92 : 86) / total);
+  const scale = 100 * designCoverFrameHeight(props.aspect, total, mini);
   const unit = mini ? 0.35 : 1;
+  const picture = drawsLive(platform) ? props.cover.picture : undefined;
+  const slices = picture ? designCoverSlices(picture) : undefined;
   return (
     <Row
       align="center"
@@ -478,47 +526,57 @@ export function DesignWorkCoverView(
         ...(mini ? { columnGap: 2 } : {}),
       }}
     >
-      {frames.map((frame) => (
-        <Stack
-          key={frame.id}
-          testID={`${props.testID}.frame`}
-          gap={mini ? 'none' : 'xsmall'}
-          style={{
-            width: `${scale * frame.aspect}%`,
-            aspectRatio: frame.aspect,
-            overflow: 'hidden',
-            backgroundColor: work ? DESIGN_FRAME_PAPER : paint.bg,
-            borderRadius: mini ? 2 : 4,
-            borderWidth: 1,
-            borderColor: theme.colors.border,
-            ...(work ? {} : { padding: mini ? 2 : 8, rowGap: mini ? 1 : 4 }),
-          }}
-        >
-          {work ? (
-            <LiveCoverFrame work={work} frameId={frame.id} media={props.cover.media} />
-          ) : frame.blocks.map((block, index) => (
-            <Stack
-              key={index}
-              style={{
-                width: `${Math.round(block.span * 100)}%`,
-                height: Math.max(
-                  1,
-                  Math.round(BLOCK_HEIGHT[block.kind] * unit),
-                ),
-                borderRadius: block.kind === 'action' ? 999 : 1,
-                backgroundColor:
-                  block.kind === 'heading'
-                    ? paint.ink
-                    : block.kind === 'text'
-                      ? paint.ink3
-                      : block.kind === 'action'
-                        ? paint.acc
-                        : paint.line,
-              }}
-            />
-          ))}
-        </Stack>
-      ))}
+      {frames.map((frame, index) => {
+        const slice = slices?.[index];
+        return (
+          <Stack
+            key={frame.id}
+            testID={`${props.testID}.frame`}
+            gap={mini ? 'none' : 'xsmall'}
+            style={{
+              width: `${scale * frame.aspect}%`,
+              aspectRatio: frame.aspect,
+              overflow: 'hidden',
+              backgroundColor: work || slice ? DESIGN_FRAME_PAPER : paint.bg,
+              borderRadius: mini ? 2 : 4,
+              borderWidth: 1,
+              borderColor: theme.colors.border,
+              ...(work || slice ? {} : { padding: mini ? 2 : 8, rowGap: mini ? 1 : 4 }),
+            }}
+          >
+            {slice && picture ? (
+              <div style={{ position: 'relative', height: '100%', overflow: 'hidden' }}>
+                <img alt="" aria-hidden src={`data:image/jpeg;base64,${picture.jpeg}`} style={{
+                  position: 'absolute', maxWidth: 'none', height: '100%', width: `${100 * slice.total / slice.aspect}%`,
+                  left: `${-100 * slice.offset / slice.aspect}%`, pointerEvents: 'none',
+                }} />
+              </div>
+            ) : work ? (
+              <LiveCoverFrame work={work} frameId={frame.id} media={props.cover.media} />
+            ) : frame.blocks.map((block, index) => (
+              <Stack
+                key={index}
+                style={{
+                  width: `${Math.round(block.span * 100)}%`,
+                  height: Math.max(
+                    1,
+                    Math.round(BLOCK_HEIGHT[block.kind] * unit),
+                  ),
+                  borderRadius: block.kind === 'action' ? 999 : 1,
+                  backgroundColor:
+                    block.kind === 'heading'
+                      ? paint.ink
+                      : block.kind === 'text'
+                        ? paint.ink3
+                        : block.kind === 'action'
+                          ? paint.acc
+                          : paint.line,
+                }}
+              />
+            ))}
+          </Stack>
+        );
+      })}
     </Row>
   );
 }

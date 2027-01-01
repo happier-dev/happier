@@ -58,7 +58,8 @@ import { ArtifactRevisionHeadersResponseV1Schema, ArtifactRevisionListResponseV1
     STORAGE_INVENTORY_PAGE_ACCEPT_V1, StorageInventoryContinuationV1Schema, StorageInventoryHttpRefusalSchemasV1,
     StorageInventoryV1Schema, StorageInventoryKindV1Schema } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { ArtifactStoredSizeBytesV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
-import { ArtifactBlobReadResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
+import { readArtifactDesignCover } from '@/app/artifacts/artifactDesignCoverService';
+import { ArtifactBlobReadResponseV1Schema, DesignCoverBodyVersionV1Schema, DesignCoverReadResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { ArtifactAccountEncryptionMigrationInventoryV1Schema } from '@happier-dev/protocol/artifacts/artifactAccountEncryptionMigrationV1';
 import { registerArtifactSharedFolderRoutes } from './registerArtifactSharedFolderRoutes';
 import { readSessionAccessAuthenticationFromRequest } from '@/app/session/access/sessionAccessAuthentication';
@@ -288,6 +289,17 @@ export function artifactsRoutes(app: Fastify) {
             afterId: request.query.afterId, limit: request.query.limit ?? DEFAULT_ARTIFACT_LIST_LIMIT,
             ...(request.query.released ? { released: true as const } : {}) }));
         return inventory ? reply.send(inventory) : reply.code(503).send({ error: 'artifact_content_unavailable' });
+    });
+    app.get('/v1/artifacts/:id/cover/:bodyVersion', {
+        preHandler: app.authenticate,
+        config: { rateLimit: resolveApiHotEndpointRateLimit(process.env, 'artifacts') },
+        schema: { params: z.object({ id: z.string(), bodyVersion: z.pipe(z.coerce.number(), DesignCoverBodyVersionV1Schema) }),
+            response: { 200: DesignCoverReadResponseV1Schema, 404: z.object({ error: z.literal('Artifact not found') }) } },
+    }, async (request, reply) => {
+        reply.header('Cache-Control', 'private, no-store');
+        const cover = await readArtifactDesignCover({ actorAccountId: request.userId, artifactId: request.params.id,
+            bodyVersion: request.params.bodyVersion, authentication: readSessionAccessAuthenticationFromRequest(request) });
+        return cover ? reply.send(cover) : reply.code(404).send({ error: 'Artifact not found' });
     });
     app.get('/v1/artifacts/:id/blobs/:blobId', {
         preHandler: app.authenticate,

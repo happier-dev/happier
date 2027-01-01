@@ -17,6 +17,7 @@ import { createArtifact } from '@/app/artifacts/artifactWriteService';
 import { openArtifactBlobBytes } from '@/app/artifacts/artifactBlobService';
 import { openDiscussionAttachmentBytes } from '@/app/discussions/attachmentService';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { uploadDesignCoverFixture } from '@/testkit/designCoverHttp';
 import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
 import { createAttachmentApp } from '../discussions/discussionAttachments.testkit';
 import { artifactsRoutes } from './artifactsRoutes';
@@ -76,6 +77,102 @@ describe('staged binary HTTP finalization (SQLite, local private storage)', () =
         });
     }, 120_000);
     afterAll(async () => { await harness?.close(); });
+
+    it('serves a current Design cover to a signed-in reader and releases it as soon as the head moves', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const reader = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const artifactId = randomUUID();
+        const header = encodePlainArtifactStoredContent({ kind: 'design_work.v1', title: 'Design' });
+        const body = encodePlainArtifactStoredContent({ body: 'first version' });
+        expect(await createArtifact({ artifactId, actorUserId: owner.id, header: decodeBase64(header),
+            body: decodeBase64(body), dataEncryptionKey: decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER),
+        })).toMatchObject({ ok: true });
+        await db.artifactGrant.create({ data: { artifactId, principalKind: 'account', accountId: reader.id,
+            accessLevel: 'view', createdByAccountId: owner.id } });
+        let actor = owner.id;
+        const { app, restoreEnvironment } = createAttachmentApp(() => actor);
+        artifactsRoutes(app);
+        const get = (version: number) => app.inject({ url: `/v1/artifacts/${artifactId}/cover/${version}` });
+        const upload = (bodyVersion = 1) => uploadDesignCoverFixture(app, { artifactId, bodyVersion });
+        const usage = async () => {
+            const response = await app.inject({ url: '/v1/artifacts/storage/usage' });
+            expect(response.statusCode, response.body).toBe(200);
+            return response.json<{ usedBytes: number }>().usedBytes;
+        };
+        try {
+            expect((await get(1)).statusCode).toBe(404);
+            const before = await db.artifact.findUniqueOrThrow({ where: { id: artifactId },
+                select: { updatedAt: true, seq: true, bodyVersion: true } });
+            const usageBefore = await usage();
+            const { response: saved, bytes: picture, blobId } = await upload();
+            expect(saved.statusCode, saved.body).toBe(200);
+            expect(saved.json()).toEqual({ status: 'saved' });
+            expect((await upload()).response.json()).toEqual({ status: 'not_needed' });
+            const stored = await db.artifactBlob.findUniqueOrThrow({ where: { id: blobId } });
+            expect(await usage()).toBe(usageBefore + Number(stored.storedSizeBytes));
+            expect(await db.artifact.findUnique({ where: { id: artifactId },
+                select: { updatedAt: true, seq: true, bodyVersion: true } })).toEqual(before);
+            actor = reader.id;
+            expect((await get(1)).json()).toMatchObject({ content: { t: 'plain', v: picture.toString('base64') } });
+            expect((await app.inject({ url: `/v1/artifacts/${artifactId}/blobs/${blobId}` })).statusCode).toBe(404);
+            await db.artifactGrant.deleteMany({ where: { artifactId, accountId: reader.id } });
+            expect((await get(1)).statusCode).toBe(404);
+            actor = owner.id;
+            const update = await app.inject({ method: 'POST', url: `/v1/artifacts/${artifactId}`,
+                payload: { body: encodePlainArtifactStoredContent({ body: 'next version' }), expectedBodyVersion: 1 } });
+            expect(update.statusCode, update.body).toBe(200);
+            expect((await get(1)).statusCode).toBe(404);
+            expect((await get(2)).statusCode).toBe(404);
+            expect((await upload()).response.json()).toEqual({ status: 'not_needed' });
+            expect(await db.artifactBlob.findUnique({ where: { id: blobId } })).toBeNull();
+            await expect(openArtifactBlobBytes(owner.id, stored)).rejects.toThrow();
+
+            const next = await upload(2);
+            expect(next.response.json()).toEqual({ status: 'saved' });
+            const nextStored = await db.artifactBlob.findUniqueOrThrow({ where: { id: next.blobId } });
+            const removed = await app.inject({ method: 'DELETE', url: `/v1/artifacts/${artifactId}` });
+            expect(removed.statusCode, removed.body).toBe(200);
+            expect((await get(2)).statusCode).toBe(404);
+            expect(await usage()).toBe(0);
+            expect(await db.artifactBlob.findUnique({ where: { id: next.blobId } })).toBeNull();
+            await expect(openArtifactBlobBytes(owner.id, nextStored)).rejects.toThrow();
+        } finally {
+            await app.close();
+            restoreEnvironment();
+        }
+    }, 60_000);
+
+    it('serves a Team Design cover through membership and withdraws it when the member leaves', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const reader = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const team = await db.team.create({ data: { name: 'Design cover Team' } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: owner.id, role: 'owner' } });
+        const membership = await db.teamMembership.create({ data: { teamId: team.id, accountId: reader.id, role: 'member' } });
+        const artifactId = randomUUID();
+        const stored = (content: unknown) => decodeBase64(encodePlainArtifactStoredContent(content));
+        expect(await createArtifact({ artifactId, actorUserId: owner.id, owner: { kind: 'team', teamId: team.id },
+            header: stored({ kind: 'design_work.v1', title: 'Team Work' }), body: stored({ body: 'first version' }),
+            dataEncryptionKey: decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER),
+        })).toMatchObject({ ok: true });
+        let actor = owner.id;
+        const { app, restoreEnvironment } = createAttachmentApp(() => actor);
+        artifactsRoutes(app);
+        try {
+            const cover = await uploadDesignCoverFixture(app, { artifactId });
+            expect(cover.response.statusCode, cover.response.body).toBe(200);
+            expect(cover.response.json()).toEqual({ status: 'saved' });
+            actor = reader.id;
+            const read = () => app.inject({ url: `/v1/artifacts/${artifactId}/cover/1` });
+            const available = await read();
+            expect(available.statusCode, available.body).toBe(200);
+            expect(available.json().content).toEqual({ t: 'plain', v: cover.bytes.toString('base64') });
+            await db.teamMembership.delete({ where: { id: membership.id } });
+            expect((await read()).statusCode).toBe(404);
+        } finally {
+            await app.close();
+            restoreEnvironment();
+        }
+    }, 60_000);
 
     it('returns the committed artifact when scratch cleanup fails', async () => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });

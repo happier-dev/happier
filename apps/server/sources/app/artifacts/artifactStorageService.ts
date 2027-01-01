@@ -588,6 +588,7 @@ type ExistingArtifactBudgetProjection = Readonly<{
     currentBodyBytes?: number;
     currentProvenanceBytes?: number;
     displacedRevision?: ArtifactRevisionTime;
+    currentCoverBodyVersion?: number;
     pinnedBodyVersions?: readonly number[];
     revisionBytesDelta?: number;
     currentBlobId?: string | null;
@@ -621,8 +622,8 @@ export async function checkArtifactAccountStorageMigrationBudgetInTx(
     return checkProjectedArtifactAccountLimitInTx(tx, owner, budget, input.billedBytesDelta);
 }
 
-/** A new Build charges its manifest and only its newly stored pictures. */
-export async function checkArtifactDesignBuildAppendBudgetInTx(tx: Tx, input: Readonly<{
+/** Charge newly stored bytes to the existing Artifact and owner budgets. */
+export async function checkArtifactAdditionalStorageBudgetInTx(tx: Tx, input: Readonly<{
     owner: ArtifactOwnerV1; artifactId: string; kind: string | null; additionalStoredBytes: number;
 }>): Promise<ArtifactQuotaExceeded | null> {
     const budget = await readArtifactBudgetInTx(tx, input.owner, await readHomeEffectiveEnv({ tx }));
@@ -694,7 +695,7 @@ export async function projectArtifactStorageWriteInTx(
     const retainHead = input.displacedRevision && !revisionEvictions?.has(input.displacedRevision.bodyVersion);
     const revisionBytesDelta = retainedRevisionBytes - currentRevisionBytes
         + (retainHead ? (input.currentBodyBytes ?? 0) + (input.currentProvenanceBytes ?? 0) : 0) + (input.revisionBytesDelta ?? 0);
-    const blobs = await tx.artifactBlob.findMany({ where: { artifactId: input.artifactId }, select: { id: true, storedSizeBytes: true } });
+    const blobs = await tx.artifactBlob.findMany({ where: { artifactId: input.artifactId }, select: { id: true, storedSizeBytes: true, coverBodyVersion: true } });
     if (retainHead && input.currentBlobId) retainedIds.add(input.currentBlobId);
     const nextBlobId = input.nextBlobId === undefined ? input.currentBlobId : input.nextBlobId;
     if (nextBlobId) retainedIds.add(nextBlobId);
@@ -703,7 +704,7 @@ export async function projectArtifactStorageWriteInTx(
     for (const blob of blobs) {
         const size = storageSize(blob.storedSizeBytes);
         currentBlobBytesRaw += size;
-        if (retainedIds.has(blob.id)) retainedBlobBytes += size;
+        if (retainedIds.has(blob.id) || blob.coverBodyVersion === input.currentCoverBodyVersion) retainedBlobBytes += size;
     }
     const currentBlobBytes = storageSize(currentBlobBytesRaw);
     const projectedBlobBytes = storageSize(retainedBlobBytes

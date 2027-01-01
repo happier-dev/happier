@@ -1,3 +1,4 @@
+import type { DesignCoverAddressV1, DesignCoverPictureV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import type { PluginUiSurfaceBindingV1 } from '@happier-dev/protocol/plugins/ui';
 import { DESIGN_HOME_ID, DESIGN_PAGE_ID, DESIGN_PLUGIN_ID } from '@happier-dev/plugins-design/action-ids';
 import { retireNativeAccountCovers } from '@/sync/runtime/files/nativeCacheFileSink';
@@ -11,7 +12,7 @@ import { PluginError } from '@happier-dev/plugin-sdk';
 import type { HostedWebArtifactBinaryClient, PluginUiPlatform } from '@happier-dev/plugin-sdk/ui';
 
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
-import type { ArtifactBinaryReadContinuation } from '@/sync/engine/artifacts/syncArtifacts';
+import type { ArtifactBinaryReadContinuation, DesignCoverWriteContinuation } from '@/sync/engine/artifacts/syncArtifacts';
 import { areServerAccountScopesEqual, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { mergeAbortSignals, throwIfAborted } from '@/utils/runtime/abortSignals';
 
@@ -67,6 +68,7 @@ export function createHostedWebArtifactBinary(input: Readonly<{
         let current: WriteBasis | undefined;
         let demand = new AbortController();
         const reads = new Map<string, ArtifactBinaryReadContinuation>();
+        const coverWrites = new Map<string, DesignCoverWriteContinuation>();
         const staged = new Map<string, Readonly<{
             destination: ArtifactDestination;
             caller?: Caller;
@@ -82,6 +84,7 @@ export function createHostedWebArtifactBinary(input: Readonly<{
             demand.abort();
             current = undefined;
             reads.clear();
+            coverWrites.clear();
             for (const stage of staged.values()) stage.release();
         };
         type ReadAddress = Parameters<HostedWebArtifactBinaryClient['read']>[0];
@@ -110,8 +113,31 @@ export function createHostedWebArtifactBinary(input: Readonly<{
                 operationSignal.dispose();
             }
         };
+        const readDesignCover = async (address: DesignCoverAddressV1, signal?: AbortSignal) => {
+            assertCurrent(signal);
+            if (input.pluginId !== DESIGN_PLUGIN_ID) throw unavailable();
+            const operation = mergeAbortSignals([signal, retirement.signal]);
+            try {
+                const { readDesignCoverForAccount } = await import('@/sync/ops/actions/actionAccountContext');
+                return await readDesignCoverForAccount(input.accountLifetime.scope, address, operation.signal);
+            } finally { operation.dispose(); }
+        };
+        const saveDesignCover = async (picture: DesignCoverPictureV1, signal?: AbortSignal) => {
+            assertCurrent(signal);
+            const save = coverWrites.get(picture.artifactId);
+            if (input.pluginId !== DESIGN_PLUGIN_ID || !save) return;
+            const operation = mergeAbortSignals([signal, demand.signal, retirement.signal]);
+            try {
+                const { captureActionAccountTransport } = await import('@/sync/ops/actions/actionAccountContext');
+                const transport = await captureActionAccountTransport(input.accountLifetime.scope, operation.signal);
+                try { await save({ ...transport, signal: operation.signal }, picture); }
+                finally { transport.dispose(); }
+            } finally { operation.dispose(); }
+        };
         return {
             read,
+            readDesignCover,
+            saveDesignCover,
             releaseRead,
             readJoinedArtifact(artifactId: string, revision: RequestedArtifactRevision | undefined, signal: AbortSignal | undefined) {
                 const joined = input.joinedArtifact;
@@ -129,10 +155,14 @@ export function createHostedWebArtifactBinary(input: Readonly<{
                     demand = new AbortController();
                 }
                 const demandSignal = demand.signal;
-                return (artifact: DecryptedArtifact | null, readBinary?: ArtifactBinaryReadContinuation) => {
+                return (artifact: DecryptedArtifact | null, readBinary?: ArtifactBinaryReadContinuation, saveCover?: DesignCoverWriteContinuation) => {
                     if (demandSignal.aborted || signal?.aborted || retirement.signal.aborted || !input.accountLifetime.isCurrent()) return;
                     if (artifact === null && !exact && retireMissingCover) {
                         retireNativeAccountCovers(input.accountLifetime.scope, artifactId);
+                    }
+                    if (input.pluginId === DESIGN_PLUGIN_ID && !exact && (!input.mountedReads || input.mountedReads === 'designCovers')) {
+                        if (saveCover) coverWrites.set(artifactId, saveCover);
+                        else coverWrites.delete(artifactId);
                     }
                     if (!artifact?.isDecrypted || artifact.id !== artifactId || artifact.bodyVersion === undefined) return;
                     const revision = { headerVersion: artifact.headerVersion, bodyVersion: artifact.bodyVersion };
@@ -161,6 +191,14 @@ export function createHostedWebArtifactBinary(input: Readonly<{
                 } };
             },
             async handle(operation: PluginHostedWebArtifactBinaryOperationV1, signal?: AbortSignal) {
+                if (operation.operation === 'artifact.designCover.read') {
+                    const picture = await readDesignCover(operation.arguments[0], signal);
+                    return picture ? JSON.stringify(picture) : '';
+                }
+                if (operation.operation === 'artifact.designCover.save') {
+                    await saveDesignCover(operation.arguments[0], signal);
+                    return '';
+                }
                 if (operation.operation === 'artifact.blob.read') {
                     return encodeBase64(await read(operation.arguments[0], signal));
                 }
@@ -229,6 +267,14 @@ export function createHostedWebArtifactBinary(input: Readonly<{
         },
         mountedReader(): HostedWebArtifactBinaryClient {
             return {
+                async readDesignCover(address, options) {
+                    if (!active) throw unavailable();
+                    return active.readDesignCover(address, options?.signal);
+                },
+                async saveDesignCover(picture, options) {
+                    if (!active) throw unavailable();
+                    await active.saveDesignCover(picture, options?.signal);
+                },
                 async read(address, options) {
                     if (!active) throw unavailable();
                     return active.read(address, options?.signal);

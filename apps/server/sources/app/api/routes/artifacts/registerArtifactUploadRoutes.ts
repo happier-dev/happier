@@ -8,7 +8,8 @@ import { ARTIFACT_UPLOAD_CONTENT_TYPE_V1, ARTIFACT_UPLOAD_PATH_V1, decodeArtifac
 import { TransferSessionStore, createTransferSessionLifecycle, readFiniteTransferConfig } from '@happier-dev/transfers/node';
 import { inReadSnapshot } from '@/storage/inTx';
 import { assertPrivateStorageAvailable } from '@/storage/blob/files';
-import { resolveArtifactAccessInTx } from '@/app/artifacts/artifactAccessService';
+import { writeArtifactDesignCover } from '@/app/artifacts/artifactDesignCoverService';
+import { resolveArtifactAccessInTx, type ArtifactAccess } from '@/app/artifacts/artifactAccessService';
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from '@/app/encryption/accountEncryptionMode';
 import { createArtifactHttpMutation, readArtifactPrivateStorageHttpRefusal, updateArtifactHttpMutation } from '@/app/artifacts/artifactMutationHttpResponse';
 import { stageArtifactBlobAccountEncryptionConversion, cancelArtifactBlobAccountEncryptionConversion } from '@/app/artifacts/artifactEncryptionConversionBlobService';
@@ -29,7 +30,8 @@ class UploadRefusal extends Error {
 }
 
 async function admitDestination(accountId: string, metadata: ArtifactBlobUploadInitV1,
-    authentication: SessionAccessAuthentication): Promise<void> {
+    authentication: SessionAccessAuthentication): Promise<ArtifactAccess | undefined> {
+    let coverAccess: ArtifactAccess | undefined;
     const refusal = await inReadSnapshot(async tx => {
         if (metadata.kind === 'create') {
             const account = await tx.account.findUnique({ where: { id: accountId }, select: { encryptionMode: true } });
@@ -47,10 +49,12 @@ async function admitDestination(accountId: string, metadata: ArtifactBlobUploadI
         }
         if (access.encryptionMode === null) return { statusCode: 503, body: { error: 'artifact_content_unavailable' } };
         const matches = (access.encryptionMode === 'plain') === (metadata.t === 'plain');
+        if (metadata.kind === 'design-cover' && matches) coverAccess = access;
         return matches === (metadata.kind !== 'encryption-conversion') ? null
             : { statusCode: 400, body: { error: 'artifact_account_mode_mismatch' } };
     });
     if (refusal) throw new UploadRefusal(refusal);
+    return coverAccess;
 }
 
 /** The request itself pins the finite receiver to one API replica; no HTTP session routing state. */
@@ -107,7 +111,7 @@ export function registerArtifactUploadRoutes(app: Fastify): void {
                                 throw new UploadRefusal({ statusCode: 403, body: { error: PRESENT_USER_REQUIRED_ERROR } });
                             }
                         }
-                        await admitDestination(request.userId, metadata, authentication);
+                        const coverAccess = await admitDestination(request.userId, metadata, authentication);
                         await assertPrivateStorageAvailable();
                         const destination = metadata;
                         const session = await lifecycle.openUploadTransferSession({ target: {
@@ -118,7 +122,18 @@ export function registerArtifactUploadRoutes(app: Fastify): void {
                                     if (canceled) throw new Error('Artifact upload canceled');
                                     const content = { t: destination.t, staged: { tempPath, sizeBytes, sha256 } };
                                     let result: ArtifactUploadHttpResult;
-                                    if (destination.kind === 'encryption-conversion') {
+                                    if (destination.kind === 'design-cover') {
+                                        const cover = await writeArtifactDesignCover({ actorAccountId: request.userId, authentication,
+                                            artifactId: destination.artifactId, bodyVersion: destination.bodyVersion,
+                                            blobId: destination.blobId, content, admittedAccess: coverAccess! });
+                                        switch (cover.status) {
+                                            case 'saved':
+                                            case 'not_needed': result = { statusCode: 200, body: cover }; break;
+                                            case 'unavailable': result = { statusCode: 404, body: { error: 'Artifact not found' } }; break;
+                                            case 'mode_mismatch': result = { statusCode: 400, body: { error: 'artifact_account_mode_mismatch' } }; break;
+                                            case 'quota_exceeded': result = { statusCode: 413, body: cover.quota }; break;
+                                        }
+                                    } else if (destination.kind === 'encryption-conversion') {
                                         const stage = await stageArtifactBlobAccountEncryptionConversion({ accountId: request.userId,
                                             artifactId: destination.artifactId, blobId: destination.blobId, content });
                                         stageId = stage.uploadId;

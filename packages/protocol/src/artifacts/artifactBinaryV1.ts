@@ -162,6 +162,30 @@ export type ArtifactBlobStoredContentV1 = z.infer<typeof ArtifactBlobStoredConte
 /** Signed conversion directives identify staged bytes rather than carrying them inline. */
 export const ArtifactBlobAccountEncryptionStageV1Schema = BinaryBlobAccountEncryptionStageV1Schema;
 export type ArtifactBlobAccountEncryptionStageV1 = z.infer<typeof ArtifactBlobAccountEncryptionStageV1Schema>;
+export const DesignCoverBodyVersionV1Schema = z.number().check(z.int(), z.positive(), z.maximum(Number.MAX_SAFE_INTEGER));
+const designCoverAddress = {
+  artifactId: z.string().check(z.minLength(1)),
+  bodyVersion: DesignCoverBodyVersionV1Schema,
+};
+export const DesignCoverAddressV1Schema = lazyZodSchema(() => z.strictObject(designCoverAddress));
+export const DesignCoverPictureV1Schema = lazyZodSchema(() => z.strictObject({
+  ...designCoverAddress,
+  jpeg: z.base64().check(z.minLength(1)),
+  aspects: z.array(z.number().check(z.positive())).check(z.minLength(1)),
+  frameCount: z.number().check(z.int(), z.nonnegative()),
+}));
+export type DesignCoverAddressV1 = z.infer<typeof DesignCoverAddressV1Schema>;
+export type DesignCoverPictureV1 = z.infer<typeof DesignCoverPictureV1Schema>;
+
+export function readBoundDesignCoverV1(value: unknown, address: DesignCoverAddressV1): DesignCoverPictureV1 | null {
+  const picture = DesignCoverPictureV1Schema.safeParse(value);
+  return picture.success && picture.data.artifactId === address.artifactId && picture.data.bodyVersion === address.bodyVersion
+    ? picture.data : null;
+}
+export const DesignCoverReadResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
+  content: ArtifactBlobStoredContentV1Schema,
+  dataEncryptionKey: z.string(),
+})));
 const uploadIdentity = {
   artifactId: z.string().check(z.minLength(1)), blobId: z.string().check(z.uuid()), t: BinaryBlobContentKindV1Schema,
   sizeBytes: z.number().check(z.int(), z.nonnegative(), z.maximum(Number.MAX_SAFE_INTEGER)),
@@ -183,6 +207,7 @@ export const ArtifactBlobUploadInitV1Schema = lazyZodSchema(() => z.discriminate
     body: z.string(), expectedBodyVersion: z.number().check(z.int(), z.nonnegative()),
     provenance: z.optional(z.nullable(z.string())), provenanceDataEncryptionKey: z.optional(z.nullable(z.string())),
     expectedOwnerContentPublicKeyFingerprint: z.optional(ContentPublicKeyFingerprintSchema) }),
+  z.strictObject({ kind: z.literal('design-cover'), ...uploadIdentity, bodyVersion: DesignCoverBodyVersionV1Schema }),
   z.strictObject({ kind: z.literal('encryption-conversion'), ...uploadIdentity, artifactId: ArtifactCreateIdV1Schema }),
   z.strictObject({ ...CanvasEditAcceptTransportInputV1Schema.shape, kind: z.literal('canvas-proposal-accept'), ...uploadIdentity,
     preparation: CanvasEditPreparationV1Schema }).check(z.refine(

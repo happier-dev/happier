@@ -1,3 +1,4 @@
+import type { DesignCoverAddressV1, DesignCoverPictureV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import type { NonPersonAcceptanceActorV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
 import { ARTIFACT_REVISIONS_ACCEPT_ACTION_ID_V1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
 import { releaseCompletedServerRequest } from '@/sync/runtime/orchestration/serverScopedRpc/releaseCompletedServerRequest';
@@ -74,7 +75,7 @@ import { parseToken } from '@/utils/auth/parseToken';
 import { prepareArtifactHeaderForRevisionV1 } from '@happier-dev/protocol/artifacts/artifactHeaderRestorationV1';
 import type { ArtifactVersionLocationWriteV1 } from '@happier-dev/protocol/artifacts/artifactRevisionDetailsV1';
 import { allocateLibraryArtifactId, collectArtifactRelinkRefusals, createArtifactWithHeaderResultViaApi, decryptArtifactListItems, fetchArtifactDetailFromApi, openArtifactForCarriedAskFromApi, fetchArtifactDetailsFromApi, fetchArtifactsWithBodiesFromApi, openArtifactsWithBodiesFromApi, resolveArtifactDataKey, updateArtifactWithHeaderViaApi,
-    fetchArtifactBodyRevisionsFromApi, fetchArtifactBinaryFromApi, lacksArtifactName, prepareOpenedArtifactViewFromApi, restoreArtifactBodyRevisionViaApi, retainOpenedArtifactBinaryRead, selectOpenedArtifactBodyRevision, type ArtifactBinaryReadContinuation, type ArtifactDataKeyCache, type ArtifactViewRead, type ArtifactViewRevision, type OpenedArtifactDetail } from '@/sync/engine/artifacts/syncArtifacts';
+    fetchArtifactBodyRevisionsFromApi, fetchArtifactBinaryFromApi, lacksArtifactName, prepareOpenedArtifactViewFromApi, restoreArtifactBodyRevisionViaApi, retainOpenedArtifactBinaryRead, readDesignCoverFromApi, retainOpenedDesignCoverWrite, selectOpenedArtifactBodyRevision, type ArtifactBinaryReadContinuation, type ArtifactDataKeyCache, type ArtifactViewRead, type ArtifactViewRevision, type OpenedArtifactDetail } from '@/sync/engine/artifacts/syncArtifacts';
 import { listArtifactHeadersV1, type ArtifactListPageOptionsV1 } from '@happier-dev/protocol/artifacts/artifactListSelectionV1';
 import { acceptArtifactRevision, createArtifactAccessApi, deleteArtifact as deleteArtifactApi, fetchArtifactListPage, fetchArtifactReadBatch, fetchArtifactRevisionHeaders, fetchStorageInventory, trimArtifactRevisions, encodeArtifactListCursor, type ArtifactApiOptions } from '@/sync/api/artifacts/apiArtifacts';
 import { HappyError } from '@/utils/errors/errors';
@@ -221,6 +222,12 @@ export async function readArtifactBinaryForAccount(scope: AccountSettingsScope, 
     finally { account.dispose(); }
 }
 
+export async function readDesignCoverForAccount(scope: AccountSettingsScope, address: DesignCoverAddressV1, signal?: AbortSignal) {
+    const account = await captureLazyActionAccountContext(scope.serverId, signal, undefined, scope);
+    try { return await account.readDesignCover(address, signal); }
+    finally { account.dispose(); }
+}
+
 /** Acquire an independently scoped Home request without constructing private content ports. */
 export async function captureActionAccountTransport(expectedScope: AccountSettingsScope, signal?: AbortSignal) {
     const captured = await captureActionAccountPorts(expectedScope.serverId, signal, undefined, expectedScope, 'transport');
@@ -360,6 +367,8 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
             }>> => artifactUnavailable(),
             readArtifactHtmlBundle: async (_artifactId: string, _signal?: AbortSignal): Promise<ArtifactHtmlBundleRead> => artifactUnavailable(),
             retainArtifactBinaryRead: (_artifact: DecryptedArtifact) => undefined,
+            retainDesignCoverWrite: (_artifact: DecryptedArtifact) => undefined,
+            readDesignCover: async (_address: DesignCoverAddressV1, _signal?: AbortSignal): Promise<DesignCoverPictureV1 | null> => artifactUnavailable(),
             readCapturedArtifactBinary: async (_read: ArtifactBinaryReadContinuation, _signal?: AbortSignal): Promise<Uint8Array> => artifactUnavailable(),
             readArtifactBinary: async (_artifactId: string, _reference: ArtifactBlobReferenceV1, _signal?: AbortSignal,
                 _artifact?: DecryptedArtifact): Promise<Uint8Array> => artifactUnavailable(),
@@ -1617,6 +1626,12 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
                     assertCurrent(); throwIfAborted(borrowerSignal);
                     return { grants, publicShares };
                 }),
+            readDesignCover: (address: DesignCoverAddressV1, operationSignal?: AbortSignal) =>
+                withArtifactReadSignal(operationSignal, async signal => readDesignCoverFromApi({ ...await artifactParams(), signal }, address)),
+            retainDesignCoverWrite: (artifact: DecryptedArtifact) => {
+                assertCurrent();
+                return retainOpenedDesignCoverWrite(artifact, artifactDataKeys);
+            },
             retainArtifactBinaryRead: (artifact: DecryptedArtifact) => {
                 assertCurrent();
                 return retainOpenedArtifactBinaryRead(artifact, artifactDataKeys);

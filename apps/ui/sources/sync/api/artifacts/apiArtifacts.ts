@@ -1,3 +1,4 @@
+import { DesignCoverReadResponseV1Schema, type DesignCoverAddressV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { pick, type ZodMiniType } from 'zod/mini';
 import { createActionExecuteFailureError, readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { projectConfirmedActionHttpRefusal } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
@@ -504,6 +505,18 @@ export async function fetchArtifactBlob(credentials: AuthCredentials, artifactId
     if ((ownerMode === 'plain') !== (parsed.data.content.t === 'plain')) throw new HappyError('Artifact file does not match its owner Account mode', false,
         { code: 'artifact_account_mode_mismatch' });
     return parsed.data;
+}
+
+export async function fetchDesignCover(credentials: AuthCredentials, { artifactId, bodyVersion }: DesignCoverAddressV1,
+    opts: Pick<ArtifactApiOptions, 'request' | 'signal'>) {
+    throwIfAborted(opts.signal);
+    const response = await (opts.request ?? serverFetch)(`/v1/artifacts/${encodeURIComponent(artifactId)}/cover/${bodyVersion}`, {
+        headers: { Authorization: `Bearer ${credentials.token}` }, signal: opts.signal,
+    }, { includeAuth: false, retry: 'none' });
+    if (!response.ok) return null;
+    const parsed = DesignCoverReadResponseV1Schema.safeParse(await response.json());
+    throwIfAborted(opts.signal);
+    return parsed.success ? parsed.data : null;
 }
 
 /** Read the complete retained-body inventory through the captured Account transport. */

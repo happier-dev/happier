@@ -32,7 +32,7 @@ export type DesignArtifactExecute = (
 ) => Promise<unknown>;
 export type DesignArtifactBinary = Pick<
   HostedWebArtifactBinaryClient,
-  'read' | 'releaseRead'
+  'read' | 'releaseRead' | 'readDesignCover' | 'saveDesignCover'
 >;
 
 /** One page of a Design catalog (`design_work.v1` or `design_system.v1`), optionally one Project's. */

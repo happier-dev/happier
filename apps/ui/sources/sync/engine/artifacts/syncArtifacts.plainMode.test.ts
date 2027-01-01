@@ -3,9 +3,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Artifact, ArtifactCreateRequest, DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import type { ArtifactDataKeyCache } from './syncArtifacts';
 import type { ServerFetch } from '@/sync/http/client';
+import { encodeBase64 } from '@/encryption/base64';
+import { Encryption } from '@/sync/encryption/encryption';
 import { HappyError } from '@/utils/errors/errors';
 import { createUsageNoticeArtifactFixture, createAccountNoticeArtifactFixture } from '@/dev/testkit/fixtures/usageNoticeFixtures';
 import { readAccountNoticeArtifactHeader } from '@/sync/domains/artifacts/usageNoticeArtifacts';
+import { makeOwnedLibraryArtifactIdV1 } from '@happier-dev/protocol/artifacts/idScope';
 import { ApprovalRequestV1Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import {
@@ -61,6 +64,7 @@ import {
     fetchAndApplyArtifactBodies,
     fetchAndApplyArtifactsList,
     fetchArtifactWithBodyFromApi,
+    readDesignCoverFromApi,
     updateArtifactWithHeaderViaApi,
 } from './syncArtifacts';
 
@@ -158,6 +162,36 @@ describe('syncArtifacts plaintext account storage', () => {
             isDecrypted: true,
         });
         expect(artifactDataKeys.size).toBe(0);
+    });
+
+    it('refuses a plain Design cover for an item owned by the active encrypted Account', async () => {
+        const secret = new Uint8Array(32).fill(17);
+        const encryption = await Encryption.create(secret);
+        const contentRoot = (await encryption.copyCurrentAccountContentRoot())!;
+        const ownId = makeOwnedLibraryArtifactIdV1(contentRoot, ['owner', 'design']);
+        const otherId = makeOwnedLibraryArtifactIdV1(new Uint8Array(32).fill(29), ['other', 'design']);
+        const encryptedCredentials = { token: 'encrypted-owner', secret: encodeBase64(secret, 'base64url') };
+        const plainPicture = (artifactId: string) => ({
+            artifactId, bodyVersion: 1, frameCount: 1, aspects: [1], jpeg: '/9j/2Q==',
+        });
+        const pictures = new Map([ownId, otherId, 'plain-design'].map(artifactId => [
+            `/v1/artifacts/${artifactId}/cover/1`, plainPicture(artifactId),
+        ]));
+        const request: ServerFetch = async path => {
+            const picture = pictures.get(path);
+            if (!picture) return Response.json({ error: 'Artifact not found' }, { status: 404 });
+            return Response.json({
+                content: { t: 'plain', v: Buffer.from(JSON.stringify(picture)).toString('base64') },
+                dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+            });
+        };
+        const params = { request, artifactDataKeys: new Map(), credentials: encryptedCredentials, encryption };
+
+        await expect(readDesignCoverFromApi(params, { artifactId: otherId, bodyVersion: 1 }))
+            .resolves.toEqual(plainPicture(otherId));
+        await expect(readDesignCoverFromApi({ ...params, credentials: { token: 'plain-owner' }, encryption: null },
+            { artifactId: 'plain-design', bodyVersion: 1 })).resolves.toEqual(plainPicture('plain-design'));
+        await expect(readDesignCoverFromApi(params, { artifactId: ownId, bodyVersion: 1 })).resolves.toBeNull();
     });
 
     it('leaves plain approval bodies to explicit Inbox demand after publishing headers', async () => {

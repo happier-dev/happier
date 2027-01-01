@@ -24,7 +24,7 @@ export type PreparedArtifactAccountEncryptionConversionBlobs = ReadonlyMap<strin
 export async function stageArtifactBlobAccountEncryptionConversion(input: Readonly<{
     accountId: string; artifactId: string; blobId: string; content: PrivateBinaryContentInput;
 }>): Promise<ArtifactBlobAccountEncryptionStageV1> {
-    const source = await db.artifactBlob.findFirst({ where: { id: input.blobId, artifactId: input.artifactId,
+    const source = await db.artifactBlob.findFirst({ where: { id: input.blobId, artifactId: input.artifactId, coverBodyVersion: null,
         artifact: { accountId: input.accountId, deletedAt: null } }, include: { artifact: { select: { currentBlobId: true, kind: true,
             account: { select: { encryptionMode: true } }, revisions: { select: { blobId: true } } } } } });
     const targetMode = input.content.t === 'plain' ? 'plain' : 'e2ee';
@@ -60,7 +60,7 @@ export async function prepareArtifactAccountEncryptionConversionBlobs(input: Rea
     const result = new Map<string, PreparedArtifactAccountEncryptionConversionBlob>();
     if (input.directive.action !== 'migrate') return result;
     for (const item of input.directive.items) for (const blob of item.blobs) {
-        const source = await db.artifactBlob.findFirst({ where: { id: blob.blobId, artifactId: item.artifactId,
+        const source = await db.artifactBlob.findFirst({ where: { id: blob.blobId, artifactId: item.artifactId, coverBodyVersion: null,
             artifact: { accountId: input.accountId } } });
         if (!source) continue; // The signed transaction reports the incomplete inventory without mutating it.
         const storageKey = artifactConversionBlobKey(item.artifactId, blob.blobId, blob.content.uploadId);
@@ -77,7 +77,7 @@ export async function prepareArtifactAccountEncryptionConversionBlobs(input: Rea
         const parts = custody.reuseKey!.split(':');
         const encryptionMode = parts[3];
         if (encryptionMode !== (blob.content.t === 'plain' ? 'plain' : 'e2ee') || !/^\d+$/.test(parts[4] ?? '')) continue;
-        const row: ArtifactBlobRow = { id: blob.blobId, artifactId: item.artifactId, storageKey,
+        const row: ArtifactBlobRow = { id: blob.blobId, artifactId: item.artifactId, coverBodyVersion: null, storageKey,
             encryptionMode, storedSizeBytes: BigInt(parts[4]!) };
         const prepared = await preparePrivateBinaryConversion({ accountId: input.accountId, source, target: row,
             stage: blob.content, expectedContentSha256: blob.expectedContentSha256,

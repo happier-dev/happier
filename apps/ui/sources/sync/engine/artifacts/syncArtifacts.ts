@@ -1,3 +1,5 @@
+import { readBoundDesignCoverV1, type DesignCoverAddressV1, type DesignCoverPictureV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
+import { DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { SAVED_CONTENT_AUTHORSHIP_REQUIRED, createActionExecuteFailureError, readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { deriveAccountPrivateArtifactCreateIdentityV1, derivePrivateArtifactSourceIdV1, makeOwnedLibraryArtifactIdV1, recognizesOwnedLibraryArtifactIdV1, selectOriginalArtifactContentRootV1 } from '@happier-dev/protocol/artifacts/idScope';
 import { clearRecoverySelectedResealHistory, type RecoverySelectedResealHistory } from '@happier-dev/protocol/auth/recoveryHistoryV1';
@@ -38,7 +40,7 @@ import { loadSyncTuning } from '@/sync/runtime/syncTuning';
 import { loadArtifactInventoryWarmCache, saveArtifactInventoryWarmCache, type ArtifactInventoryWarmCache } from '@/sync/domains/state/warmCachePersistence';
 import { retainDeep } from '@/sync/domains/state/structuralSharing';
 import type { CoordinationMessageRefV1 } from '@happier-dev/protocol/discussions/messageRefs';
-import { encodeBase64 } from '@/encryption/base64';
+import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import { log } from '@/log';
 import { randomUUID } from '@/platform/randomUUID';
 import { getRandomBytes } from '@/platform/cryptoRandom';
@@ -61,6 +63,8 @@ import {
     fetchArtifactRevisions,
     fetchArtifactBodyRevision,
     fetchArtifactBlob,
+    fetchDesignCover,
+    uploadArtifactContent,
     restoreArtifactRevision,
 } from '@/sync/api/artifacts/apiArtifacts';
 import type { Encryption } from '@/sync/encryption/encryption';
@@ -1823,6 +1827,53 @@ type ArtifactBinaryReadTransport = Readonly<{
 }>;
 
 export type ArtifactBinaryReadContinuation = (transport: ArtifactBinaryReadTransport) => Promise<Uint8Array>;
+export type DesignCoverWriteContinuation = (transport: ArtifactBinaryReadTransport, picture: DesignCoverPictureV1) => Promise<void>;
+
+export async function readDesignCoverFromApi(params: ArtifactBinaryReadTransport & Readonly<{
+    encryption: Encryption | null; artifactDataKeys: ArtifactDataKeyCache;
+}>, address: DesignCoverAddressV1): Promise<DesignCoverPictureV1 | null> {
+    const stored = await fetchDesignCover(params.credentials, address, params);
+    if (!stored) return null;
+    const { content, dataEncryptionKey } = stored;
+    try {
+        const keys = await resolveArtifactDataKeys({ ...params, artifacts: [{
+            id: address.artifactId, kindHint: DESIGN_WORK_ARTIFACT_KIND_V1, dataEncryptionKey,
+        }] });
+        if ((content.t === 'plain') !== isPlainArtifactDataKeyMarker(dataEncryptionKey)) return null;
+        let bytes: Uint8Array;
+        if (content.t === 'plain') {
+            bytes = decodeBase64(content.v, 'base64');
+        } else {
+            const key = keys.get(address.artifactId);
+            if (!key) return null;
+            bytes = await new ArtifactEncryption(key).decryptBytes(content.c);
+        }
+        throwIfAborted(params.signal);
+        return readBoundDesignCoverV1(JSON.parse(new TextDecoder().decode(bytes)), address);
+    } catch {
+        throwIfAborted(params.signal);
+        return null;
+    }
+}
+
+export function retainOpenedDesignCoverWrite(artifact: DecryptedArtifact, keys: ArtifactDataKeyCache): DesignCoverWriteContinuation | undefined {
+    const { id, storageMode, access, bodyVersion } = artifact;
+    if (!artifact.isDecrypted || !storageMode || !access || access === 'view' || bodyVersion === undefined
+        || artifact.kindHint !== DESIGN_WORK_ARTIFACT_KIND_V1) return;
+    const entry = keys.get(id);
+    const key = entry && entry.envelope === artifact.storageIdentity?.contentKeyEnvelope ? entry.dataKey : undefined;
+    if (storageMode === 'e2ee' && !key) return;
+    return async (transport, picture) => {
+        if (picture.artifactId !== id || picture.bodyVersion < bodyVersion) return;
+        throwIfAborted(transport.signal);
+        const bytes = new TextEncoder().encode(JSON.stringify(picture));
+        const content = key ? { t: 'encrypted' as const, c: await new ArtifactEncryption(key).encryptBytes(bytes) }
+            : { t: 'plain' as const, v: encodeBase64(bytes, 'base64') };
+        const response = await uploadArtifactContent(transport.credentials,
+            { kind: 'design-cover', artifactId: id, bodyVersion: picture.bodyVersion, blobId: randomUUID() }, content, transport);
+        if (!response.ok) throw new HappyError('Artifact picture is unavailable', false, { code: 'artifact_content_unavailable' });
+    };
+}
 
 /** Use the reference and key opened during authenticated link admission. */
 export function retainSignedInArtifactBinaryRead(artifactId: string, reference: ArtifactBlobReferenceV1,

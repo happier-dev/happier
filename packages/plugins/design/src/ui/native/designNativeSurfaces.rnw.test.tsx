@@ -576,10 +576,11 @@ describe('Design Home (native)', () => {
     expect(reads()).toEqual(['northstar', 'pricing', 'scratch']);
   });
 
-  function withCoverBinary(render: typeof renderHome, read: NonNullable<PluginUiDataClient['artifactBinary']>['read']): typeof renderHome {
+  function withCoverBinary(render: typeof renderHome, read: NonNullable<PluginUiDataClient['artifactBinary']>['read'],
+    cover?: Pick<NonNullable<PluginUiDataClient['artifactBinary']>, 'readDesignCover' | 'saveDesignCover'>): typeof renderHome {
     const unused = () => { throw new Error('This fixture only reads Artifact packages.'); };
     const dataClient: PluginUiDataClient = {
-      artifactBinary: { read, releaseRead: async () => {}, withStagedUpload: unused },
+      artifactBinary: { read, releaseRead: async () => {}, withStagedUpload: unused, ...cover },
       collection: unused, openCollectionQuery: unused, watchAccountData: unused,
       get accountKv() { return unused(); },
     };
@@ -623,6 +624,79 @@ describe('Design Home (native)', () => {
     });
     return { revokeUrl };
   }
+
+  it('opens the saved Home picture without reading its Work or package', async () => {
+    const originalDecode = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, 'decode');
+    Object.defineProperty(HTMLImageElement.prototype, 'decode', { configurable: true, value: async () => {} });
+    coverObjectUrls();
+    const bytes = picturePackage('Fallback photo');
+    const read = vi.fn(async () => bytes);
+    const readDesignCover = vi.fn(async (address: { artifactId: string; bodyVersion: number }) =>
+      ({ ...address, jpeg: 'eA==', aspects: [1, 2, 1], frameCount: 4 }));
+    try {
+      const view = await mount(withCoverBinary(renderHome, read, { readDesignCover }), (id, input) => {
+        if (id === 'artifact.list') return list(input.kind === DESIGN_WORK_ARTIFACT_KIND_V1
+          ? [{ ...pictureRow(1), bodyVersion: 1 }] : []);
+        if (id === 'artifact.get') return packageReply('packaged', DESIGN_WORK_ARTIFACT_KIND_V1, 'Packaged pricing', bytes, 1);
+        return catalog(id, input);
+      }, { platform: 'web' });
+      await view.settle();
+      expect(read).not.toHaveBeenCalled();
+      expect(view.calls.filter(call => call.id === 'artifact.get')).toHaveLength(0);
+      expect(readDesignCover).toHaveBeenCalledWith({ artifactId: 'packaged', bodyVersion: 1 }, expect.anything());
+      expect(document.querySelector('img[src="data:image/jpeg;base64,eA=="]')).toBeTruthy();
+      await act(async () => view.page.dispose());
+    } finally {
+      if (originalDecode) Object.defineProperty(HTMLImageElement.prototype, 'decode', originalDecode);
+      else Reflect.deleteProperty(HTMLImageElement.prototype, 'decode');
+    }
+  });
+
+  it.each(['edit', 'view'] as const)('draws the missing picture and only an editor saves the strip (%s)', async (access) => {
+    coverObjectUrls();
+    const decode = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, 'decode');
+    Object.defineProperty(HTMLImageElement.prototype, 'decode', { configurable: true, value: async () => {} });
+    const drawImage = vi.fn();
+    const raster = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(
+      { fillRect: vi.fn(), drawImage } as unknown as CanvasRenderingContext2D,
+    );
+    const jpeg = vi.spyOn(HTMLCanvasElement.prototype, 'toDataURL').mockReturnValue('data:image/jpeg;base64,eA==');
+    const bytes = picturePackage('Fallback photo');
+    const read = vi.fn(async () => bytes);
+    const readDesignCover = vi.fn(async () => null);
+    const saveDesignCover = vi.fn(async () => {});
+    const view = await mount(withCoverBinary(renderHome, read, { readDesignCover, saveDesignCover }), (id, input) => {
+      if (id === 'artifact.list') return list(input.kind === DESIGN_WORK_ARTIFACT_KIND_V1
+        ? [{ ...pictureRow(1), bodyVersion: 1, access }] : []);
+      if (id === 'artifact.get') {
+        const { artifact } = packageReply('packaged', DESIGN_WORK_ARTIFACT_KIND_V1, 'Packaged pricing', bytes, 1);
+        return { artifact: { ...artifact, access } };
+      }
+      return catalog(id, input);
+    }, { platform: 'web' });
+    try {
+      await view.settle();
+      expect(read).toHaveBeenCalledTimes(1);
+      expect(readDesignCover).toHaveBeenCalledWith({ artifactId: 'packaged', bodyVersion: 1 }, expect.anything());
+      if (access === 'edit') {
+        await vi.waitFor(() => expect(saveDesignCover).toHaveBeenCalledWith(expect.objectContaining({
+          artifactId: 'packaged', bodyVersion: 1, jpeg: 'eA==', aspects: expect.any(Array), frameCount: 4,
+        }), expect.anything()));
+        expect(jpeg).toHaveBeenCalledWith('image/jpeg', 0.8);
+        expect(drawImage).toHaveBeenCalledTimes(3);
+      } else {
+        const window = document.defaultView!;
+        await new Promise<void>(resolve => window.requestAnimationFrame(() => window.requestAnimationFrame(() => resolve())));
+        expect(saveDesignCover).not.toHaveBeenCalled();
+      }
+    } finally {
+      await act(async () => view.page.dispose());
+      if (decode) Object.defineProperty(HTMLImageElement.prototype, 'decode', decode);
+      else Reflect.deleteProperty(HTMLImageElement.prototype, 'decode');
+      raster.mockRestore();
+      jpeg.mockRestore();
+    }
+  });
 
   it('reads all four visible cards, including a packaged Work and System', async () => {
     coverObjectUrls();

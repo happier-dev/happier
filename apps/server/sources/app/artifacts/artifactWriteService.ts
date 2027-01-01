@@ -32,8 +32,9 @@ import { prismaRuntime, isPrismaErrorCode } from '@/storage/prisma';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { readArtifactStorageEnv } from '@/app/features/catalog/readFeatureEnv';
 import { deletePrivateFile, PrivateStorageUnavailableError } from '@/storage/blob/files';
+import { dropArtifactDesignCoversInTx } from './artifactDesignCoverService';
 import { discardAfterRefusal } from '@/storage/privateFiles/accountPrivateFileCustody';
-import { decodeArtifactKindV1, deriveArtifactStoredKindV1, DESIGN_PREVIEW_ARTIFACT_KIND_V1, getArtifactContentDeliveryPolicyV1, isDesignArtifactKindV1, PUBLIC_PAGE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { decodeArtifactKindV1, deriveArtifactStoredKindV1, DESIGN_PREVIEW_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1, getArtifactContentDeliveryPolicyV1, isDesignArtifactKindV1, PUBLIC_PAGE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { deriveArtifactPublicPageIdentityV1 } from '@happier-dev/protocol/actions/executor/workflowPublicLinkCopy';
 import type { ArtifactKindWriteBatchInputV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1, isDeploymentArtifactKindV1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
@@ -907,6 +908,12 @@ export async function migrateArtifactAccountEncryptionInTx(params: Readonly<{
             });
         });
     let accountBilledBytesDelta = 0;
+    // These files have no entry in the conversion inventory. Transfer deletion
+    // custody in the same commit, before projecting the converted storage use.
+    for (const [artifactId, replacement] of prepared) {
+        if (decodeArtifactKindV1(replacement.kind).kindHint !== DESIGN_WORK_ARTIFACT_KIND_V1) continue;
+        accountBilledBytesDelta -= await dropArtifactDesignCoversInTx(params.tx, params.accountId, artifactId);
+    }
     for (const item of params.directive.items) {
         const replacement = prepared.get(item.artifactId)!;
         if (!replacement.ordinary || isApprovalStoredKind(replacement.kind)) continue;
@@ -2430,6 +2437,9 @@ async function updateArtifactInTx(tx: Tx, params: ArtifactUpdateParams, batch?: 
             displacedRevision: params.body ? { bodyVersion: current.bodyVersion, savedAtMs: current.updatedAt.getTime() } : undefined,
             currentProvenanceBytes: current.provenance?.byteLength ?? 0,
             nextProvenanceBytes: (updateData.provenance === undefined ? current.provenance : updateData.provenance)?.byteLength ?? 0,
+            currentCoverBodyVersion: !params.body
+                && decodeArtifactKindV1(nextKind === undefined ? current.kind : nextKind.kind).kindHint === DESIGN_WORK_ARTIFACT_KIND_V1
+                ? current.bodyVersion : undefined,
             currentBlobId: current.currentBlobId, nextBlobId: params.body ? updateData.currentBlobId : current.currentBlobId,
             candidateBlobBytes: params.preparedBlob?.candidate ? Number(params.preparedBlob.row.storedSizeBytes) : 0 }) }, env);
     if (projection?.quota) return { ok: false, ...projection.quota };

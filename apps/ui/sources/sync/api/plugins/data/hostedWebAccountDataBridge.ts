@@ -237,7 +237,8 @@ export function createHostedWebAccountDataBridge(input: Readonly<{
         const signalOptions = signal === undefined ? undefined : { signal };
         try {
             if (operation.operation === 'artifact.blob.read' || operation.operation === 'artifact.blob.stage'
-                || operation.operation === 'artifact.blob.release') {
+                || operation.operation === 'artifact.blob.release' || operation.operation === 'artifact.designCover.read'
+                || operation.operation === 'artifact.designCover.save') {
                 if (!input.artifactBinary) throw new PluginError({
                     code: 'artifact_blob_stage_unavailable', message: 'Artifact transfer is unavailable on this surface.',
                 });

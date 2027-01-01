@@ -8,7 +8,7 @@ import * as privacyKit from 'privacy-kit';
 import tweetnacl from 'tweetnacl';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION,
     computeContentPublicKeyFingerprint, encodePlainArtifactStoredContent, sealEncryptedDataKeyEnvelopeV1,
-    sealPublicShareDataKeyV1, openPublicShareDataKeyV1, sealSessionDataKeyBundleV0 } from '@happier-dev/protocol';
+    sealPublicShareDataKeyV1, openPublicShareDataKeyV1, sealSessionDataKeyBundleV0, openSessionDataKeyBundleV0 } from '@happier-dev/protocol';
 import { projectBotTemplateArtifactHeaderV1, type BotTemplateArtifactV1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
 import { DESIGN_PREVIEW_ARTIFACT_KIND_V1, DESIGN_SYSTEM_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1, deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { ArtifactCreateHttpResponseV1Schema, ArtifactHttpReadV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
@@ -21,6 +21,7 @@ import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecut
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { createArtifactPublicLinkActionsV1, type ArtifactPublicLinkIssuedV1 } from '@happier-dev/protocol/actions/executor/artifactPublicLinkActions';
 import { db } from '@/storage/db';
+import { uploadDesignCoverFixture } from '@/testkit/designCoverHttp';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
@@ -30,7 +31,7 @@ import { artifactsRoutes } from '../artifacts/artifactsRoutes';
 describe('signed-in Artifact links through authenticated HTTP', () => {
     let harness: LightSqliteHarness;
     beforeAll(async () => {
-        harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-template-links-', initEncrypt: true,
+        harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-template-links-', initEncrypt: true, initFiles: true,
             env: { HAPPIER_PUBLIC_SERVER_URL: 'https://home.example.test', HAPPIER_WEBAPP_URL: 'https://home.example.test' } });
     }, 180_000);
     afterAll(async () => { if (harness) await harness.close(); });
@@ -152,6 +153,7 @@ describe('signed-in Artifact links through authenticated HTTP', () => {
         { mode: 'plain', kind: 'bot_template.v1' },
         { mode: 'e2ee', kind: 'bot_template.v1' },
         { mode: 'plain', kind: DESIGN_WORK_ARTIFACT_KIND_V1 },
+        { mode: 'e2ee', kind: DESIGN_WORK_ARTIFACT_KIND_V1 },
         { mode: 'e2ee', kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1 },
         // A preview adds nobody by name, yet its link admits joiners and turning the link off stops new ones.
         { mode: 'plain', kind: DESIGN_PREVIEW_ARTIFACT_KIND_V1 },
@@ -159,7 +161,7 @@ describe('signed-in Artifact links through authenticated HTTP', () => {
         const account = (accountMode = mode) => db.account.create({ data: { encryptionMode: accountMode,
             ...(accountMode === 'e2ee' ? createSignedAccountContentBinding() : {}) } });
         const owner = await account();
-        const rotated = mode === 'e2ee' ? await createRotatedE2eeAccount({ seed: kind === 'bot_template.v1' ? 183 : 184 }) : null;
+        const rotated = mode === 'e2ee' ? await createRotatedE2eeAccount({ seed: kind === 'bot_template.v1' ? 183 : kind === DESIGN_WORK_ARTIFACT_KIND_V1 ? 185 : 184 }) : null;
         const recipient = rotated ? await db.account.findUniqueOrThrow({ where: { id: rotated.accountId } }) : await account();
         const peer = await account();
         const plainRecipient = await account('plain');
@@ -213,6 +215,15 @@ describe('signed-in Artifact links through authenticated HTTP', () => {
             for (const url of [`/v1/public-shares/${lookupId}/content`, `/s/${lookupId}`, `/v1/public-shares/${lookupId}`]) {
                 expect((await app.inject({ method: 'GET', url })).statusCode).toBe(404);
             }
+            const coverUrl = `/v1/artifacts/${artifact.id}/cover/1`;
+            const readCover = () => app.inject({ url: coverUrl, headers: headers(recipient.id) });
+            const cover = kind === DESIGN_WORK_ARTIFACT_KIND_V1 && mode === 'e2ee'
+                ? await uploadDesignCoverFixture(app, { artifactId: artifact.id, headers: headers(owner.id), key: dataKey }) : null;
+            if (cover) {
+                expect(cover.response.statusCode, cover.response.body).toBe(200);
+                expect(cover.response.json()).toEqual({ status: 'saved' });
+                expect((await readCover()).statusCode).toBe(404);
+            }
             const joinUrl = `/v1/artifact-signed-in-links/${lookupId}/join`;
             expect((await app.inject({ method: 'GET', url: joinUrl })).statusCode).toBe(401);
             const prepared = await app.inject({ method: 'GET', url: joinUrl, headers: headers(recipient.id) });
@@ -261,6 +272,14 @@ describe('signed-in Artifact links through authenticated HTTP', () => {
             const direct = await app.inject({ method: 'GET', url: `/v1/artifacts/${artifact.id}`, headers: headers(recipient.id) });
             expect(direct.statusCode, direct.body).toBe(200);
             if (rotated) expect(ArtifactHttpReadV1Schema.parse(direct.json()).dataEncryptionKey).toBe(keyEnvelope.encryptedDataKey);
+            if (cover) {
+                const picture = await readCover();
+                expect(picture.statusCode, picture.body).toBe(200);
+                expect(picture.json()).toEqual({ content: { t: 'encrypted', c: cover.bytes.toString('base64') },
+                    dataEncryptionKey: keyEnvelope.encryptedDataKey });
+                expect(await openSessionDataKeyBundleV0(privacyKit.decodeBase64(picture.json().content.c), dataKey))
+                    .toMatchObject({ status: 'authenticated', value: cover.picture });
+            }
             expect((await app.inject({ method: 'DELETE', url: `/v1/artifact-signed-in-links/${artifact.id}`, headers: headers(owner.id) })).statusCode).toBe(200);
             expect((await app.inject({ method: 'POST', url: joinUrl, headers: headers(peer.id), payload: {} })).statusCode).toBe(404);
             expect((await app.inject({ method: 'GET', url: `/v1/artifacts/${artifact.id}`, headers: headers(recipient.id) })).statusCode).toBe(200);
@@ -268,6 +287,7 @@ describe('signed-in Artifact links through authenticated HTTP', () => {
                 artifactId: artifact.id, principal: { kind: 'account', accountId: recipient.id },
             } })).statusCode).toBe(200);
             expect((await app.inject({ method: 'GET', url: `/v1/artifacts/${artifact.id}`, headers: headers(recipient.id) })).statusCode).toBe(404);
+            if (cover) expect((await readCover()).statusCode).toBe(404);
         });
     });
 });

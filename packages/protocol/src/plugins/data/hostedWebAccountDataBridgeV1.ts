@@ -1,3 +1,4 @@
+import { DesignCoverAddressV1Schema, DesignCoverPictureV1Schema } from '../../artifacts/artifactBinaryV1.js';
 import * as zMini from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
@@ -166,6 +167,14 @@ const ArtifactBinaryReadAddressV1Schema = lazyZodSchema(() => z.strictObject({
 }));
 
 export const PluginHostedWebArtifactBinaryOperationV1Schema = lazyZodSchema(() => z.discriminatedUnion('operation', [
+  z.strictObject({
+    kind: z.literal('data'), operation: z.literal('artifact.designCover.read'),
+    arguments: z.tuple([DesignCoverAddressV1Schema]),
+  }),
+  z.strictObject({
+    kind: z.literal('data'), operation: z.literal('artifact.designCover.save'),
+    arguments: z.tuple([DesignCoverPictureV1Schema]),
+  }),
   z.strictObject({
     kind: z.literal('data'), operation: z.literal('artifact.blob.read'),
     arguments: z.tuple([ArtifactBinaryReadAddressV1Schema]),

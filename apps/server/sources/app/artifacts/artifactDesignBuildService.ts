@@ -18,7 +18,7 @@ import { acquireArtifactPublicationLocksInTx, isArtifactAudienceContainedInTx, r
 import { cleanupRejectedArtifactBlobUploads, completeArtifactBlobCandidateCustodyInTx, discardArtifactBlobCandidate,
     prepareArtifactBlobCandidate, prepareArtifactBlobWrite, storeArtifactBlobCandidate, type PreparedArtifactBlobWrite } from './artifactBlobService';
 import { addArtifactDesignBuildBlobIds, readArtifactDesignBuildBlobIdsInTx, readArtifactDesignBuildManifestBlobReferences } from './artifactDesignBuildReferences';
-import { checkArtifactDesignBuildAppendBudgetInTx } from './artifactStorageService';
+import { checkArtifactAdditionalStorageBudgetInTx } from './artifactStorageService';
 import { openArtifactDesignBuildDecisions, openArtifactDesignBuildManifest, sealArtifactDesignBuildDecisions,
     storeArtifactDesignBuildManifest } from './artifactStoredContent';
 
@@ -208,7 +208,7 @@ export async function appendArtifactDesignBuild(input: BuildAppend,
             if (!manifest) return unavailable;
             const candidates = [...stored.values()].filter(picture => picture.candidate);
             const additionalStoredBytes = candidates.reduce((size, picture) => size + Number(picture.row.storedSizeBytes), manifest.byteLength);
-            const quota = await checkArtifactDesignBuildAppendBudgetInTx(tx, { owner: artifact.owner, artifactId: input.artifactId,
+            const quota = await checkArtifactAdditionalStorageBudgetInTx(tx, { owner: artifact.owner, artifactId: input.artifactId,
                 kind: DESIGN_WORK_ARTIFACT_KIND_V1, additionalStoredBytes });
             if (quota) return { ok: false as const, ...quota };
             for (const picture of candidates) await completeArtifactBlobCandidateCustodyInTx(tx, picture);
@@ -373,7 +373,7 @@ export async function putArtifactDesignBuildDecisions(input: BuildRequest & Read
             number: input.number, mode: artifact.encryptionMode, decisions: input.decisions });
         if (!decisions) return unavailable;
         const additionalStoredBytes = decisions.byteLength - (row.decisions?.byteLength ?? 0);
-        const quota = await checkArtifactDesignBuildAppendBudgetInTx(tx, { owner: artifact.owner, artifactId: input.artifactId,
+        const quota = await checkArtifactAdditionalStorageBudgetInTx(tx, { owner: artifact.owner, artifactId: input.artifactId,
             kind: DESIGN_WORK_ARTIFACT_KIND_V1, additionalStoredBytes });
         if (quota) return { ok: false as const, ...quota };
         await tx.artifactDesignBuild.update({ where: key, data: {

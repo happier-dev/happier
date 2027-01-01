@@ -5160,9 +5160,11 @@ model ArtifactBlob {
     storageKey String @unique
     encryptionMode String
     storedSizeBytes BigInt
+    coverBodyVersion Int?
     artifact Artifact @relation(fields: [artifactId], references: [id], onDelete: Cascade)
 
     @@index([artifactId])
+    @@unique([artifactId, coverBodyVersion])
 }
 
 /// Shared placement and grants are distinct from the private organization catalog.

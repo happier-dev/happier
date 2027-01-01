@@ -24,7 +24,7 @@ import { log } from '@/utils/logging/log';
 
 export { artifactBlobConversionUploadPrefix, artifactBlobWritingUploadPrefix } from '@/storage/privateFiles/accountPrivateFileCustody';
 
-export type ArtifactBlobRow = Readonly<{ id: string; artifactId: string; storageKey: string; encryptionMode: string; storedSizeBytes: bigint }>;
+export type ArtifactBlobRow = Readonly<{ id: string; artifactId: string; storageKey: string; encryptionMode: string; storedSizeBytes: bigint; coverBodyVersion?: number | null }>;
 export type PreparedArtifactBlobWrite = Readonly<{
     accountId: string; row: ArtifactBlobRow; sizeBytes: number; contentSha256: string; candidate: boolean;
 }>;
@@ -74,7 +74,7 @@ export async function prepareArtifactBlobWrite(input: Readonly<{
     if (input.blob.content) {
         return storeArtifactBlobCandidate(prepareArtifactBlobCandidate({ ...input, blobId: input.blob.blobId, content: input.blob.content }));
     }
-    const row = await db.artifactBlob.findFirst({ where: { id: input.blob.blobId, artifactId: input.artifactId } });
+    const row = await db.artifactBlob.findFirst({ where: { id: input.blob.blobId, artifactId: input.artifactId, coverBodyVersion: null } });
     if (!row) return null;
     const bytes = await openArtifactBlobBytes(input.owner ?? input.accountId, row);
     return { accountId: input.accountId, row, sizeBytes: bytes.byteLength, contentSha256: sha256(bytes), candidate: false };
@@ -155,7 +155,7 @@ async function readAdmittedArtifactBlob(input: ArtifactBlobReadAddress) {
             blobId = input.blobId;
         }
         if (!blobId) return { ok: false as const, error: 'artifact_not_found' as const };
-        const row = await tx.artifactBlob.findFirst({ where: { id: blobId, artifactId: input.artifactId } });
+        const row = await tx.artifactBlob.findFirst({ where: { id: blobId, artifactId: input.artifactId, coverBodyVersion: null } });
         if (!row) return { ok: false as const, error: 'artifact_not_found' as const };
         if (row.encryptionMode !== artifact.encryptionMode) return { ok: false as const, error: 'artifact_content_unavailable' as const };
         return { ok: true as const, row, owner: artifact.owner };
@@ -207,11 +207,12 @@ export async function cleanupRejectedArtifactBlobUploads(accountId: string): Pro
 export async function captureArtifactOrphanBlobsInTx(tx: Tx, artifactId: string): Promise<ArtifactBlobRow[]> {
     const blobs = await tx.artifactBlob.findMany({ where: { artifactId } });
     if (blobs.length === 0) return [];
-    const head = await tx.artifact.findUnique({ where: { id: artifactId }, select: { currentBlobId: true, kind: true } });
+    const head = await tx.artifact.findUnique({ where: { id: artifactId }, select: { currentBlobId: true, kind: true, bodyVersion: true } });
     const revisions = await tx.artifactRevision.findMany({ where: { artifactId }, select: { blobId: true } });
     const buildBlobIds = decodeArtifactKindV1(head?.kind).kindHint === DESIGN_WORK_ARTIFACT_KIND_V1
         ? await readArtifactDesignBuildBlobIdsInTx(tx, artifactId) : [];
-    return selectArtifactOrphanBlobs(blobs, head?.currentBlobId, [...revisions.map(row => row.blobId), ...buildBlobIds]);
+    return selectArtifactOrphanBlobs(blobs, head?.currentBlobId, [...revisions.map(row => row.blobId), ...buildBlobIds],
+        decodeArtifactKindV1(head?.kind).kindHint === DESIGN_WORK_ARTIFACT_KIND_V1 ? head?.bodyVersion : undefined);
 }
 
 const ARTIFACT_ORPHAN_BLOB_DELETE_CONCURRENCY = 8;
@@ -253,7 +254,7 @@ async function deleteArtifactOrphanBlobs(artifactId: string, obsolete: readonly 
         const deletedIds = deletedRows.map(row => row.id);
         const deletedById = new Map(deletedRows.map(row => [row.id, row]));
         freedBytes = await inTx(async tx => {
-            const head = await tx.artifact.findUnique({ where: { id: artifactId }, select: { currentBlobId: true, kind: true } });
+            const head = await tx.artifact.findUnique({ where: { id: artifactId }, select: { currentBlobId: true, kind: true, bodyVersion: true } });
             const referencedIds = decodeArtifactKindV1(head?.kind).kindHint === DESIGN_WORK_ARTIFACT_KIND_V1
                 ? await readArtifactDesignBuildBlobIdsInTx(tx, artifactId) : new Set<string>();
             if (head?.currentBlobId) referencedIds.add(head.currentBlobId);
@@ -266,7 +267,8 @@ async function deleteArtifactOrphanBlobs(artifactId: string, obsolete: readonly 
                     if (revision.blobId) referencedIds.add(revision.blobId);
                 }
             }
-            if (deletedRows.some(row => referencedIds.has(row.id))) {
+            const coverBodyVersion = decodeArtifactKindV1(head?.kind).kindHint === DESIGN_WORK_ARTIFACT_KIND_V1 ? head?.bodyVersion : undefined;
+            if (selectArtifactOrphanBlobs(deletedRows, head?.currentBlobId, [...referencedIds], coverBodyVersion).length !== deletedRows.length) {
                 throw new Error('Artifact blob cleanup lost its unreferenced precondition');
             }
             const existingRows: Array<Readonly<{ id: string; storageKey: string; storedSizeBytes: bigint }>> = [];

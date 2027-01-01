@@ -111,6 +111,7 @@ import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
 import { createDiscussion } from '@/app/discussions/mutations';
 import { prepareDocDiscussionMutationV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
 import { createArtifact } from '@/app/artifacts/artifactWriteService';
+import { uploadDesignCoverFixture } from '@/testkit/designCoverHttp';
 import { artifactsRoutes } from '@/app/api/routes/artifacts/artifactsRoutes';
 import { ArtifactAccountEncryptionMigrationInventoryV1Schema } from '@happier-dev/protocol/artifacts/artifactAccountEncryptionMigrationV1';
 import { openPrivateBinaryContent, preparePrivateBinaryContent } from '@/storage/privateFiles/privateBinaryContent';
@@ -2108,7 +2109,8 @@ describe("account encryption migration .7 SQLite matrix", () => {
         const blobId = randomUUID();
         const source = { accountId: owner.id, header: Uint8Array.of(2, 3, 4), body: Uint8Array.of(2, 5, 6),
             dataEncryptionKey: Uint8Array.of(3, 4, 5), headerVersion: 1, bodyVersion: 1 };
-        await db.artifact.create({ data: { ...source, id: liveId } });
+        const kind = tryDeriveArtifactStoredKindV1({ kind: 'design_work.v1' });
+        await db.artifact.create({ data: { ...source, id: liveId, kind } });
         await db.artifact.create({ data: { ...source, id: retiredId, currentBlobId: blobId } });
         const bytes = Buffer.from([7, 8, 9]);
         const prepared = (await prepareArtifactBlobWrite({ accountId: owner.id, artifactId: retiredId,
@@ -2133,6 +2135,12 @@ describe("account encryption migration .7 SQLite matrix", () => {
             const retired = await db.artifact.findUniqueOrThrow({ where: { id: retiredId } });
             expect(retired.deletedAt).toBeInstanceOf(Date);
             const retainedBlob = await db.artifactBlob.findUniqueOrThrow({ where: { id: blobId } });
+            const cover = await uploadDesignCoverFixture(app, { artifactId: liveId, headers, key: new Uint8Array(32).fill(42) });
+            expect(cover.response.statusCode, cover.response.body).toBe(200);
+            expect(cover.response.json()).toEqual({ status: 'saved' });
+            const storedCover = await db.artifactBlob.findUniqueOrThrow({ where: { id: cover.blobId } });
+            const readCover = () => app.inject({ url: `/v1/artifacts/${liveId}/cover/1`, headers });
+            expect((await readCover()).statusCode).toBe(200);
             const inventoryResponse = await app.inject({ url: '/v1/account/encryption/artifacts', headers });
             expect(inventoryResponse.statusCode, inventoryResponse.body).toBe(200);
             const inventory = ArtifactAccountEncryptionMigrationInventoryV1Schema.parse(inventoryResponse.json());
@@ -2140,6 +2148,7 @@ describe("account encryption migration .7 SQLite matrix", () => {
             expect(await db.artifact.findUnique({ where: { id: retiredId } })).toEqual(retired);
 
             const live = inventory.items.find(item => item.id === liveId)!;
+            expect(inventoryResponse.body).not.toContain(cover.blobId);
             const account = await db.account.findUniqueOrThrow({ where: { id: owner.id } });
             const fingerprints = deriveAccountEncryptionMigrationKeyFingerprints(account);
             const options = { method: 'POST' as const, url: '/v1/account/encryption/migrate', headers, payload: {
@@ -2150,7 +2159,7 @@ describe("account encryption migration .7 SQLite matrix", () => {
                 ...EMPTY_AMENDMENT9_DIRECTIVES,
                 artifacts: { action: 'migrate', items: [{ artifactId: liveId, expectedHeaderVersion: live.headerVersion,
                     expectedBodyVersion: live.bodyVersion, expectedDataEncryptionKey: live.dataEncryptionKey,
-                    dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, header: encodePlainArtifactStoredContent({ title: 'Current' }),
+                    dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, header: encodePlainArtifactStoredContent({ kind: 'design_work.v1', title: 'Current' }),
                     body: encodePlainArtifactStoredContent({ body: 'Content' }), blobs: [], revisions: [], recipientKeyEnvelopes: [] }] },
             } };
             const response = await app.inject(options);
@@ -2160,6 +2169,10 @@ describe("account encryption migration .7 SQLite matrix", () => {
             expect(AccountEncryptionMigrateSuccessResponseSchema.parse(replay.json())).toEqual(
                 AccountEncryptionMigrateSuccessResponseSchema.parse(response.json()));
             expect(await db.account.findUnique({ where: { id: owner.id }, select: { encryptionMode: true } })).toEqual({ encryptionMode: 'plain' });
+
+            expect((await readCover()).statusCode).toBe(404);
+            expect(await db.artifactBlob.findUnique({ where: { id: cover.blobId } })).toBeNull();
+            await expect(privateFiles.readPrivateFile(storedCover.storageKey)).rejects.toMatchObject({ code: 'ENOENT' });
 
             expect((await remove(other.id)).statusCode).toBe(404);
             expect((await remove()).statusCode).toBe(500);
