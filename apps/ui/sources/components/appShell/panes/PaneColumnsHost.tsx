@@ -601,7 +601,8 @@ export const PaneColumnsHost = React.memo(function PaneColumnsHost(props: PaneCo
     }), [showActionRail, mirrored, railOnCanvas, containerWidthPx, rightPaneHiddenByDetails, vacantMoreHost]);
     const detailsAvailable = resolvePaneLayout({ ...paneLayoutInput, rightOpen: true, detailsOpen: true }).details === 'docked';
     const layoutContext = React.useMemo<AppPaneScopeLayoutState>(() => ({
-        arrangement, mainHidden, mainCanHide, mainDrawerOpen, effectiveDetailsOpen: detailsOpen,
+        // An item alone in another list's pane has no list of its own to hide or bring back there.
+        arrangement, mainHidden: mainHidden && !detailAlone, mainCanHide: mainCanHide && !detailAlone, mainDrawerOpen, effectiveDetailsOpen: detailsOpen,
         detailsAvailable,
         containerWidthPx,
         containerHeightPx,
@@ -614,7 +615,7 @@ export const PaneColumnsHost = React.memo(function PaneColumnsHost(props: PaneCo
         layout: resolvedLayout,
         bottomPresentation: effectiveBottomPresentation,
     }), [
-        arrangement, mainHidden, mainCanHide, mainDrawerOpen, detailsOpen, detailsAvailable,
+        arrangement, mainHidden, mainCanHide, detailAlone, mainDrawerOpen, detailsOpen, detailsAvailable,
         containerHeightPx,
         containerWidthPx,
         mainRegionHeightPx,

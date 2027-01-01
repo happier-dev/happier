@@ -206,9 +206,9 @@ const DetailsPaneSlotBodyView = React.memo(function DetailsPaneSlotBodyView(prop
     const actions = routeActions == null ? body?.actions : <>{body?.actions}{routeActions}</>;
     const testID = props.frame.testID ?? 'details-pane';
     // The header says the detail's path only while the page it was opened from is hidden; beside it the detail does.
-    // An item shown in another list's pane (the Inbox) has that pane's Close and no list of its own to go back to.
+    // An item shown in another list's pane (the Inbox) has that pane's Close.
     const inOtherListsPane = useHappierCollectionDetailWidth() !== null && props.frame.companion !== true;
-    const namesPath = usePaneMainRestoreChipVisible() && !inOtherListsPane && Boolean(props.frame.title) && props.frame.companion !== true
+    const namesPath = usePaneMainRestoreChipVisible() && Boolean(props.frame.title) && props.frame.companion !== true
         && props.frame.titlePresentation !== 'crumb';
     const [place, setPlace] = React.useState<HappierDetailPlace | null>(null);
     return (
@@ -238,7 +238,7 @@ const DetailsPaneSlotBodyView = React.memo(function DetailsPaneSlotBodyView(prop
                             ...(props.frame.subtitleAttention === undefined ? {} : { attention: props.frame.subtitleAttention }),
                             segments: detailsPaneSubtitleSegments(props.frame.subtitle) } })}
                     leading={body?.leading}
-                    mainRestoreChip={!inOtherListsPane}
+                    mainRestoreChip
                     {...(namesPath ? { path: { items: place?.items ?? NO_PLACE, ruled: place?.ruled === true } } : {})}
                     actions={actions}
                     headingRef={body?.headingRef}
