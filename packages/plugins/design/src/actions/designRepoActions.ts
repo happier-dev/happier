@@ -128,7 +128,7 @@ export const designRepoActions = {
             const checkout = await admitDesignRepoCheckout(context, value.ref, 'write');
             if ('pages' in value) return updateDesignRepoPages(checkout, value);
             if ('edit' in value) {
-                const readBreakpoints = (work: DesignWorkV1) => readWorkBreakpoints(context, '', { artifact: { header: {} }, work });
+                const readBreakpoints = (work: DesignWorkV1) => readWorkBreakpoints(context, '', { artifact: {}, work });
                 if ('source' in value) {
                     const { source, pickedImage, ...input } = value;
                     return editDesignRepoFrame(checkout, input, readBreakpoints, {

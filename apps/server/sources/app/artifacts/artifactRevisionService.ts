@@ -21,6 +21,11 @@ import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import * as privacyKit from 'privacy-kit';
 
+function artifactRevisionContentSizeSql(alias: 'a' | 'r') {
+    const { sql, identifier: name, bytes } = storageSql();
+    return sql.sql`${bytes('body', alias)} + COALESCE(b.${name('storedSizeBytes')}, 0)`;
+}
+
 async function readRevisionAcceptanceInTx(tx: Tx, artifactId: string, bodyVersion: number) {
     return tx.artifactRevisionAcceptance.findUnique({
         where: { artifactId_bodyVersion: { artifactId, bodyVersion } },
@@ -106,9 +111,16 @@ async function captureArtifactBodyRevisionsInTx(tx: Tx, input: Readonly<{
         // The current body and the admitted version are read in the same snapshot.
         const [current] = await readBodiesForAdmittedArtifactHeadersInTx(tx, new Map([[input.artifactId, read.artifact]]));
         if (!current) return { ok: false as const, error: 'artifact_content_unavailable' as const };
+        const { sql, identifier: name } = storageSql();
+        const [size] = await tx.$queryRaw<Array<{ sizeBytes: number | bigint | string }>>(sql.sql`
+            SELECT ${artifactRevisionContentSizeSql('a')} AS ${name('sizeBytes')}
+            FROM ${name('Artifact')} a LEFT JOIN ${name('ArtifactBlob')} b
+                ON b.${name('id')} = a.${name('currentBlobId')} AND b.${name('artifactId')} = a.${name('id')}
+            WHERE a.${name('id')} = ${input.artifactId}`);
+        if (!size) return { ok: false as const, error: 'artifact_content_unavailable' as const };
         return { ok: true as const, revisions: [{
             bodyVersion: current.bodyVersion, body: current.body, provenance: current.provenance, createdAt: current.updatedAt,
-            sizeBytes: current.body.byteLength + (current.provenance?.byteLength ?? 0),
+            sizeBytes: storageSize(size.sizeBytes),
             ...await projectNegotiatedAcceptanceInTx(tx, input, current.bodyVersion, basis),
         }], retentionCount: readArtifactStorageEnv(await readHomeEffectiveEnv({ tx })).revisionRetentionCount };
     }
@@ -118,6 +130,14 @@ async function captureArtifactBodyRevisionsInTx(tx: Tx, input: Readonly<{
     });
     const acceptance = revisions.length > 0 && input.bodyVersion !== undefined
         ? await projectNegotiatedAcceptanceInTx(tx, input, input.bodyVersion, basis) : {};
+    const blobIds = [...new Set(revisions.flatMap(revision => revision.blobId === null ? [] : [revision.blobId]))];
+    const blobSizes = new Map<string, number>();
+    for (const ids of portableQueryChunks({ values: blobIds, bindingsPerValue: 1, fixedBindings: 2 })) {
+        const blobs = await tx.artifactBlob.findMany({
+            where: { artifactId: input.artifactId, id: { in: [...ids] } }, select: { id: true, storedSizeBytes: true },
+        });
+        for (const blob of blobs) blobSizes.set(blob.id, storageSize(blob.storedSizeBytes));
+    }
     const projected = [];
     for (const revision of revisions) {
         const body = openArtifactStoredContentBytes({ owner: read.artifact.owner, artifactId: input.artifactId,
@@ -128,7 +148,7 @@ async function captureArtifactBodyRevisionsInTx(tx: Tx, input: Readonly<{
             dataEncryptionKey: read.artifact.dataEncryptionKey, provenance: revision.provenance });
         if (!metadata.ok) return { ok: false as const, error: 'artifact_content_unavailable' as const };
         projected.push({ bodyVersion: revision.bodyVersion, body, provenance: metadata.artifact.provenance, createdAt: revision.createdAt,
-            sizeBytes: revision.body.byteLength + (revision.provenance?.byteLength ?? 0), ...acceptance });
+            sizeBytes: storageSize(revision.body.byteLength + (revision.blobId === null ? 0 : blobSizes.get(revision.blobId) ?? 0)), ...acceptance });
     }
     const historyWriters = input.bodyVersion === undefined && basis
         ? (await projectArtifactHistoryWritersInTx(tx, input, [{ artifactId: input.artifactId, basis, rows: [basis.head, ...revisions] }])).get(input.artifactId)
@@ -156,12 +176,11 @@ export async function listArtifactRevisionHeaders(input: Readonly<{
         if (!access.ok) return access;
         if (!getArtifactKindPolicyV1(access.artifact.kindHint).browserListed)
             return { ok: false as const, error: 'artifact_not_found' as const };
-        const { sql, identifier: name, bytes } = storageSql();
+        const { sql, identifier: name } = storageSql();
         const rows = await tx.$queryRaw<Array<{ bodyVersion: number | bigint; createdAt: Date | bigint;
             sizeBytes: number | bigint | string; bodyWrittenBy: string | null }>>(sql.sql`
             SELECT r.${name('bodyVersion')}, r.${name('createdAt')}, r.${name('bodyWrittenBy')},
-                ${bytes('body', 'r')} + COALESCE(${bytes('provenance', 'r')}, 0)
-                + COALESCE(b.${name('storedSizeBytes')}, 0) AS ${name('sizeBytes')}
+                ${artifactRevisionContentSizeSql('r')} AS ${name('sizeBytes')}
             FROM ${name('ArtifactRevision')} r LEFT JOIN ${name('ArtifactBlob')} b
                 ON b.${name('id')} = r.${name('blobId')} AND b.${name('artifactId')} = r.${name('artifactId')}
             WHERE r.${name('artifactId')} = ${input.artifactId}

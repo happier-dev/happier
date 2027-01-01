@@ -43,7 +43,7 @@ import type { Prisma } from '@prisma/client';
 import { canDeployDeploymentEnvironment, resolveDeploymentEnvironmentAdmissionInTx, admitDeploymentMachineInTx, admitDeploymentMachinesInTx, deploymentFailure, refuseDeploymentEnvironmentChange, projectDeploymentEnvironmentIssueAccess, canEditDeploymentEnvironmentData,
     admitDeploymentDefinitionMachinesInTx, readDeploymentDefinitionMachinesInTx, admitDeploymentCopyRestoreRecipientInTx,
     isHostedDeploymentOwner, projectDeploymentSourceAdmissionRead, type DeploymentAuthentication, type DeploymentSourceAdmission } from './deploymentAdmission';
-import { artifactSavedByFromActionContextV1, createArtifactBodyEnvelopeV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
+import { createArtifactBodyEnvelopeV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { createHostedDeploymentStoredContentInTx, deploymentContentReference, projectDeploymentHeaderContent, plainDeploymentTargetLinkReadInput, readPlainDeploymentContentsInTx, readPlainDeploymentEnvironmentContentInTx, readPlainDeploymentTargetLinkContentInTx, admitDeploymentStoredContentsInTx, updateDeploymentStoredContentInTx, type PlainDeploymentContentReadInput } from './deploymentStoredContent';
 import { clearedDeploymentTelemetryPendingAssignment, publishDeploymentChangesInTx, publishDeploymentTelemetryMachinesInTx, projectDeploymentTelemetryCapabilities, readDeploymentTelemetryMachineAudiencesInTx, readWorkersTelemetryCandidate, stampDeploymentTelemetryAssignmentInTx } from './deploymentPublication';
 import { isBuildOnlyEnvironmentSavedSecretCapture, syncEnvironmentSecretGrantsInTx, readEnvironmentMachineSecretGrantsInTx, readEnvironmentCopySourceRequiredUses,
@@ -1015,8 +1015,7 @@ export async function updateDeploymentEnvironmentInTx(tx: Tx, actorAccountId: st
         const updated = await updateDeploymentStoredContentInTx(tx, actorAccountId, loaded.admission, reference, {
             expectedHeaderVersion: reference.contentHeaderVersion, expectedBodyVersion: reference.contentBodyVersion,
             body: encodePlainArtifactStoredContent(createArtifactBodyEnvelopeV1(
-                JSON.stringify({ ...content.content, telemetryFunnel }), content.artifactOwner,
-                deploymentContentSavedBy(actorAccountId, authentication),
+                JSON.stringify({ ...content.content, telemetryFunnel })
             )),
         }, DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1, [], publicationAccountIds, true);
         if (!updated.ok) return updated;
@@ -1076,13 +1075,6 @@ export async function setDeploymentEnvironmentBindingsInTx(tx: Tx, actorAccountI
     return setDeploymentEnvironmentBindingsForAdmittedEnvironmentInTx(tx, actorAccountId, input, loaded, authentication, undefined, executionBinding);
 }
 
-export function deploymentContentSavedBy(accountId: string, authentication: DeploymentAuthentication) {
-    const authority = authentication.authenticationAuthority;
-    return authority === undefined ? undefined : artifactSavedByFromActionContextV1({
-        authority, surface: 'ui', runtimeAccountId: accountId,
-    });
-}
-
 /** Host the Events-only capability with the existing Environment and Artifact revision owners. */
 export async function setDeploymentHostedTelemetryInTx(tx: Tx, actorAccountId: string,
     input: DeploymentHostedTelemetrySetStorageInputV1, authentication: DeploymentAuthentication = {},
@@ -1111,8 +1103,7 @@ export async function setDeploymentHostedTelemetryInTx(tx: Tx, actorAccountId: s
     const eventsPublicKeyHash = eventsPublicKey ? createHash('sha256').update(eventsPublicKey).digest('hex')
         : sealed?.eventsPublicKeyHash ?? null;
     const body = content.content ? encodePlainArtifactStoredContent(createArtifactBodyEnvelopeV1(
-        JSON.stringify(withDeploymentHostedEventsV1(content.content, eventsPublicKey)), content.artifactOwner,
-        deploymentContentSavedBy(actorAccountId, authentication),
+        JSON.stringify(withDeploymentHostedEventsV1(content.content, eventsPublicKey))
     )) : sealed!.body;
     const update = await updateDeploymentStoredContentInTx(tx, actorAccountId, admission, row, {
         // The admitted Environment revision identifies the Artifact reference used by the hosted Events preparer.

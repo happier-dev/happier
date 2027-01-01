@@ -32,7 +32,7 @@ import { SessionWorkSourcesProvider, useSessionWorkSourcesOwner, type SessionWor
 import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createHydratedPlainMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
-import { createPlainSessionByIdResponseFixture, createSessionFixture, createSessionListRenderableSessionFixture, createSessionViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createSessionAccessFixture, createPlainSessionByIdResponseFixture, createSessionFixture, createSessionListRenderableSessionFixture, createSessionViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createArtifactListHttpResponse, createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { flushHookEffects, renderScreen } from '@/dev/testkit';
@@ -245,7 +245,8 @@ function heldReturn(sessionId = leadId) {
     returned = {
         id: returnedId, title: 'Kept document', isDecrypted: true, sourceServerId: runtime.serverId,
         headerVersion: 1, bodyVersion: 7, seq: 1, createdAt: 1, updatedAt: 2,
-        rawHeader: { kind: 'markdown', title: 'Kept document', returned: { v: 1, at: 2, by: { kind: 'session', id: sessionId } } },
+        rawHeader: { kind: 'markdown', title: 'Kept document' },
+        provenance: { returned: { v: 1, at: 2, by: { kind: 'session', id: sessionId } } },
     };
     storage.getState().addArtifact(returned);
 }
@@ -438,7 +439,8 @@ describe('Session Overview groups', () => {
             return { id: `11111111-1111-4111-8111-${String(index + 1).padStart(12, '0')}`,
                 title, isDecrypted: true, sourceServerId: runtime.serverId, headerVersion: 1, bodyVersion: 1, seq: index + 1,
                 createdAt: 1, updatedAt: count - index,
-                rawHeader: { kind: 'markdown', title, returned: { v: 1, at: count - index, forSessionId: leadId,
+                rawHeader: { kind: 'markdown', title },
+                provenance: { returned: { v: 1, at: count - index, forSessionId: leadId,
                     by: { kind: 'workflow_run', id: `overview-result-${index}`, sessionId: leadId } } } };
         });
         const screen = await renderScreen(<runtime.Wrapper><Groups demanded /></runtime.Wrapper>);
@@ -506,6 +508,23 @@ describe('Session Overview groups', () => {
             await vi.waitFor(() => expect(screen.findByTestId('overview-came-back:review:letter:1')).not.toBeNull());
             expect(screen.findByTestId('overview-came-back-failed-action')).toBeNull();
             await vi.waitFor(() => expect(screen.findByTestId('overview-nothing-waits')).not.toBeNull());
+        } finally { await screen.unmount(); }
+    });
+
+    it('opens the returned version from an Artifact shared with a Session viewer', async () => {
+        storage.getState().applySessions([session(leadId, { access: createSessionAccessFixture('view') })]);
+        returned = {
+            id: returnedId, title: 'Shared return', isDecrypted: true, sourceServerId: runtime.serverId,
+            headerVersion: 1, bodyVersion: 7, seq: 1, createdAt: 1, updatedAt: 2,
+            access: 'view', ownerAccountId: 'return-owner',
+            rawHeader: { kind: 'markdown', title: 'Shared return' },
+            provenance: { returned: { v: 1, at: 2, bodyVersion: 4, by: { kind: 'session', id: leadId } } },
+        };
+        const screen = await renderScreen(<runtime.Wrapper><Groups demanded /></runtime.Wrapper>);
+        try {
+            await vi.waitFor(() => expect(screen.findByTestId(`overview-came-back:${returnedId}`)).not.toBeNull());
+            await screen.pressByTestIdAsync(`overview-came-back:${returnedId}`);
+            expect(router.push).toHaveBeenCalledWith(artifactViewRoute(returnedId, { serverId: runtime.serverId, bodyVersion: 4 }));
         } finally { await screen.unmount(); }
     });
 

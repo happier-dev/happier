@@ -117,9 +117,8 @@ function retainOpenedContent(
   if (!retainBody && !retainProvenance && !retainAdmission) return { artifact: incoming, sameRawHeader: true };
   return {
     artifact: { ...incoming, ...(retainBody ? { body: previous.body,
-      ...(previous.bodySavedBy ? { bodySavedBy: previous.bodySavedBy } : {}),
       ...(previous.reviewContentValidator ? { reviewContentValidator: previous.reviewContentValidator } : {}) } : {}),
-      ...(retainProvenance ? { provenance: previous.provenance } : {}),
+      ...(retainProvenance ? { provenance: previous.provenance, ...(Object.hasOwn(previous, 'detailsOpened') ? { detailsOpened: previous.detailsOpened } : {}) } : {}),
       ...(retainAdmission ? { evictedOpenApprovalAdmission: previous.evictedOpenApprovalAdmission } : {}) },
     sameRawHeader: true,
   };
@@ -590,7 +589,7 @@ export function createArtifactsDomain<S extends ArtifactsDomain & { profileScope
           } else if (artifact.body !== undefined && isFailedApprovalReceiptCandidate(artifact)) {
             evictedOpenApprovalAdmission = readFailedApprovalReceiptPlace(artifact) ?? undefined;
           }
-          artifacts[id] = { ...artifact, body: undefined, provenance: undefined, evictedOpenApprovalAdmission };
+          artifacts[id] = { ...artifact, body: undefined, provenance: undefined, detailsOpened: undefined, evictedOpenApprovalAdmission };
           actuallyEvicted.push(id);
         }
         if (actuallyEvicted.length === 0) return state;

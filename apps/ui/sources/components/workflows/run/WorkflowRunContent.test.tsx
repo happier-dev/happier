@@ -7202,8 +7202,9 @@ describe('WorkflowRunContent Report card (Plan D UD4)', () => {
     const serverId = homes.homes.home!.id;
     const id = (index: number) => `11111111-1111-4111-8111-${String(index).padStart(12, '0')}`;
     const kept = (index: number, title: string, runId: string) => {
-      const header = { kind: 'markdown', title, returned: { v: 1, at: index, by: { kind: 'workflow_run', id: runId, sessionId: 'step' } } };
-      return { id: id(index), title, isDecrypted: true as const, header, rawHeader: header, kind: 'other', kindHint: 'markdown', sourceServerId: serverId,
+      const header = { kind: 'markdown', title };
+      const provenance = { returned: { v: 1, at: index, by: { kind: 'workflow_run', id: runId, sessionId: 'step' } } };
+      return { id: id(index), title, isDecrypted: true as const, header, rawHeader: header, provenance, kind: 'other', kindHint: 'markdown', sourceServerId: serverId,
         ownerAccountId: accountId, access: 'owner', encryptionMode: 'plain', publicAudience: 'none',
         headerVersion: 1, bodyVersion: 2, seq: index, createdAt: index, updatedAt: index };
     };

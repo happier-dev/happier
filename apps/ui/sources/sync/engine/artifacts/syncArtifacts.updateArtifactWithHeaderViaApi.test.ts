@@ -19,7 +19,8 @@ import { addSealingAccountHomeForTests, captureFixtureServerCredentialScope, mak
 import { serveItemShareRecord } from '@/dev/testkit/harness/itemShareRecordHome';
 import { recordItemShare } from '@/sync/ops/teams/shareRecordTransport';
 import { createLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
-import { openArtifactPrivateRevisionMetadata } from '@/sync/domains/artifacts/accountArtifactEnvelope';
+import { openArtifactPrivateRevisionMetadata, sealArtifactPrivateRevisionMetadata } from '@/sync/domains/artifacts/accountArtifactEnvelope';
+import { openArtifactManagerRevisionPartV1, readArtifactRevisionDetailsFrameV1 } from '@happier-dev/protocol/artifacts/artifactRevisionDetailsV1';
 import { createWorkBoardV1} from '@happier-dev/protocol/boards/workBoardV1';
 import { buildWorkBoardArtifactHeaderV1 } from '@happier-dev/protocol/boards/workBoardArtifactV1';
 
@@ -172,7 +173,7 @@ describe('updateArtifactWithHeaderViaApi', () => {
     expect(current.body).toBe(JSON.stringify(safe));
   });
   it.each([['editor', false, false], ['editor', true, false], ['owner', false, false], ['editor', false, true]] as const)(
-    'initializes legacy provenance to the owner when %s saves (first CAS refused: %s, paired without the content root: %s)', async (callerId, refuseFirst, withoutRoot) => {
+    'keeps personal edit saves readable when %s saves (first CAS refused: %s, paired without the content root: %s)', async (callerId, refuseFirst, withoutRoot) => {
     const artifactId = '11111111-1111-4111-8111-111111111111';
     const ownerSecret = new Uint8Array(32).fill(15);
     const editorSecret = new Uint8Array(32).fill(16);
@@ -241,7 +242,7 @@ describe('updateArtifactWithHeaderViaApi', () => {
         provenanceDataEncryptionKey: callerProvenanceEnvelope });
       const write = JSON.parse(String(init?.body)) as ArtifactUpdateRequest;
       if (refuseFirst && !refused) { refused = true; return Response.json({ success: false, error: 'version-mismatch' }); }
-      expect(write.expectedOwnerContentPublicKeyFingerprint).toBe(withoutRoot ? undefined : ownerRecipient.row.contentPublicKeyFingerprint);
+      expect(write.expectedOwnerContentPublicKeyFingerprint).toBe(callerId === 'owner' ? ownerRecipient.row.contentPublicKeyFingerprint : undefined);
       stored = { ...stored, body: write.body!, provenance: write.provenance ?? null,
         provenanceDataEncryptionKey: write.provenanceDataEncryptionKey ?? stored.provenanceDataEncryptionKey, bodyVersion: stored.bodyVersion + 1 };
       return Response.json({ success: true, headerVersion: 1, bodyVersion: stored.bodyVersion });
@@ -251,8 +252,9 @@ describe('updateArtifactWithHeaderViaApi', () => {
     let current = await fetchArtifactWithBodyFromApi({ credentials, serverId, artifactId, encryption, artifactDataKeys: cache,
       request, prepareRecipientKeys: false, fresh: true }) ?? undefined;
     expect(current).toMatchObject({ body: 'Before', isDecrypted: true });
+    const author = { kind: 'agent', accountId: callerId, sessionId: 'saving-session' } as const;
     const save = (body = 'After') => updateArtifactWithHeaderViaApi({ credentials, serverId, artifactId,
-      header: { title: 'Legacy' }, body, savedBy: { kind: 'person', accountId: callerId }, encryption,
+      header: { title: 'Legacy' }, body, savedBy: author, encryption,
       artifactDataKeys: cache, request, getArtifact: () => current, updateArtifact: row => { current = row; } });
     const read = current!;
     if (callerId === 'editor' && !withoutRoot) {
@@ -270,12 +272,14 @@ describe('updateArtifactWithHeaderViaApi', () => {
       expect(editor.current).toBeNull();
     }
     await save();
-    if (withoutRoot) {
-      // Private details this App couldn't open again would stop its next save.
+    if (callerId === 'editor') {
       await save('Again');
       await expect(codec.decryptBody(stored.body)).resolves.toMatchObject({ body: 'Again' });
-      expect(stored).toMatchObject({ bodyVersion: 3, provenance: null, provenanceDataEncryptionKey: null });
+      expect(stored).toMatchObject({ bodyVersion: 3, provenance: expect.any(String), provenanceDataEncryptionKey: null });
       expect(editor.current).toBeNull();
+      expect(current?.provenance).toEqual({ savedBy: { kind: 'agent', accountId: callerId } });
+      await expect(openArtifactPrivateRevisionMetadata({ mode: 'e2ee', artifactId, bodyVersion: 3, provenance: stored.provenance,
+        contentDataKey: dataKey })).resolves.toEqual({ savedBy: { kind: 'agent', accountId: callerId } });
       return;
     }
     expect(stored.provenanceDataEncryptionKey).toBeTruthy();
@@ -284,7 +288,7 @@ describe('updateArtifactWithHeaderViaApi', () => {
     });
     expect(privateKey).not.toBeNull();
     await expect(openArtifactPrivateRevisionMetadata({ mode: 'e2ee', artifactId, bodyVersion: 2, provenance: stored.provenance,
-      dataKey: privateKey })).resolves.toEqual({ savedBy: { kind: 'person', accountId: callerId } });
+      dataKey: privateKey, contentDataKey: dataKey })).resolves.toEqual({ savedBy: author });
     await expect(editorEncryption.decryptEncryptionKey(editor.current!.encryptedDataKey, {
       serverId, accountId: 'editor', dataKeyPurpose: 'artifact',
     })).resolves.toEqual(dataKey);
@@ -319,7 +323,7 @@ describe('updateArtifactWithHeaderViaApi', () => {
       },
       getArtifact: () => current, updateArtifact: row => { current = row; } });
     const stored = async () => await openArtifactPrivateRevisionMetadata({ mode, artifactId, bodyVersion: current.bodyVersion!,
-      provenance: writes.at(-1)?.provenance, dataKey: provenanceDataKey });
+      provenance: writes.at(-1)?.provenance, dataKey: provenanceDataKey, contentDataKey: dataKey });
     const links = { name: 'Every link opens', outcome: 'failed' } as const;
     const phone = { name: 'Opened on a phone', outcome: 'passed' } as const;
 
@@ -348,6 +352,83 @@ describe('updateArtifactWithHeaderViaApi', () => {
     await save({ body: 'Without an author', savedBy: null });
     expect(await stored()).toEqual({ savedBy: maker, source, skillCreator: maker });
   });
+  it.each([
+    { mode: 'plain', write: 'header', key: 'available', clear: true },
+    { mode: 'plain', write: 'body', key: 'available', clear: true },
+    { mode: 'e2ee', write: 'header', key: 'available', clear: true },
+    { mode: 'e2ee', write: 'body', key: 'available', clear: true },
+    { mode: 'e2ee', write: 'header', key: 'arrives before save', clear: true },
+    { mode: 'e2ee', write: 'header', key: 'absent', clear: true },
+    { mode: 'e2ee', write: 'header', key: 'unopenable', clear: true },
+    { mode: 'e2ee', write: 'body', key: 'unopenable', clear: true },
+    { mode: 'e2ee', write: 'header', key: 'absent', clear: false },
+    { mode: 'e2ee', write: 'body', key: 'absent', clear: false },
+  ] as const)('updates $mode $write with managers key $key (remove filing: $clear)', async ({ mode, write, key, clear }) => {
+    const artifactId = 'c3424bd2-1c56-4f3e-b30a-52a849c2ad8f';
+    const encryption = await Encryption.create(new Uint8Array(32).fill(25));
+    const otherDevice = await Encryption.create(new Uint8Array(32).fill(28));
+    const dataKey = new Uint8Array(32).fill(26);
+    const managersKey = new Uint8Array(32).fill(27);
+    const contentCodec = new ArtifactEncryption(dataKey);
+    const managerCodec = new ArtifactEncryption(managersKey);
+    const wrap = async (device: Encryption, data: Uint8Array, purpose: 'artifact' | 'artifact-provenance') =>
+      encodeBase64(await device.encryptEncryptionKey(data, { suite: 'legacy', purpose }));
+    const dataEncryptionKey = mode === 'plain' ? ARTIFACT_PLAIN_DATA_KEY_MARKER : await wrap(encryption, dataKey, 'artifact');
+    const ownedWrap = await wrap(encryption, managersKey, 'artifact-provenance');
+    const unreadableWrap = await wrap(otherDevice, managersKey, 'artifact-provenance');
+    const prior = clear ? await sealArtifactPrivateRevisionMetadata({
+      mode, artifactId, bodyVersion: 1, dataKey: managersKey, contentDataKey: dataKey, writeManagers: true,
+      provenance: { projectKey: '/private/approval', projectSourceId: 'private-source' },
+    }) : null;
+    const header = { title: 'Approval' };
+    const body = { body: 'Before' };
+    const row = {
+      id: artifactId, ownerAccountId: 'owner', access: 'owner', encryptionMode: mode,
+      header: mode === 'plain' ? encodePlainArtifactStoredContent(header) : await contentCodec.encryptHeader(header),
+      body: mode === 'plain' ? encodePlainArtifactStoredContent(body) : await contentCodec.encryptBody(body),
+      dataEncryptionKey, provenance: prior, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+    };
+    const cache: ArtifactDataKeyCache = new Map();
+    const writes: ArtifactUpdateRequest[] = [];
+    let reads = 0;
+    const bodyVersion = write === 'body' ? 2 : 1;
+    const request = async (path: string, init?: RequestInit) => {
+      expect(path).toBe(`/v1/artifacts/${artifactId}`);
+      if (init?.method !== 'POST') {
+        reads++;
+        const provenanceDataEncryptionKey = mode === 'plain' || key === 'absent' || (key === 'arrives before save' && reads === 1) ? null
+          : key === 'unopenable' ? unreadableWrap : ownedWrap;
+        return Response.json({ ...row, provenanceDataEncryptionKey });
+      }
+      writes.push(JSON.parse(String(init.body)) as ArtifactUpdateRequest);
+      return Response.json({ success: true, headerVersion: 2, bodyVersion });
+    };
+    const { fetchArtifactWithBodyFromApi, updateArtifactWithHeaderViaApi } = await import('./syncArtifacts');
+    const common = { credentials: { token: createAccountTokenForTests('owner') }, artifactId,
+      encryption: mode === 'e2ee' ? encryption : null, artifactDataKeys: cache, request };
+    const current = await fetchArtifactWithBodyFromApi({ ...common, prepareRecipientKeys: false, fresh: true });
+    expect(current).toMatchObject({ body: 'Before' });
+    expect(current?.provenance?.projectKey).toBe(clear && key === 'available' ? '/private/approval' : undefined);
+    await updateArtifactWithHeaderViaApi({ ...common, header: { title: 'Renamed' }, savedBy: null,
+      ...(clear ? { filing: null } : {}), ...(write === 'body' ? { body: 'After' } : {}),
+      getArtifact: () => current ?? undefined, updateArtifact: () => {},
+      expectedRevision: { headerVersion: 1, bodyVersion: 1 } });
+    expect(writes).toHaveLength(1);
+    const saved = writes[0]!;
+    expect(saved.body !== undefined).toBe(write === 'body');
+    expect(saved).not.toHaveProperty('provenanceDataEncryptionKey');
+    if (key === 'arrives before save') expect(reads).toBe(2);
+    const frame = readArtifactRevisionDetailsFrameV1({ mode, provenance: saved.provenance });
+    if (clear && key !== 'unopenable' && key !== 'absent') {
+      const part = frame?.managers?.t === 'plain' ? frame.managers.v : await openArtifactManagerRevisionPartV1({ mode, artifactId, bodyVersion, provenance: saved.provenance,
+        openManagers: value => managerCodec.decryptHeaderRaw(value) });
+      expect(part).toMatchObject({ artifactId, bodyVersion });
+      expect(part?.facts).toEqual({});
+    } else {
+      expect(frame?.managers).toBeUndefined();
+    }
+  });
+
   it('skips E2EE provenance initialization when savedBy is explicitly null while preserving it for ordinary document writes', async () => {
     const artifactId = '22222222-2222-4222-8222-222222222222';
     const ownerSecret = new Uint8Array(32).fill(25);

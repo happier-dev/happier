@@ -1657,7 +1657,7 @@ it('keeps the Work open and explains the lost Home connection when breakpoint pr
 it('reads preferences during a packaged Work transfer and reads its Project and comments once', async () => {
     const { root, context, work, artifact, discussions } = studioFixture(1440);
     const bytes = encodeDesignPackageV1({ snapshot: JSON.stringify(work), assets: [], fontFaces: [] });
-    const packed = { ...artifact, header: { ...artifact.header, projectSourceId: 'source' },
+    const packed = { ...artifact, provenance: { projectSourceId: 'source' },
         body: { mime: DESIGN_PACKAGE_MIME_V1, blobId: 'f99bbb17-f144-49b6-9aa3-f7d8f490a0cf',
             sizeBytes: bytes.length, sha256: computeSha256HexDigest(bytes) } };
     let start!: () => void;
@@ -2470,7 +2470,7 @@ it.each([1440, 390])('returns from Project system setup to the open Save to libr
                 const read = ArtifactActionInputSchemasV1['artifact.get'].parse(value);
                 return { artifact: read.artifactId === artifactId
                     ? { ...artifact, ...written, artifactId, revision }
-                    : { ...artifact, header: { ...artifact.header, projectKey: project.projectKey, projectSourceId: source.id } } };
+                    : { ...artifact, provenance: { projectKey: project.projectKey, projectSourceId: source.id } } };
             }
             if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
             if (id === 'discussion.list') return discussions;

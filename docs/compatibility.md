@@ -9633,6 +9633,17 @@ earlier Home can omit the field. Design Home and Project Design then use their
 existing cover reads. Opening the document continues to use the normal exact
 read and binary access checks. The stored format is unchanged.
 
+The optional `artifact.list` projection `includeFiling: true` requires a
+matching 0.3 Action host. The host opens the version details that the
+inventory already carries and returns `filing: { projectKey?, projectSourceId? }`
+on a row whose reader may edit the document. `{}` says that it is in no
+Project. A row without `filing` says that this reader or this list can't tell:
+the document is shared to view only, a private Project is kept from this
+reader, the key for the managers' part has not reached this reader yet, or a
+part of the details could not be opened. A list of named documents
+(`artifactIds`) always says it. `artifact.get` says it for the current version
+when every part of the details opened. There is no extra request per row.
+
 The optional `artifact.list` selector `sharedFolderId` restricts the read to
 Artifacts directly filed in that shared folder. Home must echo the requested
 folder ID on every page. The UI and CLI check the echo before opening rows.

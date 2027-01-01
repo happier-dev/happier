@@ -47,7 +47,8 @@ const previewRevision = { headerVersion: 1, bodyVersion: 1 };
 const repoRef = { kind: 'repo' as const, workspaceId: 'private-checkout', machineId: 'private-machine',
     path: '.happier/designs/private-work/work.json' };
 const repoSaveBasis = { manifestHash: 'a'.repeat(64), files: {} };
-const sourceHeader = { kind: DESIGN_WORK_ARTIFACT_KIND_V1, title: 'Checkout', projectKey: 'private-project', projectSourceId: 'private-source' };
+const sourceHeader = { kind: DESIGN_WORK_ARTIFACT_KIND_V1, title: 'Checkout' };
+const sourceFiling = { projectKey: 'private-project', projectSourceId: 'private-source' };
 const image = createDesignPackageAssetV1('image/png', Uint8Array.of(137, 80, 78, 71));
 const unusedImage = createDesignPackageAssetV1('image/png', Uint8Array.of(137, 80, 78, 72));
 const font = createDesignPackageAssetV1('font/woff2', Uint8Array.of(119, 79, 70, 50, 1));
@@ -78,7 +79,7 @@ async function setup({ packaged = false, denied = false, access = 'owner', repo 
     let workTitle = 'Review';
     let workHeader: typeof sourceHeader & { reviewQuestion?: string } = sourceHeader;
     const associations = new Map<string, import('@happier-dev/plugin-sdk').JsonValue>();
-    const created = new Map<string, { header: Record<string, unknown>; body: string | Uint8Array; revision: typeof previewRevision }>();
+    const created = new Map<string, { header: Record<string, unknown>; body: string | Uint8Array; revision: typeof previewRevision; provenance?: { projectKey: string; projectSourceId?: string } }>();
     // Artifact persistence and binary transfer are the system boundary. The manifest and account Action are real.
     let remoteState = repoSaveBasis;
     let currentFrameRevision = 1;
@@ -164,7 +165,7 @@ async function setup({ packaged = false, denied = false, access = 'owner', repo 
                 if (bytes) options?.artifactBinaryTransfer?.opened?.(artifactId, encodeDesignPackageV1({
                     snapshot: nextSnapshot, assets: [image, unusedImage, font, unusedFont], fontFaces,
                 }));
-                return { artifact: { artifactId, access, header: workHeader, revision: workRevision,
+                return { artifact: { artifactId, access, header: workHeader, provenance: sourceFiling, revision: workRevision,
                     body: bytes ? { mime: DESIGN_PACKAGE_MIME_V1 } : nextSnapshot } };
             }
             if (id === 'artifact.create' || id === 'artifact.update') {
@@ -180,7 +181,10 @@ async function setup({ packaged = false, denied = false, access = 'owner', repo 
                 const body = 'body' in input ? input.body : transfer?.bytes;
                 if (body === undefined || (transfer && transfer.mime !== DESIGN_PACKAGE_MIME_V1)) throw new Error('Artifact content unavailable');
                 const revision = current ? { headerVersion: current.revision.headerVersion + 1, bodyVersion: current.revision.bodyVersion + 1 } : previewRevision;
-                created.set(artifactId, { header: input.header, body, revision });
+                // A save that names no Project keeps the one the document has.
+                const { projectKey, projectSourceId } = input.filing === undefined ? current?.provenance ?? {} : input.filing ?? {};
+                created.set(artifactId, { header: input.header, body, revision,
+                    ...(projectKey ? { provenance: { projectKey, ...(projectSourceId ? { projectSourceId } : {}) } } : {}) });
                 return { artifactId, revision };
             }
             throw new Error(`Unexpected Artifact Action ${id}`);
@@ -774,8 +778,8 @@ it.each(['page', 'viewport'] as const)('exports, publishes, and prepares Build f
             operations: [{ op: 'set_frame_styles', styles: { width: '321px' } }],
         });
         expect(saved).toMatchObject({ frameRevision: expect.any(Number) });
-        const organizedHeader = { projectKey: 'existing-project', projectSourceId: 'existing-source', presentation: { note: 'keep' } };
-        created.set(built.ref.artifactId, { ...firstCopy, header: { ...firstCopy.header, ...organizedHeader } });
+        const organizedHeader = { presentation: { note: 'keep' } }, provenance = { projectKey: 'existing-project', projectSourceId: 'existing-source' };
+        created.set(built.ref.artifactId, { ...firstCopy, provenance, header: { ...firstCopy.header, ...organizedHeader } });
         const reopened = await readRepoDesignEditor(invoke, repoRef, signal);
         const nextBuilt = await prepareRepoBuild(reopened.repoSaveBasis) as typeof built;
         expect(nextBuilt.ref).toEqual(built.ref);
@@ -784,7 +788,7 @@ it.each(['page', 'viewport'] as const)('exports, publishes, and prepares Build f
         expect(JSON.parse(decodeDesignPackageV1(secondCopy.body as Uint8Array).snapshot)).toMatchObject({
             frames: { frame: { styles: { width: '321px' } } },
         });
-        expect.soft(secondCopy.header).toMatchObject(organizedHeader);
+        expect.soft(secondCopy).toMatchObject({ header: organizedHeader, provenance });
 
         const agentEdit = (input: JsonValue) => kit.invokeAction(DESIGN_ACTION_IDS.edit, {
             ref: nextBuilt.ref, expectedRevision: created.get(built.ref.artifactId)!.revision, ...Object(input),

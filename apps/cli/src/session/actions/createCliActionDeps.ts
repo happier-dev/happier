@@ -224,7 +224,6 @@ import { createAccountArtifactStore, createAcknowledgedAccountArtifactTransport,
   type ArtifactRequestAuthorizationHeaders } from '@/api/artifacts/accountArtifactStore';
 import { createCliInboxReadAction } from './inboxActions';
 import { createRoleSourceReader, type RoleSourceReader } from '@/session/roles/roleSources';
-import { artifactSavedByFromActionContextV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { readRestrictedDeploymentTeamPickerV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { readAccountIdFromToken, decodeJwtPayload } from '@/cloud/decodeJwtPayload';
 import { notEvaluatedActionAutomationPortV1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
@@ -1115,10 +1114,8 @@ export function createCliActionDeps(params: CliActionDepsParams,
       const opened = readDeploymentEnvironmentArtifactV1(environment, handle.artifact);
       if (!opened.ok) return executionRunActionFailure(opened.error);
       const eventsPublicKey = enabled ? `pub_${randomBytes(32).toString('base64url')}` : undefined;
-      const runtimeAccountId = authorization ? authorization.binding.accountId : homeAccountId ?? undefined;
       return { ...(eventsPublicKey ? { eventsPublicKey } : {}), sealedContent: {
-        body: handle.sealArtifactJsonBody(JSON.stringify(withDeploymentHostedEventsV1(opened.content, eventsPublicKey)),
-          artifactSavedByFromActionContextV1({ ...context, runtimeAccountId })),
+        body: handle.sealArtifactJsonBody(JSON.stringify(withDeploymentHostedEventsV1(opened.content, eventsPublicKey))),
         ...(eventsPublicKey ? { eventsPublicKeyHash: createHash('sha256').update(eventsPublicKey).digest('hex') } : {}),
       } };
     },

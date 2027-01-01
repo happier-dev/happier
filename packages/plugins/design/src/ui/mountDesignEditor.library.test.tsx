@@ -366,7 +366,7 @@ describe('Studio component library', () => {
       if (id === 'artifact.list') return {
         items: [
           { artifactId: 'other', access: 'owner', header: { title: 'Unrelated System' } },
-          ...(personalHeader ? [{ artifactId: 'personal', access: 'owner', header: personalHeader }] : []),
+          ...(personalHeader ? [{ artifactId: 'personal', access: 'owner', filing: {}, header: personalHeader }] : []),
         ],
         nextCursor: null,
       };
@@ -1369,7 +1369,7 @@ describe('Studio component library', () => {
     inventoryUnavailable = false;
     await act(async () => button(panel, 'Try again')!.click());
     expect(names()).toEqual(['Acme', 'Personal library', 'Another System']);
-    const page = { kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1, limit: ARTIFACT_LIST_PAGE_MAX_ITEMS_V1 };
+    const page = { kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1, includeFiling: true, limit: ARTIFACT_LIST_PAGE_MAX_ITEMS_V1 };
     expect(reads).toEqual([{ artifactIds: ['acme'] }, page,
       { ...page, cursor: 'another-page' }, { ...page, cursor: 'another-page' }]);
   });
@@ -1386,7 +1386,7 @@ describe('Studio component library', () => {
         catalogReads.push(cursor);
         if (!cursor) return { items: [{ artifactId: 'other', header: { title: 'Recent System' } }], nextCursor: 'personal-page' };
         if (cursor === 'personal-page') return {
-          items: [{ artifactId: 'personal', access: 'owner', header: { title: 'Renamed library', designPersonalLibrary: true } }],
+          items: [{ artifactId: 'personal', access: 'owner', filing: {}, header: { title: 'Renamed library', designPersonalLibrary: true } }],
           nextCursor: 'later-page',
         };
         return { items: [{ artifactId: 'later', header: { title: 'Later System' } }], nextCursor: null };

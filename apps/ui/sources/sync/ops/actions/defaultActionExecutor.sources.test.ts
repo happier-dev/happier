@@ -330,11 +330,12 @@ async function openMoveScenario(options: Readonly<{ failure?: 'move-documents-un
             expect(input.recipientKeyEnvelopes).toHaveLength(1);
             expect(envelope.recipientAccountId).toBe('team-member');
             const dataKey = openTeamKey(envelope.encryptedDataKey, 'artifact');
-            const provenanceKey = openTeamKey(envelope.encryptedProvenanceDataKey!, 'artifact-provenance');
             const artifact = artifacts.read(artifactId)!;
+            expect(typeof envelope.encryptedProvenanceDataKey).toBe(artifact.provenanceDataEncryptionKey ? 'string' : 'undefined');
+            const managersKey = envelope.encryptedProvenanceDataKey ? openTeamKey(envelope.encryptedProvenanceDataKey, 'artifact-provenance') : null;
             expect(await new ArtifactEncryption(dataKey!).decryptBody(artifact.body!)).toMatchObject({ body: expect.any(String) });
             expect(await openArtifactPrivateRevisionMetadata({ mode: 'e2ee', artifactId, bodyVersion: artifact.bodyVersion!,
-                provenance: artifact.provenance, dataKey: provenanceKey })).toMatchObject({ savedBy: { kind: 'person', accountId: 'account-owner' } });
+                provenance: artifact.provenance, dataKey: managersKey, contentDataKey: dataKey })).toMatchObject({ savedBy: { kind: 'person', accountId: 'account-owner' } });
             envelopes.set(artifactId, envelope);
             preparedArtifactIds.add(artifactId);
             return { body: { appliedRecipientAccountIds: ['team-member'], skippedRecipientAccountIds: [] } };
@@ -355,7 +356,7 @@ async function openMoveScenario(options: Readonly<{ failure?: 'move-documents-un
                 const teamGranted = artifacts.readGrants(artifactId).some(grant => grant.principal.kind === 'team' && grant.principal.teamId === 'team');
                 return { artifactId, ok: true, artifact, recipientCensus: { artifactId, ownerAccountId: 'account-owner', access: 'owner',
                     encryptionMode: 'e2ee', dataEncryptionKey: artifact.dataEncryptionKey, callerDataEncryptionKey: artifact.dataEncryptionKey,
-                    provenanceDataEncryptionKey: artifact.provenanceDataEncryptionKey, callerProvenanceDataEncryptionKey: artifact.provenanceDataEncryptionKey,
+                    provenanceDataEncryptionKey: artifact.provenanceDataEncryptionKey ?? null, callerProvenanceDataEncryptionKey: artifact.provenanceDataEncryptionKey ?? null,
                     recipients: teamGranted ? [{ ...recipient, encryptedDataKey: envelope?.encryptedDataKey ?? null,
                         encryptedProvenanceDataKey: envelope?.encryptedProvenanceDataKey ?? null,
                         recipientContentPublicKeyFingerprint: envelope?.recipientContentPublicKeyFingerprint ?? null }] : [] } };

@@ -6,7 +6,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { SESSION_UPDATE_POST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { decodePlainArtifactStoredContent } from '@happier-dev/protocol';
-import { readArtifactReturnedV1 } from '@happier-dev/protocol/artifacts/artifactReturnedV1';
 import { SessionUpdatePostInputV1Schema, SessionUpdatePostOutputV1Schema, type SessionUpdatePostInputV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import { ARTIFACT_UPLOAD_PATH_V1 } from '@happier-dev/transfers';
 
@@ -229,12 +228,12 @@ describe('Stop while keeping a worker report', () => {
     const titles = [];
     for (const id of home.rows.keys()) {
       const item = await runWithServerHttpBaseUrl(homeUrl, () => store.read(id, { includeSharedAudience: false, prepareRecipients: false }));
-      expect(item).toMatchObject({ revision: { bodyVersion: 1 }, header: { projectKey } });
+      expect(item).toMatchObject({ revision: { bodyVersion: 1 }, provenance: { projectKey } });
       const header = item?.header;
       if (!header) throw new Error('Accepted address could not be opened');
       const title = String(header.title);
       expect(item.body).toBe(`accepted bytes of ${title}`);
-      expect(readArtifactReturnedV1(header)).toMatchObject({
+      expect(item?.provenance?.returned).toMatchObject({
         by: { kind, id: kind === 'session' ? sessionId : runId }, forSessionId: leadId,
       });
       if (workerChecks) {
@@ -397,7 +396,7 @@ describe('Stop while keeping a worker report', () => {
     const saved = await runWithServerHttpBaseUrl(homeUrl, () =>
       store.read(artifactId, { includeSharedAudience: false, prepareRecipients: false }));
     expect(saved).toMatchObject({ body: 'Already saved', revision: { headerVersion: 1, bodyVersion: 1 } });
-    expect(readArtifactReturnedV1(saved!.header)).toBeNull();
+    expect(saved!.provenance?.returned).toBeUndefined();
   });
 
   it('stops an attached Run while recording an existing edition', async () => {
@@ -433,7 +432,7 @@ describe('Stop while keeping a worker report', () => {
         provenance: { savedBy: { kind: 'person', accountId } },
       });
       expect(entry.provenance?.checks).toBeUndefined();
-      expect(readArtifactReturnedV1(entry.header)).toBeNull();
+      expect(entry.provenance?.returned).toBeUndefined();
       expect(home.rows.size).toBe(1);
     } finally {
       release.resolve();

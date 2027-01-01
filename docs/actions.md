@@ -462,15 +462,18 @@ The unreleased File-page copy flow uses the same `artifact.publish_from_file`
 Action. Its optional `workspace: {machineId, rootPath}` explicitly selects the
 source instead of an ambient Session; omitting it retains the admitted Session
 source. The UI reads through the existing confined workspace transfer under
-the captured Home/Account. When published as a returned result, the stored
-header carries its Session or Run ID and the Project ID when available.
-Everyone who can open the document or its link receives the IDs in the header.
-The source path, computer, and file hash are recorded in the version details.
-For a plain personal document, only people who can manage its sharing receive
-the source details. Readers who have the key for an encrypted personal
-document's version details still receive its source.
-A new version saved by someone who can’t read the source has a source only if
-the save supplies one, and the earlier version keeps its source in History.
+the captured Home/Account. When published as a returned result,
+the return and its Session or Run ID go in the readers’ version details.
+Project keys and Source IDs from the random ID makers can also go there. Other
+filing values, along with the source path, computer and file hash, go in the
+managers’ part. Signed-in people with document access receive the readers’ part.
+The managers’ part requires permission to manage access and, for encrypted
+documents, the details key. Public links receive the contents without either
+part. Earlier versions keep the details that were saved with them.
+On App and CLI, `artifact.list` with `returned: { sessionIds, since? }` matches the
+opened version details for the making or receiving Session, including Run
+returns. Its rows carry the matched return and the version that came back.
+Project and returned selectors can be combined.
 CLI hosts route an explicit workspace to that exact Machine through the same
 publication Action. The receiving host proves its local Machine identity and
 uses the existing confined workspace transfer and Artifact publication owners;
@@ -7069,18 +7072,19 @@ never repersisted into strict kind headers.
 
 #### Returned results and snapshots (development)
 
-`header.returned` says that an entry came back from an agent, or is a snapshot a
+The version detail `returned` says that an entry came back from an agent, or is a snapshot a
 person posted. [`artifactReturnedV1.ts`](../packages/protocol/src/artifacts/artifactReturnedV1.ts)
 owns the record, `{ v, at, by, forSessionId?, bodyVersion?, source? }`. It lies in the
-private header, so it is sealed with the entry and Home can't filter by it. Three
+readers' version details, so it is sealed with the entry and Home can't filter by it. Three
 facts have one reader each:
 
-- **What it is:** `readArtifactReturnedV1(header)`. `by.kind` is `session`,
+- **What it is:** `readArtifactReturnedV1(provenance)`. `by.kind` is `session`,
   `execution_run` or `workflow_run` for returned work and `account` for a snapshot.
 - **Which version came back:** `readReturnedBodyVersionV1(returned)`. Without
   `bodyVersion` it is 1, because a returned file creates its own entry. Lists open
   this version and name the newest one beside it. They never fall back to the newest.
-- **Which Project:** `header.projectKey`, the key of the returning Session.
+- **Which Project:** the version detail `projectKey`, the key of the returning Session. A list row
+  carries it as `filing` with `includeFiling: true`.
 
 `session.update.post` returns results before it commits the report.
 `keepReportFiles` in the CLI handles each deliverable:

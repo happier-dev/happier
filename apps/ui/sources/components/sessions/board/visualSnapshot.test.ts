@@ -1,3 +1,4 @@
+import { openPlainArtifactRevisionDetailsV1 } from '@happier-dev/protocol/artifacts/artifactRevisionDetailsV1';
 import { describe, expect, it } from 'vitest';
 import { projectArtifactVisualSnapshotWordsV1 } from '@happier-dev/protocol/artifacts/artifactHtmlDocumentV1';
 
@@ -35,13 +36,13 @@ describe('Visual snapshot from preview to reopened Artifact', () => {
 
         const artifactId = ids[0]!;
         const { artifact, bundle } = await reopen(artifactId);
-        expect(artifact).toMatchObject({ storageMode: mode, rawHeader: {
-            returned: {
+        expect(artifact).toMatchObject({ storageMode: mode, rawHeader: { visualSnapshot: { unavailablePlaces: 2 } },
+            provenance: { returned: {
                 v: 1, at: Date.parse(opened.preview.asOf), by: { kind: 'account', id: 'owner', sessionId: source.sessionId },
                 source: { itemId: source.itemId, revision: source.revision },
-            },
-            visualSnapshot: { unavailablePlaces: 2 },
-        } });
+            } },
+        });
+        expect(artifact!.rawHeader).not.toHaveProperty('returned');
         expect(bundle).toEqual(opened.preview.bundle);
         expect(projectArtifactVisualSnapshotWordsV1(bundle)).toEqual(opened.preview.words);
         if (mode === 'e2ee') {
@@ -88,7 +89,8 @@ describe('Visual snapshot from preview to reopened Artifact', () => {
             expect(await opened.post()).toMatchObject({ ok: true });
             const row = fixture.boundary.read(artifactId);
             expect(row).not.toBeNull();
-            expect(decodePlainArtifactStoredContent(row!.header)).toMatchObject({
+            const details = openPlainArtifactRevisionDetailsV1({ artifactId, bodyVersion: 1, provenance: row!.provenance });
+            expect(details).toMatchObject({
                 projectKey: 'source-project',
                 returned: {
                     v: 1, at: Date.parse(opened.preview.asOf),
@@ -96,7 +98,8 @@ describe('Visual snapshot from preview to reopened Artifact', () => {
                     source: { itemId: source.itemId, revision: source.revision },
                 },
             });
-            expect(decodePlainArtifactStoredContent(row!.header)).not.toHaveProperty('returned.forSessionId');
+            expect(details).not.toHaveProperty('returned.forSessionId');
+            expect(Object.keys(decodePlainArtifactStoredContent(row!.header) as object)).not.toEqual(expect.arrayContaining(['projectKey']));
         } finally { await fixture.dispose(); }
     });
 

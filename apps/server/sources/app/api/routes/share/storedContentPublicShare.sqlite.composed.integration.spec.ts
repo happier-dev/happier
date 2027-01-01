@@ -2313,7 +2313,7 @@ describe("stored-content public share owner (real SQLite)", () => {
             expect(await db.session.findUnique({ where: { id: worker.id } })).toBeNull();
             const read = await app.inject({ method: 'GET', url: `/v1/artifacts/${artifactId}`, headers });
             expect(read.statusCode, read.body).toBe(200);
-            expect(read.json()).toMatchObject({ header, body });
+            expect(read.json()).toMatchObject({ header: encodePlainArtifactStoredContent({ title: 'Private return' }), body });
 
             const lookupId = crypto.randomUUID();
             const shared = await app.inject({ method: 'POST', url: '/v1/public-shares', headers,

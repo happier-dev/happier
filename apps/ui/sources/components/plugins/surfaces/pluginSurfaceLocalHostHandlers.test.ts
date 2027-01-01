@@ -53,7 +53,7 @@ it('opens the existing document share sheet for an Artifact admitted in the moun
     const executeAction = vi.fn(async (_request: unknown): Promise<{ artifact: ReturnType<typeof ArtifactDocumentV1Schema.parse> | null }> => ({
         artifact: {
             artifactId: 'design-artifact', ownerAccountId: 'author', access: 'owner', publicAudience: 'none',
-            storedSizeBytes: 2, header: { kind: 'design_work.v1', title: 'Pricing', projectKey: 'project-checkout', reviewQuestion: 'Which photo?' }, seq: 1, createdAt: 1, updatedAt: 1,
+            storedSizeBytes: 2, header: { kind: 'design_work.v1', title: 'Pricing', reviewQuestion: 'Which photo?' }, provenance: { projectKey: 'project-checkout' }, seq: 1, createdAt: 1, updatedAt: 1,
             revision: { headerVersion: 1, bodyVersion: 1 }, body: '{}',
         },
     }));

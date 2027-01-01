@@ -1900,8 +1900,8 @@ describe('Artifact composed view reads', () => {
     it.each(['image/png', 'text/plain'])('says which Session gave a returned %s back, and opens it', async mime => {
         const row = workspaceCopy('work-home');
         const artifact = Object.assign(row, {
-            header: { ...row.header, mime, returned: { v: 1, at: 1, by: { kind: 'session', id: 'worker-session' } } },
-            provenance: { savedBy: { kind: 'person' as const, accountId: 'owner' }, source: {
+            header: { ...row.header, mime },
+            provenance: { returned: { v: 1, at: 1, by: { kind: 'session', id: 'worker-session' } }, savedBy: { kind: 'person' as const, accountId: 'owner' }, source: {
                 machineId: 'machine', path: 'shop-window.png', sessionId: 'worker-session', sha: 'a'.repeat(64),
             } },
         });
@@ -1921,8 +1921,7 @@ describe('Artifact composed view reads', () => {
         const row = workspaceCopy('work-home');
         const artifact = Object.assign(row, {
             access: 'view' as const,
-            header: { ...row.header, returned: { v: 1, at: 1, by: { kind: 'session', id: 'worker-session' } } },
-            provenance: { savedBy: { kind: 'person' as const, accountId: 'owner' }, source: {
+            provenance: { returned: { v: 1, at: 1, by: { kind: 'session', id: 'worker-session' } }, savedBy: { kind: 'person' as const, accountId: 'owner' }, source: {
                 machineId: 'machine', path: 'report.txt', sessionId: 'worker-session', sha: 'a'.repeat(64),
             } },
         });
@@ -1937,7 +1936,7 @@ describe('Artifact composed view reads', () => {
     it('names the Workflow that gave a file back once its Run is known, and an agent until then', async () => {
         const row = workspaceCopy();
         const artifact = Object.assign(row, {
-            header: { ...row.header, returned: { v: 1, at: 1, by: { kind: 'workflow_run', id: 'nightly' } } },
+            provenance: { ...row.provenance, returned: { v: 1, at: 1, by: { kind: 'workflow_run', id: 'nightly' } } },
         });
         const namedRun = { id: 'nightly', revision: 1, updatedAt: 1, summary: null, automation: null, metadata: { kind: 'available' as const, value: { v: 1 as const, title: 'Nightly stock list' } } };
         const screen = await renderScreen(<ArtifactView artifactId={artifact.id} artifact={artifact} presentation="pane" />);
@@ -1954,7 +1953,7 @@ describe('Artifact composed view reads', () => {
     it('dates a page snapshot by the moment it shows', async () => {
         const row = workspaceCopy();
         const at = Date.parse('2026-05-04T10:42:00.000Z');
-        const artifact = Object.assign(row, { header: { ...row.header, returned: { v: 1, at,
+        const artifact = Object.assign(row, { provenance: { ...row.provenance, returned: { v: 1, at,
             by: { kind: 'account', id: 'viewer', sessionId: 'lead' }, source: { itemId: 'stock', revision: 'r1' } } } });
         const screen = await renderScreen(<ArtifactView artifactId={artifact.id} artifact={artifact} presentation="pane" />);
         try {

@@ -45,7 +45,7 @@ export async function keepReportFiles<Report extends Readonly<{ deliverables?: r
   /** `artifact.publish_from_file` of the host that commits the report, in the requester's own context. */
   publish: (file: Readonly<{ path: string; title?: string; checks?: ReturnedCheckV1[] }>, returnPublication: ArtifactReturnPublicationV1,
     signal?: AbortSignal) => Promise<unknown>;
-  recordReturn: (input: Readonly<{ artifactId: string; bodyVersion: number; returned: ArtifactReturnedV1; checks?: readonly ReturnedCheckV1[]; projectKey?: string; signal: AbortSignal }>) => Promise<unknown>;
+  recordReturn: (input: Readonly<{ artifactId: string; bodyVersion: number; returned: ArtifactReturnedV1; checks?: readonly ReturnedCheckV1[]; signal: AbortSignal }>) => Promise<unknown>;
 }>): Promise<Readonly<{ report: Report; eventId?: string; filesNotKept?: FileNotKept[]; unconfirmedFiles?: ReadonlySet<number> }>> {
   const { report } = params;
   const { deliverables } = report;
@@ -96,7 +96,7 @@ export async function keepReportFiles<Report extends Readonly<{ deliverables?: r
     const recordSignal = publication ? AbortSignal.any([publication, timeout]) : timeout;
     try {
       recordSignal.throwIfAborted();
-      const result = await raceWithAbort(params.recordReturn({ artifactId, bodyVersion, returned, ...checked(item), ...project, signal: recordSignal }), recordSignal);
+      const result = await raceWithAbort(params.recordReturn({ artifactId, bodyVersion, returned, ...checked(item), signal: recordSignal }), recordSignal);
       signal?.throwIfAborted();
       code = readActionFailureEnvelope(result)?.errorCode;
     } catch (error) {

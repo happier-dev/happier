@@ -178,8 +178,10 @@ export type DesignArtifactEditorOpened = Readonly<{
   title: string;
   reviewQuestion?: string;
   ownerDisplayName?: string;
-  /** The Project the Work is linked to (`header.projectKey`); absent for a Work linked to none. */
+  /** The Project the Work is linked to; absent for a Work linked to none. */
   projectKey?: string;
+  /** This person or this device can't tell whether the Work is in a Project. */
+  projectUnknown?: true;
   work: DesignWorkV1;
   storeCopy?: DesignStoreCopy;
   media?: ReturnType<typeof decodeDesignPackageV1>;
@@ -455,6 +457,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   let title = input.opened.title;
   let draftTitle: { value: string } | undefined;
   let projectKey = 'artifactId' in opened ? opened.projectKey : undefined;
+  let projectUnknown = 'artifactId' in opened && opened.projectUnknown === true;
   let copyingToRepo: 'editing' | 'saving' | undefined;
   let copyToRepoError: string | undefined;
   let copyCheckout: CopyRepoCheckout | undefined;
@@ -2628,7 +2631,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   const libraryListFailure = say('plugins.design.ui.yourDesignSystemsCouldNot', 'Your design systems could not be listed.');
   async function listLibraryPage(signal: AbortSignal, cursor?: string, limit?: number) {
     return readDesignCatalogPage('system', await listDesignArtifacts(input.executeAction, DESIGN_SYSTEM_ARTIFACT_KIND_V1,
-      { ...(cursor ? { cursor } : {}), ...(limit === undefined ? {} : { limit }) }, { signal }), libraryListFailure);
+      { includeFiling: true, ...(cursor ? { cursor } : {}), ...(limit === undefined ? {} : { limit }) }, { signal }), libraryListFailure);
   }
 
   function orderDefaultLibraries(rows: readonly DesignCatalogRow[], projectSystemId?: string) {
@@ -2793,7 +2796,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       let cursor: string | undefined;
       do {
         const page = readDesignCatalogPage('work', await listDesignArtifacts(input.executeAction, DESIGN_WORK_ARTIFACT_KIND_V1,
-          { ...scope, ...(cursor ? { cursor } : {}) }, { signal }), say('plugins.design.ui.yourDesignsCouldNotBe', 'Your designs could not be listed.'));
+          { ...scope, includeFiling: true, ...(cursor ? { cursor } : {}) }, { signal }), say('plugins.design.ui.yourDesignsCouldNotBe', 'Your designs could not be listed.'));
         for (const row of page.rows) {
           const inProject = projectKey !== undefined && row.projectKey === projectKey;
           if (row.id !== artifact?.ref.artifactId && (inProject || row.projectKey === undefined)) rows.set(row.id, { id: row.id, title: row.title, project: inProject });
@@ -3426,6 +3429,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
           title={draftTitle?.value ?? title}
           {...(artifact && editable() ? { place: {
             projectKey,
+            ...(projectUnknown ? { projectUnknown: true as const } : {}),
             listProjects: (signal: AbortSignal) => listDesignProjects(input.executeAction, input.serverId, signal),
             onRename: (next: string) => updateWork({ title: next }),
             onPlace: (project: DesignProjectChoice | null) => updateWork(project
@@ -3756,6 +3760,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       reviewQuestion = opened.reviewQuestion;
       ownerDisplayName = opened.ownerDisplayName;
       projectKey = opened.projectKey;
+      projectUnknown = opened.projectUnknown === true;
       displayBasis = undefined;
       canEdit = opened.canEdit ?? canEdit;
       return;
@@ -3773,7 +3778,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     if (isRecord(result.header)) {
       if (typeof result.header.title === 'string') title = result.header.title;
       reviewQuestion = typeof result.header.reviewQuestion === 'string' ? result.header.reviewQuestion : undefined;
-      projectKey = typeof result.header.projectKey === 'string' ? result.header.projectKey : undefined;
+      projectKey = typeof result.projectKey === 'string' ? result.projectKey : undefined;
     }
   }
 
@@ -4190,7 +4195,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     if (root && !input.signal.aborted) input.onStatus(message);
   }
 
-  /** Name and Project are header facts of the Work: one `work/update` through the same write queue as every edit. */
+  /** Name and Project use one `work/update` through the same write queue as every edit. */
   function updateWork(patch: Readonly<{ title?: string; projectKey?: string | null; projectSourceId?: string }>,
     restored?: Extract<DesignWaitingEdit, { title: string }>) {
     if (!editable()) return;

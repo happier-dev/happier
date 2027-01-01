@@ -134,6 +134,31 @@ Hosted plugin loading also requires an authenticated SELF envelope for E2EE
 and compares the opened archive kind and logical graph ID with the selected
 link. An older genuine version of an item can be shown again.
 
+## Workspace document source details
+
+In 0.3 development, a granted reader of a personal or Team document receives
+short version details, including checks and who recorded them, the return, and
+filing IDs from the random ID makers. Someone who can manage access also
+receives the file source, attribution Session IDs and other filing values.
+For encrypted documents, the document key opens the readers’ part and the
+separate details key opens the managers’ part. Both parts bind to the document
+and body version. Public links and shared copies omit both parts.
+
+When a new version is saved without a managers’ part, the Home carries the
+earlier one unchanged and records the body version it was written for. The
+carried part then says only where the document is filed and which Session made
+it. The file source and attribution stay with the version they were saved
+with. Someone who can manage access and open the details key can move the
+document or take it out of its Project, also with an empty managers’ part. The
+Home refuses a save that sets the carried version itself.
+
+A Team handover of an encrypted document keeps its managers’ part as it is,
+because the Home can’t open it. A Team manager who receives the details key can
+therefore read the private Project named there.
+
+Switching encryption on or off stops when the Home’s storage key for a version’s
+details is missing. The details stay stored until that key is back.
+
 ## What encryption does not cover
 
 These limits are known and accepted for 0.3. Feature pages describe their own

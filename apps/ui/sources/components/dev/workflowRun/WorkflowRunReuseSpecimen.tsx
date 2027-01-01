@@ -113,8 +113,9 @@ const SHARED_SINCE = { artifactId: 'marketing-november', ownerAccountId: 'nora',
 
 /** What the first Run gave back. */
 function createResult(homeId: string): DecryptedArtifact {
-    const header = { kind: 'html', title: 'Marketing in November', returned: { v: 1, at: RAN_AT, by: { kind: 'workflow_run', id: RUN_ID }, bodyVersion: 1 } };
-    return { id: 'marketing-november', title: header.title, header: { kind: 'html', title: header.title }, rawHeader: header, sourceServerId: homeId, access: 'owner',
+    const header = { kind: 'html', title: 'Marketing in November' };
+    return { id: 'marketing-november', title: header.title, header, rawHeader: header, sourceServerId: homeId, access: 'owner',
+        provenance: { returned: { v: 1, at: RAN_AT, by: { kind: 'workflow_run', id: RUN_ID }, bodyVersion: 1 } },
         headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: RAN_AT, updatedAt: RAN_AT, isDecrypted: true, storageMode: 'plain' };
 }
 

@@ -102,7 +102,7 @@ type HomeAccountRead = Readonly<{
     externalHttp?: true;
     allowsExplicitMachine?: true;
     checksSettingsOnOwnMachine?: true;
-    execute: (input: unknown, request: FastifyRequest, context: ActionExecutorContext, app: Fastify) => Promise<ActionExecuteResult>;
+    execute: (input: unknown, request: FastifyRequest, context: ActionExecutorContext, app: Fastify, accountMode?: "plain" | "e2ee") => Promise<ActionExecuteResult>;
 }>;
 
 async function executeHomeWorkflowRunRead(
@@ -261,11 +261,11 @@ async function pageHomeDeploymentData(input: unknown, request: FastifyRequest): 
     return deploymentReadResult(result);
 }
 
-function listHomeArtifacts(input: unknown, request: FastifyRequest, context: ActionExecutorContext): Promise<ActionExecuteResult> {
+function listHomeArtifacts(input: unknown, request: FastifyRequest, context: ActionExecutorContext, _app: Fastify, accountMode?: "plain" | "e2ee"): Promise<ActionExecuteResult> {
     return createActionExecutor({
         artifactAction: async invocation => {
             if (invocation.actionId !== "artifact.list") throw new Error("artifact_list_has_no_write_port");
-            const result = await listHomeActionArtifacts(request, invocation.input, invocation.signal);
+            const result = await listHomeActionArtifacts(request, invocation.input, accountMode, invocation.signal);
             return result.ok ? result.result : result;
         },
     }).execute("artifact.list", input, context);
@@ -379,5 +379,5 @@ export async function executeHomeAccountRead(
                 ? API_TOKEN_ENCRYPTED_CONTENT_REFUSAL
                 : "This action requires end-to-end encrypted Machine execution and cannot be decrypted on the Home server." };
     }
-    return await read.execute(input, request, { ...admission.context, signal }, app);
+    return await read.execute(input, request, { ...admission.context, signal }, app, admission.encryptionMode);
 }

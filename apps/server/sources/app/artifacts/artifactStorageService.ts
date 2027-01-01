@@ -68,9 +68,10 @@ function artifactBillingSqlPredicate(dialect: ReturnType<typeof storageSql>) {
 }
 
 /** Each persisted blob contributes once, independently of how many versions reference it. */
-function artifactByteRows(scope: Sql, splitHistory = false) {
+function artifactByteRows(scope: Sql, splitHistory = false, includeDetails = true) {
     const dialect = storageSql();
     const { sql, identifier: name, bytes } = dialect;
+    const detailBytes = (alias: "a" | "r") => includeDetails ? sql.sql` + COALESCE(${bytes("provenance", alias)}, 0)` : sql.empty;
     const historyHead = splitHistory ? sql.sql`, 0 AS history` : sql.empty;
     const historyRevision = splitHistory ? sql.sql`, 1` : sql.empty;
     const historyBlob = splitHistory ? sql.sql`, CASE WHEN
@@ -83,11 +84,11 @@ function artifactByteRows(scope: Sql, splitHistory = false) {
         THEN 1 ELSE 0 END` : sql.empty;
     return sql.sql`
         SELECT a.${name("id")} AS ${name("artifactId")}, a.${name("accountId")} AS ${name("accountId")},
-            ${bytes("header")} + ${bytes("body")} + COALESCE(${bytes("provenance")}, 0) AS ${name("contentBytes")}
+            ${bytes("header")} + ${bytes("body")}${detailBytes("a")} AS ${name("contentBytes")}
             ${historyHead}
         FROM ${name("Artifact")} a WHERE ${scope}
         UNION ALL
-        SELECT r.${name("artifactId")}, a.${name("accountId")}, ${bytes("body", "r")} + COALESCE(${bytes("provenance", "r")}, 0) ${historyRevision}
+        SELECT r.${name("artifactId")}, a.${name("accountId")}, ${bytes("body", "r")}${detailBytes("r")} ${historyRevision}
         FROM ${name("ArtifactRevision")} r INNER JOIN ${name("Artifact")} a ON r.${name("artifactId")} = a.${name("id")}
         WHERE ${scope}
         UNION ALL
@@ -555,7 +556,7 @@ export async function readStorageInventoryInTx(tx: Tx, accountId: string, select
 }
 
 /** Same snapshot as the admitted page. Work is proportional to page rows and their stored versions. */
-export async function readArtifactStoredSizesInTx(tx: Tx, admittedIds: readonly string[]): Promise<ReadonlyMap<string, number>> {
+export async function readArtifactStoredSizesInTx(tx: Tx, admittedIds: readonly string[], includeDetails = true): Promise<ReadonlyMap<string, number>> {
     if (admittedIds.length === 0) return new Map();
     const { sql, identifier: name } = storageSql();
     const uniqueIds = [...new Set(admittedIds)];
@@ -564,7 +565,7 @@ export async function readArtifactStoredSizesInTx(tx: Tx, admittedIds: readonly 
         const rows = await tx.$queryRaw<Array<{ artifactId: string; storedSizeBytes: ByteCount }>>(sql.sql`
             WITH admitted AS (SELECT ${name("id")} FROM ${name("Artifact")} WHERE ${name("id")} IN (${sql.join([...chunk])}))
             SELECT ${name("artifactId")}, SUM(${name("contentBytes")}) AS ${name("storedSizeBytes")}
-            FROM (${artifactByteRows(sql.sql`a.${name("id")} IN (SELECT ${name("id")} FROM admitted)`)}) content
+            FROM (${artifactByteRows(sql.sql`a.${name("id")} IN (SELECT ${name("id")} FROM admitted)`, false, includeDetails)}) content
             GROUP BY ${name("artifactId")}`);
         for (const row of rows) sizes.set(row.artifactId, storageSize(row.storedSizeBytes));
     }

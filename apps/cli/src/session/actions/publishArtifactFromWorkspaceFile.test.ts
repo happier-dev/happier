@@ -14,6 +14,7 @@ import { mayRecognizeOwnedResourceIdV1 } from '@happier-dev/protocol/crypto/keyD
 import { ARTIFACT_UPLOAD_PATH_V1 } from '@happier-dev/transfers';
 import { decryptWithDataKey } from '@/api/encryption';
 import { openResourceBinaryContent } from '@/api/encryption/resourceBinaryContent';
+import { readArtifactRevisionDetailsFrameV1 } from '@happier-dev/protocol/artifacts/artifactRevisionDetailsV1';
 import { createAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { createKeepingArtifactHome, readCarrierMutation } from '@/api/artifacts/accountArtifactStore.testkit';
 import { publishArtifactFromWorkspaceFile, readArtifactWorkspaceFile } from './publishArtifactFromWorkspaceFile';
@@ -37,6 +38,10 @@ describe('explicit Artifact publication from the caller workspace', () => {
   const open = async (value: unknown, envelope?: unknown, purpose?: ResourceDataKeyPurpose) => envelope
     ? decryptWithDataKey(decodeBase64(String(value)), await openDataKey(envelope, purpose))
     : decodePlainArtifactStoredContent(String(value));
+  const openManagerDetails = async (mode: 'plain' | 'e2ee', written: Readonly<Record<string, unknown>>) => {
+    const part = readArtifactRevisionDetailsFrameV1({ mode, provenance: String(written.provenance) })?.managers;
+    return part?.t === 'encrypted' ? await open(part.c, written.provenanceDataEncryptionKey, 'artifact-provenance') : part?.v;
+  };
   beforeEach(async () => {
     // Replace HTTP effects while retaining the real client's redirect configuration.
     vi.spyOn(axios, 'post').mockImplementation(http.post);
@@ -182,7 +187,7 @@ describe('explicit Artifact publication from the caller workspace', () => {
     const payload = http.post.mock.calls[0]?.[1];
     expect(await open(payload.header, mode === 'e2ee' ? payload.dataEncryptionKey : undefined)).toMatchObject({ title: 'Result', kind: 'published.v1', mime: 'text/markdown', sizeBytes: Buffer.byteLength(text) });
     expect(await open(payload.header, mode === 'e2ee' ? payload.dataEncryptionKey : undefined)).not.toHaveProperty('source');
-    expect(await open(payload.provenance, mode === 'e2ee' ? payload.provenanceDataEncryptionKey : undefined, 'artifact-provenance')).toMatchObject({ provenance: { source: {
+    expect(await openManagerDetails(mode, payload)).toMatchObject({ facts: { source: {
         sessionId: 'session', runId: 'run', machineId: 'machine', path: 'result.md',
         sha: createHash('sha256').update(text).digest('hex'),
       } } });
@@ -216,7 +221,7 @@ describe('explicit Artifact publication from the caller workspace', () => {
       sha256: createHash('sha256').update(bytes).digest('hex'),
     } });
     expect(await open(payload.header, mode === 'e2ee' ? payload.dataEncryptionKey : undefined)).not.toHaveProperty('source');
-    expect(await open(payload.provenance, mode === 'e2ee' ? payload.provenanceDataEncryptionKey : undefined, 'artifact-provenance')).toMatchObject({ provenance: { source: { path: 'binary', sessionId: 'session' } } });
+    expect(await openManagerDetails(mode, payload)).toMatchObject({ facts: { source: { path: 'binary', sessionId: 'session' } } });
   });
 
   const keepingHome = () => {

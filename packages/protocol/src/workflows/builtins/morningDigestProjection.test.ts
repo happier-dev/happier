@@ -61,7 +61,7 @@ describe('the retained Morning digest', () => {
     const lead = 'selected-lead';
     const item = (artifactId: string, by: { kind: string; id: string; sessionId?: string }, at = 20) => ({
       artifactId, access: 'owner', headerVersion: 1, bodyVersion: 7, seq: 1, createdAt: 10, updatedAt: 30,
-      header: { returned: { v: 1, by, at, bodyVersion: 3 } },
+      header: {}, returned: { v: 1, by, at, bodyVersion: 3 },
     });
     const digest = projectMorningDigestV1({ runId: 'original-brief', at: 40, since: 19,
       acceptedInputs: { leads: [leadAddress(lead)] }, reads: [{ blockId: MORNING_DIGEST_RETURNED, result: { items: [

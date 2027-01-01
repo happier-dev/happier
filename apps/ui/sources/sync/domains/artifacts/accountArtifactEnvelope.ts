@@ -1,8 +1,8 @@
-import {
-    decodePlainArtifactBody, decodePlainArtifactHeaderRaw, decodePlainArtifactProvenance, projectArtifactRevisionProvenance,
-} from './normalizePlainArtifactRow';
+import { decodePlainArtifactBody, decodePlainArtifactHeaderRaw } from './normalizePlainArtifactRow';
 import { artifactDataKeyOpeningPurposesV1, isArtifactAuthoredByOwnKeyCopyV1, PLUGIN_UI_ARTIFACT_ARCHIVE_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
-import { ArtifactBodyEnvelopeV1Schema, ArtifactPrivateRevisionMetadataV1Schema, type ArtifactRevisionProvenanceV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
+import { ArtifactBodyEnvelopeV1Schema, type ArtifactRevisionProvenanceV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
+import { openArtifactPrivateRevisionMetadata as openDetails, openArtifactReadDetailsV1, openArtifactRevisionFrameV1 as openFrame,
+    sealArtifactPrivateRevisionMetadata as sealDetails, sealArtifactRevisionFrameV1 as sealFrame, type PlainArtifactRevisionFrameV1 } from '@happier-dev/protocol/artifacts/artifactRevisionDetailsV1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent, isPlainArtifactDataKeyMarker } from '@happier-dev/protocol/storage/artifactStoredContent';
 
 import { ArtifactEncryption } from '@/sync/encryption/artifactEncryption';
@@ -24,27 +24,53 @@ export type AccountArtifactStoredEnvelope = Readonly<{
     provenanceDataEncryptionKey?: string | null;
 }>;
 
-/** Private metadata has its own random key; content/public-link keys never open it. */
-export async function sealArtifactPrivateRevisionMetadata(input: Readonly<{
-    mode: AccountArtifactStorageMode; artifactId: string; bodyVersion: number;
-    provenance: ArtifactRevisionProvenanceV1; dataKey?: Uint8Array | null;
-}>): Promise<string> {
-    const metadata = ArtifactPrivateRevisionMetadataV1Schema.parse({ v: 1, artifactId: input.artifactId,
-        bodyVersion: input.bodyVersion, provenance: input.provenance });
-    if (input.mode === 'plain') return encodePlainArtifactStoredContent(metadata);
-    if (!input.dataKey) throw new Error('Artifact private metadata key is unavailable');
-    return new ArtifactEncryption(input.dataKey).encryptHeader(metadata);
+type ArtifactDetailsKeys = Readonly<{
+    mode: AccountArtifactStorageMode;
+    artifactId: string;
+    bodyVersion: number;
+    dataKey?: Uint8Array | null;
+    contentDataKey?: Uint8Array | null;
+}>;
+
+function detailsSealing({ mode, dataKey, contentDataKey }: Pick<ArtifactDetailsKeys, 'mode' | 'dataKey' | 'contentDataKey'>) {
+    const managers = dataKey ? new ArtifactEncryption(dataKey) : undefined;
+    const readers = contentDataKey ? new ArtifactEncryption(contentDataKey) : undefined;
+    return { mode, sealManagers: managers && ((value: Readonly<Record<string, unknown>>) => managers.encryptHeader(value)),
+        sealReaders: readers && ((value: Readonly<Record<string, unknown>>) => readers.encryptHeader(value)) };
 }
 
-export async function openArtifactPrivateRevisionMetadata(input: Readonly<{
-    mode: AccountArtifactStorageMode; artifactId: string; bodyVersion: number;
-    provenance?: string | null; dataKey?: Uint8Array | null;
+function detailsOpening({ mode, artifactId, bodyVersion, dataKey, contentDataKey }: ArtifactDetailsKeys) {
+    const managers = dataKey ? new ArtifactEncryption(dataKey) : undefined;
+    const readers = contentDataKey ? new ArtifactEncryption(contentDataKey) : undefined;
+    return { mode, artifactId, bodyVersion, openManagers: managers && ((value: string) => managers.decryptHeaderRaw(value)),
+        openReaders: readers && ((value: string) => readers.decryptHeaderRaw(value)) };
+}
+
+export async function sealArtifactPrivateRevisionMetadata(input: ArtifactDetailsKeys & Readonly<{
+    provenance: ArtifactRevisionProvenanceV1;
+    writeManagers?: boolean;
+}>): Promise<string | null> {
+    return sealDetails({ ...input, ...detailsSealing(input) });
+}
+
+export async function openArtifactPrivateRevisionMetadata(input: ArtifactDetailsKeys & Readonly<{
+    provenance?: string | null;
 }>): Promise<ArtifactRevisionProvenanceV1 | undefined> {
-    if (input.mode === 'plain') return decodePlainArtifactProvenance(input);
-    if (input.provenance === null || input.provenance === undefined) return undefined;
-    if (!input.dataKey) throw new Error('Artifact private metadata key is unavailable');
-    const opened = await new ArtifactEncryption(input.dataKey).decryptHeaderRaw(input.provenance);
-    return projectArtifactRevisionProvenance({ ...input, opened });
+    return openDetails({ provenance: input.provenance, ...detailsOpening(input) });
+}
+
+/** The details for their reader, and whether all of them came and opened. */
+export async function openArtifactReadDetails(input: ArtifactDetailsKeys & Pick<Parameters<typeof openArtifactReadDetailsV1>[0], 'provenance' | 'reader'>) {
+    return openArtifactReadDetailsV1({ provenance: input.provenance, reader: input.reader, ...detailsOpening(input) });
+}
+
+/** The parts exactly as stored, for a change of the Account's encryption. */
+export async function openArtifactRevisionFrame(input: ArtifactDetailsKeys & Readonly<{ provenance?: string | null }>) {
+    return openFrame({ provenance: input.provenance, ...detailsOpening(input) });
+}
+
+export async function sealArtifactRevisionFrame(input: Omit<ArtifactDetailsKeys, 'artifactId' | 'bodyVersion'> & Readonly<{ frame: PlainArtifactRevisionFrameV1 | undefined }>) {
+    return input.frame ? sealFrame({ frame: input.frame, ...detailsSealing(input) }) : null;
 }
 
 export type AccountArtifactEnvelopeKeySealer = ResourceDataKeySealer;

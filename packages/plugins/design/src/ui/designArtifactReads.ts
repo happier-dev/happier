@@ -39,7 +39,7 @@ export type DesignArtifactBinary = Pick<
 export function listDesignArtifacts(
   execute: DesignArtifactExecute,
   kind: string,
-  page: Readonly<{ projectKey?: string; cursor?: string; limit?: number; includeBinaryBodyPresence?: true }>,
+  page: Readonly<{ projectKey?: string; cursor?: string; limit?: number; includeBinaryBodyPresence?: true; includeFiling?: true }>,
   options: ReadOptions,
 ) {
   const listed = execute(
@@ -50,6 +50,7 @@ export function listDesignArtifacts(
       ...(page.cursor ? { cursor: page.cursor } : {}),
       ...(page.limit === undefined ? {} : { limit: page.limit }),
       ...(page.includeBinaryBodyPresence ? { includeBinaryBodyPresence: true } : {}),
+      ...(page.includeFiling ? { includeFiling: true } : {}),
     },
     options,
   );
@@ -175,7 +176,7 @@ export async function readDesignWorkDocument(
   // The page can render the opened Work before its optional breakpoint context settles.
   void breakpointProjection?.catch(() => undefined);
   return { ...decoded, breakpointProjection, initialDiscussions, storeCopy: readStoreCopy(artifact),
-    savedBy: readArtifactRevisionDisplayAuthorV1({ provenance: artifact.provenance, bodySavedBy: artifact.displaySavedBy }),
+    savedBy: readArtifactRevisionDisplayAuthorV1({ provenance: artifact.provenance }),
   };
 }
 

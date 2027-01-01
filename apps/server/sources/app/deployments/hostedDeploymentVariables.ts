@@ -28,7 +28,7 @@ import { readPlatformDeploymentTarget, runPlatformTargetRole } from '@/app/worke
 import { inTx, type Tx } from '@/storage/inTx';
 import { canAdmitHostedDeployment, deploymentFailure, refuseDeploymentEnvironmentChange, type DeploymentAuthentication } from './deploymentAdmission';
 import { projectDeploymentTargetHeader } from './deploymentTargetLinkService';
-import { deploymentContentSavedBy, deploymentWriteIsolationLevel, loadDeploymentEnvironmentInTx, projectDeploymentEnvironmentHeader,
+import { deploymentWriteIsolationLevel, loadDeploymentEnvironmentInTx, projectDeploymentEnvironmentHeader,
     setDeploymentEnvironmentBindingsForAdmittedEnvironmentInTx, lockDeploymentEnvironmentInTx } from './deploymentEnvironmentService';
 import { readHostedDeploymentRoleTargetInTx } from './deploymentHostedOperation';
 import { isPrivateDeploymentBrokerConfigured, readDeploymentCredentialCustody, submitPrivateBrokerRequest } from './privateBroker/submitPrivateBrokerOperation';
@@ -147,8 +147,7 @@ async function prepareHomeVariablesWrite(tx: Tx, input: Extract<Input, { variabl
             const retainPrevious = readConflictedDeploymentVariableRemovalNamesV1(failures, roleInput.remove, content.bindings);
             const settledContent = { ...content, bindings: [...content.bindings,
                 ...previousBindings.filter(binding => binding.purpose === 'variable' && retainPrevious.has(binding.name))] };
-            const body = encodePlainArtifactStoredContent(createArtifactBodyEnvelopeV1(JSON.stringify(settledContent), previous.artifactOwner,
-                deploymentContentSavedBy(accountId, authentication)));
+            const body = encodePlainArtifactStoredContent(createArtifactBodyEnvelopeV1(JSON.stringify(settledContent)));
             const stored = await updateDeploymentStoredContentInTx(settlement, accountId, loaded.admission, loaded.row,
                 { expectedHeaderVersion: loaded.row.contentHeaderVersion!, expectedBodyVersion: loaded.row.contentBodyVersion!, body }, DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1,
                 [], undefined, true);

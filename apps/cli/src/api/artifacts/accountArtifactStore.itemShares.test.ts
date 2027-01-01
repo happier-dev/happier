@@ -1,4 +1,4 @@
-import axios from 'axios';
+import axios, { type AxiosResponse } from 'axios';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { DATABASE_STATEMENT_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
@@ -6,6 +6,8 @@ import { ExternalActionExecutionAuthorizationV1Schema, projectDeploymentReadAdmi
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { shareArtifactWithV1 } from '@happier-dev/protocol/actions/executor/artifactShares';
 import { DEPLOYMENT_VERSION_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
+import { encodeArtifactRevisionDetailsFrameV1, readArtifactRevisionDetailsFrameV1 } from '@happier-dev/protocol/artifacts/artifactRevisionDetailsV1';
+import { ArtifactAccessRecipientCensusResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { ARTIFACT_LIBRARY_ITEM_OWN_KEY_PURPOSE_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { SHARED_ARTIFACT_FOLDER_ACTION_IDS_V1 } from '@happier-dev/protocol/prompts/library/artifactFolderActionIdsV1';
 import { buildItemSharesKvKeyV1, emptyItemSharesV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
@@ -36,6 +38,7 @@ import { createArtifactOwnerRecipientFixture, createEnrolledArtifactReader, crea
 const carol = { kind: 'account' as const, accountId: 'carol' };
 const homeId = 'srv_artifact_item_shares';
 const savedBy = { kind: 'person' as const, accountId: 'owner' };
+const agentAuthor = { kind: 'agent' as const, accountId: 'owner', sessionId: 'owner-session' };
 const header = { kind: 'prompt_doc.v2', title: 'Plan' };
 const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.sig`,
   encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(41) } };
@@ -76,7 +79,8 @@ async function fixture() {
     folder: async (id: string): Promise<unknown> => folderShare([id]),
   };
   return { home, store, carol, dave, storeOf, dataKey, folderShare, deliver,
-    create: async (title: string, team = false) => (await store.create({ header: { ...header, title }, body: title, savedBy,
+    create: async (title: string, team = false, author: typeof savedBy | typeof agentAuthor = savedBy) =>
+      (await store.create({ header: { ...header, title }, body: title, savedBy: author,
       ...(team ? { owner: { kind: 'team' as const, teamId: 'team-1' } } : {}) })).artifactId,
     /** What the stored header holds for somebody with the item's key. */
     sealed: async (id: string) => decryptWithDataKey(decodeBase64(String(home.rows.get(id)!.header)), await dataKey(id)) as Record<string, unknown>,
@@ -132,6 +136,53 @@ describe('Artifacts and the owner\'s own record of whom they shared with', () =>
     await f.record(document => shareArtifactWithV1(document, ids[1]!, { kind: 'team', teamId: 'team-1' }));
     await f.store.read(ids[1]!);
     expect(f.holders(ids[1]!)).toEqual(['carol', 'dave']);
+  });
+
+  it('seals private details for a manager while both personal readers receive the content', async () => {
+    const f = await fixture();
+    const id = await f.create('Private result', false, agentAuthor);
+    f.home.grant('carol');
+    f.home.grant('dave');
+    await f.record(document => shareArtifactWithV1(
+      shareArtifactWithV1(document, id, carol), id, { kind: 'account', accountId: 'dave' }));
+    const get = vi.mocked(axios.get).getMockImplementation()!;
+    vi.mocked(axios.get).mockImplementation(async (url, config) => {
+      const response = await get(url, config) as AxiosResponse<unknown>;
+      const path = new URL(String(url)).pathname;
+      if (path === `/v1/artifacts/${id}/access/recipients`) {
+        const data = ArtifactAccessRecipientCensusResponseV1Schema.parse(response.data);
+        return { ...response, data: { ...data, recipients: data.recipients.map(recipient => ({
+          ...recipient, canReadProvenance: recipient.recipientAccountId === 'dave',
+        })) } };
+      }
+      if (path !== `/v1/artifacts/${id}` || response.status !== 200) return response;
+      const authorization = config?.headers?.Authorization;
+      const isAdmin = authorization === `Bearer ${f.dave.credentials.token}`;
+      const isViewer = authorization === `Bearer ${f.carol.credentials.token}`;
+      if (!isAdmin && !isViewer) return response;
+      const row = f.home.rows.get(id)!;
+      const frame = readArtifactRevisionDetailsFrameV1({ mode: 'e2ee', provenance: String(row.provenance) });
+      return { ...response, data: {
+        ...row, id, access: isAdmin ? 'admin' : 'view', canManageGrants: isAdmin,
+        dataEncryptionKey: f.home.envelopes.get(`${id}:${isAdmin ? 'dave' : 'carol'}`)?.encryptedDataKey,
+        provenanceDataEncryptionKey: isAdmin ? f.home.envelopes.get(`${id}:dave`)?.encryptedProvenanceDataKey : null,
+        provenance: isAdmin ? row.provenance : frame?.readers
+          ? encodeArtifactRevisionDetailsFrameV1('e2ee', { readers: frame.readers }) : null,
+      } };
+    });
+    await f.store.prepareRecipients([id]);
+    const viewCopy = f.home.envelopes.get(`${id}:carol`);
+    const adminCopy = f.home.envelopes.get(`${id}:dave`);
+    expect(viewCopy?.encryptedDataKey).toEqual(expect.any(String));
+    expect(viewCopy?.encryptedProvenanceDataKey).toBeUndefined();
+    expect(adminCopy?.encryptedDataKey).toEqual(expect.any(String));
+    expect(adminCopy?.encryptedProvenanceDataKey).toEqual(expect.any(String));
+
+    const [viewerRead, adminRead] = await Promise.all([f.carol, f.dave].map(reader =>
+      f.storeOf(reader.credentials as typeof credentials).read(id, { includeSharedAudience: false })));
+    expect(viewerRead).toMatchObject({ body: 'Private result' });
+    expect(viewerRead?.provenance).toEqual({ savedBy: { kind: 'agent', accountId: 'owner' } });
+    expect(adminRead).toMatchObject({ body: 'Private result', provenance: { savedBy: agentAuthor } });
   });
 
   it('prepares an encrypted version draft only for the locally recorded recipients', async () => {
@@ -353,7 +404,7 @@ describe('Artifacts and the owner\'s own record of whom they shared with', () =>
 
   it.each(['background', 'open', 'share', 'folder'] as const)('delivers no key of another item served under a recorded item\'s id (%s)', async road => {
     const f = await fixture();
-    const recorded = await f.create('Recorded'), other = await f.create('Other');
+    const recorded = await f.create('Recorded'), other = await f.create('Other', false, agentAuthor);
     await f.record(document => shareArtifactWithV1(document, recorded, carol));
     f.home.grant('carol');
     const own = f.home.rows.get(recorded)!, foreign = f.home.rows.get(other)!;
@@ -361,11 +412,11 @@ describe('Artifacts and the owner\'s own record of whom they shared with', () =>
     await f.deliver[road](recorded).catch(() => undefined);
     expect(f.home.keyCommits).toEqual([]);
 
-    // With its own content back, but the other item's private save details, only the content key goes out. A person's own open refuses such an item.
+    // With its own content back, the foreign details are ignored and only the content key goes out.
     f.home.rows.set(recorded, { ...own, provenance: foreign.provenance, provenanceDataEncryptionKey: foreign.provenanceDataEncryptionKey });
     await f.deliver[road](recorded).catch(() => undefined);
     expect(foreign.provenanceDataEncryptionKey).toEqual(expect.any(String));
-    expect(f.home.keyCommits.flat().map(envelope => [envelope.recipientAccountId, envelope.encryptedProvenanceDataKey ?? null])).toEqual(road === 'open' ? [] : [['carol', null]]);
+    expect(f.home.keyCommits.flat().map(envelope => [envelope.recipientAccountId, envelope.encryptedProvenanceDataKey ?? null])).toEqual([['carol', null]]);
   });
 
   it('follows an own item\'s record in a folder press, whatever owner the Home names for it', async () => {

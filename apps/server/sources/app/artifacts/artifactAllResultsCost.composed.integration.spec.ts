@@ -3,6 +3,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 import * as privacyKit from 'privacy-kit';
 import { expect, it, vi } from 'vitest';
+import { ArtifactActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { deriveArtifactStoredKindV1, resolveArtifactDataKeyPurposeV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { ARTIFACT_LIST_PAGE_MAX_ITEMS_V1 } from '@happier-dev/protocol/artifacts/artifactListSelectionV1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
@@ -19,12 +20,14 @@ import { installDisconnectedServerSocketBoundary } from '../../../../ui/sources/
 vi.mock('socket.io-client', async original =>
     (await import('../../../../ui/sources/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(original));
 installDisconnectedServerSocketBoundary();
+const { createFrontDoorActionExecute } = await import('../../../../ui/sources/sync/ops/actions/frontDoorRuntimeActionExecutor');
 const { sync } = await import('../../../../ui/sources/sync/syncEngine');
 const { storage } = await import('../../../../ui/sources/sync/domains/state/storage');
 const { selectArtifactInventoryRows } = await import('../../../../ui/sources/sync/store/domains/artifactInventoryIndex');
 const { prepareWarmCacheStorage } = await import('../../../../ui/sources/sync/domains/state/warmCachePersistence');
 const { Encryption } = await import('../../../../ui/sources/sync/encryption/encryption');
 const { ArtifactEncryption } = await import('../../../../ui/sources/sync/encryption/artifactEncryption');
+const { sealArtifactPrivateRevisionMetadata } = await import('../../../../ui/sources/sync/domains/artifacts/accountArtifactEnvelope');
 const { sealArtifactHeader } = await import('../../../../ui/sources/sync/domains/artifacts/artifactSealedHeader');
 
 type PageRead = { method: string; path: string; query: URLSearchParams; bytes: number; status: number;
@@ -55,30 +58,35 @@ it('reads All results with page-bounded HTTP and SQL work and without transferri
             await prepareWarmCacheStorage();
             await withAuthenticatedTestApp(artifactsRoutes, async app => {
                 for (const accountMode of ['plain', 'e2ee'] as const) {
-                    let singlePageSql = 0;
-                    for (const [resultCount, unrelatedCount] of [[2, 0], [200, 0], [200, 1000]] as const) {
+                    // The App's own list also asks who accepted a version, so each kind of list is compared with its own first page.
+                    const singlePageSql = new Map<string, number>();
+                    const comparisons = new Map<number, { requests: number; sql: number; openings: number }>();
+                    for (const [resultCount, unrelatedCount, includeProvenance, actionList] of
+                        [[2, 0, false, true], [20, 0, false, true], [2, 0, true, true], [20, 0, true, true],
+                            [2, 0, true, false], [200, 0, true, false], [200, 1000, true, false]] as const) {
                         const account = await db.account.create({ data: { encryptionMode: accountMode } });
                         const secret = randomBytes(32);
                         const encryption = accountMode === 'e2ee' ? await Encryption.create(secret) : null;
-                        const projectKey = 'all-results-project';
+                        const projectKey = randomUUID();
+                        const otherProject = randomUUID();
                         const kind = 'cost.result.v1';
                         const body = { body: 'Private document content that the list should never return.' };
                         const rows = await Promise.all(Array.from({ length: resultCount + unrelatedCount }, async (_, index) => {
                             const id = randomUUID();
-                            const header = {
-                                kind, title: `Document ${index}`,
-                                projectKey: index < resultCount || index % 2 === 0 ? projectKey : 'another-project',
+                            const header = { kind, title: `Document ${index}` };
+                            const details = {
+                                projectKey: index < resultCount || index % 2 === 0 ? projectKey : otherProject,
                                 ...(index < resultCount || index % 2 === 1 ? {
-                                    returned: { v: 1, at: 1_800_000_000_000 + index,
-                                        by: { kind: 'session', id: 'worker', sessionId: 'worker' },
-                                        forSessionId: 'lead', summary: 'Returned document' },
+                                    returned: { v: 1 as const, at: 1_800_000_000_000 + index,
+                                        by: { kind: 'session' as const, id: 'worker', sessionId: 'worker' },
+                                        forSessionId: 'lead' },
                                 } : {}),
                             };
                             let storedKey = ARTIFACT_PLAIN_DATA_KEY_MARKER;
                             let storedHeader: string;
                             let storedBody: string;
-                            if (encryption) {
-                                const dataKey = ArtifactEncryption.generateDataEncryptionKey();
+                            const dataKey = encryption ? ArtifactEncryption.generateDataEncryptionKey() : undefined;
+                            if (encryption && dataKey) {
                                 const codec = new ArtifactEncryption(dataKey);
                                 storedKey = privacyKit.encodeBase64(await encryption.encryptEncryptionKey(dataKey, {
                                     suite: 'legacy', purpose: resolveArtifactDataKeyPurposeV1(kind),
@@ -89,11 +97,14 @@ it('reads All results with page-bounded HTTP and SQL work and without transferri
                                 storedHeader = encodePlainArtifactStoredContent(header);
                                 storedBody = encodePlainArtifactStoredContent(body);
                             }
+                            const provenance = await sealArtifactPrivateRevisionMetadata({
+                                mode: accountMode, artifactId: id, bodyVersion: 1, contentDataKey: dataKey, provenance: details,
+                            });
                             // Unrelated rows are newer, so the real result IDs can be behind them.
                             return { id, accountId: account.id, kind: deriveArtifactStoredKindV1(header),
                                 header: privacyKit.decodeBase64(storedHeader), body: privacyKit.decodeBase64(storedBody),
                                 dataEncryptionKey: privacyKit.decodeBase64(storedKey), updatedAt: new Date(1_800_000_000_000 + index),
-                                headerVersion: 1, bodyVersion: 1 };
+                                headerVersion: 1, bodyVersion: 1, provenance: provenance && privacyKit.decodeBase64(provenance) };
                         }));
                         await db.artifact.createMany({ data: rows });
 
@@ -133,24 +144,77 @@ it('reads All results with page-bounded HTTP and SQL work and without transferri
                             },
                         });
                         try {
+                            const scope = storage.getState().profileScope;
+                            if (!scope) throw new Error('Artifact test has no active Account');
+                            const list = `${actionList}:${includeProvenance}`;
+                            const release = actionList ? undefined : sync.observeArtifactInventory(scope, 'browserListed', { includeProvenance });
+                            const openedCiphertexts = vi.spyOn(ArtifactEncryption.prototype, 'decryptHeaderRaw');
                             const started = performance.now();
-                            await listRead.run(requests, () => sync.fetchArtifactsList({ selection: 'browserListed' }));
-                            const state = storage.getState();
-                            const opened = Object.values(selectArtifactInventoryRows(state, 'browserListed'))
-                                .filter(item => item.isDecrypted && item.rawHeader);
-                            const results = opened.filter(item => item.rawHeader?.projectKey === projectKey && item.rawHeader.returned);
+                            let openings: number;
+                            let openedIds: string[];
+                            let returnedIds: string[];
+                            try {
+                                if (actionList) {
+                                    const execute = createFrontDoorActionExecute();
+                                    const outcome = await listRead.run(requests, () => execute('artifact.list',
+                                        includeProvenance ? { returned: { sessionIds: ['lead'] }, projectKey } : {},
+                                        { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+                                            serverId: home.serverId, runtimeAccountId: account.id }));
+                                    if (!outcome.ok) throw new Error(JSON.stringify(outcome));
+                                    const { items } = ArtifactActionOutputSchemasV1['artifact.list'].parse(outcome.result);
+                                    openedIds = items.map(item => item.artifactId);
+                                    returnedIds = items.filter(item => item.returned !== undefined).map(item => item.artifactId);
+                                    openings = openedCiphertexts.mock.calls.length;
+                                    for (const item of items) {
+                                        expect(item.filing).toEqual(includeProvenance ? { projectKey } : undefined);
+                                        expect(item.header).not.toHaveProperty('returned');
+                                        expect(item.header).not.toHaveProperty('projectKey');
+                                    }
+                                    if (!includeProvenance) {
+                                        // Asking for the Project opens what the page already carried: the same requests and SQL.
+                                        const list = async (input: object) => {
+                                            const reads: PageRead[] = [], before = openedCiphertexts.mock.calls.length;
+                                            const listed = await listRead.run(reads, () => execute('artifact.list', input,
+                                                { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+                                                    serverId: home.serverId, runtimeAccountId: account.id }));
+                                            if (!listed.ok) throw new Error(JSON.stringify(listed));
+                                            return { cost: reads.map(read => ({ sql: read.sql.length, payload: read.payload.length })),
+                                                opened: openedCiphertexts.mock.calls.length - before,
+                                                filings: ArtifactActionOutputSchemasV1['artifact.list'].parse(listed.result).items.map(item => item.filing) };
+                                        };
+                                        // Both after the first list, which also read what this Account keeps warm.
+                                        const unfiled = await list({}), filed = await list({ includeFiling: true });
+                                        expect(unfiled.filings).toEqual(rows.map(() => undefined));
+                                        expect(filed.filings).toEqual(rows.map(() => ({ projectKey })));
+                                        expect(filed.cost).toEqual(unfiled.cost);
+                                        expect(filed.opened).toBe(unfiled.opened + (accountMode === 'e2ee' ? resultCount : 0));
+                                    }
+                                } else {
+                                    await listRead.run(requests, () => sync.fetchArtifactsList({ selection: 'browserListed' }));
+                                    const state = storage.getState();
+                                    expect(state.artifactBrowserLoaded).toBe(true);
+                                    const opened = Object.values(selectArtifactInventoryRows(state, 'browserListed'))
+                                        .filter(item => item.isDecrypted && item.rawHeader);
+                                    openedIds = opened.map(item => item.id);
+                                    returnedIds = opened.filter(item => item.provenance?.projectKey === projectKey && item.provenance.returned)
+                                        .map(item => item.id);
+                                    openings = openedCiphertexts.mock.calls.length;
+                                }
+                            } finally {
+                                openedCiphertexts.mockRestore();
+                                release?.();
+                            }
                             const wallMs = performance.now() - started;
 
                             const pages = Math.ceil(rows.length / ARTIFACT_LIST_PAGE_MAX_ITEMS_V1);
                             const statements = requests.flatMap(request => request.sql);
                             console.info('ALL_RESULTS_COST', JSON.stringify({
-                                db: postgres ? 'postgres' : 'sqlite', accountMode, resultCount, unrelatedCount,
-                                requests: requests.length, sql: statements.length, sqlPerPage: requests.map(request => request.sql.length),
+                                db: postgres ? 'postgres' : 'sqlite', accountMode, resultCount, unrelatedCount, includeProvenance, actionList,
+                                requests: requests.length, openings, sql: statements.length, sqlPerPage: requests.map(request => request.sql.length),
                                 bytes: requests.reduce((sum, request) => sum + request.bytes, 0), wallMs: Number(wallMs.toFixed(1)),
                             }));
-                            expect(state.artifactBrowserLoaded).toBe(true);
-                            expect(new Set(opened.map(item => item.id))).toEqual(new Set(rows.map(row => row.id)));
-                            expect(new Set(results.map(item => item.id))).toEqual(new Set(rows.slice(0, resultCount).map(row => row.id)));
+                            expect(new Set(openedIds)).toEqual(new Set(rows.map(row => row.id)));
+                            expect(new Set(returnedIds)).toEqual(new Set(includeProvenance ? rows.slice(0, resultCount).map(row => row.id) : []));
                             expect.soft(requests.map(request => request.path + '?' + request.query)).toHaveLength(pages);
                             let nonSizeSql = 0;
                             const sizeChunk = portableQueryMaxChunkSize({ bindingsPerValue: 3 });
@@ -169,8 +233,18 @@ it('reads All results with page-bounded HTTP and SQL work and without transferri
                                 expect.soft(statement.replace(/\b(?:octet_length|length)\s*\([^)]*\)/gi, ''))
                                     .not.toMatch(/["`]body["`]/i);
                             }
-                            if (resultCount === 2) singlePageSql = nonSizeSql;
-                            else expect.soft(nonSizeSql).toBeLessThanOrEqual(singlePageSql * pages);
+                            if (resultCount === 2) singlePageSql.set(list, nonSizeSql);
+                            else expect.soft(nonSizeSql).toBeLessThanOrEqual(singlePageSql.get(list)! * pages);
+                            if (actionList) {
+                                const counts = { requests: requests.length, sql: statements.length, openings };
+                                if (!includeProvenance) comparisons.set(resultCount, counts);
+                                else {
+                                    const unfiltered = comparisons.get(resultCount)!;
+                                    expect(counts.requests).toBe(unfiltered.requests);
+                                    expect(counts.sql).toBeLessThanOrEqual(unfiltered.sql);
+                                    expect(counts.openings).toBe(unfiltered.openings + (accountMode === 'e2ee' ? resultCount : 0));
+                                }
+                            }
                         } finally {
                             await home.dispose();
                         }

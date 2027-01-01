@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { artifactSavedByFromActionContextV1, artifactWriteAttributionFromActionContextV1, artifactWriteAuthorityCeilingFromActionContextV1, ArtifactBlobStoredContentV1Schema, ArtifactBlobUploadInitV1Schema, ArtifactBodyEnvelopeV1Schema, ArtifactBodyEnvelopeV1StoredSchema } from './artifactBinaryV1';
 import { createArtifactBodyEnvelopeV1 } from './artifactBinaryV1';
-import { readArtifactRevisionDisplayAuthorV1, readArtifactSavedByV1 } from './artifactSavedByV1';
+import { readArtifactRevisionDisplayAuthorV1 } from './artifactSavedByV1';
 import type { ActionCaller, ActionExecutorContext } from '../actions/executor/types.js';
 
 describe('Artifact author attribution', () => {
@@ -68,21 +68,13 @@ describe('Artifact write authority', () => {
 });
 
 describe('Artifact body envelope read and write admission', () => {
-    it('opens only the display attribution in a Team body and keeps it out of the trusted author check', () => {
-        const author = { kind: 'agent', accountId: 'agent-account', sessionId: 'private-session' } as const;
-        const team = { kind: 'team', teamId: 'team-one' } as const;
-        const envelope = createArtifactBodyEnvelopeV1('Design', team, author);
-        const savedBy = { kind: 'agent', accountId: author.accountId };
-        expect(envelope).toStrictEqual({ body: 'Design', savedBy });
-        expect(ArtifactBodyEnvelopeV1Schema.parse(envelope)).toStrictEqual(envelope);
-        expect(ArtifactBodyEnvelopeV1StoredSchema.parse(envelope)).toStrictEqual(envelope);
-        expect(ArtifactBodyEnvelopeV1Schema.safeParse({ ...envelope, savedBy: author }).success).toBe(false);
-        expect(ArtifactBodyEnvelopeV1StoredSchema.parse({ ...envelope, savedBy: { ...author, path: '/private' } })).toStrictEqual(envelope);
-        expect(createArtifactBodyEnvelopeV1('Design', { kind: 'account', accountId: author.accountId }, author)).toStrictEqual({ body: 'Design' });
-        const forged = { bodySavedBy: envelope.savedBy, bodyWrittenBy: author.accountId, authoredBy: 'account' as const };
-        expect(readArtifactRevisionDisplayAuthorV1(forged)).toEqual(savedBy);
-        expect(readArtifactRevisionDisplayAuthorV1({ ...forged, provenance: { savedBy: author } })).toEqual(author);
-        expect(readArtifactSavedByV1(forged, { accountId: author.accountId, accountMode: 'e2ee' })).toBeUndefined();
+    it('ignores a foreign author sent in the stored body and reads version attribution', () => {
+        const writer = { kind: 'agent', accountId: 'writer', sessionId: 'private-session' } as const;
+        const body = createArtifactBodyEnvelopeV1('Design');
+        const supplied = { ...body, savedBy: { kind: 'person', accountId: 'another-account' } };
+        expect(ArtifactBodyEnvelopeV1Schema.safeParse(supplied).success).toBe(false);
+        expect(ArtifactBodyEnvelopeV1StoredSchema.parse(supplied)).toStrictEqual(body);
+        expect(readArtifactRevisionDisplayAuthorV1({ provenance: { savedBy: writer } })).toEqual(writer);
     });
 
     it('projects retained envelope and blob extensions without weakening canonical writes or known fields', () => {

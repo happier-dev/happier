@@ -1,10 +1,11 @@
+import { readArtifactRevisionDetailsFrameV1 } from '@happier-dev/protocol/artifacts/artifactRevisionDetailsV1';
 import axios, { AxiosError } from 'axios';
 import { randomBytes } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 } from '@happier-dev/protocol';
 import { bindHeldWorkflowRun } from '@/persistence';
-import { encodeBase64, encryptWithDataKey } from '@/api/encryption';
+import { decodeBase64, decryptWithDataKey, encodeBase64, encryptWithDataKey } from '@/api/encryption';
 import { readCarrierMutation } from '@/api/artifacts/accountArtifactStore.testkit';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { artifactReadResponse } from '@/testkit/http/artifactHome';
@@ -48,7 +49,7 @@ describe('an encrypted guest’s Review on somebody else’s computer, which hol
     ['saved without an author note', {}, undefined],
     ['the guest’s App saved with a private author note', { provenance: 'note-sealed-for-guest', provenanceDataEncryptionKey: 'note-key-wrapped-for-guest' }, undefined],
     ['the guest’s Workflow received for its Review', {}, 'workflow'],
-  ] as const)('writes the next round to a Discussion %s, and sends no note of its own', async (_name, authorNote, custody) => {
+  ] as const)('writes the next round to a Discussion %s, and sends only details its readers can open', async (_name, authorNote, custody) => {
     const home = serveHome();
     const reviewDataKey = new Uint8Array(randomBytes(32));
     const credentials = { token: guestToken, encryption: null };
@@ -76,7 +77,10 @@ describe('an encrypted guest’s Review on somebody else’s computer, which hol
 
     expect((await reviewRecords.read(reviewId))?.rounds).toHaveLength(2);
     expect(home.mutations).toHaveLength(1);
-    expect(home.mutations[0]?.provenance).toBeUndefined();
+    const details = readArtifactRevisionDetailsFrameV1({ mode: 'e2ee', provenance: String(home.mutations[0]?.provenance) });
+    expect(details?.managers).toBeUndefined();
+    expect(details?.readers?.t === 'encrypted' && decryptWithDataKey(decodeBase64(details.readers.c, 'base64'), reviewDataKey))
+      .toMatchObject({ artifactId: reviewId, bodyVersion: 2, part: 'readers', facts: { savedBy: { accountId: 'guest' } } });
     expect(home.mutations[0]?.provenanceDataEncryptionKey).toBeUndefined();
     if (custody === 'workflow') {
       const wrongId = 'different-discussion';

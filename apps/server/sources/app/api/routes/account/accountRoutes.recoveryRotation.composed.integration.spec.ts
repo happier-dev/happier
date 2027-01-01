@@ -82,6 +82,7 @@ import { taskRoutes } from '@/app/api/routes/todos/taskRoutes';
 import { auth } from '@/app/auth/auth';
 import { readTeamArtifactCustodyLossInTx } from '@/app/artifacts/artifactTeamCustody';
 import { createArtifact } from '@/app/artifacts/artifactWriteService';
+import { encodeArtifactRevisionDetailsFrameV1 } from '@happier-dev/protocol/artifacts/artifactRevisionDetailsV1';
 import { sealEnrolledRecipientKey } from '@/app/deployments/deploymentAccountRecipient.testkit';
 import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
@@ -809,6 +810,7 @@ describe('Account recovery key rotation', () => {
                     header: new Uint8Array([1, 2, 3, 4]), body: new Uint8Array([5, 6, 7, 8]),
                     dataEncryptionKey: decodeBase64(content.encryptedDataKey),
                     provenanceDataEncryptionKey: decodeBase64(provenance.encryptedDataKey),
+                    provenance: decodeBase64(encodeArtifactRevisionDetailsFrameV1('e2ee', { managers: { t: 'encrypted', c: Buffer.alloc(64).toString('base64') } })),
                     expectedOwnerContentPublicKeyFingerprint: content.recipientContentPublicKeyFingerprint,
                     recipientKeyEnvelopes: [], authentication: createPresentUserSessionAccessAuthentication(),
                 })).toMatchObject({ ok: true });

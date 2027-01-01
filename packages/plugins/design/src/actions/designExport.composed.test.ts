@@ -114,8 +114,8 @@ async function startFixture(input: {
                         body: { mime: DESIGN_PACKAGE_MIME_V1 } } };
                 }
                 if (!input.fixedTemplate) options?.artifactBinaryTransfer?.opened?.(artifactId, bytes());
-                return { artifact: { artifactId, header: { kind: work.kind,
-                    ...(input.projectBreakpoints ? { projectSourceId: 'design-source' } : {}) }, revision: currentRevision,
+                return { artifact: { artifactId, header: { kind: work.kind },
+                    ...(input.projectBreakpoints ? { provenance: { projectSourceId: 'design-source' } } : {}), revision: currentRevision,
                     body: input.fixedTemplate ? JSON.stringify(snapshot) : { mime: DESIGN_PACKAGE_MIME_V1 } } };
             }
             if (artifactId === systemRef.artifactId) {

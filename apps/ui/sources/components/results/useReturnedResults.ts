@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { matchesReturnedResultSelectionV1, readArtifactReturnedV1, readReturnedBodyVersionV1, type ArtifactReturnedV1 } from '@happier-dev/protocol/artifacts/artifactReturnedV1';
+import { matchesReturnedResultSelectionV1, readReturnedBodyVersionV1, type ArtifactReturnedV1 } from '@happier-dev/protocol/artifacts/artifactReturnedV1';
 import { createProjectAnchorOfKeyV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 
 import { useArtifactInventoryRead } from '@/components/artifacts/useArtifactInventoryRead';
@@ -31,18 +31,6 @@ export type ReturnedResultRow = Readonly<{
 const NO_ARTIFACT_KINDS: readonly string[] = Object.freeze([]);
 const NO_ROWS: readonly ReturnedResultRow[] = Object.freeze([]);
 const INVENTORY_OPTIONS = { includeProvenance: true } as const;
-
-// The Artifact store retains unchanged raw headers across row and body updates. Parse each opened header once.
-const returnedByHeader = new WeakMap<Readonly<Record<string, unknown>>, ArtifactReturnedV1 | null>();
-
-/** Who gave this entry back, for whom and from which work; null for one nobody returned. */
-export function readReturned(header: Readonly<Record<string, unknown>>) {
-    const existing = returnedByHeader.get(header);
-    if (existing !== undefined) return existing;
-    const returned = readArtifactReturnedV1(header);
-    returnedByHeader.set(header, returned);
-    return returned;
-}
 
 /** A view of the current Account's admitted browser inventory. Disabled views still read held store rows. */
 export function useReturnedResults(scope: ReturnedResultsScope, { enabled, reuseCurrent, snapshots }: Readonly<{
@@ -101,14 +89,14 @@ export function useReturnedResults(scope: ReturnedResultsScope, { enabled, reuse
             const matching: ReturnedResultRow[] = [];
             for (const artifact of Object.values(artifacts)) {
                 if (artifact.draft) continue;
-                const header = artifact.rawHeader;
-                if (!header) continue;
-                const returned = readReturned(header);
+                if (!artifact.rawHeader) continue;
+                const details = artifact.provenance;
+                const returned = details?.returned;
                 if (!returned || !matchesReturnedResultSelectionV1(returned, selection)) continue;
                 const artifactServerId = artifact.sourceServerId ?? inventoryServerId;
                 if (projectKey !== undefined) {
-                    if (typeof header.projectKey !== 'string'
-                        || lastResolveProject!(artifactServerId, header.projectKey) !== lastProject) continue;
+                    if (typeof details?.projectKey !== 'string'
+                        || lastResolveProject!(artifactServerId, details.projectKey) !== lastProject) continue;
                 } else {
                     if (runId !== undefined && (returned.by.kind !== 'workflow_run' || returned.by.id !== runId)) continue;
                     if (!areServerProfileIdentifiersEquivalent(artifactServerId, serverId)) continue;

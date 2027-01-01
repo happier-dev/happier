@@ -17,7 +17,15 @@ export const projectSourceCreateFieldsV1 = {
 };
 
 /** The id of a Project made together with its first Environment, known before either is saved because the content names it. */
-export const newProjectSourceIdV1 = (preparedEnvironmentId: string) => `project-${preparedEnvironmentId}`;
+const preparedProjectPrefix = 'project-';
+export const newProjectSourceIdV1 = (preparedEnvironmentId: string) => `${preparedProjectPrefix}${preparedEnvironmentId}`;
+
+/** The native preparation's random UUID. Signed preparation uses a deterministic v8 id and is private. */
+export function isRandomProjectSourceIdV1(value: string): boolean {
+  if (!value.startsWith(preparedProjectPrefix)) return false;
+  const environmentId = value.slice(preparedProjectPrefix.length);
+  return environmentId === environmentId.toLowerCase() && z.uuid({ version: 'v4' }).safeParse(environmentId).success;
+}
 
 /** Source identity without repository, attachments or executable resource contents. */
 export const ProjectSourceIdentityV1Schema = lazyZodSchema(() => z.strictObject({

@@ -53,12 +53,13 @@ export function createHostedDesignWork(
     input: DesignWorkCreation & { media?: DesignParameterMedia },
     signal: AbortSignal,
 ): Promise<unknown> {
-    const { header, snapshot } = designWorkDocument(input);
-    if (!input.media) return executeAction('artifact.create', { header, body: snapshot }, { signal });
+    const { header, filing, snapshot } = designWorkDocument(input);
+    const metadata = { header, ...(filing === undefined ? {} : { filing }) };
+    if (!input.media) return executeAction('artifact.create', { ...metadata, body: snapshot }, { signal });
     const bytes = encodeDesignPackageV1({ snapshot, assets: [...input.media.assets.values()], fontFaces: input.media.fontFaces });
     const artifactId = globalThis.crypto.randomUUID();
     return binary.withStagedUpload({ artifactId, mime: DESIGN_PACKAGE_MIME_V1, bytes },
-        uploadHandle => executeAction('artifact.create', { artifactId, header, uploadHandle }, { signal }), { signal });
+        uploadHandle => executeAction('artifact.create', { artifactId, ...metadata, uploadHandle }, { signal }), { signal });
 }
 
 export async function createDesignSystemArtifact(

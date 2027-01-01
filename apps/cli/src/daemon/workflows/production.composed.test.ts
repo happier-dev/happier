@@ -1,3 +1,5 @@
+import { buildPlainArtifactRevisionFrameV1, encodeArtifactRevisionDetailsFrameV1 } from '@happier-dev/protocol/artifacts/artifactRevisionDetailsV1';
+import type { ArtifactRevisionProvenanceV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { configuration } from '@/configuration';
 import {
   DEPLOYMENT_VERSION_START_ACTION_ID_V1,
@@ -3064,6 +3066,10 @@ async function commandOutputAdmissionFixture(mode: 'plain' | 'e2ee', fault?: 're
     open: () => openWorkflowProgressStoredEnvelopeV1({ ...encryption.runCrypto, binding,
       envelope: parseWorkflowStoredContentEnvelopeV1(boundary.rowById(intent.recordId)!.contentEnvelope) }) };
 }
+
+/** The details of one version of the saved Workflow, as an unencrypted Home stores them. */
+const plainDetails = (bodyVersion: number, provenance: ArtifactRevisionProvenanceV1) => encodeArtifactRevisionDetailsFrameV1('plain',
+  buildPlainArtifactRevisionFrameV1({ artifactId: runId, bodyVersion, provenance }));
 
 describe('production workflow coordinator', () => {
   it.each([2, 20])('reads %i selected Sessions once and publishes separate private notices after a write refusal', async count => {
@@ -8729,16 +8735,15 @@ describe('production workflow coordinator', () => {
     if (!material) throw new Error('Expected the Account key snapshot');
     const plain = stored === 'plain';
     const key = await createResourceDataKey({ mode: 'e2ee', suite: plain ? 'legacy' : stored, purpose: 'artifact', credentials });
-    const noteKey = await createResourceDataKey({ mode: 'e2ee', suite: 'legacy', purpose: 'artifact-provenance', credentials });
-    if (key.mode !== 'e2ee' || noteKey.mode !== 'e2ee') throw new Error('Expected the encrypted Artifact fixture');
+    if (key.mode !== 'e2ee') throw new Error('Expected the encrypted Artifact fixture');
     const encode = (value: unknown) => plain ? encodePlainArtifactStoredContent(value) : encodeBase64(encryptWithDataKey(value, key.dataKey));
-    const note = { v: 1, artifactId: runId, bodyVersion: 3, provenance: { savedBy: { kind: 'person', accountId } } };
+    const details = { v: 1, artifactId: runId, bodyVersion: 3, part: 'readers', facts: { savedBy: { kind: 'person', accountId } } };
     const release = publishServerHttpRuntimeOrigin('https://claim-home.example.test/', 'https');
     const get = vi.spyOn(axios, 'get').mockImplementation(async () => ({ status: 200, data: {
       id: runId, ownerAccountId: access === 'owner' ? accountId : 'account-2', access, ...(bodyWrittenBy ? { bodyWrittenBy } : {}),
-      ...(plain ? { encryptionMode: 'plain', dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, provenance: encodePlainArtifactStoredContent(note) }
-        : { encryptionMode: 'e2ee', dataEncryptionKey: key.dataEncryptionKey, provenanceDataEncryptionKey: noteKey.dataEncryptionKey,
-          provenance: encodeBase64(encryptWithDataKey(note, noteKey.dataKey)) }),
+      ...(plain ? { encryptionMode: 'plain', dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, provenance: plainDetails(3, { savedBy: { kind: 'person', accountId } }) }
+        : { encryptionMode: 'e2ee', dataEncryptionKey: key.dataEncryptionKey,
+          provenance: encodeArtifactRevisionDetailsFrameV1('e2ee', { readers: { t: 'encrypted', c: encode(details) } }) }),
       headerVersion: 3, bodyVersion: 3, seq: 3, createdAt: 1, updatedAt: 3,
       header: encode({ kind: 'workflow-definition.v1', definitionId: runId,
         revision: { headerVersion: 3, bodyVersion: 3 }, metadata: { title: 'Current source' } }),
@@ -8762,7 +8767,7 @@ describe('production workflow coordinator', () => {
     const get = vi.spyOn(axios, 'get').mockImplementation(async () => ({ status: 200, data: {
       id: runId, dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, ownerAccountId: accountId, access: 'owner', encryptionMode: 'plain',
       headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1, bodyWrittenBy: accountId,
-      provenance: encodePlainArtifactStoredContent({ v: 1, artifactId: runId, bodyVersion: 1, provenance: { savedBy: { kind: 'person', accountId } } }),
+      provenance: plainDetails(1, { savedBy: { kind: 'person', accountId } }),
       header: encodePlainArtifactStoredContent({ kind: 'workflow-definition.v1', definitionId: runId,
         revision: { headerVersion: 1, bodyVersion: 1 }, metadata: { title: 'From the Home' } }),
       body: encodePlainArtifactStoredContent({ body: JSON.stringify({ kind: 'workflow-definition.v1', definition: { version: 1, inputs: [], defaults: {
@@ -8788,9 +8793,7 @@ describe('production workflow coordinator', () => {
       id: runId, dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
       ownerAccountId: accountId, access: 'owner', encryptionMode: 'plain', bodyWrittenBy: accountId,
       headerVersion: version, bodyVersion: version, seq: version, createdAt: 1, updatedAt: version,
-      provenance: encodePlainArtifactStoredContent({ v: 1, artifactId: runId, bodyVersion: version,
-        provenance: { savedBy: { kind: 'person', accountId } },
-      }),
+      provenance: plainDetails(version, { savedBy: { kind: 'person', accountId } }),
       header: encodePlainArtifactStoredContent({ kind: 'workflow-definition.v1', definitionId: runId,
         revision: { headerVersion: version, bodyVersion: version }, metadata: { title: 'Live source' },
       }),
@@ -9599,7 +9602,7 @@ describe('production workflow coordinator', () => {
     const get = vi.spyOn(axios, 'get').mockImplementation(async () => ({ status: 200, data: {
       id: runId, dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, ownerAccountId: accountId, access: 'owner', encryptionMode: 'plain',
       headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1, bodyWrittenBy: accountId,
-      provenance: encodePlainArtifactStoredContent({ v: 1, artifactId: runId, bodyVersion: 1, provenance: { savedBy: artifact.savedBy } }),
+      provenance: plainDetails(1, { savedBy: artifact.savedBy }),
       header: encodePlainArtifactStoredContent(artifact.header), body: encodePlainArtifactStoredContent({ body: artifact.body }),
     } }));
     // The Artifact reader takes its own Account from the sign-in.

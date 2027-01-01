@@ -10,7 +10,7 @@ import { ARTIFACT_PLAIN_DATA_KEY_MARKER, decodePlainArtifactStoredContent, encod
 import { buildWidgetSurfaceArtifactIdV1, buildWidgetSurfaceArtifactHeaderV1, buildWidgetDefinitionArtifactHeaderV1,
   WidgetAreaLayoutV1Schema, WidgetDefinitionV1Schema, readBuiltinWidgetDescriptorV1, flattenWidgetLayoutWidgetsV1 } from '@happier-dev/protocol/widgets';
 import { ArtifactAccessRecipientCensusResponseV1Schema, ArtifactAccessGrantRowV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
-import { ArtifactPrivateRevisionMetadataV1Schema } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
+import { sealArtifactPrivateRevisionMetadata } from '@happier-dev/protocol/artifacts/artifactRevisionDetailsV1';
 import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
 import { decodeBase64, decryptWithDataKey, encodeBase64, encryptWithDataKey } from '@/api/encryption';
 import type { StoredCredentials } from '@/persistence';
@@ -54,16 +54,15 @@ it.each([{ mode: 'plain', signed: false }, { mode: 'plain', signed: true }, { mo
     { kind: 'widget', instance: { ...instance('missing-plugin'), definition: { kind: 'installed', surface: { pluginId: 'missing.plugin', localId: 'widget' } } } },
   ] });
   const artifactId = buildWidgetSurfaceArtifactIdV1(surface);
-  const row = (id: string, header: Readonly<Record<string, unknown>>, body: string) => ({ id, ownerAccountId: accountId,
+  const row = async (id: string, header: Readonly<Record<string, unknown>>, body: string) => ({ id, ownerAccountId: accountId,
     access: 'owner', encryptionMode: mode, publicAudience: 'none', dataEncryptionKey: key.dataEncryptionKey ?? ARTIFACT_PLAIN_DATA_KEY_MARKER,
     header: encode(header), body: encode({ body }),
-    provenance: encode(ArtifactPrivateRevisionMetadataV1Schema.parse({ v: 1, artifactId: id, bodyVersion: 1,
-      provenance: { savedBy: { kind: 'person', accountId } } })),
-    ...(key.mode === 'e2ee' ? { provenanceDataEncryptionKey: key.dataEncryptionKey } : {}),
+    provenance: await sealArtifactPrivateRevisionMetadata({ mode, artifactId: id, bodyVersion: 1, sealReaders: encode,
+      provenance: { savedBy: { kind: 'person', accountId } } }),
     headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 });
   const rows = new Map([
-    [artifactId, row(artifactId, buildWidgetSurfaceArtifactHeaderV1(layout), JSON.stringify(layout))],
-    [definition.id, row(definition.id, buildWidgetDefinitionArtifactHeaderV1(definition), JSON.stringify(definition))],
+    [artifactId, await row(artifactId, buildWidgetSurfaceArtifactHeaderV1(layout), JSON.stringify(layout))],
+    [definition.id, await row(definition.id, buildWidgetDefinitionArtifactHeaderV1(definition), JSON.stringify(definition))],
   ]);
   const target = { kind: 'machine' as const, machineId: 'machine' };
   const keyPair = nacl.sign.keyPair();

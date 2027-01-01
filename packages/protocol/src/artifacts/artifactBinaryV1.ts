@@ -2,8 +2,8 @@ import { ContentPublicKeyFingerprintSchema } from '../machines/identity/contentP
 import * as zMini from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
-import { ArtifactBodySavedByV1Schema, ArtifactSavedByV1Schema, type ArtifactSavedByV1 } from './artifactSavedByV1.js';
-import { ReturnedCheckV1Schema, type ReturnedCheckV1 } from './artifactReturnedV1.js';
+import { ArtifactSavedByV1Schema, type ArtifactSavedByV1 } from './artifactSavedByV1.js';
+import { ArtifactReturnedV1Schema, ReturnedCheckV1Schema, type ReturnedCheckV1 } from './artifactReturnedV1.js';
 import { ArtifactCreateIdV1Schema } from './artifactIdV1.js';
 import { ArtifactRecipientKeyEnvelopesV1Schema } from './artifactAccessV1.js';
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
@@ -11,9 +11,8 @@ import { preservedBoundedNfcString } from '../strings/preservedBoundedNfcString.
 import type { ActionExecutorContext } from '../actions/executor/types.js';
 import { readInitiatingActionCallerV1 } from '../actions/invocationAuthority.js';
 import { ArtifactStoredKindV1Schema } from './artifactKindV1.js';
-import { ArtifactOwnerV1Schema, type ArtifactOwnerV1 } from './artifactOwnerV1.js';
+import { ArtifactOwnerV1Schema } from './artifactOwnerV1.js';
 import { BinaryBlobAccountEncryptionStageV1Schema, BinaryBlobContentKindV1Schema, BinaryBlobReferenceV1Schema, BinaryBlobStoredContentV1Schema } from '../storage/binaryBlobV1.js';
-import type { ArtifactBodySavedByV1 } from './artifactSavedByV1.js';
 import { CanvasEditAcceptTransportInputV1Schema, CanvasEditPreparationV1Schema } from './artifactCollaborationV1.js';
 
 export {
@@ -43,9 +42,12 @@ export const ArtifactWorkspaceSourceV1Schema = lazyZodSchema(() => z.union([
 ]));
 export type ArtifactWorkspaceSourceV1 = z.infer<typeof ArtifactWorkspaceSourceV1Schema>;
 export const ArtifactRevisionProvenanceV1Schema = lazyZodSchema(() => z.strictObject({
-  savedBy: ArtifactSavedByV1Schema,
+  savedBy: z.optional(ArtifactSavedByV1Schema),
   skillCreator: z.optional(ArtifactSavedByV1Schema),
   source: z.optional(ArtifactWorkspaceSourceV1Schema),
+  returned: z.optional(ArtifactReturnedV1Schema),
+  projectKey: z.optional(z.string().check(z.minLength(1))),
+  projectSourceId: z.optional(z.string().check(z.minLength(1))),
   restoredFromBodyVersion: z.optional(z.number().check(z.int(), z.positive(), z.int())),
   /** What this version's maker checked, in their words. Naming checks again for the same version replaces all of them. */
   checks: z.optional(z.strictObject({
@@ -71,34 +73,14 @@ export const ArtifactPrivateRevisionMetadataV1Schema = lazyZodSchema(() => z.str
 export type ArtifactPrivateRevisionMetadataV1 = z.infer<typeof ArtifactPrivateRevisionMetadataV1Schema>;
 export const ArtifactPrivateRevisionMetadataV1StoredSchema = createStoredReadSchema(ArtifactPrivateRevisionMetadataV1Schema);
 
-/** Allowlist the version details visible to a reader who cannot manage a plain personal document. */
-export function projectArtifactReaderProvenanceV1(provenance: ArtifactRevisionProvenanceV1): ArtifactRevisionProvenanceV1 {
-  const author = ({ kind, accountId }: ArtifactSavedByV1): ArtifactBodySavedByV1 => ({ kind, accountId });
-  return {
-    savedBy: author(provenance.savedBy),
-    ...(provenance.skillCreator ? { skillCreator: author(provenance.skillCreator) } : {}),
-    ...(provenance.restoredFromBodyVersion === undefined ? {} : { restoredFromBodyVersion: provenance.restoredFromBodyVersion }),
-    ...(provenance.checks ? { checks: { by: author(provenance.checks.by), at: provenance.checks.at, items: provenance.checks.items } } : {}),
-  };
-}
-
 export const ArtifactBodyEnvelopeV1Schema = lazyZodSchema(() => z.strictObject({
   body: z.nullable(ArtifactBodyV1Schema),
-  savedBy: z.optional(ArtifactBodySavedByV1Schema),
 }));
 export type ArtifactBodyEnvelopeV1 = z.infer<typeof ArtifactBodyEnvelopeV1Schema>;
 export const ArtifactBodyEnvelopeV1StoredSchema = createStoredReadSchema(ArtifactBodyEnvelopeV1Schema);
 
-export function createArtifactBodyEnvelopeV1(
-  body: ArtifactBodyV1 | null, owner: ArtifactOwnerV1 | null | undefined, savedBy?: ArtifactSavedByV1 | null,
-): ArtifactBodyEnvelopeV1 {
-  return owner?.kind === 'team' && savedBy
-    ? { body, savedBy: { kind: savedBy.kind, accountId: savedBy.accountId } }
-    : { body };
-}
-
-export function readArtifactBodySavedByV1(envelope: ArtifactBodyEnvelopeV1 | null | undefined, owner: ArtifactOwnerV1 | null | undefined) {
-  return owner?.kind === 'team' ? envelope?.savedBy : undefined;
+export function createArtifactBodyEnvelopeV1(body: ArtifactBodyV1 | null): ArtifactBodyEnvelopeV1 {
+  return { body };
 }
 
 /** Host-admitted caller context, never caller-authored document metadata, supplies new attribution. */

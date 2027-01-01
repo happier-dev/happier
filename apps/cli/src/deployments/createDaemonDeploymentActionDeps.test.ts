@@ -1,3 +1,4 @@
+import { readArtifactRevisionDetailsFrameV1 } from '@happier-dev/protocol/artifacts/artifactRevisionDetailsV1';
 import { installationRecipientAnswerFixture, installationRecipientFixture, machineRowKeysFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -5815,10 +5816,10 @@ describe('installed deployment storage and target composition', () => {
                     const artifactId = String(mutation.artifactId);
                     const row = documents.get(artifactId)!;
                     expect(mutation.expectedDataEncryptionKey).toBe(row.dataEncryptionKey);
-                    expect(mutation.expectedProvenanceDataEncryptionKey).toBe(row.provenanceDataEncryptionKey);
-                    expect(envelope.encryptedProvenanceDataKey).toEqual(expect.any(String));
+                    expect(mutation.expectedProvenanceDataEncryptionKey ?? null).toBe(row.provenanceDataEncryptionKey ?? null);
+                    expect(typeof envelope.encryptedProvenanceDataKey).toBe(typeof row.provenanceDataEncryptionKey);
                     recipientKeys.set(artifactId, envelope.encryptedDataKey);
-                    recipientProvenanceKeys.set(artifactId, envelope.encryptedProvenanceDataKey!);
+                    if (envelope.encryptedProvenanceDataKey) recipientProvenanceKeys.set(artifactId, envelope.encryptedProvenanceDataKey);
                     return { status: 200, data: { appliedRecipientAccountIds: ['teammate'], skippedRecipientAccountIds: [] } };
                 }
                 const updatedId = decodeURIComponent(new URL(url).pathname.split('/').at(-1)!);
@@ -5906,7 +5907,6 @@ describe('installed deployment storage and target composition', () => {
                 candidateBody = decodePlainArtifactStoredContent(candidateRow.body);
             } else {
                 expect(recipientKeys.size).toBe(createdIds.size);
-                expect(recipientProvenanceKeys.size).toBe(createdIds.size);
                 for (const id of createdIds) {
                     const teammate = { encryption: { type: 'legacy' as const, secret: teammateSeed } };
                     const key = await openResourceDataKeyEnvelope({ credentials: teammate,
@@ -5914,12 +5914,10 @@ describe('installed deployment storage and target composition', () => {
                     expect(key).not.toBeNull();
                     const body = decryptWithDataKey(Buffer.from(String(documents.get(id)!.body), 'base64'), key!);
                     expect(body).toMatchObject({ body: expect.any(String) });
-                    const provenanceKey = await openResourceDataKeyEnvelope({ credentials: teammate,
-                        dataEncryptionKey: recipientProvenanceKeys.get(id)!, purpose: 'artifact-provenance' });
-                    expect(provenanceKey).not.toBeNull();
-                    expect(decryptWithDataKey(Buffer.from(String(documents.get(id)!.provenance), 'base64'), provenanceKey!))
+                    const readers = readArtifactRevisionDetailsFrameV1({ mode: 'e2ee', provenance: String(documents.get(id)!.provenance) })?.readers;
+                    expect(readers?.t === 'encrypted' && decryptWithDataKey(Buffer.from(readers.c, 'base64'), key!))
                         .toMatchObject({ artifactId: id, bodyVersion: documents.get(id)!.bodyVersion,
-                            provenance: { savedBy: { kind: 'person', accountId: 'owner' } } });
+                            facts: { savedBy: { kind: 'person', accountId: 'owner' } } });
                     if (id === prepared.input.destinationContent.contentArtifactId) candidateBody = body;
                 }
             }

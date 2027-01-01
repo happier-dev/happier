@@ -1,3 +1,4 @@
+import { openArtifactManagerRevisionPartV1 } from '@happier-dev/protocol/artifacts/artifactRevisionDetailsV1';
 import { openArtifactSealedHeaderV1, sealArtifactHeaderForV1, type ArtifactSealedForV1 } from '@happier-dev/protocol/artifacts/artifactSealedForV1';
 
 import type { OpenedArtifactForSealingV1 } from '@happier-dev/protocol/artifacts/artifactRecipientKeyPreparationV1';
@@ -11,10 +12,14 @@ export async function openSealedArtifactHeader(codec: Pick<ArtifactEncryption, '
 
 /** What the item says about itself, opened with exactly the keys that a delivery would seal. */
 export async function openArtifactForSealing(dataKey: Uint8Array, provenanceDataKey: Uint8Array | null | undefined,
-    stored: Readonly<{ id: string; header: string; provenance?: string | null }>): Promise<OpenedArtifactForSealingV1 | null> {
+    stored: Readonly<{ id: string; header: string; provenance?: string | null; bodyVersion?: number }>): Promise<OpenedArtifactForSealingV1 | null> {
     const opened = await openSealedArtifactHeader(new ArtifactEncryption(dataKey), stored.id, stored.header);
-    return opened && { ...opened, privateDetails: provenanceDataKey && stored.provenance
-        ? await new ArtifactEncryption(provenanceDataKey).decryptHeaderRaw(stored.provenance) : null };
+    if (!opened) return null;
+    const managers = provenanceDataKey ? new ArtifactEncryption(provenanceDataKey) : undefined;
+    const privateDetails = managers && stored.bodyVersion !== undefined
+        ? await openArtifactManagerRevisionPartV1({ mode: 'e2ee', artifactId: stored.id, bodyVersion: stored.bodyVersion,
+            provenance: stored.provenance, openManagers: value => managers.decryptHeaderRaw(value) }) : null;
+    return { ...opened, privateDetails };
 }
 
 /** `kept` is what the stored header said, so a save carries on whose item it is and which Team it was created for. */

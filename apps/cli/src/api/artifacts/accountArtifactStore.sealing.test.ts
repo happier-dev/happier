@@ -228,7 +228,7 @@ it('seals Artifact content and private provenance to the admitted Account profil
   const f = await fixture('e2ee');
   await f.run(() => f.store.create({
     artifactId: '00000000-0000-4000-8000-000000000012', header: f.header, body: 'private document',
-    savedBy: { kind: 'person', accountId: f.stored.ownerAccountId },
+    savedBy: { kind: 'agent', accountId: f.stored.ownerAccountId, sessionId: 'making-session' },
   }));
   const created = f.created();
   expect(created).toBeDefined();

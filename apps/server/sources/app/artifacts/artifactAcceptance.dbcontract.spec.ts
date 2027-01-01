@@ -13,6 +13,7 @@ import {
     ArtifactStoredBodyRevisionV1Schema,
 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 
+import { buildPlainArtifactRevisionFrameV1, encodeArtifactRevisionDetailsFrameV1 } from '@happier-dev/protocol/artifacts/artifactRevisionDetailsV1';
 import type { NonPersonAcceptanceActorV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
 import { artifactsRoutes } from '@/app/api/routes/artifacts/artifactsRoutes';
 import { withAuthenticatedTestApp, type createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
@@ -108,13 +109,13 @@ describe('Standalone Artifact revision acceptance across storage providers', () 
         const draft = encodePlainArtifactStoredContent({ body: 'The draft asks for a review.' });
         const corrected = encodePlainArtifactStoredContent({ body: 'The correction incorporates the review.' });
         const later = encodePlainArtifactStoredContent({ body: 'A later edit.' });
-        const provenance = encodePlainArtifactStoredContent({
-            v: 1, artifactId, bodyVersion: 2,
+        const provenance = encodeArtifactRevisionDetailsFrameV1('plain', buildPlainArtifactRevisionFrameV1({
+            artifactId, bodyVersion: 2,
             provenance: {
                 savedBy: { kind: 'person', accountId: owner.id },
                 source: { machineId: 'draft-machine', sessionId: source.id, path: 'report.md', sha: 'a'.repeat(64) },
             },
-        });
+        }));
 
         await withAuthenticatedTestApp(artifactsRoutes, async app => {
             const artifact = revisionRequests(app, artifactId);

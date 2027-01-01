@@ -77,7 +77,7 @@ function sharesOneVersion(artifact: DecryptedArtifact): boolean {
 export function shareArtifactFrom(scope: ServerAccountScope, target: ShareableArtifact, anchor?: ShareSheetAnchor, shown?: DecryptedArtifact): void {
     if (!canShareArtifact(target)) return;
     const header = target.rawHeader ?? target.header ?? {};
-    const projectKey = readArtifactAccessCapabilities(target).isOwner ? header.projectKey : undefined;
+    const projectKey = readArtifactAccessCapabilities(target).isOwner ? target.provenance?.projectKey : undefined;
     showDocumentShareSheet({ artifactId: target.id, kind: typeof header.kind === 'string' ? header.kind : null,
         kindLabel: artifactKindLabel(classifyArtifactViewKind(target)), scope,
         name: target.title || t('artifacts.untitled'), linkPath: artifactViewRoute(target.id), ...(anchor ? { anchor } : {}),

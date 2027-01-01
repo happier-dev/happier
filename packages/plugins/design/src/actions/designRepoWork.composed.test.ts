@@ -1817,7 +1817,7 @@ it.each([[undefined, [360, 1280]], [[390, 1024], [390, 1024]]] as const)(
                 if (id === 'artifact.get') {
                     expect(options?.artifactBinaryTransfer?.expectedHomeServerId).toBe(source.serverId);
                     return { artifact: { artifactId: source.artifactId, revision: { headerVersion: 1, bodyVersion: 1 },
-                        header: { kind: portable.kind, title: 'Source', projectSourceId: 'source-project' }, body: JSON.stringify(portable) } };
+                        header: { kind: portable.kind, title: 'Source' }, provenance: { projectSourceId: 'source-project' }, body: JSON.stringify(portable) } };
                 }
                 expect(id).toBe('projects.sources.read');
                 expect(value).toEqual({ serverId: source.serverId, sourceId: 'source-project' });

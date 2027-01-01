@@ -27,13 +27,14 @@ export type ArtifactAccessLevelV1 = z.infer<typeof ArtifactAccessLevelV1Schema>;
 export const ArtifactCallerAccessV1Schema = ResourceCallerAccessV1Schema;
 export type ArtifactCallerAccessV1 = z.infer<typeof ArtifactCallerAccessV1Schema>;
 
-/** A sealed Team's private revision metadata uses the managing audience. */
+/** Managers' revision details use the managing audience. Released personal reads may carry only their access level. */
 export function canWriteArtifactRevisionProvenanceV1(input: Readonly<{
   owner?: ArtifactOwnerV1;
-  mode?: 'plain' | 'e2ee';
+  access?: ArtifactCallerAccessV1;
   canManageGrants?: boolean;
 }>): boolean {
-  return input.mode !== 'e2ee' || input.owner?.kind !== 'team' || input.canManageGrants === true;
+  if (input.canManageGrants !== undefined) return input.canManageGrants;
+  return input.owner?.kind !== 'team' && (input.access === undefined || input.access === 'owner' || input.access === 'admin');
 }
 
 /** Who may delete an item: its owner Account, or for a Team's item whoever Home says may. Home decides again on the delete. */
@@ -146,7 +147,7 @@ export const ArtifactAccessGrantSetStorageInputV1Schema = ArtifactAccessGrantSet
 export type ArtifactAccessGrantSetStorageInputV1 = z.infer<typeof ArtifactAccessGrantSetStorageInputV1Schema>;
 
 const ArtifactRecipientCensusRowsV1Schema = lazyZodSchema(() => z.array(z.extend(ResourceRecipientCensusWithProvenanceRowV1Schema, {
-  /** Team content readers can receive the document key without private provenance custody. */
+  /** Content readers can receive the document key without private provenance custody. */
   canReadProvenance: z.optional(z.boolean()),
 })));
 

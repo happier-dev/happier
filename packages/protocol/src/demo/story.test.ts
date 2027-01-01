@@ -4,7 +4,8 @@ import { AccountSelfProfileV1Schema } from '../account/profile.js';
 import { AccountSettingsSchema } from '../account/settings/accountSettings.js';
 import { ArtifactHttpReadV1Schema } from '../artifacts/artifactAccessV1.js';
 import { ArtifactHeaderMetadataV1Schema } from '../artifacts/artifactActionsV1.js';
-import { ArtifactBodyEnvelopeV1Schema, ArtifactPrivateRevisionMetadataV1Schema } from '../artifacts/artifactBinaryV1.js';
+import { ArtifactBodyEnvelopeV1Schema } from '../artifacts/artifactBinaryV1.js';
+import { openPlainArtifactRevisionDetailsV1 } from '../artifacts/artifactRevisionDetailsV1.js';
 import { DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '../artifacts/deploymentArtifactKindsV1.js';
 import { WorkBoardV1Schema } from '../boards/workBoardV1.js';
 import { PluginMarketplaceCapabilityDataV1Schema } from '../capabilities/pluginMarketplace.js';
@@ -98,7 +99,9 @@ describe('shared Northstar demo story', () => {
         for (const artifact of story.artifacts) {
             ArtifactHttpReadV1Schema.parse(artifact);
             const header = ArtifactHeaderMetadataV1Schema.parse(decodePlainArtifactStoredContent(artifact.header));
-            ArtifactPrivateRevisionMetadataV1Schema.parse(decodePlainArtifactStoredContent(artifact.provenance ?? ''));
+            expect(openPlainArtifactRevisionDetailsV1({
+                artifactId: artifact.id, bodyVersion: artifact.bodyVersion, provenance: artifact.provenance,
+            })).toMatchObject({ savedBy: { kind: 'person', accountId: artifact.ownerAccountId } });
             const { body } = ArtifactBodyEnvelopeV1Schema.parse(decodePlainArtifactStoredContent(artifact.body));
             if (artifact.id === 'demo-artifact-review') {
                 expect(typeof body).toBe('string');

@@ -167,7 +167,7 @@ async function openFinishedDesign(execute: ExecuteDesignAction, id: string, proj
     const parsed = ArtifactActionOutputSchemasV1[ARTIFACT_GET_ACTION_ID_V1].safeParse(result.result);
     if (!parsed.success) return { ok: false, reason: 'invalid_action_output' } as const;
     const { artifact } = parsed.data;
-    if (!artifact || artifact.artifactId !== id || artifact.header.projectKey !== projectKey) {
+    if (!artifact || artifact.artifactId !== id || artifact.provenance?.projectKey !== projectKey) {
         return { ok: false, reason: 'not_found' } as const;
     }
     return { ok: true, artifact, bytes } as const;

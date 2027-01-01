@@ -45,7 +45,7 @@ import type { ArtifactOwnerV1 } from '../../artifacts/artifactOwnerV1.js';
 import { collectAddedWorkflowTeamReferencesV1, reviewTeamArtifactReferencesV1 } from '../../artifacts/teamArtifactReferenceV1.js';
 import type { ResourceTeamShareScopeV1 } from '../../teams/resourceGrantAccessV1.js';
 import { artifactSavedByFromActionContextV1, type ArtifactBodyV1, type ArtifactRevisionProvenanceV1, type ArtifactSavedByV1 } from '../../artifacts/artifactBinaryV1.js';
-import { readArtifactSavedByV1, type ArtifactAuthorFactsV1, type ArtifactBodySavedByV1 } from '../../artifacts/artifactSavedByV1.js';
+import { readArtifactRevisionDisplayAuthorV1, readArtifactSavedByV1, type ArtifactAuthorFactsV1 } from '../../artifacts/artifactSavedByV1.js';
 import { workflowDefinitionArtifactSharingAdapterV1 } from '../../artifacts/artifactSharingV1.js';
 import { isWorkflowPublicationHeaderV1 } from '../../artifacts/artifactKindV1.js';
 import { isJsonObject, projectNativeJsonValueForTransport, sameStrictJsonValue, type JsonValue } from '../../json/strictJsonValue.js';
@@ -95,7 +95,6 @@ export type WorkflowDefinitionArtifactReadResult = Readonly<{
   shared?: boolean;
   othersCanWrite?: boolean;
   provenance?: ArtifactRevisionProvenanceV1;
-  bodySavedBy?: ArtifactBodySavedByV1;
   updatedAt?: number;
 }> & ArtifactAuthorFactsV1;
 export type WorkflowDefinitionArtifactOperations = Readonly<{
@@ -467,7 +466,7 @@ export function createWorkflowDefinitionActions(params: Readonly<{
       accountId: params.artifactStore.readListScope?.()?.accountId, accountMode: artifact.readerAccountMode });
     return { definitionId, revision: artifact.revision, definition: body.definition, metadata: parsedHeader.data.metadata, access: artifact.access,
       stored: { body, header: { raw: artifact.header, previous: parsedHeader.data },
-        teamSaver: artifact.owner?.kind === 'team' ? artifact.bodySavedBy : undefined },
+        teamSaver: artifact.owner?.kind === 'team' ? readArtifactRevisionDisplayAuthorV1(artifact) : undefined },
       ...(artifact.owner ? { owner: artifact.owner }
         : artifact.ownerAccountId ? { owner: { kind: 'account' as const, accountId: artifact.ownerAccountId } } : {}),
       ...(saver ? { savedBy: saver } : {}),
@@ -497,7 +496,7 @@ export function createWorkflowDefinitionActions(params: Readonly<{
     destinations: deriveWorkflowDestinationsV1({ definition: value.definition }) });
   const get = async (input: WorkflowDefinitionRead, options?: Readonly<{ includeDestinations?: boolean; displayTeamSaver?: true }>) => {
     const { owner: _owner, stored, savedBy: checkedSaver, ...value } = await read(input);
-    // Team body attribution is a display claim. Execution uses the checked author from read().
+    // Team version details supply the display author. Execution uses the checked author from read().
     const savedBy = (options?.displayTeamSaver ? stored.teamSaver : undefined) ?? checkedSaver;
     const { definition, editability } = prepareEditableWorkflowDefinitionV1(value.definition);
     return { ...value, ...(savedBy ? { savedBy } : {}), definition, ...(editability ? { editability } : {}),

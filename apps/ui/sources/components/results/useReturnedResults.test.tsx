@@ -7,6 +7,7 @@ import {
     initializeArtifactInventoryDemandHarness,
 } from '@/dev/testkit/harness/artifactInventoryDemandHarness';
 import { createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
+import type { ArtifactRevisionProvenanceV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import type { ArtifactReturnedV1 } from '@happier-dev/protocol/artifacts/artifactReturnedV1';
 
 vi.mock('react-native', async () => {
@@ -34,9 +35,9 @@ describe('Returned results from the Artifact browser inventory', () => {
     beforeEach(async () => { fixture = await createArtifactInventoryDemandHarness(); });
     afterEach(async () => { await fixture?.dispose(); });
 
-    function document(index: number, header: Readonly<Record<string, unknown>>, bodyVersion = 1) {
+    function document(index: number, provenance: ArtifactRevisionProvenanceV1, bodyVersion = 1) {
         return createPlainArtifactHttpFixture({
-            id: artifactId(index), rawHeader: { kind: 'markdown', title: `Doc ${index}`, ...header },
+            id: artifactId(index), rawHeader: { kind: 'markdown', title: `Doc ${index}` }, provenance,
             title: `Doc ${index}`, isDecrypted: true, headerVersion: 1, bodyVersion,
             seq: index, createdAt: index, updatedAt: index,
         }, fixture.accountId);
@@ -49,9 +50,9 @@ describe('Returned results from the Artifact browser inventory', () => {
             document(10, { projectKey, returned: returnedToSession }),
             document(52, { projectKey: 'other-project', returned: { ...returnedToSession, at: 45 } }),
             document(53, { projectKey }),
-            document(54, { projectKey, returned: { ...returnedToSession, v: 2 } }),
+            { ...document(54, { projectKey }), provenance: 'unreadable version details' },
             document(55, { returned: { v: 1, at: 40, by: { kind: 'workflow_run', id: 'workflow-id', sessionId } } }),
-            document(56, { projectKey, sessions: [sessionId], returned: { ...returnedToSession, at: 25, forSessionId: 'other-session' } }),
+            document(56, { projectKey, returned: { ...returnedToSession, at: 25, forSessionId: 'other-session' } }),
             document(57, { projectKey, returned: { ...returnedToSession, at: 50 } }),
         ];
         const unreadable = fixture.inventory.at(-1)!;

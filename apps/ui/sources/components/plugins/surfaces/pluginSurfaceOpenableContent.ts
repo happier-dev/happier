@@ -25,7 +25,7 @@ import { ArtifactBlobReferenceV1Schema, type ArtifactBlobReferenceV1 } from '@ha
 import { ARTIFACT_CREATE_ACTION_ID_V1, ARTIFACT_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
 import { ArtifactActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import type { ArtifactRevisionV1 } from '@happier-dev/protocol/artifacts/artifactRevisionV1';
-import { readArtifactHistoryAuthorV1, readArtifactSavedByV1, type ArtifactBodySavedByV1 } from '@happier-dev/protocol/artifacts/artifactSavedByV1';
+import { readArtifactHistoryAuthorV1, readArtifactSavedByV1, type ArtifactSavedByV1 } from '@happier-dev/protocol/artifacts/artifactSavedByV1';
 import { isFilesystemWriteGuardErrorCode } from '@happier-dev/protocol/actions/filesystemActionFamily';
 import { ActionApprovalRequestCreatedResultSchema, isActionOutcomeUnknownErrorCodeV1, readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { MACHINE_RPC_TIMEOUT_ERROR_CODE } from '@happier-dev/protocol/rpcErrors';
@@ -759,7 +759,7 @@ type ArtifactOpenableContentEdition = Readonly<{
     revision: ArtifactRevisionV1;
     reference: ArtifactBlobReferenceV1;
     name: string | null | undefined;
-    savedBy?: ArtifactBodySavedByV1;
+    savedBy?: ArtifactSavedByV1;
 }>;
 
 export function createArtifactOpenableContentSave(input: Readonly<{
@@ -781,7 +781,7 @@ export function createArtifactOpenableContentSave(input: Readonly<{
             revision: { headerVersion: artifact.headerVersion, bodyVersion: artifact.bodyVersion },
             reference: blob.data,
             name: artifact.title,
-            savedBy: artifact.bodySavedBy ?? readArtifactSavedByV1(artifact, { accountId, accountMode: undefined }),
+            savedBy: readArtifactSavedByV1(artifact, { accountId, accountMode: undefined }),
         };
     }
     function isOpened(edition: ArtifactOpenableContentEdition): boolean {
@@ -803,7 +803,7 @@ export function createArtifactOpenableContentSave(input: Readonly<{
             }
             const history = await account.listArtifactRevisions({ artifactId, projection: 'headers' }, signal).catch(() => undefined);
             const writer = history?.historyWriters?.find(row => row.bodyVersion === edition.revision.bodyVersion);
-            const author = readArtifactHistoryAuthorV1(writer, { bodySavedBy: edition.savedBy });
+            const author = readArtifactHistoryAuthorV1(writer, { provenance: { savedBy: edition.savedBy } });
             return { status: 'changed', latest, ...(author.kind === 'member' && author.name ? { by: author.name } : {}) };
         }
 

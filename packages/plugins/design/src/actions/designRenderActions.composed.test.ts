@@ -128,8 +128,8 @@ it.each([
         ...renderFixture(),
         async reverse() { return { v: 1, status: 'unavailable', reason: 'mount_unavailable' } as const; },
         async open() {
-            return { artifact: { artifactId: 'design', header: { kind: DESIGN_WORK_ARTIFACT_KIND_V1,
-                ...(sourceId ? { projectSourceId: sourceId } : {}) },
+            return { artifact: { artifactId: 'design', header: { kind: DESIGN_WORK_ARTIFACT_KIND_V1 },
+                ...(sourceId ? { provenance: { projectSourceId: sourceId } } : {}),
                 revision: artifactTarget.revision, body: JSON.stringify(responsive) } };
         },
         readBreakpoints: (opened: Parameters<typeof readOpenedDesignBreakpoints>[0]) => readOpenedDesignBreakpoints(opened, breakpointReads),
@@ -155,8 +155,8 @@ it.each([
     let savedWork = kind === 'pinned' ? work : { ...work, viewports: [], frames: { story: linked } };
     let revision = artifactTarget.revision;
     const sourceId = kind === 'batch' ? 'launch-project' : undefined;
-    const header = { kind: DESIGN_WORK_ARTIFACT_KIND_V1, ...(sourceId ? { projectSourceId: sourceId } : {}) };
-    const snapshot = () => ({ artifact: { artifactId: 'design', header, revision, body: JSON.stringify(savedWork) } });
+    const header = { kind: DESIGN_WORK_ARTIFACT_KIND_V1 };
+    const snapshot = () => ({ artifact: { artifactId: 'design', header, ...(sourceId ? { provenance: { projectSourceId: sourceId } } : {}), revision, body: JSON.stringify(savedWork) } });
     const readPreferences = async () => {
         if (kind === 'pinned' || kind === 'offline') throw new PluginError({ code: 'design_settings_unavailable' });
         return { breakpoints: [768] };

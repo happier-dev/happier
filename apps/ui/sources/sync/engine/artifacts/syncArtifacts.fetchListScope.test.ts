@@ -9,7 +9,7 @@ import { createDeferred } from '@/dev/testkit';
 import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
 import { makeSignedAccountResourceRecipient, saveAccountResourceRecipientTestHome } from '@/dev/testkit/harness/accountResourceRecipient';
 import type { Artifact, ArtifactListItem } from '@/sync/domains/artifacts/artifactTypes';
-import { sealArtifactPrivateRevisionMetadata } from '@/sync/domains/artifacts/accountArtifactEnvelope';
+import { openArtifactPrivateRevisionMetadata, sealArtifactPrivateRevisionMetadata } from '@/sync/domains/artifacts/accountArtifactEnvelope';
 import { encodeBase64 } from '@/encryption/base64';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { readArtifactProvenance } from '@/components/artifacts/artifactBrowserModel';
@@ -804,7 +804,9 @@ describe('fetchAndApplyArtifactsList', () => {
         await updateArtifactWithHeaderViaApi({ ...params, artifactId: team.id, getArtifact: () => current ?? undefined, header: current!.rawHeader!, body: 'Edited by a member',
             expectedRevision: { headerVersion: 1, bodyVersion: 1 }, savedBy: { kind: 'person', accountId: 'member' }, updateArtifact: () => {} });
         expect(writes).toHaveLength(1);
-        expect(writes[0]).not.toHaveProperty('provenance');
+        expect(writes[0]).not.toHaveProperty('provenanceDataEncryptionKey');
+        expect(await openArtifactPrivateRevisionMetadata({ mode: 'e2ee', artifactId: team.id, bodyVersion: 2, contentDataKey: key,
+            provenance: String(writes[0]!.provenance) })).toEqual({ savedBy: { kind: 'person', accountId: 'member' } });
         expect(await artifactEncryption.decryptBody(String(writes[0]!.body))).toMatchObject({ body: 'Edited by a member' });
         expect(paths.some(path => path.includes('/access/'))).toBe(false);
     });
@@ -994,7 +996,7 @@ describe('fetchAndApplyArtifactsList', () => {
             header: mode === 'plain' ? encodePlainArtifactStoredContent({ title: 'Published output' }) : await new ArtifactEncryption(contentKey).encryptHeader({ title: 'Published output' }),
             headerVersion: 1, bodyVersion: 2, seq: 2, createdAt: 1, updatedAt: 2,
             dataEncryptionKey: encryption ? encodeBase64(await encryption.encryptEncryptionKey(contentKey, { suite: 'legacy', purpose: 'artifact' })) : ARTIFACT_PLAIN_DATA_KEY_MARKER,
-            provenance: await sealArtifactPrivateRevisionMetadata({ mode, artifactId: id, bodyVersion: 2, provenance, dataKey: privateKey }),
+            provenance: await sealArtifactPrivateRevisionMetadata({ mode, artifactId: id, bodyVersion: 2, provenance, dataKey: privateKey, contentDataKey: contentKey }),
             provenanceDataEncryptionKey: encryption ? encodeBase64(await encryption.encryptEncryptionKey(privateKey, { suite: 'legacy', purpose: 'artifact' })) : null,
         };
         runtimeFetch.mockImplementation(async (url: unknown) => {
@@ -1031,7 +1033,7 @@ describe('fetchAndApplyArtifactsList', () => {
                 artifactDataKeys: new Map(), applyArtifacts: rows => applied.push(rows) });
             expect(applied[2]?.[0]).toMatchObject({ id, bodyVersion: 2, provenance });
             expect(readArtifactProvenance(applied[2]![0]!)).toEqual(source);
-            expect(await new ArtifactEncryption(contentKey).decryptHeaderRaw(row.provenance)).toBeNull();
+            expect(await new ArtifactEncryption(contentKey).decryptHeaderRaw(row.provenance!)).toBeNull();
         }
         expect(runtimeFetch.mock.calls.map(([url]) => new URL(String(url)).pathname)).not.toContain(`/v1/artifacts/${id}`);
     });

@@ -1,12 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import { resolveArtifactDataKeyPurposeV1, REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { encodeArtifactRevisionDetailsFrameV1, readArtifactRevisionDetailsFrameV1 } from '@happier-dev/protocol/artifacts/artifactRevisionDetailsV1';
 import { Encryption } from '@/sync/encryption/encryption';
+import { ArtifactEncryption } from '@/sync/encryption/artifactEncryption';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 
 import {
     createAccountArtifactStoredEnvelope,
     openAccountArtifactStoredEnvelope,
-    openArtifactPrivateRevisionMetadata,
+    openArtifactPrivateRevisionMetadata, openArtifactRevisionFrame,
     sealArtifactPrivateRevisionMetadata,
 } from './accountArtifactEnvelope';
 
@@ -32,16 +34,57 @@ describe('Account Artifact stored envelope', () => {
         await expect(createAccountArtifactStoredEnvelope({ mode: 'plain', header,
             body: leaked as unknown as Parameters<typeof createAccountArtifactStoredEnvelope>[0]['body'] })).resolves.toBeNull();
     });
-    it.each(['plain', 'e2ee'] as const)('opens private %s history metadata only for its Artifact and revision', async mode => {
+    it.each(['plain', 'e2ee'] as const)('opens %s history details only for the named Artifact, revision and part', async mode => {
         const artifactId = '11111111-1111-4111-8111-111111111111';
-        const provenance = { savedBy: { kind: 'person' as const, accountId: 'owner' }, restoredFromBodyVersion: 1 };
-        const dataKey = mode === 'e2ee' ? new Uint8Array(32).fill(17) : null;
-        const stored = await sealArtifactPrivateRevisionMetadata({ mode, artifactId, bodyVersion: 3, provenance, dataKey });
-        await expect(openArtifactPrivateRevisionMetadata({ mode, artifactId, bodyVersion: 3, provenance: stored, dataKey })).resolves.toEqual(provenance);
-        await expect(openArtifactPrivateRevisionMetadata({ mode, artifactId, bodyVersion: 2, provenance: stored, dataKey })).rejects.toThrow();
-        await expect(openArtifactPrivateRevisionMetadata({ mode, artifactId: '22222222-2222-4222-8222-222222222222', bodyVersion: 3,
-            provenance: stored, dataKey })).rejects.toThrow();
+        const provenance = { savedBy: { kind: 'agent' as const, accountId: 'owner', sessionId: 'private-session' }, restoredFromBodyVersion: 1 };
+        // Sharing a key in this test makes the part name the only distinction in a swap.
+        const key = mode === 'e2ee' ? new Uint8Array(32).fill(17) : null;
+        const target = { mode, artifactId, bodyVersion: 3, dataKey: key, contentDataKey: key };
+        const stored = await sealArtifactPrivateRevisionMetadata({ ...target, provenance });
+        await expect(openArtifactPrivateRevisionMetadata({ ...target, provenance: stored })).resolves.toEqual(provenance);
+        await expect(openArtifactPrivateRevisionMetadata({ ...target, bodyVersion: 2, provenance: stored })).resolves.toBeUndefined();
+        await expect(openArtifactPrivateRevisionMetadata({ ...target, artifactId: '22222222-2222-4222-8222-222222222222',
+            provenance: stored })).resolves.toBeUndefined();
+        if (mode === 'e2ee') await expect(openArtifactRevisionFrame({ ...target, dataKey: new Uint8Array(32).fill(19),
+            provenance: stored })).rejects.toThrow();
+        const frame = readArtifactRevisionDetailsFrameV1({ mode, provenance: stored });
+        expect(frame?.managers).toBeDefined();
+        expect(frame?.readers).toBeDefined();
+        if (mode === 'e2ee' && frame?.managers?.t === 'encrypted' && frame.readers?.t === 'encrypted') {
+            const swapped = encodeArtifactRevisionDetailsFrameV1(mode, { managers: frame.readers, readers: frame.managers });
+            await expect(openArtifactPrivateRevisionMetadata({ ...target, provenance: swapped })).resolves.toBeUndefined();
+        }
     });
+    it('opens reader attribution with the content key when the manager key is unavailable', async () => {
+        const mode = 'e2ee' as const;
+        const artifactId = '11111111-1111-4111-8111-111111111111';
+        const contentDataKey = new Uint8Array(32).fill(11);
+        const dataKey = new Uint8Array(32).fill(17);
+        const provenance = {
+            savedBy: { kind: 'agent' as const, accountId: 'owner', sessionId: 'private-session' },
+            source: { machineId: 'private-machine', path: '/private/report', rootPath: '/private', sha: 'a'.repeat(64) },
+        };
+        const target = { mode, artifactId, bodyVersion: 3, contentDataKey };
+        const stored = await sealArtifactPrivateRevisionMetadata({ ...target, provenance, dataKey });
+        await expect(openArtifactPrivateRevisionMetadata({ ...target, provenance: stored, dataKey })).resolves.toEqual(provenance);
+        await expect(openArtifactPrivateRevisionMetadata({ ...target, provenance: stored })).resolves.toEqual({
+            savedBy: { kind: 'agent', accountId: 'owner' },
+        });
+    });
+
+    it.each(['plain', 'e2ee'] as const)('treats the old-form %s provenance envelope as absent details', async mode => {
+        const artifactId = '11111111-1111-4111-8111-111111111111';
+        const bodyVersion = 3;
+        const oldProvenance = { savedBy: { kind: 'person' as const, accountId: 'owner' } };
+        const key = new Uint8Array(32).fill(23);
+        const stored = mode === 'plain'
+            ? encodePlainArtifactStoredContent(oldProvenance)
+            : await new ArtifactEncryption(key).encryptHeader(oldProvenance);
+        await expect(openArtifactRevisionFrame({ mode, artifactId, bodyVersion,
+            provenance: stored, ...(mode === 'e2ee' ? { dataKey: key, contentDataKey: key } : {}),
+        })).resolves.toBeUndefined();
+    });
+
     it('opens binary body metadata in plain and E2EE envelopes without treating it as empty text', async () => {
         const binaryBody = { body: { blobId: '00000000-0000-4000-8000-000000000001', mime: 'image/png', sizeBytes: 4, sha256: 'a'.repeat(64) } };
         for (const mode of ['plain', 'e2ee'] as const) {

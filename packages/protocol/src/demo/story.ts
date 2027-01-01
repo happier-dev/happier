@@ -2,7 +2,7 @@ import type { ArtifactHttpReadV1 } from '../artifacts/artifactAccessV1.js';
 import type { AccountSelfProfileV1 } from '../account/profile.js';
 import type { AccountDisplayProfileV1 } from '../account/accountDisplayProfileV1.js';
 import type { AccountSettings } from '../account/settings/accountSettings.js';
-import type { ArtifactPrivateRevisionMetadataV1 } from '../artifacts/artifactBinaryV1.js';
+import { buildPlainArtifactRevisionFrameV1, encodeArtifactRevisionDetailsFrameV1 } from '../artifacts/artifactRevisionDetailsV1.js';
 import { REVIEW_ARTIFACT_KIND_V1 } from '../artifacts/artifactKindV1.js';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '../artifacts/deploymentArtifactKindsV1.js';
 import type { WorkBoardV1 } from '../boards/workBoardV1.js';
@@ -254,15 +254,15 @@ function artifact(
     id: string, title: string, content: string, sessionId: string, at: number,
     headerFields: Readonly<Record<string, unknown>> = {},
 ): ArtifactHttpReadV1 {
-    const provenance: ArtifactPrivateRevisionMetadataV1 = {
-        v: 1, artifactId: id, bodyVersion: 1, provenance: { savedBy: { kind: 'person', accountId: DEMO_CAST.maya.id } },
-    };
+    const details = buildPlainArtifactRevisionFrameV1({
+        artifactId: id, bodyVersion: 1, provenance: { savedBy: { kind: 'person', accountId: DEMO_CAST.maya.id } },
+    });
     return {
         id, ownerAccountId: DEMO_CAST.maya.id, ownerDisplayName: DEMO_CAST.maya.name, access: 'owner',
         encryptionMode: 'plain', dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
         header: encodePlainArtifactStoredContent({ ...headerFields, title, sessions: [sessionId], draft: false }),
         body: encodePlainArtifactStoredContent({ body: content }), headerVersion: 1, bodyVersion: 1,
-        provenance: encodePlainArtifactStoredContent(provenance), provenanceDataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+        provenance: encodeArtifactRevisionDetailsFrameV1('plain', details), provenanceDataEncryptionKey: null,
         publicAudience: 'none', seq: 1, createdAt: at, updatedAt: at,
     };
 }

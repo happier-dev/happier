@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { AutomationStoredWorkflowDefinitionV2ReadSchema } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import type { ArtifactReturnedV1 } from '@happier-dev/protocol/artifacts/artifactReturnedV1';
+import { buildPlainArtifactRevisionFrameV1, encodeArtifactRevisionDetailsFrameV1 } from '@happier-dev/protocol/artifacts/artifactRevisionDetailsV1';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { deriveWorkflowReplacementId } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
@@ -152,7 +153,10 @@ export async function writeWorkflowRunReport(input: WorkflowRunReportUpload, sta
                     tx, accountId, sessionId: originSessionId, capability: 'editSessionRecords',
                     authentication: backgroundDeliveryAuthentication(),
                 })).ok,
-                header: decodeBase64(encodePlainArtifactStoredContent({ kind: 'published.v1', title: name, mime: mimeType, sizeBytes: staged.sizeBytes, returned })),
+                header: decodeBase64(encodePlainArtifactStoredContent({ kind: 'published.v1', title: name, mime: mimeType, sizeBytes: staged.sizeBytes })),
+                provenance: decodeBase64(encodeArtifactRevisionDetailsFrameV1('plain', buildPlainArtifactRevisionFrameV1({
+                    artifactId: identity.artifactId, bodyVersion: 1, provenance: { returned },
+                }))),
                 body: decodeBase64(encodePlainArtifactStoredContent({ body: {
                     blobId, mime: mimeType, sizeBytes: staged.sizeBytes, sha256: staged.sha256,
                 } })),

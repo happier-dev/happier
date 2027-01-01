@@ -39,8 +39,9 @@ export function RepeatResultLine(props: Readonly<{ artifactId: string; bodyVersi
     return found ? <RepeatResultOffer {...found} /> : null;
 }
 
+const INVENTORY_OPTIONS = { includeProvenance: true } as const;
 function InventoryRead() {
-    useArtifactInventoryRead(true, 'browserListed');
+    useArtifactInventoryRead(true, 'browserListed', INVENTORY_OPTIONS);
     return null;
 }
 

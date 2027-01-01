@@ -23,6 +23,7 @@ export function projectArtifactHttpHeaderRead(artifact: Omit<ArtifactHttpReadInp
     return {
         ...(artifact.ownerDisplayName === undefined ? {} : { ownerDisplayName: artifact.ownerDisplayName }),
         id: artifact.id, kind: artifact.kind, ...(artifact.kindHint === undefined ? {} : { kindHint: artifact.kindHint }), ...projectArtifactHttpAuthority(artifact), encryptionMode: artifact.encryptionMode,
+        ...(artifact.owner.kind === 'account' && artifact.encryptionMode === 'e2ee' ? { canManageGrants: artifact.canManageGrants } : {}),
         header: privacyKit.encodeBase64(artifact.header), headerVersion: artifact.headerVersion,
         bodyVersion: artifact.bodyVersion, publicAudience: artifact.publicAudience,
         ...(artifact.sharedWithOthers === undefined ? {} : { sharedWithOthers: artifact.sharedWithOthers }),

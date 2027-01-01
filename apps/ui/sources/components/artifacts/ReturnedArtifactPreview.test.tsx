@@ -4,6 +4,7 @@ import { act } from 'react-test-renderer';
 import { REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { ReviewListHttpBodyV1Schema } from '@happier-dev/protocol/reviews/reviewListV1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { buildPlainArtifactRevisionFrameV1, encodeArtifactRevisionDetailsFrameV1 } from '@happier-dev/protocol/artifacts/artifactRevisionDetailsV1';
 
 import { createDeferred, renderScreen } from '@/dev/testkit';
 import { createReviewListResponseFixture } from '@/dev/testkit/fixtures/reviewListFixtures';
@@ -44,12 +45,12 @@ it.each([
         sha256: hashArtifactBinaryContent(imageBytes) };
     const blob = `${path}/blobs/${image.blobId}`;
     const earlierBody = result === 'empty' ? '' : result === 'document' ? earlierText : image;
-    const provenance = (bodyVersion: number, name: string) => encodePlainArtifactStoredContent({
-        v: 1, artifactId, bodyVersion, provenance: {
+    const provenance = (bodyVersion: number, name: string) => encodeArtifactRevisionDetailsFrameV1('plain', buildPlainArtifactRevisionFrameV1({
+        artifactId, bodyVersion, provenance: {
             savedBy: { kind: 'person', accountId },
             checks: { by: { kind: 'person', accountId }, at: 2, items: [{ name, outcome: 'passed' }] },
         },
-    });
+    }));
     homes.artifacts(serverId).replaceStoredRow({
         id: artifactId, ownerAccountId: result === 'withheld' ? 'someone-else' : accountId, access: 'owner', encryptionMode: 'plain',
         dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,

@@ -3449,13 +3449,13 @@ describe('built-ins through accepted materialization and native leaf adapters', 
         expect(view.attempts.filter(({ readings }) => readings.some(({ source: { invocation } }) =>
           isDeepStrictEqual(invocation, view.best))).map(attempt => attempt.revision)).toEqual([revision]);
         const artifact = await inReportHome(() => artifactStore.read(artifactId));
-        expect(readArtifactReturnedV1(artifact?.header)).toMatchObject({ bodyVersion, by: { kind: 'workflow_run', id: runId } });
+        expect(readArtifactReturnedV1(artifact?.provenance)).toMatchObject({ bodyVersion, by: { kind: 'workflow_run', id: runId } });
       };
       expect(reports).toHaveLength(2);
       const automatic = keepEarlier ? 1 : 0;
       await expectReturned(automatic, priorId, keepEarlier ? later : kept);
       const unchosen = reports[1 - automatic]!.deliverables[0].artifactId;
-      expect(readArtifactReturnedV1((await inReportHome(() => artifactStore.read(unchosen)))?.header)).toBeNull();
+      expect(readArtifactReturnedV1((await inReportHome(() => artifactStore.read(unchosen)))?.provenance)).toBeNull();
       if (keepEarlier) {
         const keepId = '00000000-0000-4000-8000-000000000ec7';
         const chosen = oldView.attempts[0]!;
@@ -3541,7 +3541,7 @@ describe('built-ins through accepted materialization and native leaf adapters', 
       expect(reopened.result).not.toHaveProperty(WORKFLOW_FINAL_REPORT_RESULT_V1);
       const { artifactId, bodyVersion } = reports[0]!.deliverables[0];
       const artifact = await inReportHome(() => artifactStore.read(artifactId));
-      expect(readArtifactReturnedV1(artifact?.header)).toMatchObject({ bodyVersion, by: { kind: 'workflow_run', id: priorId } });
+      expect(readArtifactReturnedV1(artifact?.provenance)).toMatchObject({ bodyVersion, by: { kind: 'workflow_run', id: priorId } });
     }
     expect(await project(opened.run)).toEqual(oldView);
     const newView = await project(reopened.run);

@@ -218,7 +218,7 @@ it.each(formats.flatMap(format => (['plain', 'e2ee'] as const).map(mode => ({ fo
         const blobId = `4a294370-7575-4e56-9220-ea2c06025f3${bodyVersion}`;
         const reference = { blobId, sizeBytes: bytes.length, sha256: hashArtifactBinaryContent(bytes),
             mime: fixture.mime };
-        const provenance = await sealArtifactPrivateRevisionMetadata({ mode, artifactId, bodyVersion, dataKey: provenanceKey,
+        const provenance = await sealArtifactPrivateRevisionMetadata({ mode, artifactId, bodyVersion, dataKey: provenanceKey, contentDataKey: dataKey,
             provenance: { savedBy: { kind: 'person', accountId: ownerAccountId },
                 source: { machineId: originalMachineId, rootPath: '/work', path: `/work/${title}`, sha: reference.sha256 } } });
         const stored = codec ? await codec.encryptBody({ body: reference }) : encodePlainArtifactStoredContent({ body: reference });

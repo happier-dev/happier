@@ -27,10 +27,15 @@ export type DesignWorkCreation = Readonly<{
     title: string; projectKey?: string; projectSourceId?: string; work?: DesignWorkV1;
 }>;
 
+export function designProjectFiling(projectKey?: string | null, projectSourceId?: string) {
+    if (projectKey === null) return null;
+    if (projectKey === undefined && projectSourceId === undefined) return undefined;
+    return { ...(projectKey === undefined ? {} : { projectKey }), ...(projectSourceId === undefined ? {} : { projectSourceId }) };
+}
+
 export function designWorkDocument({ title, projectKey, projectSourceId, work = emptyWork }: DesignWorkCreation) {
-    const header = { kind: DESIGN_WORK_ARTIFACT_KIND_V1, title, ...(projectKey ? { projectKey } : {}),
-        ...(projectSourceId ? { projectSourceId } : {}) };
-    return { header, snapshot: JSON.stringify(restoreDesignWork(emptyWork, work, 1)) };
+    const header = { kind: DESIGN_WORK_ARTIFACT_KIND_V1, title };
+    return { header, filing: designProjectFiling(projectKey, projectSourceId), snapshot: JSON.stringify(restoreDesignWork(emptyWork, work, 1)) };
 }
 
 export function prepareDesignRepoDraftCopy(input: Readonly<{

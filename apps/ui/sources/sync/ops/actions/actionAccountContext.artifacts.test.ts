@@ -1,3 +1,4 @@
+import { buildPlainArtifactRevisionFrameV1, encodeArtifactRevisionDetailsFrameV1 } from '@happier-dev/protocol/artifacts/artifactRevisionDetailsV1';
 import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -20,7 +21,7 @@ import type { Artifact, ArtifactCreateRequest, ArtifactUpdateRequest } from '@/s
 import { ArtifactEncryption } from '@/sync/encryption/artifactEncryption';
 import type { Encryption } from '@/sync/encryption/encryption';
 import { resolveArtifactDataKey } from '@/sync/engine/artifacts/syncArtifacts';
-import { createAccountArtifactStoredEnvelope, openArtifactPrivateRevisionMetadata } from '@/sync/domains/artifacts/accountArtifactEnvelope';
+import { createAccountArtifactStoredEnvelope, openArtifactPrivateRevisionMetadata, sealArtifactPrivateRevisionMetadata } from '@/sync/domains/artifacts/accountArtifactEnvelope';
 import { ARTIFACT_UPLOAD_PATH_V1, decodeArtifactUploadMetadataV1 } from '@happier-dev/transfers';
 import { createWorkBoardArtifactPortV1 } from '@happier-dev/protocol/boards/workBoardArtifactV1';
 import { captureLazyActionAccountContext } from './actionAccountContext';
@@ -1477,6 +1478,70 @@ describe('scoped Account workflow Artifact operations', () => {
         } finally { account.dispose(); storage.setState(previous); }
     });
 
+    it.each([
+        ['the owner of a document in no Project', { access: 'owner', details: 'note' }, {}],
+        ['the owner of a document without details', { access: 'owner', details: 'none' }, {}],
+        ["the owner of a device that can't open the managers' part", { access: 'owner', details: 'private Project', key: 'unopenable' }, undefined],
+        ["a new admin who has only the readers' part so far", { access: 'admin', details: 'note' }, undefined],
+        ['a new admin to whom the Home gave no details', { access: 'admin', details: 'none' }, undefined],
+        ['an admin who has both keys', { access: 'admin', details: 'note', key: 'available' }, {}],
+    ] as const)('tells %s where an encrypted document is filed', async (_reader, { access, details, key }: Readonly<{
+        access: 'owner' | 'admin'; details: 'note' | 'none' | 'private Project'; key?: 'available' | 'unopenable' }>, filing) => {
+        const previous = storage.getState();
+        const secret = new Uint8Array(32).fill(24);
+        const { home, currentness } = await prepareArtifactActionHome('https://artifact-filing-known.test', 'e2ee', secret);
+        const token = `header.${encodeBase64(new TextEncoder().encode(JSON.stringify({ sub: 'artifact-account' })), 'base64url')}.signature`;
+        vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue({ token, secret: encodeBase64(secret, 'base64url') });
+        const { Encryption: AccountEncryption } = await import('@/sync/encryption/encryption');
+        const [own, other] = await Promise.all([AccountEncryption.create(secret), AccountEncryption.create(new Uint8Array(32).fill(28))]);
+        const [dataKey, managersKey] = [new Uint8Array(32).fill(26), new Uint8Array(32).fill(27)];
+        const wrap = async (device: Encryption, key: Uint8Array, purpose: 'artifact' | 'artifact-provenance') =>
+            encodeBase64(await device.encryptEncryptionKey(key, { suite: 'legacy', purpose }));
+        const cipher = new ArtifactEncryption(dataKey);
+        const id = 'c3424bd2-1c56-4f3e-b30a-52a849c2ad8f';
+        const row = { id, ownerAccountId: access === 'owner' ? 'artifact-account' : 'colleague', access, encryptionMode: 'e2ee' as const, publicAudience: 'none' as const,
+            header: await cipher.encryptHeader({ kind: 'markdown', title: 'Plan' }), dataEncryptionKey: await wrap(own, dataKey, 'artifact'),
+            provenance: details === 'none' ? null : await sealArtifactPrivateRevisionMetadata({ mode: 'e2ee', artifactId: id, bodyVersion: 1,
+                provenance: { savedBy: { kind: 'person', accountId: 'colleague' }, ...(details === 'note' ? {} : { projectKey: '/private/web' }) },
+                dataKey: managersKey, contentDataKey: dataKey }),
+            provenanceDataEncryptionKey: key ? await wrap(key === 'available' ? own : other, managersKey, 'artifact-provenance') : null,
+            headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
+        const recipientCensus = { artifactId: id, ownerAccountId: row.ownerAccountId, access, encryptionMode: 'e2ee',
+            dataEncryptionKey: row.dataEncryptionKey, callerDataEncryptionKey: row.dataEncryptionKey,
+            provenanceDataEncryptionKey: row.provenanceDataEncryptionKey, callerProvenanceDataEncryptionKey: row.provenanceDataEncryptionKey, recipients: [] };
+        const stored = { ...row, body: await cipher.encryptBody({ body: 'Text' }) };
+        runtimeFetch.mockImplementation(async (url: unknown, init?: RequestInit) => {
+            const target = new URL(String(url));
+            const path = target.pathname;
+            if (path === '/health' || path === '/v1/auth/ping') return json({});
+            if (path === '/v1/features') return json({ features: {}, capabilities: { accountStoredContentCompatibility: {
+                v: 1, minimumProtocolVersion: CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION,
+                currentProtocolVersion: CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION, declarationTransport: 'http-header-and-socket-auth-v1',
+            } } });
+            if (path === '/v1/account/encryption') return json({ mode: 'e2ee', updatedAt: 0 });
+            if (path === '/v1/account/encryption/currentness') return json(currentness);
+            if (path === '/v1/artifacts') return createArtifactListHttpResponse(target, [row]);
+            if (path === `/v1/artifacts/${id}`) return json(stored);
+            if (path === '/v1/artifacts/read') return createArtifactReadBatchHttpResponse(JSON.parse(String(init?.body)),
+                artifactId => ({ artifactId, ok: true, artifact: stored, recipientCensus }));
+            if (path === `/v1/artifacts/${id}/access/recipients`) return json(recipientCensus);
+            throw new Error(`Unexpected route ${path}`);
+        });
+        storage.setState({ settingsScope: { serverId: home.serverIdentityId ?? home.id, accountId: 'artifact-account' }, artifacts: {} });
+        const account = await captureLazyActionAccountContext(home.id);
+        try {
+            const artifactAction = createUiArtifactAction(account);
+            const context = { surface: 'ui' as const };
+            const listed = ArtifactActionOutputSchemasV1['artifact.list'].parse(
+                await artifactAction({ actionId: 'artifact.list', input: { includeFiling: true }, context }));
+            const named = ArtifactActionOutputSchemasV1['artifact.list'].parse(
+                await artifactAction({ actionId: 'artifact.list', input: { artifactIds: [id] }, context }));
+            const opened = ArtifactActionOutputSchemasV1['artifact.get'].parse(
+                await artifactAction({ actionId: 'artifact.get', input: { artifactId: id }, context }));
+            expect([listed.items[0]?.filing, named.items[0]?.filing, opened.artifact?.filing]).toEqual([filing, filing, filing]);
+        } finally { account.dispose(); storage.setState(previous); }
+    });
+
     it('says that an encrypted Team Design is waiting for its recipient key', async () => {
         const previous = storage.getState();
         const accountId = 'artifact-account';
@@ -2028,7 +2093,7 @@ describe('scoped Account workflow Artifact operations', () => {
                 return { artifactId, ok: true, recipientCensus: null, artifact: { ...stored,
                     header: encodePlainArtifactStoredContent(currentHeader), body: encodePlainArtifactStoredContent({ body: 'Current body' }),
                     headerVersion: 2, bodyVersion: 3, seq: 4, createdAt: 5, updatedAt: 6,
-                    ...(outcome === 'locked' ? { provenance: 'unreadable attribution' } : {}) } };
+                    ...(outcome === 'locked' ? { body: 'unreadable content' } : {}) } };
             });
             return json({ error: 'unexpected_route' }, 404);
         });
@@ -2142,7 +2207,8 @@ describe('scoped Account workflow Artifact operations', () => {
                 const { createEncryptionFromAuthCredentials } = await import('@/auth/encryption/createEncryptionFromAuthCredentials');
                 const encryption = mode === 'e2ee' ? await createEncryptionFromAuthCredentials((await TokenStorage.getCredentialsForServerUrl(home.serverUrl))!) : null;
                 const dataKey = row.provenanceDataEncryptionKey ? await encryption!.decryptEncryptionKey(row.provenanceDataEncryptionKey, { dataKeyPurpose: 'artifact-provenance' }) : null;
-                return openArtifactPrivateRevisionMetadata({ mode, artifactId: row.id, bodyVersion: row.bodyVersion!, provenance: row.provenance, dataKey });
+                return openArtifactPrivateRevisionMetadata({ mode, artifactId: row.id, bodyVersion: row.bodyVersion!, provenance: row.provenance, dataKey,
+                    contentDataKey: mode === 'e2ee' ? await resolveArtifactDataKey({ artifact: row, encryption, artifactDataKeys: new Map() }) : null });
             };
             const openedPublicHeader = async () => {
                 const row = stored!;
@@ -2583,13 +2649,14 @@ describe('scoped Account workflow Artifact operations', () => {
                 provenance: { savedBy: { kind: 'person', accountId: 'artifact-account' } }, revision: { headerVersion: 1, bodyVersion: 1 } });
             // What this device seals into a start on somebody else's computer: the person's name goes along only as far as it can vouch for it.
             const sealedName = async () => (await readWorkflowRunSavedSourcesV1({ kind: 'saved', definitionId: artifactId,
-                revision: { headerVersion: 1, bodyVersion: 1 } }, id => port.read(id), 'artifact-account'))[0]?.provenance?.savedBy.accountId;
+                revision: { headerVersion: 1, bodyVersion: 1 } }, id => port.read(id), 'artifact-account'))[0]?.provenance?.savedBy?.accountId;
             expect(await sealedName()).toBe('artifact-account');
             const own = stored;
             // The Home alone calls this unencrypted, shared one the person's.
             stored = { ...own!, ownerAccountId: 'somebody-else', access: 'edit', encryptionMode: 'plain', dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
                 header: encodePlainArtifactStoredContent(expectedHeader), body: encodePlainArtifactStoredContent({ body }), provenanceDataEncryptionKey: null,
-                provenance: encodePlainArtifactStoredContent({ v: 1, artifactId, bodyVersion: 1, provenance: { savedBy: { kind: 'person', accountId: 'artifact-account' } } }) };
+                provenance: encodeArtifactRevisionDetailsFrameV1('plain', buildPlainArtifactRevisionFrameV1({ artifactId, bodyVersion: 1,
+                    provenance: { savedBy: { kind: 'person', accountId: 'artifact-account' } } })) };
             expect(await sealedName()).toBe(mode === 'plain' ? 'artifact-account' : undefined);
             // A copy made for a Review names the author of Reviews only.
             if (mode === 'e2ee') for (const kindHint of ['workflow-definition.v1', 'review.v1']) {
@@ -2607,14 +2674,17 @@ describe('scoped Account workflow Artifact operations', () => {
             expect(page.nextCursor).toBe(context.encodeArtifactListCursor(page.items[0]!));
             expect(requests.find((url) => url.searchParams.has('cursor'))?.searchParams.get('cursor')).toBe('incoming-cursor');
             expect(requests.find((url) => url.searchParams.has('limit'))?.searchParams.get('limit')).toBe('1');
-            // Header-only classification does not consume private attribution.
-            // Unreadable attribution must still fail a body/exact read closed.
+            // Unreadable version details name nobody and keep nothing closed.
             const validStored = stored!;
             stored = { ...validStored, provenance: 'unreadable attribution' };
+            const unattributed = await port.read(artifactId);
+            expect(unattributed).toMatchObject({ artifactId, body });
+            expect(unattributed?.provenance).toBeUndefined();
+            // Header-only classification does not consume the body. An unreadable body fails a body/exact read closed.
+            stored = { ...validStored, body: 'unreadable content' };
             expect(await port.list({ limit: 500, includeBody: false })).toMatchObject({
                 coverage: 'complete', items: [{ artifactId, header: expectedHeader }],
             });
-            expect((await port.list({ limit: 500, includeBody: true })).coverage).toBe('partial');
             await expect(port.read(artifactId)).rejects.toMatchObject({ code: 'content_unavailable' });
             stored = validStored;
             const nextHeader = { ...header, revision: { headerVersion: 2, bodyVersion: 2 } };

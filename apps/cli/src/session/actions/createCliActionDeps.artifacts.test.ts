@@ -34,6 +34,7 @@ import { ACCOUNT_API_TOKEN_ENCRYPTION_ACCESS_HTTP_PATH_V1 } from '@happier-dev/p
 import { PROJECT_SETUP_SET_ACTION_ID_V1, PROJECT_SETUP_SET_CHILD_ACTION_IDS_V1 as SETUP_CHILD } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import { projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { encodeArtifactRevisionDetailsFrameV1, openPlainArtifactRevisionDetailsV1, readArtifactRevisionDetailsFrameV1 } from '@happier-dev/protocol/artifacts/artifactRevisionDetailsV1';
 import { createArtifactOwnerRecipientFixture, readCarrierMutation } from '@/api/artifacts/accountArtifactStore.testkit';
 import { createAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { createCliArtifactActions } from './artifactActions';
@@ -128,6 +129,9 @@ it('routes a Home Workflow copy refresh through the Home Artifact store', async 
     http.get.mockReset();
   }
 });
+
+const openCreatedDetails = (written: Readonly<Record<string, unknown>>) => openPlainArtifactRevisionDetailsV1({
+  artifactId: String(written.id), bodyVersion: 1, provenance: String(written.provenance) });
 
 describe('Account Artifact Actions through the real CLI host composition', () => {
   let root: string;
@@ -558,7 +562,8 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
     const stored = { id: artifactId, ownerAccountId: accountId, access: 'owner', encryptionMode: 'e2ee', publicAudience: 'none',
       header: encodeBase64(encryptWithDataKey(header, oldKey.dataKey)),
       body: encodeBase64(encryptWithDataKey({ body }, oldKey.dataKey)),
-      provenance: encodeBase64(encryptWithDataKey({ v: 1, artifactId, bodyVersion: 1, provenance }, oldKey.dataKey)),
+      provenance: encodeArtifactRevisionDetailsFrameV1('e2ee', { readers: { t: 'encrypted', c: encodeBase64(encryptWithDataKey(
+        { v: 1, artifactId, bodyVersion: 1, part: 'readers', facts: provenance }, oldKey.dataKey)) } }),
       dataEncryptionKey: oldKey.dataEncryptionKey, provenanceDataEncryptionKey: oldKey.dataEncryptionKey,
       headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
     const assertSigned = (method: string, url: URL, headers: Record<string, string> | undefined,
@@ -1050,8 +1055,8 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
     const row = { id: artifactId, ownerAccountId: 'bob', access: 'edit', encryptionMode: 'e2ee', publicAudience: 'none',
       header: encodeBase64(encryptWithDataKey({ kind: 'doc.v1', title: 'Shared Doc' }, contentKey.dataKey)),
       body: encodeBase64(encryptWithDataKey({ body: 'v1' }, contentKey.dataKey)),
-      provenance: encodeBase64(encryptWithDataKey({ v: 1, artifactId, bodyVersion: 1,
-        provenance: { savedBy: { kind: 'person', accountId: 'bob' } } }, contentKey.dataKey)),
+      provenance: encodeArtifactRevisionDetailsFrameV1('e2ee', { readers: { t: 'encrypted', c: encodeBase64(encryptWithDataKey(
+        { v: 1, artifactId, bodyVersion: 1, part: 'readers', facts: { savedBy: { kind: 'person', accountId: 'bob' } } }, contentKey.dataKey)) } }),
       dataEncryptionKey: contentKey.dataEncryptionKey, provenanceDataEncryptionKey: contentKey.dataEncryptionKey,
       headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
     const readAuthorizations: Array<'alice-bearer' | 'requester-proof' | 'missing'> = [];
@@ -2075,9 +2080,9 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
     const blob = ArtifactBlobWriteV1Schema.parse(publication.blob);
     if (!blob.content || blob.content.t !== 'plain') throw new Error('Expected plaintext publication blob');
     expect(JSON.parse(Buffer.from(blob.content.v, 'base64').toString('utf8'))).toEqual(bundle);
-    expect(decodePlainArtifactStoredContent(String(publication.provenance))).toMatchObject({ provenance: { source: {
+    expect(openCreatedDetails(publication)).toMatchObject({ source: {
       sessionId: 'session', machineId: 'local-machine', path: 'site',
-    } } });
+    } });
     http.post.mockClear();
     await expect(executor.execute('artifact.publish_from_file', { path: 'site', entrypoint: '../index.html' }, context))
       .resolves.toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
@@ -2717,7 +2722,12 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
     const rows = new Map<string, ReturnType<typeof readCarrierMutation>>();
     const actor = (config?: { headers?: Record<string, string> }) =>
       config?.headers?.Authorization === `Bearer ${credentials.token}` ? accountId : custodianAccountId;
+    let sharedDocument: Readonly<{ header: string; body: string; provenance: string }> | undefined;
+    let sharedUpdate: ReturnType<typeof readCarrierMutation> | undefined;
     const readStoredRow = (id: string) => {
+      if (id === 'owner-document' && sharedDocument) return { id, ownerAccountId: custodianAccountId, access: 'edit',
+        encryptionMode: mode, publicAudience: 'none', ...sharedDocument, dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+        provenanceDataEncryptionKey: null, kindHint: null, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
       const row = rows.get(id);
       if (!row) return null;
       const { header, body, dataEncryptionKey, provenance, provenanceDataEncryptionKey } = row;
@@ -2755,9 +2765,13 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
     http.post.mockImplementation(async (url: string, value: unknown, config?: { headers?: Record<string, string> }) => {
       const path = new URL(url).pathname;
       if (path === '/v1/artifacts/read') return artifactReadResponse(value, id => actor(config) === accountId ? readStoredRow(id) : null);
-      expect(path).toBe('/v1/artifacts');
       expect(actor(config)).toBe(accountId);
       const row = readCarrierMutation(value);
+      if (row.artifactId === 'owner-document' || path.startsWith('/v1/artifacts/owner-document')) {
+        sharedUpdate = row;
+        return { status: 200, data: { success: true, headerVersion: 2, bodyVersion: 2 } };
+      }
+      expect(path).toBe('/v1/artifacts');
       expect(typeof row.id).toBe('string');
       rows.set(String(row.id), row);
       return { status: 200, data: { id: row.id, headerVersion: 1, bodyVersion: 1 } };
@@ -2810,8 +2824,17 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
       const { artifactId } = reopened.data;
       const get = (readHost: typeof host, runtimeAccountId: string) => readHost.artifactAction!({
         actionId: 'artifact.get', input: { artifactId }, context: { surface: 'agent', runtimeAccountId } });
-      expect(await get(guest, accountId)).toMatchObject({ artifact: { body: 'guest workspace bytes' } });
-      if (mode === 'plain') expect(decodePlainArtifactStoredContent(String(rows.get(artifactId)?.provenance))).toMatchObject({ provenance: { savedBy: { kind: 'agent', accountId, sessionId } } });
+      const opened = await get(guest, accountId);
+      const savedBy = { kind: 'agent', accountId, sessionId };
+      expect(opened).toMatchObject({ artifact: { body: 'guest workspace bytes', provenance: { savedBy } } });
+      for (const key of ['returned', 'projectKey', 'projectSourceId']) expect(opened).not.toHaveProperty(['artifact', 'header', key]);
+      if (mode === 'plain') {
+        const provenance = String(rows.get(artifactId)?.provenance);
+        expect(openPlainArtifactRevisionDetailsV1({ artifactId, bodyVersion: 1, provenance })).toMatchObject({ savedBy });
+        // Somebody the guest shares this file with receives this part: no Session, workspace or private Project.
+        const readers = readArtifactRevisionDetailsFrameV1({ mode, provenance })?.readers;
+        expect(readers?.t === 'plain' && readers.v.facts).toEqual({ savedBy: { kind: 'agent', accountId } });
+      }
       expect(await get(host, custodianAccountId)).toMatchObject({ artifact: null });
     };
     for (const workspace of [undefined, { machineId, rootPath: directory + '/' }]) {
@@ -2828,6 +2851,20 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
         externalActionExecutionAuthorization: exportAuthorization,
       } })).resolves.toMatchObject({ artifactId, path: 'own-export.txt' });
       await expect(readFile(join(directory, 'own-export.txt'), 'utf8')).resolves.toBe('guest workspace bytes');
+    }
+    if (mode === 'plain') {
+      // The guest may edit this document of the computer's owner. Home shows an editor only the readers' part.
+      sharedDocument = { header: encodePlainArtifactStoredContent({ title: 'Owner document' }),
+        body: encodePlainArtifactStoredContent({ body: 'owner text' }), provenance: encodeArtifactRevisionDetailsFrameV1('plain',
+          { readers: { t: 'plain', v: { v: 1, artifactId: 'owner-document', bodyVersion: 1, part: 'readers',
+            facts: { savedBy: { kind: 'person', accountId: custodianAccountId } } } } }) };
+      const updated = await host.artifactAction!({ actionId: 'artifact.update', input: { artifactId: 'owner-document',
+        expectedRevision: { headerVersion: 1, bodyVersion: 1 }, header: { title: 'Owner document' }, uploadPath: 'result.txt' }, context });
+      expect(updated, JSON.stringify({ updated, posts: http.post.mock.calls.map(([url]) => url) })).toMatchObject({ artifactId: 'owner-document' });
+      const details = readArtifactRevisionDetailsFrameV1({ mode, provenance: String(sharedUpdate?.provenance) });
+      expect(details?.managers).toBeUndefined();
+      expect(details?.readers?.t === 'plain' && details.readers.v.facts).toEqual({ savedBy: { kind: 'agent', accountId } });
+      expect(JSON.stringify(details)).not.toContain(sessionId);
     }
     for (const workspace of [{ machineId, rootPath: outside }, { machineId: 'another-machine', rootPath: directory }]) {
       await expect(publish({ path: 'result.txt', workspace })).resolves.toMatchObject({ ok: false, errorCode: 'artifact_source_forbidden' });
@@ -2976,10 +3013,10 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
     const written = readCarrierMutation(http.post.mock.calls[0]?.[1]);
     expect(decodePlainArtifactStoredContent(String(written.header))).not.toHaveProperty('source');
     expect(decodePlainArtifactStoredContent(String(written.body))).toEqual({ body: 'result' });
-    expect(decodePlainArtifactStoredContent(String(written.provenance))).toMatchObject({ provenance: {
+    expect(openCreatedDetails(written)).toMatchObject({
       savedBy: { kind: 'agent', accountId: 'owner', sessionId: 'session' },
       source: { sessionId: 'session', runId: 'run', machineId: 'local-machine', path: 'result.txt' },
-    } });
+    });
     http.post.mockClear();
     await expect(executor.execute('artifact.publish_from_file', { path: 'result.txt', sessionId: 'foreign' }, context))
       .resolves.toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
@@ -3142,10 +3179,9 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
         .resolves.toMatchObject({ artifactId: expect.any(String) });
       const written = readCarrierMutation(http.post.mock.calls[0]?.[1]);
       expect(decodePlainArtifactStoredContent(String(written.body))).toEqual({ body: 'Selected Machine bytes' });
-      expect(decodePlainArtifactStoredContent(String(written.provenance))).toMatchObject({ provenance: {
-        source: { machineId: 'other-machine', rootPath: selectedRoot, path: 'result.txt' },
-      } });
-      expect(decodePlainArtifactStoredContent(String(written.provenance))).not.toHaveProperty('provenance.source.sessionId');
+      const details = openCreatedDetails(written);
+      expect(details).toMatchObject({ source: { machineId: 'other-machine', rootPath: selectedRoot, path: 'result.txt' } });
+      expect(details).not.toHaveProperty('source.sessionId');
   });
   it.each(['transport refusal', 'returned refusal', 'quota refusal'] as const)(
     'projects a remote workspace publication %s at the public Agent Action boundary',

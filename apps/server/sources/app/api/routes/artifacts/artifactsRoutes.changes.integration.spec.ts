@@ -1,3 +1,4 @@
+import { encodeArtifactRevisionDetailsFrameV1 } from '@happier-dev/protocol/artifacts/artifactRevisionDetailsV1';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { logger } from "@/utils/logging/log";
 
@@ -470,7 +471,8 @@ describe("artifactsRoutes (AccountChange integration)", () => {
                 id, kind: deriveArtifactStoredKindV1(header), header: await encode(header, contentKey),
                 body: await encode({ body: 'Private note body' }, contentKey),
                 dataEncryptionKey: ownerEnvelope.encryptedDataKey,
-                provenance: await encode({ v: 1, artifactId: id, bodyVersion: 1 }, provenanceKey),
+                provenance: encodeArtifactRevisionDetailsFrameV1('e2ee', { managers: { t: 'encrypted',
+                    c: await encode({ v: 1, artifactId: id, bodyVersion: 1, part: 'managers', facts: {} }, provenanceKey) } }),
                 provenanceDataEncryptionKey: privateEnvelope.encryptedDataKey,
                 expectedOwnerContentPublicKeyFingerprint: current.bindingFingerprint,
             };

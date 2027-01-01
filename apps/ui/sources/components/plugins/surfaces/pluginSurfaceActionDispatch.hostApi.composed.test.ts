@@ -2085,7 +2085,7 @@ it.each([
     const duplicating = operation === 'recipient duplicate';
     const unlinkingProject = operation === 'project unlink';
     const changingProject = operation === 'project link' || unlinkingProject;
-    const project = { projectKey: 'web-workspace', projectSourceId: 'web-project' };
+    const project = { projectKey: crypto.randomUUID(), projectSourceId: `project-${crypto.randomUUID()}` };
     const sourceAccountId = duplicating ? 'owner-account' : 'test-account';
     const actorAccountId = duplicating ? 'recipient-account' : sourceAccountId;
     const serverUrl = 'https://design-approval.test';
@@ -2099,7 +2099,7 @@ it.each([
         title: 'Existing Work', work, ...(unlinkingProject ? project : {}),
     });
     const sourceExecute = scopedHomeActionExecutor({ serverId, accountId: sourceAccountId });
-    const seed = initial && await sourceExecute('artifact.create', { header: initial.header, body: initial.snapshot }, sourceContext);
+    const seed = initial && await sourceExecute('artifact.create', { header: initial.header, body: initial.snapshot, filing: initial.filing }, sourceContext);
     if (seed && !seed.ok) throw new Error(JSON.stringify(seed));
     const source = seed && ArtifactActionOutputSchemasV1['artifact.create'].parse(seed.result);
     if (duplicating && source) {
@@ -2256,7 +2256,7 @@ it.each([
                     return {
                         artifactId: artifact.artifactId, revision: artifact.revision, work,
                         title: String(artifact.header.title), canEdit: artifact.access === 'owner',
-                        projectKey: typeof artifact.header.projectKey === 'string' ? artifact.header.projectKey : undefined,
+                        projectKey: artifact.provenance?.projectKey,
                     };
                 };
                 const statuses: { message: string; action?: string }[] = [];
@@ -2306,10 +2306,12 @@ it.each([
                         bodyVersion: beforeWork.bodyVersion, body: beforeWork.body,
                     });
                     const linked = decision === 'approve' ? !unlinkingProject : unlinkingProject;
-                    const header = (await account.readArtifact(created.artifactId))?.rawHeader;
-                    expect(header).toMatchObject({ title: 'Existing Work' });
-                    expect(header?.projectKey).toBe(linked ? project.projectKey : undefined);
-                    expect(header?.projectSourceId).toBe(linked ? project.projectSourceId : undefined);
+                    const artifact = await account.readArtifact(created.artifactId);
+                    expect(artifact?.rawHeader).toMatchObject({ title: 'Existing Work' });
+                    expect(artifact?.rawHeader).not.toHaveProperty('projectKey');
+                    expect(artifact?.rawHeader).not.toHaveProperty('projectSourceId');
+                    expect(artifact?.provenance?.projectKey).toBe(linked ? project.projectKey : undefined);
+                    expect(artifact?.provenance?.projectSourceId).toBe(linked ? project.projectSourceId : undefined);
                     await mount();
                     const reopened = await openPicker();
                     expect(reopened.find(button => button.getAttribute('aria-checked') === 'true')?.textContent)

@@ -4,6 +4,7 @@ import { act, type ReactTestInstance } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { projectWorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import type { ArtifactAcceptedVersionsV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
+import type { ArtifactRevisionProvenanceV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import type { ArtifactReturnedV1 } from '@happier-dev/protocol/artifacts/artifactReturnedV1';
 import { WORKFLOW_RUN_STORAGE_HTTP_PATH } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { ReviewListHttpBodyV1Schema, type ReviewListRequestV1 } from '@happier-dev/protocol/reviews/reviewListV1';
@@ -13,7 +14,7 @@ import { createWorkflowDefinitionFixture, createWorkflowRunListStorageFixture, c
 import { encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 
 import { createDeferred, invokeTestInstanceHandler, pressTestInstanceAsync, renderScreen } from '@/dev/testkit';
-import { createPlainSessionCurrentProjectionRecordFixture, createSessionFixture, createSessionOwnerViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createPlainSessionCurrentProjectionRecordFixture, createSessionAccessFixture, createSessionFixture, createSessionOwnerViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
 import { createLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createPlainProjectAccountRowListFixture } from '@/dev/testkit/fixtures/projectAccountRows';
@@ -50,7 +51,7 @@ const { sealArtifactPrivateRevisionMetadata } = await import('@/sync/domains/art
 const { resolveUniqueServerProfileByUrl, resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
 
 const sessionId = 'result-session';
-const workspaceRefId = 'result-checkout';
+const workspaceRefId = 'edb34bcd-e344-4538-a6f9-cfc430b61b8f';
 const pathname = '/projects/results';
 const returned = { v: 1, at: 20, by: { kind: 'session', id: sessionId } } satisfies ArtifactReturnedV1;
 const id = (index: number) => `11111111-1111-4111-8111-${String(index).padStart(12, '0')}`;
@@ -110,9 +111,13 @@ describe('/projects/results', () => {
         .filter(url => url.pathname === '/v1/artifacts' || url.pathname.startsWith('/v1/artifacts/'));
     const listRequests = () => artifactRequests().filter(url => url.pathname === '/v1/artifacts');
 
-    function document(index: number, title: string, header: Readonly<Record<string, unknown>> = { returned }, bodyVersion = 3, body = `Saved text for ${title}`) {
+    function document(index: number, title: string,
+        { returned: result, projectKey, ...header }: Readonly<Record<string, unknown>> & ArtifactRevisionProvenanceV1 = { returned },
+        bodyVersion = 3, body = `Saved text for ${title}`, access: 'owner' | 'view' = 'owner') {
         return createPlainArtifactHttpFixture({
             id: id(index), rawHeader: { kind: 'markdown', title, ...header },
+            provenance: { returned: result, projectKey }, access,
+            ownerAccountId: access === 'view' ? 'return-owner' : fixture.accountId,
             title, isDecrypted: true, headerVersion: 1, bodyVersion, body,
             seq: index, createdAt: updatedAt - 1000, updatedAt,
         }, fixture.accountId);
@@ -152,8 +157,12 @@ describe('/projects/results', () => {
 
     it.each(['project', 'session'] as const)('shows only the addressed %s returns with their title, version and time', async address => {
         const projectKey = projectWorkspaceRefV1(checkout(serverId())).projectKey;
+        if (address === 'session') {
+            storage.getState().applySessions([createSessionFixture({ id: sessionId, serverId: serverId(),
+                access: createSessionAccessFixture('view') })]);
+        }
         fixture.inventory = [
-            document(1, 'Matched return', { returned, projectKey }),
+            document(1, 'Matched return', { returned, projectKey }, 3, undefined, address === 'session' ? 'view' : 'owner'),
             document(2, 'Plain document', { projectKey }),
             document(3, 'Unrelated return', { projectKey: 'other-project', returned: { ...returned, by: { kind: 'session', id: 'other-session' } } }),
             document(4, 'Project only', { projectKey, returned: { ...returned, by: { kind: 'session', id: 'other-session' } } }),
@@ -214,13 +223,20 @@ describe('/projects/results', () => {
     it('fits every column beside the sidebar of a 1440 window', async () => {
         fixture.inventory = [{ ...document(1, 'Sale page'), acceptedVersions: [],
             provenance: await sealArtifactPrivateRevisionMetadata({ mode: 'plain', artifactId: id(1), bodyVersion: 3,
-                provenance: { savedBy: { kind: 'agent', accountId: fixture.accountId, sessionId }, source: { sessionId, machineId: 'results-machine', path: 'sale/index.html', sha: 'a'.repeat(64) } } }) }];
+                provenance: { returned, savedBy: { kind: 'agent', accountId: fixture.accountId, sessionId }, source: { sessionId, machineId: 'results-machine', path: 'sale/index.html', sha: 'a'.repeat(64) } } }) }];
         const page = await openPage({ serverId: serverId(), sessionId }, 928);
         await vi.waitFor(() => expect(page.findHostByTestId(row(1))).not.toBeNull());
         const heading = page.getTextContent();
         for (const column of ['result', 'version', 'whereItStands', 'madeBy', 'changed'] as const) {
             expect(heading).toContain(t(`sessionWork.allResults.${column}`));
         }
+    });
+
+    it('knows who made a result when only the chat asked for it', async () => {
+        const { RepeatResultLine } = await import('@/components/workflows/repeat/RepeatResultButton');
+        fixture.inventory = [document(1, 'Marketing in February')];
+        screen = await renderScreen(<RepeatResultLine artifactId={id(1)} bodyVersion={3} serverId={serverId()} />);
+        await vi.waitFor(() => expect(storage.getState().artifacts[id(1)]?.provenance).toMatchObject({ returned }));
     });
 
     it('says nothing about acceptance on a Home that does not tell it', async () => {
@@ -232,10 +248,10 @@ describe('/projects/results', () => {
     });
 
     it.each(['session', 'execution_run', 'workflow_run'] as const)('names the Session a %s worked in, and leaves the place empty while its name is not known', async kind => {
-        const header = { returned: { ...returned, by: { kind, id: kind === 'session' ? sessionId : 'worker-1', ...(kind === 'session' ? {} : { sessionId }) } } };
-        fixture.inventory = [{ ...document(1, 'Spring sale page', header),
+        const details: ArtifactRevisionProvenanceV1 = { returned: { ...returned, by: { kind, id: kind === 'session' ? sessionId : 'worker-1', ...(kind === 'session' ? {} : { sessionId }) } } };
+        fixture.inventory = [{ ...document(1, 'Spring sale page'),
             provenance: await sealArtifactPrivateRevisionMetadata({ mode: 'plain', artifactId: id(1), bodyVersion: 3,
-                provenance: { savedBy: { kind: 'agent', accountId: fixture.accountId, sessionId }, source: { sessionId, machineId: 'results-machine', path: 'sale/index.html', sha: 'a'.repeat(64) } } }) }];
+                provenance: { ...details, savedBy: { kind: 'agent', accountId: fixture.accountId, sessionId }, source: { sessionId, machineId: 'results-machine', path: 'sale/index.html', sha: 'a'.repeat(64) } } }) }];
         const page = await openPage({ serverId: serverId(), sessionId });
         await vi.waitFor(() => expect(page.findHostByTestId(row(1))).not.toBeNull());
         expect(page.findHostByTestId(`${row(1)}:by`)).toBeNull();
@@ -246,9 +262,10 @@ describe('/projects/results', () => {
     });
 
     it('names the Automation that made a result instead of the conversation its step worked in', async () => {
-        fixture.inventory = [{ ...document(1, 'Stock list', { returned: { ...returned, by: { kind: 'workflow_run', id: 'stock-run', sessionId } } }),
+        fixture.inventory = [{ ...document(1, 'Stock list'),
             provenance: await sealArtifactPrivateRevisionMetadata({ mode: 'plain', artifactId: id(1), bodyVersion: 3,
-                provenance: { savedBy: { kind: 'agent', accountId: fixture.accountId, sessionId }, source: { sessionId, machineId: 'results-machine', path: 'stock-list.html', sha: 'a'.repeat(64) } } }) }];
+                provenance: { returned: { ...returned, by: { kind: 'workflow_run', id: 'stock-run', sessionId } },
+                    savedBy: { kind: 'agent', accountId: fixture.accountId, sessionId }, source: { sessionId, machineId: 'results-machine', path: 'stock-list.html', sha: 'a'.repeat(64) } } }) }];
         const page = await openPage({ serverId: serverId(), sessionId });
         await act(async () => { storage.getState().applySessions([createSessionFixture({ id: sessionId, serverId: serverId(),
             metadata: { path: '/repo/results', host: 'runner', summary: { text: 'Step one', updatedAt: 1 } } as never })]); });
@@ -285,11 +302,10 @@ describe('/projects/results', () => {
         };
         fixture.inventory = await Promise.all(ids.map(async (runId, index) => {
             const number = index + 1;
-            return { ...document(number, `Listed result ${number}`, { returned: { ...returned, bodyVersion: 3,
-                by: { kind: 'workflow_run', id: runId, sessionId } } }),
+            return { ...document(number, `Listed result ${number}`),
                 provenance: await sealArtifactPrivateRevisionMetadata({ mode: 'plain', artifactId: id(number), bodyVersion: 3,
-                    provenance: { savedBy: { kind: 'agent', accountId: fixture.accountId, sessionId },
-                        source: { sessionId, machineId: 'results-machine', path: 'report.md', sha: 'a'.repeat(64) } } }) };
+                    provenance: { returned: { ...returned, bodyVersion: 3, by: { kind: 'workflow_run', id: runId, sessionId } },
+                        savedBy: { kind: 'agent', accountId: fixture.accountId, sessionId }, source: { sessionId, machineId: 'results-machine', path: 'report.md', sha: 'a'.repeat(64) } } }) };
         }));
         const page = await openPage({ serverId: serverId(), sessionId });
         await vi.waitFor(() => expect(exactReads).toHaveLength(1));
@@ -387,7 +403,7 @@ describe('/projects/results', () => {
         fixture.holdList = () => list.promise;
         act(() => storage.getState().addArtifact({ id: id(1), title: 'Held return', isDecrypted: true, sourceServerId: serverId(),
             headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: updatedAt, updatedAt, header: { kind: 'markdown', title: 'Held return' },
-            rawHeader: { kind: 'markdown', title: 'Held return', returned } }));
+            rawHeader: { kind: 'markdown', title: 'Held return' }, provenance: { returned } }));
         const page = await openPage({ serverId: serverId(), sessionId }, 1440, false);
         try {
             expect(page.findHostByTestId(row(1))).not.toBeNull();
@@ -502,7 +518,9 @@ describe('/projects/results', () => {
         fixture.inventory = await Promise.all(['Readable encrypted return', 'Locked encrypted return'].map(async (title, index) => {
             const artifact = document(index + 1, title);
             return { ...artifact, ownerAccountId: accountId, encryptionMode: 'e2ee' as const,
-                header: await sealArtifactHeader(codec, artifact.id, { kind: 'markdown', title, returned: { ...returned, bodyVersion: 2 } }, { ownerAccountId: accountId }),
+                header: await sealArtifactHeader(codec, artifact.id, { kind: 'markdown', title }, { ownerAccountId: accountId }),
+                provenance: await sealArtifactPrivateRevisionMetadata({ mode: 'e2ee', artifactId: artifact.id, bodyVersion: 3,
+                    provenance: { returned: { ...returned, bodyVersion: 2 } }, contentDataKey: key }),
                 dataEncryptionKey: await wrap(index === 0 ? secret : new Uint8Array(32).fill(31)), body: undefined };
         }));
         await syncSwitchServer(null);

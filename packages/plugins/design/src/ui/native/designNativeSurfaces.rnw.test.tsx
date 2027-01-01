@@ -6,7 +6,7 @@
 import { act, cloneElement, useState, type ReactElement } from 'react';
 import type { PluginAccountActionContext, ProjectSourceV1 } from '@happier-dev/plugin-sdk/actions';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
-import { computeSha256HexDigest, PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
+import { computeSha256HexDigest, isRecord, PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
 import {
   ArtifactActionInputSchemasV1,
   DESIGN_SYSTEM_ARTIFACT_KIND_V1,
@@ -59,7 +59,7 @@ async function reopenedStarterWidths(calls: readonly Call[]) {
     work: DesignWorkV1Schema.parse(values?.work),
   });
   const work = DesignWorkV1Schema.parse(JSON.parse(document.snapshot));
-  const projection = await readOpenedDesignBreakpoints({ artifact: document, work }, {
+  const projection = await readOpenedDesignBreakpoints({ artifact: { provenance: document.filing ?? undefined }, work }, {
     readPreferences: async () => ({ breakpoints: [833] }),
     readProjectBreakpoints: async id => id === 'landing-source' ? [1111] : undefined,
   });
@@ -116,10 +116,15 @@ async function mount(
         executeAction: async ({ action, input }) => {
           const id = typeof action === 'string' ? action : action.localId;
           calls.push({ id, input });
-          return respond(
-            id,
-            (input ?? {}) as Record<string, unknown>,
-          ) as JsonValue;
+          const asked = (input ?? {}) as Record<string, unknown>;
+          const answer = await respond(id, asked) as JsonValue;
+          // A page of the list names Projects only when asked to; a read of named documents always does.
+          return id === 'artifact.list' && !asked.includeFiling && !asked.artifactIds && isRecord(answer) && Array.isArray(answer.items)
+            ? { ...answer, items: answer.items.map(item => {
+              if (!isRecord(item)) return item;
+              const { filing: _filing, ...row } = item;
+              return row;
+            }) } as JsonValue : answer;
         },
         openResource: ({ resource }) => { openedResources.push(resource); },
         openSurface: ({ view, input, subPath }) => {
@@ -250,7 +255,8 @@ const header = (
   kind: string,
   title: string,
   extra: Record<string, unknown> = {},
-) => ({ artifactId, header: { kind, title, ...extra }, updatedAt: Date.now() });
+  filing: Record<string, unknown> = {},
+) => ({ artifactId, header: { kind, title, ...extra }, filing, updatedAt: Date.now() });
 
 /** What `artifact.get` returns for a Work saved as a Design package: a reference to its bytes. */
 const packagedBody = { blobId: '00000000-0000-4000-8000-000000000000', mime: DESIGN_PACKAGE_MIME_V1, sizeBytes: 2048, sha256: '0'.repeat(64) };
@@ -403,7 +409,7 @@ describe('Design Home (native)', () => {
     if (id === 'artifact.list')
       return input.kind === DESIGN_WORK_ARTIFACT_KIND_V1
         ? list([
-            header('pricing', DESIGN_WORK_ARTIFACT_KIND_V1, 'Pricing', {
+            header('pricing', DESIGN_WORK_ARTIFACT_KIND_V1, 'Pricing', {}, {
               projectKey: 'web',
             }),
             header('scratch', DESIGN_WORK_ARTIFACT_KIND_V1, 'Scratch'),
@@ -540,6 +546,17 @@ describe('Design Home (native)', () => {
     expect(view.text()).toContain('Pricing');
     expect(view.text()).not.toContain('Scratch');
     expect(view.calls.filter(call => call.id === 'artifact.list')).toHaveLength(5);
+  });
+
+  it('says nothing about the Project of a design it can only view', async () => {
+    const view = await mount(renderHome, (id, input) => {
+      if (id !== 'artifact.list' || input.kind !== DESIGN_WORK_ARTIFACT_KIND_V1) return catalog(id, input);
+      const { filing: _filing, ...shared } = header('scratch', DESIGN_WORK_ARTIFACT_KIND_V1, 'Scratch');
+      return list([{ ...shared, access: 'view' }]);
+    });
+    expect(view.text()).toContain('Scratch');
+    expect(view.text()).not.toContain('Not linked to a Project');
+    expect(view.text()).not.toContain('Linked to a Project, 1');
   });
 
   it('draws each Work cover from its stored frames and each system specimen from its stored tokens, reading each record once', async () => {
@@ -876,6 +893,17 @@ describe('Design Home (native)', () => {
     const teamOnly = await mount(renderHome, (id, input) => id === 'artifact.list' && input.kind === DESIGN_SYSTEM_ARTIFACT_KIND_V1
       ? list([team]) : catalog(id, input));
     expect(await teamOnly.page.queryByRole('button', { name: 'Components' })).toBeUndefined();
+  });
+
+  it.each([
+    ['in no Project', {}, true],
+    ['in a Project', { projectKey: 'web' }, false],
+    ["in a place the list can't tell", undefined, false],
+  ] as const)('takes a marked library %s for the personal one: %#', async (_where, filing, personal) => {
+    const library = { ...header('personal', DESIGN_SYSTEM_ARTIFACT_KIND_V1, 'My saved components', { designPersonalLibrary: true }), access: 'owner', filing };
+    const view = await mount(renderHome, (id, input) => id === 'artifact.list' && input.kind === DESIGN_SYSTEM_ARTIFACT_KIND_V1
+      ? list([library]) : catalog(id, input));
+    expect(await view.page.queryByRole('button', { name: 'Components' }) !== undefined).toBe(personal);
   });
 
   it('reopens the older personal Components shortcut after returning to Home', async () => {

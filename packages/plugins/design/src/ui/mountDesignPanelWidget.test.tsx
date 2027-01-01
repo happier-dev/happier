@@ -1704,7 +1704,7 @@ describe('mounted Design panel result', () => {
             }
             if (id === WORKFLOW_RUN_GET_ACTION_ID_V1) return get({ finished: true, output: { variants: [candidate(0, centered)] } });
             if (id === 'artifact.get') return { artifact: {
-                artifactId: value.artifactId, header: { kind: retained.kind, title: 'Pinned variant', projectSourceId: sourceId },
+                artifactId: value.artifactId, header: { kind: retained.kind, title: 'Pinned variant' }, provenance: { projectSourceId: sourceId },
                 ownerAccountId: 'account-a', access: 'owner', body: JSON.stringify(retained),
                 revision: centered.revision, seq: 1, createdAt: 1, updatedAt: 2,
             } };

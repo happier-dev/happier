@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import axios from 'axios';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { readArtifactReturnedV1, type ReturnedCheckV1 } from '@happier-dev/protocol/artifacts/artifactReturnedV1';
+import { type ReturnedCheckV1 } from '@happier-dev/protocol/artifacts/artifactReturnedV1';
 import { createWorkflowDefinitionActions } from '@happier-dev/protocol/actions/executor/workflowDefinitions';
 import { REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { WORKFLOW_DEFINITION_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
@@ -108,8 +108,8 @@ describe('existing entries listed in a worker report', () => {
     savedBy?: { kind: 'person'; accountId: string }; latest?: number; returned?: boolean; projectKey?: string | null;
   } = {}) => {
     const owner = store();
-    const authored = { title: 'Person’s title', ...(projectKey ? { projectKey } : {}), note: { source: 'workspace' }, ...(returned ? { returned: legacyReturn } : {}) };
-    const created = await owner.create({ header: authored, body: 'version 1', savedBy });
+    const header = { title: 'Person’s title', note: { source: 'workspace' } };
+    const created = await owner.create({ header, ...(projectKey ? { filing: { projectKey } } : {}), ...(returned ? { returned: legacyReturn } : {}), body: 'version 1', savedBy });
     const id = created.artifactId;
     for (let version = 2; version <= latest; version++) {
       const previous = await reopen(id);
@@ -163,19 +163,19 @@ describe('existing entries listed in a worker report', () => {
     expect(attempted).toHaveLength(1);
     expect(attempted[0]).not.toHaveProperty('body');
     const opened = await reopen(id);
-    const returned = readArtifactReturnedV1(opened?.header ?? {});
+    const returned = opened?.provenance?.returned;
     expect(returned).toEqual({ v: 1, at: expect.any(Number), by: { kind: 'session', id: sessionId },
       forSessionId: `${sessionId}-lead`, bodyVersion: 2 });
     expect(returned!.at).toBeGreaterThanOrEqual(before);
     expect(returned!.at).toBeLessThanOrEqual(Date.now());
-    expect(opened).toMatchObject({ header: { ...original.header, returned }, body: 'version 2', revision: { bodyVersion: 2 } });
-    expect(opened?.header).toEqual({ ...original.header, returned });
+    expect(opened).toMatchObject({ provenance: { returned }, body: 'version 2', revision: { bodyVersion: 2 } });
+    expect(opened?.header).toEqual(original.header);
 
     await post(id, 2, { worker: 'forwarding-worker' });
     await post(id, 2);
     await post(id, 1, { worker: 'late-worker' });
     expect(attempted).toHaveLength(1);
-    expect((await reopen(id))?.header).toEqual(opened?.header);
+    expect((await reopen(id))?.provenance).toEqual(opened?.provenance);
   });
 
   const links = { name: 'Every link opens', outcome: 'failed' } as const;
@@ -200,7 +200,7 @@ describe('existing entries listed in a worker report', () => {
     expect((await reopen(id))?.provenance).not.toHaveProperty('checks');
   });
 
-  it('writes nothing about a version somebody has replaced meanwhile, and still keeps the report', async () => {
+  it('does not attach checks to the newer version when a report races with a save', async () => {
     const { id, original } = await publish({ savedBy });
     beforeWrite = async () => {
       expect(await store().update({ artifactId: id, header: original.header!, body: 'version 3', savedBy,
@@ -210,7 +210,7 @@ describe('existing entries listed in a worker report', () => {
     const opened = await reopen(id);
     expect(opened).toMatchObject({ body: 'version 3', revision: { bodyVersion: 3 } });
     expect(opened?.provenance).not.toHaveProperty('checks');
-    expect(attempted.at(-1)).not.toHaveProperty('provenance');
+    expect(opened?.provenance?.returned?.bodyVersion).toBe(2);
   });
 
   it('leaves a colleague’s document and a foreign requester’s checks alone', async () => {
@@ -221,10 +221,27 @@ describe('existing entries listed in a worker report', () => {
     expect(attempted).toEqual([]);
   });
 
+  it('keeps version five as the latest return after a later save and still opens version three', async () => {
+    const { id } = await publish({ latest: 3, returned: false });
+    await post(id, 3);
+    expect((await reopen(id))?.provenance?.returned?.bodyVersion).toBe(3);
+    for (const version of [4, 5, 6]) {
+      const current = (await reopen(id))!;
+      expect(await store().update({ artifactId: id, header: current.header!, expectedRevision: current.revision,
+        body: `version ${version}` })).toMatchObject({ ok: true });
+      if (version === 5) await post(id, 5);
+    }
+    const newest = await reopen(id);
+    expect(newest).toMatchObject({ revision: { bodyVersion: 6 }, provenance: { returned: { bodyVersion: 5 } } });
+    expect(newest?.header).not.toHaveProperty('returned');
+    expect((await store().revisions.list({ artifactId: id })).revisions)
+      .toContainEqual(expect.objectContaining({ bodyVersion: 3, body: 'version 3', provenance: expect.objectContaining({ returned: expect.objectContaining({ bodyVersion: 3 }) }) }));
+  });
+
   it('creates a record for an entry that has never been returned', async () => {
     const { id } = await publish({ returned: false });
     await post(id, 2);
-    expect(readArtifactReturnedV1((await reopen(id))?.header ?? {})).toMatchObject({ bodyVersion: 2, by: { id: sessionId } });
+    expect((await reopen(id))?.provenance?.returned).toMatchObject({ bodyVersion: 2, by: { id: sessionId } });
   });
 
   it('records an older edition newer than the marker using only the ordinary entry read', async () => {
@@ -232,7 +249,7 @@ describe('existing entries listed in a worker report', () => {
     await post(id, 2);
     expect(entryReads).toEqual([`/v1/artifacts/${id}`]);
     const opened = await reopen(id);
-    expect(readArtifactReturnedV1(opened?.header ?? {})).toMatchObject({ bodyVersion: 2 });
+    expect(opened?.provenance?.returned).toMatchObject({ bodyVersion: 2 });
     expect(opened).toMatchObject({ revision: { bodyVersion: 3 }, body: 'version 3' });
   });
 
@@ -281,8 +298,11 @@ describe('existing entries listed in a worker report', () => {
     await post(id, 2);
     expect(entryReads).toEqual(Array(3).fill(`/v1/artifacts/${id}`)); // Writer, person’s edit, writer’s re-read.
     expect(attempted).toHaveLength(3);
-    expect((await reopen(id))?.header).toEqual({ ...original.header, title: 'Person’s new title',
-      returned: { v: 1, at: expect.any(Number), by: { kind: 'session', id: sessionId }, forSessionId: `${sessionId}-lead`, bodyVersion: 2 } });
+    expect(await reopen(id)).toMatchObject({
+      header: { ...original.header, title: 'Person’s new title' },
+      provenance: { returned: { v: 1, at: expect.any(Number), by: { kind: 'session', id: sessionId },
+        forSessionId: `${sessionId}-lead`, bodyVersion: 2 } },
+    });
   });
 
   it('leaves the report and header intact after an unsuccessful write', async () => {
@@ -328,26 +348,28 @@ describe('existing entries listed in a worker report', () => {
     expect(attempted).toEqual([]);
   });
 
-  it.each(['plain', 'e2ee'] as const)('fills a missing %s entry project in the marker write using the Session project', async encryption => {
+  it.each(['plain', 'e2ee'] as const)('leaves unfiled %s documents unfiled when returned from a Session', async encryption => {
     mode = encryption;
     const { id } = await publish({ projectKey: null });
 
     await post(id, 2, { sessionProject: 'session-project' });
 
     expect(attempted).toHaveLength(1);
-    expect((await reopen(id))?.header).toMatchObject({ projectKey: 'session-project', returned: { bodyVersion: 2 } });
+    const opened = await reopen(id);
+    expect(opened?.provenance?.returned).toMatchObject({ bodyVersion: 2 });
+    expect(opened?.provenance).not.toHaveProperty('projectKey');
   });
 
-  it('keeps the existing entry project and omits the key if neither entry nor Session has it', async () => {
+  it('keeps the existing entry project across a return', async () => {
     const original = await publish({ projectKey: 'entry-project' });
     await post(original.id, 2, { sessionProject: 'session-project' });
-    expect((await reopen(original.id))?.header).toMatchObject({ projectKey: 'entry-project', returned: { bodyVersion: 2 } });
+    expect((await reopen(original.id))?.provenance).toMatchObject({ projectKey: 'entry-project', returned: { bodyVersion: 2 } });
 
     const noProject = await publish({ projectKey: null });
     await post(noProject.id, 2);
     const opened = await reopen(noProject.id);
-    expect(opened?.header).toMatchObject({ returned: { bodyVersion: 2 } });
-    expect(opened?.header).not.toHaveProperty('projectKey');
+    expect(opened?.provenance).toMatchObject({ returned: { bodyVersion: 2 } });
+    expect(opened?.provenance).not.toHaveProperty('projectKey');
   });
 
   it('does not fill a missing project for a version already returned', async () => {

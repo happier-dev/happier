@@ -7,7 +7,7 @@ export function storageSql() {
     const provider = getDbProviderFromEnv(process.env, "postgres");
     const mysql = provider === "mysql";
     const identifier = (value: string) => sql.raw(mysql ? `\`${value}\`` : `"${value}"`);
-    const bytes = (column: string, alias?: "r") => sql.sql`${sql.raw(provider === "sqlite" ? "LENGTH" : "OCTET_LENGTH")}(${sql.raw(alias ? `${alias}.` : "")}${identifier(column)})`;
+    const bytes = (column: string, alias?: "a" | "r") => sql.sql`${sql.raw(provider === "sqlite" ? "LENGTH" : "OCTET_LENGTH")}(${sql.raw(alias ? `${alias}.` : "")}${identifier(column)})`;
     const textBytes = (column: string) => provider === 'sqlite'
         ? sql.sql`LENGTH(CAST(${identifier(column)} AS BLOB))`
         : bytes(column);

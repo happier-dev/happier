@@ -15,7 +15,7 @@ import { projectArtifactAccountEncryptionMigrationAudience, readArtifactAccountE
 import { isReleasedEncryptedAccountJsonKv } from '@/app/kv/migrateAccountJsonKvEncryptionInTx';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/storage/artifactStoredContent';
 import {
-    openArtifactStoredContentPair, openArtifactStoredContentBytes, openArtifactProvenanceBytes,
+    openArtifactStoredContentPair, openArtifactStoredContentBytes, openArtifactProvenanceBytes, readArtifactStoredContentBytes,
     artifactStoredProvenanceMatchesAccountMode, openArtifactDesignBuildManifest, openArtifactDesignBuildDecisions,
 } from './artifactStoredContent';
 import * as privacyKit from 'privacy-kit';
@@ -96,9 +96,12 @@ async function projectArtifactAccountEncryptionMigrationRowInTx(tx: Tx, accountI
     const content = { accountId, artifactId: row.id, mode, dataEncryptionKey: row.dataEncryptionKey };
     const opened = openArtifactStoredContentPair({ ...content, header: row.header, body: row.body });
     if (!opened) return null;
+    // Unreadable details count as absent, except when only the Home's storage key is missing: the switch would lose them.
+    const detailsKeyUnavailable = (details: Uint8Array) =>
+        readArtifactStoredContentBytes({ ...content, field: 'provenance', content: details }) === 'storage_key_unavailable';
     const provenance = row.provenance ? openArtifactProvenanceBytes({ ...content, bodyVersion: row.bodyVersion,
         provenanceDataEncryptionKey: row.provenanceDataEncryptionKey, content: row.provenance }) : null;
-    if (row.provenance && !provenance) return null;
+    if (row.provenance && !provenance && detailsKeyUnavailable(row.provenance)) return null;
     if (!artifactStoredProvenanceMatchesAccountMode({ mode, artifactId: row.id, bodyVersion: row.bodyVersion,
         provenance, provenanceDataEncryptionKey: row.provenanceDataEncryptionKey })) return null;
     const revisions: ArtifactAccountEncryptionMigrationInventoryV1['items'][number]['revisions'] = [];
@@ -108,7 +111,7 @@ async function projectArtifactAccountEncryptionMigrationRowInTx(tx: Tx, accountI
         if (!body) return null;
         const privateMetadata = revision.provenance ? openArtifactProvenanceBytes({ ...content, bodyVersion: revision.bodyVersion,
             provenanceDataEncryptionKey: row.provenanceDataEncryptionKey, content: revision.provenance }) : null;
-        if (revision.provenance && !privateMetadata) return null;
+        if (revision.provenance && !privateMetadata && detailsKeyUnavailable(revision.provenance)) return null;
         revisions.push({ bodyVersion: revision.bodyVersion, body: Buffer.from(body).toString('base64'),
             provenance: privateMetadata ? privacyKit.encodeBase64(privateMetadata) : null });
         envelopes.push({ header: opened.header, body, dataEncryptionKey: row.dataEncryptionKey });

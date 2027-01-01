@@ -21,7 +21,7 @@ import { ProjectSourcesReadOutputV1Schema, ProjectSourcesUpdateOutputV1Schema } 
 import { readSessionRoleIdV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 import { ReviewGetResponseV1Schema } from '@happier-dev/protocol/reviews/reviewListV1';
 import { ArtifactActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
-import { readArtifactReturnedV1 } from '@happier-dev/protocol/artifacts/artifactReturnedV1';
+import { readArtifactReturnedV1, readReturnedBodyVersionV1 } from '@happier-dev/protocol/artifacts/artifactReturnedV1';
 import { DelegateOutputV1Schema } from '@happier-dev/protocol/messages/structured/delegateOutputV1';
 import { SessionFollowActionOutputSchemasV1 } from '@happier-dev/protocol/sessions/follow/actions';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
@@ -568,15 +568,13 @@ it('organises two helpers from ordinary Send and takes each saved Task before pr
       const { artifactId, bodyVersion } = winterResult;
       const { artifact } = ArtifactActionOutputSchemasV1['artifact.get'].parse(
         await executeAction(execute, 'artifact.get', { artifactId, revision: { bodyVersion } }));
-      expect(artifact).toMatchObject({ body: original, revision: { bodyVersion } });
+      expect(artifact).toMatchObject({ body: original, revision: { bodyVersion },
+        provenance: { returned: { by: { kind: 'execution_run', id: winterRuns.pictures } } } });
+      expect(readReturnedBodyVersionV1(readArtifactReturnedV1(artifact?.provenance)!)).toBe(bodyVersion);
       const inventory = ArtifactActionOutputSchemasV1['artifact.list'].parse(
-        await executeAction(execute, 'artifact.list', {}));
+        await executeAction(execute, 'artifact.list', { returned: { sessionIds: [sessionId] } }));
       expect(inventory.nextCursor).toBeUndefined();
-      const outputs = inventory.items.filter(item => {
-        const by = readArtifactReturnedV1(item.header)?.by;
-        return by?.kind === 'execution_run' && by.id === winterRuns.pictures;
-      });
-      expect(outputs.map(item => item.artifactId)).toEqual([artifactId]);
+      expect(inventory.items.filter(item => item.artifactId === artifactId)).toHaveLength(1);
       await assertWinterTranscript(execute);
     });
     checkpoint = 'open the kept edition with the computer off';
@@ -781,15 +779,14 @@ async function assertIdleLeadWake(agentId: 'claude' | 'codex', accountMode: 'pla
         expect(reopened.artifact?.revision.bodyVersion).toBe(bodyVersion);
         expect(reopened.artifact?.body).toBe(original);
 
-        const listed = await execute('artifact.list', {});
+        const listed = await execute('artifact.list', { returned: { sessionIds: [sessionId] } });
         expect(listed, JSON.stringify(listed)).toMatchObject({ ok: true });
         const inventory = ArtifactActionOutputSchemasV1['artifact.list'].parse(listed.ok ? listed.result : undefined);
         expect(inventory.nextCursor).toBeUndefined();
-        const outputs = inventory.items.filter(item => {
-          const by = readArtifactReturnedV1(item.header)?.by;
-          return by?.kind === 'execution_run' && by.id === runId;
-        });
-        expect(outputs.map(item => item.artifactId)).toEqual([artifactId]);
+        const returned = readArtifactReturnedV1(reopened.artifact?.provenance);
+        expect(returned?.by).toMatchObject({ kind: 'execution_run', id: runId });
+        expect(readReturnedBodyVersionV1(returned!)).toBe(bodyVersion);
+        expect(inventory.items.filter(item => item.artifactId === artifactId)).toHaveLength(1);
       });
     }
     if (codex) {

@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto';
 import tweetnacl from 'tweetnacl';
 import * as privacyKit from 'privacy-kit';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { encodeArtifactRevisionDetailsFrameV1 } from '@happier-dev/protocol/artifacts/artifactRevisionDetailsV1';
+import { sealSessionDataKeyBundleV0 } from '@happier-dev/protocol/crypto/sessionDataKeyBundleWebCrypto';
 import { TeamErrorV1Schema, TeamMembershipV1Schema } from '@happier-dev/protocol/teams';
 import { sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
@@ -61,6 +63,8 @@ describe('last managing keyholder of encrypted Team items', () => {
             expect(await createArtifact({ actorUserId: admin.id, artifactId, owner: { kind: 'team', teamId: team.id },
                 header: new Uint8Array([1, 2, 3, 4]), body: new Uint8Array([5, 6, 7, 8]),
                 dataEncryptionKey: new Uint8Array(privacyKit.decodeBase64(content.encryptedDataKey)),
+                provenance: privacyKit.decodeBase64(encodeArtifactRevisionDetailsFrameV1('e2ee', { managers: { t: 'encrypted',
+                    c: privacyKit.encodeBase64(new Uint8Array(await sealSessionDataKeyBundleV0({ savedBySessionId: 'making-session' }, provenanceKey))) } })),
                 provenanceDataEncryptionKey: new Uint8Array(privacyKit.decodeBase64(provenance.encryptedDataKey)),
                 expectedOwnerContentPublicKeyFingerprint: content.recipientContentPublicKeyFingerprint,
                 recipientKeyEnvelopes,

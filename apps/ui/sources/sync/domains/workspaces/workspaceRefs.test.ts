@@ -140,8 +140,21 @@ describe('workspaceRefs', () => {
         });
 
         expect(next).toHaveLength(1);
-        expect(next[0]!.id).toBe('workspace-ref-id');
-        expect(next[0]!.rootPath).toBe('/tmp/repo');
+        expect(next[0]).toMatchObject({ id: 'workspace-ref-id', projectKey: 'workspace-ref-id', rootPath: '/tmp/repo' });
+    });
+
+    it('keeps an imported path-shaped Project key when it adds another checkout', () => {
+        const source = { sourceId: 'source', revision: 1 };
+        const refs: WorkspaceRefV1[] = [{
+            id: 'imported', serverId: 'home', machineId: 'old', rootPath: '/repo',
+            projectKey: '/private/repo', createdAtMs: 1, source,
+        }];
+        const next = upsertWorkspaceRefByScope(refs, {
+            scope: { serverId: 'home', machineId: 'new', rootPath: '/checkout' }, nowMs: 2, patch: { source },
+        });
+        expect(next.find(ref => ref.machineId === 'new')).toMatchObject({
+            id: 'workspace-ref-id', projectKey: '/private/repo',
+        });
     });
 
     it('answers many scopes over one census exactly as the single-scope resolver does', () => {

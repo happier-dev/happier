@@ -1,10 +1,9 @@
-import { ARTIFACT_REVISIONS_ACCEPT_ACTION_ID_V1, ArtifactActionInputSchemasV1, STORAGE_INVENTORY_READ_ACTION_ID_V1, ArtifactQuotaExceededV1Schema, projectArtifactDocumentV1, projectArtifactHeaderV1, type ArtifactActionInputV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
+import { ARTIFACT_REVISIONS_ACCEPT_ACTION_ID_V1, ArtifactActionInputSchemasV1, STORAGE_INVENTORY_READ_ACTION_ID_V1, ArtifactQuotaExceededV1Schema, projectArtifactDocumentV1, projectArtifactListItemV1, type ArtifactActionInputV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { artifactSavedByFromActionContextV1, artifactWriteAttributionFromActionContextV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { createHash } from 'node:crypto';
 import { readArtifactExportContentV1 } from '@happier-dev/protocol/artifacts/artifactExportV1';
 import { createActionExecuteFailureError, readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isArtifactHtmlHeaderV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
-import { readArtifactReturnedV1 } from '@happier-dev/protocol/artifacts/artifactReturnedV1';
 import { CREW_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/sessions/crews/crewActionIdsV1';
 import { getArtifactKindPolicyV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import { artifactActionListSelectionV1 } from '@happier-dev/protocol/artifacts/artifactListSelectionV1';
@@ -137,7 +136,7 @@ export function createCliArtifactActions(params: Readonly<{
         }
         case 'artifact.create': {
           const input = ArtifactActionInputSchemasV1[args.actionId].parse(args.input);
-          if (('visualSnapshot' in input && input.visualSnapshot) || readArtifactReturnedV1(input.header)?.by.kind === 'account') {
+          if ('visualSnapshot' in input && input.visualSnapshot) {
             return { ok: false, errorCode: 'artifact_source_forbidden', error: 'artifact_source_forbidden', effectAttempted: false };
           }
           let content: ArtifactWriteContent;
@@ -149,7 +148,7 @@ export function createCliArtifactActions(params: Readonly<{
             content = 'uploadPath' in input ? await readUpload(args.context, input, signal) : { body: input.body };
           }
           const { savedBy } = artifactWriteAttributionFromActionContextV1(args.context, true);
-          return await params.store.create({ artifactId: input.artifactId, ...(input.owner ? { owner: input.owner } : {}), header: input.header, checks: input.checks, ...content, savedBy, ...(signal ? { signal } : {}),
+          return await params.store.create({ artifactId: input.artifactId, ...(input.owner ? { owner: input.owner } : {}), header: input.header, checks: input.checks, filing: input.filing, ...content, savedBy, ...(signal ? { signal } : {}),
             ...(effectAuthorization ? { authorizationHeaders: effectAuthorization(args.context, args.actionId) } : {}) });
         }
         case 'artifact.get': {
@@ -171,7 +170,7 @@ export function createCliArtifactActions(params: Readonly<{
             if (input.revision && !result) {
               return { ok: false, errorCode: 'not_found', error: 'No document with this id was found.' };
             }
-            const artifact = result ? projectArtifactDocumentV1(result.artifact, result.artifact.bodySavedBy) : null;
+            const artifact = result ? projectArtifactDocumentV1(result.artifact) : null;
             if (handoff && artifact) {
               const resource = await params.store.readKeyholdingContent(input.artifactId, { signal,
                 ...(readAuthorization ? { authorizationHeaders: readAuthorization(args.context, args.actionId) } : {}) });
@@ -202,7 +201,7 @@ export function createCliArtifactActions(params: Readonly<{
             }
             throw error;
           });
-          return { artifact: artifact ? projectArtifactDocumentV1(artifact, artifact.bodySavedBy) : null };
+          return { artifact: artifact ? projectArtifactDocumentV1(artifact) : null };
         }
         case 'artifact.export': {
           const input = ArtifactActionInputSchemasV1[args.actionId].parse(args.input);
@@ -244,12 +243,12 @@ export function createCliArtifactActions(params: Readonly<{
               ...(readAuthorization ? { authorizationHeaders: readAuthorization(args.context, args.actionId) } : {}) });
             return { items: results.flatMap(result => {
               if (result.status === 'rejected') throw result.reason;
-              return result.value ? [projectArtifactHeaderV1(result.value, { includeBodyVersion: true })] : [];
+              return result.value ? [projectArtifactListItemV1(result.value, { includeBodyVersion: true })] : [];
             }) };
           }
           const page = await params.store.list({ ...artifactActionListSelectionV1({ ...input, ...(signal ? { signal } : {}) }), includeStoredSize: true },
-            undefined, readAuthorization?.(args.context, args.actionId));
-          const items = page.items.map(item => projectArtifactHeaderV1(item));
+            undefined, readAuthorization?.(args.context, args.actionId), { includeProvenance: false });
+          const items = page.items.map(item => projectArtifactListItemV1(item, { includeReturned: input.returned !== undefined }));
           return { items, ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
               ...(input.sharedFolderId === undefined ? {} : { sharedFolder: { id: input.sharedFolderId, coverage: page.coverage } }) };
         }
@@ -266,7 +265,7 @@ export function createCliArtifactActions(params: Readonly<{
             content = { body: input.body };
           }
           const { savedBy, authorityCeiling } = artifactWriteAttributionFromActionContextV1(args.context, content !== undefined);
-          const result = await params.store.update({ artifactId: input.artifactId, header: input.header, checks: input.checks,
+          const result = await params.store.update({ artifactId: input.artifactId, header: input.header, checks: input.checks, filing: input.filing,
             expectedRevision: input.expectedRevision, ...content, savedBy, ...(signal ? { signal } : {}),
             restoredFromBodyVersion: 'restoredFromBodyVersion' in input ? input.restoredFromBodyVersion : undefined,
             authorityCeiling,

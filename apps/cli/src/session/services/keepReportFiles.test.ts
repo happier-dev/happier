@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SessionUpdatePostInputV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
 import { decodePlainArtifactStoredContent } from '@happier-dev/protocol';
-import { readArtifactReturnedV1 } from '@happier-dev/protocol/artifacts/artifactReturnedV1';
+import { openPlainArtifactRevisionDetailsV1 } from '@happier-dev/protocol/artifacts/artifactRevisionDetailsV1';
 import { createPlainAccountArtifactHttpBoundary } from '@/api/artifacts/accountArtifactStore.testkit';
 import { SESSION_UPDATE_POST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { createCliActionExecutor } from '@/session/actions/createCliActionExecutor';
@@ -92,9 +92,11 @@ describe('files a worker lists in its report', () => {
       { kind: 'preview_url', url: 'https://shop.test/' },
     ]);
     expect(entryOf(1).artifactId).not.toBe(entryOf(0).artifactId);
-    const header = decodePlainArtifactStoredContent(String(home.rows.get(entryOf().artifactId)?.header)) as Record<string, unknown>;
-    expect(header).toMatchObject({ title: 'Sale page', projectKey: 'shop' });
-    expect(readArtifactReturnedV1(header)).toMatchObject({ by: { kind: 'session', id: sessionId }, forSessionId: 'lead-session' });
+    const artifactId = entryOf().artifactId;
+    const row = home.rows.get(artifactId);
+    expect(decodePlainArtifactStoredContent(String(row?.header))).toMatchObject({ title: 'Sale page' });
+    expect(openPlainArtifactRevisionDetailsV1({ artifactId, bodyVersion: 1, provenance: String(row?.provenance) }))
+      .toMatchObject({ projectKey: 'shop', returned: { by: { kind: 'session', id: sessionId }, forSessionId: 'lead-session' } });
   });
 
   it('keeps a file at the copy limit and tells the posting worker why larger files and folders stayed behind', async () => {
@@ -144,8 +146,9 @@ describe('files a worker lists in its report', () => {
     const checks = [{ name: 'Opened on a phone', outcome: 'passed' as const }, { name: 'Links', outcome: 'failed' as const }];
     await post([{ ...file('sale.html'), checks }, { ...file('gone.csv'), checks }]);
     expect(committed[0]?.report.deliverables).toMatchObject([{ kind: 'artifact', bodyVersion: 1, checks }, { kind: 'workspace_file', checks, notKept: {} }]);
-    expect(decodePlainArtifactStoredContent(String(home.rows.get(entryOf().artifactId)?.provenance))).toMatchObject({ bodyVersion: 1,
-      provenance: { checks: { by: { kind: 'agent', sessionId }, items: checks } } });
+    const { artifactId } = entryOf();
+    expect(openPlainArtifactRevisionDetailsV1({ artifactId, bodyVersion: 1, provenance: String(home.rows.get(artifactId)?.provenance) }))
+      .toMatchObject({ checks: { by: { kind: 'agent', sessionId }, items: checks } });
     expect(home.writes).toHaveBeenCalledTimes(1);
   });
 

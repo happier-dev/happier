@@ -1,6 +1,7 @@
 import * as React from 'react';
 import tweetnacl from 'tweetnacl';
 import { afterEach, expect, it, vi } from 'vitest';
+import { openPlainArtifactRevisionDetailsV1 } from '@happier-dev/protocol/artifacts/artifactRevisionDetailsV1';
 import { artifactHtmlBundleFromBodyV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
 import { DISCUSSION_AUDIENCE_ACCEPT_V1, DISCUSSION_REVIEWED_AUDIENCE_HEADER_V1 } from '@happier-dev/protocol/discussions/participants';
 import { deriveDiscussionIdV1 } from '@happier-dev/protocol/discussions/sealedIdentityV1';
@@ -73,9 +74,11 @@ it('shows both forms of the page as it was when the window opened, then keeps ex
 
         await screen.pressByTestIdAsync('page-snapshot.post');
         await vi.waitFor(() => expect(onClose).toHaveBeenCalledOnce());
-        const [row] = home.boundary.list();
-        expect(decodePlainArtifactStoredContent(row!.header)).toMatchObject({ title: 'Stock list',
-            returned: { by: { kind: 'account', id: 'keeper', sessionId: 'lead' }, source: { itemId: 'stock', revision: 'r1' } } });
+        const row = home.boundary.list()[0]!;
+        expect(decodePlainArtifactStoredContent(row.header)).toMatchObject({ title: 'Stock list' });
+        expect(decodePlainArtifactStoredContent(row.header)).not.toHaveProperty('returned');
+        expect(openPlainArtifactRevisionDetailsV1({ artifactId: row.id, bodyVersion: row.bodyVersion, provenance: row.provenance })?.returned)
+            .toMatchObject({ by: { kind: 'account', id: 'keeper', sessionId: 'lead' }, source: { itemId: 'stock', revision: 'r1' } });
         const { body } = decodePlainArtifactStoredContent(row!.body!) as { body: string };
         const keptPage = JSON.parse(body) as { files: Record<string, { contentBase64: string }> };
         expect(atob(keptPage.files['index.html']!.contentBase64)).toContain('2 bags left');
@@ -211,10 +214,15 @@ it('posts into a Discussion only with the people the window showed, as one copy 
         await vi.waitFor(() => expect(onClose).toHaveBeenCalledOnce());
 
         // The person's own snapshot says where it came from; the copy in the Discussion names only its day.
-        const rows = home.boundary.list().map(row => ({ id: row.id, header: decodePlainArtifactStoredContent(row.header) as { title: string; returned?: unknown } }));
+        const rows = home.boundary.list().map(row => ({
+            id: row.id,
+            header: decodePlainArtifactStoredContent(row.header) as { title: string },
+            returned: openPlainArtifactRevisionDetailsV1({ artifactId: row.id, bodyVersion: row.bodyVersion, provenance: row.provenance })?.returned,
+        }));
         expect(rows).toHaveLength(2);
-        const own = rows.find(row => row.header.returned)!;
-        const copy = rows.find(row => !row.header.returned)!;
+        expect(rows.every(row => !('returned' in row.header))).toBe(true);
+        const own = rows.find(row => row.returned)!;
+        const copy = rows.find(row => !row.returned)!;
         expect(copy.header.title).toMatch(/^Stock list, /u);
         expect(home.boundary.readGrants(own.id)).toEqual([]);
         expect(home.boundary.readGrants(copy.id).map(grant => grant.principal)).toEqual([{ kind: 'account', accountId: 'sam' }, { kind: 'account', accountId: 'helena' }, { kind: 'account', accountId: 'tom' }]);
@@ -346,7 +354,11 @@ it('sends a snapshot as a message to one person, who alone sees it, also when th
         await screen.pressByTestIdAsync('page-snapshot.post');
         await vi.waitFor(() => expect(onClose).toHaveBeenCalledOnce());
         expect(readPresentationNotice()).toMatchObject({ severity: 'info', message: 'Your snapshot went to Sam' });
-        const documents = home.boundary.list().map(row => ({ id: row.id, returned: 'returned' in decodePlainArtifactStoredContent(row.header), readers: home.boundary.readGrants(row.id).map(grant => grant.principal) }));
+        const documents = home.boundary.list().map(row => ({
+            id: row.id,
+            returned: openPlainArtifactRevisionDetailsV1({ artifactId: row.id, bodyVersion: row.bodyVersion, provenance: row.provenance })?.returned,
+            readers: home.boundary.readGrants(row.id).map(grant => grant.principal),
+        }));
         expect(documents).toHaveLength(2);
         const copy = documents.find(document => !document.returned)!;
         expect(copy.readers).toEqual([{ kind: 'account', accountId: 'sam' }]);

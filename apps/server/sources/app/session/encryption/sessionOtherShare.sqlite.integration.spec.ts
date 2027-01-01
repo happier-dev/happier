@@ -21,6 +21,7 @@ import { openSessionDataKeyBundle, openSessionDataKeyBundleV0, sealSessionDataKe
 import { decryptSecretValueForAccount, resealAccountSettingsSecretsForWrite, type SecretStringV1 } from "@happier-dev/protocol/crypto/settingsSecretStringsV1";
 import { deriveAccountContentRootV2, deriveAccountSigningSeedV2, deriveAccountXWingSeedV1 } from "@happier-dev/protocol/crypto/keyDerivation";
 import { decodeBase64, encodeBase64 } from "@happier-dev/protocol/crypto/base64";
+import { buildPlainArtifactRevisionFrameV1, encodeArtifactRevisionDetailsFrameV1 } from "@happier-dev/protocol/artifacts/artifactRevisionDetailsV1";
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from "@happier-dev/protocol/storage/artifactStoredContent";
 import { openEncryptedDataKeyEnvelopeV1, sealEncryptedDataKeyEnvelopeV1 } from "@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1";
 import { SessionDataKeyEnvelopePageV1Schema } from "@happier-dev/protocol/sessions/encryption/sessionDataKeyEnvelopes";
@@ -916,15 +917,17 @@ describe("protected Session share", () => {
             const staleProvenanceWrap = sealEncryptedDataKeyEnvelopeV1({ suite: 'legacy',
                 purpose: 'artifact-provenance', dataKey: ownerProvenanceKey,
                 recipientPublicKey: legacyContentPublicKey, randomBytes });
-            const sealProvenance = (artifactId: string, bodyVersion: number) => sealSessionDataKeyBundleV0({
-                v: 1, artifactId, bodyVersion, provenance: { savedBy: { kind: "person", accountId: recipient.id } },
-            }, ownerProvenanceKey);
+            const sealProvenance = async (artifactId: string, bodyVersion: number) => decodeBase64(encodeArtifactRevisionDetailsFrameV1("e2ee", {
+                managers: { t: "encrypted", c: encodeBase64(await sealSessionDataKeyBundleV0({
+                    v: 1, artifactId, bodyVersion, part: "managers", facts: { projectKey: "checkout" },
+                }, ownerProvenanceKey)) },
+            }));
             const plainArtifactId = randomUUID();
             const plainHeader = encodePlainArtifactStoredContent({ title: "Plain before conversion" });
             const plainBody = encodePlainArtifactStoredContent({ body: "Plain before conversion" });
-            const plainProvenance = encodePlainArtifactStoredContent({
-                v: 1, artifactId: plainArtifactId, bodyVersion: 1, provenance: { savedBy: { kind: "person", accountId: recipient.id } },
-            });
+            const plainProvenance = encodeArtifactRevisionDetailsFrameV1("plain", buildPlainArtifactRevisionFrameV1({
+                artifactId: plainArtifactId, bodyVersion: 1, provenance: { projectKey: "checkout" },
+            }));
             const storePlainField = (field: "header" | "body" | "provenance", encoded: string) => {
                 const stored = storePlainArtifactDbBytes({
                     accountId: recipient.id, artifactId: plainArtifactId, field, content: decodeBase64(encoded),

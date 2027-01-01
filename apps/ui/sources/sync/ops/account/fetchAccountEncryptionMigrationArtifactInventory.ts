@@ -1,4 +1,5 @@
 import { ArtifactAccountEncryptionMigrationInventoryV1Schema } from '@happier-dev/protocol/artifacts/artifactAccountEncryptionMigrationV1';
+import { readArtifactRevisionDetailsFrameV1 } from '@happier-dev/protocol/artifacts/artifactRevisionDetailsV1';
 import { DEPLOYMENT_VERSION_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { isPlainArtifactDataKeyMarker, isPlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import type { ItemSharesV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
@@ -51,13 +52,19 @@ export async function fetchAccountEncryptionMigrationArtifactInventory(params: R
         if (page.shares && afterId === null) params.onShares?.(page.shares);
         for (const row of page.items) {
             const plain = params.encryptionMode === 'plain';
-            const privateMetadata = [row.provenance, ...row.revisions.map(revision => revision.provenance)]
+            const revisionDetails = [row.provenance, ...row.revisions.map(revision => revision.provenance)]
                 .filter((content): content is string => content != null);
             if (ids.has(row.id) || isPlainArtifactDataKeyMarker(row.dataEncryptionKey) !== plain
-                || [row.header, row.body, ...row.revisions.map(revision => revision.body), ...privateMetadata]
+                || [row.header, row.body, ...row.revisions.map(revision => revision.body)]
                     .some(content => isPlainArtifactStoredContent(content) !== plain)
+                || (plain && revisionDetails.some(content => isPlainArtifactStoredContent(content) !== plain))
                 || (plain && row.provenanceDataEncryptionKey != null)
-                || (!plain && privateMetadata.length > 0 && !row.provenanceDataEncryptionKey)) {
+                || revisionDetails.some(provenance => {
+                    const frame = readArtifactRevisionDetailsFrameV1({ mode: params.encryptionMode, provenance });
+                    const partType = plain ? 'plain' : 'encrypted';
+                    return frame !== undefined && ([frame.readers, frame.managers].some(part => part && part.t !== partType)
+                        || (!plain && frame.managers && !row.provenanceDataEncryptionKey));
+                })) {
                 throw new Error('Account Artifact migration inventory content is inconsistent');
             }
             if (plain) readPlainVersionMigrationRecipients(row);

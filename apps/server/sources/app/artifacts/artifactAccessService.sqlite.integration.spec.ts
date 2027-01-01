@@ -3,7 +3,8 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createHash } from "node:crypto";
 import type { Socket } from "socket.io";
 import * as privacyKit from "privacy-kit";
-import { ARTIFACT_PLAIN_DATA_KEY_MARKER, ArtifactPrivateRevisionMetadataV1Schema, CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION, decodePlainArtifactStoredContent, encodePlainArtifactStoredContent, sealEncryptedDataKeyEnvelopeV1, openEncryptedDataKeyEnvelopeV1, sealSessionDataKeyBundleV0, openSessionDataKeyBundleV0, computeContentPublicKeyFingerprint } from "@happier-dev/protocol";
+import { openArtifactPrivateRevisionMetadata, sealArtifactPrivateRevisionMetadata } from '@happier-dev/protocol/artifacts/artifactRevisionDetailsV1';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION, decodePlainArtifactStoredContent, encodePlainArtifactStoredContent, sealEncryptedDataKeyEnvelopeV1, openEncryptedDataKeyEnvelopeV1, sealSessionDataKeyBundleV0, openSessionDataKeyBundleV0, computeContentPublicKeyFingerprint } from "@happier-dev/protocol";
 import tweetnacl from "tweetnacl";
 import { db } from "@/storage/db";
 import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
@@ -2036,15 +2037,29 @@ describe("Artifact document grants (real SQLite)", () => {
         const privateKey = tweetnacl.randomBytes(32);
         const source = { sessionId: 'source-session', runId: 'source-run', machineId: 'source-machine', path: 'private/output.ts', sha: 'a'.repeat(64) };
         const provenance = { savedBy: { kind: 'agent' as const, accountId: owner.id, sessionId: source.sessionId }, source };
-        const metadata = ArtifactPrivateRevisionMetadataV1Schema.parse({ v: 1, artifactId, bodyVersion: 2, provenance });
         const seal = async (value: unknown, key: Uint8Array) => new Uint8Array(mode === 'plain'
             ? privacyKit.decodeBase64(encodePlainArtifactStoredContent(value)) : await sealSessionDataKeyBundleV0(value, key));
+        const sealed = await sealArtifactPrivateRevisionMetadata({ mode, artifactId, bodyVersion: 2, provenance,
+            sealManagers: async value => privacyKit.encodeBase64(await seal(value, privateKey)),
+            sealReaders: async value => privacyKit.encodeBase64(await seal(value, contentKey)),
+        });
+        if (!sealed) throw new Error('Expected the version details fixture');
+        const open = (value: string, readerKey: Uint8Array, managerKey?: Uint8Array) => {
+            const openPart = async (part: string, key: Uint8Array) => {
+                const result = await openSessionDataKeyBundleV0(privacyKit.decodeBase64(part), key);
+                return result.status === 'authenticated' ? result.value : undefined;
+            };
+            return openArtifactPrivateRevisionMetadata({ mode, artifactId, bodyVersion: 2, provenance: value,
+                openReaders: part => openPart(part, readerKey),
+                openManagers: managerKey ? part => openPart(part, managerKey) : undefined,
+            });
+        };
         const wrap = (key: Uint8Array, publicKey: Uint8Array) => new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey: key, recipientPublicKey: publicKey, randomBytes: tweetnacl.randomBytes }));
         await db.artifact.create({ data: { id: artifactId, accountId: owner.id,
             header: await seal({ title: 'Published output' }, contentKey),
             body: await seal({ body: 'export const output = 1;' }, contentKey),
             dataEncryptionKey: mode === 'plain' ? privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) : wrap(contentKey, ownerKeys.publicKey),
-            provenance: await seal(metadata, privateKey),
+            provenance: privacyKit.decodeBase64(sealed),
             provenanceDataEncryptionKey: mode === 'plain' ? null : wrap(privateKey, ownerKeys.publicKey), headerVersion: 1, bodyVersion: 2,
         } });
         await withAuthenticatedTestApp(app => artifactsRoutes(app), async app => {
@@ -2055,26 +2070,30 @@ describe("Artifact document grants (real SQLite)", () => {
             expect(wire).not.toHaveProperty('body');
             expect(wire).toMatchObject({ bodyVersion: 2, provenance: expect.any(String) });
             if (mode === 'plain') {
-                expect(ArtifactPrivateRevisionMetadataV1Schema.parse(decodePlainArtifactStoredContent(wire.provenance))).toEqual(metadata);
+                expect(await open(wire.provenance, contentKey)).toEqual(provenance);
                 expect(decodePlainArtifactStoredContent(wire.header)).toEqual({ title: 'Published output' });
             }
             if (mode === 'e2ee') {
                 const ownerPrivateKey = openEncryptedDataKeyEnvelopeV1({ envelope: privacyKit.decodeBase64(wire.provenanceDataEncryptionKey), recipientSecretKeyOrSeed: ownerKeys.secretKey });
                 expect(ownerPrivateKey).toEqual(privateKey);
-                expect(await openSessionDataKeyBundleV0(privacyKit.decodeBase64(wire.provenance), ownerPrivateKey!)).toMatchObject({ status: 'authenticated', value: metadata });
+                expect(await open(wire.provenance, contentKey, ownerPrivateKey!)).toEqual(provenance);
                 expect(await openSessionDataKeyBundleV0(privacyKit.decodeBase64(wire.header), contentKey)).toMatchObject({ status: 'authenticated', value: { title: 'Published output' } });
-                expect(await openSessionDataKeyBundleV0(privacyKit.decodeBase64(wire.provenance), contentKey)).toEqual({ status: 'authentication_failed' });
                 const viewerKeys = tweetnacl.box.keyPair();
                 const viewer = await db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding(viewerKeys.publicKey) } });
-                await db.artifactGrant.create({ data: { principalKind: 'account', artifactId, accountId: viewer.id, accessLevel: 'view', createdByAccountId: owner.id } });
+                const viewerGrant = await db.artifactGrant.create({ data: { principalKind: 'account', artifactId, accountId: viewer.id,
+                    accessLevel: 'view', createdByAccountId: owner.id } });
                 await db.artifactKeyEnvelope.create({ data: { artifactId, recipientAccountId: viewer.id,
                     encryptedDataKey: wrap(contentKey, viewerKeys.publicKey), recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(viewerKeys.publicKey) } });
                 const contentOnly = await app.inject({ method: 'GET', url: '/v1/artifacts', headers: { 'x-test-user-id': viewer.id, ...protocolHeaders } });
                 expect(contentOnly.statusCode).toBe(200);
-                expect(contentOnly.json()[0]).toMatchObject({ id: artifactId, bodyVersion: 2, provenance: null, provenanceDataEncryptionKey: null });
+                expect(contentOnly.json()[0]).toMatchObject({ id: artifactId, bodyVersion: 2, provenance: expect.any(String), provenanceDataEncryptionKey: null });
                 expect(contentOnly.json()[0]).not.toHaveProperty('body');
                 const viewerContentKey = openEncryptedDataKeyEnvelopeV1({ envelope: privacyKit.decodeBase64(contentOnly.json()[0].dataEncryptionKey), recipientSecretKeyOrSeed: viewerKeys.secretKey });
                 expect(viewerContentKey).toEqual(contentKey);
+                expect(await open(contentOnly.json()[0].provenance, viewerContentKey!, privateKey)).toEqual({
+                    savedBy: { kind: 'agent', accountId: owner.id },
+                });
+                await db.artifactGrant.update({ where: { id: viewerGrant.id }, data: { accessLevel: 'admin' } });
                 expect(await openSessionDataKeyBundleV0(privacyKit.decodeBase64(contentOnly.json()[0].header), viewerContentKey!)).toMatchObject({ status: 'authenticated', value: { title: 'Published output' } });
                 await db.artifactKeyEnvelope.update({ where: { artifactId_recipientAccountId: { artifactId, recipientAccountId: viewer.id } },
                     data: { encryptedProvenanceDataKey: wrap(privateKey, viewerKeys.publicKey) } });
@@ -2084,7 +2103,7 @@ describe("Artifact document grants (real SQLite)", () => {
                 expect(granted.json()[0]).not.toHaveProperty('body');
                 const viewerPrivateKey = openEncryptedDataKeyEnvelopeV1({ envelope: privacyKit.decodeBase64(granted.json()[0].provenanceDataEncryptionKey), recipientSecretKeyOrSeed: viewerKeys.secretKey });
                 expect(viewerPrivateKey).toEqual(privateKey);
-                expect(await openSessionDataKeyBundleV0(privacyKit.decodeBase64(granted.json()[0].provenance), viewerPrivateKey!)).toMatchObject({ status: 'authenticated', value: metadata });
+                expect(await open(granted.json()[0].provenance, viewerContentKey!, viewerPrivateKey!)).toEqual(provenance);
             }
         });
     });
@@ -2212,11 +2231,10 @@ describe("Artifact document grants (real SQLite)", () => {
         const reader = await artifactRecipient();
         const artifactId = crypto.randomUUID();
         const contentKey = tweetnacl.randomBytes(32);
-        const privateKey = tweetnacl.randomBytes(32);
-        const provenanceKey = (await owner.seal(privateKey)).encryptedDataKey;
         const bodyVersion = 8;
-        const privateMetadata = ArtifactPrivateRevisionMetadataV1Schema.parse({
-            v: 1, artifactId, bodyVersion, provenance: { savedBy: { kind: 'person', accountId: owner.id } },
+        const provenance = await sealArtifactPrivateRevisionMetadata({
+            mode: 'e2ee', artifactId, bodyVersion, provenance: { savedBy: { kind: 'person', accountId: owner.id } },
+            sealReaders: async value => privacyKit.encodeBase64(await sealSessionDataKeyBundleV0(value, contentKey)),
         });
         await db.artifact.create({ data: {
             id: artifactId, accountId: owner.id,
@@ -2225,13 +2243,11 @@ describe("Artifact document grants (real SQLite)", () => {
             body: new Uint8Array(await sealSessionDataKeyBundleV0({ prompt: "Before" }, contentKey)),
             dataEncryptionKey: sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'self', dataKey: contentKey,
                 contentRoot: tweetnacl.randomBytes(32), randomBytes: tweetnacl.randomBytes }),
-            provenanceDataEncryptionKey: privacyKit.decodeBase64(provenanceKey),
             headerVersion: 1, bodyVersion: bodyVersion - 1,
         } });
         await withAuthenticatedTestApp(app => artifactsRoutes(app), async app => {
             const url = `/v1/artifacts/${artifactId}`;
             const headers = { "x-test-user-id": owner.id, ...protocolHeaders };
-            const provenance = privacyKit.encodeBase64(await sealSessionDataKeyBundleV0(privateMetadata, privateKey));
             const save = await app.inject({ method: "POST", url, headers, payload: {
                 body: privacyKit.encodeBase64(await sealSessionDataKeyBundleV0({ prompt: "After" }, contentKey)),
                 expectedHeaderVersion: 1,
@@ -2260,6 +2276,7 @@ describe("Artifact document grants (real SQLite)", () => {
                 recipientContentPublicKeyFingerprint: envelope.recipientContentPublicKeyFingerprint } });
             const other = await readBatch(reader.id);
             expect(other.bodyVersion).toBe(bodyVersion);
+            expect(other.provenance).toBe(provenance);
             expect(other.bodyWrittenBy).toBeUndefined();
             const own = await readBatch(owner.id);
             expect(own.bodyVersion).toBe(bodyVersion);

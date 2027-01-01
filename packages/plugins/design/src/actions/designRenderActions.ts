@@ -12,6 +12,7 @@ import type { DesignBreakpointProjection, DesignTokenModeV1 } from '../artifacts
 import type { DesignWorkV1 } from '../artifacts/designWorkV1.js';
 import { designWorkWithEffectiveTokens, resolveDesignRenderScene } from '../render/resolveDesignRenderScene.js';
 import { designCheckHint } from './designActionIds.js';
+import type { OpenedDesignBreakpointBasis } from './designWorkBreakpoints.js';
 import { renderInput, type DesignPdfPage, type RenderActionId, type RepoRenderTarget } from './designRenderDeclarations.js';
 
 export { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID, isDesignRenderAction } from './designActionIds.js';
@@ -29,7 +30,7 @@ type FiniteDesignFrame = Readonly<{ viewport: Viewport }> & (
     | Readonly<{ operation: { kind: 'screenshot' }; rasterExpression: string }>
     | Readonly<{ operation: Exclude<RenderOperation, { kind: 'screenshot' }>; html: string }>
 );
-type RenderContent = Readonly<{ work: DesignWorkV1; header?: OpenedDesignSnapshot['artifact']['header'];
+type RenderContent = Readonly<{ work: DesignWorkV1; provenance?: OpenedDesignBreakpointBasis['artifact']['provenance'];
     breakpoints?: DesignBreakpointProjection; repoTokenModes?: readonly DesignTokenModeV1[]; media?: Readonly<{
     assets: ReadonlyMap<string, DesignPackageAssetV1>;
     fontFaces: readonly DesignPackageFontFaceV1[];
@@ -39,6 +40,7 @@ type OpenedDesignSnapshot = Readonly<{
     artifact: Readonly<{
         artifactId: string;
         header: Readonly<Record<string, unknown>>;
+        provenance?: OpenedDesignBreakpointBasis['artifact']['provenance'];
         revision: RenderTarget['revision'];
         body: string | null | Readonly<{ mime: string }>;
     }>;
@@ -56,7 +58,7 @@ export type DesignRenderEffects = Readonly<{
     reverse(request: MountedRenderRequestV1, clientId?: string): Promise<MountedRenderResponseV1
         | Readonly<{ v: 1; status: 'transport_failure'; errorCode: string; error?: string; details?: JsonValue }>>;
     open(target: RenderTarget): Promise<OpenedDesignSnapshot | null>;
-    readBreakpoints?(opened: Readonly<{ artifact: { header: OpenedDesignSnapshot['artifact']['header'] }; work: DesignWorkV1 }>): Promise<DesignBreakpointProjection>;
+    readBreakpoints?(opened: Readonly<{ artifact: OpenedDesignBreakpointBasis['artifact']; work: DesignWorkV1 }>): Promise<DesignBreakpointProjection>;
     openRepo(ref: RepoRenderTarget['ref'], basis: RepoRenderTarget['repoSaveBasis']): Promise<RenderContent>;
     render(frames: readonly FiniteDesignFrame[]): Promise<
         | Readonly<{ ok: true; observations: readonly FiniteRenderObservation[]; cleanupFailed?: true }>
@@ -74,7 +76,7 @@ function exactArtifactContent(snapshot: OpenedDesignSnapshot, requested: RenderT
     if (artifact.artifactId !== requested.ref.artifactId || artifact.revision.bodyVersion !== requested.revision.bodyVersion) {
         failure('stale_renderer', 'The exact Design Artifact revision is unavailable.');
     }
-    return { ...decodeDesignWorkContent(artifact, bytes), header: artifact.header };
+    return { ...decodeDesignWorkContent(artifact, bytes), provenance: artifact.provenance };
 }
 
 function resolveRenderFrame({ work, media, breakpoints, repoTokenModes }: RenderContent, requested: DesignRenderTarget) {
@@ -163,7 +165,7 @@ export async function runDesignRenderAction(localId: RenderActionId, input: Json
         content = await effects.openRepo(target.ref, target.repoSaveBasis);
     }
     const pages = 'pages' in parsed.data ? parsed.data.pages : undefined;
-    const { work, header } = content;
+    const { work, provenance } = content;
     if (parsed.data.source === 'artifact' && operation.kind === 'screenshot' && operation.draftScene) {
         const { frameId, frameRevision } = requested;
         const base = resolveDesignRenderScene(work, { frameId, frameRevision });
@@ -171,7 +173,7 @@ export async function runDesignRenderAction(localId: RenderActionId, input: Json
         content = { ...content, work: operation.draftScene };
     } else if (effects.readBreakpoints && (!work.viewports.some(viewport => viewport.id === requested.viewportId)
         || pages?.some(page => !work.viewports.some(viewport => viewport.id === page.viewportId)))) {
-        content = { ...content, breakpoints: await effects.readBreakpoints({ artifact: { header: header ?? {} }, work }) };
+        content = { ...content, breakpoints: await effects.readBreakpoints({ artifact: { provenance }, work }) };
     }
     effects.signal.throwIfAborted();
     let sceneTarget = requested;

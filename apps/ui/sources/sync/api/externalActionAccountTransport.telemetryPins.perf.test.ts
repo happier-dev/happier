@@ -116,7 +116,6 @@ describe('externalActionAccountTransport telemetry collector key-pin coalescing'
         const runtimeTargetLinks: DeploymentTargetLinkHeaderWithContentV1[] = [];
         const kind = DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1;
         try {
-            const { encryption } = await owner.resolveAccountEncryption();
             for (let index = 0; index < count; index += 1) {
                 const environmentId = `shared-env-${index}`;
                 const link = createDeploymentTargetLinkHeaderV1({ id: `link-${index}`, environmentId, contentArtifactId: `link-content-${index}` });
@@ -143,22 +142,14 @@ describe('externalActionAccountTransport telemetry collector key-pin coalescing'
                     });
                     continue;
                 }
-                if (!encryption) throw new Error('Expected the owner to have encryption');
                 const opened = await owner.readArtifactPublicLinkResource(link.contentArtifactId, undefined, { prepareRecipientKeys: false });
                 if (!opened?.dataKey) throw new Error('Expected the owner to open the sealed Link');
-                const privateKey = await encryption.decryptEncryptionKey(stored.provenanceDataEncryptionKey!, {
-                    dataKeyPurpose: 'artifact-provenance',
+                const content = await sealAccountRecipientDataKey({
+                    recipient: { kind: 'other' as const, recipient: guestRecipient.verified },
+                    purpose: resolveArtifactDataKeyPurposeV1(kind), dataKey: opened.dataKey, randomBytes: getRandomBytes,
                 });
-                if (!privateKey) throw new Error('Expected the owner to open the Link private metadata key');
-                const recipient = { kind: 'other' as const, recipient: guestRecipient.verified };
-                const [content, provenance] = await Promise.all([
-                    sealAccountRecipientDataKey({ recipient, purpose: resolveArtifactDataKeyPurposeV1(kind),
-                        dataKey: opened.dataKey, randomBytes: getRandomBytes }),
-                    sealAccountRecipientDataKey({ recipient, purpose: 'artifact-provenance', dataKey: privateKey, randomBytes: getRandomBytes }),
-                ]);
                 homes.answer(sharedHome, `/v1/artifacts/${link.contentArtifactId}`, { body: projectArtifactBoundaryReadRow({
                     ...stored, access: 'view', dataEncryptionKey: content.encryptedDataKey,
-                    provenanceDataEncryptionKey: provenance.encryptedDataKey,
                 }) });
             }
         } finally { owner.dispose(); }

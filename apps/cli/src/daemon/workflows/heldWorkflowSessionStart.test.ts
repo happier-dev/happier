@@ -127,7 +127,6 @@ import { createWorkflowRunRevisionHistoryV1 } from '@happier-dev/protocol/workfl
 import { WorkflowRunRecipientCensusResponseV1Schema } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
 import { ARTIFACT_UPLOAD_PATH_V1 } from '@happier-dev/transfers';
 import { ArtifactBlobReadResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
-import { readArtifactReturnedV1 } from '@happier-dev/protocol/artifacts/artifactReturnedV1';
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { createArtifactOwnerRecipientFixture, createKeepingArtifactHome, readCarrierMutation } from '@/api/artifacts/accountArtifactStore.testkit';
 import { openServedSessionDataEncryptionKey } from '@/api/client/openSessionDataEncryptionKey';
@@ -2074,7 +2073,7 @@ describe('prepareHeldWorkflowSessionStart', () => {
             const opened = await read('bob', secrets.guest);
             expect(opened?.bytes).toEqual(fileBytes);
             expect(opened?.artifact.provenance?.checks?.items).toEqual(checks);
-            expect(opened && readArtifactReturnedV1(opened.artifact.header)).toMatchObject({ by: { kind: 'workflow_run', id: runId, sessionId } });
+            expect(opened && opened.artifact.provenance?.returned).toMatchObject({ by: { kind: 'workflow_run', id: runId, sessionId } });
             expect(readSteps()).toContainEqual(expect.objectContaining({ kind: 'available', content: expect.objectContaining({
               execution: { kind: 'session', sessionId, localInputId: localId },
               result: expect.stringContaining(artifactId),

@@ -33,6 +33,7 @@ import { createArtifact, migrateArtifactAccountEncryptionInTx, matchArtifactAcco
 import { deleteArtifactDesignBuild } from './artifactDesignBuildDelete';
 import { readArtifactStoredSizesInTx } from './artifactStorageService';
 import { readArtifactAccountEncryptionMigrationInventoryInTx } from './artifactAccountEncryptionMigrationInventory';
+import { buildPlainArtifactRevisionFrameV1, encodeArtifactRevisionDetailsFrameV1 } from '@happier-dev/protocol/artifacts/artifactRevisionDetailsV1';
 
 describe('Artifact private-byte Account conversion (real SQLite and private storage)', () => {
     let harness: LightSqliteHarness;
@@ -79,7 +80,8 @@ describe('Artifact private-byte Account conversion (real SQLite and private stor
         const open = (bodyVersion: number) => listArtifactBodyRevisions({ actorAccountId: owner.id, artifactId, bodyVersion, includeAcceptance: true });
         const first = await accept(1);
         expect(first).toMatchObject({ ok: true });
-        expect(await updateArtifact({ ...artifact, expectedHeaderVersion: 1, body: { expectedVersion: 1, bytes: sourceHeadBody } }))
+        expect(await updateArtifact({ ...artifact, expectedHeaderVersion: 1, body: { expectedVersion: 1, bytes: sourceHeadBody },
+            }))
             .toMatchObject({ ok: true, body: { version: 2 } });
         expect(await open(2)).toMatchObject({ ok: true, revisions: [{ bodyVersion: 2, acceptance: null }] });
         const head = await accept(2);

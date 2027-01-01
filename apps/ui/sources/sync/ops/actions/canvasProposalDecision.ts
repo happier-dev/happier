@@ -2,7 +2,7 @@ import { executeCanvasEditDecisionV1 } from '@happier-dev/protocol/actions';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { CANVAS_EDIT_PROPOSAL_HTTP_PATHS_V1, type CanvasEditDecisionInputV1,
     type PrepareCanvasEditCandidateV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
-import { artifactSavedByFromActionContextV1, createArtifactBodyEnvelopeV1, type ArtifactBlobReferenceV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
+import { createArtifactBodyEnvelopeV1, type ArtifactBlobReferenceV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 
 import { randomUUID } from '@/platform/randomUUID';
@@ -51,9 +51,8 @@ export async function decideUiCanvasProposal(account: LazyActionAccountContext, 
             current();
             const candidate = prepare(proposal, { header: artifact.header, body: artifact.body, revision: artifact.revision }, bytes);
             const encryption = artifact.dataKey ? new ArtifactEncryption(artifact.dataKey) : null;
-            const savedBy = artifactSavedByFromActionContextV1(decisionContext);
             const encode = (body: string | ArtifactBlobReferenceV1) => {
-                const envelope = createArtifactBodyEnvelopeV1(body, artifact.owner, savedBy);
+                const envelope = createArtifactBodyEnvelopeV1(body);
                 return encryption ? encryption.encryptBody(envelope) : encodePlainArtifactStoredContent(envelope);
             };
             const canvas = { ref: { serverId: request.proposalRef.discussion.serverId, artifactId }, revision: request.expectedRevision };

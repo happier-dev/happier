@@ -4127,10 +4127,10 @@ describe('WorkflowEditorHostScreen composition', () => {
             definition: original.definition, metadata: { ...original.metadata, title: 'Saved by another person' } });
         boundary.artifact.updatedAt = 123_456;
         const savedBy = { kind: 'person' as const, accountId: 'other-saver' };
-        const { encodePlainArtifactStoredContent } = await import('@happier-dev/protocol/storage/artifactStoredContent');
-        Object.assign(boundary.artifact, { provenance: encodePlainArtifactStoredContent({
-            v: 1, artifactId: SAVED_TRIGGER_WORKFLOW_ID, bodyVersion: boundary.artifact.bodyVersion, provenance: { savedBy },
-        }), provenanceDataEncryptionKey: null });
+        const { buildPlainArtifactRevisionFrameV1, encodeArtifactRevisionDetailsFrameV1 } = await import('@happier-dev/protocol/artifacts/artifactRevisionDetailsV1');
+        Object.assign(boundary.artifact, { provenance: encodeArtifactRevisionDetailsFrameV1('plain', buildPlainArtifactRevisionFrameV1({
+            artifactId: SAVED_TRIGGER_WORKFLOW_ID, bodyVersion: boundary.artifact.bodyVersion!, provenance: { savedBy },
+        })), provenanceDataEncryptionKey: null });
         expect(await getWorkflowDefinition({ definitionId: SAVED_TRIGGER_WORKFLOW_ID })).toMatchObject({ savedBy, savedAt: 123_456 });
         await act(async () => publishHomeAccountChange(boundary.scope.serverId, [SAVED_TRIGGER_WORKFLOW_ID], { changeKinds: ['artifact'] }));
         await vi.waitFor(() => expect(readBodyProps()!.draftStore.get()!.name).toBe('Saved by another person'));

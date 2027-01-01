@@ -951,8 +951,7 @@ export function createUiDeploymentActionDeps(account: LazyActionAccountContext,
             if (!opened.ok) return failure(opened.error);
             if (!artifact.sealArtifactJsonBody) return failure('deployment_content_unavailable');
             sealedContent = {
-                body: await artifact.sealArtifactJsonBody(JSON.stringify(withDeploymentHostedEventsV1(opened.content, eventsPublicKey)),
-                    artifactSavedByFromActionContextV1({ ...context, runtimeAccountId: account.accountId })),
+                body: await artifact.sealArtifactJsonBody(JSON.stringify(withDeploymentHostedEventsV1(opened.content, eventsPublicKey))),
                 ...(eventsPublicKey ? { eventsPublicKeyHash: bytesToHex(sha256(utf8ToBytes(eventsPublicKey))) } : {}),
             };
         }

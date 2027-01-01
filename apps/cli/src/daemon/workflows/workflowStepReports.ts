@@ -215,8 +215,8 @@ export function createWorkflowFinalActionReportSettlement(params: PublicationAcc
         serverId: params.serverId, serverIdentityId: params.serverIdentityId, serverHttpBaseUrl: params.serverHttpBaseUrl,
       });
       return {
-        projectKey,
-        recordReturn: publication => actions.recordArtifactReturn(publication, { ...context, signal: publication.signal }),
+        recordReturn: publication => actions.recordArtifactReturn({ ...publication, ...(projectKey ? { projectKey } : {}) },
+          { ...context, signal: publication.signal }),
       };
     });
     return nested

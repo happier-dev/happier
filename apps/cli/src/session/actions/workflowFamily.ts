@@ -263,7 +263,7 @@ export function createCliWorkflowFamily(
         const sources = pressedAuthorization ? readPressedWorkflowMaterial(pressedAuthorization)?.sources : params.credentials?.heldWorkflowRun?.savedSources;
         const held = sources?.find(source => source.artifactId === artifactId);
         // That device checked who wrote them before it sealed them, and left out a name it couldn't vouch for.
-        if (held) return { ...held, authoredBy: 'account', ...(held.provenance ? { bodyWrittenBy: held.provenance.savedBy.accountId } : {}) };
+        if (held) return { ...held, authoredBy: 'account', ...(held.provenance?.savedBy ? { bodyWrittenBy: held.provenance.savedBy.accountId } : {}) };
         if (pressedAuthorization) throw Object.assign(new Error('source_unavailable'), { code: 'source_unavailable' });
         return await roleArtifactStore!.read(artifactId, {
           ...(options?.signal ? { signal: options.signal } : {}),

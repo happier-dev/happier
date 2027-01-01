@@ -215,14 +215,17 @@ async function fixture(mode: 'plain' | 'e2ee', document?: Readonly<{ header: Rec
         }
         if (stored && target.pathname === '/v1/artifacts/document/revisions/1/restore') {
             if (restoreQuota) return Response.json(restoreQuota, { status: 413 });
-            const input = JSON.parse(String(init?.body)) as { header: string; body: string; provenance?: string;
+            // The Home puts its own stored bytes of the chosen version back.
+            const body = revisions.find(entry => entry.bodyVersion === 1)?.body;
+            if (!body) return Response.json({ error: 'revision-not-found' }, { status: 404 });
+            const input = JSON.parse(String(init?.body)) as { header: string; provenance?: string;
                 provenanceDataEncryptionKey?: string; expectedHeaderVersion: number; expectedBodyVersion: number };
             if (input.expectedHeaderVersion !== stored.headerVersion || input.expectedBodyVersion !== stored.bodyVersion)
                 return Response.json({ success: false, error: 'version-mismatch', currentHeaderVersion: stored.headerVersion,
                     currentBodyVersion: stored.bodyVersion, currentHeader: stored.header, currentBody: stored.body });
             revisions.push({ bodyVersion: stored.bodyVersion!, body: stored.body!, createdAt: stored.updatedAt,
                 sizeBytes: decodeBase64(stored.body!).byteLength });
-            stored = { ...stored, header: input.header, body: input.body,
+            stored = { ...stored, header: input.header, body,
                 provenance: input.provenance ?? null,
                 provenanceDataEncryptionKey: input.provenanceDataEncryptionKey ?? stored.provenanceDataEncryptionKey,
                 headerVersion: stored.headerVersion + 1,

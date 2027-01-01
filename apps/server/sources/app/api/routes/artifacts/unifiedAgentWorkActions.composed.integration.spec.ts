@@ -29,7 +29,7 @@ import { freezePublishedDesignArtifactV1 } from '@happier-dev/plugins-design/pub
 import * as privacyKit from 'privacy-kit';
 import { WorkBoardV1Schema, buildWorkBoardItemKeyV1 } from '@happier-dev/protocol/boards/workBoardV1';
 import { WorkflowDefinitionArtifactBodyV1ReadSchema, WorkflowDefinitionArtifactHeaderV1Schema } from '@happier-dev/protocol/workflows';
-import { ArtifactPrivateRevisionMetadataV1Schema } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
+import { openPlainArtifactRevisionDetailsV1 } from '@happier-dev/protocol/artifacts/artifactRevisionDetailsV1';
 import { ArtifactActionIdV1Schema, ArtifactActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { StoredContentPublicShareReadResponseV1Schema } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
 import { UpdateContainerSchema } from '@happier-dev/protocol/updates';
@@ -361,9 +361,10 @@ describe('unified work Actions through CLI, HTTP, SQLite and Socket.IO', () => {
         const board = WorkBoardV1Schema.parse(JSON.parse(opened.body));
         expect(board).toMatchObject({ id: boardId, source: { picked: [ref] }, positionsByItemRef: { [key]: { x: 24, y: 48 } } });
         expect(await executor.execute('boards.list', {}, context)).toMatchObject({ ok: true, result: { boards: expect.arrayContaining([board]) } });
-        const metadata = wire.provenance && ArtifactPrivateRevisionMetadataV1Schema.parse(decodePlainArtifactStoredContent(wire.provenance));
-        expect(metadata).toMatchObject({ artifactId: boardId, bodyVersion: wire.bodyVersion,
-            provenance: { savedBy: { kind: 'person', accountId } } });
+        const metadata = openPlainArtifactRevisionDetailsV1({
+            artifactId: boardId, bodyVersion: wire.bodyVersion, provenance: wire.provenance,
+        });
+        expect(metadata).toMatchObject({ savedBy: { kind: 'person', accountId } });
         const before = await db.artifact.findUniqueOrThrow({ where: { id: boardId } });
         expect(await executor.execute('boards.apply', { intent: { kind: 'update', boardId,
             patch: { source: { unknown: { sections: ['future'] } } } } }, context)).toMatchObject({ ok: false, errorCode: 'invalid_parameters' });

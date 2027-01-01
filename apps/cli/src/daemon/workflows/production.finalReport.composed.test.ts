@@ -18,8 +18,8 @@ import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automatio
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
-import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { WorkflowActionOutputSchemasV1 } from '@happier-dev/protocol/workflows/actionsV1';
+import { openPlainArtifactRevisionDetailsV1 } from '@happier-dev/protocol/artifacts/artifactRevisionDetailsV1';
 import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows';
 import { composeWorkflowRunWorkerUpdateV1 } from '@happier-dev/protocol/workflows/composeWorkflowRunWorkerUpdateV1';
@@ -58,6 +58,7 @@ const scheduledCause = AutomationRunCauseSchema.parse({
   evidence: { scheduledFor },
 });
 const createDocument = { header: { title: 'The document' }, body: '# The document' };
+const acceptedProjectKey = 'c54c588d-9061-48e1-a26f-737b674ebb1b';
 const plainEncryption = { kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } } as const;
 const cryptoSecret = new Uint8Array(32).fill(17);
 
@@ -338,26 +339,24 @@ it.each(['person', 'guest', 'automation manual', 'automation scheduled', 'no pro
       isAcceptedAuthorizationCurrent: async () => true,
       resolveCurrentWorkspaceRefs: async () => scenario === 'no project' ? [] : [
         { id: 'checkout', serverId: 'other-home', machineId, rootPath: '/accepted', projectKey: 'foreign-project', createdAtMs: 1 },
-        { id: 'checkout', serverId, machineId, rootPath: '/accepted', projectKey: 'accepted-project', createdAtMs: 1 },
+        { id: 'checkout', serverId, machineId, rootPath: '/accepted', projectKey: acceptedProjectKey, createdAtMs: 1 },
       ],
       workspaceScm: { inspectLocation: async () => null, verifyRecordedWorkspace: async () => 'available' },
       })(claimed));
     let attempt = 0;
     const claim = () => ({ runId, attempt, expectedRevision: boundary.run().revision, acceptedEnvelope, accountCurrentness,
       ...(automationCause ? { automationId, automationCause, causeWorkDepth: 0 } : {}) });
-    const header = (id = artifactId) => decodePlainArtifactStoredContent(String(artifacts.rows.get(id)?.header));
-    const expectStoredChecks = () => {
-      const provenance = artifacts.rows.get(artifactId)?.provenance;
-      expect(provenance).toEqual(expect.any(String));
-      expect(decodePlainArtifactStoredContent(String(provenance))).toMatchObject({
-        artifactId, bodyVersion: 1, provenance: { checks: { items: checks } },
-      });
+    const details = (id = artifactId) => {
+      const row = artifacts.rows.get(id);
+      if (typeof row?.provenance !== 'string') return;
+      return openPlainArtifactRevisionDetailsV1({ artifactId: id, bodyVersion: Number(row.bodyVersion), provenance: row.provenance });
     };
+    const expectStoredChecks = () => expect(details()?.checks?.items).toEqual(checks);
     let firstReturn: ReturnType<typeof readArtifactReturnedV1> = null;
     if (restart) {
       await expect(coordinate(claim())).rejects.toBe(interrupted);
       expect(boundary.resultEnvelope()).toBeNull();
-      firstReturn = readArtifactReturnedV1(header());
+      firstReturn = readArtifactReturnedV1(details());
       expect(firstReturn, JSON.stringify(log.mock.calls)).toMatchObject({
         by: { kind: 'workflow_run', id: runId }, bodyVersion: nested ? 2 : 1,
       });
@@ -368,13 +367,13 @@ it.each(['person', 'guest', 'automation manual', 'automation scheduled', 'no pro
       await expect(coordinate({ ...claim(), signal: lease.signal })).rejects.toBe(leaseLost);
       expect(boundary.resultEnvelope()).toBeNull();
       expect(boundary.run().state).toBe('running');
-      expect(readArtifactReturnedV1(header())).toBeNull();
+      expect(readArtifactReturnedV1(details())).toBeNull();
     }
 
     if (retry) {
       expect(await coordinate(claim())).toMatchObject({ state: 'interrupted' });
       expect(boundary.resultEnvelope()).toBeNull();
-      expect(readArtifactReturnedV1(header())).toBeNull();
+      expect(readArtifactReturnedV1(details())).toBeNull();
       const failed = boundary.rows().find(row => row.index.lifecycle === 'failed');
       if (!failed) throw new Error('Missing failed report Action');
       const reader = createWorkflowAccountRunActionOwner({
@@ -418,12 +417,12 @@ it.each(['person', 'guest', 'automation manual', 'automation scheduled', 'no pro
     const id = [...artifacts.rows.keys()][0]!;
     if (nested) {
       const readReturned = async (id = artifactId) => {
-        if (!encrypted) return readArtifactReturnedV1(header(id));
+        if (!encrypted) return readArtifactReturnedV1(details(id));
         const store = createAccountArtifactStore({ credentials, serverIdentityId: serverId,
           getAccountEncryptionMode: async () => 'e2ee' });
         const artifact = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => store.read(id));
         if (!artifact) throw new Error(`Missing Artifact ${id}`);
-        return readArtifactReturnedV1(artifact.header);
+        return readArtifactReturnedV1(artifact.provenance);
       };
       const expectedText = `Finished\nThe document, version 2 (Artifact ${artifactId})`;
       expect(persisted.content.result).toEqual({ kind: 'text', value: expectedText });
@@ -455,51 +454,51 @@ it.each(['person', 'guest', 'automation manual', 'automation scheduled', 'no pro
       const reopened = await coordinate(claim());
       expect(reopened).toMatchObject({ state: 'succeeded', finalOutput: expectedValue, finalResult: persisted.content });
       expect(projectWorkflowFinalResultDeliverableTextV1(persisted.content)).toBe(invalidReport ? null : expectedText);
-      const returned = readArtifactReturnedV1(header());
+      const returned = readArtifactReturnedV1(details());
       if (refused || alreadySettled || invalidReport) {
         expect(returned).toBeFalsy();
         if (refused) expect(log).toHaveBeenCalledWith('[Artifacts] Could not record return', { code: 'artifact_owner_mismatch' });
       } else {
         expect(returned).toMatchObject({ by: { kind: 'workflow_run', id: runId }, bodyVersion: 1 });
-        expect(header()).toHaveProperty('projectKey', 'accepted-project');
+        expect(details()).toHaveProperty('projectKey', acceptedProjectKey);
         expect(returned?.forSessionId).toBeUndefined();
         if (restart) expect(returned).toEqual(firstReturn);
       }
     } else if (scenario === 'receipt' || scenario === 'json') {
       expect(JSON.stringify(persisted.content.result)).toBe(JSON.stringify({ kind: 'json', value: scenario === 'json' ? ordinary
         : { artifactId: id, revision: { headerVersion: 1, bodyVersion: 1 } } }));
-      expect(readArtifactReturnedV1(header(id))).toBeFalsy();
+      expect(readArtifactReturnedV1(details(id))).toBeFalsy();
     } else if (existing) {
       expect(log).toHaveBeenCalledWith('[Artifacts] Could not record return', {
         code: 'workflow_report_requester_account_mismatch',
       });
       expect(artifactId).toBe(existing.artifactId);
       expect(artifacts.rows.get(artifactId)).toEqual(existing.stored);
-      expect(readArtifactReturnedV1(header())).toBeNull();
+      expect(readArtifactReturnedV1(details())).toBeNull();
       expect(read.mock.calls.filter(([url]) => new URL(url).pathname.startsWith('/v1/artifacts'))).toEqual([]);
     } else if (scenario === 'foreign' || scenario === 'wrong sign-in') {
       expect(persisted.content.result).toEqual({ kind: 'text', value: `Finished\nThe document, version 1 (Artifact ${artifactId}): It couldn’t be added to the results.` });
-      expect(readArtifactReturnedV1(header())).toBeFalsy();
+      expect(readArtifactReturnedV1(details())).toBeFalsy();
       expect(log).toHaveBeenCalledWith('[Artifacts] Could not record return', {
         code: scenario === 'foreign' ? 'artifact_owner_mismatch' : 'requester_account_context_unavailable',
       });
     } else {
       expect(persisted.content.result, JSON.stringify(log.mock.calls)).toEqual({ kind: 'text', value: `Finished\nThe document, version 1 (Artifact ${artifactId})`
         + (scenario === 'workspace file' ? '\nreport.md: Not kept.' : '') });
-      expect(header()).toMatchObject({ returned: { by: { kind: 'workflow_run', id: runId }, bodyVersion: 1 } });
-      if (scenario === 'no project') expect(header()).not.toHaveProperty('projectKey');
-      else expect(header()).toHaveProperty('projectKey', 'accepted-project');
-      expect(readArtifactReturnedV1(header())?.by).toEqual({ kind: 'workflow_run', id: runId });
-      expect(readArtifactReturnedV1(header())?.forSessionId).toBeUndefined();
+      expect(details()).toMatchObject({ returned: { by: { kind: 'workflow_run', id: runId }, bodyVersion: 1 } });
+      expect(details()?.projectKey).toBe(scenario === 'no project' ? undefined : acceptedProjectKey);
+      expect(details()?.projectSourceId).toBeUndefined();
+      expect(readArtifactReturnedV1(details())?.by).toEqual({ kind: 'workflow_run', id: runId });
+      expect(readArtifactReturnedV1(details())?.forSessionId).toBeUndefined();
       expectStoredChecks();
       if (restart) {
-        expect(readArtifactReturnedV1(header())).toEqual(firstReturn);
+        expect(readArtifactReturnedV1(details())).toEqual(firstReturn);
         expect(artifacts.rows.get(artifactId)?.bodyVersion).toBe(1);
       }
     }
     const mutations = artifacts.writes.mock.calls.filter(([url]) => new URL(url).pathname.startsWith('/v1/artifacts') && new URL(url).pathname !== '/v1/artifacts/read');
     const expectedWrites = nested ? 5 : existing ? 0
-      : scenario === 'lost claim' || restart ? 3
+      : scenario === 'lost claim' ? 3
         : ['receipt', 'json', 'foreign', 'wrong sign-in'].includes(scenario) || refused || alreadySettled || invalidReport ? 1 : 2;
     expect(mutations).toHaveLength(expectedWrites);
     for (const [url, , config] of mutations) {

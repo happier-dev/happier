@@ -656,15 +656,15 @@ describe('captureLazyActionAccountContext encryption on demand', () => {
         const artifactId = '11111111-1111-4111-8111-111111111111';
         const provenanceDataKey = new Uint8Array(32).fill(55);
         const provenanceDataEncryptionKey = encodeBase64(await encryption.encryptEncryptionKey(provenanceDataKey, { suite: 'legacy', purpose: 'artifact-provenance' }));
-        const provenance = { savedBy: { kind: 'person' as const, accountId: 'account-a' } };
+        const provenance = { savedBy: { kind: 'person' as const, accountId: 'account-a' }, projectKey: 'move-project' };
         const retainedBody = await codec.encryptBody({ body: 'Retained content' });
         const retainedProvenance = await sealArtifactPrivateRevisionMetadata({ mode: 'e2ee', artifactId, bodyVersion: 1,
-            provenance, dataKey: provenanceDataKey });
+            provenance, dataKey: provenanceDataKey, contentDataKey: dataKey });
         const artifact = { id: artifactId, ownerAccountId: 'account-a', access: 'owner', encryptionMode: 'e2ee',
             dataEncryptionKey, publicAudience: 'none', header: await codec.encryptHeader({ title: 'Shared document', sealedFor: { artifactId, ownerAccountId: 'account-a' } }),
             body: await codec.encryptBody({ body: 'Current content' }), headerVersion: 1, bodyVersion: 2, seq: 1, createdAt: 1, updatedAt: 1,
             provenanceDataEncryptionKey, provenance: await sealArtifactPrivateRevisionMetadata({ mode: 'e2ee', artifactId,
-                bodyVersion: 2, provenance, dataKey: provenanceDataKey }) };
+                bodyVersion: 2, provenance, dataKey: provenanceDataKey, contentDataKey: dataKey }) };
         const signingSecret = new Uint8Array(32).fill(53);
         const signingPublic = ed25519.getPublicKey(signingSecret);
         const recipientSecret = new Uint8Array(32).fill(54);
@@ -729,7 +729,7 @@ describe('captureLazyActionAccountContext encryption on demand', () => {
                 expect(recipientProvenanceKey).toEqual(provenanceDataKey);
                 expect(await new ArtifactEncryption(recipientKey!).decryptBody(retainedBody)).toEqual({ body: 'Retained content' });
                 expect(await openArtifactPrivateRevisionMetadata({ mode: 'e2ee', artifactId, bodyVersion: 1,
-                    provenance: retainedProvenance, dataKey: recipientProvenanceKey })).toEqual(provenance);
+                    provenance: retainedProvenance, dataKey: recipientProvenanceKey, contentDataKey: recipientKey })).toEqual(provenance);
                 prepared++;
                 return Response.json({ appliedRecipientAccountIds: ['recipient'], skippedRecipientAccountIds: [] });
             }

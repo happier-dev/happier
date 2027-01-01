@@ -238,8 +238,7 @@ function ArtifactVersionView(props: React.ComponentProps<typeof ArtifactView> & 
 
 /** Marks work that came back: whose it is, and when. Null for any other Document. */
 function readReturnedMark(artifact: DecryptedArtifact) {
-    const header = artifact.rawHeader ?? artifact.header;
-    return header == null ? null : readArtifactReturnedV1(header);
+    return readArtifactReturnedV1(artifact.provenance);
 }
 
 /** A newer version exists than the one that is open. */

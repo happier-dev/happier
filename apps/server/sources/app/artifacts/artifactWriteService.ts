@@ -46,6 +46,7 @@ import {
 } from "@/app/encryption/accountContentKeyAdmission";
 import type { AccountEncryptionMigrateArtifactsDirective, AccountReleasedContentConversionRequestV1 } from '@happier-dev/protocol/account/encryptionMigrate';
 import { ARTIFACT_VIEW_ONLY_V1, ArtifactRecipientKeyEnvelopesV1Schema, canWriteArtifactRevisionProvenanceV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
+import { readArtifactRevisionDetailsFrameV1 } from '@happier-dev/protocol/artifacts/artifactRevisionDetailsV1';
 import { ArtifactBlobReferenceV1Schema } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG, ENCRYPTED_DATA_KEY_SELF_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag, readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
@@ -67,7 +68,8 @@ import {
     openArtifactStoredContentBytes,
     openArtifactProvenanceBytes,
     openArtifactStoredContentPair,
-    replacePlainArtifactVersionChecks,
+    prepareArtifactRevisionDetailsWrite,
+    stripPlainArtifactHeaderLocation,
     storePlainArtifactDbBytes,
 } from "./artifactStoredContent";
 import {
@@ -88,6 +90,7 @@ import {
     admitArtifactHintBatchInTx,
     artifactRecipientEnvelopesSelect,
     readAdmittedArtifactEditorHeadersInTx,
+    type ArtifactHeaderForCaller,
     type ArtifactAccess,
     resolveArtifactAccessInTx,
     resolveArtifactAudienceInTx,
@@ -482,7 +485,7 @@ export async function matchArtifactAccountEncryptionMigrationPostStateInTx(
             const openedProvenance = revision.provenance ? openArtifactProvenanceBytes({ accountId: params.accountId,
                 artifactId: row.id, bodyVersion: revision.bodyVersion, mode: params.toMode, dataEncryptionKey: row.dataEncryptionKey,
                 provenanceDataEncryptionKey: row.provenanceDataEncryptionKey, content: revision.provenance }) : null;
-            if ((revision.provenance && !openedProvenance) || !nullableArtifactBytesEqual(openedProvenance, privateDirectiveBytes(expected.provenance))) return { status: 'mismatch' };
+            if (!nullableArtifactBytesEqual(openedProvenance, privateDirectiveBytes(expected.provenance))) return { status: 'mismatch' };
         }
         const expectedHeader =
             new Uint8Array(Buffer.from(item.header, "base64"));
@@ -606,6 +609,7 @@ export async function migrateArtifactAccountEncryptionInTx(params: Readonly<{
         header: Uint8Array;
         body: Uint8Array;
         dataEncryptionKey: Uint8Array;
+        recipientKeyEnvelopes: readonly ArtifactRecipientKeyEnvelopeInputV1[];
         seq: number;
         provenance: Uint8Array | null;
         provenanceDataEncryptionKey: Uint8Array | null;
@@ -645,17 +649,21 @@ export async function migrateArtifactAccountEncryptionInTx(params: Readonly<{
         const sourceProvenance = row.provenance ? openArtifactProvenanceBytes({ accountId: params.accountId, artifactId: row.id,
             mode: params.fromMode, bodyVersion: row.bodyVersion, dataEncryptionKey: row.dataEncryptionKey,
             provenanceDataEncryptionKey: row.provenanceDataEncryptionKey, content: row.provenance }) : null;
-        if ((row.provenance && !sourceProvenance)
-            || !nullableArtifactBytesEqual(sourceProvenance, privateDirectiveBytes(item.expectedProvenance))
+        if (!nullableArtifactBytesEqual(sourceProvenance, privateDirectiveBytes(item.expectedProvenance))
             || !nullableArtifactBytesEqual(row.provenanceDataEncryptionKey, privateDirectiveBytes(item.expectedProvenanceDataEncryptionKey))) return { status: 'migration_incomplete' };
         if (!artifactStoredProvenanceMatchesAccountMode({ mode: params.fromMode, artifactId: row.id, bodyVersion: row.bodyVersion,
             provenance: sourceProvenance, provenanceDataEncryptionKey: row.provenanceDataEncryptionKey })) return { status: 'invalid_content' };
         const provenanceDataEncryptionKey = privateDirectiveBytes(item.provenanceDataEncryptionKey);
         const convertProvenance = (source: Uint8Array | null, target: string | null | undefined, bodyVersion: number) => {
             const provenance = privateDirectiveBytes(target);
-            if (Boolean(source) !== Boolean(provenance)
-                || !artifactProvenanceMatchesAccountMode({ mode: params.toMode, artifactId: row.id,
-                    bodyVersion, provenance, provenanceDataEncryptionKey, accountRecipientAdmitted: protectedE2ee })) return undefined;
+            const before = readArtifactRevisionDetailsFrameV1({ mode: params.fromMode, provenance: source });
+            const after = readArtifactRevisionDetailsFrameV1({ mode: params.toMode, provenance });
+            if (Boolean(before) !== Boolean(after)
+                || Boolean(before?.managers) !== Boolean(after?.managers) || before?.managers?.from !== after?.managers?.from
+                || Boolean(before?.readers) !== Boolean(after?.readers)) return undefined;
+            if (after === undefined) return null;
+            if (!artifactProvenanceMatchesAccountMode({ mode: params.toMode, artifactId: row.id,
+                bodyVersion, provenance, provenanceDataEncryptionKey, accountRecipientAdmitted: protectedE2ee })) return undefined;
             if (provenance == null || params.toMode === 'e2ee') return provenance;
             return storePlainArtifactDbBytes({ accountId: params.accountId, artifactId: row.id,
                 field: 'provenance', content: provenance }) ?? undefined;
@@ -728,6 +736,7 @@ export async function migrateArtifactAccountEncryptionInTx(params: Readonly<{
         const dataEncryptionKey = new Uint8Array(
             Buffer.from(item.dataEncryptionKey, "base64"),
         );
+        let recipientKeyEnvelopes = item.recipientKeyEnvelopes;
         if (protectedE2ee) {
             const ownerTag = readEncryptedDataKeyEnvelopeV1Tag(dataEncryptionKey);
             if (!targetRecipient || targetRecipient.recipientAccountId !== params.accountId
@@ -739,6 +748,7 @@ export async function migrateArtifactAccountEncryptionInTx(params: Readonly<{
             const classification = artifactClassificationFromRelations({ pluginUiArtifact: row.pluginUiArtifact,
                 packageAssetRelease: row.packageAssetRelease }, params.accountId);
             let recipients: Parameters<typeof validateResourceAccountEncryptionMigrationKeysInTx>[1]['recipients'] = [];
+            let managingRecipients: ReadonlySet<string> = new Set();
             if (classification.kind === 'ordinary') {
                 if (row.kind === DEPLOYMENT_VERSION_ARTIFACT_STORED_KIND_V1) {
                     const versionAudience = versionRecipients?.get(row.id);
@@ -748,15 +758,26 @@ export async function migrateArtifactAccountEncryptionInTx(params: Readonly<{
                     const census = await readArtifactRecipientCensusInTx(params.tx, { actorAccountId: params.accountId, artifactId: row.id });
                     if (!census.ok) return { status: 'migration_incomplete' };
                     recipients = census.value.recipients;
+                    managingRecipients = new Set(census.value.recipients.filter(recipient => recipient.canReadProvenance)
+                        .map(recipient => recipient.recipientAccountId));
                 }
             }
             if (!await validateResourceAccountEncryptionMigrationKeysInTx(params.tx, {
                 ownerAccountId: params.accountId, toMode: params.toMode, targetRecipient, recipients,
                 recipientKeyEnvelopes: [{ recipientAccountId: params.accountId, encryptedDataKey: item.dataEncryptionKey,
                     recipientContentPublicKeyFingerprint: targetRecipient.bindingFingerprint }, ...item.recipientKeyEnvelopes],
-            }) || (provenanceDataEncryptionKey !== null && item.recipientKeyEnvelopes.some(envelope => !envelope.encryptedProvenanceDataKey))) {
+            })) {
                 return { status: "migration_incomplete" };
             }
+            if (provenanceDataEncryptionKey && recipientKeyEnvelopes.some(envelope =>
+                managingRecipients.has(envelope.recipientAccountId) && !envelope.encryptedProvenanceDataKey)) {
+                return { status: "migration_incomplete" };
+            }
+            recipientKeyEnvelopes = recipientKeyEnvelopes.map(envelope => {
+                if (managingRecipients.has(envelope.recipientAccountId)) return envelope;
+                const { encryptedProvenanceDataKey: _private, ...content } = envelope;
+                return content;
+            });
         }
         if (!artifactStoredContentMatchesAccountMode({
             mode: params.toMode,
@@ -816,8 +837,7 @@ export async function migrateArtifactAccountEncryptionInTx(params: Readonly<{
             const sourceProvenance = revision.provenance ? openArtifactProvenanceBytes({ accountId: params.accountId,
                 artifactId: row.id, bodyVersion: revision.bodyVersion, mode: params.fromMode, dataEncryptionKey: row.dataEncryptionKey,
                 provenanceDataEncryptionKey: row.provenanceDataEncryptionKey, content: revision.provenance }) : null;
-            if ((revision.provenance && !sourceProvenance)
-                || !nullableArtifactBytesEqual(sourceProvenance, privateDirectiveBytes(target.expectedProvenance))) return { status: 'migration_incomplete' };
+            if (!nullableArtifactBytesEqual(sourceProvenance, privateDirectiveBytes(target.expectedProvenance))) return { status: 'migration_incomplete' };
             const storedProvenance = convertProvenance(sourceProvenance, target.provenance, revision.bodyVersion);
             if (storedProvenance === undefined) return { status: 'invalid_content' };
             if (!plainBodyMatchesBlob(body, revision.blobId)) return { status: 'invalid_content' };
@@ -834,6 +854,7 @@ export async function migrateArtifactAccountEncryptionInTx(params: Readonly<{
             body: storedBody,
             dataEncryptionKey,
             seq: row.seq,
+            recipientKeyEnvelopes,
             provenance: storedProvenance, provenanceDataEncryptionKey,
             currentProvenanceBytes: row.provenance?.byteLength ?? 0,
             currentHeaderBytes: row.header.byteLength,
@@ -994,7 +1015,7 @@ export async function migrateArtifactAccountEncryptionInTx(params: Readonly<{
                 throw new ArtifactAccountEncryptionMigrationConflictError();
             }
             const committed = await applyArtifactRecipientKeyEnvelopesInTx(params.tx, {
-                artifactId: item.artifactId, recipientKeyEnvelopes: item.recipientKeyEnvelopes,
+                artifactId: item.artifactId, recipientKeyEnvelopes: replacement.recipientKeyEnvelopes,
             }, facts ? { ...facts, encryptionMode: 'e2ee' } : undefined,
             versionAudience && new Set(versionAudience.map(recipient => recipient.recipientAccountId)));
             if (protectedE2ee && committed.appliedRecipientAccountIds.length !== item.recipientKeyEnvelopes.length) {
@@ -1400,7 +1421,7 @@ export async function createArtifactTx(tx: Tx, params: CreateArtifactTxParams): 
     const requiresRecipient = mode === 'e2ee' && !params.homeSealedArtifact;
     const creatorFingerprint = params.expectedOwnerContentPublicKeyFingerprint;
     const creatorProvenanceKey = params.provenanceDataEncryptionKey;
-    if (teamOwned && requiresRecipient && (!creatorFingerprint || !creatorProvenanceKey
+    if (teamOwned && requiresRecipient && (!creatorFingerprint
         || readEncryptedDataKeyEnvelopeV1Tag(params.dataEncryptionKey) !== ENCRYPTED_DATA_KEY_OTHER_TAG)) {
         return { ok: false, error: 'invalid-params' };
     }
@@ -1437,22 +1458,29 @@ export async function createArtifactTx(tx: Tx, params: CreateArtifactTxParams): 
     const decodedKind = decodeArtifactKindV1(kind.kind);
     const isReview = decodedKind.kindHint === REVIEW_ARTIFACT_KIND_V1;
     if (isReview !== (params.reviewMetadata !== undefined) || (params.reviewMetadata && !('startedAt' in params.reviewMetadata))) return { ok: false, error: 'invalid-params' };
-    if (!teamOwned && params.provenanceDataEncryptionKey && !params.provenance) return { ok: false, error: 'invalid-params' };
-    if (!artifactProvenanceMatchesAccountMode({ mode,
-        artifactId: params.artifactId, bodyVersion: 1, provenance: params.provenance, actorAccountId: params.actorUserId,
-        provenanceDataEncryptionKey: params.provenanceDataEncryptionKey, accountRecipientAdmitted })) return { ok: false, error: "invalid-params" };
-    const storedProvenance = params.provenance == null ? null : plain
-        ? storePlainArtifactDbBytes({ owner, artifactId: params.artifactId, field: "provenance", content: params.provenance })
-        : params.provenance;
-    if (params.provenance && !storedProvenance) return { ok: false, error: "invalid-params" };
+    const preparedDetails = params.provenance ? prepareArtifactRevisionDetailsWrite({
+        owner, mode, artifactId: params.artifactId, bodyVersion: 1, dataEncryptionKey: params.dataEncryptionKey,
+        actorAccountId: params.actorUserId, sameVersion: false, mayWriteManagers: true,
+        submitted: params.provenance, stored: null,
+    }) : { ok: true as const, provenance: null };
+    if (!preparedDetails.ok) return preparedDetails;
+    const provenance = preparedDetails.provenance;
+    if ((creatorProvenanceKey && !provenance) || !artifactProvenanceMatchesAccountMode({ mode,
+        artifactId: params.artifactId, bodyVersion: 1, provenance,
+        provenanceDataEncryptionKey: creatorProvenanceKey, accountRecipientAdmitted })) return { ok: false, error: "invalid-params" };
+    const storedProvenance = provenance === null ? null : plain
+        ? storePlainArtifactDbBytes({ owner, artifactId: params.artifactId, field: "provenance", content: provenance })
+        : provenance;
+    if (provenance && !storedProvenance) return { ok: false, error: "invalid-params" };
+    const header = plain ? stripPlainArtifactHeaderLocation(params.header) : params.header;
     const storedHeader = plain
         ? storePlainArtifactDbBytes({
             owner,
             artifactId: params.artifactId,
             field: "header",
-            content: params.header,
+            content: header,
         })
-        : params.header;
+        : header;
     const storedBody = plain
         ? storePlainArtifactDbBytes({
             owner,
@@ -1513,18 +1541,18 @@ export async function createArtifactTx(tx: Tx, params: CreateArtifactTxParams): 
         throw error;
     });
 
-    if (teamOwned && mode === 'e2ee' && creatorProvenanceKey && creatorFingerprint) {
+    if (teamOwned && mode === 'e2ee' && creatorFingerprint) {
         await tx.artifactKeyEnvelope.create({ data: {
             artifactId: created.id, recipientAccountId: params.actorUserId,
             encryptedDataKey: Buffer.from(params.dataEncryptionKey),
-            encryptedProvenanceDataKey: Buffer.from(creatorProvenanceKey),
+            ...(creatorProvenanceKey ? { encryptedProvenanceDataKey: Buffer.from(creatorProvenanceKey) } : {}),
             recipientContentPublicKeyFingerprint: creatorFingerprint,
         } });
     }
 
     if (owner.kind === 'team' && params.recipientKeyEnvelopes?.length) {
         await applyInitialTeamArtifactRecipientEnvelopesInTx(tx, { artifactId: created.id, teamId: owner.teamId,
-            actorAccountId: params.actorUserId, recipientKeyEnvelopes: params.recipientKeyEnvelopes });
+            actorAccountId: params.actorUserId, hasManagerKey: !!creatorProvenanceKey, recipientKeyEnvelopes: params.recipientKeyEnvelopes });
     }
 
     if (params.reviewMetadata) await writeReviewRoundState(tx, { isCreate: true, reviewId: params.artifactId, metadata: params.reviewMetadata,
@@ -1576,10 +1604,10 @@ export async function createArtifactTx(tx: Tx, params: CreateArtifactTxParams): 
             sharedTeamIds: teamFacts ? resolveResourceGrantTeamIdsFromFacts(
                 artifactGrantFacts({ ...teamFacts, sourceReaderAccounts: [] }), params.actorUserId) : [],
             publicAudience: 'none',
-            header: params.header,
+            header,
             body: params.body,
             dataEncryptionKey: params.dataEncryptionKey,
-            provenance: params.provenance ?? null,
+            provenance,
             provenanceDataEncryptionKey: params.provenanceDataEncryptionKey ?? null,
             bodyWrittenBy: projectArtifactBodyWriter(created, params.actorUserId).bodyWrittenBy,
         },
@@ -1632,7 +1660,7 @@ type ArtifactReviewWorkflowLink = Omit<Parameters<typeof linkReviewWorkflowRunIn
 function admitsProvenanceWrite(params: Readonly<{ body?: unknown; header?: unknown; expectedRevision?: unknown;
     provenance?: Uint8Array; provenanceDataEncryptionKey?: Uint8Array }>): boolean {
     if (params.body || (params.provenance === undefined && params.provenanceDataEncryptionKey === undefined)) return true;
-    return Boolean(params.header && params.expectedRevision) && params.provenanceDataEncryptionKey === undefined;
+    return Boolean(params.header && params.expectedRevision);
 }
 
 export async function updateArtifact(params: {
@@ -1808,7 +1836,7 @@ type ArtifactHintBatchCapture = Readonly<{
     access: ReadonlyMap<string, ArtifactAccess | null>;
     revisions: ReadonlyMap<string, ArtifactUpdateRevision>;
     currentness: ReadonlyMap<string, ArtifactEncryptionCurrentness>;
-    editorHeaders: ReadonlyMap<string, Uint8Array>;
+    editorHeaders: Awaited<ReturnType<typeof readAdmittedArtifactEditorHeadersInTx>>;
     env: NodeJS.ProcessEnv;
     writeOneAtATime: boolean;
     admitted: AdmittedArtifactHint[];
@@ -2089,7 +2117,7 @@ async function updateArtifactInTx(tx: Tx, params: ArtifactUpdateParams, batch?: 
     }
     if (mode === null) return { ok: false, error: 'artifact_content_unavailable' };
 
-    let admittedHeader: Uint8Array | undefined;
+    let admittedHeader: ArtifactHeaderForCaller | undefined;
     let admittedBody: Uint8Array | undefined;
     if (isEditor && (owner.kind === 'account' || mode === 'e2ee')) {
         const error = owner.kind === 'team' ? 'artifact_content_unavailable' : 'not-found';
@@ -2115,7 +2143,7 @@ async function updateArtifactInTx(tx: Tx, params: ArtifactUpdateParams, batch?: 
     if (decisionFailure) return { ok: false, error: decisionFailure };
     if (!admitsProvenanceWrite(params)) return { ok: false, error: "invalid-params" };
 
-    const openedCurrent = admittedHeader ? { header: admittedHeader, body: admittedBody } : openArtifactWriteRevision({
+    const openedCurrent = admittedHeader ? { header: admittedHeader.header, body: admittedBody } : openArtifactWriteRevision({
         owner,
         artifactId: current.id,
         mode,
@@ -2232,32 +2260,38 @@ async function updateArtifactInTx(tx: Tx, params: ArtifactUpdateParams, batch?: 
     if (params.body && current.currentBlobId && params.blob === undefined && params.restoredBlobId === undefined) {
         return { ok: false, error: "artifact_binary_content_requires_explicit_update" };
     }
-    if ((params.provenance !== undefined || params.provenanceDataEncryptionKey !== undefined)
-        && !canWriteArtifactRevisionProvenanceV1({ owner, mode, canManageGrants: access.canManageGrants })) {
-        return { ok: false, error: 'artifact_access_forbidden' };
+    const mayWriteManagers = canWriteArtifactRevisionProvenanceV1({ owner, canManageGrants: access.canManageGrants });
+    // A promoted editor can write the reader facts before a manager prepares their details key.
+    const hasCurrentManagerKey = mode === 'plain' || (owner.kind === 'account' && access.level === 'owner')
+        || Boolean(admittedHeader?.provenanceDataEncryptionKey);
+    const writeManagers = mayWriteManagers && (hasCurrentManagerKey || current.provenanceDataEncryptionKey === null);
+    const submittedManagerKey = writeManagers ? params.provenanceDataEncryptionKey : undefined;
+    const provenanceDataEncryptionKey = submittedManagerKey ?? current.provenanceDataEncryptionKey;
+    if (submittedManagerKey && (!params.provenance || (current.provenanceDataEncryptionKey
+        && !artifactBytesEqual(submittedManagerKey, current.provenanceDataEncryptionKey)))) {
+        return { ok: false, error: 'invalid-params' };
     }
-    const provenanceDataEncryptionKey = params.provenanceDataEncryptionKey ?? current.provenanceDataEncryptionKey;
-    if (params.provenanceDataEncryptionKey && !params.provenance) return { ok: false, error: 'invalid-params' };
-    if (params.provenanceDataEncryptionKey && current.provenanceDataEncryptionKey
-        && !artifactBytesEqual(params.provenanceDataEncryptionKey, current.provenanceDataEncryptionKey)) return { ok: false, error: "invalid-params" };
-    const initializesProtectedProvenance = mode === 'e2ee'
-        && !current.provenanceDataEncryptionKey && params.provenanceDataEncryptionKey !== undefined;
-    if (initializesProtectedProvenance && params.provenanceDataEncryptionKey && (!ownerAccountId
-        || !await admitArtifactOwnerRecipientInTx(tx, {
-            ownerAccountId, expectedOwnerContentPublicKeyFingerprint: params.expectedOwnerContentPublicKeyFingerprint,
-            provenanceDataEncryptionKey: params.provenanceDataEncryptionKey,
-        }))) return { ok: false, error: 'invalid-params' };
-    let provenance = params.provenance ?? null;
-    if (mode === 'plain' && !params.body && provenance) {
-        const updated = replacePlainArtifactVersionChecks(owner, current, provenance, params.actorUserId);
-        if (!updated.ok) return updated;
-        provenance = updated.provenance;
-    } else if (!artifactProvenanceMatchesAccountMode({ mode,
-        artifactId: current.id, bodyVersion: params.body ? params.body.expectedVersion + 1 : current.bodyVersion,
+    const initializesProtectedProvenance = mode === 'e2ee' && !current.provenanceDataEncryptionKey && submittedManagerKey !== undefined;
+    if (initializesProtectedProvenance) {
+        const firstRecipient = owner.kind === 'team' && admittedHeader ? params.actorUserId : ownerAccountId;
+        if (!firstRecipient || !await admitArtifactOwnerRecipientInTx(tx, {
+            ownerAccountId: firstRecipient,
+            expectedOwnerContentPublicKeyFingerprint: params.expectedOwnerContentPublicKeyFingerprint,
+            provenanceDataEncryptionKey: submittedManagerKey,
+        })) return { ok: false, error: 'invalid-params' };
+    }
+    const detailVersion = params.body ? params.body.expectedVersion + 1 : current.bodyVersion;
+    const preparedDetails = params.provenance || params.body ? prepareArtifactRevisionDetailsWrite({
+        owner, mode, artifactId: current.id, bodyVersion: detailVersion, dataEncryptionKey: current.dataEncryptionKey,
+        actorAccountId: params.actorUserId, sameVersion: params.body === undefined, mayWriteManagers: writeManagers,
+        submitted: params.provenance, stored: current.provenance,
+    }) : { ok: true as const, provenance: null };
+    if (!preparedDetails.ok) return preparedDetails;
+    const provenance = preparedDetails.provenance;
+    if (!artifactProvenanceMatchesAccountMode({ mode, artifactId: current.id, bodyVersion: detailVersion,
         provenance, provenanceDataEncryptionKey,
-        ...(params.body ? { actorAccountId: params.actorUserId } : {}),
         accountRecipientAdmitted: initializesProtectedProvenance || current.provenanceDataEncryptionKey !== null,
-    })) return { ok: false, error: "invalid-params" };
+    })) return { ok: false, error: 'invalid-params' };
 
     if (params.reviewWorkflowLink) {
         if (currentKind !== REVIEW_ARTIFACT_KIND_V1 || (publication.requiredStoredKind !== undefined
@@ -2296,18 +2330,19 @@ async function updateArtifactInTx(tx: Tx, params: ArtifactUpdateParams, batch?: 
     let bodyUpdate: { bytes: Uint8Array; version: number } | undefined;
 
     if (params.header) {
-        const storedHeader = isPlainArtifactDataKeyBytes(current.dataEncryptionKey)
+        const header = mode === 'plain' ? stripPlainArtifactHeaderLocation(params.header.bytes) : params.header.bytes;
+        const storedHeader = mode === 'plain'
             ? storePlainArtifactDbBytes({
                 owner,
                 artifactId: current.id,
                 field: "header",
-                content: params.header.bytes,
+                content: header,
             })
-            : params.header.bytes;
+            : header;
         if (!storedHeader) return { ok: false, error: "internal" };
         updateData.header = Buffer.from(storedHeader);
         updateData.headerVersion = params.header.expectedVersion + 1;
-        headerUpdate = { bytes: params.header.bytes, version: params.header.expectedVersion + 1 };
+        headerUpdate = { bytes: header, version: params.header.expectedVersion + 1 };
     }
     if (params.body || params.provenance) {
         const storedProvenance = provenance == null ? null : mode === "plain"
@@ -2316,8 +2351,8 @@ async function updateArtifactInTx(tx: Tx, params: ArtifactUpdateParams, batch?: 
         if (provenance && !storedProvenance) return { ok: false, error: "invalid-params" };
         updateData.provenance = storedProvenance ? Buffer.from(storedProvenance) : null;
     }
+    if (submittedManagerKey) updateData.provenanceDataEncryptionKey = Buffer.from(submittedManagerKey);
     if (params.body) {
-        if (params.provenanceDataEncryptionKey) updateData.provenanceDataEncryptionKey = Buffer.from(params.provenanceDataEncryptionKey);
         if (params.restoredBlobId === undefined && !await admitArtifactBlobWriteInTx(tx, {
             artifactId: current.id, mode, body: params.body.bytes,
             blob: params.blob ?? undefined, prepared: params.preparedBlob, currentBlobId: current.currentBlobId,
@@ -2441,6 +2476,14 @@ async function updateArtifactInTx(tx: Tx, params: ArtifactUpdateParams, batch?: 
                 ...(openedFresh.body === undefined ? {} : { body: openedFresh.body }),
             },
         };
+    }
+
+    if (initializesProtectedProvenance && owner.kind === 'team') {
+        // A Team has no Account owner. The first wrap also belongs to this admitted recipient.
+        await tx.artifactKeyEnvelope.update({
+            where: { artifactId_recipientAccountId: { artifactId: current.id, recipientAccountId: params.actorUserId } },
+            data: { encryptedProvenanceDataKey: Buffer.from(submittedManagerKey) },
+        });
     }
 
     let approvalProfileConnectionsNeedUpdate: boolean | undefined;

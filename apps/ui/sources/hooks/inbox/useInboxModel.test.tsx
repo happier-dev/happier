@@ -2314,7 +2314,7 @@ describe('useInboxModel work groups (ORC R-10)', () => {
             const title = `Project result ${index}`;
             return { id, title, sourceServerId: serverId, isDecrypted: true, headerVersion: 1, bodyVersion: 1,
                 seq: index + 1, createdAt: 1, updatedAt: count - index,
-                rawHeader: { kind: 'markdown', title, projectKey: 'anchor',
+                rawHeader: { kind: 'markdown', title }, provenance: { projectKey: 'anchor',
                     returned: { v: 1, at: count - index, by: { kind: 'workflow_run', id: `project-result-${index}` } } } };
         });
         seedArtifacts(Object.fromEntries(returns.map(result => [result.id, result])));
@@ -2331,7 +2331,7 @@ describe('useInboxModel work groups (ORC R-10)', () => {
             if (count > shown) {
                 const hidden = returns.at(-1)!;
                 await act(async () => storage.getState().updateArtifact({
-                    ...hidden, headerVersion: 2, rawHeader: { ...hidden.rawHeader,
+                    ...hidden, headerVersion: 2, provenance: { ...hidden.provenance,
                         returned: { v: 1, at: 1, by: { kind: 'workflow_run', id: 'replaced-hidden-result' } } },
                 }));
                 await flushHookEffects();

@@ -18,18 +18,16 @@ export const ArtifactSavedByV1Schema = lazyZodSchema(() => z.discriminatedUnion(
 ]));
 export type ArtifactSavedByV1 = z.infer<typeof ArtifactSavedByV1Schema>;
 
-/** A document editor's display claim, with no private revision details. */
-export const ArtifactBodySavedByV1Schema = lazyZodSchema(() => z.strictObject({
+/** Attribution visible without private Session identifiers. */
+export const ArtifactReaderSavedByV1Schema = lazyZodSchema(() => z.strictObject({
   kind: z.enum(['person', 'agent']),
   accountId,
 }));
-export type ArtifactBodySavedByV1 = z.infer<typeof ArtifactBodySavedByV1Schema>;
 
 export function readArtifactRevisionDisplayAuthorV1(revision: Readonly<{
   provenance?: ArtifactRevisionProvenanceV1;
-  bodySavedBy?: ArtifactBodySavedByV1;
 }>): ArtifactSavedByV1 | undefined {
-  return revision.provenance?.savedBy ?? revision.bodySavedBy;
+  return revision.provenance?.savedBy;
 }
 
 export const ArtifactHistoryWriterV1Schema = lazyZodSchema(() => z.strictObject({
@@ -52,7 +50,7 @@ export function readArtifactHistoryAuthorV1(
   return writer.displayName === null ? { kind: 'you' } as const : { kind: 'member', name: writer.displayName } as const;
 }
 
-/** What a reader knows about who wrote the content it opened, besides the note inside it. */
+/** What a reader knows about who wrote the content it opened, besides its version details. */
 export type ArtifactAuthorFactsV1 = Readonly<{
   /** The reading Account's own mode, never the item's: anybody can hand an encrypted Account an unencrypted item. */
   readerAccountMode?: 'plain' | 'e2ee' | 'unknown';
@@ -63,7 +61,7 @@ export type ArtifactAuthorFactsV1 = Readonly<{
 }>;
 
 /**
- * Who saved this version. The note in it is only its writer's word, and an editor can write any name there.
+ * Who saved this version. In an encrypted document its details are the writer's word, and an editor can write any name there.
  * So it names the reading Account only when the Home saw that Account write this body and, unless that Account
  * is a plain one, the content opened with its own key. An unknown mode counts as encrypted.
  * Another person's name gives the reader nothing and is kept.

@@ -125,7 +125,7 @@ describe('a requester\'s encrypted Ask decided on another person\'s Machine', ()
     expect(home.rows.get(artifactId)).toMatchObject({ provenanceDataEncryptionKey: authorNote.provenanceDataEncryptionKey });
   });
 
-  it('refuses an author note its own Account key cannot open and runs nothing', async () => {
+  it('runs once what was approved when the version details are damaged: the shown revision and body decide', async () => {
     const dataKey = new Uint8Array(randomBytes(32));
     const home = serveEncryptedAsk(dataKey, openAsk(), { provenance: 'damaged-note', provenanceDataEncryptionKey: 'damaged-note-key' });
     const { decide, effects } = decideOn({ dataKey, dataEncryptionKey: wrappedKey,
@@ -134,9 +134,13 @@ describe('a requester\'s encrypted Ask decided on another person\'s Machine', ()
 
     const decided = await decide();
 
-    expect(decided).toMatchObject({ ok: false });
-    expect(effects).toEqual([]);
-    expect(home.writes).not.toHaveBeenCalled();
+    expect(decided, JSON.stringify(decided)).toMatchObject({ ok: true });
+    expect(effects).toEqual([{ operation: 'rotate', idempotencyKey: 'rotate-1' }]);
+    expect(home.readStored()).toMatchObject({ status: 'executed' });
+
+    await decide();
+    expect(effects).toHaveLength(1);
+    expect(home.readStored()).toMatchObject({ status: 'executed' });
   });
 
   it.each([

@@ -153,6 +153,7 @@ import { deploymentDomainProviderObservationProofPayloadV1 } from '@happier-dev/
 import { sealEncryptedDataKeyEnvelopeV1, openEncryptedDataKeyEnvelopeV1, sealSessionDataKeyBundleV0,
     openSessionDataKeyBundleV0, decodePlainArtifactStoredContent } from '@happier-dev/protocol';
 import { ArtifactHeaderMetadataV1Schema } from '@happier-dev/protocol/artifacts/artifactActionsV1';
+import { encodeArtifactRevisionDetailsFrameV1 } from '@happier-dev/protocol/artifacts/artifactRevisionDetailsV1';
 import { ArtifactBodyEnvelopeV1Schema } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { computeMachineOwnerEnvelopeFingerprintV1 } from '@happier-dev/protocol/machines/machineOwnerEnvelopeFingerprintV1';
@@ -6802,6 +6803,7 @@ describe('deployment children retain their controller Action authority', () => {
                     header: prior.header, body: prior.body, dataEncryptionKey: privacyKit.decodeBase64(content.encryptedDataKey),
                     expectedOwnerContentPublicKeyFingerprint: content.recipientContentPublicKeyFingerprint,
                     provenanceDataEncryptionKey: privacyKit.decodeBase64(provenance.encryptedDataKey),
+                    provenance: privacyKit.decodeBase64(encodeArtifactRevisionDetailsFrameV1('e2ee', { managers: { t: 'encrypted', c: Buffer.alloc(64).toString('base64') } })),
                     recipientKeyEnvelopes: [await sealFixtureRecipient(member.id, 'artifact', dataKey)] });
                 if (!created.ok) throw new Error(created.error);
                 await db.deploymentTargetLink.update({ where: { id: f.link.id }, data: { contentArtifactId: created.artifact.id } });

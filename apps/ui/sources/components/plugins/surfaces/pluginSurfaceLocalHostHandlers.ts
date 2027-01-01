@@ -262,7 +262,8 @@ export function createPluginSurfaceLocalHostHandlers(
                 const { showDocumentShareSheet } = await import('@/components/sharing/documents/showDocumentShareSheet');
                 const retired = preflight(input, options, 'plugin_surface_resource_open_cancelled');
                 if (retired) return retired;
-                const { kind, title, projectKey, reviewQuestion } = artifact.data.header;
+                const { kind, title, reviewQuestion } = artifact.data.header;
+                const projectKey = artifact.data.provenance?.projectKey;
                 const photoCount = 'photoCount' in resource ? resource.photoCount : undefined;
                 showDocumentShareSheet({
                     artifactId, scope, kind: typeof kind === 'string' ? kind : null,
@@ -273,7 +274,7 @@ export function createPluginSurfaceLocalHostHandlers(
                         photoCount, ...(typeof reviewQuestion === 'string' ? { reviewQuestion } : {}),
                     } } : {}),
                     ...(projectSourceId ? { projectSourceId } : {}),
-                    ...(artifact.data.access === 'owner' && typeof projectKey === 'string' ? { projectKey } : {}),
+                    ...(artifact.data.access === 'owner' && projectKey ? { projectKey } : {}),
                     ...(anchor ? { anchor } : {}),
                 });
                 return null;

@@ -93,7 +93,7 @@ it('imports independent REST frames and their shared style into one private Work
         const { designSystem } = result as { designSystem: unknown };
         expect(DesignSystemV1Schema.parse(designSystem)).toMatchObject({ tokenModes: [{ tokens: { '--sc-brand-primary': '#ff0000' } }],
             provenance: [{ source: 'figma', revision: '42' }], assets: [] });
-        expect(fixture.writes).toEqual([{ header: { kind: 'design_work.v1', title: 'Checkout', projectKey: 'checkout' }, body: expect.any(String) }]);
+        expect(fixture.writes).toEqual([{ header: { kind: 'design_work.v1', title: 'Checkout' }, filing: { projectKey: 'checkout' }, body: expect.any(String) }]);
         const saved = fixture.writes[0] as { body: string };
         const work = DesignWorkV1Schema.parse(JSON.parse(saved.body));
         expect(work.assets).toEqual([]);

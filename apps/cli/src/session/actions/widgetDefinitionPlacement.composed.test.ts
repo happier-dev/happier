@@ -1,3 +1,4 @@
+import { openPlainArtifactRevisionDetailsV1 } from '@happier-dev/protocol/artifacts/artifactRevisionDetailsV1';
 import fastify from 'fastify';
 import { expect, it, vi } from 'vitest';
 import { createActionExecutor, decodePlainArtifactStoredContent, projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol';
@@ -84,10 +85,8 @@ it.each(['declarative', 'html'] as const)('adds a just-created %s definition to 
         expect(await executor.execute('widgets.item.rename', { ref: foreignRef, displayName: 'Unadmitted edit' }, sessionCaller))
             .toMatchObject({ ok: false, errorCode: 'account_target_mismatch' });
         expect(artifacts.read(boardId)?.bodyVersion).toBe(revision.bodyVersion);
-        expect(revision.provenance && decodePlainArtifactStoredContent(revision.provenance)).toEqual({
-            v: 1, artifactId: boardId, bodyVersion: revision.bodyVersion,
-            provenance: { savedBy: { kind: 'agent', accountId: account.accountId, sessionId: 'requesting-session' } },
-        });
+        expect(openPlainArtifactRevisionDetailsV1({ artifactId: boardId, bodyVersion: revision.bodyVersion!, provenance: revision.provenance }))
+            .toEqual({ savedBy: { kind: 'agent', accountId: account.accountId, sessionId: 'requesting-session' } });
     } finally { restore(); vi.restoreAllMocks(); await app.close(); }
 });
 

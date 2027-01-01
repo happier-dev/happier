@@ -89,13 +89,9 @@ describe('background artifact decryption', () => {
         const encryption = await Encryption.create(new Uint8Array(32).fill(36));
         const key = new Uint8Array(32).fill(37);
         const id = '11111111-1111-4111-8111-111111111111';
-        const codec = new ArtifactEncryption(key);
         const artifact: Artifact = { id, ownerAccountId: 'owner', access: 'owner', encryptionMode: 'e2ee',
-            header: await codec.encryptHeader({ title: 'Corrupt attribution' }),
+            header: await new ArtifactEncryption(new Uint8Array(32).fill(38)).encryptHeader({ title: 'Sealed for another document' }),
             dataEncryptionKey: encodeBase64(await encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'artifact' })),
-            provenanceDataEncryptionKey: encodeBase64(await encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'artifact' })),
-            provenance: await sealArtifactPrivateRevisionMetadata({ mode: 'e2ee', artifactId: id, bodyVersion: 1, dataKey: key,
-                provenance: { savedBy: { kind: 'person', accountId: 'owner' } } }),
             headerVersion: 1, bodyVersion: 2, seq: 1, createdAt: 1, updatedAt: 1 };
         const rawError = vi.spyOn(console, 'error').mockImplementation(() => {});
         await expect(decryptArtifactWithBody({ artifact, encryption, artifactDataKeys: new Map() }))
@@ -121,7 +117,7 @@ describe('background artifact decryption', () => {
                 dataEncryptionKey: encodeBase64(await encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'artifact' })),
                 provenanceDataEncryptionKey: encodeBase64(await encryption.encryptEncryptionKey(privateKey, { suite: 'legacy', purpose: 'artifact' })),
                 provenance: await sealArtifactPrivateRevisionMetadata({ mode: 'e2ee', artifactId: id, bodyVersion: 1,
-                    dataKey: privateKey, provenance: { savedBy: { kind: 'person', accountId: 'owner' } } }),
+                    dataKey: privateKey, contentDataKey: key, provenance: { savedBy: { kind: 'person', accountId: 'owner' } } }),
                 seq: index, createdAt: index, updatedAt: index };
         }));
         let page = 0;

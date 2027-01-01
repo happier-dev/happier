@@ -2570,7 +2570,7 @@ it('keeps returned editions through repeated Account encryption switches', async
     const { runWithServerHttpBaseUrl } = await import('../../../../../cli/src/api/client/serverHttpBaseUrl');
     const { publishArtifactFromWorkspaceFile } = await import('../../../../../cli/src/session/actions/publishArtifactFromWorkspaceFile');
     const { keepReportFiles } = await import('../../../../../cli/src/session/services/keepReportFiles');
-    const { openArtifactStoredContentBytes } = await import('../../../../../server/sources/app/artifacts/artifactStoredContent');
+    const { openArtifactStoredContentBytes, storePlainArtifactDbBytes } = await import('../../../../../server/sources/app/artifacts/artifactStoredContent');
     const { openArtifactBlobBytes } = await import('../../../../../server/sources/app/artifacts/artifactBlobService');
     const { isPlainArtifactStoredContent } = await import('@happier-dev/protocol/storage/artifactStoredContent');
     const { fetchArtifactRevisionHeaders, fetchArtifacts } = await import('@/sync/api/artifacts/apiArtifacts');
@@ -2646,12 +2646,15 @@ it('keeps returned editions through repeated Account encryption switches', async
                     for (const file of files) await writeFile(join(directory, file.name), file.editions[0]!);
                     const returned = await keep(store, identity, by, eventId, deliverables);
                     const artifactIds: string[] = [];
+                    const originalReturns = [];
                     for (const [index, file] of files.entries()) {
                         const result = returned[index];
                         if (result?.kind !== 'artifact') throw new Error(`Could not keep ${phase} ${kind} ${file.extension}: ${result?.kind === 'workspace_file' ? result.notKept?.code : result?.kind}`);
                         expect(result.bodyVersion).toBe(1);
                         const head = await store.read(result.artifactId);
                         if (!head) throw new Error('Kept Artifact is unavailable');
+                        expect(head.provenance?.returned).toMatchObject({ v: 1, at: expect.any(Number), by, forSessionId: identity.sessionId });
+                        originalReturns.push(head.provenance?.returned);
                         const bytes = file.editions[1]!;
                         const update = await store.update({ artifactId: result.artifactId, expectedRevision: head.revision, header: head.header,
                             ...(file.extension === 'png' ? { binary: { bytes, mime: 'image/png' } } : { body: bytes.toString() }) });
@@ -2661,30 +2664,34 @@ it('keeps returned editions through repeated Account encryption switches', async
                     }
                     const updated = await keep(store, identity, by, randomUUID(), artifactIds.map(artifactId => ({ kind: 'artifact', artifactId, bodyVersion: 2 })));
                     expect(updated).toMatchObject(artifactIds.map(artifactId => ({ kind: 'artifact', artifactId, bodyVersion: 2 })));
-                    const recordedReturns = await Promise.all(artifactIds.map(async id => (await store.read(id))?.header.returned));
+                    const recordedReturns = await Promise.all(artifactIds.map(async id => (await store.read(id))?.provenance?.returned));
                     expect(recordedReturns).toMatchObject(artifactIds.map(() => ({
                         v: 1, at: expect.any(Number), by, forSessionId: identity.sessionId, bodyVersion: 2,
                     })));
-                    output.push({ identity, eventId, by, files, deliverables, artifactIds, recordedReturns });
+                    output.push({ identity, eventId, by, files, deliverables, artifactIds, originalReturns, recordedReturns });
                 }
                 return output;
             };
             type Reports = Awaited<ReturnType<typeof publish>>;
-            const reopen = async (store: Store, reports: Reports, stage: string) => {
+            const reopen = async (store: Store, reports: Reports, stage: string,
+                detailsAbsentIds: ReadonlySet<string> = new Set()) => {
                 const signal = new AbortController().signal;
                 const lifetime = captureActiveServerAccountScopeLifetime();
                 if (!lifetime) throw new Error('Expected an active App Account');
-                for (const { identity, files, artifactIds, recordedReturns } of reports) {
+                for (const { identity, files, artifactIds, originalReturns, recordedReturns } of reports) {
                     for (const [index, file] of files.entries()) {
                         const artifactId = artifactIds[index]!;
                         for (const bodyVersion of [1, 2]) {
                             const label = `${stage} ${file.name} v${bodyVersion}`;
                             const bytes = file.editions[bodyVersion - 1]!;
-                            const returned = recordedReturns[index];
+                            const returned = (bodyVersion === 1 ? originalReturns : recordedReturns)[index];
                             const source = { ...identity, path: file.name };
                             const cli = await store.readRevisionContent(artifactId, { bodyVersion }).catch(error => ({ refusal: error.code ?? error.name }));
-                            expect.soft(cli && 'artifact' in cli ? cli.artifact : cli, `CLI ${label}`).toMatchObject({ header: { title: file.title, returned }, revision: { bodyVersion },
-                                provenance: { source }, ...(file.extension === 'png' ? {} : { body: bytes.toString() }) });
+                            const cliArtifact = cli && 'artifact' in cli ? cli.artifact : undefined;
+                            expect.soft(cliArtifact, `CLI ${label}`).toMatchObject({ header: { title: file.title }, revision: { bodyVersion },
+                                ...(detailsAbsentIds.has(artifactId) ? {} : { provenance: { source, returned } }),
+                                ...(file.extension === 'png' ? {} : { body: bytes.toString() }) });
+                            if (detailsAbsentIds.has(artifactId)) expect.soft(cliArtifact?.provenance, `CLI details ${label}`).toBeUndefined();
                             if (file.extension === 'png') {
                                 expect.soft(cli && 'bytes' in cli && cli.bytes ? digest(cli.bytes) : null,
                                     `CLI PNG bytes ${label}`).toBe(digest(bytes));
@@ -2692,8 +2699,11 @@ it('keeps returned editions through repeated Account encryption switches', async
                             const appView = await readArtifactViewThroughAction(artifactId, scope, signal, { bodyVersion })
                                 .catch(error => ({ refusal: error.code ?? error.name }));
                             expect.soft(appView, `App ${label}`).toMatchObject({ artifact: { isDecrypted: true, bodyVersion,
-                                rawHeader: { title: file.title, returned }, provenance: { source },
+                                rawHeader: { title: file.title },
+                                ...(detailsAbsentIds.has(artifactId) ? {} : { provenance: { source, returned } }),
                                 ...(file.extension === 'png' ? {} : { body: bytes.toString() }) } });
+                            if (detailsAbsentIds.has(artifactId)) expect.soft(appView && 'artifact' in appView ? appView.artifact.provenance : undefined,
+                                `App details ${label}`).toBeFalsy();
                             if (file.extension === 'png') {
                                 expect.soft(appView && 'binaryBytes' in appView && appView.binaryBytes ? digest(appView.binaryBytes) : null,
                                     `App PNG bytes ${label}`).toBe(digest(bytes));
@@ -2742,6 +2752,15 @@ it('keeps returned editions through repeated Account encryption switches', async
             };
             const plain = terminal(fixture.credentials, 'plain');
             const before = await publish(plain, 'before-switch');
+            const legacyDetailsIds = new Set<string>([before[0]!.artifactIds[0]!]);
+            const legacyPlainId = before[0]!.artifactIds[0]!;
+            const legacyPlain = decodeBase64(encodePlainArtifactStoredContent({ savedBy: { kind: 'person', accountId } }));
+            await db.artifact.update({ where: { id: legacyPlainId }, data: {
+                provenance: storePlainArtifactDbBytes({ accountId, artifactId: legacyPlainId, field: 'provenance', content: legacyPlain }),
+            } });
+            await db.artifactRevision.update({ where: { artifactId_bodyVersion: { artifactId: legacyPlainId, bodyVersion: 1 } }, data: {
+                provenance: storePlainArtifactDbBytes({ accountId, artifactId: legacyPlainId, field: 'provenance', content: legacyPlain }),
+            } });
             const plainStorage = await homeStorage(before);
             const plainBlobs = plainStorage.blobs;
             const sample = before[0]!.files[0]!;
@@ -2754,7 +2773,7 @@ it('keeps returned editions through repeated Account encryption switches', async
             expect(plainBody && Buffer.from(plainBody).includes(sample.markers[0]!)).toBe(true);
             const plainBlobBytes = await Promise.all(plainBlobs.map(blob => openArtifactBlobBytes(accountId, blob)));
             expect(plainBlobBytes.some(bytes => Buffer.from(bytes).includes(before[0]!.files[1]!.markers[0]!))).toBe(true);
-            await reopen(plain, before, 'Plain baseline');
+            await reopen(plain, before, 'Plain baseline', legacyDetailsIds);
             const returnedIds = new Set(before.flatMap(report => report.artifactIds));
             const readLastEdits = async (credentials: AuthCredentials) => (await fetchArtifacts(credentials, {
                 serverId, browserListed: true, fresh: true,
@@ -2779,7 +2798,19 @@ it('keeps returned editions through repeated Account encryption switches', async
                     expect.soft(await readLastEdits(credentials), `List and head revision ${stage}`).toEqual(lastEdits.map(row =>
                         ({ ...row, headerVersion: row.headerVersion + index + 1 })));
                     expect.soft(await readHistory(credentials), `History ${stage}`).toEqual(history);
-                    await reopen(terminal(credentials, mode), before, stage);
+                    if (enabled && index === 0) {
+                        const legacyEncryptedId = before[0]!.artifactIds[1]!;
+                        const legacyEncrypted = Buffer.from(encodeBase64(new TextEncoder().encode(JSON.stringify({ details: {
+                            savedBy: { kind: 'person', accountId },
+                        } }))), 'base64');
+                        const { updatedAt } = await db.artifact.findUniqueOrThrow({ where: { id: legacyEncryptedId }, select: { updatedAt: true } });
+                        await db.artifact.update({ where: { id: legacyEncryptedId }, data: { provenance: legacyEncrypted, updatedAt } });
+                        await db.artifactRevision.update({ where: { artifactId_bodyVersion: { artifactId: legacyEncryptedId, bodyVersion: 1 } }, data: {
+                            provenance: legacyEncrypted,
+                        } });
+                        legacyDetailsIds.add(legacyEncryptedId);
+                    }
+                    await reopen(terminal(credentials, mode), before, stage, legacyDetailsIds);
                     if (enabled) await assertSealed(before, index === 0 ? plainBlobs : []);
                     else expect((await homeStorage(before)).blobs.every(blob => blob.encryptionMode === 'plain')).toBe(true);
                 }

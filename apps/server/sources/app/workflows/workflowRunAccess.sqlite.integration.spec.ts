@@ -12,6 +12,10 @@ import { createHash } from "node:crypto";
 import * as privateFiles from "@/storage/blob/files";
 import { readArtifactForCallerInTx } from "@/app/artifacts/artifactAccessService";
 import { decodePlainArtifactStoredContent } from "@happier-dev/protocol";
+import type { ArtifactHttpReadV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
+import { matchesReturnedResultSelectionV1 } from '@happier-dev/protocol/artifacts/artifactReturnedV1';
+import { artifactsRoutes } from '@/app/api/routes/artifacts/artifactsRoutes';
+import { openPlainArtifactRevisionDetailsV1, readPlainArtifactDetailsV1 } from '@happier-dev/protocol/artifacts/artifactRevisionDetailsV1';
 import { encodeBinaryUploadMetadataV1 } from "@happier-dev/transfers";
 import { AutomationSourceSelectorIdV1Schema } from '@happier-dev/protocol/automations/automationEventDeclarationV1';
 import { PASSWORD_ENVELOPE_WRITER_PROFILE_V1, AutomationRunCauseSchema, PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from '@happier-dev/protocol';
@@ -1285,8 +1289,21 @@ describe("Workflow Run live Team access (real SQLite)", () => {
             actorAccountId: report.owner.id, artifactId: posted.artifactId,
         }));
         if (!read.ok) throw new Error(read.error);
-        expect(decodePlainArtifactStoredContent(privacyKit.encodeBase64(read.artifact.header))).toMatchObject({
-            title: 'notes.md', mime: 'text/markdown',
+        const header = decodePlainArtifactStoredContent(privacyKit.encodeBase64(read.artifact.header));
+        expect(header).toMatchObject({ title: 'notes.md', mime: 'text/markdown' });
+        expect(header).not.toHaveProperty('returned');
+        await withAuthenticatedTestApp(artifactsRoutes, async app => {
+            const listed = await app.inject({ method: 'GET', url: '/v1/artifacts?limit=100', headers: { 'x-test-user-id': report.owner.id } });
+            expect(listed.statusCode, listed.body).toBe(200);
+            const resultsOf = (sessionId: string) => listed.json<ArtifactHttpReadV1[]>().filter(item => {
+                const { provenance } = readPlainArtifactDetailsV1({ artifactId: item.id, bodyVersion: item.bodyVersion, provenance: item.provenance });
+                return provenance?.returned && matchesReturnedResultSelectionV1(provenance.returned, { sessionIds: new Set([sessionId]) });
+            }).map(item => item.id);
+            expect(resultsOf(report.originSession!.id)).toEqual([posted.artifactId]);
+            expect(resultsOf(crypto.randomUUID())).toEqual([]);
+        });
+        expect(openPlainArtifactRevisionDetailsV1({ artifactId: posted.artifactId, bodyVersion: 1,
+            provenance: privacyKit.encodeBase64(read.artifact.provenance!) })).toMatchObject({
             returned: { by: { kind: 'workflow_run', id: report.runId }, forSessionId: report.originSession?.id },
         });
         expect(await inTx(tx => readArtifactForCallerInTx(tx, {

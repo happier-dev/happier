@@ -513,8 +513,8 @@ it.each([
                         const revision = read.revision ?? improvementHead;
                         const work = improvementWorks.get(revision.bodyVersion);
                         return { artifact: work ? { artifactId: read.artifactId, revision,
-                            header: { kind: DESIGN_WORK_ARTIFACT_KIND_V1, title: 'Seed',
-                                ...(changingWidths ? { projectSourceId: 'project-source' } : {}) }, body: JSON.stringify(work) } : null };
+                            header: { kind: DESIGN_WORK_ARTIFACT_KIND_V1, title: 'Seed' },
+                            ...(changingWidths ? { provenance: { projectSourceId: 'project-source' } } : {}), body: JSON.stringify(work) } : null };
                     }
                     candidateReads.push({ id, input: value });
                     if (judge === 'unreadable' || (oneUnreadable && read.artifactId === [...saved.keys()][0])) throw new PluginError({ code: 'artifact_encryption_material_unavailable', message: 'Artifact unavailable' });

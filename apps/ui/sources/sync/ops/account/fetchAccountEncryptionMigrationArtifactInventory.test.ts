@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { encodeArtifactRevisionDetailsFrameV1 } from '@happier-dev/protocol/artifacts/artifactRevisionDetailsV1';
 import { DEPLOYMENT_VERSION_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { fetchAccountEncryptionMigrationArtifactInventory } from './fetchAccountEncryptionMigrationArtifactInventory';
@@ -91,9 +92,30 @@ describe('Account transition Artifact inventory', () => {
         }
     });
 
+    it.each(['plain', 'e2ee'] as const)('accepts old-form %s provenance as details absence', async mode => {
+        const item = mode === 'plain'
+            ? { ...row(0), provenance: encodePlainArtifactStoredContent({ savedBy: { kind: 'person', accountId: 'owner' } }),
+                revisions: [{ ...row(0).revisions[0]!, provenance: encodePlainArtifactStoredContent({ savedBy: { kind: 'person', accountId: 'owner' } }) }] }
+            : { ...row(0), header: 'encrypted-header', body: 'encrypted-body', dataEncryptionKey: 'content-key',
+                provenance: 'old-encrypted-provenance', revisions: [{ bodyVersion: 1, body: 'encrypted-revision', provenance: 'old-encrypted-provenance' }] };
+        const request = async () => Response.json({ ...page([item], null), encryptionMode: mode });
+        await expect(fetchAccountEncryptionMigrationArtifactInventory({ credentials, request, scope, encryptionMode: mode }))
+            .resolves.toEqual([item]);
+    });
+
+    it('admits reader-only encrypted head and retained details without a manager key', async () => {
+        const provenance = encodeArtifactRevisionDetailsFrameV1('e2ee', { readers: { t: 'encrypted', c: 'reader' } });
+        const item = { ...row(0), header: 'encrypted-header', body: 'encrypted-body', dataEncryptionKey: 'content-key',
+            provenance, revisions: [{ bodyVersion: 1, body: 'encrypted-revision', provenance }] };
+        const request = async () => Response.json({ ...page([item], null), encryptionMode: 'e2ee' });
+        await expect(fetchAccountEncryptionMigrationArtifactInventory({ credentials, request, scope, encryptionMode: 'e2ee' }))
+            .resolves.toEqual([item]);
+    });
+
     it('requires separate E2EE private key custody for retained-only metadata before returning inventory', async () => {
         const item = { ...row(0), header: 'encrypted-header', body: 'encrypted-body', dataEncryptionKey: 'content-key',
-            provenance: null, revisions: [{ bodyVersion: 1, body: 'encrypted-revision', provenance: 'encrypted-private-revision' }] };
+            provenance: null, revisions: [{ bodyVersion: 1, body: 'encrypted-revision',
+                provenance: encodeArtifactRevisionDetailsFrameV1('e2ee', { managers: { t: 'encrypted', c: 'private' } }) }] };
         const request = async () => Response.json({ ...page([item], null), encryptionMode: 'e2ee' });
         await expect(fetchAccountEncryptionMigrationArtifactInventory({ credentials, request, scope, encryptionMode: 'e2ee' })).rejects.toThrow();
         const complete = { ...item, provenanceDataEncryptionKey: 'private-key' };

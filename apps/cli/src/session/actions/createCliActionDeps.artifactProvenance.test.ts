@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { AccountSettingsV2UpdateRequestSchema, decodePlainArtifactStoredContent, type ActionExecutorContext } from '@happier-dev/protocol';
+import { openPlainArtifactRevisionDetailsV1 } from '@happier-dev/protocol/artifacts/artifactRevisionDetailsV1';
 import { createCliActionDeps } from './createCliActionDeps';
 import { resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { PROFILE_ROWS_ROUTE_V1, PROFILE_RECORDS_ROUTE_V1, PROFILE_REFERENCE_GUARD_ROUTE_V1,
@@ -113,8 +114,8 @@ describe('CLI admitted Artifact attribution', () => {
       .resolves.toMatchObject({ artifactId: expect.any(String) });
     const artifactWrite = http.post.mock.calls.find(([url]) => url.endsWith('/v1/artifacts'))?.[1];
     expect(artifactWrite).toBeDefined();
-    expect(decodePlainArtifactStoredContent(artifactWrite.provenance)).toMatchObject({ artifactId: artifactWrite.id,
-      bodyVersion: 1, provenance: { savedBy: { kind: 'agent', accountId: 'launch-account', sessionId: 'admitted-launch-session' } } });
+    expect(openPlainArtifactRevisionDetailsV1({ artifactId: artifactWrite.id, bodyVersion: 1, provenance: artifactWrite.provenance }))
+      .toEqual({ savedBy: { kind: 'agent', accountId: 'launch-account', sessionId: 'admitted-launch-session' } });
     expect(decodePlainArtifactStoredContent(artifactWrite.header)).not.toHaveProperty('savedBy');
     const opened = decodePlainArtifactStoredContent(artifactWrite.body);
     expect(opened).not.toHaveProperty('provenance');
@@ -142,8 +143,8 @@ describe('CLI admitted Artifact attribution', () => {
     ];
     for (const [index, call] of http.post.mock.calls.entries()) {
       expect(decodePlainArtifactStoredContent(call[1].body)).toEqual({ body: 'No actor here' });
-      expect(decodePlainArtifactStoredContent(call[1].provenance)).toEqual({ v: 1, artifactId: call[1].id, bodyVersion: 1,
-        provenance: { savedBy: expected[index] } });
+      expect(openPlainArtifactRevisionDetailsV1({ artifactId: call[1].id, bodyVersion: 1, provenance: call[1].provenance }))
+        .toEqual({ savedBy: expected[index] });
     }
   });
 });

@@ -1,4 +1,5 @@
-import { ArtifactBodyEnvelopeV1StoredSchema, readArtifactBodySavedByV1, ArtifactPrivateRevisionMetadataV1StoredSchema, type ArtifactBodyEnvelopeV1, type ArtifactBodyV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
+import { ArtifactBodyEnvelopeV1StoredSchema, type ArtifactBodyEnvelopeV1, type ArtifactBodyV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
+import { readPlainArtifactDetailsV1 } from '@happier-dev/protocol/artifacts/artifactRevisionDetailsV1';
 import { ArtifactPublicAudienceV1ReadSchema } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { artifactKindRequiresTextBodyV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
@@ -60,30 +61,13 @@ export function artifactAccessProjection(artifact: Pick<Artifact, 'dataEncryptio
 type ArtifactRow = Pick<Artifact, 'id' | 'header' | 'headerVersion' | 'body' | 'bodyVersion' | 'dataEncryptionKey'
     | 'provenance' | 'provenanceDataEncryptionKey' | 'seq' | 'createdAt' | 'updatedAt'>;
 
-export function projectArtifactRevisionProvenance(params: Readonly<{
-    artifactId: string;
-    bodyVersion: number;
-    opened: unknown;
-}>) {
-    const metadata = ArtifactPrivateRevisionMetadataV1StoredSchema.parse(params.opened);
-    if (metadata.artifactId !== params.artifactId || metadata.bodyVersion !== params.bodyVersion) {
-        throw new Error('Artifact private metadata identity mismatch');
-    }
-    return metadata.provenance;
-}
-
-export function decodePlainArtifactProvenance(params: Readonly<{
+export function readPlainArtifactDetails(params: Readonly<{
     artifactId: string;
     bodyVersion?: number;
     provenance?: string | null;
 }>) {
-    if (params.provenance == null) return undefined;
-    if (params.bodyVersion == null) throw new Error('Artifact private metadata revision is unavailable');
-    return projectArtifactRevisionProvenance({
-        artifactId: params.artifactId,
-        bodyVersion: params.bodyVersion,
-        opened: decodePlainArtifactStoredContent(params.provenance),
-    });
+    return params.bodyVersion === undefined ? { provenance: undefined, detailsOpened: undefined }
+        : readPlainArtifactDetailsV1({ ...params, bodyVersion: params.bodyVersion });
 }
 
 /** Opens an admitted plain row. Callers retain their inventory/list and locked-view policy. */
@@ -97,13 +81,10 @@ export function normalizePlainArtifactRow(artifact: ArtifactRow & Partial<Artifa
     const header = options.retainedHeader?.header ?? projectArtifactHeaderForDisplay(rawHeader);
     const envelope = options.includeBody !== false && artifact.body ? decodePlainArtifactBody(artifact.body) : undefined;
     const body = envelope ? envelope.body : options.includeBody === true ? null : undefined;
-    const bodySavedBy = readArtifactBodySavedByV1(envelope, artifact.owner);
     if (options.includeBody !== false) requireArtifactBodyKind(rawHeader, body ?? null);
-    const provenance = options.includeProvenance === false ? {} : {
-        provenance: decodePlainArtifactProvenance({
-            artifactId: artifact.id, bodyVersion: artifact.bodyVersion, provenance: artifact.provenance,
-        }),
-    };
+    const details = options.includeProvenance === false ? {} : readPlainArtifactDetails({
+        artifactId: artifact.id, bodyVersion: artifact.bodyVersion, provenance: artifact.provenance,
+    });
     return {
         id: artifact.id,
         header,
@@ -112,8 +93,7 @@ export function normalizePlainArtifactRow(artifact: ArtifactRow & Partial<Artifa
         sessions: options.previous?.header === header ? options.previous.sessions : header.sessions,
         draft: header.draft,
         body,
-        ...(bodySavedBy ? { bodySavedBy } : {}),
-        ...provenance,
+        ...details,
         headerVersion: artifact.headerVersion,
         bodyVersion: artifact.bodyVersion,
         seq: artifact.seq,

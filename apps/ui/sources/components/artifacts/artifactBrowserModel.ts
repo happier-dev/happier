@@ -64,6 +64,7 @@ export type ArtifactBrowserArtifact = Readonly<{
     rawHeader?: Readonly<Record<string, unknown>> | null; kindHint?: string | null; draft?: boolean;
     access?: DecryptedArtifact['access']; ownerAccountId?: string; createdAt?: number; updatedAt?: number;
     body?: DecryptedArtifact['body'];
+    provenance?: DecryptedArtifact['provenance'];
     storedSizeBytes?: number;
 }>;
 
@@ -226,7 +227,7 @@ type ArtifactEdition = Pick<DecryptedArtifact, 'bodyVersion' | 'header' | 'rawHe
 
 /** The conversation exactly this version came from. */
 export function readArtifactEditionSessionId(artifact: ArtifactEdition): string | undefined {
-    const returned = readArtifactReturnedV1(artifact.rawHeader ?? artifact.header ?? {});
+    const returned = readArtifactReturnedV1(artifact.provenance);
     if (returned && readReturnedBodyVersionV1(returned) === artifact.bodyVersion) return readReturnedSessionIdV1(returned);
     const source = readArtifactProvenance(artifact);
     return source && 'sessionId' in source ? source.sessionId : undefined;
@@ -234,7 +235,7 @@ export function readArtifactEditionSessionId(artifact: ArtifactEdition): string 
 
 /** The conversation whose Agent made it, also once somebody saved a version after it was given back. */
 export function readArtifactMakerSessionId(artifact: ArtifactEdition): string | null {
-    const returned = readArtifactReturnedV1(artifact.rawHeader ?? artifact.header ?? {});
+    const returned = readArtifactReturnedV1(artifact.provenance);
     const savedBy = artifact.provenance?.savedBy;
     return readArtifactEditionSessionId(artifact) ?? (savedBy?.kind === 'agent' ? savedBy.sessionId : null) ?? (returned ? readReturnedSessionIdV1(returned) : null) ?? null;
 }

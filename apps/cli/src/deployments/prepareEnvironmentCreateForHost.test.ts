@@ -965,9 +965,9 @@ describe('authored Environment creation through protected preparation and the ex
             expect(path).toBe(`/v1/artifacts/${id}`);
             if (config?.headers?.Authorization === `Bearer ${peerToken}`) {
                 const envelope = keyCommits.get(id)?.recipientKeyEnvelopes[0];
-                if (!envelope?.encryptedProvenanceDataKey) throw new Error('Peer content and provenance keys must be committed before disclosure');
+                if (!envelope) throw new Error('The peer content key must be committed before disclosure');
                 return { status: 200, data: { ...artifact, access: 'admin', dataEncryptionKey: envelope.encryptedDataKey,
-                    provenanceDataEncryptionKey: envelope.encryptedProvenanceDataKey } };
+                    provenanceDataEncryptionKey: envelope.encryptedProvenanceDataKey ?? null } };
             }
             return { status: 200, data: artifact };
         });
@@ -979,10 +979,12 @@ describe('authored Environment creation through protected preparation and the ex
                 expect(grants.get(input.artifactId)).toEqual({ principal: projectOwner, accessLevel: 'admin' });
                 const artifact = artifacts.get(input.artifactId);
                 expect(input.expectedDataEncryptionKey).toBe(artifact?.dataEncryptionKey);
-                expect(input.expectedProvenanceDataEncryptionKey).toBe(artifact?.provenanceDataEncryptionKey);
+                // Nothing here is for managers only, so there is no second key to hand over.
+                expect(artifact?.provenanceDataEncryptionKey).toBeUndefined();
+                expect(input.expectedProvenanceDataEncryptionKey ?? null).toBeNull();
                 expect(input.recipientKeyEnvelopes).toEqual([{ recipientAccountId: 'peer',
                     recipientContentPublicKeyFingerprint: peerFingerprint,
-                    encryptedDataKey: expect.any(String), encryptedProvenanceDataKey: expect.any(String) }]);
+                    encryptedDataKey: expect.any(String) }]);
                 keyCommits.set(input.artifactId, input);
                 return { status: 200, data: ArtifactRecipientKeyEnvelopeCommitResponseV1Schema.parse({
                     appliedRecipientAccountIds: ['peer'], skippedRecipientAccountIds: [],

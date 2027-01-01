@@ -1,3 +1,4 @@
+import { buildPlainArtifactRevisionFrameV1, encodeArtifactRevisionDetailsFrameV1 } from '@happier-dev/protocol/artifacts/artifactRevisionDetailsV1';
 import { expect, it, onTestFinished } from 'vitest';
 import { PluginUiHostApiRequestEnvelopeV1Schema, type PluginHostedWebBridgeEnvelopeV1, type PluginUiSurfaceContextV1 } from '@happier-dev/protocol/plugins/ui';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
@@ -113,7 +114,9 @@ it.each([
         id: artifactId, owner: { kind: 'team', teamId: 'docs-team' },
         access: 'edit', canManageGrants: false, canDelete: false, encryptionMode: 'plain', dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
         header: encodePlainArtifactStoredContent({ title: name }),
-        body: encodePlainArtifactStoredContent({ body, ...(version === 3 ? { savedBy: saver } : {}) }),
+        body: encodePlainArtifactStoredContent({ body }),
+        provenance: version === 3 ? encodeArtifactRevisionDetailsFrameV1('plain',
+            buildPlainArtifactRevisionFrameV1({ artifactId, bodyVersion: version, provenance: { savedBy: saver } })) : null,
         headerVersion: 1, bodyVersion: version, seq: version, createdAt: 1, updatedAt: version,
     });
     replace(opened, 2);

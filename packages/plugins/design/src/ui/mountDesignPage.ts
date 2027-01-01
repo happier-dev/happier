@@ -360,7 +360,8 @@ export async function mountDesignPage(context: RenderContext) {
             title: typeof header.title === 'string' ? header.title : '',
             ...(typeof header.reviewQuestion === 'string' ? { reviewQuestion: header.reviewQuestion } : {}),
             ...(typeof ownerDisplayName === 'string' ? { ownerDisplayName } : {}),
-            ...(typeof header.projectKey === 'string' ? { projectKey: header.projectKey } : {}),
+            ...(artifact.provenance?.projectKey ? { projectKey: artifact.provenance.projectKey } : {}),
+            ...(artifact.filing ? {} : { projectUnknown: true as const }),
             work: basis.work, media: basis.media, breakpointProjection, storageMode: artifact.storageMode,
             storeCopy: basis.storeCopy,
             savedBy: basis.savedBy,
@@ -825,8 +826,7 @@ export async function mountDesignPage(context: RenderContext) {
                     });
                 } }).catch(error => { close(); unavailable(error, selectParts); });
         }
-        const sourceId = typeof basis.artifact.header.projectSourceId === 'string'
-            ? basis.artifact.header.projectSourceId : projectSource.projectSourceId;
+        const sourceId = basis.artifact.provenance?.projectSourceId ?? projectSource.projectSourceId;
         const panelScope = { original: originalRevision, round: input.round };
         const redrawDetails = (chosen: ArtifactRevisionV1) => open(artifactId, input, chosen);
         async function refreshPanelChoice(shown: ArtifactRevisionV1) {

@@ -14,7 +14,7 @@ import { designFramePlacements } from './designWorkProjection.js';
 
 type RetainedDesignWork = Readonly<{
     preview: DesignPanelPreview;
-    savedBy?: NonNullable<Parameters<typeof readArtifactHistoryAuthorV1>[1]>['bodySavedBy'];
+    savedBy?: NonNullable<NonNullable<Parameters<typeof readArtifactHistoryAuthorV1>[1]>['provenance']>['savedBy'];
     rasterMedia?: DesignCanvasEditorProps['rasterMedia'];
     readCode: DesignCanvasEditorProps['readCode'];
     renderExports: DesignRenderExports;
@@ -125,7 +125,7 @@ export function DesignWorkHistory({ actions, pageId, modeId, previewHost, phone 
             const name = writer?.displayName;
             return { text: name || say('plugins.design.ui.saved', 'Saved'), face: name ? initialsOf(name) : null, agent: false };
         }
-        const author = readArtifactHistoryAuthorV1(writer, { bodySavedBy: known.savedBy });
+        const author = readArtifactHistoryAuthorV1(writer, { provenance: { savedBy: known.savedBy } });
         const text = author.kind === 'agent' ? author.name
             ? say('plugins.design.ui.historySavedByAgentFor', 'Saved by agent session for {name}', { name: author.name })
             : say('plugins.design.ui.historySavedByAgent', 'Saved by agent session')

@@ -44,7 +44,8 @@ async function fixture() {
         return result.value;
     };
     return { ...shared, shared, rows, grants, paths, record, read,
-        create: (title: string, team = false, named: object = {}) => createArtifactWithHeaderViaApi({ ...shared, header: { ...header, title, ...named }, body: title, savedBy,
+        create: (title: string, team = false, named: object = {}, projectKey?: string) => createArtifactWithHeaderViaApi({ ...shared, header: { ...header, title, ...named }, body: title, savedBy,
+            ...(projectKey ? { filing: { projectKey } } : {}),
             ...(team ? { owner: { kind: 'team' as const, teamId: 'team-1' } } : {}), addArtifact: () => {} }),
         save: async (current: DecryptedArtifact, title: string) => updateArtifactWithHeaderViaApi({ ...shared, artifactId: current.id, savedBy,
             header: { ...current.rawHeader!, title }, body: title, expectedRevision: { headerVersion: current.headerVersion, bodyVersion: current.bodyVersion! },
@@ -149,7 +150,7 @@ describe('App Artifacts and the owner\'s own record of whom they shared with', (
 
     it('delivers no key of another item that the Home serves under a recorded item\'s id', async () => {
         const f = await fixture();
-        const [recorded, other] = [await f.create('Recorded'), await f.create('Other')];
+        const [recorded, other] = [await f.create('Recorded'), await f.create('Other', false, {}, 'checkout')];
         await f.choose(recorded, ['carol']);
         f.grants.add('carol');
         const own = f.rows.get(recorded)!;

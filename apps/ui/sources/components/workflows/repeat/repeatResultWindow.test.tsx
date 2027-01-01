@@ -70,8 +70,9 @@ const { buildTriggerTarget } = await import('../triggers/sessionTriggerForm');
 let homeId = '';
 const SESSION = 'shop-session';
 const PROMPT = 'Tell me how our marketing went last month.';
-const HEADER = { v: 1, title: 'Marketing in February', mime: 'text/markdown', returned: { v: 1, at: 25, by: { kind: 'session', id: SESSION } } };
+const HEADER = { v: 1, title: 'Marketing in February', mime: 'text/markdown' };
 const ARTIFACT: DecryptedArtifact = { id: 'report', title: 'Marketing in February', header: HEADER, rawHeader: HEADER, headerVersion: 1,
+    provenance: { returned: { v: 1, at: 25, by: { kind: 'session', id: SESSION } } },
     bodyVersion: 1, seq: 1, createdAt: 25, updatedAt: 25, isDecrypted: true };
 
 let serverId = '';
@@ -431,9 +432,8 @@ describe('the ways into it', () => {
 
     it('reopens the addressed chat schedule from a report made in a fresh Session', async () => {
         saved = [savedSet(true, readTarget())];
-        const header = { ...HEADER, returned: { v: 1, at: 25,
-            by: { kind: 'workflow_run', id: 'report-run', sessionId: 'fresh-worker-session' }, forSessionId: SESSION } };
-        const artifact = { ...ARTIFACT, header, rawHeader: header };
+        const artifact: DecryptedArtifact = { ...ARTIFACT, provenance: { returned: { v: 1, at: 25,
+            by: { kind: 'workflow_run', id: 'report-run', sessionId: 'fresh-worker-session' }, forSessionId: SESSION } } };
         const screen = await renderScreen(<AuthProvider initialCredentials={null}><ModalProvider><UseResultAgainButton size="small" iconOnly={false}
             artifact={artifact} bodyVersion={1} serverId={serverId} /></ModalProvider></AuthProvider>);
         expect(screen.findByTestId('artifact:use-again')).toBeTruthy();
@@ -498,7 +498,6 @@ describe('the ways into it', () => {
         getStorage().setState({ sessions: { [SESSION]: { ...session, sessionTurns: { v: 1, sessionId: SESSION, updatedAt: TURN.updatedAt, turns: [{
             ...TURN, workflowInvocation: { runId, invocationRecordId: 'made-month' },
         }] } } } });
-        const header = { ...HEADER, returned: { v: 1, at: now, by: { kind: 'workflow_run', id: runId, sessionId: SESSION } } };
         const target = readTarget();
         if (target.kind !== 'inline') throw new Error('test needs an inline method');
         const run = createWorkflowRunSummaryFixture({ id: runId, ownerAccountId: 'nora', machineId: 'machine-1',
@@ -517,7 +516,8 @@ describe('the ways into it', () => {
             keyCensus: { runId, ownerAccountId: 'nora', visibleTeamId: null, encryptionMode: 'plain', access: 'owner',
                 ownerAccountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null },
                 dataEncryptionKey: null, callerDataEncryptionKey: null, recipients: [] } } });
-        const artifact = { ...ARTIFACT, header, rawHeader: header, createdAt: now };
+        const artifact: DecryptedArtifact = { ...ARTIFACT, createdAt: now,
+            provenance: { returned: { v: 1, at: now, by: { kind: 'workflow_run', id: runId, sessionId: SESSION } } } };
         const screen = await renderScreen(<AuthProvider initialCredentials={null}><ModalProvider><UseResultAgainButton size="small"
             iconOnly={false} artifact={artifact} bodyVersion={1} serverId={serverId} /></ModalProvider></AuthProvider>);
         await screen.pressByTestIdAsync('artifact:use-again');
@@ -536,8 +536,8 @@ describe('the ways into it', () => {
     it('recovers the same chat month Run after closing the review with a lost answer', async () => {
         const runId = 'c0af8351-0f52-43bd-8777-1ddc0660b040';
         const now = Date.parse('2026-03-02T12:00:00Z');
-        const header = { ...HEADER, returned: { v: 1, at: now, by: { kind: 'workflow_run', id: runId, sessionId: SESSION } } };
-        const february = { ...ARTIFACT, header, rawHeader: header, createdAt: now };
+        const february: DecryptedArtifact = { ...ARTIFACT, createdAt: now,
+            provenance: { returned: { v: 1, at: now, by: { kind: 'workflow_run', id: runId, sessionId: SESSION } } } };
         const target = readTarget();
         if (target.kind !== 'inline') throw new Error('test needs an inline method');
         const edited = 'Summarize last month with a separate section for online sales.';
@@ -602,7 +602,7 @@ describe('the ways into it', () => {
 
     it('offers nothing for a file no conversation gave back', async () => {
         const header = { v: 1, title: 'Notes', mimeType: 'text/plain' };
-        const screen = await renderScreen(<UseResultAgainButton size="small" iconOnly={false} artifact={{ ...ARTIFACT, header, rawHeader: header }} bodyVersion={1} serverId={serverId} />);
+        const screen = await renderScreen(<UseResultAgainButton size="small" iconOnly={false} artifact={{ ...ARTIFACT, header, rawHeader: header, provenance: undefined }} bodyVersion={1} serverId={serverId} />);
         expect(screen.findByTestId('artifact:use-again')).toBeNull();
     });
 });

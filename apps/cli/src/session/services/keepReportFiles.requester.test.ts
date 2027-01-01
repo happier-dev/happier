@@ -6,7 +6,8 @@ import { FeaturesResponseSchema } from '@happier-dev/protocol/features';
 import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER } from '@happier-dev/protocol/actions/externalActionHttpTransportV1';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { SESSION_UPDATE_POST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { ARTIFACT_PLAIN_DATA_KEY_MARKER, decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { openPlainArtifactRevisionDetailsV1 } from '@happier-dev/protocol/artifacts/artifactRevisionDetailsV1';
 import type { WorkerDeliverableReferenceV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import tweetnacl from 'tweetnacl';
 import { expect, it, vi } from 'vitest';
@@ -175,10 +176,8 @@ it.each([
         expect([...created.values()]).toEqual([{ token: requesterCredentials.token, dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER }]);
         const [artifactId] = created.keys();
         expect(result).toBe(`Returned a report\nresult.md, version 1 (Artifact ${artifactId})`);
-        expect(createdProvenance).toEqual(expect.any(String));
-        expect(decodePlainArtifactStoredContent(String(createdProvenance))).toMatchObject({
-          artifactId, bodyVersion: 1, provenance: { checks: { items: checks } },
-        });
+        expect(openPlainArtifactRevisionDetailsV1({ artifactId: String(artifactId), bodyVersion: 1, provenance: String(createdProvenance) }))
+          .toMatchObject({ checks: { items: checks } });
       }
       return;
     }

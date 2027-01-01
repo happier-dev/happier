@@ -83,7 +83,7 @@ describe('the way to what happened', () => {
 describe('what to do with a finished job', () => {
     const id = (index: number) => `11111111-1111-4111-8111-${String(index).padStart(12, '0')}`;
     const document = (index: number) => createPlainArtifactHttpFixture({
-        id: id(index), rawHeader: { kind: 'markdown', title: `Doc ${index}`, returned: { v: 1, at: index, by: { kind: 'session', id: 'lead' } } satisfies ArtifactReturnedV1 },
+        id: id(index), rawHeader: { kind: 'markdown', title: `Doc ${index}` }, provenance: { returned: { v: 1, at: index, by: { kind: 'session', id: 'lead' } } satisfies ArtifactReturnedV1 },
         title: `Doc ${index}`, isDecrypted: true, headerVersion: 1, bodyVersion: 3, seq: index, createdAt: index, updatedAt: index,
     }, fixture.accountId);
     const task = (taskId: string, environmentId: string | null, outcome?: string) => ({ id: taskId, title: taskId, done: true, state: 'completed', createdAt: 1, updatedAt: 1,

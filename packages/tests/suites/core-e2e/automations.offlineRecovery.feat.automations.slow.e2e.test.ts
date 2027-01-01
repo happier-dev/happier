@@ -205,12 +205,12 @@ describe('core e2e: automation daemon restart recovery', () => {
       const store = createCredentialedAccountArtifactStore(owner.credentials);
       const { items } = await store.list();
       const outputs = items.filter(item => {
-        const by = readArtifactReturnedV1(item.header)?.by;
+        const by = readArtifactReturnedV1(item.provenance)?.by;
         return by?.kind === 'workflow_run' && by.id === queuedRunId;
       });
       expect(outputs, 'the completed Workflow kept exactly one returned stock list').toHaveLength(1);
       const output = outputs[0]!;
-      const returned = readArtifactReturnedV1(output.header)!;
+      const returned = readArtifactReturnedV1(output.provenance)!;
       const bodyVersion = readReturnedBodyVersionV1(returned);
       expect(result).toBe(`Stock list ready\nStock list, version ${bodyVersion} (Artifact ${output.artifactId})`);
       expect(returned.by).toMatchObject({ sessionId: session?.id });

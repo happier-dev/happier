@@ -281,6 +281,6 @@ export async function publishArtifactFromWorkspaceFile(params: Readonly<{
   if (!returnPublication) return await store.create({ ...content, ...options });
   const { returned, projectKey } = returnPublication;
   const created = await store.create({ ...content, ...options, artifactId,
-    header: { ...content.header, returned, ...(projectKey ? { projectKey } : {}) } });
+    returned, ...(projectKey ? { filing: { projectKey } } : {}) });
   return { ...created, mime: content.header.mime };
 }

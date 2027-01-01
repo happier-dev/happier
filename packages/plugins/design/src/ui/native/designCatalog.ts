@@ -21,6 +21,8 @@ export type DesignCatalogRow = Readonly<{
   id: string;
   title: string;
   projectKey?: string;
+  /** It is in no Project. Without this and `projectKey` nobody here can tell. */
+  withoutProject?: true;
   ownership: ArtifactOwnerGroupFacts;
   team: boolean;
   writable?: true;
@@ -75,13 +77,16 @@ export function readDesignCatalogPage(
     const binary = ArtifactDocumentV1Schema.shape.hasBinaryBody.safeParse(item.hasBinaryBody);
     const team = ArtifactDocumentV1Schema.shape.sharedWithTeamScope.safeParse(item.sharedWithTeamScope);
     const teamShared = team.success && team.data !== undefined;
-    const projectKey = typeof item.header.projectKey === 'string' ? item.header.projectKey : undefined;
+    // Absent for somebody who can only view it, and when the list couldn't open its details.
+    const filing = isRecord(item.filing) ? item.filing : undefined;
+    const projectKey = typeof filing?.projectKey === 'string' ? filing.projectKey : undefined;
     const publicAudience = kind === 'system' ? ArtifactDocumentV1Schema.shape.publicAudience.parse(item.publicAudience) : undefined;
     rows.push({
       kind,
       id: item.artifactId,
       title: item.header.title,
       ...(projectKey === undefined ? {} : { projectKey }),
+      ...(filing && projectKey === undefined ? { withoutProject: true as const } : {}),
       ownership: {
         teamId,
         teamName: ArtifactDocumentV1Schema.shape.ownerDisplayName.safeParse(item.ownerDisplayName).data,
@@ -90,7 +95,7 @@ export function readDesignCatalogPage(
       team: teamShared,
       ...(publicAudience === undefined ? {} : { publicAudience }),
       ...(access.success && hasResourceAccessLevelV1(access.data, 'edit') ? { writable: true as const } : {}),
-      ...(kind === 'system' && access.data === 'owner' && teamId === null && !teamShared && projectKey === undefined && isPersonalDesignLibraryHeader(item.header)
+      ...(kind === 'system' && access.data === 'owner' && teamId === null && !teamShared && filing && projectKey === undefined && isPersonalDesignLibraryHeader(item.header)
         ? { personalLibrary: true as const }
         : {}),
       ...(seq.success ? { seq: seq.data } : {}),

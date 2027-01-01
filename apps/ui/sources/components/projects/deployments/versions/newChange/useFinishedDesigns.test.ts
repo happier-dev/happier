@@ -38,7 +38,7 @@ const originalPlatform = Platform.OS;
 const scope = { serverId: 'visitor-home', accountId: 'visitor-account' };
 const projectSourceId = 'website';
 const projectKey = 'site';
-const header = (title: string) => ({ kind: DESIGN_WORK_ARTIFACT_KIND_V1, title, projectKey, projectSourceId });
+const header = (title: string) => ({ kind: DESIGN_WORK_ARTIFACT_KIND_V1, title });
 const design = (artifactId: string, title: string, updatedAt: number) => ({
     artifactId, header: header(title), headerVersion: 2, access: 'owner', seq: updatedAt, updatedAt, createdAt: 1,
 });
@@ -85,7 +85,7 @@ it('lists accessible saved Designs across the existing Project inventory pages, 
 function savedDesign() {
     const { headerVersion, ...row } = design('chosen', 'Pricing', 8);
     return {
-        ...row,
+        ...row, provenance: { projectKey, projectSourceId },
         revision: { headerVersion, bodyVersion: 3 },
         body: JSON.stringify({
             v: 1, kind: DESIGN_WORK_ARTIFACT_KIND_V1, roots: ['frame'],
@@ -209,7 +209,7 @@ it('hands off the same pinned visitor test for a Design saved by the Session or 
     const lifetime = await setup();
     const sessionId = 'design-session';
     const userDesign = savedDesign();
-    const agentDesign = { ...userDesign, provenance: { savedBy: { kind: 'agent', accountId: scope.accountId, sessionId } } };
+    const agentDesign = { ...userDesign, provenance: { ...userDesign.provenance, savedBy: { kind: 'agent', accountId: scope.accountId, sessionId } } };
     let artifact: typeof userDesign = agentDesign;
     const execute = vi.fn<Parameters<typeof readFinishedDesigns>[0]>().mockImplementation(async id => {
         if (id === 'artifact.get') return { ok: true, result: { artifact } };

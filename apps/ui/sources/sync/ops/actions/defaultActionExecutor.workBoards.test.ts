@@ -1,3 +1,4 @@
+import { openPlainArtifactRevisionDetailsV1 } from '@happier-dev/protocol/artifacts/artifactRevisionDetailsV1';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('socket.io-client', async (importOriginal) =>
@@ -120,14 +121,11 @@ describe('Board Actions through captured Home Artifacts', () => {
         expect(currentBoard().widgets?.[0]?.instance.displayName).toBe('Agent edit');
         const agentRevision = persistence.read(surface.owner.boardId)!;
         expect(agentRevision.bodyVersion).toBe(personRevision.bodyVersion! + 1);
-        expect({
-            person: personRevision.provenance && decodePlainArtifactStoredContent(personRevision.provenance),
-            agent: agentRevision.provenance && decodePlainArtifactStoredContent(agentRevision.provenance),
-        }).toEqual({
-            person: { v: 1, artifactId: surface.owner.boardId, bodyVersion: personRevision.bodyVersion,
-                provenance: { savedBy: { kind: 'person', accountId: surface.accountId } } },
-            agent: { v: 1, artifactId: surface.owner.boardId, bodyVersion: agentRevision.bodyVersion,
-                provenance: { savedBy: { kind: 'agent', accountId: surface.accountId, sessionId: 'board-editing-session' } } },
+        const readDetails = ({ bodyVersion, provenance }: typeof personRevision) => openPlainArtifactRevisionDetailsV1({
+            artifactId: surface.owner.boardId, bodyVersion: bodyVersion!, provenance });
+        expect({ person: readDetails(personRevision), agent: readDetails(agentRevision) }).toEqual({
+            person: { savedBy: { kind: 'person', accountId: surface.accountId } },
+            agent: { savedBy: { kind: 'agent', accountId: surface.accountId, sessionId: 'board-editing-session' } },
         });
         expect(await executor.execute('widgets.item.remove', { ref: { surface, instanceId: instance.id } }, context)).toMatchObject({ ok: true });
         expect(currentBoard().widgets).toEqual([]);

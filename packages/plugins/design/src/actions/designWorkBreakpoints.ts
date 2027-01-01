@@ -1,3 +1,4 @@
+import type { ArtifactRevisionProvenanceV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { z } from 'zod/v4';
 
 import { DesignBreakpointsV1Schema, projectDesignBreakpoints } from '../artifacts/designSystemV1.js';
@@ -10,15 +11,15 @@ export const DesignPreferencesSchema = z.strictObject({
 });
 
 export type OpenedDesignBreakpointBasis = Readonly<{
-    artifact: { header: Readonly<Record<string, unknown>> };
+    artifact: { provenance?: ArtifactRevisionProvenanceV1 };
     work: Pick<DesignWorkV1, 'breakpoints'>;
 }>;
 
 export async function readOpenedDesignBaseWidths(
-    { work, artifact: { header: { projectSourceId } } }: OpenedDesignBreakpointBasis,
+    { work, artifact: { provenance } }: OpenedDesignBreakpointBasis,
     readProjectBreakpoints: (sourceId: string) => Promise<readonly number[] | undefined>,
 ) {
-    return work.breakpoints ?? (typeof projectSourceId === 'string' ? readProjectBreakpoints(projectSourceId) : undefined);
+    return work.breakpoints ?? (provenance?.projectSourceId ? readProjectBreakpoints(provenance.projectSourceId) : undefined);
 }
 
 /** Resolve the viewer's widths using an already opened Work and its exact Project Source. */

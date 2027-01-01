@@ -36,7 +36,7 @@ import {
     type DesignPanelVariantRef,
 } from '../workflows/designPanelResults.js';
 import { DESIGN_ACTION_IDS } from './designActionIds.js';
-import { conflict, createDesignWork, defineDesignAccountAction, designArtifactRef, designArtifactRevision, emptyWork, openDesignArtifactRef, openDesignWorkRevision, readWorkBaseWidths, readWorkBreakpoints, writeDesignFrame } from './designActions.js';
+import { conflict, createDesignWork, defineDesignAccountAction, designArtifactRef, designArtifactRevision, emptyWork, openDesignArtifactRef, openDesignWorkRevision, readDesignCopyProject, readWorkBaseWidths, readWorkBreakpoints, writeDesignFrame } from './designActions.js';
 
 export const DesignPanelVariantDraftSchema = z.strictObject({
     title: z.string().trim().min(1),
@@ -185,7 +185,7 @@ export const designPanelResultActions = {
                 // A draft follows the first requested frame's placement, including a linked frame's responsive viewports.
                 const targetFrame = target.frames[0]!;
                 const opened = await openDesignWorkRevision(context, target.ref, target.revision);
-                const { work: seed, artifact: { header } } = opened;
+                const { work: seed } = opened;
                 const sharedBreakpoints = input.sharedBreakpoints === undefined
                     ? await readWorkBaseWidths(context, serverId, opened) : input.sharedBreakpoints;
                 const scene = resolveDesignRenderScene(seed, targetFrame, {
@@ -214,9 +214,7 @@ export const designPanelResultActions = {
                 } : undefined;
                 const prepared = prepareDesignRepoDraftCopy({ title, draft: { ...work, assets: [...assetIds] }, media });
                 const { artifactId, revision } = await createDesignWork(context, {
-                    ...prepared,
-                    ...(typeof header.projectKey === 'string' ? { projectKey: header.projectKey } : {}),
-                    ...(typeof header.projectSourceId === 'string' ? { projectSourceId: header.projectSourceId } : {}),
+                    ...prepared, ...await readDesignCopyProject(context, serverId, opened.artifact),
                 });
                 return { variant: { serverId, artifactId, revision }, frameIds: [frameId], ...(hypothesis ? { hypothesis } : {}) };
             }, { settings: true, confirmation: { title: { key: 'plugins.design.text.saveThisDesignQuestion', fallback: 'Save this design?' },

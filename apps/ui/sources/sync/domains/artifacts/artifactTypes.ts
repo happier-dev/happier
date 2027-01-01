@@ -1,5 +1,4 @@
 import type { ApprovalRequestPublicRead } from '@happier-dev/protocol/approvals/approvalRequestPublicRead';
-import type { ArtifactBodySavedByV1 } from '@happier-dev/protocol/artifacts/artifactSavedByV1';
 import type { ArtifactBodyV1, ArtifactBlobWriteV1, ArtifactBodyEnvelopeV1, ArtifactRevisionProvenanceV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import type { ArtifactOrganizationHeaderV1 } from '@happier-dev/protocol/artifacts/artifactOrganizationV1';
 import type { ArtifactAcceptedVersionsV1, ArtifactPublicAudienceV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
@@ -148,8 +147,9 @@ export interface DecryptedArtifactBase {
     /** Target-bound public read for Session presentation only. */
     embeddedPublicApproval?: ApprovalRequestPublicRead;
     provenance?: ArtifactRevisionProvenanceV1;
-    bodySavedBy?: ArtifactBodySavedByV1;
-    /** The one Account the Home saw write this content. Exact reads only. */
+    /** `provenance` was read with this row from the Home, and every part of it came and opened. */
+    detailsOpened?: true;
+      /** The one Account the Home saw write this content. Exact reads only. */
     bodyWrittenBy?: string;
     /** What the exact approval revision's body said about its Inbox row before the body was evicted. */
     evictedOpenApprovalAdmission?: 'unreadable' | 'superseded_header_facts' | 'no_app_continuation' | 'told_by_run' | 'own_row';

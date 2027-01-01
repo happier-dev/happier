@@ -65,6 +65,8 @@ type StudioScenario = Readonly<{
   packagedSystem?: boolean;
   systemSnapshot?: unknown;
   storeCopy?: boolean;
+  /** What the host knows about the Project of a Work; `null` for a host that can't tell. */
+  filing?: Readonly<{ projectKey?: string }> | null;
   projects?: ProjectsListOutputV1['items'];
   replaceTo?: (subPath: string, signal?: AbortSignal) => string | Promise<string>;
   watchCurrentUiAction?: PluginUiHostApi['watchCurrentUiAction'];
@@ -261,6 +263,7 @@ async function mountStudio(scenario: StudioScenario = {}) {
             } } } : {}),
             ownerAccountId: 'person',
             access: 'owner',
+            ...(scenario.filing === null ? {} : { filing: scenario.filing ?? {} }),
             seq: 1,
             createdAt: 1,
             updatedAt: 1,
@@ -4691,6 +4694,15 @@ it('names the title menu Projects by their folder and lists only the Projects th
   await vi.waitFor(() => expect(menu.querySelectorAll('[role="menuitemradio"]').length).toBeGreaterThan(1));
   expect([...menu.querySelectorAll('[role="menuitemradio"] .t')].map(item => item.textContent))
     .toEqual(['Not linked to a Project', 'landing', 'pricing', 'Website']);
+});
+
+it('says nothing about the Project in the title menu when it cannot be known', async () => {
+  const { root } = await mountStudio({ subPath: 'work/scratch', filing: null });
+  const band = root.querySelector<HTMLElement>('#work .dce-band')!;
+  await act(async () => button(band, 'Scratch: rename or link to a Project').click());
+  expect(button(band, 'Project').getAttribute('aria-description')).toBeNull();
+  await act(async () => button(band, 'Project').click());
+  expect(root.textContent).not.toContain('Not linked to a Project');
 });
 
 it('imports Iconify collection author and license links into the saved Work', async () => {

@@ -104,19 +104,19 @@ async function openVersion(input: Readonly<{ v2: string | ReturnType<typeof refe
     otherHome?: boolean;
     /** Somebody else's Document, open to this reader for looking only. */ access?: 'view';
 }>) {
-    const provenance = (sessionId: string, bodyVersion: number) => sealArtifactPrivateRevisionMetadata({
+    const provenance = (sessionId: string, bodyVersion: number, returnedSessionId?: string) => sealArtifactPrivateRevisionMetadata({
         mode: 'plain', artifactId: 'report', bodyVersion,
         provenance: {
-            savedBy: { kind: 'agent', accountId: 'owner', sessionId },
-            source: { sessionId, machineId: 'review-machine', path: 'report.md', sha: 'a'.repeat(64) },
+            ...(returnedSessionId ? { returned: { v: 1, at: 3_000, bodyVersion, by: { kind: 'session', id: returnedSessionId } } } : {}),
+            savedBy: { kind: 'agent', accountId: 'owner', ...(input.otherHome ? {} : { sessionId }) },
+            ...(input.otherHome ? {} : { source: { sessionId, machineId: 'review-machine', path: 'report.md', sha: 'a'.repeat(64) } }),
         },
     });
-    const retainedSource = input.returns ? await provenance(input.returns.earlier, 2) : undefined;
+    const retainedSource = input.returns ? await provenance(input.returns.earlier, 2, input.returns.earlier) : undefined;
     const head: Artifact = { id: 'report', ownerAccountId: input.access ? 'somebody' : 'owner', access: input.otherHome || input.access ? 'view' : 'owner', publicAudience: 'none', encryptionMode: 'plain',
         headerVersion: 3, bodyVersion: 3, seq: 3, createdAt: 1, updatedAt: 3_000,
-        header: encodePlainArtifactStoredContent({ ...(input.page ? { kind: 'html', mime: 'text/html' } : { kind: typeof input.v3 === 'string' ? 'markdown' : 'artifact.legacy' }), title: 'Customer update', ...(input.mime ? { mime: input.mime } : {}),
-            ...(input.returns ? { returned: { v: 1, at: 3_000, bodyVersion: 3, by: { kind: 'session', id: input.returns.later } } } : {}) }),
-        ...(input.returns ? { provenance: await provenance(input.returns.earlier, 3) } : {}),
+        header: encodePlainArtifactStoredContent({ ...(input.page ? { kind: 'html', mime: 'text/html' } : { kind: typeof input.v3 === 'string' ? 'markdown' : 'artifact.legacy' }), title: 'Customer update', ...(input.mime ? { mime: input.mime } : {}) }),
+        ...(input.returns ? { provenance: await provenance(input.returns.earlier, 3, input.returns.later) } : {}),
         body: encodePlainArtifactStoredContent({ body: input.v3 }), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER };
     const store = createArtifactStoreBoundary({ ownerAccountId: () => 'owner', encryptionMode: 'plain' });
     store.replaceStoredRow(head);

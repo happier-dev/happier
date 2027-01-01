@@ -1038,21 +1038,24 @@ describe('Design Fill', () => {
     expect(logoCount(await readSavedWork())).toBe(initialLogoCount + 2);
   });
 
-  it('keeps the Project width source on a Fill copy', async () => {
+  it('keeps the Project width source on a Fill copy while the Project can be opened', async () => {
     const work = createFillTemplate();
     work.assets = [];
     delete work.parameters;
     work.viewports = [];
     for (const frame of Object.values(work.frames)) delete frame.viewportId;
-    const source = { kind: work.kind, title: 'Launch kit', projectKey: 'launch', projectSourceId: 'launch-widths' };
+    const source = { kind: work.kind, title: 'Launch kit' };
     const created: unknown[] = [];
+    let lostProject = false;
     const context = {
       accountScope: { serverId: 'home', accountId: 'designer' },
       services: { actions: { async execute(id: string, value: unknown) {
-        if (id === 'artifact.get') return { artifact: { artifactId: 'kit', revision, header: source, body: JSON.stringify(work) } };
+        if (id === 'artifact.get') return { artifact: { artifactId: 'kit', revision, header: source,
+          provenance: { projectKey: 'launch', projectSourceId: 'launch-widths' }, body: JSON.stringify(work) } };
+        if (id === 'projects.sources.read') return lostProject ? { ok: false, error: 'source_unavailable' } : { ok: true, source: { id: 'launch-widths' } };
         if (id !== 'artifact.create') throw new Error(id);
-        const { header } = ArtifactActionInputSchemasV1['artifact.create'].parse(value);
-        created.push(header);
+        const { filing } = ArtifactActionInputSchemasV1['artifact.create'].parse(value);
+        created.push(filing);
         return { artifactId: 'copy', revision };
       } } },
     } as unknown as PluginAccountActionContext;
@@ -1060,9 +1063,9 @@ describe('Design Fill', () => {
     const input = { ref: { artifactId: 'kit', serverId: 'home' }, revision, title: 'Copy', rows: [{ values: {} }] };
     await apply({ ...input, projectKey: 'launch' }, context);
     await apply({ ...input, projectKey: 'other' }, context);
-    expect(created[0]).toMatchObject({ projectKey: 'launch', projectSourceId: 'launch-widths' });
-    expect(created[1]).toMatchObject({ projectKey: 'other' });
-    expect(created[1]).not.toHaveProperty('projectSourceId');
+    lostProject = true;
+    await apply({ ...input, projectKey: 'launch' }, context);
+    expect(created).toEqual([{ projectKey: 'launch', projectSourceId: 'launch-widths' }, { projectKey: 'other' }, undefined]);
   });
 
   it.each(['file', 'paste'] as const)('Bulk: a phone row editor uses the replacement %s values', async source => {

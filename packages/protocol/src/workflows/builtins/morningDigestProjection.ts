@@ -120,7 +120,7 @@ export function projectMorningDigestV1(params: Readonly<{
   const returned = ArtifactActionOutputSchemasV1['artifact.list'].safeParse(artifactRead?.result).data;
   const returnedSelection = { sessionIds: new Set(sources.keys()), since: params.since };
   for (const item of returned?.items ?? []) {
-    const returnedAt = readArtifactReturnedV1(item.header);
+    const returnedAt = readArtifactReturnedV1(item);
     if (!returnedAt || !matchesReturnedResultSelectionV1(returnedAt, returnedSelection)) continue;
     const maker = readReturnedSessionIdV1(returnedAt);
     const source = (returnedAt.forSessionId ? sources.get(returnedAt.forSessionId) : undefined)

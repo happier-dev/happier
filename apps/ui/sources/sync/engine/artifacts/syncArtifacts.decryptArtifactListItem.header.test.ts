@@ -26,11 +26,11 @@ describe('decryptArtifactListItem (artifact headers)', () => {
     let row: Artifact = { id: artifactId, ownerAccountId: 'owner', access: 'owner', encryptionMode: mode,
       header: mode === 'plain' ? encodePlainArtifactStoredContent({ title: 'History' }) : await codec.encryptHeader({ title: 'History' }),
       body: await sealBody('Current'), dataEncryptionKey: encryption ? encodeBase64(await encryption.encryptEncryptionKey(contentKey, { suite: 'legacy', purpose: 'artifact' })) : ARTIFACT_PLAIN_DATA_KEY_MARKER,
-      provenance: await sealArtifactPrivateRevisionMetadata({ mode, artifactId, bodyVersion: 2, provenance: secondActor, dataKey: privateKey }),
+      provenance: await sealArtifactPrivateRevisionMetadata({ mode, artifactId, bodyVersion: 2, provenance: secondActor, dataKey: privateKey, contentDataKey: contentKey }),
       provenanceDataEncryptionKey: encryption ? encodeBase64(await encryption.encryptEncryptionKey(privateKey, { suite: 'legacy', purpose: 'artifact' })) : null,
       headerVersion: 2, bodyVersion: 2, seq: 2, createdAt: 1, updatedAt: 2 };
     const initialRow = row;
-    const firstMetadata = await sealArtifactPrivateRevisionMetadata({ mode, artifactId, bodyVersion: 1, provenance: firstActor, dataKey: privateKey });
+    const firstMetadata = await sealArtifactPrivateRevisionMetadata({ mode, artifactId, bodyVersion: 1, provenance: firstActor, dataKey: privateKey, contentDataKey: contentKey });
     const reads = { inventoryBytes: 0, selectedBytes: 0, postWrite: 0 };
     let restoreStarted = false;
     let rejectAtCas = false;
@@ -58,14 +58,14 @@ describe('decryptArtifactListItem (artifact headers)', () => {
       if (path.endsWith('/restore')) {
         const write = JSON.parse(String(init?.body)) as ArtifactUpdateRequest;
         expect(write.expectedBodyVersion).toBe(2);
-        expect(write.provenanceDataEncryptionKey).toBe(mode === 'plain' ? null : undefined);
-        const openedBody = mode === 'plain' ? decodePlainArtifactStoredContent(write.body!) : await codec.decryptBody(write.body!);
-        expect(openedBody).toEqual({ body: 'Earlier' });
+        expect(write.provenanceDataEncryptionKey).toBeUndefined();
+        // The Home puts its stored bytes of the chosen version back; the App sends no copy of them.
+        expect(write).not.toHaveProperty('body');
         const openedHeader = mode === 'plain' ? decodePlainArtifactStoredContent(write.header!) : await codec.decryptHeaderRaw(write.header!);
         expect(openedHeader).not.toHaveProperty('source');
         restoreStarted = true;
         if (rejectAtCas) return Response.json({ success: false, error: 'version-mismatch' });
-        row = { ...row, header: write.header!, body: write.body!, provenance: write.provenance, headerVersion: 3, bodyVersion: 3,
+        row = { ...row, header: write.header!, body: firstBody, provenance: write.provenance, headerVersion: 3, bodyVersion: 3,
           seq: 14, updatedAt: 12345 };
         return Response.json({ success: true, headerVersion: 3, bodyVersion: 3,
           ...(home === 'legacy' ? {} : { persisted: { seq: row.seq, updatedAt: row.updatedAt } }) });
@@ -110,18 +110,14 @@ describe('decryptArtifactListItem (artifact headers)', () => {
     expect(updated).toMatchObject([{ body: 'Earlier', bodyVersion: 3, seq: 14, updatedAt: 12345 }]);
     expect(reads).toEqual({ inventoryBytes: 0, selectedBytes: Buffer.byteLength(JSON.stringify(selected)), postWrite: 1 });
   });
-  it.each(['plain', 'e2ee'] as const)('opens unknown stored %s envelope fields on current and socket reads and rejects substitution', async mode => {
+  it.each(['plain', 'e2ee'] as const)('opens unknown stored %s body fields on current and socket reads, and details only for their own version', async mode => {
     const artifactId = '11111111-1111-4111-8111-111111111111';
     const encryption = mode === 'e2ee' ? await Encryption.create(new Uint8Array(32).fill(11)) : null;
     const contentKey = new Uint8Array(32).fill(12);
     const privateKey = new Uint8Array(32).fill(13);
     const codec = new ArtifactEncryption(contentKey);
     const provenance = { savedBy: { kind: 'agent' as const, accountId: 'owner', sessionId: 'session' } };
-    // Model extra persisted fields at the storage boundary, bypassing the canonical writer.
-    const storedMetadata = { v: 1, artifactId, bodyVersion: 1, unknown: true,
-      provenance: { ...provenance, unknown: true, savedBy: { ...provenance.savedBy, unknown: true } } };
-    const sealed = mode === 'plain' ? encodePlainArtifactStoredContent(storedMetadata)
-      : await new ArtifactEncryption(privateKey).encryptHeader(storedMetadata);
+    const sealed = await sealArtifactPrivateRevisionMetadata({ mode, artifactId, bodyVersion: 1, provenance, dataKey: privateKey, contentDataKey: contentKey });
     const row: Artifact = { id: artifactId, ownerAccountId: 'owner', access: 'view', encryptionMode: mode,
       header: mode === 'plain' ? encodePlainArtifactStoredContent({ title: 'Shared' }) : await codec.encryptHeader({ title: 'Shared' }),
       body: mode === 'plain' ? encodePlainArtifactStoredContent({ body: 'Text', unknown: true }) : await codec.encryptHeader({ body: 'Text', unknown: true }),
@@ -134,12 +130,14 @@ describe('decryptArtifactListItem (artifact headers)', () => {
     for (const opened of [full, socket]) expect(opened).toMatchObject({ isDecrypted: true, body: 'Text', provenance });
     if (!full) throw new Error('Expected opened record');
     const restored = { ...provenance, restoredFromBodyVersion: 1 };
-    const next = await sealArtifactPrivateRevisionMetadata({ mode, artifactId, bodyVersion: 2, provenance: restored, dataKey: privateKey });
+    const next = await sealArtifactPrivateRevisionMetadata({ mode, artifactId, bodyVersion: 2, provenance: restored, dataKey: privateKey, contentDataKey: contentKey });
     const updated = await applySocketArtifactUpdate({ existingArtifact: full, createdAt: 2, dataEncryptionKey: contentKey,
       provenanceDataKey: privateKey, provenance: next, body: { version: 2, value: row.body! } });
     expect(updated).toMatchObject({ isDecrypted: true, bodyVersion: 2, provenance: restored });
     const substituted = await decryptArtifactWithBody({ artifact: { ...row, bodyVersion: 2 }, encryption, artifactDataKeys });
-    expect(substituted).toMatchObject({ isDecrypted: false, availability: { kind: 'locked' } });
+    // Details of another version say nothing about this one, and the document stays open.
+    expect(substituted).toMatchObject({ isDecrypted: true, body: 'Text' });
+    expect(substituted?.provenance).toBeUndefined();
   });
   it.each(['plain', 'e2ee'] as const)('refuses malformed and specialized binary %s bodies across full and socket reads', async (mode) => {
     const encryption = mode === 'plain' ? null : await Encryption.create(new Uint8Array(32).fill(11));

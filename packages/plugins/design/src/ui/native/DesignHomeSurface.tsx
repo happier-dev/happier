@@ -223,7 +223,7 @@ function useCatalog(hostApi: PluginUiHostApi, kind: DesignCatalogKind) {
         const result = await listDesignArtifacts(
           execute,
           KIND_ARTIFACT[kind],
-          { includeBinaryBodyPresence: true, ...(after ? { cursor: after } : {}) },
+          { includeBinaryBodyPresence: true, includeFiling: true, ...(after ? { cursor: after } : {}) },
           { signal },
         );
         const { rows, cursor } = readDesignCatalogPage(kind, result, listFailure(kind));
@@ -1090,7 +1090,7 @@ export function DesignHomePage({
       if (row.kind === 'system')
         return cover?.kind === 'system' ? designSystemLine(cover.face) : say('plugins.design.ui.designSystem', 'Design system');
       return [
-        projectLabel(row) ?? say('plugins.design.ui.notLinkedToAProject', 'Not linked to a Project'),
+        projectLabel(row) ?? (row.withoutProject ? say('plugins.design.ui.notLinkedToAProject', 'Not linked to a Project') : null),
         cover?.kind === 'work' ? designCount(cover.cover.frameCount, 'frame') : null,
       ].filter(Boolean).join(' · ');
     };
