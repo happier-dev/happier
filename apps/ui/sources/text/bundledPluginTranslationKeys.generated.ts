@@ -5670,6 +5670,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.documentPreviews.officePage.noAnswer'
     | 'plugins.documentPreviews.officePage.noMessage'
     | 'plugins.documentPreviews.officePage.notAdded'
+    | 'plugins.documentPreviews.officePage.notCopied'
     | 'plugins.documentPreviews.officePage.notSentYet'
     | 'plugins.documentPreviews.officePage.notUndone'
     | 'plugins.documentPreviews.officePage.ofChanges'
@@ -18627,6 +18628,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.documentPreviews.officePage.noAnswer",
   "plugins.documentPreviews.officePage.noMessage",
   "plugins.documentPreviews.officePage.notAdded",
+  "plugins.documentPreviews.officePage.notCopied",
   "plugins.documentPreviews.officePage.notSentYet",
   "plugins.documentPreviews.officePage.notUndone",
   "plugins.documentPreviews.officePage.ofChanges",

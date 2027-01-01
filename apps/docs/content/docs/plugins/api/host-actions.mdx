@@ -3142,19 +3142,22 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 **Input guidance**
 
-- `sessionId` (text, required): Session
-- `machineId` (text, required): Machine
-- `browserSessionId` (text, required): Browser session
-- `viewId` (text, required): Browser page
-- `navigationGeneration` (integer, required): Observed navigation
-- `serverId` (text, required): Server id
-- `purpose` (text, required): Purpose
-- `tabId` (text, required): Tab id
-- `frameId` (text, required): Frame id
-- `documentId` (text, required): Document id
-- `origin` (url, required): Origin
+- `serverId` (json, required): Server id
+- `sessionId` (json): Session id
+- `machineId` (json, required): Machine id
+- `purpose` (json, required): Purpose
+- `browserSessionId` (json, required): Browser session id
+- `viewId` (json, required): View id
+- `tabId` (json, required): Tab id
+- `frameId` (json, required): Frame id
+- `documentId` (json, required): Document id
+- `navigationGeneration` (json, required): Navigation generation
+- `origin` (json, required): Origin
 - `field` (json, required): Field
+- `executionOrigin` (json): Execution origin
 - `submit` (json): Submit
+- `savedSecretReference` (json): Saved secret reference
+- `startRecipientProof` (json): Start recipient proof
 
 ## `browser.automation.select`
 
@@ -28229,8 +28232,8 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `workspaceWrites` (select): Workspace writes
 - `secretReferenceOverlay` (json): Saved Secret overrides (json) — Optional value-free Saved Secret references for this launch only. Values are resolved by the exact daemon and the selected Profile is not changed.
 - `configOptions` (json): Configuration — Optional agent config-option overrides applied to every started run, e.g. &#123;"reasoning_effort":"high"&#125;. Merged canonically; a conflict with sessionConfigOptionOverrides fails.
-- `connectedServices` (json): Connected services — Optional blanket connected-services selection for every target. Attached omission inherits the parent choice; independent starts use Account defaults. Use "native" to suppress connected accounts. An exact connectedServicesByBackendTargetKey entry overrides it.
-- `connectedServicesByBackendTargetKey` (textarea): Connected services per target (json) — Optional connected-services selection per backend target key. Accepts "native", a per-service string ("&lt;service&gt;:group:&lt;id&gt;", "&lt;service&gt;:&lt;profileId&gt;", "&lt;service&gt;:native"), an array, or the full object; omitted targets use the blanket selection, attached inheritance, or independent Account defaults. Enumerate valid selections via the shared session-spawn options source.
+- `connectedServices` (json): Connected services — Optional account choice for every target. Attached omission inherits the parent choice; independent starts use Account defaults. Name a service such as "openai-codex" to use its saved default, use "native" for native sign-in, or specify an account such as "cs:&lt;serviceId&gt;:profile:&lt;id&gt;". An exact connectedServicesByBackendTargetKey entry overrides it.
+- `connectedServicesByBackendTargetKey` (textarea): Connected services per target (json) — Optional account choice keyed by the exact target. Accepts the same forms as connectedServices. An omitted entry uses the blanket selection if supplied. Otherwise, attached omission inherits the parent choice; independent starts use Account defaults.
 - `roleId` (text): Role id
 - `sessionId` (select): Session id
 - `approvalProfileId` (json): Approval profile id
@@ -28265,8 +28268,8 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `workspaceWrites` (select): Workspace writes
 - `secretReferenceOverlay` (json): Saved Secret overrides (json) — Optional value-free Saved Secret references for this launch only. Values are resolved by the exact daemon and the selected Profile is not changed.
 - `configOptions` (json): Configuration — Optional agent config-option overrides applied to every started run, e.g. &#123;"reasoning_effort":"high"&#125;. Merged canonically; a conflict with sessionConfigOptionOverrides fails.
-- `connectedServices` (json): Connected services — Optional blanket connected-services selection for every target. Attached omission inherits the parent choice; independent starts use Account defaults. Use "native" to suppress connected accounts. An exact connectedServicesByBackendTargetKey entry overrides it.
-- `connectedServicesByBackendTargetKey` (textarea): Connected services per target (json) — Optional connected-services selection per backend target key. Accepts "native", a per-service string ("&lt;service&gt;:group:&lt;id&gt;", "&lt;service&gt;:&lt;profileId&gt;", "&lt;service&gt;:native"), an array, or the full object; omitted targets use the blanket selection, attached inheritance, or independent Account defaults. Enumerate valid selections via the shared session-spawn options source.
+- `connectedServices` (json): Connected services — Optional account choice for every target. Attached omission inherits the parent choice; independent starts use Account defaults. Name a service such as "openai-codex" to use its saved default, use "native" for native sign-in, or specify an account such as "cs:&lt;serviceId&gt;:profile:&lt;id&gt;". An exact connectedServicesByBackendTargetKey entry overrides it.
+- `connectedServicesByBackendTargetKey` (textarea): Connected services per target (json) — Optional account choice keyed by the exact target. Accepts the same forms as connectedServices. An omitted entry uses the blanket selection if supplied. Otherwise, attached omission inherits the parent choice; independent starts use Account defaults.
 - `roleId` (text): Role id
 - `launchProfileId` (text): Launch profile id
 - `sessionId` (select): Session id
