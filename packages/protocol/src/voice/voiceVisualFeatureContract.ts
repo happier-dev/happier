@@ -160,6 +160,8 @@ export type VoiceVisualPictureMarksController = Readonly<{
     read(): PictureMarks | null;
     /** The picture the person asked for or drew on, also after a live picture took its place. */
     readChosen(): PictureMarks | null;
+    /** A prepared attachment follows the chosen drawing's covers and crop after it leaves the viewer. */
+    reviewChosen(): Readonly<{ held: PictureMarks; isCurrent(): boolean }> | null;
     /** While the person draws, no live picture replaces the one under their hand. */
     setPersonDrawing(drawing: boolean): void;
     didSendDrawing(document: ImageMarksDocumentV1): void;

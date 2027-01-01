@@ -1,4 +1,4 @@
-import { applyImageMarksOperations, hasBlur, NORMALIZED_IMAGE_SIZE_V1, resizeImageMark, type ImageMarksDocumentV1, type ImagePointV1 } from '@happier-dev/protocol/sessions/media/imageMarksV1';
+import { applyImageMarksOperations, hasBlur, NORMALIZED_IMAGE_SIZE_V1, resizeImageMark, type ImageMarksDocumentV1, type ImagePointV1, type ImageRectV1 } from '@happier-dev/protocol/sessions/media/imageMarksV1';
 import { ComputerCaptureResponseV1Schema, computerTargetKeyV1, type ComputerCaptureGeometryV1 } from '@happier-dev/protocol/computer/v1';
 import { ActionApprovalRequestCreatedResultSchema, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { MediaAnnotationActionRequestV1, MediaAnnotationReadResultV1, MediaAnnotationApplyResultV1 } from '@happier-dev/protocol/actions/mediaAnnotationAction';
@@ -43,6 +43,22 @@ export function readComputerPictureConcealment(document: ImageMarksDocumentV1): 
     return document.crop ? 'crop' : null;
 }
 
+function sameRect(before: ImageRectV1 | undefined, after: ImageRectV1 | undefined): boolean {
+    return before === after || (!!before && !!after && before.x === after.x && before.y === after.y
+        && before.width === after.width && before.height === after.height);
+}
+
+function sameConcealment(before: ImageMarksDocumentV1, after: ImageMarksDocumentV1): boolean {
+    if (before === after) return true;
+    if (!sameRect(before.crop, after.crop)) return false;
+    const beforeCovers = before.marks.filter(mark => mark.kind === 'blur');
+    const afterCovers = after.marks.filter(mark => mark.kind === 'blur');
+    return beforeCovers.length === afterCovers.length && beforeCovers.every((cover, index) => {
+        const next = afterCovers[index]!;
+        return cover.id === next.id && cover.size === next.size && sameRect(cover.rect, next.rect);
+    });
+}
+
 /** A picture nobody has marked yet. */
 export function unmarkedPicture<Picture extends HeldPicture>(picture: Picture): PictureMarks & { picture: Picture } {
     return { picture, person: { v: 1, image: picture.image, marks: [] }, voice: { v: 1, image: picture.image, marks: [] } };
@@ -50,7 +66,7 @@ export function unmarkedPicture<Picture extends HeldPicture>(picture: Picture): 
 
 /** Holds transient marks on the actual presented picture. Coordinates come from the viewer and provider codec. */
 export function createVoicePictureMarks<Picture extends HeldPicture = HeldPicture>(selectionSignal: AbortSignal) {
-    type Current = PictureMarks & { picture: Picture };
+    type Current = PictureMarks & { picture: Picture; drawing: { person: ImageMarksDocumentV1 } };
     let current: Current | null = null;
     /** What the person asked for or drew on, after a live picture took its place. */
     let earlierChosen: Current | null = null;
@@ -70,6 +86,7 @@ export function createVoicePictureMarks<Picture extends HeldPicture = HeldPictur
         publish(null);
     }, { once: true });
 
+    const readChosen = () => current && isChosen(current) ? current : earlierChosen;
     return {
         present(picture: Picture | null) {
             if (selectionSignal.aborted) return;
@@ -80,10 +97,16 @@ export function createVoicePictureMarks<Picture extends HeldPicture = HeldPictur
             if (!picture) earlierChosen = null;
             else if (current && isChosen(current)) earlierChosen = current;
             if (drawing !== 'editing') drawing = null;
-            publish(picture && unmarkedPicture(picture));
+            const held = picture && unmarkedPicture(picture);
+            publish(held && { ...held, drawing: { person: held.person } });
         },
         read: () => current,
-        readChosen: () => current && isChosen(current) ? current : earlierChosen,
+        readChosen,
+        reviewChosen() {
+            const held = readChosen();
+            // The review follows the drawing even if the viewer returns to the live page.
+            return held && { held, isCurrent: () => sameConcealment(held.person, held.drawing.person) };
+        },
         readEarlierAnnotation(captureRef: string) {
             const held = earlierChosen;
             if (held?.picture.id !== captureRef) return undefined;
@@ -113,7 +136,15 @@ export function createVoicePictureMarks<Picture extends HeldPicture = HeldPictur
         },
         update(picture: Picture, author: 'person' | 'voice', marks: ImageMarksDocumentV1['marks']): boolean {
             if (current?.picture.id !== picture.id) return false;
-            if (current[author].marks !== marks) publish({ ...current, [author]: { ...current[author], marks } });
+            if (current[author].marks !== marks) {
+                const document = { ...current[author], marks };
+                if (author === 'person') {
+                    current.drawing.person = document;
+                    // The person covers the same share, so an earlier picture of it no longer shows what they agreed to.
+                    if (earlierChosen && hasBlur(document)) earlierChosen.drawing.person = document;
+                }
+                publish({ ...current, [author]: document });
+            }
             return true;
         },
     };

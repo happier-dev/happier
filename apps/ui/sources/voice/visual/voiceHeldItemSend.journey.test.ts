@@ -908,6 +908,45 @@ describe.runIf(visualPackage)('Voice sends what the person shares to a Session',
         expectOneMessage({ kind: 'memory', bytes: new Uint8Array([9, 8, 7]), name: 'Picture.png', mimeType: 'image/png' });
     });
 
+    it.each([
+        { edit: 'keeps a cover', undo: false, clears: true, uploads: 0 },
+        { edit: 'takes a cover back', undo: true, clears: true, uploads: 1 },
+        { edit: 'refreshes the live picture', undo: false, clears: false, uploads: 1 },
+        { edit: 'covers the refreshed picture', undo: false, clears: false, coversLater: true, uploads: 0 },
+    ])('settles the waiting picture after the person $edit', async ({ undo, clears, coversLater, uploads }) => {
+        const canvas = installImageAnnotationCanvasBoundary();
+        expect(await held.call('action_execute', { actionId: COMPUTER_CAPTURE_ACTION_ID, input: {} }))
+            .toMatchObject({ ok: true, result: { status: 'captured' } });
+        const picture = held.share.marks.read()!.picture;
+        const card = await asks({ kind: 'picture' });
+        const cover = { id: 'cover', kind: 'blur', rect: { x: 1, y: 1, width: 8, height: 8 }, size: 's' } as const;
+        if (clears) {
+            expect(held.share.marks.update(picture, 'person', [cover])).toBe(true);
+            if (undo) expect(held.share.marks.update(picture, 'person', [])).toBe(true);
+            held.share.marks.present(null);
+            expect(held.share.marks.readChosen()).toBeNull();
+        } else {
+            expect(await held.automaticPicture()).toMatchObject({ ok: true, result: { status: 'captured' } });
+            expect(held.share.marks.read()!.picture.id).not.toBe(picture.id);
+            if (coversLater) expect(held.share.marks.update(held.share.marks.read()!.picture, 'person', [cover])).toBe(true);
+        }
+        await card.approve();
+        await held.ending();
+        expect(upload).toHaveBeenCalledTimes(uploads);
+        expect(held.received).toHaveLength(uploads);
+        if (!uploads) {
+            held.told.splice(0);
+            expect(await held.call('action_execute', { actionId: COMPUTER_CAPTURE_ACTION_ID, input: {} }))
+                .toMatchObject({ ok: true, result: { status: 'captured' } });
+            expect(held.share.marks.update(held.share.marks.read()!.picture, 'person', [cover])).toBe(true);
+            const next = await asks({ kind: 'picture' });
+            await next.approve();
+            await held.ending();
+            expect(canvas.events).toContain('opaqueFill');
+            expectOneMessage({ kind: 'memory', bytes: new Uint8Array([9, 8, 7]), name: 'Marked picture.png', mimeType: 'image/png' });
+        }
+    });
+
     it.each(['text', 'picture'] as const)('keeps equal %s sends to the same Session ID on two Homes independently reviewable', async kind => {
         await held.end();
         held = await startCall({ unnamed: false, secondHome: true });
