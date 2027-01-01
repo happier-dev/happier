@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { readFile, writeFile } from 'node:fs/promises';
+import { access, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, it, onTestFinished } from 'vitest';
 import {
@@ -23,6 +23,7 @@ import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
 
 import { projectBundledPluginUiDeclaration } from '../../../../apps/cli/scripts/build-owned/bundledPlugins/uiDeclarations.mjs';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
+import { requesterSessionCredentialPath } from '../../../../apps/cli/src/daemon/sessionEncryption/requesterSessionCustody';
 import { readIndexedBundledDeclarationManifest } from '../../../../apps/cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
 import { startFakeTokenServer } from '../../src/testkit/connectedServicesCodexDaemon';
 import { startProjectDaemonFixture, type ProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
@@ -42,7 +43,10 @@ async function accept(person: Person, action: Parameters<Person['executeAsPerson
 }
 
 // App, Home and daemon use the ordinary Full guest admission. Only Claude and its vendor endpoint are substituted.
-it('lends a plain guest’s account after Start itself is refused, then answers the next message', async () => {
+it.each([
+  { name: 'lends a plain guest’s account after Start itself is refused, then answers the next message', deleteBeforeRetry: false },
+  { name: 'removes retained requester custody when a refused Crew Session is deleted before another start', deleteBeforeRetry: true },
+])('$name', async ({ deleteBeforeRetry }) => {
   onTestFinished(installPersonFirstUseAnswerBoundary());
   onTestFinished(installPersonTransientConfirmationBoundary());
   const manifest = PluginManifestV2LoadSchema.parse(readIndexedBundledDeclarationManifest(
@@ -134,6 +138,24 @@ it('lends a plain guest’s account after Start itself is refused, then answers 
     database.close();
   }
   expect(vendor.requests()).toHaveLength(0);
+
+  if (deleteBeforeRetry) {
+    const custodyPath = requesterSessionCredentialPath({ happyHomeDir: machine.homeDir, sessionId,
+      attribution: { serverId: machine.cliServerId } });
+    await expect(access(custodyPath), 'the refused start kept the requester sign-in').resolves.toBeUndefined();
+    expect(await accept(guest, 'session.delete', { sessionId })).toMatchObject({ success: true });
+    expect((await fetchSessionsV2(baseUrl, guest.auth.token)).sessions).toEqual([]);
+    await waitForApi(async () => {
+      try {
+        await access(custodyPath);
+        return false;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return true;
+        throw error;
+      }
+    }, { context: 'the deleted Crew Session’s requester sign-in is removed on the computer' });
+    return;
+  }
 
   const headers = { Authorization: `Bearer ${guest.auth.token}` };
   const path = `/v1/sessions/${sessionId}/machine-secret-grants`;
