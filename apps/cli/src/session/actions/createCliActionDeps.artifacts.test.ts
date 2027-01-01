@@ -2927,7 +2927,7 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
     const offeredModels = { items: [{ modelId: 'fixture-model', label: 'Fixture model' }] };
     const settings = normalizeActionsSettingsV1({ v: 1, actions: { [approvedActionId]: { approvalRequiredSurfaces: ['agent'] } } });
     if (mode === 'e2ee' && replay !== 'no app choices') {
-      rememberRequesterActionChoices(accountId, { v: 1, settingsVersion: 1, settings });
+      rememberRequesterActionChoices(accountId, { settingsVersion: 1, settings });
     }
     const createExecutor = (decidingAccount: string): ReturnType<typeof createActionExecutor> => createActionExecutor({
       ...createHost(),
@@ -2974,7 +2974,7 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
             authorization: retained, serverIdentityId, bootstrap,
           });
           if (!authorization) return null;
-          if (mode === 'plain') return { authorization, actionsSettings: settings, executor: createExecutor(accountId) };
+          if (mode === 'plain') return { authorization, actionsSettings: settings, executor: createExecutor(accountId), dispose: async () => {} };
           const observation = acquireRequesterAccountEncryptionCurrentness({
             accountId, token: credentials.token, serverBaseUrl: serverHttpBaseUrl,
           });
@@ -3033,7 +3033,7 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
       approval = structuredClone(unedited);
     }
     if (replay === 'off') {
-      rememberRequesterActionChoices(accountId, { v: 1, settingsVersion: 2, settings: normalizeActionsSettingsV1({
+      rememberRequesterActionChoices(accountId, { settingsVersion: 2, settings: normalizeActionsSettingsV1({
         v: 1, actions: { [approvedActionId]: { disabledSurfaces: ['agent'] } },
       }) });
     }

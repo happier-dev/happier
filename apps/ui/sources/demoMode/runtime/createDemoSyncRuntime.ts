@@ -183,6 +183,8 @@ export function createDemoSyncRuntime(story: DemoStory, sessions: ReturnType<typ
             state.applySettingsLocal(change(state.settings, state.settings));
             return true;
         },
+        // The demo's settings are there from the start, so a New Session has nothing to wait for.
+        waitForOpeningAccountSettings: () => undefined,
         prefetchInitialChangesCursor: subscribeStatic,
         onEmbedScopeCommitted: noop,
         reconfigureAuthoringMemoryForAccountMode: noop,
