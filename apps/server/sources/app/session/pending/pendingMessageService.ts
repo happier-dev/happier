@@ -4168,13 +4168,19 @@ export async function settlePendingInputAdmission(params: Readonly<{
                             ? readHomeCloudPendingRequester(existing.requesterBootstrap)?.workflowInvocation : undefined,
                     }))
             ) return { ok: false, error: "conflict" } as const;
+            const accountEncryptedRequestDigest = existingEquality === undefined
+                && admissionReceipt?.issuer === "authenticatedAccount"
+                && requestContent.t === "encrypted" && finalContent.t === "encrypted"
+                && requestContent.c !== finalContent.c
+                ? deriveAccountEncryptedRequestDigest({ content: requestContent, requestedAction: requestedAction.data })
+                : undefined;
             if (existing.targetExecutionRunId !== null) {
                 if (hasConflictingPendingRunRecipient(finalContent, existing.targetExecutionRunId)) {
                     return { ok: false, error: "conflict" } as const;
                 }
                 const equality = requestContent.t === "plain"
                     ? derivePlainRequestEqualityEvidence({ content: requestContent, requestedAction: requestedAction.data })
-                    : publisherEquality?.data;
+                    : accountEncryptedRequestDigest ?? publisherEquality?.data;
                 if (!equality) return { ok: false, error: "conflict" } as const;
                 await tx.sessionPendingMessage.update({
                     where: { sessionId_localId: { sessionId, localId }, targetExecutionRunId: existing.targetExecutionRunId, deliveryState: "delivering" },
@@ -4188,12 +4194,6 @@ export async function settlePendingInputAdmission(params: Readonly<{
             const policy = readEncryptionFeatureEnv(process.env);
             const sessionEncryptionMode = session.encryptionMode === "plain" ? "plain" : "e2ee";
             if (existingEquality !== undefined && !existingEquality.success) return { ok: false, error: "conflict" } as const;
-            const accountEncryptedRequestDigest = existingEquality === undefined
-                && admissionReceipt?.issuer === "authenticatedAccount"
-                && requestContent.t === "encrypted" && finalContent.t === "encrypted"
-                && requestContent.c !== finalContent.c
-                ? deriveAccountEncryptedRequestDigest({ content: requestContent, requestedAction: requestedAction.data })
-                : undefined;
             const retainedEquality = existingEquality?.data ?? accountEncryptedRequestDigest;
             const settledReceipt = admissionReceipt && domainValidation.ok && domainValidation.askedByAnotherPerson
                 ? { ...admissionReceipt, followSetByAnotherPerson: true as const } : admissionReceipt;

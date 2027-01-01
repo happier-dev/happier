@@ -2210,10 +2210,20 @@ describe("pendingMessageService (shared sessions)", () => {
         } });
         expect.soft(await again("another-message")).toEqual({ ok: false, error: "conflict" });
         expect.soft(await again("admitted-a")).toMatchObject({ ok: true, result: { status: "alreadyAccepted" } });
-        expect.soft(await db.sessionPendingMessage.findUnique({ where: { sessionId_localId: { sessionId: session.id, localId: "run-a-next" } } }))
-            .toMatchObject({ content: { t: "encrypted", c: "admitted-a" }, requestEqualityEvidenceV1: { kind: "e2eeTag", tag: "A".repeat(43) } });
+        const retry = {
+            ...runA, localId: "run-a-next", targetMachineId: publisherAuthority.machineId,
+            messageRole: "user" as const, ciphertext: "updated-a", requestedAction: { v: 1, kind: "send_now" } as const,
+        };
+        expect.soft(await enqueuePendingMessage(retry)).toMatchObject({ ok: true, didWrite: false });
         expect.soft(await resolveAcceptedPendingDelivery({ ...targetMaterialization, localId: "run-a-next" })).toMatchObject({ ok: true, didResolve: true });
-        expect.soft(await db.sessionMessage.findUnique({ where: { sessionId_localId: { sessionId: session.id, localId: "run-a-next" } } })).toMatchObject({ sidechainId: "sidechain-a" });
+        const delivered = await db.sessionMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId: session.id, localId: "run-a-next" } } });
+        expect.soft(delivered.sidechainId).toBe("sidechain-a");
+        expect.soft(await enqueuePendingMessage(retry)).toMatchObject({
+            ok: true, terminal: true, didWrite: false, message: { id: delivered.id },
+        });
+        expect.soft(await enqueuePendingMessage({ ...retry, ciphertext: "changed-a" })).toMatchObject({
+            ok: false, admissionRejectionCode: "session_input_idempotency_conflict",
+        });
         expect(await listPendingMessages(runA)).toMatchObject({
             ok: true,
             pending: [{ localId: "run-a-first", recipient: { kind: "execution_run", runId: "run-a" } }],
