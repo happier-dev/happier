@@ -106,6 +106,7 @@ export type SessionTranscriptsActionResultById = {
             status: 'available';
             progress: ActionDtoShape_751149da24472ab3;
             verifiedPersonQuestion?: true | undefined;
+            awaitsPersonReview?: true | undefined;
             recipient?: ActionDtoShape_731723e8c29b7659;
             returnRecipient?: ActionDtoShape_731723e8c29b7659;
             sidechainId?: string | undefined;

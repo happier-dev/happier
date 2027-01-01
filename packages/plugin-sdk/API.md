@@ -2547,6 +2547,12 @@
 | `./events` | `ProjectSetupSettledEventV1ProtocolSchema` | value | any |
 | `./events` | `SCM_WORKTREE_CREATE_ACTION_ID_V1` | value | any |
 | `./events` | `SCM_WORKTREE_REMOVE_ACTION_ID_V1` | value | any |
+| `./events` | `TASK_LIFECYCLE_EVENTS_V1` | value | any |
+| `./events` | `TASK_RETURNED_EVENT_REF_V1` | value | any |
+| `./events` | `TaskLifecycleEventPayloadV1` | type | any |
+| `./events` | `TaskLifecycleEventPayloadV1Schema` | value | any |
+| `./events` | `TaskLifecycleFactsV1Schema` | value | any |
+| `./events` | `TaskSubjectIdentityV1Schema` | value | any |
 | `./events` | `WorktreeCreatedEventV1` | type | any |
 | `./events` | `WorktreeCreatedEventV1ProtocolSchema` | value | any |
 | `./events` | `WorktreeRemovedEventV1` | type | any |
@@ -3396,6 +3402,7 @@
 | `./protocol` | `TRIAGE_SINGLE_LINE_STRING_PATTERN_V1` | value | any |
 | `./protocol` | `TRIAGE_SOURCE_INSTANCE_ID_PATTERN_V1` | value | any |
 | `./protocol` | `TRIAGE_TASKS_READ_ORIGIN_ERROR_ACTION_LOCAL_ID_V1` | value | any |
+| `./protocol` | `TRIAGE_TASKS_TRANSITION_ACTION_LOCAL_ID_V1` | value | any |
 | `./protocol` | `TodoAcceptanceActorV1ProtocolSchema` | value | any |
 | `./protocol` | `TodoAssigneeV1ProtocolSchema` | value | any |
 | `./protocol` | `TodoBeforeTakeV1ProtocolSchema` | value | any |
