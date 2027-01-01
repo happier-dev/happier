@@ -37,6 +37,7 @@ import { alertInboxNoticeDismissalFailure } from '../noticeDismissalFailure';
 import { WayToHelpNotice } from '@/components/sessions/ways/WayToHelpNotice';
 import { readWayToHelp, wayQuestion } from '@/components/sessions/ways/wayToHelp';
 import { InvestigationOutcomeBanner } from './InvestigationOutcomeBanner';
+import { useInboxPanePage } from './useInboxPanePage';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ICON_SIZE, Icon } from '@/components/ui/icons/Icon';
@@ -400,9 +401,8 @@ const renderNoSession = () => null;
 function PageDetailAdapter(props: DetailBodyProps & Readonly<{ plugin?: Readonly<{ id: string; name: string }> }>) {
   const catalog = useCompactAppDestinations();
   const router = useRouter();
-  const target = React.useMemo(() => resolveDestinationRefFromHref(catalog, props.pageRoute), [catalog, props.pageRoute]);
-  const navigation = React.useMemo<DestinationNavigation>(() => ({ push: router.push, replace: router.replace, back: props.onClose }),
-    [router.push, router.replace, props.onClose]);
+  const { pathname, navigation } = useInboxPanePage(props.pageRoute, props.onClose);
+  const target = React.useMemo(() => resolveDestinationRefFromHref(catalog, pathname), [catalog, pathname]);
   if (!target) {
     const plugin = props.plugin;
     return plugin ? <PluginSurfaceFallback testID="plugin-app-page-unavailable"
@@ -412,8 +412,8 @@ function PageDetailAdapter(props: DetailBodyProps & Readonly<{ plugin?: Readonly
       } }} /> : <SurfaceStateCard kind="unavailable" title={t('common.unavailable')} />;
   }
   return <DestinationInstanceHost tabId={`inbox-detail:${props.focus.kind}:${props.focus.id}`} ref={target}
-    pathname={props.pageRoute} focused visible navigation={navigation}>
-    <WorkspaceDestinationBody target={target} pathname={props.pageRoute} renderSession={renderNoSession} renderSessionDetails={renderNoSession} />
+    pathname={pathname} focused visible navigation={navigation}>
+    <WorkspaceDestinationBody target={target} pathname={pathname} renderSession={renderNoSession} renderSessionDetails={renderNoSession} />
   </DestinationInstanceHost>;
 }
 
