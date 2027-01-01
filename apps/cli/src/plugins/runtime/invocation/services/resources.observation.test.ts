@@ -3196,6 +3196,40 @@ describe('dynamic resource invalidation is owed to observers, not to the last re
         expect(changes).toEqual([{ digest: digest(Buffer.from('B')) }]);
     });
 
+    it('reads again for a change that arrives while an earlier read is still running', async () => {
+        let current = 'A';
+        let notify: (() => void) | undefined;
+        let hold: Promise<void> | undefined;
+        const owner = await createStablePluginResourcesOwner({
+            registry: registry([dynamicContribution('acme.alpha', 'live')]),
+            generations: new Map(), dynamicOccurrenceIdsByPluginId: dynamicGenerationIds(),
+            dynamicProducers: [{ pluginId: 'acme.alpha', localId: 'live', runtime: {
+                async read() { const captured = current; await hold; return captured; },
+                observe(invalidate) { notify = () => invalidate(); return { dispose() {} }; },
+            } }],
+        });
+        const controller = new AbortController();
+        const service = owner.bind({ pluginId: 'acme.alpha', signal: controller.signal, isOccurrenceCurrent: () => true });
+        const changes: string[] = [];
+        const watch = await service.watch('live', change => { changes.push(change.digest); });
+        try {
+            await service.read('live');
+            let release: (() => void) | undefined;
+            hold = new Promise<void>(resolve => { release = resolve; });
+            const earlier = service.read('live');
+            await settle();
+            current = 'B';
+            notify!();
+            await settle();
+            release!();
+            await earlier;
+            await expect.poll(() => changes.at(-1)).toBe(digest(Buffer.from('B')));
+        } finally {
+            controller.abort();
+            await watch.dispose();
+        }
+    });
+
     it('does not drop an invalidation a producer raises synchronously from observe', async () => {
         // Nothing in the producer contract forbids a synchronous first notify.
         // Establishing the subscription after `observe()` returned made that

@@ -2294,7 +2294,7 @@ async function createStablePluginResourcesOwnerFromNormalized(
                         )) return;
                         continue;
                     }
-                    if (joinedEarlierRead && invalidatedScopes) {
+                    if (joinedEarlierRead) {
                         // The earlier read may have captured its operands before this change.
                         queueDynamicInvalidation(watch, invalidatedScopes);
                         continue;
