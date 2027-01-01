@@ -77,7 +77,10 @@
 .office-xlsx-bar-before[data-cut] { border-top: 0; border-radius: 0; }
 
 .office-selection-place { position: absolute; z-index: 8; left: 10px; right: 10px; bottom: 10px; display: flex; justify-content: center; pointer-events: none; }
-.office-selection-place[data-floating] { justify-content: flex-start; max-width: calc(100% - 20px); }
+.office-selection-place[data-floating] { justify-content: flex-start; }
+/* The room before the bar gives way first, so a selection at the right edge never cuts the bar. */
+.office-selection-place[data-floating]::before { content: ''; flex: 0 1 var(--office-selection-x); }
+.office-selection-place[data-floating] > * { flex: none; max-width: 100%; }
 .office-selection-seat {
     pointer-events: auto; min-width: 0; max-width: 100%;
     filter: drop-shadow(0 0 .5px var(--o-muted)) drop-shadow(0 1px 1px rgb(0 0 0 / .06)) drop-shadow(0 8px 14px rgb(0 0 0 / .14));

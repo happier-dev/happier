@@ -36,7 +36,7 @@ const mime: Record<string, string> = {
     '.css': 'text/css', '.js': 'text/javascript', '.wasm': 'application/wasm', '.woff2': 'font/woff2',
 };
 
-test.each(['mounted deck-groups', 'mounted a', 'adapter'] as const)('the %s slide viewer draws a presentation under CSP', async mode => {
+test.each(['mounted deck-groups', 'mounted a', 'mounted picture', 'adapter'] as const)('the %s slide viewer draws a presentation under CSP', async mode => {
     const outdir = resolve(fixtures, 'deck-browser');
     const assets = new Map<string, OutputFile>();
     const config: BuildOptions = {
@@ -159,7 +159,7 @@ test.each(['mounted deck-groups', 'mounted a', 'adapter'] as const)('the %s slid
             return route.abort();
         });
         if (mode !== 'adapter') {
-            const fixture = mode === 'mounted a' ? 'a' : 'deck-groups';
+            const fixture = mode === 'mounted deck-groups' ? 'deck-groups' : 'a';
             const bytes = await readFile(resolve(fixtures, fixture + '.pptx'));
             await page.goto(`${origin}/host`);
             // Stand in for the Files host at the frame boundary so the page uses the real SDK bridge.
@@ -254,6 +254,34 @@ test.each(['mounted deck-groups', 'mounted a', 'adapter'] as const)('the %s slid
             await page.setViewportSize({ width: 390, height: 260 });
             await expect.poll(async () => (await mounted.getByTestId('pptx-slide-canvas').boundingBox())?.height ?? 0).toBeGreaterThan(150);
             await page.setViewportSize({ width: 1440, height: 900 });
+            if (mode === 'mounted picture') {
+                // The bar at a selected picture stands whole on a page that only just has room for it.
+                const shown = async (testId: string) => (await mounted.getByTestId(testId).boundingBox())!;
+                const look = async (name: string) => {
+                    if (process.env.HAPPIER_DECK_SCREENSHOTS) console.log(`DECK-F-${name} ` + (await page.screenshot()).toString('base64'));
+                };
+                await page.setViewportSize({ width: 660, height: 800 });
+                await page.waitForTimeout(500);
+                const picture = (await mounted.locator('[data-office-shape="slide:0:256:shape:1"]').boundingBox())!;
+                await page.mouse.click(picture.x + picture.width / 2, picture.y + picture.height / 2);
+                await mounted.getByTestId('office-another-picture').waitFor();
+                await page.waitForTimeout(500);
+                await look('bar');
+                const wide = await shown('office-selection-bar');
+                expect(wide.x).toBeGreaterThanOrEqual(0);
+                expect(wide.x + wide.width).toBeLessThanOrEqual(660);
+                expect((await shown('office-picture-describe')).x + (await shown('office-picture-describe')).width).toBeLessThanOrEqual(660);
+                // In a narrow pane the reason a picture is refused stands beside the press that helps, not over it.
+                await page.setViewportSize({ width: 340, height: 800 });
+                await mounted.getByTestId('office-another-picture').click();
+                await mounted.getByTestId('office-picture-input').setInputFiles({ name: 'new.png', mimeType: 'image/png', buffer: Buffer.from('no picture') });
+                await mounted.getByTestId('office-selection-status').waitFor();
+                await page.waitForTimeout(500);
+                await look('refused');
+                const reason = await shown('office-selection-status');
+                expect(reason.x + reason.width).toBeLessThanOrEqual((await shown('office-another-picture')).x);
+                return;
+            }
             if (fixture === 'a') {
                 // A change waits and the file has a new edition: the slide that was drawn stands until the next one is.
                 await page.setViewportSize({ width: 390, height: 844 });

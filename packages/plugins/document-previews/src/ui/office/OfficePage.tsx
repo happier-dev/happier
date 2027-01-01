@@ -35,7 +35,7 @@ export type OfficePageProps = Readonly<{
 }>;
 
 /** On a wide page the bar stands at the selection; on a narrow one it keeps the bottom, under the thumb. */
-function selectionSeat(selection: OfficeSelection, container: HTMLElement): CSSProperties | undefined {
+function selectionSeat(selection: OfficeSelection, container: HTMLElement) {
     const rect = selection.rects[0];
     if (!rect) return undefined;
     const gap = 10, bar = 44;
@@ -43,7 +43,7 @@ function selectionSeat(selection: OfficeSelection, container: HTMLElement): CSSP
     const above = rect.y - bar - gap;
     // Over a paragraph, whose further lines stand below; under cells, whose names stand above.
     const top = selection.kind === 'paragraph' && above >= 0 || under + bar >= container.clientHeight ? Math.max(gap, above) : under;
-    return { top, left: Math.min(Math.max(gap, rect.x), Math.max(gap, container.clientWidth - 340)), right: 'auto', bottom: 'auto' };
+    return { top, bottom: 'auto', '--office-selection-x': `${Math.max(0, rect.x - gap)}px` } as CSSProperties;
 }
 
 /** One field over everything a selection covers: a paragraph can stand in several boxes. */
@@ -167,9 +167,11 @@ export function OfficePage({ context, file, loadAdapter, watchFile, makeTrackedC
     if (pictureWaits) pictureActions.push({ id: 'again', label: copy('typing.tryAgain'), emphasis: 'primary', busy: pictures.busy, testID: 'office-picture-again',
         renderIcon: () => null, onPress: () => { void pictures.again(); } });
     // A phone's bar holds the sentence and the one press that helps.
+    const onePress = narrow && pictureSaid !== null;
     if (!pictureWaits || !narrow) pictureActions.push(
         { id: 'picture', label: copy('officePage.anotherPicture'), busy: pictures.busy, testID: 'office-another-picture',
-            renderIcon: (color, size) => <OfficeGlyph name="picture" color={color} size={size} />, onPress: () => setChoosing(picturePointed) },
+            renderIcon: (color, size) => <OfficeGlyph name="picture" color={color} size={size} />, onPress: () => setChoosing(picturePointed) });
+    if (!onePress) pictureActions.push(
         { id: 'words', label: copy('officePage.pictureShows'), testID: 'office-picture-describe',
             renderIcon: (color, size) => <OfficeGlyph name="pencil" color={color} size={size} />, onPress: () => setWording(picturePointed) });
     const seat = useMemo(() => pointed && container && !narrow ? selectionSeat(pointed, container) : undefined, [container, narrow, pointed]);
@@ -307,7 +309,7 @@ export function OfficePage({ context, file, loadAdapter, watchFile, makeTrackedC
                         renderIcon: (color, size) => <OfficeGlyph name="pencil" color={color} size={size} />,
                         onPress: () => { void typing.begin(pointed.place, officePlaceWords(copy, pointed.place, undefined, pointed.paragraph)); } }] : []}
                     status={fromLayout ?? pictureSaid ?? current?.status}
-                    onAdd={computerAway || fromLayout || file.readOnlySnapshot || pictureWaits && narrow ? undefined : () => { void add(); }} onCopy={copyable === null || !pointed ? undefined : () => {
+                    onAdd={computerAway || fromLayout || file.readOnlySnapshot || onePress ? undefined : () => { void add(); }} onCopy={copyable === null || !pointed ? undefined : () => {
                         void context.hostApi.writeClipboard(copyable).then(() => setMessage({ of: pointed, adding: false, status: copy('officePage.copied') }), () => undefined);
                     }} onDismiss={dismiss} />}
             </div>

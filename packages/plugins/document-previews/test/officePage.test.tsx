@@ -494,10 +494,19 @@ it.each([
     await settle(() => expect(control('office-page')?.dataset.viewer).toBe('ready'));
     const place = { format: 'pptx' as const, slide: 0, shapeId: 'slide:0:256:shape:1' };
     await page.select({ kind: 'picture', place, rects: [] });
-    await act(async () => { control('office-another-picture')!.click(); });
-    const input = control('office-picture-input') as HTMLInputElement;
-    Object.defineProperty(input, 'files', { configurable: true, value: [new File([await readFile(new URL('./office/fixtures/new.png', import.meta.url))], 'new.png')] });
-    await act(async () => { input.dispatchEvent(new window.Event('change', { bubbles: true })); });
+    const chooses = async (bytes: Uint8Array<ArrayBuffer>) => {
+        await act(async () => { control('office-another-picture')!.click(); });
+        const input = control('office-picture-input') as HTMLInputElement;
+        Object.defineProperty(input, 'files', { configurable: true, value: [new File([bytes], 'new.png')] });
+        await act(async () => { input.dispatchEvent(new window.Event('change', { bubbles: true })); });
+    };
+    // A file that is no picture: a phone keeps only Another picture beside the sentence, so both can be read.
+    await chooses(new TextEncoder().encode('no picture'));
+    await settle(() => expect(control('office-selection-status')).not.toBeNull());
+    expect(control('office-another-picture')).not.toBeNull();
+    expect([control('office-add-to-message') === null, control('office-picture-describe') === null]).toEqual([narrow, narrow]);
+
+    await chooses(new Uint8Array(await readFile(new URL('./office/fixtures/new.png', import.meta.url))));
     await settle(() => expect(control('office-selection-status')?.textContent).toBe(`${sentence} Your picture is still here.`));
     expect(control('office-picture-input')).toBeNull();
     // A phone's bar holds the sentence and the one press that helps.
