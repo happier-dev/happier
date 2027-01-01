@@ -6161,12 +6161,16 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     let result: Awaited<ReturnType<typeof sendBackendLongLivedRun>>;
 
     const localInputId = params.localInputId;
-    const readRetainedInputRefusal = (inputId: string | undefined) => {
+    const readRetainedInputRefusal = (inputId: string | undefined, includePendingInterventions = true) => {
       const exactId = inputId?.trim();
       const current = this.runs.get(runId);
       if (!exactId || !current) return undefined;
-      const inputTurns = this.projectInputTurns(current, this.controllers.get(runId));
-      if ([inputTurns?.current, inputTurns?.last].some(turn => turn?.inputIds.includes(exactId))) {
+      const controller = this.controllers.get(runId);
+      const inputTurns = this.projectInputTurns(current, controller);
+      const pending = includePendingInterventions && current.runClass === 'bounded' && controller?.kind === 'backend'
+        && (controller.activeLiveIntervention?.localInputId === exactId
+          || controller.admittedLiveInterventions.some(input => input.localInputId === exactId));
+      if (pending || [inputTurns?.current, inputTurns?.last].some(turn => turn?.inputIds.includes(exactId))) {
         return { ok: false as const, errorCode: 'execution_run_invalid_action_input',
           error: 'This Run already has this input; new work requires a fresh localInputId' };
       }
@@ -6439,7 +6443,8 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
             ? { effectiveCallerPermissionMode: params.effectiveCallerPermissionMode } : {}),
           authorizeProviderEffect: async () => {
             if (exactPrompt) {
-              const retained = readRetainedInputRefusal(localInputId);
+              // This intervention is already admitted and now occupies the active slot.
+              const retained = readRetainedInputRefusal(localInputId, false);
               if (retained) throw createExecutionRunCodedError(retained.errorCode, retained.error);
             }
             const admission = await this.authorizeRunProviderEffect(runId);

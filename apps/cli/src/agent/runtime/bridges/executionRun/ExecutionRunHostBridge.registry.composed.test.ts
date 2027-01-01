@@ -1099,6 +1099,7 @@ describe('ExecutionRunHostBridge admitted registry integration', () => {
     { scope: 'detached', runClass: 'bounded' },
     { scope: 'session', runClass: 'bounded' },
   ] as const)('takes a repeated Wait input once ($scope, $runClass)', async ({ scope, runClass }) => {
+    const interleaved = scope === 'detached' && runClass === 'bounded';
     await withAdmittedSessionRun({ directOwner: true, resume: true, machineRunOwner: true,
       machineRunAgentIsolation: requester => ({
         requesterIdentity: { kind: 'isolated', requester, separationRequired: false },
@@ -1123,6 +1124,9 @@ describe('ExecutionRunHostBridge admitted registry integration', () => {
                 publish?.({ kind: 'message-delta', turnId, channel: 'assistant', text });
                 publish?.({ kind: 'turn-complete', turnId });
               };
+              if (interleaved && detachedInputs.length > 1) {
+                finishDetached(JSON.stringify({ answer: input.inputIds[0] }));
+              }
               return { status: 'admitted' };
             },
             async dispose() {},
@@ -1168,15 +1172,36 @@ describe('ExecutionRunHostBridge admitted registry integration', () => {
               : actions.execute('execution.run.send', { sessionId: null, runId, ...input }, caller);
           };
           const first = sendExact('prompt');
+          // A different input ID must still get its own turn, even with exactly the same text.
+          const secondId = 'distinct-waiting-input';
+          const second = interleaved ? sendExact('prompt', secondId) : undefined;
           const replay = sendExact('prompt');
           const strict = sendExact('steer', 'strict-input').then(outcome => {
             expect(outcome).toMatchObject({ ok: false, errorCode: 'execution_run_not_allowed' });
             return 'steer refused';
           });
-          const beforeEnd = await Promise.race([first, replay, strict]);
+          // A bounded Run can refuse the retry while the original is still queued.
+          const beforeEnd = await Promise.race(runClass === 'bounded' ? [first, strict] : [first, replay, strict]);
           expect(beforeEnd, JSON.stringify(beforeEnd)).toBe('steer refused');
           expect(inputs).toHaveLength(1);
           finish('First answer.');
+          if (second) {
+            await bridge.waitForTerminal(runId);
+            expect(inputs.map(input => input.inputIds).slice(1)).toEqual([[localInputId], [secondId]]);
+            expect(inputs[0]?.input.text).toContain('Give a first answer.');
+            expect(inputs[1]?.input.text).toBe(inputs[2]?.input.text);
+            await expect(first).resolves.toMatchObject({ ok: true });
+            await expect(second).resolves.toMatchObject({ ok: true });
+            await expect(replay).resolves.toMatchObject({
+              ok: false, errorCode: 'execution_run_invalid_action_input',
+            });
+            expect(bridge.getPublic(runId)).toMatchObject({
+              status: 'succeeded',
+              inputTurns: { last: { state: 'completed', inputIds: [secondId],
+                result: { kind: 'json', value: { answer: secondId } } } },
+            });
+            return;
+          }
           await vi.waitFor(() => expect(inputs).toHaveLength(2));
           const retainedInput = { ok: false, errorCode: 'execution_run_invalid_action_input' };
           await expect(sendExact('prompt')).resolves.toMatchObject(retainedInput);
