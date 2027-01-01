@@ -46,6 +46,36 @@ const CONTEXT_QUEUE_PROBE = 'CONTEXT_QUEUE_PROBE';
 let cleanProbeMessage: string;
 let mutedScopes: FollowDeliveryMuteScopeV1[];
 let muteReads: number;
+let lateReplies: Map<string, Readonly<{ localId: string; text: string }>>;
+let lateReplyReads: string[];
+const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+
+function readLateReplyFixture(path: string): Response | null {
+  const match = /^\/v([12])\/sessions\/([^/]+)\/messages(?=\/|\?|$)/.exec(path);
+  const localIdSegment = /\/by-local-id\/([^/?]+)$/.exec(path)?.[1];
+  const reply = match?.[2] ? lateReplies.get(localIdSegment ?? match[2]) : undefined;
+  if (localIdSegment) lateReplyReads.push(localIdSegment);
+  if (!reply || !match?.[2]) return null;
+  const { localId, text } = reply;
+  const sessionId = match[2];
+  const input = {
+    id: `${sessionId}-input`, seq: 1, localId, sidechainId: null, messageRole: 'user',
+    createdAt: 1, updatedAt: 1, content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'What happened?' } } },
+  };
+  if (match[1] === '2' && path.endsWith(`/by-local-id/${localId}`)) {
+    const turnId = `${sessionId}-turn`;
+    return Response.json({ message: { ...input, acceptedTurnId: turnId,
+      turn: { turnId, status: 'completed', startedAt: 1, updatedAt: 2, terminalAt: 2,
+        transcriptAnchors: { startUserMessageSeq: 1, endSeqInclusive: 2, finalAssistantMessageSeq: 2 } } } });
+  }
+  if (match[1] !== '1') return null;
+  const final = {
+    id: `${sessionId}-answer`, seq: 2, localId: null, sidechainId: null, messageRole: 'agent', createdAt: 2, updatedAt: 2,
+    content: { t: 'plain', v: { role: 'agent', content: { type: 'acp', agentId: 'claude', data: { type: 'text', text } } } },
+  };
+  const after = Number(new URL(path, 'https://fixture.test').searchParams.get('afterSeq') ?? 0);
+  return Response.json({ messages: [input, final].filter(row => row.seq > after), hasMore: false, nextAfterSeq: null });
+}
 
 async function probeLocalTurn(): Promise<string> {
   const callCount = localProviderTurns.mock.calls.length;
@@ -81,6 +111,8 @@ describe('voiceHooks sink routing', () => {
   beforeEach(async () => {
     mutedScopes = [];
     muteReads = 0;
+    lateReplies = new Map();
+    lateReplyReads = [];
     const daemon = await createRetainedVoiceAgentRpcBoundary({
       handleOtherRpc: async (method, input) => {
         if (method === SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_START) {
@@ -103,7 +135,7 @@ describe('voiceHooks sink routing', () => {
           agentRuntimeCapabilitiesV1: { localControl: { supported: true } } } })),
       dispatch: daemon.dispatch,
       handleRequest: async (path, init) => {
-        if (path !== DELIVERY_MUTE_HTTP_PATHS_V1.account) return null;
+        if (path !== DELIVERY_MUTE_HTTP_PATHS_V1.account) return readLateReplyFixture(path);
         if (init?.method === 'PUT') {
           mutedScopes = [...mutedScopes, ChangeDeliveryMuteRequestV1Schema.parse(JSON.parse(String(init.body))).scope];
           return Response.json({ changed: true, disposition: 'muted' });
@@ -246,6 +278,102 @@ describe('voiceHooks sink routing', () => {
     // These cases decide whether a canonical binding is available independently
     // from an already running Agent; positive cases install their exact binding.
     voiceSessionBindingStore.getState().unbind(fixture.sessionId);
+  });
+
+  it.each([
+    { order: 'without a Watch', timeline: [] },
+    { order: 'timeout before a running Watch', timeline: ['watch'] },
+    { order: 'timeout before a refused Watch', timeline: ['watch', 'refuse'] },
+    { order: 'running Watch before timeout', timeline: ['watch', 'send'] },
+    { order: 'two Sessions finishing in reverse order', timeline: ['watch', 'second', 'finish'] },
+  ] as const)('reports exact late answers once after $order', async ({ timeline }) => {
+    const sendTextMessage = vi.fn<(text: string) => void>();
+    realtimeState.started = true;
+    realtimeState.session = { sendContextualUpdate: vi.fn(), sendTextMessage };
+    setVoiceSessionSnapshot({ adapterId: 'happier.voice.elevenlabs/realtime-elevenlabs',
+      sessionId: 'realtime-s1', status: 'connected', mode: 'idle', canStop: true });
+
+    const first = { serverId: TEST_SERVER_ID, sessionId: 's1' };
+    const second = { serverId: TEST_SERVER_ID, sessionId: 's2' };
+    const account = captureActiveServerAccountScopeLifetime();
+    if (!account) throw new Error('Expected the active test Account');
+
+    function timeOut(address: typeof first) {
+      const track = voiceHooks.trackSessionMessageSend(address, account!);
+      const settle = voiceHooks.onSessionReplyAwaited(address);
+      const outcome = { ok: false, errorCode: 'session_reply_timeout',
+        details: { admission: { status: 'accepted', localId: `${address.sessionId}-spoken-input` } } };
+      track(outcome);
+      settle?.(outcome);
+    }
+    const steps: readonly string[] = timeline;
+    if (!steps.includes('send')) timeOut(first);
+    for (const step of steps) {
+      if (step === 'watch') voiceHooks.onSessionWatch(first, undefined, 'watching');
+      if (step === 'refuse') voiceHooks.onSessionWatch(first, undefined, null);
+      if (step === 'send') timeOut(first);
+      if (step === 'second') {
+        voiceHooks.onSessionWatch(second, undefined, 'watching');
+        timeOut(second);
+      }
+      if (step === 'finish') voiceHooks.onSessionWatch(first, undefined, 'told');
+    }
+    useVoiceTargetStore.getState().setPrimaryActionSessionAddress({ serverId: TEST_SERVER_ID, sessionId: 'elsewhere' });
+    useVoiceTargetStore.getState().setVoiceLiveContextSessionAddresses([]);
+    expect(sendTextMessage).not.toHaveBeenCalled();
+
+    const cases = [
+      ...(steps.includes('second') ? [{ address: second, name: 'Other session summary', answer: 'The build passed.' }] : []),
+      { address: first, name: 'Session summary', answer: 'The migration failed.' },
+    ];
+    for (const { address, answer } of cases) {
+      const localId = `${address.sessionId}-spoken-input`;
+      lateReplies.set(address.sessionId, { localId, text: answer });
+      lateReplies.set(localId, { localId, text: answer });
+      await voiceHooks.onReady(address);
+    }
+
+    expect(sendTextMessage.mock.calls.map(([text]) => text)).toEqual(cases.map(({ name, answer }) =>
+      expect.stringMatching(new RegExp(`in “${name}”[^]*${answer}`))));
+  });
+
+  it('says whose late answer it is when Local speaks two of them', async () => {
+    await bindLocalTarget();
+    setVoiceSessionSnapshot({ adapterId: 'local_conversation', sessionId: VOICE_AGENT_GLOBAL_SESSION_ID,
+      status: 'connected', mode: 'listening', canStop: true });
+    const account = captureActiveServerAccountScopeLifetime();
+    if (!account) throw new Error('Expected the active test Account');
+    const addresses = ['s1', 's2'].map(sessionId => ({ serverId: TEST_SERVER_ID, sessionId }));
+    for (const address of addresses) {
+      const localId = `${address.sessionId}-spoken-input`;
+      voiceHooks.trackSessionMessageSend(address, account)({ status: 'accepted', localId });
+      lateReplies.set(address.sessionId, { localId, text: 'Done.' });
+      lateReplies.set(localId, { localId, text: 'Done.' });
+    }
+    for (const address of addresses) await voiceHooks.onReady(address);
+    await vi.waitFor(() => expect(announcementTexts('voice-conversation-1'))
+      .toEqual(['Session summary: Done.', 'Other session summary: Done.']));
+  });
+
+  it('reads each of three owed inputs once across overlapping Ready events', async () => {
+    const sendTextMessage = vi.fn<(text: string) => void>();
+    realtimeState.started = true;
+    realtimeState.session = { sendContextualUpdate: vi.fn(), sendTextMessage };
+    setVoiceSessionSnapshot({ adapterId: 'happier.voice.elevenlabs/realtime-elevenlabs',
+      sessionId: 'realtime-s1', status: 'connected', mode: 'idle', canStop: true });
+    const address = { serverId: TEST_SERVER_ID, sessionId: 's1' };
+    const account = captureActiveServerAccountScopeLifetime();
+    if (!account) throw new Error('Expected the active test Account');
+
+    const inputIds = ['first', 'second', 'third'];
+    lateReplies.set(address.sessionId, { localId: 'first', text: 'Finished.' });
+    for (const localId of inputIds) {
+      voiceHooks.trackSessionMessageSend(address, account)({ status: 'accepted', localId });
+      lateReplies.set(localId, { localId, text: 'Finished.' });
+    }
+    await Promise.all(inputIds.map(() => voiceHooks.onReady(address)));
+    expect(lateReplyReads).toEqual(inputIds);
+    expect(sendTextMessage).toHaveBeenCalledTimes(3);
   });
 
   it('does not route ready updates when local agent mode is selected without a canonical binding', async () => {

@@ -11,7 +11,7 @@ import { presentSessionProviderCreditRequired } from '@/components/sessions/pres
 import { presentVoiceUsageLimitMessage } from '@/voice/runtime/machine/voiceMachineErrorCopy';
 import { classifyVoiceMachineError, createVoiceMachineError } from '@/voice/runtime/machine/voiceMachineError';
 import { VoiceMachineFailure } from '@/voice/runtime/machine/VoiceMachineFailure';
-import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
+import { encodeSessionPairKey, sessionAddressKey, type SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { captureActiveServerAccountScopeCurrentness } from '@/sync/domains/scope/activeServerAccountScope';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { resolveSessionAddressFromLocalState, resolveServerIdForSessionIdFromLocalState } from '@/sync/domains/session/resolveSessionAddressFromLocalState';
@@ -115,7 +115,7 @@ import {
 
 import { createNativeVoicePermissionInput, type NativeVoicePermissionInput } from './nativeVoicePermissionInput';
 import { isAbortError } from '@/sync/http/abortError';
-import { readVoiceHostText, type VoiceHostTextNow } from '@/voice/session/types';
+import { readVoiceHostText, type VoiceHostTextNow, type VoiceSessionAnswerAnnouncement } from '@/voice/session/types';
 
 let activeNativePermissionInput: NativeVoicePermissionInput | null = null;
 let inFlight: Promise<void> | null = null;
@@ -1933,7 +1933,9 @@ async function waitForQuietMoment(admission: LocalVoiceCaptureAdmission): Promis
   return waited;
 }
 
-export function announceLocalVoiceAgentAssistantText(sessionId: string, text: string, admit?: () => boolean, exact?: ExactAnnouncement): void {
+export function announceLocalVoiceAgentAssistantText(
+  sessionId: string, text: string, admit?: () => boolean, exact?: ExactAnnouncement, answer?: VoiceSessionAnswerAnnouncement,
+): void {
   const settings = storage.getState().settings;
   const controlSessionId = resolveLocalConversationControlSessionId(settings, sessionId);
   const admission = readCaptureAdmission(controlSessionId);
@@ -1943,7 +1945,9 @@ export function announceLocalVoiceAgentAssistantText(sessionId: string, text: st
     return;
   }
   // A part that keeps changing still has one thing to say.
-  const key = exact ?? text;
+  const key = exact ?? (answer
+    ? encodeSessionPairKey(sessionAddressKey(answer.address), answer.localId)
+    : `text:${text}`);
   const alreadyWaits = waitingAnnouncements.has(key);
   waitingAnnouncements.set(key, admit);
   if (alreadyWaits) return;

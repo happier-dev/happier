@@ -1,3 +1,4 @@
+import type { VoiceSessionAnswerAnnouncement } from '@/voice/session/types';
 import { storage } from '@/sync/domains/state/storage';
 import { getVoiceSessionSnapshot } from '@/voice/session/voiceSessionStore';
 import {
@@ -15,7 +16,8 @@ function createProjectedContextSink(adapterId: string, voiceSettings: unknown): 
         sendContextualUpdate: (_sessionId, update, contextClass) => channel.sendContextualUpdate(update, contextClass),
         sendTextMessage: (_sessionId, text, context, admit) => channel.sendTextMessage(text, context, admit),
         ...(channel.announceAssistantText
-            ? { announceAssistantText: (_sessionId: string, text: string, admit?: () => boolean) => channel.announceAssistantText?.(text, admit) }
+            ? { announceAssistantText: (_sessionId: string, text: string, admit?: () => boolean, answer?: VoiceSessionAnswerAnnouncement) =>
+                channel.announceAssistantText?.(text, admit, answer) }
             : {}),
     };
 }

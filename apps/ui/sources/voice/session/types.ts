@@ -72,6 +72,8 @@ export function readVoiceHostText(text: string | VoiceHostTextNow): ReturnType<V
   return typeof text === 'string' ? { text, continuesPersonTurn: false } : text();
 }
 
+export type VoiceSessionAnswerAnnouncement = Readonly<{ address: SessionAddress; localId: string }>;
+
 export type VoiceAdapterContextChannel = Readonly<{
   /** Which host-authored context this provider's execution kind authorizes. */
   hostAuthoredContext: VoiceHostAuthoredContextScope;
@@ -81,7 +83,7 @@ export type VoiceAdapterContextChannel = Readonly<{
    * moment: `admit` runs when they really go out, and false drops them.
    */
   sendTextMessage(text: string | VoiceHostTextNow, context?: string, admit?: () => boolean): void;
-  announceAssistantText?(text: string, admit?: () => boolean): void;
+  announceAssistantText?(text: string, admit?: () => boolean, answer?: VoiceSessionAnswerAnnouncement): void;
 }>;
 
 export type VoiceAdapterRuntimeActionResult =

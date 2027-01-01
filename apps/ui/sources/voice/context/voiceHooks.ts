@@ -74,11 +74,11 @@ const voiceAttemptAnnouncedPermissionRequests = new Set<string>();
  * inform Voice. `told` lasts until the Session gets new input: its last answer and Ready often arrive after the end.
  */
 type VoiceSessionWatch = { runs: Set<string>; session: boolean; told: boolean };
-type OwedSessionAnswer = Readonly<{ localId: string; account: ServerAccountScopeLifetime; stopSignal?: AbortSignal }>;
+type OwedSessionAnswer = { localId: string; account: ServerAccountScopeLifetime; stopSignal?: AbortSignal; reporting?: Promise<boolean> };
 type AwaitingSessionAnswer = { ready: boolean };
 type SessionReplies = { awaiting: Set<AwaitingSessionAnswer>; owed: Map<string, OwedSessionAnswer>; answered: boolean };
-/** An explicit watch takes precedence over an answer owed or already delivered by a tool. */
-const voiceAttemptSessionWatches = new Map<string, VoiceSessionWatch | SessionReplies | 'told'>();
+type VoiceSessionState = { watch?: VoiceSessionWatch; replies?: SessionReplies };
+const voiceAttemptSessions = new Map<string, VoiceSessionState>();
 
 type VoiceDebugEvent =
   | 'voice_contextual_update'
@@ -329,66 +329,83 @@ function tellsRunEnded(message: Message, runId: string): boolean {
 
 /** Whether a watch speaks for the Session's current work, after these new messages. */
 function isToldByWatch(address: SessionAddress, messages: readonly Message[], alreadyThere = false): boolean {
-  const key = voiceSessionWatchKey(address);
-  const watch = voiceAttemptSessionWatches.get(key);
-  if (typeof watch === 'object' && 'awaiting' in watch) {
-    if (watch.answered && !alreadyThere && messages.some(message => message.kind === 'user-text')) {
-      watch.answered = false;
-      forgetSessionRepliesIfEmpty(key, watch);
-    }
-    return false;
-  }
-  if (watch === 'told' && messages.some(message => message.kind === 'user-text')) {
-    voiceAttemptSessionWatches.delete(key);
-    return false;
-  }
-  if (typeof watch !== 'object') return watch === 'told';
-  if (watch.told && messages.some(message => message.kind === 'user-text')) watch.told = false;
-  // The Session answers the end of each watched Run next.
-  for (const runId of watch.runs) {
-    if (messages.some(message => tellsRunEnded(message, runId))) {
-      watch.runs.delete(runId);
-      watch.told = true;
+  const key = voiceSessionStateKey(address);
+  const state = voiceAttemptSessions.get(key);
+  if (!state) return false;
+  const hasNewInput = !alreadyThere && messages.some(message => message.kind === 'user-text');
+  if (state.replies?.answered && hasNewInput) state.replies.answered = false;
+
+  const watch = state.watch;
+  if (watch) {
+    if (hasNewInput) watch.told = false;
+    // The Session answers the end of each watched Run next.
+    for (const runId of watch.runs) {
+      if (messages.some(message => tellsRunEnded(message, runId))) {
+        watch.runs.delete(runId);
+        watch.told = true;
+      }
     }
   }
-  if (!watch.session && !watch.runs.size) {
-    if (watch.told) voiceAttemptSessionWatches.set(key, 'told');
-    else voiceAttemptSessionWatches.delete(key);
-  }
-  return watch.session || watch.told;
+  forgetEmptySessionState(key, state);
+  return !!(watch?.session || watch?.told);
 }
 
-function voiceSessionWatchKey(address: SessionAddress): string {
+function voiceSessionStateKey(address: SessionAddress): string {
   return sessionAddressKey({ ...address, serverId: resolveServerProfileScopeIdForIdentifier(address.serverId) });
 }
 
-function readOrTrackSessionReplies(key: string): SessionReplies | undefined {
-  const previous = voiceAttemptSessionWatches.get(key);
-  if (previous) return typeof previous === 'object' && 'awaiting' in previous ? previous : undefined;
-  const replies: SessionReplies = { awaiting: new Set(), owed: new Map(), answered: false };
-  voiceAttemptSessionWatches.set(key, replies);
-  return replies;
+function trackSessionState(key: string): VoiceSessionState {
+  const state = voiceAttemptSessions.get(key);
+  if (state) return state;
+  const created: VoiceSessionState = {};
+  voiceAttemptSessions.set(key, created);
+  return created;
 }
 
-function forgetSessionRepliesIfEmpty(key: string, replies: SessionReplies): void {
-  if (!replies.awaiting.size && !replies.owed.size && !replies.answered) voiceAttemptSessionWatches.delete(key);
+function readOrTrackSessionReplies(key: string): SessionReplies {
+  return trackSessionState(key).replies ??= { awaiting: new Set(), owed: new Map(), answered: false };
+}
+
+function forgetEmptySessionState(key: string, state: VoiceSessionState): void {
+  if (state.watch && !state.watch.session && !state.watch.runs.size && !state.watch.told) delete state.watch;
+  if (state.replies && !state.replies.awaiting.size && !state.replies.owed.size && !state.replies.answered) delete state.replies;
+  if (!state.watch && !state.replies) voiceAttemptSessions.delete(key);
 }
 
 function consumeDeliveredSessionAnswer(key: string): boolean {
-  const replies = voiceAttemptSessionWatches.get(key);
-  if (typeof replies !== 'object' || !('awaiting' in replies)) return false;
+  const state = voiceAttemptSessions.get(key);
+  const replies = state?.replies;
+  if (!state || !replies) return false;
   const consumed = replies.answered || replies.awaiting.size > 0;
   replies.answered = false;
   for (const awaiting of replies.awaiting) awaiting.ready = true;
-  forgetSessionRepliesIfEmpty(key, replies);
+  forgetEmptySessionState(key, state);
   return consumed;
 }
 
 async function reportOwedSessionAnswer(address: SessionAddress, key: string, replies: SessionReplies, owed: OwedSessionAnswer): Promise<boolean> {
-  const isOwed = () => voiceAttemptSessionWatches.get(key) === replies && replies.owed.get(owed.localId) === owed;
+  // Join a running exact read. If it found a pending result, a later Ready can try again.
+  while (owed.reporting) {
+    if (await owed.reporting) return true;
+    if (replies.owed.get(owed.localId) !== owed) return false;
+  }
+  const reporting = readAndReportOwedSessionAnswer(address, key, replies, owed);
+  owed.reporting = reporting;
+  try {
+    return await reporting;
+  } finally {
+    delete owed.reporting;
+  }
+}
+
+async function readAndReportOwedSessionAnswer(address: SessionAddress, key: string, replies: SessionReplies, owed: OwedSessionAnswer): Promise<boolean> {
+  const state = voiceAttemptSessions.get(key);
+  if (!state) return true;
+  const isOwed = () => voiceAttemptSessions.get(key) === state && state.replies === replies
+    && replies.owed.get(owed.localId) === owed;
   const forget = () => {
     replies.owed.delete(owed.localId);
-    forgetSessionRepliesIfEmpty(key, replies);
+    forgetEmptySessionState(key, state);
   };
   if (!isOwed()) return true;
   if (owed.stopSignal?.aborted) {
@@ -417,8 +434,11 @@ async function reportOwedSessionAnswer(address: SessionAddress, key: string, rep
   const prefs = getVoiceRequestedPrefs();
   const answer = prefs.voiceShareFilePaths ? result.result.text : redactVoicePathLikeString(result.result.text);
   forget();
-  if (sink.announceAssistantText) announceAssistantText(sink, address.sessionId, answer);
-  else reportAnnouncedSessionUpdate(sink, address.sessionId, formatReadyAnswer(address, answer, prefs));
+  if (sink.announceAssistantText) {
+    // This answer comes long after the question, and others may be due too: it says whose it is.
+    const name = resolveVoiceSessionLabel(address, prefs, { fallbackLabel: '' });
+    sink.announceAssistantText(address.sessionId, name ? `${name}: ${answer}` : answer, undefined, { address, localId: owed.localId });
+  } else reportAnnouncedSessionUpdate(sink, address.sessionId, formatReadyAnswer(address, answer, prefs));
   return true;
 }
 
@@ -433,15 +453,22 @@ function canInterruptForAssistantReply(
   return true;
 }
 
-/** Where the end of a turn is said by itself; null when a watch covers it or the person's settings keep it back. */
-async function admitTurnEnd(address: SessionAddress, messages?: readonly Message[], isOwed?: () => boolean) {
-  const toldByWatch = isToldByWatch(address, []);
-  const key = voiceSessionWatchKey(address);
-  // Without an open transcript nobody sees the next input that ends `told`, so it covers this one turn.
-  if (toldByWatch && !messages?.length && voiceAttemptSessionWatches.get(key) === 'told') {
-    voiceAttemptSessionWatches.delete(key);
+/** On a closed transcript there is no user input to clear a completed Watch. */
+function readTurnEndWatch(key: string, messages?: readonly Message[]): boolean {
+  const state = voiceAttemptSessions.get(key);
+  const watch = state?.watch;
+  if (!watch) return false;
+  const toldByWatch = watch.session || watch.told;
+  if (watch.told && !watch.session && !watch.runs.size && !messages?.length) {
+    watch.told = false;
+    forgetEmptySessionState(key, state);
   }
-  if (VOICE_CONFIG.DISABLE_READY_EVENTS || toldByWatch) return null;
+  return toldByWatch;
+}
+
+/** Where the end of a turn is said by itself. */
+async function admitTurnEnd(address: SessionAddress, isOwed?: () => boolean) {
+  if (VOICE_CONFIG.DISABLE_READY_EVENTS) return null;
   const admitted = await admitSessionUpdate(address);
   if (!admitted || isOwed?.() === false) return null;
   const { sink, policy } = admitted;
@@ -560,18 +587,15 @@ export const voiceHooks = {
 
   /** Follow each Run's effect on its Session's general notices independently. */
   onSessionWatch(address: SessionAddress, runId: string | undefined, state: 'watching' | 'told' | null): void {
-    const key = voiceSessionWatchKey(address);
-    const previous = voiceAttemptSessionWatches.get(key);
-    const watch = typeof previous === 'object' && 'runs' in previous
-      ? previous
-      : { runs: new Set<string>(), session: false, told: previous === 'told' };
+    const key = voiceSessionStateKey(address);
+    const sessionState = state === null ? voiceAttemptSessions.get(key) : trackSessionState(key);
+    if (!sessionState || (state === null && !sessionState.watch)) return;
+    const watch = sessionState.watch ??= { runs: new Set(), session: false, told: false };
     if (runId === undefined) watch.session = state === 'watching';
     else if (state === 'watching') watch.runs.add(runId);
     else watch.runs.delete(runId);
     if (state === 'told') watch.told = true;
-    if (watch.session || watch.runs.size) voiceAttemptSessionWatches.set(key, watch);
-    else if (watch.told) voiceAttemptSessionWatches.set(key, 'told');
-    else voiceAttemptSessionWatches.delete(key);
+    forgetEmptySessionState(key, sessionState);
   },
 
   trackSessionMessageSend(address: SessionAddress, account: ServerAccountScopeLifetime, stopSignal?: AbortSignal) {
@@ -580,19 +604,19 @@ export const voiceHooks = {
       if (!attemptId || attemptId !== getVoiceSessionAttemptId() || !account.isCurrent()) return;
       const admission = readSessionReplyTimeoutFailureDetailsV1(result)?.admission ?? SessionMessageSendResultV1Schema.safeParse(result).data;
       if (admission?.status !== 'accepted') return;
-      const replies = readOrTrackSessionReplies(voiceSessionWatchKey(address));
-      replies?.owed.set(admission.localId, { localId: admission.localId, account, stopSignal });
+      const replies = readOrTrackSessionReplies(voiceSessionStateKey(address));
+      replies.owed.set(admission.localId, { localId: admission.localId, account, stopSignal });
     };
   },
 
   onSessionReplyAwaited(address: SessionAddress): ((result: unknown, timeoutLocalId?: string) => void) | undefined {
-    const key = voiceSessionWatchKey(address);
+    const key = voiceSessionStateKey(address);
     const replies = readOrTrackSessionReplies(key);
-    if (!replies) return;
     const awaiting: AwaitingSessionAnswer = { ready: false };
     replies.awaiting.add(awaiting);
     return (result, timeoutLocalId = readSessionReplyTimeoutFailureDetailsV1(result)?.admission.localId) => {
-      if (voiceAttemptSessionWatches.get(key) !== replies || !replies.awaiting.delete(awaiting)) return;
+      const state = voiceAttemptSessions.get(key);
+      if (state?.replies !== replies || !replies.awaiting.delete(awaiting)) return;
       const delivered = readDeliveredAnswerSessionAddress(result);
       const hasAnswer = delivered?.sessionId === address.sessionId
         && areServerProfileIdentifiersEquivalent(delivered.serverId, address.serverId);
@@ -600,13 +624,13 @@ export const voiceHooks = {
       const owed = timeoutLocalId === undefined ? undefined : replies.owed.get(timeoutLocalId);
       if (owed && awaiting.ready) fireAndForget(reportOwedSessionAnswer(address, key, replies, owed),
         { tag: 'voice.owedSessionAnswer', logError: false });
-      forgetSessionRepliesIfEmpty(key, replies);
+      forgetEmptySessionState(key, state);
     };
   },
 
   onSessionAnswerDelivered(address: SessionAddress): void {
-    const replies = readOrTrackSessionReplies(voiceSessionWatchKey(address));
-    if (replies && !replies.awaiting.size) replies.answered = true;
+    const replies = readOrTrackSessionReplies(voiceSessionStateKey(address));
+    if (!replies.awaiting.size) replies.answered = true;
   },
 
   /** Whether the Session is in the middle of a turn, as its Home last said. */
@@ -718,7 +742,7 @@ export const voiceHooks = {
     emitVoiceDebugDiagnostic('voice_session_started', { sessionId });
     voiceAttemptShownSessionAddresses.clear();
     voiceAttemptAnnouncedPermissionRequests.clear();
-    voiceAttemptSessionWatches.clear();
+    voiceAttemptSessions.clear();
     const resolution = resolveVoiceInitialContext(sessionId, { scope });
     if (resolution.kind === 'session') {
       voiceAttemptShownSessionAddresses.add(sessionAddressKey(resolution.sessionAddress));
@@ -730,18 +754,19 @@ export const voiceHooks = {
     const address = normalizeLifecycleAddress(addressInput);
     if (!address) return;
     const sessionId = address.sessionId;
-    const key = voiceSessionWatchKey(address);
+    const key = voiceSessionStateKey(address);
     // Ready can queue while the tool is still waiting for the answer.
     const admit = () => !consumeDeliveredSessionAnswer(key);
     let reported = !admit();
-    const replies = voiceAttemptSessionWatches.get(key);
-    if (typeof replies === 'object' && 'owed' in replies) {
+    const toldByWatch = readTurnEndWatch(key, messages);
+    const replies = voiceAttemptSessions.get(key)?.replies;
+    if (replies) {
       for (const owed of [...replies.owed.values()]) {
         if (await reportOwedSessionAnswer(address, key, replies, owed)) reported = true;
       }
     }
-    if (reported) return;
-    const admitted = await admitTurnEnd(address, messages, admit);
+    if (reported || toldByWatch) return;
+    const admitted = await admitTurnEnd(address, admit);
     if (!admitted) return;
     const { sink, speaksReply } = admitted;
     const storedMessages = readStoredSessionMessagesForAddress(storage.getState(), address, {
@@ -768,7 +793,9 @@ export const voiceHooks = {
   async onTurnFailed(addressInput: SessionAddress, cause: string | null) {
     const address = normalizeLifecycleAddress(addressInput);
     if (!address) return;
-    consumeDeliveredSessionAnswer(voiceSessionWatchKey(address));
+    const key = voiceSessionStateKey(address);
+    consumeDeliveredSessionAnswer(key);
+    if (readTurnEndWatch(key)) return;
     const sink = (await admitTurnEnd(address))?.sink;
     if (!sink) return;
     const message = t('voicePresence.sessionWatch.failed', { name: voiceHooks.readSessionName(address) });
@@ -780,7 +807,7 @@ export const voiceHooks = {
     emitVoiceDebugDiagnostic('voice_session_stopped', {});
     voiceAttemptShownSessionAddresses.clear();
     voiceAttemptAnnouncedPermissionRequests.clear();
-    voiceAttemptSessionWatches.clear();
+    voiceAttemptSessions.clear();
     useVoiceTargetStore.getState().setVoiceLiveContextSessionAddresses([]);
   },
 };

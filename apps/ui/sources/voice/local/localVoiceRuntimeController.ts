@@ -3,7 +3,7 @@ import type { VoiceAgentSelectionObserver } from '@/voice/binding/voiceConversat
 import type { prepareLocalVoiceTypedTurn } from './localVoiceEngine';
 import type { VoiceCurrentUiToolPort } from '@/voice/tools/currentUiContextToolPort';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
-import type { VoiceHostTextNow } from '@/voice/session/types';
+import type { VoiceHostTextNow, VoiceSessionAnswerAnnouncement } from '@/voice/session/types';
 import type { VoiceConversationSelection } from '@/voice/binding/voiceConversationBindingTypes';
 
 type LocalVoiceEngineModule = typeof import('./localVoiceEngine');
@@ -42,7 +42,7 @@ export type LocalVoiceRuntimeController = Readonly<{
   isInputEndpointDriven: () => boolean;
   isInputForComposer: () => boolean;
   getInputDeviceLabel: (sessionId: string) => string | undefined;
-  announceAgentAssistantText: (sessionId: string, text: string, admit?: () => boolean) => void;
+  announceAgentAssistantText: (sessionId: string, text: string, admit?: () => boolean, answer?: VoiceSessionAnswerAnnouncement) => void;
   /** Explicit current-attempt context; synchronized Session updates do not use this seam. */
   appendAgentContextUpdate: (sessionId: string, update: string) => void;
   appendAgentAutomaticUiContextUpdate: (sessionId: string, update: string) => void;
@@ -80,8 +80,8 @@ export function createLocalVoiceRuntimeController(): LocalVoiceRuntimeController
     isInputEndpointDriven: () => loadedLocalVoiceEngine?.isLocalVoiceInputEndpointDriven() ?? false,
     isInputForComposer: () => loadedLocalVoiceEngine?.isLocalVoiceInputForComposer() ?? false,
     getInputDeviceLabel: (sessionId) => loadedLocalVoiceEngine?.readLocalVoiceInputDeviceLabel(sessionId),
-    announceAgentAssistantText: (sessionId, text, admit) => {
-      loadedLocalVoiceEngine?.announceLocalVoiceAgentAssistantText(sessionId, text, admit);
+    announceAgentAssistantText: (sessionId, text, admit, answer) => {
+      loadedLocalVoiceEngine?.announceLocalVoiceAgentAssistantText(sessionId, text, admit, undefined, answer);
     },
     appendAgentContextUpdate: (sessionId, update) => {
       loadedLocalVoiceEngine?.appendLocalVoiceAgentAttemptContextUpdate(sessionId, update);
