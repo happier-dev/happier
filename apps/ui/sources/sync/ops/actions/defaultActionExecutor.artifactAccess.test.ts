@@ -409,7 +409,7 @@ describe('UI mounted and retained Artifact package custody', () => {
                 expect(await action({ ...get, input: { artifactId, revision: retained },
                     context: { ...context, artifactBinaryTransfer: { opened } } }))
                     .toMatchObject({ artifact: { revision: admitted } });
-                expect(opened.mock.calls).toEqual([[artifactId, selected.bytes]]);
+                expect(opened.mock.calls).toEqual([[artifactId, selected.bytes, {}]]);
                 expect(requests.filter(path => path.includes('/revisions') || path.includes('/blobs'))).toEqual([
                     `${pathname}/revisions/2`, `${pathname}/blobs/${selected.blobId}`,
                 ]);
