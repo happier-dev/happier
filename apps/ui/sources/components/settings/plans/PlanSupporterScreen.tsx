@@ -267,6 +267,8 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
     currentCheckout.current = pendingCheckout;
     const [busyPlanId, setBusyPlanId] = React.useState<string | null>(null);
     const [inlineError, setInlineError] = React.useState<InlinePlanError | null>(null);
+    /** The error of the header's "Manage billing", which reads beside that button instead of at the page's foot. */
+    const [headerError, setHeaderError] = React.useState<InlinePlanError | null>(null);
     const [checking, setChecking] = React.useState(false);
     const [chosenInterval, setChosenInterval] = React.useState<PlanInterval | null>(null);
 
@@ -424,6 +426,10 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
     }, [planChangeError, retirePlanChangeError]);
     const inlineErrorMessage = typeof inlineError === 'string' ? inlineError
         : retirePlanChangeError ? null : inlineError?.message;
+    const inlineErrorLine = inlineErrorMessage ? (
+        <Text style={styles.inlineError} testID="plan-inline-error" accessibilityRole="alert" accessibilityLiveRegion="polite">{inlineErrorMessage}</Text>
+    ) : null;
+    const errorInHeader = inlineError !== null && inlineError === headerError;
     // A Vault without another web plan is managed in its own sheet.
     const vaultManagesPolar = Boolean(data?.backupVaultSubscription) && hostedCheckout
         && !effectiveWebPlan && !webSubscriptions.some(plan => plan.source === 'polar');
@@ -432,9 +438,14 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
     const manage = React.useCallback(async (
         target?: NonNullable<typeof manageSource>,
         subscription?: ReturnType<typeof readWebManageSubscriptions>[number],
+        fromHeader = false,
     ) => {
         const scope = captureActiveServerAccountScopeLifetime();
-        setInlineError(null);
+        const report = (error: InlinePlanError | null) => {
+            setInlineError(error);
+            setHeaderError(fromHeader ? error : null);
+        };
+        report(null);
         const result = await actions.execute(BILLING_MANAGE_OPEN_ACTION_ID_V1, target ? { target } : {}, { surface: 'ui' });
         if (result.ok) return;
         const noCustomer = result.errorCode === 'billing_portal_customer_not_found';
@@ -449,7 +460,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
             && (webPlan.interval ?? 'month') === 'month' && webPlan.nextInterval === undefined
             && offers?.some(offer => offer.id === webPlan.id && offer.prices.some(price => price.interval === 'month'));
         if (!noCustomer || !webPlan || !subscriptionId || !(webPlan.renews || keepable) || !scope?.isCurrent()) {
-            setInlineError(t(noCustomer ? 'planSurface.manageNoBillingPage' : 'planSurface.manageOpenFailed'));
+            report(t(noCustomer ? 'planSurface.manageNoBillingPage' : 'planSurface.manageOpenFailed'));
             return;
         }
         if (!webPlan.renews) {
@@ -463,7 +474,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
                 offerId: webPlan.id, renewalShown: true, reviewedSource: billingPlanChangeSourceV1({ ...webPlan, planId: webPlan.id }),
             }, { surface: 'ui', serverId: scope.scope.serverId, expectedAccountId: scope.scope.accountId });
             if (!scope.isCurrent()) return;
-            if (!kept.ok) setInlineError({ kind: 'resume', subscriptionId, scope, message: formatPlanKeepActionError(kept.errorCode) });
+            if (!kept.ok) report({ kind: 'resume', subscriptionId, scope, message: formatPlanKeepActionError(kept.errorCode) });
             await refreshAccountPlan();
             return;
         }
@@ -478,7 +489,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
             surface: 'ui', serverId: scope.scope.serverId, expectedAccountId: scope.scope.accountId,
         });
         if (!scope.isCurrent()) return;
-        if (!cancelled.ok) setInlineError({ kind: 'cancel', subscriptionId, scope, message: formatPlanCancelActionError(cancelled.errorCode) });
+        if (!cancelled.ok) report({ kind: 'cancel', subscriptionId, scope, message: formatPlanCancelActionError(cancelled.errorCode) });
         // Also after a refusal: the subscription shown may be gone and another one running.
         await refreshAccountPlan();
     }, [actions, data?.offers?.plans, effectiveWebPlan]);
@@ -658,12 +669,13 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
                         {planPeriod ? ` · ${planPeriod}` : null}
                     </Text>
                     {overdueNotice ? <Text style={styles.overdue}>{overdueNotice}</Text> : null}
+                    {errorInHeader ? inlineErrorLine : null}
                 </View>
             ) : undefined}
             primaryAction={managesInHeader || manageableSupporter || manageableExtras ? {
                 title: t('planSurface.manageBilling'), presentation: 'secondary',
                 // A Store plan has its own control on the page, so extras billed on the web lead here.
-                onPress: () => void manage(manageableExtras && (currentPlan || !managesInHeader) ? 'polar' : manageSource ?? 'polar'), testID: 'plan-manage-billing',
+                onPress: () => void manage(manageableExtras && (currentPlan || !managesInHeader) ? 'polar' : manageSource ?? 'polar', undefined, true), testID: 'plan-manage-billing',
             } : undefined}
         />
     ) : (
@@ -1077,8 +1089,8 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
                     )}
                 </ItemGroup>
             ) : null}
-            {inlineErrorMessage ? (
-                <ItemGroup surface="none" header="none"><BareSectionContent><Text style={styles.inlineError} testID="plan-inline-error" accessibilityRole="alert" accessibilityLiveRegion="polite">{inlineErrorMessage}</Text></BareSectionContent></ItemGroup>
+            {inlineErrorLine && !errorInHeader ? (
+                <ItemGroup surface="none" header="none"><BareSectionContent>{inlineErrorLine}</BareSectionContent></ItemGroup>
             ) : null}
 
             {props.supporter && hasPack ? (

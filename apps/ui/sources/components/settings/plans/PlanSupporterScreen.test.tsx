@@ -3416,6 +3416,14 @@ describe('PlanSupporterScreen', () => {
                 accessibilityLiveRegion: 'polite',
             });
             expect(modal.confirm).not.toHaveBeenCalled();
+            if (!hidden) {
+                // Pressed in the header, the same line reads in the header: the page's foot is out of sight there.
+                const inHeader = () => texts(screen.findHostByTestId('plan-status-line')!).includes(t('planSurface.manageOpenFailed'));
+                expect(inHeader()).toBe(false);
+                await screen.pressByTestIdAsync('plan-manage-billing');
+                await vi.waitFor(() => expect(inHeader()).toBe(true));
+                expect(texts(screen.root).split(t('planSurface.manageOpenFailed'))).toHaveLength(2);
+            }
 
             homes.answer(serverId, 'POST /v1/billing/portal', { status: 404, body: { error: 'customer_not_found' } });
             modal.confirm!.mockResolvedValueOnce(false);
