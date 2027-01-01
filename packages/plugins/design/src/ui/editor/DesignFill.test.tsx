@@ -198,13 +198,20 @@ describe('Design Fill', () => {
     })]);
   });
 
-  it.each(['headline', 'launchTitle'])('Bulk: a rename retires a pending file with the %s header', async pendingHeader => {
+  it.each([
+    { pendingHeader: 'headline', finish: 'after save' },
+    { pendingHeader: 'headline', finish: 'during save' },
+    { pendingHeader: 'launchTitle', finish: 'during save' },
+    { pendingHeader: 'launchTitle', finish: 'new choice during save' },
+  ] as const)('Bulk: reconciles a $pendingHeader file $finish when saving a rename', async ({ pendingHeader, finish }) => {
     let source = createFillTemplate();
     source.assets = [];
     source.parameters = source.parameters?.filter(parameter => parameter.kind !== 'image');
     const headlineLayer = Object.entries(source.frames.og!.layerTree.nodes).find(([, node]) =>
       node.kind === 'element' && node.attributes['data-design-param'] === 'headline')![0];
     let current = revision;
+    const saveStarted = Promise.withResolvers<void>();
+    const confirmSave = Promise.withResolvers<void>();
     const created: typeof source[] = [];
     const context = {
       signal: new AbortController().signal,
@@ -218,6 +225,8 @@ describe('Design Fill', () => {
           const update = ArtifactActionInputSchemasV1[id].parse(value);
           expect(update.expectedRevision).toEqual(current);
           if (!('body' in update) || typeof update.body !== 'string') throw new Error('Expected a Design snapshot write');
+          saveStarted.resolve();
+          await confirmSave.promise;
           source = DesignWorkV1Schema.parse(JSON.parse(update.body));
           current = { ...current, bodyVersion: current.bodyVersion + 1 };
           return { artifactId: 'kit', revision: current };
@@ -251,20 +260,30 @@ describe('Design Fill', () => {
     await act(async () => layer('Headline')!.click());
     await kit.type(kit.host.querySelector<HTMLInputElement>('[aria-label="Parameter key"]')!, 'launchTitle');
     await kit.press('Save parameter');
+    await saveStarted.promise;
+    if (finish !== 'after save') await act(async () => pending.resolve(`${pendingHeader}\nObsolete`));
+    let expected = 'Kept';
+    if (finish === 'new choice during save') {
+      await kit.press('Fill');
+      const latest = await chooseBulkFile(kit, 'latest.csv');
+      await act(async () => latest.resolve('launchTitle\nChosen while saving'));
+      expected = 'Chosen while saving';
+    }
+    await act(async () => confirmSave.resolve());
     expect(source.parameters).toContainEqual(expect.objectContaining({ key: 'launchTitle' }));
-    await act(async () => pending.resolve(`${pendingHeader}\nObsolete`));
-    await kit.press('Fill');
+    if (finish === 'after save') await act(async () => pending.resolve(`${pendingHeader}\nObsolete`));
+    if (finish !== 'new choice during save') await kit.press('Fill');
     await kit.press('Create 1 slide');
 
     const fresh = await chooseBulkFile(kit, 'fresh.csv');
     await act(async () => fresh.resolve('launchTitle\nSpring launch'));
     await kit.press('Create 1 slide');
     expect(kit.applied).toEqual([
-      expect.objectContaining({ rows: [{ title: 'Kept', values: { launchTitle: 'Kept' } }] }),
+      expect.objectContaining({ rows: [{ title: expected, values: { launchTitle: expected } }] }),
       expect.objectContaining({ rows: [{ title: 'Spring launch', values: { launchTitle: 'Spring launch' } }] }),
     ]);
     expect(created).toHaveLength(2);
-    for (const [index, headline] of ['Kept', 'Spring launch'].entries()) {
+    for (const [index, headline] of [expected, 'Spring launch'].entries()) {
       const nodes = Object.values(created[index]!.frames).flatMap(frame => Object.values(frame.layerTree.nodes));
       expect(nodes).toContainEqual(expect.objectContaining({ kind: 'text', text: headline }));
     }

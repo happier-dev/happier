@@ -625,7 +625,7 @@ type FillDraft = Readonly<{
 }>;
 
 /** Keep the Work's Fill input and settlement across changes of surface. */
-export function createDesignFillDraft() {
+export function createDesignFillDraft(currentParameters: () => DesignWorkV1['parameters']) {
   let draft: FillDraft = { kind: 'single', perRow: false, formatKey: '', bulk: null, bulkImportProblem: null, creating: false, submitted: undefined,
     values: {}, fileNames: {}, imageRead: undefined, sendingSocial: false };
   const listeners = new Set<() => void>();
@@ -670,13 +670,16 @@ export function createDesignFillDraft() {
     },
     clearBulkImportProblem: () => setBulkImportProblem(null),
     cancelBulkFileRead,
+    retireBulkReadForEdits(edits: readonly DesignLayerEditV1[]) {
+      if (edits.some(edit => edit.op === 'rename_parameter' && edit.from !== edit.to)) cancelBulkFileRead();
+    },
     async readBulkFile(file: File, load: LoadBulkRows) {
       const read = file.text();
       bulkFileRead = read;
       const result = await read.then(text => ({ text }), (error: unknown) => ({ error }));
       if (bulkFileRead !== read) return;
       bulkFileRead = undefined;
-      if ('text' in result) loadBulkRows(result.text, file.name, load, parameters ?? []);
+      if ('text' in result) loadBulkRows(result.text, file.name, load, currentParameters() ?? []);
       else reportBulkImportProblem(result.error);
     },
     pasteBulkRows(text: string, load: LoadBulkRows) {
@@ -692,7 +695,6 @@ export function createDesignFillDraft() {
       parameters = next;
       const keys = new Set(next?.map(parameter => parameter.key));
       const renames = edits.filter(edit => edit.op === 'rename_parameter');
-      if (renames.some(edit => edit.from !== edit.to)) cancelBulkFileRead();
       const currentKey = (key: string) => {
         for (const edit of renames) {
           if (key === edit.from) key = edit.to;

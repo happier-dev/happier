@@ -155,6 +155,7 @@ type KeepSaveReopen = (reopen: ReopenSaved) => void;
 
 type LayerWriteOptions = DesignEditOptions & Readonly<{
   optimistic?: DesignWorkV1;
+  parameterRenameShown?: boolean;
   keepReopen?: KeepSaveReopen;
   onAcknowledged?: () => void;
   onSaved?: () => void;
@@ -446,8 +447,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   const stopped = () => !root || input.signal.aborted;
   const options = { signal: input.signal };
   let committed: DesignWorkV1 | undefined = input.opened.work;
-  const fillDraft = createDesignFillDraft();
   let work = input.opened.work;
+  const fillDraft = createDesignFillDraft(() => work.parameters);
   let media: Pick<NonNullable<DesignArtifactEditorOpened['media']>, 'assets' | 'fontFaces'> | undefined = input.opened.media;
   let repoTokenModes = 'ref' in opened ? opened.repoTokenModes : undefined;
   let breakpointProjection = input.opened.breakpointProjection;
@@ -4716,6 +4717,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
 
     function finish() {
       if (draft && committed && (repo || readRevision(result).bodyVersion === artifactBasis().revision.bodyVersion)) {
+        if (!draft.parameterRenameShown) fillDraft.retireBulkReadForEdits(draft.operations);
         fillDraft.reconcile(committed.parameters, draft.operations);
       }
       draft?.onSaved?.();
@@ -4856,7 +4858,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         }
         await writeLayers(snapshot, frameId, repo || replaceFrame ? previous.frameRevision : frame.frameRevision,
           operations, refuse, {
-            optimistic, allowLocked, recordedDraftHistory, replaying, keepReopen,
+            optimistic, parameterRenameShown: Boolean(local), allowLocked, recordedDraftHistory, replaying, keepReopen,
             onAcknowledged: kept?.saved,
             onSaved: () => advanceWaitingFrame(frameId, local?.work.frames[frameId]),
           });
@@ -4893,6 +4895,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       enqueue(write, Boolean(local));
     }
     if (local) {
+      fillDraft.retireBulkReadForEdits(operations);
       work = local.work;
       if (repo?.failure) fillDraft.reconcile(work.parameters, operations);
       observeLibraries();
@@ -5029,8 +5032,10 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         }
         const first = inverse[0];
         if (!first) return;
+        const edits = steps.flatMap(step => step.inverse);
+        fillDraft.retireBulkReadForEdits(edits);
         work = draftWork;
-        fillDraft.reconcile(work.parameters, steps.flatMap(step => step.inverse));
+        fillDraft.reconcile(work.parameters, edits);
         observeLibraries();
         layerHistory.record(inverse.length === 1 ? first : { ...first, group: inverse }, { direction, entry });
         render();
