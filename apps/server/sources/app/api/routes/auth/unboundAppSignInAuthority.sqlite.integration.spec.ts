@@ -16,6 +16,7 @@ import {
     ACCOUNT_API_TOKENS_REVOKE_HTTP_PATH_V1,
     AccountApiTokensCreateActionOutputV1Schema,
 } from '@happier-dev/protocol/auth/accountApiTokens';
+import { createHomeEnrollmentTokenRecipient } from '@happier-dev/protocol/crypto/homeEnrollmentTokenRecipient';
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import type { MachineAccessClassV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { machinesRoutes } from '../machines/machinesRoutes';
@@ -79,15 +80,18 @@ describe('unbound app authority for Machine and Account key operations', () => {
             label: await preparePlainAccountApiTokenLabel(account.id, 'Approval denial'),
         });
         const missingPairId = randomUUID();
-        const publicKey = randomBytes(32).toString('base64');
+        const terminalPublicKey = randomBytes(32).toString('base64');
+        const homeRecipient = await createHomeEnrollmentTokenRecipient(randomBytes);
+        const homePublicKey = Buffer.from(homeRecipient.publicKey).toString('base64');
+        homeRecipient.secretKey.fill(0);
         const cases = [
             { method: 'POST', url: '/v1/auth/account/response',
-                payload: { publicKey, response: 'unused', pairId: missingPairId, homeServerIdentityId, responseKind: 'tokenOnly' }, appStatus: 404 },
+                payload: { publicKey: homePublicKey, response: 'unused', pairId: missingPairId, homeServerIdentityId, responseKind: 'tokenOnly' }, appStatus: 404 },
             { method: 'POST', url: '/v1/auth/pairing/start', payload: { direction: 'trusted_home_displays', secretHash: randomBytes(32).toString('base64url') }, appStatus: 200 },
             { method: 'GET', url: `/v1/auth/pairing/status?pairId=${missingPairId}`, appStatus: 404 },
             { method: 'POST', url: '/v1/auth/pairing/consume', payload: { pairId: missingPairId }, appStatus: 404 },
             { method: 'POST', url: '/v1/auth/response',
-                payload: { publicKey, response: 'unused', responseKind: 'tokenOnly' }, appStatus: 404 },
+                payload: { publicKey: terminalPublicKey, response: 'unused', responseKind: 'tokenOnly' }, appStatus: 404 },
             { method: 'GET', url: HOME_LOGIN_APPROVALS_HTTP_PATH_V1, appStatus: 200 },
             { method: 'POST', url: buildHomeLoginApprovalDecisionHttpPathV1(missingPairId), payload: { decision: 'approve' }, appStatus: 404 },
         ] as const;
