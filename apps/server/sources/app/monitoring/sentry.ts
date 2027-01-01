@@ -1,5 +1,5 @@
 import * as Sentry from "@sentry/node";
-import { createRequire, registerHooks } from "node:module";
+import { createRequire } from "node:module";
 import type { Log } from "@sentry/node";
 
 import { parseOptionalBooleanEnv } from "@/config/env";
@@ -212,7 +212,7 @@ function disablePreloadedSentryInstrumentations(mode: "all" | "tracing-only"): v
 function registerSentryImportHook(): void {
     // Sentry's own mark that the hook is there. Without it, it adds the second thread.
     const global = globalThis as typeof globalThis & { _sentryEsmLoaderHookRegistered?: boolean };
-    if (global._sentryEsmLoaderHookRegistered || isBunRuntime() || typeof registerHooks !== "function") return;
+    if (global._sentryEsmLoaderHookRegistered || isBunRuntime()) return;
     try {
         // Sentry's copy of the library: the packages to wrap are registered there.
         const requireFromSentry = createRequire(createRequire(import.meta.url).resolve("@sentry/node"));
