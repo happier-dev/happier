@@ -341,7 +341,7 @@ export async function executeHomeAuthentication(
         acquired = await acquireAccountServiceAuthTransport({
             serverIdentityId: home.serverIdentityId,
             canonicalServerUrl: home.canonicalServerUrl,
-            savedAddress: home.endpointUrl,
+            endpoint: home.endpointUrl,
             certificateScope: 'home',
             signal: options.signal,
         }, options.transport);

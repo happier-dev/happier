@@ -6,8 +6,9 @@ import { t, tLoose } from '@/text';
 import {
     HOME_ADDRESS_MISMATCH_AUTH_CODE,
     HOME_IDENTITY_MISMATCH_AUTH_CODE,
+    isHomeIdentityMismatch,
+    readHomeCertificateRecoveryGateway,
 } from '@/auth/flows/authenticationFailure';
-import { readHomeCertificateRecoveryGateway } from '@/auth/flows/authenticationFailure';
 import { HappyError } from '@/utils/errors/errors';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isAbortError } from '@/sync/http/abortError';
@@ -109,7 +110,7 @@ export function validateEmailPasswordDraft(input: Readonly<{
 function readErrorCode(error: unknown): string | null {
     if (error instanceof HappyError && typeof error.code === 'string') return error.code;
     // The comparison of who answers refuses with its typed code on a plain Error.
-    if (error instanceof Error && 'code' in error && error.code === HOME_IDENTITY_MISMATCH_AUTH_CODE) return HOME_IDENTITY_MISMATCH_AUTH_CODE;
+    if (isHomeIdentityMismatch(error)) return HOME_IDENTITY_MISMATCH_AUTH_CODE;
     return null;
 }
 

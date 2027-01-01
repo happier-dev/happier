@@ -239,7 +239,7 @@ function MtlsSignInCallback({ params }: Readonly<{ params: ReturnType<typeof use
                     };
                 };
                 const currentProfileAddress = () => getSavedHomeConnectionAddress(readCarrierTarget()).replace(/\/+$/, '');
-                // The pending sign-in names the Home's own address; its requests go to the one the person kept.
+                // Bind continuation custody to this Home and its saved contact address.
                 const address = currentProfileAddress();
                 const ownAddress = getServerProfileById(serverId)?.serverUrl.replace(/\/+$/, '');
                 if (serverUrl !== address && serverUrl !== ownAddress) {
@@ -318,7 +318,7 @@ function MtlsSignInCallback({ params }: Readonly<{ params: ReturnType<typeof use
                 const acquired = await acquireAccountServiceAuthTransport({
                     ...carrierTarget,
                     certificateScope: 'home',
-                    ...(teamConnect ? { savedAddress: address, signal: controller.signal } : {}),
+                    ...(teamConnect ? { signal: controller.signal } : {}),
                 });
                 closeTransport = acquired.close;
                 if (!await ownsContinuation() || currentProfileAddress() !== address) return;

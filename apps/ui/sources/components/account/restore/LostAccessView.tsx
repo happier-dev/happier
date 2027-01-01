@@ -23,7 +23,6 @@ import { isSafeExternalAuthUrl } from '@/auth/providers/externalAuthUrl';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { acquireHomeAuthenticationTransport } from '@/auth/enrollment/homeEnrollmentTransport';
 import { closeHomeAuthenticationTransport } from '@/auth/flows/withHomeAuthenticationTransport';
-import { resolveSavedHomeRuntimeOrigin } from '@/sync/runtime/nativeLoopbackTunnels/runtimeOrigin';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import {
     captureHomeExternalAuthTarget,
@@ -134,7 +133,6 @@ export const LostAccessView = React.memo(function LostAccessView(props: LostAcce
             const { serverId: serverIdentityId, serverUrl: canonicalServerUrl } = requestContext.target;
             const acquired = await acquireHomeAuthenticationTransport({
                 serverIdentityId, canonicalServerUrl, certificateScope: 'home',
-                savedAddress: resolveSavedHomeRuntimeOrigin(canonicalServerUrl) ?? canonicalServerUrl,
             });
             const url = await provider.getExternalAuthUrl(
                 { mode: 'keyed', publicKey },

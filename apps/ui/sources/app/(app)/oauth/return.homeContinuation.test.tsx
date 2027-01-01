@@ -1,5 +1,6 @@
 import { AccountEncryptionMigrateRequestSchema, createAccountEncryptionMigrateRequestBindingDigestV1 } from '@happier-dev/protocol/account/encryptionMigrate';
 import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
+import { IrohError } from '@happier-dev/iroh-native';
 import * as SecureStore from 'expo-secure-store';
 import * as React from 'react';
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
@@ -25,8 +26,12 @@ import { buildContentKeyBinding } from '@/auth/oauth/contentKeyBinding';
 import { executeHomeAuthentication } from '@/auth/flows/executeHomeAuthentication';
 import type { AuthEntryProjectionV1 } from '@happier-dev/protocol/auth/entry';
 import { initializeAuthRouteRuntimeForTests } from '@/dev/testkit/harness/authRouteRuntimeHarness';
+import { installBrowserIrohSharedWorkerBoundary } from '@/dev/testkit/mocks/browserIrohSharedWorker';
+import { resetPackagedBrowserIrohEndpointClientForTests } from '@/sync/runtime/browserIroh/endpointClient';
 import { installBrowserRuntimeForTests } from '@/dev/testkit/harness/browserRuntimeHarness';
 import { setRuntimeFetch } from '@/utils/system/runtimeFetch';
+import { disposeIrohHomeTunnelRuntime, getIrohHomeTunnelRuntime } from '@/sync/runtime/nativeIrohTunnels/runtime';
+import { HomeClientCertificateTransportError } from '@/sync/runtime/homeClientCertificates/types';
 import { setActiveServerAndSwitch } from '@/sync/domains/server/activeServerSwitch';
 import { getTempData, storeTempData } from '@/utils/sessions/tempDataStore';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
@@ -744,6 +749,7 @@ async function adoptHomeAtKeptAddress(answeringIdentity = 'srv_kept_home', saved
     boundary.request.mockImplementation(async (origin: string, path: string) => {
         asked.push({ origin, path: path.split('?')[0]! });
         if (path.startsWith('/v1/features')) return Response.json(features);
+        if (path === '/health') return Response.json({});
         if (path.includes('/params?')) return Response.json({ url: 'https://github.com/login/oauth/authorize?state=kept' });
         return Response.json({ error: 'not_found' }, { status: 404 });
     });
@@ -1123,6 +1129,117 @@ it('offers exact Home recovery when the provider callback POST loses its connect
     expect(router.replace).toHaveBeenCalledWith({
         pathname: '/server', params: { recoveryProfile: home.id, recoveryReturnTo: '/restore' },
     });
+});
+
+it('finishes saved Iroh Home returns directly and after Retry', async () => {
+    const serverUrl = 'https://oauth-iroh-home.example.test';
+    const serverId = 'srv_oauth_iroh_home';
+    const endpointId = 'a'.repeat(64);
+    restoreBrowser = (await installBrowserRuntimeForTests({ url: 'https://client.example.test/' })).restore;
+    resetPackagedBrowserIrohEndpointClientForTests();
+    onTestFinished(resetPackagedBrowserIrohEndpointClientForTests);
+    const home = await adoptHomeProfile({
+        descriptor: { v: 1, homeServerIdentityId: serverId, canonicalServerUrl: serverUrl, revision: 1,
+            endpoints: [{ kind: 'iroh', endpointId, relayUrls: ['https://relay.example.test/'] }] },
+        source: 'manual',
+    });
+    await setActiveServerId(home.id, { scope: 'device' });
+    const target = { serverUrl, serverId };
+    createdCredentialTarget = target;
+    const finalizePath = '/v1/auth/external/github/finalize-keyless';
+    const answerFinalize = vi.fn((_request: string) => Response.json({
+        token: createAccountTokenForTests('iroh-oauth-account'),
+    }));
+    boundary.request.mockImplementation(async () => Response.json({ error: 'not_found' }, { status: 404 }));
+    const worker = installBrowserIrohSharedWorkerBoundary({
+        acquireFailures: 1,
+        respond: request => request.startsWith(`POST ${finalizePath} `)
+            ? answerFinalize(request)
+            : Response.json({ error: 'not_found' }, { status: 404 }),
+    });
+
+    for (const [index, availability] of (['unreachable until Retry', 'reachable'] as const).entries()) {
+        boundary.params.pending = `provider-result-${index}`;
+        const pending = { provider: 'github', proof: `return-proof-${index}`, returnTo: '/setup/wizard', ...target };
+        expect(await TokenStorage.setPendingExternalAuth(pending, target)).toBe(true);
+        screen = await renderScreen(<AuthProvider initialCredentials={null}><OAuthProviderReturn /></AuthProvider>);
+
+        if (availability === 'unreachable until Retry') {
+            await vi.waitFor(() => expect(screen?.findByTestId('oauth-external-failure')).toBeTruthy());
+            expect(screen.getTextContent()).toContain(t('welcome.serverUnavailableTitle'));
+            expect(screen.getTextContent()).toContain(t('common.retry'));
+            expect(answerFinalize).not.toHaveBeenCalled();
+            expect((await TokenStorage.readPendingExternalAuthContinuationState()).value).toMatchObject(pending);
+            await screen.pressByTestIdAsync('oauth-external-start-again');
+        }
+
+        await vi.waitFor(() => expect(router.replace).toHaveBeenCalledTimes(index + 1));
+        expect(router.replace).toHaveBeenLastCalledWith(pending.returnTo);
+        expect((await TokenStorage.getCredentialsForServerUrl(serverUrl, { serverId }))?.token).toBeTruthy();
+        expect((await TokenStorage.readPendingExternalAuthContinuationState()).value).toBeNull();
+        expect(answerFinalize).toHaveBeenCalledTimes(index + 1);
+        // Browser Iroh writes the JSON body in an HTTP chunk.
+        expect(answerFinalize.mock.calls[index]?.[0]).toContain(JSON.stringify({ pending: boundary.params.pending, proof: pending.proof }));
+        await screen.unmount();
+        screen = undefined;
+        await TokenStorage.removeCredentialsForServerUrl(serverUrl, { serverId });
+    }
+
+    expect(worker.commands).toContainEqual(expect.objectContaining({ kind: 'openStream', endpointId }));
+    expect(boundary.request.mock.calls.some(([, path]) => path === finalizePath)).toBe(false);
+});
+
+it.each(['certificate', 'another machine'] as const)('names the cause when a provider return ends at %s', async cause => {
+    const serverUrl = 'https://oauth-named-cause.example.test';
+    const serverId = 'srv_oauth_named_cause';
+    if (cause === 'another machine') {
+        const { Platform } = await import('react-native');
+        const previousPlatform = Platform.OS;
+        Platform.OS = 'ios';
+        onTestFinished(async () => {
+            Platform.OS = previousPlatform;
+            await disposeIrohHomeTunnelRuntime();
+        });
+        await disposeIrohHomeTunnelRuntime();
+        getIrohHomeTunnelRuntime({ native: {
+            ensureHomeTunnel: async () => { throw new IrohError('identity_mismatch', 'Another machine answered'); },
+            releaseHomeTunnel: async () => {},
+        } });
+    }
+    const home = await adoptHomeProfile({
+        descriptor: { v: 1, homeServerIdentityId: serverId, canonicalServerUrl: serverUrl, revision: 1,
+            endpoints: [cause === 'certificate' ? { kind: 'https', url: serverUrl }
+                : { kind: 'iroh', endpointId: 'a'.repeat(64), relayUrls: ['https://relay.example.test/'] }] },
+        source: 'manual',
+    });
+    await setActiveServerId(home.id, { scope: 'device' });
+    const target = { serverUrl, serverId };
+    createdCredentialTarget = target;
+    expect(await TokenStorage.setPendingExternalAuth({
+        provider: 'github', proof: 'one-time-proof', returnTo: '/setup/wizard', ...target,
+    }, target)).toBe(true);
+    let finalizeRequests = 0;
+    const finalize = vi.fn(async () => {
+        finalizeRequests += 1;
+        if (finalizeRequests === 1) throw new HomeClientCertificateTransportError('client_certificate_expired');
+        return Response.json({ token: createAccountTokenForTests('named-cause-account') });
+    });
+    boundary.request.mockImplementation(async (_origin: string, path: string) => path.endsWith('/finalize-keyless')
+        ? await finalize() : Response.json({ error: 'not_found' }, { status: 404 }));
+
+    screen = await renderScreen(<AuthProvider initialCredentials={null}><OAuthProviderReturn /></AuthProvider>);
+    await vi.waitFor(() => expect(screen?.findByTestId('oauth-external-failure')).toBeTruthy());
+    expect(screen.getTextContent()).not.toContain(t('welcome.serverUnavailableTitle'));
+    if (cause === 'certificate') {
+        expect(screen.getTextContent()).toContain(t('homesJourneys.certificate.expiredTitle'));
+        // With a good certificate the same provider answer still signs the person in.
+        await screen.pressByTestIdAsync('oauth-external-start-again');
+        await vi.waitFor(() => expect(router.replace).toHaveBeenLastCalledWith('/setup/wizard'));
+        return;
+    }
+    expect(screen.getTextContent()).toContain(t('welcome.homeSignInRefusedTitle'));
+    expect(screen.getTextContent()).not.toContain(t('common.retry'));
+    expect(finalize).not.toHaveBeenCalled();
 });
 
 it('finishes a provider reset at the address the person kept for that Home', async () => {

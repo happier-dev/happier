@@ -6,6 +6,8 @@ import { HomeConnectionDescriptorV1Schema } from '@happier-dev/protocol/auth/acc
 import { AppState, Platform } from 'react-native';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { disposeIrohHomeTunnelRuntime, getIrohHomeTunnelRuntime } from '@/sync/runtime/nativeIrohTunnels/runtime';
+import { withHomeAuthenticationTransport } from '@/auth/flows/withHomeAuthenticationTransport';
+import { adoptHomeProfile, removeServerProfile } from '@/sync/domains/server/serverProfiles';
 import type { HomeCertificateBindingResolution } from '@/sync/runtime/homeClientCertificates/types';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { installBrowserIrohSharedWorkerBoundary } from '@/dev/testkit/mocks/browserIrohSharedWorker';
@@ -119,6 +121,23 @@ describe('resolveHomeEnrollmentTransport', () => {
         await disposeIrohHomeTunnelRuntime();
         resetRuntimeFetch();
         vi.unstubAllGlobals();
+    });
+
+    it('uses the saved native carrier for a Home authentication step when the canonical gateway is unavailable', async () => {
+        const gateway = 'https://auth-gateway.enrollment.test:8443/happier';
+        const listener = 'http://127.0.0.1:43123';
+        const profile = await adoptHomeProfile({
+            descriptor: { v: 1, homeServerIdentityId: 'srv_home_b', canonicalServerUrl: gateway, revision: 1,
+                endpoints: [{ kind: 'https', url: gateway }, { kind: 'iroh', endpointId: HOME_ENDPOINT_ID }] },
+            source: 'url', descriptorAuthority: 'current_connection_observation',
+        });
+        try {
+            await expect(withHomeAuthenticationTransport({
+                serverIdentityId: 'srv_home_b', canonicalServerUrl: gateway, endpointUrl: gateway,
+            }, async transport => transport.runtimeOrigin)).resolves.toBe(listener);
+        } finally {
+            await removeServerProfile(profile.id);
+        }
     });
 
     it('acquires the shared browser carrier for credentialless enrollment without inventing a runtime origin', async () => {

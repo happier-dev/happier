@@ -29,6 +29,10 @@ import {
 } from '@/auth/storage/tokenStorage';
 import { createAccountServiceReturn } from '@/auth/accountDirectory/accountDirectoryNavigation';
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
+import { readHomeEnrollmentTransportFailure } from '@/auth/enrollment/homeEnrollmentTransport';
+import { HomeCarrierAuthenticationRefusal } from '@/sync/runtime/homeCarrier';
+import { readHomeClientCertificateFailure } from '@/sync/runtime/homeClientCertificates/types';
+import { describeHomeCertificateFailure } from '@/components/homes/add/homeClientCertificatePresentation';
 import { ProviderResetConfirmationRequiredSchema, type ProviderResetConfirmation } from '@happier-dev/protocol/auth/externalOAuth';
 import { finalizeKeyedExternalOAuth } from '@/auth/flows/finalizeKeyedExternalOAuth';
 import { readContactedHomeAddress } from '@/auth/flows/homeAddressTrust';
@@ -60,7 +64,6 @@ import { openExternalAuthenticationUrl } from '@/auth/flows/openExternalAuthenti
 import { buildContentKeyBinding } from '@/auth/oauth/contentKeyBinding';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { createServerUrlComparableKey } from '@/sync/domains/server/url/serverUrlCanonical';
-import { resolveSavedHomeRuntimeOrigin } from '@/sync/runtime/nativeLoopbackTunnels/runtimeOrigin';
 import { setActiveServerAndSwitch } from '@/sync/domains/server/activeServerSwitch';
 import { assertSameHomeAnswers } from '@/sync/runtime/connectivity/serverReachabilitySupervisorPool';
 import { resolveRoutineServerSelectionScope } from '@/sync/domains/server/selection/serverSelectionScope';
@@ -145,11 +148,25 @@ type ExternalSignInFailure = Readonly<{
     iconName: IconName;
     restart: Href;
     retry?: HomeOAuthRetry;
+    retryFinalize?: () => void;
 }>;
 
 /** The Home gave no answer; the sign-in can be started again from its card. */
 const describeHomeSilence = (homeUrl: string): ReturnType<typeof describeOAuthSignInFailure> => ({
     ...describeOAuthSignInFailure({ source: 'oauth_callback', code: 'service_unavailable' }), ...describeHomeNotAnswering(homeUrl),
+});
+
+const describeHomeIdentityMismatch = (homeUrl: string): ReturnType<typeof describeOAuthSignInFailure> => ({
+    title: describeOAuthSignInFailure({ source: 'oauth_callback', code: 'token_exchange_failed' }).title,
+    body: t('errors.homeIdentityMismatch', { home: resolveHomeDisplayAddressForUrl(homeUrl) }),
+    action: { kind: 'leave', label: t('common.done') },
+});
+
+/** What answered at this address didn't prove to be this Home. */
+const describeUnconfirmedHome = (homeUrl: string): ReturnType<typeof describeOAuthSignInFailure> => ({
+    ...describeOAuthSignInFailure({ source: 'oauth_callback', code: 'not_finished' }),
+    title: t('welcome.homeSignInRefusedTitle'),
+    body: t('errors.homeAddressNotConfirmed', { home: resolveHomeDisplayAddressForUrl(homeUrl) }),
 });
 
 const ACCOUNT_ENCRYPTION_FIRST_KEY_PURPOSE =
@@ -465,7 +482,7 @@ function OAuthProviderReturnBody() {
         return true;
     }, [router]);
 
-    const finalizeAuth = React.useCallback((params: { mode: 'plain' | 'e2ee'; termsAcceptance?: { version: typeof HAPPIER_CLOUD_TERMS_VERSION } }) => {
+    const finalizeAuth = React.useCallback((params: { mode: 'plain' | 'e2ee'; termsAcceptance?: { version: typeof HAPPIER_CLOUD_TERMS_VERSION } }): Promise<void> => {
         const ctx = pendingAuthContextRef.current;
         if (!ctx) {
             router.replace('/');
@@ -485,11 +502,16 @@ function OAuthProviderReturnBody() {
             const failureReturnTo = ctx.teamContinuation ? ctx.returnTo : '/';
             const iconName = oauthProviderIconName(ctx.providerId, ctx.presentation);
             const clearTeamContinuationCustody = () => clearReturnedExternalAuth(continuationPending);
-            const showFinalizeFailure = async (presentation: ReturnType<typeof describeHomeOAuthFinalizeFailure>) => {
+            const showFinalizeFailure = async (
+                presentation: ReturnType<typeof describeHomeOAuthFinalizeFailure>,
+                retryFinalize?: () => void,
+            ) => {
                 if (!await ownsContinuation()) return;
-                await clearTeamContinuationCustody();
-                if (signal.aborted) return;
-                pendingAuthContextRef.current = null;
+                if (!retryFinalize) {
+                    await clearTeamContinuationCustody();
+                    if (signal.aborted) return;
+                    pendingAuthContextRef.current = null;
+                }
                 const home = !ctx.teamContinuation && !ctx.accountContinuation && ctx.intent !== 'signup' && ctx.serverId
                     ? getServerProfileById(ctx.serverId)
                     : null;
@@ -499,7 +521,7 @@ function OAuthProviderReturnBody() {
                 } else {
                     restart = admitInternalRouteHref(failureReturnTo);
                 }
-                setExternalFailure({ presentation, iconName, restart, ...(home && ctx.secret ? { retry: {
+                setExternalFailure({ presentation, iconName, restart, ...(retryFinalize ? { retryFinalize } : home && ctx.secret ? { retry: {
                     profileRef: home.id, providerId: ctx.providerId,
                     returnTo: admitOpaqueInternalReturnPath(ctx.returnTo) ?? '/',
                 } } : {}) });
@@ -543,13 +565,10 @@ function OAuthProviderReturnBody() {
                 }
 
                 const base = typeof ctx.serverUrl === 'string' ? ctx.serverUrl.trim().replace(/\/+$/, '') : '';
-                // An ordinary sign-in keeps the address it started on: the one the person kept for this Home, which can
-                // need this device's certificate, or the one its link leads to.
                 const acquired = base
                     ? await acquireAccountServiceAuthTransport({
                         serverIdentityId: ctx.accountContinuation?.homeServerIdentityId ?? ctx.serverId ?? '',
                         canonicalServerUrl: base,
-                        ...(ctx.accountContinuation ? {} : { savedAddress: resolveSavedHomeRuntimeOrigin(base) ?? base }),
                         certificateScope: 'home',
                     })
                     : null;
@@ -576,11 +595,7 @@ function OAuthProviderReturnBody() {
                     } catch (error) {
                         if (signal?.aborted) return;
                         // Asking another Home again can't help, so its card leads back to choosing how to sign in.
-                        await showFinalizeFailure(isHomeIdentityMismatch(error) ? {
-                            title: describeOAuthSignInFailure({ source: 'oauth_callback', code: 'token_exchange_failed' }).title,
-                            body: t('errors.homeIdentityMismatch', { home: resolveHomeDisplayAddressForUrl(base) }),
-                            action: { kind: 'leave', label: t('common.done') },
-                        } : describeHomeSilence(base));
+                        await showFinalizeFailure(isHomeIdentityMismatch(error) ? describeHomeIdentityMismatch(base) : describeHomeSilence(base));
                         return;
                     }
                 }
@@ -834,10 +849,34 @@ function OAuthProviderReturnBody() {
                 await showFinalizeFailure(describeHomeOAuthFinalizeFailure(err, response.status, ctx.serverUrl));
             } catch (error) {
                 if (signal.aborted) return;
-                if (!readHomeTransportFailure(error) && !(error instanceof ServerFetchWriteTimeoutError)) throw error;
-                await showFinalizeFailure(ctx.accountContinuation
+                const homeUrl = ctx.serverUrl ?? getActiveServerSnapshot().serverUrl;
+                if (isHomeIdentityMismatch(error)) {
+                    await showFinalizeFailure(describeHomeIdentityMismatch(homeUrl));
+                    return;
+                }
+                const transportFailure = readHomeEnrollmentTransportFailure(error);
+                const certificateFailure = readHomeClientCertificateFailure(error);
+                // What answered wasn't confirmed as this Home, so its card doesn't send the provider's answer there again.
+                if (error instanceof HomeCarrierAuthenticationRefusal || transportFailure === 'iroh_transport_failed_closed'
+                    || transportFailure === 'no_approved_application_origin') {
+                    await showFinalizeFailure(describeUnconfirmedHome(homeUrl));
+                    return;
+                }
+                const carrierFailure = transportFailure || certificateFailure;
+                if (!carrierFailure && !readHomeTransportFailure(error) && !(error instanceof ServerFetchWriteTimeoutError)) throw error;
+                const silence = ctx.accountContinuation
                     ? describeOAuthSignInFailure({ source: 'oauth_callback', code: 'service_unavailable' })
-                    : describeHomeSilence(ctx.serverUrl ?? getActiveServerSnapshot().serverUrl));
+                    : describeHomeSilence(homeUrl);
+                const presentation = {
+                    ...silence,
+                    ...(certificateFailure ? describeHomeCertificateFailure(certificateFailure.code) : null),
+                    ...(transportFailure === 'relays_missing' ? { body: t('connect.browserHomeUnreachable') } : {}),
+                };
+                // The Home has usually not seen the provider's answer yet, so Retry can finish with it; it refuses a used one.
+                await showFinalizeFailure(presentation, carrierFailure ? () => {
+                    setExternalFailure(null);
+                    void finalizeAuth(params);
+                } : undefined);
             } finally {
                 await closeHomeAuthenticationTransport(closeTransport);
                 credentialCommitStartedRef.current = false;
@@ -2330,11 +2369,11 @@ function OAuthProviderReturnBody() {
             title={externalFailure.presentation.title} subtitle={externalFailure.presentation.body}
             onBack={() => router.replace(externalFailure.restart)}
             primary={{ testID: 'oauth-external-start-again', label: externalFailure.presentation.action.label,
-                onPress: () => {
+                onPress: externalFailure.retryFinalize ?? (() => {
                     if (externalFailure.presentation.action.kind === 'restart' && externalFailure.retry) {
                         setHomeOAuthRetry(externalFailure.retry);
                     } else router.replace(externalFailure.restart);
-                } }}>
+                }) }}>
             {null}
         </AuthRouteStepFrame>
     );
