@@ -11,10 +11,11 @@ import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope
 import { readActionExecutionFailureRecord, resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
 
-export async function makeSessionStepTask({ scope, sessionId, step, execute, open, isCurrent }: Readonly<{
+export async function makeSessionStepTask({ scope, sessionId, step, plan, execute, open, isCurrent }: Readonly<{
     scope: ServerAccountScope;
     sessionId: string;
     step: Readonly<{ id: string; title: string; summary?: string }>;
+    plan: readonly Readonly<{ id: string; title: string }>[];
     execute: (actionId: ActionId, input: unknown) => Promise<unknown>;
     open: (path: string) => void;
     isCurrent: () => boolean;
@@ -32,10 +33,16 @@ export async function makeSessionStepTask({ scope, sessionId, step, execute, ope
             ...(typeof code === 'string' ? { code } : {}),
         });
     };
+    // Some checklists provide only positions. Count same-titled steps in the authored order, before grouping by status.
+    let sameTitleBefore = 0;
+    for (const candidate of plan) {
+        if (candidate.id === step.id) break;
+        if (candidate.title === step.title) sameTitleBefore += 1;
+    }
     try {
         const value = await execute(INTERNAL_TASK_CREATE_ACTION_ID_V1, {
             fields: { title: step.title, ...(step.summary ? { notes: step.summary } : {}) },
-            sessionStep: { sessionId },
+            sessionStep: { sessionId, ...(sameTitleBefore === 0 ? {} : { sameTitleBefore }) },
         });
         if (!isCurrent()) return;
         const result = InternalTaskCreateOutputSchema.parse(value);

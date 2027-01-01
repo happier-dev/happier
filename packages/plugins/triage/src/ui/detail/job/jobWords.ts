@@ -62,7 +62,7 @@ export function triageJobTaskStatus(task: TriageJobTask): TaskStatusCategory {
 }
 
 export function triageJobPhaseCanStart(phase: TriageJobPhase): boolean {
-  return phase.pieces.some(piece => piece.group === 'can_start');
+  return readTriageJobProgressPieces(phase).some(piece => piece.group === 'can_start');
 }
 
 /** The phase's own state, as the list and the Task Actions read it; Tasks outside every phase only have what they are. */

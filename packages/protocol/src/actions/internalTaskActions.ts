@@ -70,7 +70,7 @@ const taskParent = z.union([z.string().check(z.minLength(1)), asProtocolZod(Tria
 const singleTaskCreate = lazyZodSchema(() => z.strictObject({
   fields: z.extend(z.omit(TodoCreateInputV1Schema, { id: true }), { parentId: z.optional(taskParent) }),
   claim: z.optional(asProtocolZod(TodoOutsideTakeClaimV1ProtocolSchema)),
-  sessionStep: z.optional(z.strictObject({ sessionId: asProtocolZod(SessionIdSchema) })),
+  sessionStep: z.optional(z.strictObject({ sessionId: asProtocolZod(SessionIdSchema), sameTitleBefore: z.optional(z.int().check(z.positive())) })),
   useTask: z.optional(TaskResourceAddressV1Schema),
 }).check(z.refine(({ fields, claim, sessionStep, useTask }) => claim === undefined
   ? fields.about === undefined ? useTask === undefined : sessionStep === undefined && fields.parentId !== undefined && fields.group !== true

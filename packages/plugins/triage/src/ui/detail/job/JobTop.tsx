@@ -167,9 +167,6 @@ function WorkingJobTop(props: TriageJobTopProps): React.ReactElement {
     ...addressedAsks(model.root, <Shown onShown={setAsked}>{null}</Shown>),
     ...model.phases.flatMap(({ task }) => task === null ? [] : addressedAsks(task, <Asked {...props} about={task} phaseKey="" onShown={setAsked} />)),
     ...byHeld('needs_you').flatMap(piece => addressedAsks(piece, <Asked {...props} about={piece} phaseKey={piece.phaseKey} onShown={setAsked} />)),
-    ...model.phases.flatMap(phase => (phase.progressPieces ?? []).flatMap(piece =>
-      piece.group === 'needs_you' && !('phaseKey' in piece)
-        ? addressedAsks(piece, <Asked {...props} about={piece} phaseKey={phase.key} onShown={setAsked} />) : [])),
   ];
   asks.push(...byHeld('needs_you').flatMap(piece => {
     const sessionId = props.questionSessionId?.(piece);

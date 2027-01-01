@@ -14,7 +14,7 @@ import type { TriageTaskInventory } from './useTriageTaskInventory.js';
 const NONE_REMOVED: readonly string[] = Object.freeze([]);
 
 export function emptyPhaseModel(root: TriageJobTask, job: TriageJobModel): TriageJobModel {
-  return { root, phases: [], pieces: [], complete: job.complete,
+  return { root, phases: [], childPhases: [], pieces: [], complete: job.complete,
     counts: Object.fromEntries(PIECE_GROUP_ORDER.map(group => [group, 0])) as Record<PieceGroup, number> };
 }
 

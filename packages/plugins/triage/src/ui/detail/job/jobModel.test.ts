@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '../../../internalTasks/identity.js';
 import { projectInternalTaskSessionLinks, type TaskList } from '../../../internalTasks/source.js';
 import { triageEntryRowKey } from '../../../projection/listWindow.js';
-import { buildTriageJob, buildTriageJobContext, phaseNeighbours, previewTriageJobConnection, readTriageJobProgressPieces, readTriageTaskPlaceV1 } from './jobModel.js';
+import { buildTriageJob, buildTriageJobContext, phaseNeighbours, previewTriageJobConnection, readTriageJobFlow, readTriageJobProgressPieces, readTriageTaskPlaceV1 } from './jobModel.js';
 
 import { readPhaseReuse, createPhaseReuseKeep } from './phaseReuse.js';
 import { triageJobPhaseMarks, triageJobPhaseTally } from './jobWords.js';
@@ -17,7 +17,7 @@ export const inventory = (todos: TaskList['todos']): TaskList => ({
 });
 
 describe('Triage job model', () => {
-  it('draws every Task below the phase parts without adding those Tasks to its editable pieces', () => {
+  it('uses the same saved Tasks in the picture, phase list and Flow through nested phases', () => {
     const list = inventory([
       task('job', { group: true }),
       task('done', { group: true, parentId: 'job', state: 'completed', done: true }),
@@ -29,15 +29,24 @@ describe('Triage job model', () => {
       task('half-one', { group: true, parentId: 'half' }), task('half-two', { group: true, parentId: 'half' }),
       task('c', { parentId: 'half-one', state: 'completed', done: true }), task('d', { parentId: 'half-two' }),
       task('mixed', { group: true, parentId: 'job' }), task('part', { group: true, parentId: 'mixed' }),
-      task('e', { parentId: 'part' }), task('direct', { parentId: 'mixed' }),
+      task('e', { parentId: 'part', blockedBy: ['d'] }), task('f', { parentId: 'part' }),
+      task('direct', { parentId: 'mixed' }),
       task('empty', { group: true, parentId: 'job' }), task('empty-part', { group: true, parentId: 'empty' }),
     ]);
     const model = buildTriageJob(list, ref('job'))!;
-    expect(model.pieces.map(piece => piece.ref.entryId)).toEqual(['direct']);
-    expect(model.phases.map(phase => phase.pieces.map(piece => piece.ref.entryId))).toEqual([[], [], ['direct'], []]);
-    expect(model.phases.map(phase => triageJobPhaseMarks(phase).map(mark => mark.state))).toEqual([
-      ['done', 'done'], ['done', 'can_start'], ['can_start', 'can_start'], [],
-    ]);
+    expect(model.pieces.map(piece => piece.ref.entryId)).toEqual(['a', 'b', 'c', 'd', 'e', 'f', 'direct']);
+    expect(readTriageJobProgressPieces(model)).toBe(model.pieces);
+    const part = model.phases.find(phase => phase.task?.ref.entryId === 'part');
+    expect(part?.parentKey).toBe(triageEntryRowKey(ref('mixed')));
+    expect(part?.pieces.map(piece => piece.ref.entryId)).toEqual(['e', 'f']);
+    const mixed = model.childPhases.find(phase => phase.key === part?.parentKey)!;
+    expect(triageJobPhaseMarks(mixed).map(mark => mark.key))
+      .toEqual(model.pieces.slice(-3).map(piece => piece.key));
+    const flow = readTriageJobFlow(model);
+    expect(flow.rows.flat().find(row => row.id === part?.key)?.members).toEqual(part?.pieces.map(piece => piece.key));
+    expect(flow.edges).toContainEqual({ from: triageEntryRowKey(ref('d')), to: triageEntryRowKey(ref('e')) });
+    expect(buildTriageJob(list, ref('mixed'))?.childPhases.find(phase => phase.key === part?.key)?.pieces.map(piece => piece.ref.entryId))
+      .toEqual(['e', 'f']);
   });
 
   it('keeps the existing flat job tally and piece identities after a refresh', () => {

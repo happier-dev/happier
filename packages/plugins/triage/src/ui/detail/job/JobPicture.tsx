@@ -2,7 +2,7 @@ import * as React from 'react';
 import { PiecePicture, type PiecePictureGroup } from '@happier-dev/plugin-ui/components';
 import { useSurfaceContext } from '@happier-dev/plugin-ui';
 import { formatTriageDateTime } from '../../triageIntlCache.js';
-import { readTriageJobProgressPieces, type TriageJobModel, type TriageJobPhase, type TriageJobTask } from './jobModel.js';
+import { type TriageJobModel, type TriageJobPhase, type TriageJobTask } from './jobModel.js';
 import { triageJobPhaseMarks, triageJobPhaseStatus, type TriageJobWords } from './jobWords.js';
 
 /** A day is a day: the Task's own due date is kept as UTC midnight. */
@@ -43,16 +43,12 @@ export function TriageJobPicture(props: Readonly<{
   const { text } = words;
   const phases = React.useMemo(() => new Map(model.phases.map(phase => [phase.key, phase.task])), [model]);
   const pieces = React.useMemo(() => new Map(model.pieces.map(piece => [piece.key, piece])), [model]);
-  const progress = React.useMemo(() => {
-    const rows = readTriageJobProgressPieces(model);
-    return rows === model.pieces ? pieces : new Map(rows.map(piece => [piece.key, piece]));
-  }, [model, pieces]);
-  const groups = React.useMemo(() => model.phases.map((phase: TriageJobPhase): PiecePictureGroup => {
+  const groups = React.useMemo(() => model.childPhases.map((phase: TriageJobPhase): PiecePictureGroup => {
     const status = triageJobPhaseStatus(phase, model.complete);
     return {
       key: phase.key,
       title: words.phaseTitle(phase),
-      summary: phase.task === null && model.phases.length === 1 ? '' : words.phaseSummary(phase),
+      summary: phase.task === null && model.childPhases.length === 1 ? '' : words.phaseSummary(phase),
       progress: status === 'completed' || status === 'canceled' ? 'done' : status === 'started' ? 'now' : 'later',
       ...(phase.task?.dueAt === undefined ? {} : { day: {
         title: formatTriageDateTime(locale, 'utc-day-month', DAY, phase.task.dueAt),
@@ -63,16 +59,15 @@ export function TriageJobPicture(props: Readonly<{
   }), [locale, model, text, words]);
   const related = useReach(model);
   const describe = React.useCallback((key: string) => {
-    const task = progress.get(key);
+    const task = pieces.get(key);
     if (task === undefined) return { title: '', state: '' };
-    const piece = pieces.get(key);
-    const detail = piece === undefined ? undefined : words.pieceReason(piece);
+    const detail = words.pieceReason(task);
     return { title: task.title, state: words.group[task.group], ...(detail === undefined ? {} : { detail }) };
-  }, [pieces, progress, words]);
+  }, [pieces, words]);
   const open = React.useCallback((key: string) => {
-    const task = progress.get(key) ?? phases.get(key);
+    const task = pieces.get(key) ?? phases.get(key);
     if (task != null) onOpen(task);
-  }, [onOpen, phases, progress]);
+  }, [onOpen, phases, pieces]);
   return (
     <PiecePicture accessibilityLabel={props.accessibilityLabel} groups={groups} describe={describe} related={related}
       onOpen={open} onOpenGroup={open} {...(props.openPhaseKey === undefined ? {} : { openGroupKey: props.openPhaseKey })}

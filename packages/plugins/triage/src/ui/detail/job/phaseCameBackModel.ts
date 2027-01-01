@@ -67,8 +67,8 @@ export function phaseCameBackModel(model: TriageJobModel, around: TriageJobModel
     : undefined;
   const completion = { done: completed.length, canceled, ...(lastAt === undefined ? {} : { lastAt }) };
   if (!around.complete) return { say, finished, returned, completion };
-  const at = around.phases.findIndex(phase => phase.key === model.root.key);
-  const next = at < 0 ? undefined : around.phases[at + 1];
+  const at = around.childPhases.findIndex(phase => phase.key === model.root.key);
+  const next = at < 0 ? undefined : around.childPhases[at + 1];
   if (next?.task == null) return { say, finished, returned, completion };
   const status = triageJobPhaseStatus(next, around.complete);
   const kind = status === 'started' || status === 'completed' ? 'started'

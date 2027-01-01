@@ -452,6 +452,20 @@ it('shows nested part progress in the job picture, phase rows, and Flow', async 
     expect.soft(label('collection-flow', finished)).toContain('2 of 2');
     expect.soft(label('collection-flow', underway)).toContain('1 of 2');
     expect.soft(label('collection-flow', empty)).toContain('Empty');
+    const graph = () => section('collection-flow');
+    const flowNode = (item: Task) => graph().querySelector<HTMLElement>(
+      `[data-testid*="-node-"][aria-label^="${item.title},"]`,
+    );
+    const nestedPhase = parts[3]!;
+    const nestedTask = leaf(nestedPhase, false);
+    expect(flowNode(nestedPhase)).toBeNull();
+    await act(async () => { flowNode(underway)!.click(); });
+    expect(flowNode(nestedPhase)).not.toBeNull();
+    expect(flowNode(nestedTask)).toBeNull();
+    await act(async () => { flowNode(nestedPhase)!.click(); });
+    expect(flowNode(nestedTask)).not.toBeNull();
+    await act(async () => { flowNode(underway)!.click(); });
+    expect(flowNode(nestedTask)).toBeNull();
   } finally { await ui.dispose(); }
 });
 

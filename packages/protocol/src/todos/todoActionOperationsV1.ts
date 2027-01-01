@@ -787,9 +787,12 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
     const scoped = edit ?? transition ?? remove ?? share ?? unshare ?? prepare;
     if (scoped?.scope && (scoped.scope.serverId !== args.scope.serverId || scoped.scope.accountId !== args.scope.accountId)) return { status: 'refused', reason: 'task_scope_mismatch' };
     const sessionStep = create?.sessionStep;
-    // Agents number their steps by position, so a step is known by its words.
     const taskId = addressed?.taskId ?? (sessionStep && create
-      ? `step-${computeCanonicalDomainSeparatedDigest('happier.task.session-step.v1', [sessionStep.sessionId, create.fields.title, String(stepCopy)])}`
+      ? `step-${computeCanonicalDomainSeparatedDigest('happier.task.session-step.v1', [
+        sessionStep.sessionId, create.fields.title, String(stepCopy),
+        // The first occurrence retains the address already used for this title.
+        ...(sessionStep.sameTitleBefore === undefined ? [] : [String(sessionStep.sameTitleBefore)]),
+      ])}`
       : args.createId());
     if (taskId === 'index') return { status: 'refused', reason: 'invalid_task_id' };
     const key = `todo.${taskId}`;

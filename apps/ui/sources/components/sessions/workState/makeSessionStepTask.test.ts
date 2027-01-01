@@ -134,7 +134,7 @@ it.each<Fault>(['none', 'lost reply', 'cancel after commit'])(
         const home = taskHome(fault);
         const open = vi.fn();
         const press = (selected = step) => makeSessionStepTask({
-            scope, sessionId, step: selected, open, isCurrent: home.isCurrent, execute: home.execute,
+            scope, sessionId, step: selected, plan: [selected], open, isCurrent: home.isCurrent, execute: home.execute,
         });
         await press();
         const [first] = home.todos();
@@ -172,10 +172,36 @@ it.each<Fault>(['none', 'lost reply', 'cancel after commit'])(
     },
 );
 
+it('saves two same-titled steps, reopens one from another device and undoes only that Task', async () => {
+    const home = taskHome();
+    const open = vi.fn();
+    const second = { ...step, id: 'step-2', summary: 'Save the attachment' };
+    const press = (selected: typeof step) => makeSessionStepTask({
+        scope, sessionId, step: selected, plan: [step, second].map(item => ({ ...item })), open, isCurrent: home.isCurrent, execute: home.execute,
+    });
+    await press(step);
+    await press(second);
+    expect(home.todos().map(todo => todo.notes)).toEqual([step.summary, second.summary]);
+    const [firstTask, secondTask] = home.todos();
+    expect(home.todos().map(todo => Object.values(todo.linkedSessions ?? {}).map(link => link.session)))
+        .toEqual([[{ ...scope, sessionId }], [{ ...scope, sessionId }]]);
+
+    retirePresentationNotice();
+    await press({ ...second });
+    expect(home.todos()).toEqual([firstTask, secondTask]);
+    const notice = readPresentationNotice();
+    notice?.action?.run();
+    expect(open).toHaveBeenCalledExactlyOnceWith(buildPluginAppPageRoutePath(buildTriageEntryPageV1({
+        source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(secondTask!.id, scope.accountId),
+    })));
+    notice?.undo?.run();
+    await vi.waitFor(() => expect(home.todos()).toEqual([firstTask]));
+});
+
 it('opens a Task somebody has worked with and offers no Undo for it', async () => {
     const home = taskHome();
     const press = () => makeSessionStepTask({
-        scope, sessionId, step, open: vi.fn(), isCurrent: home.isCurrent, execute: home.execute,
+        scope, sessionId, step, plan: [step], open: vi.fn(), isCurrent: home.isCurrent, execute: home.execute,
     });
     await press();
     expect(readPresentationNotice()?.undo).toBeDefined();
@@ -189,7 +215,7 @@ it('opens a Task somebody has worked with and offers no Undo for it', async () =
 
 it('keeps a changed Task and its Session link when Undo uses the original notice', async () => {
     const home = taskHome();
-    await makeSessionStepTask({ scope, sessionId, step, open: vi.fn(), isCurrent: home.isCurrent, execute: home.execute });
+    await makeSessionStepTask({ scope, sessionId, step, plan: [step], open: vi.fn(), isCurrent: home.isCurrent, execute: home.execute });
     const undo = readPresentationNotice()?.undo;
     expect(undo).toBeDefined();
     const [made] = home.todos();

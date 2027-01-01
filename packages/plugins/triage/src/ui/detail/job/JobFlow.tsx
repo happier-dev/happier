@@ -38,16 +38,25 @@ export function TriageJobFlow(props: Readonly<{
   const items = React.useMemo(() => {
     const byId = new Map(model.phases.map(phase => [phase.key, phase]));
     const byPiece = new Map(model.pieces.map(piece => [piece.key, piece]));
-    return projection.rows.flat().flatMap(({ id, members }): FlowItem[] => {
+    const rows = projection.rows.flat().map(({ id, members }) => {
       const phase = byId.get(id ?? model.root.key)!;
       const tasks = members.map(key => byPiece.get(key)!);
       const begun = tasks.some(piece => !isFinishedTaskFlowState(piece.group));
       const pieces = tasks.filter(piece => visible(piece) && (showDone || !begun || !isFinishedTaskFlowState(piece.group)));
-      return [
-        ...(phase.task === null || (pieces.length === 0 && phase.pieces.length > 0) ? [] : [{ kind: 'phase' as const, phase, task: phase.task }]),
-        ...pieces.map(task => ({ kind: 'piece' as const, task })),
-      ];
+      return { phase, pieces };
     });
+    const shown = new Set(rows.filter(({ phase, pieces }) => pieces.length > 0 || phase.pieces.length === 0).map(({ phase }) => phase.key));
+    // Keep an ancestor row when only a nested phase matches the filter.
+    for (let index = model.phases.length - 1; index >= 0; index -= 1) {
+      const { key, parentKey } = model.phases[index]!;
+      if (parentKey !== undefined && shown.has(key)) shown.add(parentKey);
+    }
+    const items: FlowItem[] = [];
+    for (const { phase, pieces } of rows) {
+      if (phase.task !== null && shown.has(phase.key)) items.push({ kind: 'phase', phase, task: phase.task });
+      for (const task of pieces) items.push({ kind: 'piece', task });
+    }
+    return items;
   }, [model, projection, showDone, visible]);
   // A column whose Tasks all stepped aside leaves no gap.
   const columns = React.useMemo(() => {
@@ -83,7 +92,8 @@ export function TriageJobFlow(props: Readonly<{
   }), [renderWho, text, words]);
   const connect = editing?.connect;
   const flow = React.useMemo<NonNullable<CollectionProps<FlowItem>['flow']>>(() => ({
-    nodeForItem: item => item.kind === 'phase' ? { group: true, foot: words.phaseNeed(item.phase) !== null }
+    nodeForItem: item => item.kind === 'phase' ? { group: true, foot: words.phaseNeed(item.phase) !== null,
+      ...(item.phase.parentKey === undefined ? {} : { parentNodeId: item.phase.parentKey }) }
       : { column: columns.get(item.task.phaseKey)?.indexOf(item.task.column) ?? 0, ...(tasks.has(item.task.phaseKey) ? { parentNodeId: item.task.phaseKey } : {}) },
     toneOf: item => item.kind === 'phase' ? 'neutral' : item.task.group === 'needs_you' ? 'attention' : item.task.group === 'failed' ? 'danger' : 'neutral',
     edges,

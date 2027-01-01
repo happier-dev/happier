@@ -39,7 +39,7 @@ function readLead(start: Start | null, { model, isPhase }: JobLead): 'start' | T
   if (start === null || model.root.state === 'completed' || model.root.state === 'canceled') return null;
   const startsHere = isPhase || start.running !== null || start.disabledReason !== undefined
     || model.phases.every(({ task }) => task === null);
-  return startsHere ? showsStart(start) ? 'start' : null : nextPhase(model.phases);
+  return startsHere ? showsStart(start) ? 'start' : null : nextPhase(model.childPhases);
 }
 
 /** Whether a start leads the job's row of actions; the chat of the Session that leads it then stands in the menu. */

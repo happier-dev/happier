@@ -29,7 +29,7 @@ export type TriageJobSubTasksProps = Readonly<{
   onOpen: (task: TriageJobTask) => void;
   renderWho: (piece: TriageJobPiece) => React.ReactNode;
   doerOf?: (piece: TriageJobPiece) => TriageJobDoer | undefined;
-  /** This is a phase of a job: phases stand side by side, never inside each other. */
+  /** The open Task is a phase. */
   isPhase: boolean;
   /** The page is a phone's column: each control takes a line of its own. */
   narrow?: boolean;
@@ -101,7 +101,7 @@ export function TriageJobSubTasks(props: TriageJobSubTasksProps): React.ReactEle
   }, [filter, query, viewerAccountId]);
   const short = isShortTriageJob(model);
   const pieces = React.useMemo(() => model.pieces.filter(visible), [model, visible]);
-  const byPhase = model.phases.length > 1 || model.phases[0]?.task != null;
+  const byPhase = model.childPhases.length > 1 || model.childPhases[0]?.task != null;
   const narrowed = query !== '' || filter !== 'all';
   const phasesShown = view === 'list' && byPhase && !narrowed;
   const others = React.useMemo(() => [...new Set(model.pieces.flatMap(piece =>
@@ -117,7 +117,7 @@ export function TriageJobSubTasks(props: TriageJobSubTasksProps): React.ReactEle
     ['agents', text('plugins.triage.tasks.job.filterAgents', 'Agents’')],
   ];
   const at = editing?.at ?? null;
-  const rows: readonly Readonly<{ key: string }>[] = view !== 'list' ? [] : phasesShown ? model.phases : pieces;
+  const rows: readonly Readonly<{ key: string }>[] = view !== 'list' ? [] : phasesShown ? model.childPhases : pieces;
   // A row that isn't on the screen can't hold its own field, so it stands under the list.
   const below = at === null || at.key === model.root.key || rows.some(row => row.key === at.key) ? null : at.content;
   const findLabel = text('plugins.triage.tasks.job.find', 'Find a Task');
@@ -168,9 +168,9 @@ function JobPhases(props: TriageJobSubTasksProps): React.ReactElement {
   const [width, setWidth] = React.useState(0);
   const pictured = width >= PICTURE_ROW_MIN_PX;
   const collection = useHappierCollection<TriageJobPhase>({
-    items: model.phases, keyOf, openKey: null, expandable: false,
+    items: model.childPhases, keyOf, openKey: null, expandable: false,
     onOpenChange: key => {
-      const task = model.phases.find(phase => phase.key === key)?.task;
+      const task = model.childPhases.find(phase => phase.key === key)?.task;
       if (task != null) onOpen(task);
     },
   });

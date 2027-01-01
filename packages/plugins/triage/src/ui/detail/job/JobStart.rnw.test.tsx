@@ -26,6 +26,9 @@ const list: TaskList = {
   undoneOrder: [], completedOrder: [],
 };
 const model = buildTriageJob(list, internalTaskRef(root.id, 'owner', 'owner'))!;
+function withPhases(phases: typeof model.phases): typeof model {
+  return { ...model, phases, childPhases: phases, pieces: phases.flatMap(phase => phase.pieces) };
+}
 const actions = appendMissingTriageDefaultActionsV1([]).filter(action => action.actionId === 'ask' || action.actionId === 'fix');
 type Start = NonNullable<ReturnType<typeof useTriageJobStart>>;
 
@@ -76,9 +79,10 @@ it('leads a whole job to the next phase nobody has begun, and starts nothing by 
     return { ...model.phases[0]!, key, task: { ...model.root, key, title }, pieces: [piece] };
   };
   const phases = [phase('understand', 'Understand', 'working'), phase('build', 'Build', 'can_start')];
-  await mount(() => <TriageJobStartScope model={{ ...model, phases, pieces: phases.flatMap(({ pieces }) => pieces) }}
+  const job = withPhases(phases);
+  await mount(() => <TriageJobStartScope model={job}
     sourceInstanceId="11111111-1111-4111-8111-111111111111" canStart configuredActions={{ actions, resolveForExecution }}>
-    <TriageJobLead model={{ ...model, phases, pieces: phases.flatMap(({ pieces }) => pieces) }} isPhase={false} />
+    <TriageJobLead model={job} isPhase={false} />
   </TriageJobStartScope>, { openSurface: ({ view }: { view: unknown }) => { opens.push(view); } });
   expect(await fixture.queryByRole('button', { name: 'Start 1 Task' })).toBeUndefined();
   await pressButton('Start Build');
@@ -92,7 +96,7 @@ it('leads to a begun phase for as long as something in it can start, and then to
     pieces: groups.map((group, index) => ({ ...model.pieces[0]!, key: `${key}-${index}`, phaseKey: key, group })),
   });
   const phases = [phase('build', 'Build', ['done', 'can_start', 'waiting']), phase('move', 'Move', ['can_start'])];
-  const begun = { ...model, phases, pieces: phases.flatMap(({ pieces }) => pieces) };
+  const begun = withPhases(phases);
   const lead = (shown: typeof begun) => () => <TriageJobStartScope model={shown} sourceInstanceId="11111111-1111-4111-8111-111111111111"
     canStart configuredActions={{ actions, resolveForExecution: vi.fn() }}><TriageJobLead model={shown} isPhase={false} /></TriageJobStartScope>;
   await mount(lead(begun));
@@ -101,12 +105,12 @@ it('leads to a begun phase for as long as something in it can start, and then to
 
   // What is left of it only waits: the next phase doesn't stand still for that.
   const held = [phase('build', 'Build', ['done', 'waiting']), phases[1]!];
-  await mount(lead({ ...begun, phases: held, pieces: held.flatMap(({ pieces }) => pieces) }));
+  await mount(lead(withPhases(held)));
   await fixture.getByRole('button', { name: 'Start Move' });
   await act(async () => { await fixture.dispose(); });
 
   const built = [phase('build', 'Build', ['done', 'done']), phases[1]!];
-  await mount(lead({ ...begun, phases: built, pieces: built.flatMap(({ pieces }) => pieces) }));
+  await mount(lead(withPhases(built)));
   await fixture.getByRole('button', { name: 'Start Move' });
   await act(async () => { await fixture.dispose(); });
 
@@ -121,8 +125,8 @@ it('leads to a begun phase for as long as something in it can start, and then to
     return word;
   };
   const waiting = [phase('build', 'Build', ['done', 'waiting'])];
-  expect(await said({ ...begun, phases: waiting, pieces: waiting.flatMap(({ pieces }) => pieces) })).toBe('nothing');
-  expect(await said({ ...begun, phases: built, pieces: built.flatMap(({ pieces }) => pieces) })).toBe('a button');
+  expect(await said(withPhases(waiting))).toBe('nothing');
+  expect(await said(withPhases(built))).toBe('a button');
   await act(async () => { await fixture.dispose(); });
 
   await mount(lead(model));
@@ -130,8 +134,10 @@ it('leads to a begun phase for as long as something in it can start, and then to
 });
 
 it('leads to the chat of the Session that leads the job where nothing starts, and never on a phase', async () => {
-  const waiting = { ...model, pieces: model.pieces.map(piece => ({ ...piece, group: 'waiting' as const })),
-    phases: model.phases.map(phase => ({ ...phase, task: { ...model.root, key: 'build', title: 'Build' }, pieces: phase.pieces.map(piece => ({ ...piece, group: 'waiting' as const })) })) };
+  const waiting = withPhases(model.phases.map(phase => ({
+    ...phase, task: { ...model.root, key: 'build', title: 'Build' },
+    pieces: phase.pieces.map(piece => ({ ...piece, group: 'waiting' })),
+  })));
   const opened: unknown[] = [];
   const Lead = (job: NonNullable<Parameters<typeof useTriageJobLead>[0]>) => <>{useTriageJobLead(job)}</>;
   const show = (job: Parameters<typeof Lead>[0]) => mount(() => <TriageJobStartScope model={job.model} sourceInstanceId="11111111-1111-4111-8111-111111111111"

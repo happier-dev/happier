@@ -55,25 +55,26 @@ export type TriageJobPiece = TriageJobTask & JobEdges & Readonly<{
   /** Given to this Session, which has not taken it yet. */
   assignedSessionId?: string;
 }>;
-type TriageJobProgressPiece = TriageJobTask & Pick<TriageJobPiece, 'group' | 'column'>;
 type JobProgress = Readonly<{
   pieces: readonly TriageJobPiece[];
-  /** Display rows including Tasks behind nested groups, when there are any. */
-  progressPieces?: readonly TriageJobProgressPiece[];
+  /** A phase's summary includes its nested Tasks, drawn from the job's own rows. */
+  readProgressPieces?: () => readonly TriageJobPiece[];
 }>;
 
-export function readTriageJobProgressPieces(job: JobProgress): readonly TriageJobProgressPiece[] {
-  return job.progressPieces ?? job.pieces;
+export function readTriageJobProgressPieces(job: JobProgress): readonly TriageJobPiece[] {
+  return job.readProgressPieces?.() ?? job.pieces;
 }
 
 export type TriageJobPhase = JobProgress & JobEdges & Readonly<{
   key: string;
   task: TriageJobTask | null;
+  parentKey?: string;
   questionWaiting?: true;
 }>;
 export type TriageJobModel = JobProgress & Readonly<{
   root: TriageJobTask;
   phases: readonly TriageJobPhase[];
+  childPhases: readonly TriageJobPhase[];
   counts: Readonly<Record<PieceGroup, number>>;
   complete: boolean;
   /** Visible descendants of an opened phase, including groups and their own returns. */
@@ -93,7 +94,8 @@ export function selectTriagePhaseTopReturn(model: TriageJobModel): TriageJobPiec
 
 /** The owner's order contains unfinished Tasks, so finished and synthetic phases cannot be anchors. */
 export function phaseNeighbours(model: TriageJobModel, phaseKey: string): { before: TriageJobPhase | null; after: TriageJobPhase | null } {
-  const reorderable = model.phases.filter(phase => phase.task !== null && isUnfinished(phase.task.state));
+  const parentKey = model.phases.find(phase => phase.key === phaseKey)?.parentKey;
+  const reorderable = model.phases.filter(phase => phase.parentKey === parentKey && phase.task !== null && isUnfinished(phase.task.state));
   const index = reorderable.findIndex(phase => phase.key === phaseKey);
   return index < 0 ? { before: null, after: null } : {
     before: reorderable[index - 1] ?? null, after: reorderable[index + 1] ?? null,
@@ -355,7 +357,6 @@ function projectJob(list: TaskList, rows: ReadonlyMap<string, Row>, root: Row, o
   const viewer = list.scope.accountId;
   const owner = root.task.ownerAccountId ?? viewer;
   const complete = owner === viewer && !list.unavailableTasks?.some(task => task.ownerAccountId === owner);
-  const phaseRows = root.children.filter(row => row.group === true);
   const directKey = root.key;
   const nodes = new Map<string, Node>();
   const pieceNodes: Node[] = [];
@@ -366,19 +367,34 @@ function projectJob(list: TaskList, rows: ReadonlyMap<string, Row>, root: Row, o
       lastAttempt: row.task.state === 'completed' ? undefined : activity?.lastAttempt,
     });
   }
-  function add(row: Row, phaseKey: string, header = false) {
-    if (nodes.has(row.key) || row.key === root.key) return;
-    const group = header || row.group === true ? null : groupOf(row);
-    if (group === null && !header) return;
+  const phaseRanges = new Map<Row, { start: number; end: number }>();
+  const pending: { row: Row; close?: { end: number } }[] = [];
+  function visitChildren(parent: Row) {
+    for (let index = parent.children.length - 1; index >= 0; index -= 1) {
+      pending.push({ row: parent.children[index]! });
+    }
+  }
+  // Walk the saved order through phases. An ordinary Task remains one piece even if it has sub-tasks.
+  visitChildren(root);
+  while (pending.length > 0) {
+    const { row, close } = pending.pop()!;
+    if (close !== undefined) {
+      close.end = pieceNodes.length;
+      continue;
+    }
+    if (nodes.has(row.key) || row === root) continue;
+    const group = row.group ? null : groupOf(row);
+    if (group === null && !row.group) continue;
+    const phaseKey = row.group ? row.key : row.parent?.key ?? directKey;
     const node: Node = { row, phaseKey, group, after: [], before: [], waitsFor: [], blockers: [], column: 0 };
     nodes.set(row.key, node);
     if (group !== null) pieceNodes.push(node);
-  }
-  for (const phase of phaseRows) add(phase, phase.key, true);
-  for (const child of root.children) {
-    if (child.group === true) {
-      for (const member of child.children) add(member, child.key);
-    } else add(child, directKey);
+    else {
+      const range = { start: pieceNodes.length, end: pieceNodes.length };
+      phaseRanges.set(row, range);
+      pending.push({ row, close: range });
+      visitChildren(row);
+    }
   }
 
   for (const node of nodes.values()) {
@@ -453,37 +469,24 @@ function projectJob(list: TaskList, rows: ReadonlyMap<string, Row>, root: Row, o
     else phase.push(piece);
   }
 
-  const phases: TriageJobPhase[] = phaseRows.flatMap(row => {
-    const node = nodes.get(row.key);
-    if (node === undefined) return [];
+  const phases: TriageJobPhase[] = [];
+  for (const [row, { start, end }] of phaseRanges) {
+    const node = nodes.get(row.key)!;
     const direct = byPhase.get(row.key) ?? [];
-    const nested: TriageJobProgressPiece[] = [];
-    if (complete) {
-      // Count through group containers. An ordinary Task remains one piece even if it has sub-tasks.
-      const pending = row.children.filter(child => child.group === true);
-      for (let cursor = 0; cursor < pending.length; cursor += 1) {
-        const child = pending[cursor]!;
-        if (child === root) continue;
-        if (child.group === true) {
-          for (const member of child.children) pending.push(member);
-        } else {
-          const group = groupOf(child);
-          if (group !== null) nested.push({ ...projectTask(child, []), group, column: 0 });
-        }
-      }
-    }
-    return [{
+    let progressPieces: readonly TriageJobPiece[] | undefined;
+    phases.push({
       key: row.key, task: projectTask(row, node.blockers), pieces: direct,
-      ...(nested.length === 0 ? {} : { progressPieces: [...direct, ...nested] }),
-      ...(options.activity?.get(row.key)?.questionWaiting === true ? { questionWaiting: true as const } : {}),
+      parentKey: row.parent === root ? undefined : row.parent?.key,
+      ...(end - start === direct.length ? {} : { readProgressPieces: () => progressPieces ??= pieces.slice(start, end) }),
+      ...(options.activity?.get(row.key)?.questionWaiting === true ? { questionWaiting: true } : {}),
       after: node.after, before: node.before, waitsFor: node.waitsFor,
-    }];
-  });
+    });
+  }
   const direct = byPhase.get(directKey);
   if (direct !== undefined) phases.push({ key: directKey, task: null, pieces: direct, after: [], before: [], waitsFor: [] });
   const result: TriageJobModel = {
     root: projectRoot(root, viewer),
-    phases, pieces, counts, complete,
+    phases, childPhases: phases.filter(phase => phase.parentKey === undefined), pieces, counts, complete,
     ...(root.group === true && root.parent !== undefined
       ? {
         readPhaseMembers: () => Array.from(jobDescendants(root), row => projectRoot(row, viewer)),
@@ -498,8 +501,6 @@ function projectJob(list: TaskList, rows: ReadonlyMap<string, Row>, root: Row, o
         },
       }
       : {}),
-    ...(phases.some(phase => phase.progressPieces !== undefined)
-      ? { progressPieces: phases.flatMap(readTriageJobProgressPieces) } : {}),
   };
   if (complete) previewConnections.set(result, (from, to) => {
     const source = rows.get(from);
