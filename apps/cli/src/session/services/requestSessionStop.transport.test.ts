@@ -64,6 +64,10 @@ import { handleActionsCommand } from '@/cli/commands/actions';
 import { captureStdoutJsonOutput } from '@/testkit/logger/captureOutput';
 import { createAccountSealCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { isPidProvablyAbsent } from '@happier-dev/cli-common/process';
+import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { retainApiTokenDeploymentContentAccess } from '@/auth/apiTokenDeploymentCustody';
+import { prepareApiTokenDeploymentAccountProjection } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 
 const boundary = vi.hoisted(() => ({
   socket: null as unknown, mode: 'timeout', connections: 0, stopAcknowledgement: undefined as unknown,
@@ -337,6 +341,43 @@ describe('requestSessionStop machine transport', () => {
     resetActiveAccountSettingsSnapshotForTests();
     vi.restoreAllMocks();
     vi.useRealTimers();
+  });
+
+  it('stops an encrypted Session for a limited API token, whose call has no Account keys', async () => {
+    active = true;
+    boundary.mode = 'delete_stopped';
+    const tokenId = '11111111-1111-4111-8111-111111111111';
+    const authorization = { ...ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'signed-execution', binding: {
+      serverIdentityId: 'srv_stop_home', accountId: 'stop-owner', principalId: 'stop-owner', credentialId: tokenId,
+      grant: { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: ['session.stop'] } },
+      accountEncryptionMode: 'e2ee', machineId: 'owning-machine', installationId: 'installation-a', custodianAccountId: 'stop-owner',
+      actionId: 'session.stop', requestId: 'limited-stop', requestEnvelopeDigest: 'a'.repeat(43),
+      target: { kind: 'session', sessionId },
+    } }), requesterHttpProjection: {
+      accountId: 'stop-owner', serverId: 'srv_stop_home', serverIdentityId: 'srv_stop_home', serverHttpBaseUrl: 'https://stop.test',
+      accountEncryptionMode: 'e2ee' as const, isCurrent: async () => true, createRequestHeaders: async () => ({ 'x-test-root': 'signed' }),
+    } };
+    const publicKey = encodeBase64(new Uint8Array(32).fill(5));
+    const release = retainApiTokenDeploymentContentAccess(authorization, {
+      contentPublicKey: publicKey, wrappingSecret: encodeBase64(new Uint8Array(32).fill(3), 'base64url') });
+    // The sealed-call admission already proved this token and this exact Session.
+    const admitted = await prepareApiTokenDeploymentAccountProjection(authorization, undefined, { metadataOnly: true,
+      limitedToken: { request: { input: { sessionId } }, invocationKey: new Uint8Array(32),
+        recipientTokenId: tokenId, recipientPublicKey: publicKey } });
+    try {
+      expect(admitted).not.toBeNull();
+      const deps = createCliActionDeps({ token: credentials.token, sessionId: '', mode: 'plain', ctx: null,
+        credentials: { token: credentials.token, encryption: null,
+          encryptionUnavailable: { ok: false, error: 'client_required', errorCode: 'client_required' } },
+        serverIdentityId: 'srv_stop_home', installedCredentials: credentials, externalActionMachineInstallationId: 'installation-a',
+        externalActionMachineRequestPrivateKey: encodeBase64(new Uint8Array(64).fill(7), 'base64url') });
+      await expect(deps.sessionStop({ sessionId, stopIntent: 'explicit_stop', context: {
+        surface: 'api', authority: 'account_automation', actionCaller: { kind: 'host' }, runtimeAccountId: 'stop-owner',
+        actionRequestId: 'limited-stop', serverId: configuration.activeServerId, externalActionTarget: { kind: 'session', sessionId },
+        actionsSettings: normalizeActionsSettingsV1({ v: 1 }), externalActionExecutionAuthorization: authorization,
+      } })).resolves.toMatchObject({ ok: true, sessionId, stopped: true });
+      expect(issuedMethods).toEqual([`owning-machine:${RPC_METHODS.STOP_SESSION}`]);
+    } finally { admitted?.dispose(); release(); }
   });
 
   it('records a person Stop from a paired CLI with a fixed Home and an explicit remote Machine', async () => {

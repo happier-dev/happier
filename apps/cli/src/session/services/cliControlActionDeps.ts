@@ -7,6 +7,7 @@ import type { ActionExecutorDeps, ActionExecutorContext } from '@happier-dev/pro
 import { configuration } from '@/configuration';
 import { readAccountChangeRefusalV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { readProvenLimitedApiToken } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { requestSessionStop } from '@/session/services/requestSessionStop';
 import type { setSessionMode } from '@/session/services/setSessionMode';
@@ -273,6 +274,15 @@ export function createCliControlActionDeps(
       }
       const { requestSessionStop, resolveSessionStopEffectActionId } = await import("@/session/services/requestSessionStop");
       const effectActionId = resolveSessionStopEffectActionId(context?.externalActionExecutionAuthorization?.binding.actionId);
+      // A limited token's proven call has no Account keys, so it can't read which computer runs the Session.
+      // The owner allowed this Stop; this computer carries it out with its own sign-in, as it does the token's starts.
+      if (params.installedCredentials && readProvenLimitedApiToken(context?.externalActionExecutionAuthorization)) {
+        return await requestSessionStop({ credentials: params.installedCredentials, idOrPrefix: sessionId, stopIntent,
+          serverFeaturesSnapshot: await readServerFeaturesSnapshot(),
+          ...(signal ? { signal } : {}),
+          ...(context ? { actionContext: context } : {}),
+        });
+      }
       return await requestSessionStop({ credentials: params.credentials, idOrPrefix: sessionId, stopIntent,
         serverFeaturesSnapshot: await readServerFeaturesSnapshot(),
         invokeMachineRpc: request => callMachineAction({ machineId: request.machineId, method: request.method,
