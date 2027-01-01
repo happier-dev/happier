@@ -7,7 +7,7 @@ import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLo
 import type { AgentInputExtraActionChip } from '@/components/sessions/agentInput/agentInputContracts';
 import { afterAll, afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { act } from 'react-test-renderer';
-import { createHash, generateKeyPairSync, sign } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import * as React from 'react';
 import { View } from 'react-native';
 import 'fake-indexeddb/auto';
@@ -36,6 +36,7 @@ import type { HomeViewStateV1, ServerProfile } from '@/sync/domains/server/serve
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { RPC_METHODS, DaemonProviderModelProjectionRequestV1Schema } from '@happier-dev/protocol/rpc';
 import { readOrdinaryNewSessionDraftId, rememberOrdinaryNewSessionDraftId } from '@/sync/domains/state/newSessionTargetUiState';
+import { createMinisignTestSigner } from '../../../../../../../scripts/testing/releaseArtifactFixtures.mjs';
 
 installTokenStorageWebPlatformMocks();
 
@@ -5544,15 +5545,8 @@ describe('multi-Home Session creation composition', () => {
         const name = 'happier-runner-v0.3.0-linux-x64.zip';
         const checksumsText = `${sha256}  ${name}\n# happier-artifact-v1 ${JSON.stringify({ name, sizeBytes: archive.byteLength,
             entries: [{ path: 'happier-runner', kind: 'file', sizeBytes: 1, mode: 0o755 }] })}\n`;
-        const { privateKey, publicKey } = generateKeyPairSync('ed25519');
-        const keyId = Buffer.alloc(8, 7);
-        const signature = sign(null, Buffer.from(checksumsText), privateKey);
-        const comment = 'fixture';
-        const file = (label: string, ...parts: Uint8Array[]) => `untrusted comment: ${label}\n${Buffer.concat(parts).toString('base64')}`;
-        return { archive, sha256, checksumsText,
-            signatureFile: `${file(comment, Buffer.from('Ed'), keyId, signature)}\ntrusted comment: ${comment}\n${
-                sign(null, Buffer.concat([signature, Buffer.from(comment)]), privateKey).toString('base64')}`,
-            publicKeyFile: file(comment, Buffer.from('Ed'), keyId, publicKey.export({ type: 'spki', format: 'der' }).subarray(-32)) };
+        const signer = createMinisignTestSigner({ keyIdByte: 7 });
+        return { archive, sha256, checksumsText, signatureFile: signer.sign(checksumsText), publicKeyFile: signer.publicKeyFile.trimEnd() };
     }
 
     async function runTemporaryTeamModelJourney(journey: 'acquisition' | 'launch-inherited' | 'create-activation' | 'replace-closed-launch' | 'switch-agent' | 'remembered-control' | 'launch' | 'reopen' | 'resume' | 'refresh-selection' | 'run-refresh-selection' | 'empty-team-models' | 'incompatible-team-models' | 'managed-preset' | 'managed-preset-empty' | 'exact-projected-model' | 'retained-incompatible-direct' | 'run-agent-readiness') {
@@ -5762,7 +5756,7 @@ describe('multi-Home Session creation composition', () => {
         const publication = RunnerArtifactAvailabilityProjectionV1Schema.parse({ status: 'available', artifacts: [{
             identity: { product: 'happier-runner', version: '0.3.0', target: 'linux-x64', sha256: signedRunner?.sha256 ?? 'a'.repeat(64) }, channel: 'stable',
             url: 'https://runner-publication.test/happier-runner-v0.3.0-linux-x64.zip',
-            checksumsUrl: 'https://runner-publication.test/checksums.txt', checksumsSignatureUrl: 'https://runner-publication.test/checksums.txt.minisig',
+            checksumsUrl: 'https://runner-publication.test/checksums.txt', checksumsSignatureUrl: 'https://runner-publication.test/checksums.txt.minisig2',
             sizeBytes: 1, entries: [{ path: 'happier-runner', kind: 'file', sizeBytes: 1, mode: 0o755 }] }] });
         const closed = activationId ? await (async () => {
             const [{ RunnerActivationProjectionV1Schema }, { encodeBase64 }] = await Promise.all([
