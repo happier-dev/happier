@@ -735,9 +735,10 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
   const [removedFromList, setRemovedFromList] = React.useState<readonly string[]>(NO_REMOVED_TASKS);
   const ownDeleteRead = useTriageTaskInventory(listOwnDelete === undefined ? null : triageEntryRowKey(listOwnDelete.task),
     true, undefined, false);
+  // Undo stands over the list, so it lasts as long as the list is in view, beside an open entry too.
+  const listPresented = listVisible || (openEntry === null && !creatingTask);
   const listDeletion = useHeldTaskDeletion({ entryKey: 'tasks', lastRead: ownDeleteRead.list, onApplied: refresh,
-    presented: openEntry === null && !creatingTask, setRemoved: setRemovedFromList });
-  const { settleDeletion: beforeTaskDelete } = listDeletion;
+    presented: listPresented, setRemoved: setRemovedFromList });
   useArrivedTaskDeletion(listOwnDelete, null, {
     lastRead: ownDeleteRead.list, pending: ownDeleteRead.pending, firstReadFailure: ownDeleteRead.firstReadFailure,
   }, listDeletion.remove);
@@ -2392,23 +2393,27 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     if (key === null) dismissDetail();
     else activateRow(key);
   };
-  const taskDeletedRef = React.useRef<(key: string) => Promise<void> | void>(() => undefined);
-  taskDeletedRef.current = key => {
+  const dismissRemovedRef = React.useRef<(removed: readonly string[]) => void>(() => undefined);
+  dismissRemovedRef.current = removed => {
     const selection = route.intent.state.selection;
-    if (selection !== null && key === triageEntryRowKey(selection.entryRef)) dismissDetail();
-    return refresh();
+    if (selection !== null && removed.includes(triageEntryRowKey(selection.entryRef))) dismissDetail();
   };
+  React.useEffect(() => { dismissRemovedRef.current(removedFromList); }, [removedFromList]);
+  const deleteTaskRef = React.useRef(listDeletion.remove);
+  deleteTaskRef.current = listDeletion.remove;
   // Stable: the open Task changes with every letter of a search, and the rows must not be drawn again for it.
-  const onTaskDeleted = React.useCallback((key: string) => taskDeletedRef.current(key), []);
+  const onDeleteTask = React.useCallback((row: Pick<TriageListItemV1['row'], 'key' | 'entryRef' | 'title'>) => {
+    void deleteTaskRef.current({ key: row.key, ref: row.entryRef, title: row.title });
+  }, []);
   /** The shared row facts the Collection's rows read: Pin/Unpin, and the one open path (the peek's Open). */
   const rowEnvironment = React.useMemo(
-    () => ({ handlers: rowPinHandlers, onOpen: onCollectionOpenChange, openWorkTask, onTaskApplied: refresh, onTaskDeleted, beforeTaskDelete,
+    () => ({ handlers: rowPinHandlers, onOpen: onCollectionOpenChange, openWorkTask, onTaskApplied: refresh, onDeleteTask,
       ...(takeAction === undefined ? {} : { take: { disabled: isSelecting, onTake: takeTask,
         // A Task shared for viewing offers no transitions, so nothing to take.
         canTake: (item: TriageListItemV1) => (item.task?.transitions?.length ?? 0) > 0
           && (item.task?.readiness?.ready === true
             || (releasedClaims.has(item.key) && readInternalTaskStartBlockV1(item.task?.readiness) === undefined)) } }) }),
-    [beforeTaskDelete, isSelecting, onCollectionOpenChange, openWorkTask, onTaskDeleted, refresh, releasedClaims, rowPinHandlers, takeAction, takeTask],
+    [isSelecting, onCollectionOpenChange, onDeleteTask, openWorkTask, refresh, releasedClaims, rowPinHandlers, takeAction, takeTask],
   );
   const itemAnatomy = useTriageListAnatomyV1({
     readSourceDescriptor,
@@ -3665,7 +3670,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
           )}
         />
       </TriageListPreviewBadges>
-      {openEntry === null && !creatingTask ? <TriageJobNoticePlacement over="list" notice={listDeletion.card} /> : null}
+      {listPresented ? <TriageJobNoticePlacement over="list" notice={listDeletion.card} /> : null}
       </TriageListRowEnvironmentContext.Provider>
       </TriageHeaderPublicationContext.Provider>
       </TriageEntryPublicationContext.Provider>}

@@ -325,6 +325,7 @@ vi.mock('expo-router', async () => {
             push: (value: unknown) => { routerPushes.push(value); },
             replace: (value: unknown) => { routerReplacements.push(value); },
             back: routerBack,
+            canGoBack: () => false,
         },
         stackOptionsCapture: {
             record: (options: StackScreenOptionsInput) => {
@@ -1396,6 +1397,31 @@ describe('plugin app page host route (EU-5b)', () => {
             expect(taskBack.props.label).toBe('Tasks');
             await taskBack.props.onPress();
             expect(routerReplacements.at(-1)).toBe(`${root}/${encodeURIComponent('tasks,mine')}?view=tasks`);
+            await task.unmount();
+
+            // Opened from somewhere else, Back returns there and says so; without a known origin it names nothing.
+            const pageRef = { kind: 'plugin:happier.triage:triage', params: { pluginId, localId } };
+            for (const [origin, label] of [
+                [{ target: { kind: 'inbox', params: {} }, title: 'Inbox' }, 'Inbox'],
+                [{ target: pageRef, title: 'PRs & Issues' }, 'Tasks'],
+                [undefined, undefined],
+            ] as const) {
+                const back = vi.fn();
+                const opened = await renderPage({ pluginId, localId, subPath: taskPath, view: 'tasks',
+                    projection: daemonProjection({ primaryPage: { pluginId, localId, label: 'PRs & Issues' }, headerStyle: 'toolbar', tasksView: true }),
+                    wrap: children => <AuthProvider initialCredentials={pageConnection!.credentials}>
+                        <DestinationInstanceHost tabId="phone-triage" ref={pageRef}
+                            pathname={`${root}/${taskPath.split('/').map(encodeURIComponent).join('/')}`} phone focused visible
+                            navigation={{ push() {}, replace() {}, back, canGoBack: () => true, readBackPlace: () => origin }}>
+                            {children}
+                        </DestinationInstanceHost>
+                    </AuthProvider> });
+                const openedBack = opened.findByTestId('workspace-destination-header')!.findByType(DefaultBackButton);
+                expect(openedBack.props.label).toBe(label);
+                await openedBack.props.onPress();
+                expect(back).toHaveBeenCalledOnce();
+                await opened.unmount();
+            }
         } finally {
             window.mockRestore();
             releaseRead();

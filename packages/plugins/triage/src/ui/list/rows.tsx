@@ -41,7 +41,7 @@ import { TriageTaskRowStatusControl, TriageTaskStatusDropEditor, useTriageTaskSt
 import { TriageTaskStopped } from '../detail/TaskStopped.js';
 import { useTriageTaskPause } from '../detail/useTaskPause.js';
 import { taskLeadNoticeTitle, useTriageTaskLeadNotice } from '../detail/useTaskLeadNotice.js';
-import { TASK_ALLOW_ACTION, TASK_DELETE_ACTION, TASK_PAUSE_ACTION, taskLifecycleLabel, taskPauseSubtitle, useTriageTaskDeletion } from '../detail/useTaskLifecycle.js';
+import { TASK_ALLOW_ACTION, TASK_DELETE_ACTION, TASK_PAUSE_ACTION, taskLifecycleLabel, taskPauseSubtitle } from '../detail/useTaskLifecycle.js';
 import { taskWriteMessage } from '../taskWriteMessage.js';
 import { isInternalTaskReferenceV1 } from '../../internalTasks/identity.js';
 import { createTriageTaskColumnsV1, createTriageTaskListFactV1 } from './taskColumns.js';
@@ -298,8 +298,8 @@ export type TriageListRowEnvironmentV1 = Readonly<{
   onOpen: (key: string) => void;
   openWorkTask?: (entryRef: TriageListItemV1['row']['entryRef']) => void;
   onTaskApplied?: () => void | Promise<void>;
-  onTaskDeleted?: (key: string) => void | Promise<void>;
-  beforeTaskDelete?: (title: string) => Promise<boolean>;
+  /** Deletes the row's Task through the list's held deletion, which offers Undo. */
+  onDeleteTask?: (row: TriageListItemV1['row']) => void;
   /** Under Ready: starts a Session for the row's Task and takes the Task for it. */
   take?: Readonly<{ disabled: boolean; canTake: (item: TriageListItemV1) => boolean; onTake: (key: string) => void }>;
 }>;
@@ -343,7 +343,7 @@ export function triageIssueWorkMenuV1(
  */
 export function useTriageListRowActions(item: TriageListItemV1): CollectionRowActions {
   const { row } = item;
-  const { handlers, openWorkTask, take, onTaskApplied, onTaskDeleted, beforeTaskDelete } = useTriageListRowEnvironment();
+  const { handlers, openWorkTask, take, onTaskApplied, onDeleteTask } = useTriageListRowEnvironment();
   const host = usePluginHostApi();
   const viewerAccountId = useSurfaceContext().accountScope?.accountId;
   const readiness = item.task?.readiness;
@@ -368,7 +368,6 @@ export function useTriageListRowActions(item: TriageListItemV1): CollectionRowAc
       return onTaskApplied?.();
     },
   });
-  const taskDeletion = useTriageTaskDeletion(row.entryRef, row.title, () => onTaskDeleted?.(row.key), beforeTaskDelete);
   const onTake = !severalTasks && take?.canTake(item) === true ? take.onTake : undefined;
   const takeDisabled = take?.disabled === true;
   const workMenu = React.useMemo(() => openWorkTask === undefined ? null : triageIssueWorkMenuV1(item, text, openWorkTask),
@@ -379,14 +378,13 @@ export function useTriageListRowActions(item: TriageListItemV1): CollectionRowAc
     workMenu?.select(actionId);
     if (actionId === PIN_ACTION_ID) handlers.onSetPinned(row);
     if (actionId === TAKE_ACTION_ID) onTake?.(row.key);
-    if (actionId === pauseAction || (actionId === TASK_DELETE_ACTION && owner && onTaskDeleted !== undefined)) {
-      const pending = actionId === TASK_DELETE_ACTION ? taskDeletion.remove()
-        : taskPause.apply({ hold: actionId === TASK_ALLOW_ACTION ? null : {} });
-      void pending.then(failure => {
+    if (actionId === TASK_DELETE_ACTION && owner) onDeleteTask?.(row);
+    if (actionId === pauseAction) {
+      void taskPause.apply({ hold: actionId === TASK_ALLOW_ACTION ? null : {} }).then(failure => {
         if (failure !== null) return host.notify(taskWriteMessage(text, failure), { severity: 'warning' });
       }).catch(() => undefined);
     }
-  }, [handlers, host, onTake, onTaskDeleted, owner, pauseAction, row, taskDeletion, taskPause, text, workMenu]);
+  }, [handlers, host, onDeleteTask, onTake, owner, pauseAction, row, taskPause, text, workMenu]);
   return React.useMemo(() => ({
     busy,
     ...(onTake === undefined ? {} : { accessory: (
@@ -407,13 +405,13 @@ export function useTriageListRowActions(item: TriageListItemV1): CollectionRowAc
       pinDisabled: disabled,
     }), ...(pauseAction === null ? [] : [{ id: pauseAction, label: taskLifecycleLabel(text, pauseAction), disabled: taskPause.busy,
       ...(pauseAction === TASK_PAUSE_ACTION ? { subtitle: taskPauseSubtitle(text) } : {}) }]),
-      ...(!owner || onTaskDeleted === undefined ? [] : [{ id: TASK_DELETE_ACTION,
-        label: taskLifecycleLabel(text, TASK_DELETE_ACTION), disabled: taskDeletion.busy }]), ...(workMenu?.actions ?? [])],
+      ...(!owner || onDeleteTask === undefined ? [] : [{ id: TASK_DELETE_ACTION,
+        label: taskLifecycleLabel(text, TASK_DELETE_ACTION) }]), ...(workMenu?.actions ?? [])],
     // Kept as an explicit override: plugin-ui's default resolves against the MOUNTED plugin's catalog, which
     // Triage does not declare, so dropping this would degrade to English rather than inherit a translation.
     secondaryActionAccessibilityLabel: text('plugins.triage.surface.row.moreActions', 'More actions for {title}', { title: row.title }),
     onSecondaryAction,
-  }), [busy, disabled, onSecondaryAction, onTake, onTaskDeleted, owner, pauseAction, row.key, row.pinned, row.title, takeDisabled, taskDeletion.busy, taskPause.busy, text, workMenu]);
+  }), [busy, disabled, onSecondaryAction, onDeleteTask, onTake, owner, pauseAction, row.key, row.pinned, row.title, takeDisabled, taskPause.busy, text, workMenu]);
 }
 
 /** The peek: the source's own summary, what the row already knows, and what a reader does next. */

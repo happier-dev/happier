@@ -36,6 +36,8 @@ export type DestinationNavigation = Pick<ReturnType<typeof useRouter>, 'push' | 
         returnTo?: (href: Parameters<ReturnType<typeof useRouter>['replace']>[0]) => boolean;
         /** Read the Back destination for this exact addressed Window page, when it stays in this tab. */
         readBackTarget?: (current: DestinationRef) => DestinationRef | undefined;
+        /** Where Back leads from this exact destination, by its own name. `undefined` when this history can't tell. */
+        readBackPlace?: (current: DestinationRef) => Readonly<{ target: DestinationRef; title: string | null }> | undefined;
         openTemporaryPage?: OpenTemporaryWorkspacePage;
         /** Retain this pane before acquiring work that outlives its preview. */
         retainCurrent?: () => void;

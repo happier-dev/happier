@@ -5,7 +5,7 @@ import { NavigationContext } from 'expo-router/build/react-navigation/native/ind
 import { PluginUiOpenPageMachinePickerRequestV1Schema, PluginUiSetUnsavedChangesRequestV1Schema, type PluginUiOpenPageMachinePickerRequestV1 } from '@happier-dev/protocol/plugins/ui';
 import { Platform, View } from 'react-native';
 import { Stack } from '@/components/appShell/workspace/destinationRoute';
-import { NativeDestinationIdentityContext, useDestinationInstanceIdentity, type OpenTemporaryWorkspacePage } from '@/components/appShell/workspace/destinationInstanceContext';
+import { NativeDestinationIdentityContext, useDestinationInstance, useDestinationInstanceIdentity, type OpenTemporaryWorkspacePage } from '@/components/appShell/workspace/destinationInstanceContext';
 import type { PluginSurfaceOpenHandler } from '@/components/plugins/surfaces/openPluginSurface';
 import { useIsAppDestinationRootPath } from '@/components/appShell/destinations/useCompactAppDestinations';
 import { retryableLazy } from '@/components/ui/performance/retryableLazy';
@@ -569,7 +569,11 @@ export function PluginPageContent(props: Readonly<{
     const hosted = useDestinationInstanceKey() !== null;
     // Back names and opens the list the entry stands in: Tasks and PRs & Issues are two views of one page.
     const { entryDismissHref } = props;
-    const backLabel = chromeTitle ?? undefined;
+    // Opened from somewhere else, Back returns there instead, so it says that name, or none when it isn't known.
+    const instance = useDestinationInstance();
+    const leavesPage = phoneEntry && !pageBackStep && router.canGoBack();
+    const origin = leavesPage && instance ? instance.navigation?.readBackPlace?.(instance.ref) : undefined;
+    const backLabel = (leavesPage && (!origin || origin.target.kind !== instance?.ref.kind) ? origin?.title : chromeTitle) ?? undefined;
     const takeEntryBack = React.useCallback(() => {
         if (consumePageBack()) return;
         if (router.canGoBack()) router.back();

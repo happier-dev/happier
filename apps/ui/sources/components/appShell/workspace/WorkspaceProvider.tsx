@@ -916,6 +916,12 @@ export function WorkspaceProvider(props: Readonly<{
             ...(nativeAppWindow ? {
                 readBackTarget: (target: DestinationRef) => isCurrentUiOwner() ? runtime.adapter.readBackTargetInTab(tabId, target) : undefined,
             } : {}),
+            readBackPlace: (current) => {
+                // A native phone steps back through its own stack, which this history doesn't follow.
+                if (latest.current.phoneTransport || !isCurrentUiOwner()) return undefined;
+                const target = runtime.adapter.readBackTarget(tabId, current);
+                return target && { target, title: readDestinationInstanceTitle(latest.current.catalog, target) };
+            },
             openTemporaryPage: (href, stage) => {
                 if (!isCurrentUiOwner()) return false;
                 let finish: (() => boolean) | null = null;

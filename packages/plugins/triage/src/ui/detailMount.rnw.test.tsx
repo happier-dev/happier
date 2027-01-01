@@ -9397,6 +9397,43 @@ it('own-page delete repair waits for a held phase answer before the job opens Ta
     } finally { first.release(); await graph.kit.dispose(); }
 });
 
+it.each(['on its own', 'beside an open Task', 'of the open Task'] as const)('deletes from a row with Undo and no question, %s', async place => {
+    const graph = await graphFixture({ conflictOnDelete: false });
+    try {
+        graph.rows.get('todo.destination')!.value = { ...graph.readStored('destination'), createdBy: graph.viewer.accountId };
+        graph.rows.set('todo.third', { version: 1, value: { ...graph.readStored('destination'), id: 'third', title: 'Third task' } });
+        const held = vi.fn();
+        const list = await openGraphPage(graph, 'destination', { holdDelete: held, taskInventory: true, hostedDetail: place !== 'on its own',
+            ...(place === 'on its own' ? { subPath: buildTriageRouteSubPathV1(TRIAGE_MY_TASKS_ROUTE_LENS_V1) }
+                : { selection: graph.ref(place === 'of the open Task' ? 'destination' : 'third') }) });
+        await measureFillRegion(1440);
+
+        await pressGraphButton(list, 'More actions for Destination job');
+        await pressGraphChoice('Delete');
+        await list.findByRole('button', { name: 'Undo' });
+        await seesText('“Destination job” is deleted');
+        expect(held).toHaveBeenCalledOnce();
+        expect(deletedGraphRow(graph, 'destination')).toHaveLength(0);
+        expect(await list.queryByRole('button', { name: 'More actions for Destination job' })).toBeUndefined();
+        if (place === 'of the open Task') {
+            await vi.waitFor(async () => expect(await list.queryByRole('heading', { name: 'Destination job' })).toBeUndefined());
+        }
+
+        await pressGraphButton(list, 'Undo');
+        await list.findByRole('button', { name: 'More actions for Destination job' });
+        expect(deletedGraphRow(graph, 'destination')).toHaveLength(0);
+
+        await pressGraphButton(list, 'More actions for Destination job');
+        await pressGraphChoice('Delete');
+        await list.findByRole('button', { name: 'Undo' });
+        await pressGraphButton(list, 'More actions for Third task');
+        await pressGraphChoice('Delete');
+        await vi.waitFor(() => expect(deletedGraphRow(graph, 'destination')).toHaveLength(1));
+        await seesText('“Third task” is deleted');
+        expect(deletedGraphRow(graph, 'third')).toHaveLength(0);
+    } finally { await graph.kit.dispose(); }
+});
+
 it('own-page delete repair waits for the held list answer before previewing a row deletion', async () => {
     const graph = await graphFixture({ conflictOnDelete: false });
     const first = delayGraphDeletion(graph, 'other');
@@ -9416,6 +9453,8 @@ it('own-page delete repair waits for the held list answer before previewing a ro
         await pressGraphChoice('Delete');
         await seesText('“Third task” is still there');
         await act(async () => { first.release(); });
+        await list.findByRole('button', { name: 'Undo' });
+        await pressGraphButton(list, 'Close');
         await vi.waitFor(() => expect(deletedGraphRow(graph, 'destination')).toHaveLength(1));
         expect(deletedGraphRow(graph, 'other')).toHaveLength(1);
         expect(rowPreviews('destination')).toHaveLength(1);

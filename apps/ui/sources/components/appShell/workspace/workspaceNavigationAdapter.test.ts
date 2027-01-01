@@ -140,6 +140,9 @@ it('opens an addressed Window on its detail with one Back and Forward step in th
   expect(h.active().id).not.toBe(tabId);
   expect(h.adapter.canGoBack).toBe(true);
   expect(h.adapter.readBackTargetInTab(h.active().id, h.active().target)).toBeUndefined();
+  // Back leaves this tab, and its name is still known.
+  expect(h.adapter.readBackTarget(h.active().id, h.active().target)).toEqual(detail);
+  expect(h.adapter.readBackTarget(tabId, detail)).toBeUndefined();
 });
 
 it('steps back through Session pane layouts and keeps the original phone return', () => {
