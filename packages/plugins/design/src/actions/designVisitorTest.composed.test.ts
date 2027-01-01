@@ -31,6 +31,9 @@ it('sends the selected private Design revisions and the Environment to the exist
         const [send] = fixture.sends as readonly { input: ReturnType<typeof SessionInputHandoffInputV1Schema.parse>['input'] }[];
         expect(send!.input.text).toContain('variant(');
         expect(send!.input.text).toContain(visitorTest.key);
+        for (const sdkContract of ['initialAnswer', 'reportOutcome', 'assigned', 'shown', 'couldnt_show']) {
+            expect.soft(send!.input.text).toContain(sdkContract);
+        }
         expect(send!.input.text).toContain('deployment.version.save');
         expect(send!.input.text).toContain(JSON.stringify(visitorTest.comparisonVersionId));
         expect(send!.input.text).not.toContain('empty rules list');

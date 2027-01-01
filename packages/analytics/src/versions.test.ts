@@ -143,6 +143,43 @@ describe('Deployment version client', () => {
     });
 });
 
+it.each([
+    { value: { kind: 'branch', name: 'compact' }, selected: 'compact', outcome: 'shown' },
+    { value: { kind: 'text', text: 'Join now' }, selected: 'Join now', outcome: 'couldnt_show' },
+] as const)('reports assignment and $outcome explicitly for a $value.kind version', async ({ value, selected, outcome }) => {
+    const events: Analytics.AnalyticsEventPayload[] = [];
+    const analytics = Analytics.createAnalyticsClient({
+        url: 'https://analytics.example.test/events', key: 'pub_test', flushOnPageHide: false,
+        fetch: async (_url, request) => {
+            events.push(...(JSON.parse(String(request?.body)) as { events: Analytics.AnalyticsEventPayload[] }).events);
+            return new Response(null, { status: 204 });
+        },
+    });
+    try {
+        const assignment = { testId: 'test', visitorId: 'test-visitor', round: 1, allocationRevision: 1, versionId: 'b', untilMs: null };
+        const client = Analytics.createDeploymentVersions({
+            endpoint: 'https://home.example.test/answer', analytics,
+            fetch: async () => Response.json({
+                visitorId: 'visitor', versions: [{ key: 'signup-page', revision: 1, versionId: 'b', value, assignment }],
+            }),
+        });
+        await client.load({ path: '/', consent: 'allowed' });
+        expect(client.variant('signup-page', 'Original')).toBe(selected);
+        await analytics.flush();
+        expect(events).toEqual([]);
+
+        client.reportOutcome('signup-page', 'assigned');
+        client.reportOutcome('signup-page', outcome);
+        await analytics.flush();
+        expect(events.map(event => [event.name, event.versionContext])).toEqual(['assigned', outcome].map(outcome => [
+            '$version', [{ kind: 'test', testId: 'test', visitorId: 'test-visitor', round: 1, allocationRevision: 1,
+                version: 'b', outcome }],
+        ]));
+    } finally {
+        analytics.dispose();
+    }
+});
+
 describe('app-server audience', () => {
     it('sends one trusted page request and reuses a refused-consent answer through hydration', async () => {
         const { createDeploymentVersions, createServerDeploymentVersions } = Analytics;
