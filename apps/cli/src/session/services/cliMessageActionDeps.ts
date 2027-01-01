@@ -19,7 +19,7 @@ import { isHostApprovalResultInputV1 } from '@happier-dev/protocol/approvals/app
 import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { isPermissionModeGrantedV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import type { SessionBridgeLifecycleHookEventIdV1, ActionExecutorDeps, ActionExecutorContext, ComposerAttachmentInputV1, SessionMessageSendResultV1 } from '@happier-dev/protocol';
-import { rejectUnavailableSessionInputV1, derivePluginSessionInputLocalIdV1, deriveWorkflowSessionInputLocalIdV2, buildTrustedHostSessionInputAdmissionV1, SessionInputSourceSessionV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { projectSessionMessageTurnFailureV1, rejectUnavailableSessionInputV1, derivePluginSessionInputLocalIdV1, deriveWorkflowSessionInputLocalIdV2, buildTrustedHostSessionInputAdmissionV1, SessionInputSourceSessionV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { isSessionInputHandoffOfflineRefusal } from '@happier-dev/protocol/actions/executor/session/inputHandoff';
 import { SessionInputAdmissionRejectionCodeV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmissionRejectionV1';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
@@ -781,7 +781,7 @@ export function createCliMessageActionDeps(
             details: { admission } };
         }
         const deadlineMs = timeoutSeconds === undefined ? undefined : Date.now() + timeoutSeconds * 1000;
-        const { projectTurnFailureSettlement, waitForSessionInputResult } = await import("@/session/services/sendSessionMessage");
+        const { waitForSessionInputResult } = await import("@/session/services/sendSessionMessage");
         // The reply wait starts at admission and includes Pending delivery.
         // Observer mutations share the budget. The admitted input has its own lifetime.
         // Only this newly admitted Agent input belongs to the source's wait.
@@ -898,12 +898,12 @@ export function createCliMessageActionDeps(
           if (observePublisherLoss && result.kind === 'fulfilled'
             && outcome.kind === 'failed' && outcome.runtimeIssueV1?.code === SESSION_HOST_LOST_TURN_ISSUE_CODE) {
             await release();
-            return projectTurnFailureSettlement(outcome, admission.localId);
+            return projectSessionMessageTurnFailureV1(outcome, admission.localId);
           }
           const consumed = await observe('inline', observationSignal);
           if (!consumed.ok) return await failObservation(consumed.error);
           if (outcome.kind === 'failed') {
-            const failure = projectTurnFailureSettlement(outcome, admission.localId);
+            const failure = projectSessionMessageTurnFailureV1(outcome, admission.localId);
             if (observed.startupFailureMessage) {
               const { code: errorCode, ...details } = failure;
               return { ok: false as const, errorCode, error: observed.startupFailureMessage, details };

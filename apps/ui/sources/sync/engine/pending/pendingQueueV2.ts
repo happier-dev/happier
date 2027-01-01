@@ -2039,7 +2039,7 @@ async function buildPendingEnqueueWriteBody(params: Parameters<typeof buildPendi
     const reply = readSessionInputRequest(params.rawRecord.meta)?.replyIntent;
     if (!params.recipient) return {
         ...body,
-        ...(reply?.mode === 'return' && reply.humanOrigin ? { reply } : {}),
+        ...(reply?.mode === 'wait' || reply?.mode === 'return' && reply.humanOrigin ? { reply } : {}),
         ...(params.targetMachineId ? { targetMachineId: params.targetMachineId } : {}),
         ...(params.deliveryMode ? { deliveryMode: params.deliveryMode } : {}),
         requestedAction: params.requestedAction,

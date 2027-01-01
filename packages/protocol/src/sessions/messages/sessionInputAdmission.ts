@@ -1,6 +1,6 @@
 import { ActionFailureCauseV1Schema, projectActionFailureCauseV1 } from '../../actions/actionExecutionResult.js';
 import { readRecord } from '../../inputs/inputRecords.js';
-import { SessionRuntimeIssueV1Schema } from '../control/runtimeIssueV1.js';
+import { SessionRuntimeIssueV1Schema, type SessionRuntimeIssueV1 } from '../control/runtimeIssueV1.js';
 import { SentFromSchema } from '../../sentFrom.js';
 import * as zMini from '../../zodRuntimePolicy.js';
 import { lazyDefinition, lazyZodSchema } from '../../lazyZodSchema.js';
@@ -818,10 +818,12 @@ export function supportsAccountPendingForSessionInput(input: Readonly<{
 }>): boolean {
   const usesCliAccountPending = input.cliSession?.role === 'recipient'
     || input.cliSession?.role === 'owner' && input.cliSession.pairedTerminal === true;
-  // Somebody else's Session takes no other route, whoever asks for the answer.
-  const observesReply = usesCliAccountPending
-    && input.request?.v === 1 && (input.request.producer === 'cli' || input.cliSession?.role === 'recipient');
   const recipient = input.recipient === undefined ? undefined : ParticipantRecipientV1Schema.safeParse(input.recipient).data;
+  // Home can observe the original input's turn for its sender without delegating a return.
+  const observesReply = input.request?.v === 1
+    && (usesCliAccountPending && (input.request.producer === 'cli' || input.cliSession?.role === 'recipient')
+      || !input.cliSession && input.request.producer === 'happierApp' && input.request.caller?.kind === 'host'
+        && input.request.replyIntent?.mode === 'wait' && recipient?.kind !== 'execution_run');
   // Team recipients travel as Session message metadata. Only exact Run input changes the Pending target.
   const returnsToPerson = !input.cliSession && input.reply === 'return' && input.request?.v === 1
     && input.request.replyIntent?.mode === 'return' && input.request.replyIntent.humanOrigin !== undefined
@@ -1467,6 +1469,17 @@ export const SessionMessageSendResultV1Schema = lazyZodSchema(() => z.union([
   }),
 ]));
 export type SessionMessageSendResultV1 = z.infer<typeof SessionMessageSendResultV1Schema>;
+
+export function projectSessionMessageTurnFailureV1(
+  failure: Readonly<{ kind: 'cancelled' }> | Readonly<{ kind: 'failed'; runtimeIssueV1?: SessionRuntimeIssueV1 }>,
+  localId: string,
+): Extract<SessionMessageSendResultV1, { status: 'failed' | 'cancelled' }> {
+  if (failure.kind === 'cancelled') return { status: 'cancelled', localId, code: 'session_input_turn_cancelled' };
+  return {
+    status: 'failed', localId, code: 'session_input_turn_failed',
+    ...(failure.runtimeIssueV1 ? { runtimeIssueV1: failure.runtimeIssueV1 } : {}),
+  };
+}
 
 export type AdmittedSessionComposerMessageResult = Exclude<SessionMessageSendResultV1, { status: 'rejected' | 'outcomeUnknown' }>;
 

@@ -2148,6 +2148,108 @@ describe('default Action executor mode and catalog contracts', () => {
     expect(homes.requestsFor('/v1/actions/session.message.send'), JSON.stringify(result)).toHaveLength(1);
     expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true } } });
   });
+  it('keeps an Ask for a resting Session after its daemon reports input admission but before reply recovery is ready', async () => {
+    const sessionId = 'resting-ask';
+    const localId = 'ask-during-computer-start';
+    const metadata = { path: '/repo', host: 'tester.local', machineId: 'machine-a', flavor: 'claude' };
+    installSession(sessionId, metadata, serverId, 1, createPlainSessionCurrentProjectionRecordFixture({
+      id: sessionId, active: false, metadata,
+    }));
+    storage.setState({ sessions: {} });
+    const machine = createMachineFixture({ id: 'machine-a', storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER });
+    storage.setState({ machines: { 'machine-a': machine }, machineListByServerId: { [serverId]: [machine] } });
+    await answerSessionSendInputSchema();
+    const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7));
+    const startingMachine = { ...createPlainMachineRowFixture({ id: 'machine-a', accountId: 'alice' }),
+      installationId: 'ask-installation', installationPublicKey: encodeBase64(installation.publicKey),
+      operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1, 2, 3] } },
+      operationProtocolCapabilitiesRevision: 1,
+    };
+    homes.answer(serverId, 'GET /v1/machines', { body: [startingMachine] });
+    homes.answer(serverId, 'GET /v1/machines/machine-a', { body: { machine: startingMachine } });
+    const baseline = createRootLayoutFeaturesResponse();
+    const features = createRootLayoutFeaturesResponse({ capabilities: { ...baseline.capabilities,
+      session: { ...baseline.capabilities.session, pendingInput: { protocolVersion: 5 } } } });
+    const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+    primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
+    const pendingPath = `/v2/sessions/${sessionId}/pending`;
+    homes.answer(serverId, `POST ${pendingPath}`, {
+      body: { requestedAction: { v: 1, kind: 'steer_if_active' }, pending: { localId } },
+    });
+    homes.answer(serverId, `GET /v2/sessions/${sessionId}/messages/by-local-id/${localId}/reply`, { body: {
+      v: 1, settled: 'reply', reply: { v: 1, status: 'available', progress: {
+        v: 1, mode: 'wait', disposition: 'observing', outcome: { kind: 'pass' },
+      } },
+    } });
+    const result = await createDefaultActionExecutor().execute('session.message.send', {
+      sessionId, localId, message: 'Keep this Ask', reply: 'wait',
+    }, { ...context(), actionCaller: { kind: 'host' } });
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { status: 'replied', localId, outcome: { kind: 'pass' } } });
+    expect(homes.requestsFor(pendingPath).filter(request => request.method === 'POST')).toMatchObject([{
+      input: { localId, requestedAction: { v: 1, kind: 'steer_if_active' }, resumeWhenAvailable: true,
+        reply: { mode: 'wait' }, content: { t: 'plain', v: { content: { text: 'Keep this Ask' } } } },
+    }]);
+  });
+
+  it.each([
+    { name: 'failed turn', settlement: { kind: 'failed', runtimeIssueV1: {
+      v: 1, scope: 'primary_session', status: 'failed', source: 'stream_error', code: 'fixture_turn_failure', occurredAt: 123,
+    } } },
+    { name: 'stopped turn', settlement: { kind: 'cancelled' }, acceptedTurnId: 'stopped-turn' },
+    { name: 'withdrawn input', settlement: { kind: 'cancelled' } },
+    { name: 'blocked start', settled: 'delivery_blocked' },
+    { name: 'unreachable Home' },
+  ] as const)('reports a $name for a startup Ask with no reply capability', async observation => {
+    const sessionId = 'resting-ask';
+    const localId = 'ask-during-computer-start';
+    const metadata = { path: '/repo', host: 'tester.local', machineId: 'machine-a', flavor: 'claude' };
+    installSession(sessionId, metadata, serverId, 1, createPlainSessionCurrentProjectionRecordFixture({
+      id: sessionId, active: false, metadata,
+    }));
+    storage.setState({ sessions: {} });
+    const machine = createMachineFixture({ id: 'machine-a', storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER });
+    storage.setState({ machines: { 'machine-a': machine }, machineListByServerId: { [serverId]: [machine] } });
+    await answerSessionSendInputSchema();
+    const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7));
+    const startingMachine = { ...createPlainMachineRowFixture({ id: 'machine-a', accountId: 'alice' }),
+      installationId: 'ask-installation', installationPublicKey: encodeBase64(installation.publicKey),
+      operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1, 2, 3] } },
+      operationProtocolCapabilitiesRevision: 1,
+    };
+    homes.answer(serverId, 'GET /v1/machines', { body: [startingMachine] });
+    homes.answer(serverId, 'GET /v1/machines/machine-a', { body: { machine: startingMachine } });
+    const baseline = createRootLayoutFeaturesResponse();
+    const features = createRootLayoutFeaturesResponse({ capabilities: { ...baseline.capabilities,
+      session: { ...baseline.capabilities.session, pendingInput: { protocolVersion: 5 } } } });
+    const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+    primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
+    const pendingPath = `/v2/sessions/${sessionId}/pending`;
+    homes.answer(serverId, `POST ${pendingPath}`, {
+      body: { requestedAction: { v: 1, kind: 'steer_if_active' }, pending: { localId } },
+    });
+    if ('settlement' in observation || 'settled' in observation) {
+      const outcome = 'settlement' in observation ? observation.settlement : undefined;
+      homes.answer(serverId, `GET ${pendingPath.replace(/\/pending$/, '')}/messages/by-local-id/${localId}/reply`, { body: {
+        v: 1, settled: 'settled' in observation ? observation.settled : 'reply',
+        reply: { v: 1, status: 'available', progress: { v: 1, mode: 'wait', disposition: 'observing',
+          ...('acceptedTurnId' in observation ? { acceptedTurnId: observation.acceptedTurnId } : {}),
+          ...(outcome ? { outcome } : {}) } },
+      } });
+    }
+    const result = await createDefaultActionExecutor().execute('session.message.send', {
+      sessionId, localId, message: 'Keep this Ask', reply: 'wait',
+    }, { ...context(), actionCaller: { kind: 'host' } });
+    const expected = observation.name === 'failed turn' ? { ok: true, result: {
+      status: 'failed', localId, code: 'session_input_turn_failed', runtimeIssueV1: observation.settlement.runtimeIssueV1,
+    } } : observation.name === 'stopped turn' || observation.name === 'withdrawn input' ? { ok: true, result: { status: 'replied', localId, outcome: { kind: 'cancelled' } } }
+      : { ok: false, errorCode: 'session_reply_unavailable', details: { admission: { status: 'accepted', localId } } };
+    expect(result, JSON.stringify(result)).toMatchObject(expected);
+    expect(homes.requestsFor(pendingPath).filter(request => request.method === 'POST')).toMatchObject([{
+      input: { localId, requestedAction: { v: 1, kind: 'steer_if_active' }, resumeWhenAvailable: true,
+        reply: { mode: 'wait' }, content: { t: 'plain', v: { content: { text: 'Keep this Ask' } } } },
+    }]);
+  });
+
   it.each(['ui', 'repeated_send', 'human_return', 'composer', 'composer_wait', 'composer_group', 'composer_presentation_retired', 'composer_account_retired', 'voice', 'legacy', 'schema_legacy', 'extended_send', 'triage_send', 'triage_schema_unavailable', 'native_command', 'schema_nested_legacy', 'schema_nested_legacy_none', 'review_send'] as const)('keeps an Ask on the canonical daemon send owner with its exact input and observation intent (%s)', async client => {
     const triage = client === 'triage_send' || client === 'triage_schema_unavailable';
     const inputValidation = client === 'triage_send'

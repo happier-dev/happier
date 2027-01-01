@@ -50,7 +50,7 @@ import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSch
 import { SessionTurnWorkflowInvocationV1Schema } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 import { WORKFLOW_ANSWER_META_KEY_V1 } from '@happier-dev/protocol/sessions/messages/sessionMessageMeta';
 import { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1, sanitizeSessionInputForgeEvidenceMetaV1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
-import { readWorkflowSessionInputPermissionRefusalV2, rejectMachineReachDeniedSessionInputV1, rejectUnavailableSessionInputV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { projectSessionMessageTurnFailureV1, readWorkflowSessionInputPermissionRefusalV2, rejectMachineReachDeniedSessionInputV1, rejectUnavailableSessionInputV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { MachineReachDenialDetailsV1Schema } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
 import { SignedHomeAuthorizationHttpError } from '@/api/client/homeAuthorizationHttpFailure';
 import { readAuthenticationStatus, readHttpStatus } from '@/api/client/httpStatusError';
@@ -738,17 +738,6 @@ function projectBlockedPromptDeliveryAdmissionResult(reason: PendingQueueDeliver
     : { status: 'rejected', code: rejection.data };
 }
 
-export function projectTurnFailureSettlement(
-  failure: Readonly<{ kind: 'cancelled' }> | Readonly<{ kind: 'failed'; runtimeIssueV1?: SessionRuntimeIssueV1 }>,
-  localId: string,
-): Extract<SessionMessageSendResultV1, { status: 'failed' | 'cancelled' }> {
-  if (failure.kind === 'cancelled') return { status: 'cancelled', localId, code: 'session_input_turn_cancelled' };
-  return {
-    status: 'failed', localId, code: 'session_input_turn_failed',
-    ...(failure.runtimeIssueV1 ? { runtimeIssueV1: failure.runtimeIssueV1 } : {}),
-  };
-}
-
 function projectBlockedPromptDelivery(
   delivery: Extract<CurrentPromptDeliveryOutcome, { kind: 'blocked' }>,
   localId: string,
@@ -770,7 +759,7 @@ function projectBlockedPromptDelivery(
     message,
     admissionResult,
     ...(settlementIssue ? {
-      settlementResult: projectTurnFailureSettlement({ kind: 'failed', runtimeIssueV1: settlementIssue }, localId),
+      settlementResult: projectSessionMessageTurnFailureV1({ kind: 'failed', runtimeIssueV1: settlementIssue }, localId),
     } : {}),
   };
   return { result, sendResult };
@@ -3145,7 +3134,7 @@ export async function sendSessionMessage(
         message: turnOutcome.kind === 'failed'
           ? 'Execution Run turn failed'
           : 'Execution Run turn cancelled',
-        settlementResult: projectTurnFailureSettlement(turnOutcome, localId),
+        settlementResult: projectSessionMessageTurnFailureV1(turnOutcome, localId),
       };
     }
     return {
@@ -3213,7 +3202,7 @@ export async function sendSessionMessage(
           ok: false,
           code: 'wait_failed',
           message: assistantTurnOutcome.message,
-          settlementResult: projectTurnFailureSettlement(assistantTurnOutcome, localId),
+          settlementResult: projectSessionMessageTurnFailureV1(assistantTurnOutcome, localId),
           ...(admissionResult ? { admissionResult } : {}),
         };
       }
@@ -3332,7 +3321,7 @@ export async function sendSessionMessage(
         ok: false,
         code: 'wait_failed',
         message: projectedFailure.message,
-        settlementResult: projectTurnFailureSettlement(projectedFailure, localId),
+        settlementResult: projectSessionMessageTurnFailureV1(projectedFailure, localId),
         ...(admissionResult ? { admissionResult } : {}),
       };
     }
@@ -3348,7 +3337,7 @@ export async function sendSessionMessage(
         ok: false,
         code: 'wait_failed',
         message: transcriptFailure.message,
-        settlementResult: projectTurnFailureSettlement(transcriptFailure, localId),
+        settlementResult: projectSessionMessageTurnFailureV1(transcriptFailure, localId),
         ...(admissionResult ? { admissionResult } : {}),
       };
     }
@@ -3383,7 +3372,7 @@ export async function sendSessionMessage(
         ok: false,
         code: 'wait_failed',
         message: assistantTurnOutcome.message,
-        settlementResult: projectTurnFailureSettlement(assistantTurnOutcome, localId),
+        settlementResult: projectSessionMessageTurnFailureV1(assistantTurnOutcome, localId),
         ...(admissionResult ? { admissionResult } : {}),
       };
     }
