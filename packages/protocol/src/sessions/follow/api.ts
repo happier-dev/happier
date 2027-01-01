@@ -125,7 +125,8 @@ export type SetSessionFollowResponse = z.infer<typeof SetSessionFollowResponseSc
  * `DELETE /v2/sessions/:sessionId/follow` records an explicit Unfollow rather
  * than erasing the only evidence that suppresses future automatic following.
  */
-export const RemoveSessionFollowResponseSchema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({ changed: z.boolean() })));
+export const RemoveSessionFollowResponseExactSchema = lazyZodSchema(() => z.strictObject({ changed: z.boolean() }));
+export const RemoveSessionFollowResponseSchema = createAnswerReadSchema(RemoveSessionFollowResponseExactSchema);
 export type RemoveSessionFollowResponse = z.infer<typeof RemoveSessionFollowResponseSchema>;
 
 /** Exact-Home replacement of the authenticated Account's Include in Voice set. */

@@ -46,6 +46,16 @@ describe('Follow answers from a newer Home', () => {
       .toEqual('expected' in testCase ? testCase.expected : answer);
   });
 
+  it('refuses removal receipts for the wrong relation or an old rule version', () => {
+    const ruleRemove = { ...rulePair, expectedVersion: 1 };
+    expect(() => parseSessionFollowActionResponse('follow.remove', ruleRemove, { changed: true }))
+      .toThrow('session_follow_response_target_mismatch');
+    expect(() => parseSessionFollowActionResponse('follow.remove', ruleRemove, { changed: true, version: 1 }))
+      .toThrow('session_follow_response_target_mismatch');
+    expect(() => parseSessionFollowActionResponse('follow.remove', pair, { changed: true, version: 2 }))
+      .toThrow('session_follow_response_target_mismatch');
+  });
+
   it('still refuses unknown policy values and an answer for a different receiver', () => {
     const read = (source: unknown) => parseSessionFollowActionResponse('follow.set', { ...pair, policy },
       addFields({ changed: true, source }));
