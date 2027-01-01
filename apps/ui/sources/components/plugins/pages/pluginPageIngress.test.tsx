@@ -245,7 +245,7 @@ it('preserves the router’s Home pairing handoff when observing the same native
     });
     const mounted = await mountIngress();
     const href = redirectNativeSystemPath({ path: url, initial: false });
-    const handle = new URL(href, 'https://ingress.test').searchParams.get('pairingHandoff');
+    const handle = href && new URL(href, 'https://ingress.test').searchParams.get('pairingHandoff');
     if (!handle) throw new Error('The native router did not issue a Home pairing handoff');
 
     await act(async () => { for (const listener of native.listeners) listener({ url }); });

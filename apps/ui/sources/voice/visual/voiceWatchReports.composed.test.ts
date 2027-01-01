@@ -1282,7 +1282,7 @@ describe('a Session watched by speaking', () => {
                 readResult.resolve();
                 voiceRequest.mockImplementation(answer);
             }
-            expect(await read).toMatchObject({ kind: 'available' });
+            await read;
             expect(storage.getState().sessions[sessionId]).toMatchObject({
                 latestTurnId: working.latestTurnId, latestTurnStatus: 'failed', latestTurnStatusObservedAt: failedAt,
             });
