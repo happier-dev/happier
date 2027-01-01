@@ -1,5 +1,8 @@
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { AutomationV3RunDetailSchema } from '@happier-dev/protocol/automations/automationApiV3';
+import { openWorkflowFinalResultStoredEnvelopeV1, sealWorkflowFinalResultStoredEnvelopeV1,
+    serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { sharedChartCheckConsentPathV1, SharedChartCheckConsentSuccessV1Schema,
@@ -45,6 +48,8 @@ describe('Shared chart Check consent', () => {
         const { ownerId, viewerId, automationId, triggerId, chartRef } = fixture;
         const editorId = await fixture.createViewer();
         const strangerId = await fixture.createViewer();
+        const viewOnlyId = await fixture.createViewer();
+        await fixture.grant(viewOnlyId);
         await fixture.grant();
         await fixture.grantEdit(editorId);
         await db.automation.update({ where: { id: automationId }, data: { armedWorkflowGrant: { v: 1, issuerMode: 'device' } } });
@@ -105,6 +110,21 @@ describe('Shared chart Check consent', () => {
             expect(await fixture.readNotices(ownerId)).toEqual([]);
 
             const originalOccurrence = await createOccurrence(ownerId, automationId, triggerId);
+            const binding = { v: 1, purpose: 'final_result', accountId: ownerId, runId: originalOccurrence.occurrenceId } as const;
+            const crypto = mode === 'e2ee' ? { mode, runDataKey: randomBytes(32), randomBytes } : { mode };
+            const finalResult = { kind: 'happier.workflow-final-result.v1', result: { kind: 'text', value: 'Owner investigation' },
+                producerInvocation: { recordId: randomUUID() } } as const;
+            const resultEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowFinalResultStoredEnvelopeV1({ ...crypto, binding, finalResult }));
+            await db.automationRun.update({ where: { id: originalOccurrence.occurrenceId }, data: {
+                state: 'succeeded', finishedAt: new Date(occurredAtMs), workflowCustodyState: 'settled', resultEnvelope,
+            } });
+            const report = (accountId: string) => app.inject({ method: 'GET',
+                url: `/v3/automations/${automationId}/runs/${originalOccurrence.occurrenceId}`, headers: { 'x-test-user-id': accountId } });
+            const ownerReport = await report(ownerId);
+            expect(ownerReport.statusCode, ownerReport.body).toBe(200);
+            const returned = AutomationV3RunDetailSchema.parse(ownerReport.json());
+            expect(openWorkflowFinalResultStoredEnvelopeV1({ ...crypto, binding, envelope: JSON.parse(returned.resultEnvelope!) }))
+                .toEqual({ kind: 'available', content: finalResult });
             const tell = (occurrence = originalOccurrence, kind: 'noticed' | 'recovered' = 'noticed') => tellSharedChartCheckRecipients({
                 automationId, triggerId, ...occurrence, kind, expectedChartArtifactId: chartRef.artifactId,
             });
@@ -129,6 +149,12 @@ describe('Shared chart Check consent', () => {
             expect(crossings[0]).not.toHaveProperty('body');
             expect(crossings[0]).not.toHaveProperty('page');
             expect(crossings[0]).not.toHaveProperty('investigation');
+            expect(await fixture.readNotices(viewOnlyId)).toEqual([]);
+            for (const accountId of [viewerId, viewOnlyId]) {
+                const inaccessible = await report(accountId);
+                expect(inaccessible.statusCode).toBe(404);
+                expect(inaccessible.json()).toEqual({ error: 'automation_run_not_found' });
+            }
             expect(await db.automationRun.count({ where: { OR: [{ automationId }, { accountId: viewerId }] } })).toBe(1);
             expect(await db.session.count({ where: { accountId: { in: [ownerId, viewerId, editorId, lateViewerId] } } })).toBe(0);
             expect(await fixture.readNotices(editorId)).toEqual([]);
@@ -151,6 +177,9 @@ describe('Shared chart Check consent', () => {
             const declined = await mutate(ownerId, { kind: 'answer', decision: 'decline', requestId: declinedRequestId });
             expect(declined.statusCode, declined.body).toBe(200);
             expect(await read(viewerId)).toEqual({ kind: 'viewer', myConsent: null });
+            await tell(await createOccurrence(ownerId, automationId, triggerId, occurredAtMs + 180_000));
+            expect(await crossingNotices()).toHaveLength(2);
+            expect(await fixture.readNotices(viewOnlyId)).toEqual([]);
             const removedRequestId = await ask();
             expect(removedRequestId).not.toBe(declinedRequestId);
             expect((await mutate(ownerId, { ...answer, requestId: removedRequestId })).statusCode).toBe(200);

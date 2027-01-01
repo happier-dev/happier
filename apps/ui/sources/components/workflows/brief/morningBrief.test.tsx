@@ -1,7 +1,8 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { morningDigest } from '@happier-dev/protocol/workflows/builtins/morningDigest';
+import { MORNING_DIGEST_DECISIONS, morningDigest } from '@happier-dev/protocol/workflows/builtins/morningDigest';
+import { projectMorningDigestV1 } from '@happier-dev/protocol/workflows/builtins/morningDigestProjection';
 import { WorkflowTriggerSetV1Schema, type WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 
 import { createMorningBriefFixture } from '@/components/dev/workflows/morningBriefFixture';
@@ -313,6 +314,7 @@ describe('Morning brief', () => {
     };
     it.each([
         { name: 'the already answered question in the brief’s news', olderId: 'older', newerId: 'newer', pressOlder: true, wasAlreadyAnswered: true },
+        { name: 'the newer waiting question beside an older answer', olderId: 'older', newerId: 'newer', pressOlder: false, wasAlreadyAnswered: true },
         { name: 'the answered occurrence of a repeated id', olderId: 'same', newerId: 'same', pressOlder: true, wasAlreadyAnswered: false },
         { name: 'the open occurrence of a repeated id', olderId: 'same', newerId: 'same', pressOlder: false, wasAlreadyAnswered: false },
     ])('lands on $name through the real transcript reader', async ({ olderId, newerId, pressOlder, wasAlreadyAnswered }) => {
@@ -328,25 +330,36 @@ describe('Morning brief', () => {
             },
         }) } });
         const completedAt = olderAt + 1;
-        const screen = await show({
-            needsYou: wasAlreadyAnswered ? [newer] : [older, newer],
-            changes: wasAlreadyAnswered ? [{
-                ...older, at: completedAt, decision: { ...older.decision, at: completedAt, status: 'approved' },
-            }] : [],
+        const digest = projectMorningDigestV1({ runId: 'retained-digest', at: AT, since: AT - 86_400_000,
+            acceptedInputs: { leads: [address('traffic')] },
+            reads: [{ blockId: MORNING_DIGEST_DECISIONS, result: { status: 'decisions',
+                sources: [{ sessionId: 'traffic', status: 'read', rows: [
+                    { ...older.decision, ...(wasAlreadyAnswered ? { at: completedAt, status: 'approved' } : {}) },
+                    newer.decision,
+                ] }],
+            } }],
         });
+        if (!digest) throw new Error('Expected the retained brief');
+        const screen = await show(digest);
+        if (wasAlreadyAnswered) {
+            expect(screen.findByTestId(`brief.needs.${olderId}`)).toBeNull();
+            expect(screen.getTextContent(screen.findByTestId(`brief.needs.${newerId}`)!)).toContain(newer.decision.subject);
+        }
+        const workflowCallsBeforeOpen = home.calls.length;
+        const requestsBeforeOpen = homes.requests.length;
         const chosen = pressOlder ? older : newer;
         const row = screen.find(node => node.props.title === chosen.decision.subject && typeof node.props.onPress === 'function');
         expect(row).toBeTruthy();
         await act(async () => { row!.props.onPress(); });
 
-        const address = { serverId, sessionId: 'traffic' };
-        const landing = await renderHook(() => usePendingNavigationLanding(address));
+        const targetAddress = { serverId, sessionId: 'traffic' };
+        const landing = await renderHook(() => usePendingNavigationLanding(targetAddress));
         const pending = landing.getCurrent();
         const olderMessage = transcriptMessage(older, 'approved');
         const newerMessage = transcriptMessage(newer, 'pending');
         const jumpToTarget = vi.fn(async (target: TranscriptJumpTarget) => ({ status: 'scrolled' as const, target }));
         const reader = await renderHook(() => useTranscriptPendingNavigationLanding({
-            address, isLoaded: true, focused: true, hasOlder: false, loadOlder: null,
+            address: targetAddress, isLoaded: true, focused: true, hasOlder: false, loadOlder: null,
             messagesById: { [newerMessage.id]: newerMessage, [olderMessage.id]: olderMessage },
             items: [], setToolCallsGroupExpanded: () => {}, waitForVisualUpdate: async () => {}, jumpToTarget,
         }));
@@ -356,6 +369,8 @@ describe('Morning brief', () => {
         expect(jumpToTarget.mock.calls[0]![0]).toMatchObject({ routeMessageId: `local:${target.id}` });
         expect(pending).toMatchObject({ requestId: chosen.decision.requestId, matchTranscript: 'exact', state: pressOlder ? 'settled' : 'pending',
             occurrence: { turnId: chosen.decision.turnId, requestCreatedAt: chosen.at } });
+        expect(home.calls.slice(workflowCallsBeforeOpen)).toEqual([]);
+        expect(homes.requests.slice(requestsBeforeOpen)).toEqual([]);
         await reader.unmount();
         await landing.unmount();
     });

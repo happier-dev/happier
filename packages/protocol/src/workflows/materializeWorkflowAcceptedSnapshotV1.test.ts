@@ -37,6 +37,8 @@ import { ConnectedServiceBindingsV2Schema } from '../connect/connectedServiceBin
 import { actionStartTargetUnavailableV1 } from '../actions/executor/actionStartDiagnostics.js';
 import { sessionModelSelectionV2TeamBindingIntent } from '../providers/selection/v2.js';
 import { PROVIDER_REASONING_EFFORT_OPTION_ID } from '../providers/catalog/reasoningEffort.js';
+import { morningDigest } from './builtins/morningDigest.js';
+import { ActionSessionAddressV1Schema } from '../actions/sessionAddressV1.js';
 
 const agentTarget = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } };
 const context = {
@@ -46,6 +48,25 @@ const context = {
 };
 const definition = { version: 1, defaults: { agentTarget }, blocks: [{ kind: 'step', id: 'work', document: { text: 'Work', references: [], attachments: [] } }] };
 const available = async () => true;
+it('rejects a Morning digest lead from a foreign Home at admission', async () => {
+  const accepted = await materializeWorkflowAcceptedSnapshotV1({
+    definition: morningDigest,
+    context: { ...context, inputs: { leads: [{ serverId: 'foreign-home', sessionId: 'lead' }] } },
+    admission: { kind: 'user' },
+    effects: {
+      resolveTargetAvailability: available,
+      readActionContract: async id => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(id)))),
+      resolveSessionTarget: async value => {
+        const address = ActionSessionAddressV1Schema.safeParse(value);
+        return address.success && address.data.serverId === 'home'
+          ? { address: address.data, machineId: 'machine' }
+          : null;
+      },
+    },
+  });
+  expect(accepted).toMatchObject({ ok: false, error: { code: 'invalid_input' } });
+});
+
 it('binds object fields at admission and keeps native result fields deferred', () => {
   const parsed = WorkflowDefinitionV1Schema.parse({ version: 1, defaults: {}, inputs: [{ name: 'principal', valueType: 'json', required: true }],
     blocks: [{ kind: 'action', id: 'link', actionId: 'example.preview/actions/link', input: { provider: { kind: 'object', fields: {

@@ -1305,6 +1305,11 @@ describe("automationClaimService (integration)", () => {
             });
             await expect(claimAutomationRun({ accountId, machineId, leaseDurationMs: 30_000, scope: "workflow" }))
                 .resolves.toMatchObject({ run: null });
+            const occurrences = await db.automationRun.findMany({ where: { automationId: automation.id },
+                select: { triggerId: true, causeScheduledFor: true } });
+            const occurrenceKeys = occurrences.map(run => `${run.triggerId}:${run.causeScheduledFor?.getTime() ?? 'none'}`);
+            expect(occurrences).toHaveLength(4);
+            expect(new Set(occurrenceKeys).size).toBe(occurrences.length);
         });
     });
 
