@@ -193,7 +193,7 @@ export function ExperimentRunPage(props: Readonly<{
             else Modal.alert(failure.title, failure.message);
         }).finally(() => setSending(false)), { tag: 'ExperimentRunPage.hand' });
     };
-    const hand = (message: 'keep' | 'review' | 'keepAnyway', id: string | null) => {
+    const hand = (message: 'keep' | 'review' | 'keepAnyway' | 'keepUnanswered', id: string | null) => {
         const item = view?.tries.find((candidate) => candidate.id === id);
         if (item) send(t(`experiments.messages.${message}`, { title, version: t('experiments.messageVersion', { name: item.name, revision: item.revision ?? null }) }));
     };
@@ -221,7 +221,7 @@ export function ExperimentRunPage(props: Readonly<{
     const keepAnyway = (id: string) => {
         const item = view?.tries.find((candidate) => candidate.id === id);
         const fell = item && !isExperimentTryBroken(item) ? readExperimentNotHeld(item) : null;
-        if (!fell) return hand(item && isExperimentTryBroken(item) ? 'keepAnyway' : 'keep', id);
+        if (!fell) return hand(item && isExperimentTryBroken(item) ? 'keepAnyway' : view?.confirmed === 'not_known' ? 'keepUnanswered' : 'keep', id);
         send(t('experiments.messages.keepNotHeld', { title, version: t('experiments.messageVersion', { name: item!.name, revision: item!.revision ?? null }),
             first: view!.measure.format(fell.first), again: view!.measure.format(fell.again) }));
     };

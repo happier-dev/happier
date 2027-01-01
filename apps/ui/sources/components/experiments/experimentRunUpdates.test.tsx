@@ -501,4 +501,13 @@ describe('a version that did not hold', () => {
         expect([...home.messages.values()]).toEqual([t('experiments.messages.keepNotHeld', { title: 'Product page', version: t('experiments.messageVersion', { name: 'Load only this page', revision: 'c'.repeat(7) }), first: '1.8 s', again: '2.4 s' })]);
         expect(screen.getTextContent()).toContain(t('experiments.notHeldBody', { first: '1.8 s', again: '2.4 s' }));
     });
+
+    it('tells the Session that measuring it again gave no answer when it is kept anyway', async () => {
+        const home = serve({ rows: createFallenExperimentRows(RUN, null) });
+        const screen = await open(undefined, { state: 'succeeded', finishedAt: '2026-09-08T12:00:00.000Z' }, { ...keepTrying, maxTries: 2, initialOpenId: 'trials:1' });
+        expect(screen.getTextContent()).not.toContain(t('experiments.endDidNotHold'));
+        await screen.pressByTestIdAsync('experiment-keep-anyway');
+        await vi.waitFor(() => expect(home.messages.size).toBe(1));
+        expect([...home.messages.values()]).toEqual([t('experiments.messages.keepUnanswered', { title: 'Product page', version: t('experiments.messageVersion', { name: 'Load only this page', revision: 'c'.repeat(7) }) })]);
+    });
 });

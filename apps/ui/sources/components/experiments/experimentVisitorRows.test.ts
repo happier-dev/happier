@@ -154,7 +154,7 @@ function visitorRun(winner: Winner = 'person', environmentName = 'Shop, live') {
 
 const words = () => '';
 const drawn = (experiment: ExperimentRun) => readExperimentVisitorView(readExperimentView(experiment, {
-    title: 'More sign-ups', maxTries: null, paused: false, tryName: String, versionName: String, brokeName: words, measurementChanged: '', notGoodEnough: words, unresolvedName: words, unanswered: '', endedUnmeasured: '', endedUnjudged: '',
+    title: 'More sign-ups', maxTries: null, paused: false, tryName: String, versionName: String, brokeName: words, measurementChanged: { reason: '', verdict: { word: '', said: '' } }, notGoodEnough: words, unresolvedName: words, unanswered: '', endedUnmeasured: '', endedUnjudged: '',
     target: (comparator, value) => `${comparator} ${value}`, describeUsage: () => null, describeUnmeasured: () => undefined, describeReadingProblem: words, nothingToCompare: '',
 }), experiment.visitors!, EXPERIMENT_VISITOR_WORDS);
 

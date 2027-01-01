@@ -255,7 +255,7 @@ async function confirmVersion(run: ReturnType<typeof occurrence>, selection: unk
     return pending;
 }
 
-async function compareRun(primary: Measure, values: [number, number, number], confirmation?: number | null, keepVersion = '', measuredRevision?: string, versionRevisions = revisions) {
+async function compareRun(primary: Measure, values: readonly number[], confirmation?: number | null, keepVersion = '', measuredRevision?: string, versionRevisions = revisions) {
     const run = occurrence();
     run.skipOtherWay('improve');
     const prepared = await run.execute({ phase: 'prepare_compare', ...recipe(primary, [], 1),
@@ -570,6 +570,9 @@ describe('experiment Run page evidence', () => {
         const view = run.view();
         expect(view).toMatchObject({ bestId: null, tries: [{ outcome: 'unresolved', value: 1.8 }] });
         expect(describeExperimentReason(view.tries[0]!, view)).toBe(t('experiments.measurementChanged'));
+        // It was judged: it doesn't count, so "No try could be decided" would be wrong.
+        expect(describeExperimentOutcome(view.tries[0]!, view)).toBe(t('experiments.measurementChangedOutcome'));
+        expect(describeExperimentHeadline({ ...view, end: 'tries' }).tally).not.toBe(t('experiments.rounds.tallyUnresolved'));
     });
 
     it('keeps a version that made a file as the best one, as it does without a file', async () => {
@@ -814,10 +817,19 @@ describe('experiment Run page evidence', () => {
         expect(view.tries[1]?.readings.map(({ label }) => label)).toEqual(['before', 'with']);
     });
 
+    it('says of the only version, better than today and worse than while trying, that it was not kept', async () => {
+        const view = await compare(speed, [3.4, 1.9], 2.4, revisions[1]);
+        expect(view).toMatchObject({ bestId: null, confirmed: 'did_not_hold', tries: [{ outcome: 'not_confirmed', value: 2.4 }] });
+        expect(describeExperimentHeadline(view).tally).toBe(t('experiments.compareTallyNotKept', { count: 1 }));
+    });
+
     it('shows the selected version without keeping it when measuring again gives no answer', async () => {
         const view = await compare(speed, [3.4, 2, 1.8], null, revisions[1]);
         expect(view).toMatchObject({ bestId: null, chosen: true, confirmed: 'not_known', reached: false });
         expect(view.tries[0]).toMatchObject({ outcome: 'not_confirmed', reason: 'No answer' });
+        // Nobody knows whether it holds, and it was better than today while trying.
+        expect(describeExperimentOutcome(view.tries[0]!, view)).toBe(t('experiments.rounds.unresolved'));
+        expect(describeExperimentHeadline(view).tally).toBe(t('experiments.compareTallyNotKept', { count: 2 }));
         expect(view.tries[0]?.readings.map(({ label }) => label)).toEqual(['before', 'with']);
     });
 

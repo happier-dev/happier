@@ -12,7 +12,7 @@ const at = (blockId: string, index: number) => ({ kind: 'iteration' as const, bl
  * The retained rows of an experiment that used both of its tries: 3.4 s, then 2.6 s, then 1.8 s, which didn't hold when
  * it was measured again. The experiment's own operation gives every rule, verdict and confirmation.
  */
-export async function createFallenExperimentRows(runId: string, again = 2.4) {
+export async function createFallenExperimentRows(runId: string, again: number | null = 2.4) {
     const rows: WorkflowInvocationBindingRowV1[] = [];
     const opened = (row: WorkflowInvocationBindingRowV1 | undefined) => row && { row, readRun: async () => { throw new Error('Nobody asked for this Run'); } };
     const execute = async (input: unknown) => json(await executeWorkflowExperimentV1(WorkflowExperimentInputV1Schema.parse(input),
@@ -52,7 +52,7 @@ export async function createFallenExperimentRows(runId: string, again = 2.4) {
     const select = { phase: 'select', baseline, trials };
     const picked = await execute(select);
     row('select-for-confirmation', [], { input: select, result: picked });
-    const confirmed = await execute({ phase: 'confirm', selection: picked.selection, measurements: await measure('confirm-independent', [], 'confirmation-repeats', 'c', again) });
+    const confirmed = await execute({ phase: 'confirm', selection: picked.selection, measurements: again === null ? [] : await measure('confirm-independent', [], 'confirmation-repeats', 'c', again) });
     row('confirm', [], { result: confirmed });
     row('experiment-result', [], { result: await execute({ phase: 'finish', mode: 'any', keptVersion: confirmed.keptVersion }) });
     return rows.map((entry) => ({ ...entry, parentRevision: 4 }));

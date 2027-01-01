@@ -9,7 +9,7 @@ import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { t } from '@/text';
 import { Text } from '@/components/ui/text/Text';
 
-import { describeExperimentBeside, describeExperimentOutcome, describeExperimentReason, describeExperimentUnmeasuredBefore } from './experimentCopy';
+import { describeExperimentBeside, describeExperimentConfirmation, describeExperimentOutcome, describeExperimentReason, describeExperimentUnmeasuredBefore } from './experimentCopy';
 import { ExperimentVisitorHow, ExperimentVisitorRoundPictures } from './ExperimentVisitorRoundDetails';
 import { ExperimentReadingsPlot } from './ExperimentReadingsPlot';
 import { ExperimentReviewButton, type ExperimentReviewAction } from './ExperimentReviewButton';
@@ -137,7 +137,7 @@ export const ExperimentTryDetails = React.memo(function ExperimentTryDetails(pro
             ) : null}
             {anyway ? (
                 <View style={styles.foot}>
-                    <Text variant="body" style={styles.quietFill}>{item.outcome === 'not_confirmed' ? t('experiments.endDidNotHold') : broke ? t('experiments.brokeName', { name: broke.name }) : t('experiments.brokeBodyPlain')}</Text>
+                    <Text variant="body" style={styles.quietFill}>{item.outcome === 'not_confirmed' ? describeExperimentConfirmation(view.confirmed === 'not_known' ? 'not_known' : 'did_not_hold', false) : broke ? t('experiments.brokeName', { name: broke.name }) : t('experiments.brokeBodyPlain')}</Text>
                     <RoundButton testID="experiment-keep-anyway" size="normal" display="secondary" title={t('experiments.keepAnyway')} onPress={() => props.onKeepAnyway!(item.id)} />
                 </View>
             ) : null}
@@ -229,7 +229,7 @@ function Verdict(props: Readonly<{ item: ExperimentTry; view: ExperimentView }>)
     const broke = item.outcome === 'broke';
     const broken = isExperimentTryBroken(item);
     // It was judged, and only didn't count: the sign of one that is over, not of one that has no answer.
-    const judged = item.verdict !== undefined || item.outcome === 'tie' || item.outcome === 'worse' || item.outcome === 'left_out' || item.outcome === 'not_confirmed';
+    const judged = item.verdict !== undefined || item.outcome === 'tie' || item.outcome === 'worse' || item.outcome === 'left_out' || item.outcome === 'not_confirmed' && view.confirmed !== 'not_known';
     // One the person kept all the same still counts: it only says its two numbers.
     const fell = item.id === view.bestId ? null : readExperimentNotHeld(item);
     const outcome = broke || kept ? describeExperimentReason(item, view) : describeExperimentOutcome(item, view);

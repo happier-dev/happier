@@ -6,13 +6,14 @@ import { joinList } from '@/utils/text/joinList';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { readExperimentAim, readExperimentAimTimes, type ExperimentStartDraft, type ExperimentStartSubject } from './experimentStartDraft';
 import { hasUnkeptBetterVersion, isBeforeFirstVisitors, isExperimentBetterNotBest, listExperimentOpenTries, isExperimentGain, readExperimentBestValue, readExperimentTryBase, readExperimentNotHeld, type ExperimentCurrentTry, type ExperimentEnd, type ExperimentTry, type ExperimentView } from './experimentView';
-import type { ExperimentReadingProblem } from './experimentViewFromRun';
+import type { ExperimentReadingProblem, ExperimentViewLabels } from './experimentViewFromRun';
 import type { ExperimentVisitorWords } from './experimentVisitorRun';
 
-type Kind = Pick<ExperimentView, 'compared' | 'chosen' | 'measure'>;
+type Kind = Pick<ExperimentView, 'compared' | 'chosen' | 'measure' | 'confirmed'>;
 
-export function describeExperimentMeasurementChanged(): string {
-    return t('experiments.measurementChanged');
+/** It was judged: a number that is measured another way doesn't count. */
+export function describeExperimentMeasurementChanged(): ExperimentViewLabels['measurementChanged'] {
+    return { reason: t('experiments.measurementChanged'), verdict: { word: t('experiments.measurementChangedOutcome'), said: t('experiments.measurementChangedBody') } };
 }
 
 export function describeExperimentReason(item: ExperimentTry, view: Kind): string {
@@ -36,7 +37,8 @@ export function describeExperimentOutcome(item: ExperimentTry, view: Kind): stri
         case 'tie': return t('experiments.outcomeTie');
         case 'worse': return t(view.measure.isTime && view.measure.lowerIsBetter ? 'experiments.outcomeSlower' : 'experiments.outcomeWorse');
         case 'broke': return t('experiments.outcomeBroke');
-        case 'not_confirmed': return t('experiments.outcomeNotConfirmed');
+        // Measuring it again gave no answer, so nobody knows whether it holds.
+        case 'not_confirmed': return t(view.confirmed === 'not_known' ? 'experiments.rounds.unresolved' : 'experiments.outcomeNotConfirmed');
         case 'left_out': return t('experiments.outcomeLeftOut');
         case 'unresolved': return t('experiments.rounds.unresolved');
         case 'unmeasured': return t('experiments.outcomeUnmeasured');
@@ -193,7 +195,7 @@ export function describeExperimentHeadline(view: ExperimentView): Readonly<{ sen
             : view.beside?.length && view.tries.every((item) => item.outcome === 'unmeasured') ? t('experiments.sideBySide.notYet')
             // A try without a number of its own neither helped nor failed to.
             : view.tries.length > 0 && view.tries.every((item) => item.outcome === 'unmeasured') ? t('experiments.tallyNotMeasured')
-            : view.tries.length > 0 && view.tries.every((item) => item.outcome === 'unmeasured' || item.outcome === 'unresolved') ? t('experiments.rounds.tallyUnresolved')
+            : view.tries.length > 0 && view.tries.every((item) => item.outcome === 'unmeasured' || item.outcome === 'unresolved' && item.verdict === undefined) ? t('experiments.rounds.tallyUnresolved')
             : view.collectsIdeas && view.tries.length === 0 ? view.end !== null ? t('experiments.tallyUnmeasured', { count: 0 }) : t('experiments.sideBySide.soon', { count: Math.min(WORKFLOW_EXPERIMENT_OPENING_VERSIONS_V1, view.maxTries ?? Infinity) })
             : t('experiments.tally', { count: view.tries.length, helped }),
     };

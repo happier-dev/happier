@@ -36,7 +36,7 @@ export type ExperimentTry = ExperimentTryRevision & Readonly<{
     outcome: ExperimentTryOutcome;
     /** Why it wasn't kept, in a few words. */
     reason?: string;
-    /** What visitors decided, in the site's own terms: its word, and what it stands on. */
+    /** What decided it in words of its own, as visitors do in the site's terms: its word, and what it stands on. */
     verdict?: Readonly<{ word: string; said?: string; /** Too few came to say anything. */ few?: true }>;
     /** One answer for each thing that must stay, in the person's own words. */
     mustStay?: readonly ExperimentMustStay[];
@@ -248,9 +248,9 @@ export function listExperimentOpenIds(view: ExperimentView): readonly string[] {
     return [EXPERIMENT_BEFORE_ID, ...[...view.tries, ...listExperimentOpenTries(view)].sort((left, right) => left.order - right.order).map((item) => item.id)];
 }
 
-/** Versions side by side of which one was better than today, and none was kept: it misses what was asked, or nobody could decide it. */
+/** Versions side by side of which one was better than today, and none was kept: it misses what was asked, nobody could decide it, or it didn't hold. */
 export function hasUnkeptBetterVersion(view: Pick<ExperimentView, 'compared' | 'bestId' | 'tries'>): boolean {
-    return view.compared === true && view.bestId === null && view.tries.some((item) => item.improved === true);
+    return view.compared === true && view.bestId === null && view.tries.some((item) => item.improved === true || item.outcome === 'not_confirmed');
 }
 
 /** It ended before its first try, because what the round before kept couldn't be measured. */

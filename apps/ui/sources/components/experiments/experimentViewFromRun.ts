@@ -70,7 +70,8 @@ export type ExperimentViewLabels = Readonly<{
     versionName: (order: number, revision: string | undefined) => string;
     /** Says that this no longer works, by the name the person gave it. */
     brokeName: (name: string) => string;
-    measurementChanged: string;
+    /** Says that its number was taken another way, so it doesn't count. */
+    measurementChanged: Readonly<{ reason: string; verdict: NonNullable<ExperimentTry['verdict']> }>;
     notGoodEnough: (target: string) => string;
     /** Says that nobody could tell whether this still works, by the name the person gave it. */
     unresolvedName: (name: string) => string;
@@ -481,7 +482,8 @@ export function readExperimentView(run: ExperimentRun, labels: ExperimentViewLab
         const cost = labels.describeUsage(attempt);
         const cutOff = !goesOn && isCutOff(attempt);
         const readingProblem = measured.length ? undefined : readReadingProblem(attempt.readings, attempt.measurement, primary, conditions);
-        const reason = candidate?.reason === 'measurement_changed' ? labels.measurementChanged
+        const measurementChanged = candidate?.reason === 'measurement_changed' ? labels.measurementChanged : undefined;
+        const reason = measurementChanged ? measurementChanged.reason
             : outcome === 'unmeasured' ? (cutOff && !readingProblem && attempt.measurement?.lifecycle !== 'failed' ? labels.endedUnmeasured : undefined) ?? problem(readingProblem, attempt.measurement) ?? labels.describeUnmeasured(attempt)
             ?? (beforeProblem && measured.length ? labels.nothingToCompare : undefined)
             : outcome === 'broke' && firstBroke ? labels.brokeName(firstBroke.name)
@@ -492,7 +494,7 @@ export function readExperimentView(run: ExperimentRun, labels: ExperimentViewLab
         tries.push({
             ...shared, value: outcome === 'unmeasured' ? null : told ? againValue ?? value : value, outcome,
             ...(build ? { lesson: build.lesson } : {}), ...(mustStay.length ? { mustStay } : {}), ...(improved ? { improved } : {}),
-            ...(attempt.revision ? { revision: attempt.revision.slice(0, 7) } : {}), ...(cost ? { cost } : {}), ...(reason ? { reason } : {}),
+            ...(attempt.revision ? { revision: attempt.revision.slice(0, 7) } : {}), ...(cost ? { cost } : {}), ...(reason ? { reason } : {}), ...(measurementChanged ? { verdict: measurementChanged.verdict } : {}),
         });
     }
 
