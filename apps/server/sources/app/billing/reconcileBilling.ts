@@ -40,7 +40,7 @@ import {
 import { isReversedPolarReferralOrder } from "./polarOrderCorrections";
 import { combineBillingFacts, deriveRevenueCatFacts, readSandboxSupporterRefs, isStoreRenewalUnresolved, isPolarSubscriptionPastDue, readPolarPlanSubscriptionState, LIVE_SUBSCRIPTION_STATUSES, pickAccountBillingPlan, pickBillingPlan, pickPaidSubscription, qualifiesForSupporterPack, type DerivedPaidPlans, type PaidPlan } from "./billingFacts";
 import {
-    isNewAccountSubscriberIntake, isOccupyingPolarSubscription, writeConfirmedAccountSubscriberUpgradeInTx, type SubscriberTerm,
+    isNewAccountSubscriberIntake, isOccupyingPolarSubscription, writeConfirmedAccountSubscriberPlanChangeInTx, type SubscriberTerm,
 } from "./subscriberIntake";
 import { latestDate, settleTransferredSubscriberPeriodInTx } from "./subscriberPeriods";
 import { acceptBillingReconcileEpochInTx, clearBillingReconcileEpochInTx, issueBillingReconcileEpochInTx, supersedeBillingReconcileEpochInTx } from "./reconcileEpoch";
@@ -376,14 +376,14 @@ export async function writeConfirmedPolarAccountPlanChange(
         const next = [primary, ...polar.filter(candidate => candidate !== primary),
             ...remaining.filter(candidate => candidate.source !== "polar")];
         const subscriptionsChanged = await writeProviderPlanCandidatesInTx(tx, accountId, next, false);
-        if (previousTerm && isNewAccountSubscriberIntake(plans, term.planId, previousTerm.planId)) {
+        if (previousTerm && term.planId !== previousTerm.planId) {
             // A partial reply identifies this subscription only. Other providers still own their terms.
             const vacatedPlanId = remaining.some(candidate => candidate.planId === previousTerm.planId)
                 ? undefined : previousTerm.planId;
             const occupied = isOccupyingPolarSubscription(subscription.status) ? { planId: term.planId, endsAt } : null;
             const payment = readPolarSubscriptionPayment(subscription).paid;
             const higherCandidate = remaining.some(candidate => isNewAccountSubscriberIntake(plans, candidate.planId, term.planId));
-            await writeConfirmedAccountSubscriberUpgradeInTx(tx, accountId, {
+            await writeConfirmedAccountSubscriberPlanChangeInTx(tx, accountId, {
                 vacatedPlanId, term: occupied,
                 paidPlan: payment && !higherCandidate ? { planId: term.planId, ...payment } : null,
             }, now);

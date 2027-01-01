@@ -50,8 +50,8 @@ export async function writeSubscriberTermsInTx(
     await recordSubscriberPeriodInTx(tx, kind, subjectId, paid, now);
 }
 
-/** Apply one confirmed upgrade without replacing terms from the other subscriptions. */
-export async function writeConfirmedAccountSubscriberUpgradeInTx(
+/** Apply one confirmed plan change and preserve terms from the other subscriptions. */
+export async function writeConfirmedAccountSubscriberPlanChangeInTx(
     tx: Tx, accountId: string, change: Readonly<{
         vacatedPlanId?: string;
         term: SubscriberTerm | null;
