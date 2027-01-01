@@ -819,8 +819,9 @@ const AppBootScreenTracker = React.memo(function AppBootScreenTracker(): null {
 /** Isolated leaf that holds the web launch curtain only while standalone lazy routes mount. */
 const AppBootLaunchCurtainHold = React.memo(function AppBootLaunchCurtainHold(props: Readonly<{ enabled: boolean }>): null {
     const pathname = useCurrentRoutePathname();
-    const launchDestinationMounted = useLaunchDestinationBodyMounted();
-    const waitsForStandaloneRoute = isTerminalConnectWebPathname(pathname) || pathname === HOME_RECOVERY_ROUTE;
+    const isRestoreIndex = pathname === '/restore';
+    const launchDestinationMounted = useLaunchDestinationBodyMounted(isRestoreIndex ? pathname : undefined);
+    const waitsForStandaloneRoute = isRestoreIndex || isTerminalConnectWebPathname(pathname) || pathname === HOME_RECOVERY_ROUTE;
     useLaunchCurtainHold(props.enabled && waitsForStandaloneRoute && !launchDestinationMounted);
     return null;
 });

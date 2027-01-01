@@ -11,9 +11,14 @@ import { makeAuthorizedHomeQrResponseForTests } from '@/auth/flows/homeQrTokenRe
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
 import { installTokenStorageTestIsolation, installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
 import { installLocalStorageMock } from '@/auth/storage/tokenStorage.web.testHelpers';
+import { LEGACY_PAIRING_UPDATE_REQUIRED_RESTORE_ROUTE_PATH } from '@/auth/pairing/legacyPairingUpdateRequiredRoute';
 import { enrollmentPollingBackoffMs } from '@/auth/enrollment/enrollmentPollingBackoff';
 import { createDeferred, flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
-import { createAccountEncryptionCurrentnessFixtureForCredentials } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import {
+    createAccountEncryptionCurrentnessFixtureForCredentials,
+    createLegacyAccountEncryptionCurrentnessFixture,
+} from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createAccountTokenForTests, createHomeGovernanceHarness } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { initializeRealAppRuntimeForTests } from '@/dev/testkit/harness/realAppRuntimeHarness';
@@ -71,9 +76,13 @@ const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
 const { resetServerFeaturesClientForTests } = await import('@/sync/api/capabilities/serverFeaturesClient');
 const { disconnectActiveServerConnection } = await import('@/sync/runtime/orchestration/connectionManager');
 const { buildHomeQrInviteDeepLink } = await import('@/auth/pairing/pairingUrl');
-const { AuthProvider } = await import('@/auth/context/AuthContext');
+const { AuthProvider, InjectedAuthProvider } = await import('@/auth/context/AuthContext');
+const { resetLaunchCurtainForTests } = await import('@/boot/launchCurtain');
 const { clearPendingTerminalConnect, setPendingTerminalConnect } = await import('@/sync/domains/pending/pendingTerminalConnect');
 const { default: RestoreRoute } = await import('@/app/(app)/restore/index');
+const { default: RestoreLostAccessRoute } = await import('@/app/(app)/restore/lost-access');
+const { default: RestoreManualRoute } = await import('@/app/(app)/restore/manual');
+const { default: RestoreShowQrRoute } = await import('@/app/(app)/restore/show-qr');
 const { redirectSystemPath } = await import('@/app/+native-intent');
 const { installDesktopDeepLinks } = await import('@/desktop/deepLinks/installDesktopDeepLinks');
 const { openMarkdownLinkUrl } = await import('@/components/markdown/enriched/enrichedMarkdownLinkHandling');
@@ -144,11 +153,23 @@ async function mount(props: Partial<React.ComponentProps<typeof RestoreScanCompu
         <RestoreScanComputerQrView entryIntent="add_home" {...props} />
     </AuthProvider>);
 }
-async function mountRestoreRoute(href: string, signedIn = true) {
+function enterBrowserDocument(href: string, type: 'navigate' | 'reload' = 'navigate') {
+    browser.reconfigureUrl(new URL(href, browser.window.location.href).href);
+    const name = browser.window.location.href;
+    Object.defineProperty(browser.window.performance, 'getEntriesByType', {
+        configurable: true,
+        value: (entryType: string) => entryType === 'navigation' ? [{ name, type }] : [],
+    });
+    resetLaunchCurtainForTests();
+    browser.window.document.documentElement.classList.add('launch-planet');
+}
+
+async function mountRestoreRoute(href: string, signedIn: boolean | AuthCredentials = true) {
     const url = new URL(href, 'https://app.test');
     expect(url.pathname).toBe('/restore');
     boundary.params = Object.fromEntries(url.searchParams);
-    return renderScreen(<AuthProvider initialCredentials={signedIn ? { token: createAccountTokenForTests('approver') } : null}>
+    const credentials = typeof signedIn === 'object' ? signedIn : signedIn ? { token: createAccountTokenForTests('approver') } : null;
+    return renderScreen(<AuthProvider initialCredentials={credentials}>
         <RestoreRoute />
     </AuthProvider>);
 }
@@ -277,10 +298,100 @@ afterEach(async () => {
     for (const held of holds.splice(0)) held.resolve(Response.json({}, { status: 410 }));
     await flushHookEffects();
     await disconnectActiveServerConnection();
+    resetLaunchCurtainForTests();
     vi.useRealTimers(); await homes.reset(); localStorage.restore(); vi.unstubAllGlobals(); vi.restoreAllMocks(); browser.restore();
 });
 
 describe('RestoreScanComputerQrView (web phone)', () => {
+    it.each(['navigate', 'reload'] as const)('replaces a signed-in browser %s to bare restore without mounting the page', async type => {
+        const credentials = { token: createAccountTokenForTests('returning-account'), secret: encryptedApprover.secret };
+        await homes.switchAccount(focusedHomeId, 'returning-account', credentials);
+        homes.answer(focusedHomeId, '/v1/account/encryption/currentness', {
+            body: createAccountEncryptionCurrentnessFixtureForCredentials(credentials),
+        });
+        enterBrowserDocument('/restore', type);
+        const screen = await mountRestoreRoute('/restore', credentials);
+        expect(boundary.replace).toHaveBeenCalledExactlyOnceWith('/');
+        expect(screen.findByTestId('unauth-shell-route-restore')).toBeNull();
+    });
+
+    it('replaces bare restore for a signed-in Account missing its key without reading currentness', async () => {
+        const credentials = { token: createAccountTokenForTests('returning-account') };
+        await homes.switchAccount(focusedHomeId, 'returning-account', credentials);
+        const endpoint = '/v1/account/encryption/currentness';
+        homes.answer(focusedHomeId, endpoint, {
+            body: createLegacyAccountEncryptionCurrentnessFixture({ secret: new Uint8Array(32).fill(11) }),
+        });
+        enterBrowserDocument('/restore');
+        boundary.params = {};
+        // Inject auth so unrelated connection startup does not read currentness in this route test.
+        const screen = await renderScreen(<InjectedAuthProvider credentials={credentials}><RestoreRoute /></InjectedAuthProvider>);
+        expect(homes.requestsFor(endpoint)).toHaveLength(0);
+        expect(boundary.replace).toHaveBeenCalledExactlyOnceWith('/');
+        expect(screen.findByTestId('unauth-shell-route-restore')).toBeNull();
+    });
+
+    it('keeps bare restore reachable when a signed-in Session opens it inside the App', async () => {
+        enterBrowserDocument('/session/session-a');
+        browser.window.history.pushState(null, '', '/restore');
+        const screen = await mountRestoreRoute('/restore', encryptedApprover);
+        expect(screen.findByTestId('unauth-shell-route-restore')).not.toBeNull();
+        expect(boundary.replace).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        ['entryIntent=add_home', 'restore-wizard'],
+        ['view=link', 'restore-pairing-link-input'],
+        ['provider=github&reason=provider_already_linked', 'restore-wizard'],
+        ['returnTo=%2Fsettings%2Faccount', 'restore-wizard'],
+    ])('keeps a signed-in restore visit with %s', async (query, testID) => {
+        const href = '/restore?' + query;
+        enterBrowserDocument('/restore');
+        const screen = await mountRestoreRoute(href, encryptedApprover);
+        expect(screen.findByTestId(testID)).not.toBeNull();
+        expect(boundary.replace).not.toHaveBeenCalled();
+    });
+
+    it('opens the requester approval from a pairing handoff while signed in', async () => {
+        enterBrowserDocument('/restore');
+        const link = buildHomeQrInviteDeepLink({ invite: await reverseInvite() });
+        const screen = await mountRestoreRoute(redirectSystemPath({ path: link, initial: true }), encryptedApprover);
+        expect(screen.findByTestId('restore-requester-approval-title')).not.toBeNull();
+        expect(boundary.replace).not.toHaveBeenCalled();
+    });
+
+    it('shows the legacy pairing notice while signed in', async () => {
+        enterBrowserDocument('/restore');
+        const screen = await mountRestoreRoute(LEGACY_PAIRING_UPDATE_REQUIRED_RESTORE_ROUTE_PATH, encryptedApprover);
+        expect(screen.getTextContent()).toContain('connect.legacyPairingUpdateRequiredBody');
+        expect(boundary.replace).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        ['/restore/manual', RestoreManualRoute, 'restore-manual-wizard'],
+        ['/restore/show-qr', RestoreShowQrRoute, 'restore-show-qr'],
+        ['/restore/lost-access', RestoreLostAccessRoute, 'restore-lost-access-wizard'],
+    ] as const)('opens %s directly with a signed-in Account', async (href, Route, testID) => {
+        enterBrowserDocument(href);
+        boundary.params = {};
+        const screen = await renderScreen(<AuthProvider initialCredentials={encryptedApprover}><Route /></AuthProvider>);
+        expect(screen.findByTestId(testID)).not.toBeNull();
+        expect(boundary.replace).not.toHaveBeenCalled();
+    });
+
+    it('lets pairing complete on a bare restore document that opened signed out', async () => {
+        vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 1, fontScale: 1 });
+        enterBrowserDocument('/restore');
+        const screen = await mountRestoreRoute('/restore', false);
+        expect(screen.findByTestId('unauth-shell-route-restore')).not.toBeNull();
+        expect(boundary.replace).not.toHaveBeenCalled();
+        const openScanner = screen.findByTestId('restore-open-scan-qr');
+        if (openScanner) await screen.pressByTestIdAsync('restore-open-scan-qr');
+        await scan(screen);
+        expect(boundary.replace).toHaveBeenCalledExactlyOnceWith('/');
+        expect(boundary.restored).toHaveBeenCalledTimes(1);
+    });
+
     it('offers Lost access alongside a fresh link after a pasted link expires', async () => {
         const onOpenPairingLinkEntry = vi.fn();
         const onOpenLostAccess = vi.fn();
@@ -1272,13 +1383,15 @@ describe('RestoreScanComputerQrView (web phone)', () => {
         expect(boundary.replace).toHaveBeenCalledWith('/');
         expect(boundary.preventRemove).toHaveBeenLastCalledWith(false);
     });
-    it('reopens link entry for an expired trusted Home link delivered by the OS', async () => {
+    it.each([false, true])('reopens link entry for an expired trusted Home link (signed in %s)', async signedIn => {
         vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 1, fontScale: 1 });
         const invite = { ...activeInvite, issuedAtMs: Date.now() - 120_000, expiresAtMs: Date.now() - 1_000 };
         const link = buildHomeQrInviteDeepLink({ invite });
-        const screen = await mountRestoreRoute(redirectSystemPath({ path: link, initial: true }), false);
+        enterBrowserDocument('/restore');
+        const screen = await mountRestoreRoute(redirectSystemPath({ path: link, initial: true }), signedIn ? encryptedApprover : false);
 
         await vi.waitFor(() => expect(screen.getTextContent()).toContain('connect.pairingQrExpired'));
+        expect(boundary.replace).not.toHaveBeenCalled();
         expect(screen.findByTestId('restore-enrollment-scan-new')).toBeNull();
         await screen.pressByTestIdAsync('restore-enrollment-paste-new');
         await vi.waitFor(() => expect(screen.findByTestId('restore-pairing-link-input')).not.toBeNull());
@@ -1302,7 +1415,7 @@ describe('RestoreScanComputerQrView (web phone)', () => {
             await act(async () => screen.findByTestId('restore-pairing-link-input')!.props.onChangeText(link));
         }
 
-        await vi.waitFor(() => expect(boundary.replace).toHaveBeenCalledWith(returnTo));
+        await vi.waitFor(() => expect(boundary.replace).toHaveBeenCalledExactlyOnceWith(returnTo));
         expect(await TokenStorage.getCredentialsForServerUrl(home.canonicalServerUrl, { serverId: targetHomeId }))
             .toEqual({ token: enrolledToken });
     });

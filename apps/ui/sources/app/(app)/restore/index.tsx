@@ -1,6 +1,6 @@
 import * as React from 'react';
 
-import { View } from 'react-native';
+import { Platform, View } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 
 import { RestoreIndexEmbedded } from '@/components/onboarding/restore/RestoreIndexEmbedded';
@@ -9,6 +9,13 @@ import { RestoreScanComputerQrView } from '@/components/account/restore/RestoreS
 import { safeRouterBack } from '@/utils/navigation/safeRouterBack';
 import { admitOpaqueInternalReturnPath } from '@/utils/path/routeUtils';
 import { t } from '@/text';
+import { useAuth } from '@/auth/context/AuthContext';
+import {
+    useLaunchDestinationBodyMounted,
+    useLaunchUsable,
+    useMarkLaunchDestinationBodyMounted,
+} from '@/boot/launchCurtain';
+import { isDesktopHost } from '@/utils/platform/desktopHost';
 import { LEGACY_PAIRING_UPDATE_REQUIRED_RESTORE_ROUTE_PARAM } from '@/auth/pairing/legacyPairingUpdateRequiredRoute';
 import {
     consumeHomeQrInviteRestoreHandoff,
@@ -24,8 +31,19 @@ import {
     type HomeQrEntryIntent,
 } from '@/auth/pairing/homeQrEntryIntent';
 
+function isBareBrowserRestoreDocument(): boolean {
+    if (Platform.OS !== 'web' || isDesktopHost() || typeof window === 'undefined') return false;
+    const href = window.location.href;
+    // The navigation entry keeps the document's address when the App changes it with pushState.
+    return href === window.location.origin + '/restore'
+        && window.performance?.getEntriesByType?.('navigation')[0]?.name === href;
+}
+
 export default function RestoreIndex() {
     const router = useRouter();
+    const { isAuthenticated } = useAuth();
+    const launchUsable = useLaunchUsable();
+    const restoreBodyMounted = useLaunchDestinationBodyMounted('/restore');
     const params = useLocalSearchParams<Readonly<{
         pairingHandoff?: string | string[];
         legacyPairingUpdateRequired?: string | string[];
@@ -37,6 +55,13 @@ export default function RestoreIndex() {
         returnTo?: string | string[];
         view?: string | string[];
     }>>();
+    const shouldReplace = !launchUsable && !restoreBodyMounted && isAuthenticated
+        && Object.keys(params).length === 0 && isBareBrowserRestoreDocument();
+    useMarkLaunchDestinationBodyMounted(!launchUsable && !shouldReplace, '/restore');
+    React.useEffect(() => {
+        if (shouldReplace) router.replace('/');
+    }, [router, shouldReplace]);
+
     const routedEntryIntent = parseHomeQrEntryIntentRouteParam(
         params[HOME_QR_ENTRY_INTENT_ROUTE_PARAM],
     );
@@ -104,6 +129,7 @@ export default function RestoreIndex() {
             ? legacyPairingUpdateRequiredParam[0]
             : legacyPairingUpdateRequiredParam
     ) === '1';
+    if (shouldReplace) return null;
     return (
         <View
             testID="unauth-shell-route-restore"
