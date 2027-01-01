@@ -6,10 +6,10 @@ import type { LeveledSettingWords } from './leveledSettingWords';
 
 export type ApprovalInvolvementChoice = LeveledSettingValueV1<'approvalInvolvement'>;
 
-const INVOLVEMENT: Readonly<Record<ApprovalInvolvementChoice, Readonly<Record<'label' | 'short' | 'hint', TranslationKeyNoParams>>>> = {
-    ask: { label: 'leveledSettings.involvement.ask', short: 'leveledSettings.involvement.ask', hint: 'leveledSettings.involvement.askHint' },
-    imp: { label: 'leveledSettings.involvement.imp', short: 'leveledSettings.involvement.impShort', hint: 'leveledSettings.involvement.impHint' },
-    own: { label: 'leveledSettings.involvement.own', short: 'leveledSettings.involvement.own', hint: 'leveledSettings.involvement.ownHint' },
+const INVOLVEMENT: Readonly<Record<ApprovalInvolvementChoice, Readonly<Record<'label' | 'short' | 'hint' | 'say', TranslationKeyNoParams>>>> = {
+    ask: { label: 'leveledSettings.involvement.ask', short: 'leveledSettings.involvement.ask', hint: 'leveledSettings.involvement.askHint', say: 'leveledSettings.involvement.askSay' },
+    imp: { label: 'leveledSettings.involvement.imp', short: 'leveledSettings.involvement.impShort', hint: 'leveledSettings.involvement.impHint', say: 'leveledSettings.involvement.impSay' },
+    own: { label: 'leveledSettings.involvement.own', short: 'leveledSettings.involvement.own', hint: 'leveledSettings.involvement.ownHint', say: 'leveledSettings.involvement.ownSay' },
 };
 
 export const APPROVAL_INVOLVEMENT_OPTIONS = (['ask', 'imp', 'own'] as const).map(value => ({ id: value, value }));
@@ -17,6 +17,7 @@ export const APPROVAL_INVOLVEMENT_OPTIONS = (['ask', 'imp', 'own'] as const).map
 export const approvalInvolvementWords: LeveledSettingWords<ApprovalInvolvementChoice> = {
     field: value => t(INVOLVEMENT[value].label),
     short: value => t(INVOLVEMENT[value].short),
+    say: value => t(INVOLVEMENT[value].say),
 };
 
 export const approvalInvolvementHint = (value: ApprovalInvolvementChoice): string => t(INVOLVEMENT[value].hint);

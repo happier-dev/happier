@@ -9,7 +9,7 @@ import { AGENT_INPUT_CHIP_ICON_SIZE_PX, AGENT_INPUT_CHIP_ICON_STYLE, AGENT_INPUT
 import { AgentInputRailChip } from '@/components/sessions/agentInput/definitions/agentInputChipRowReach';
 import { LeveledSettingsBeforeStart, leveledSettingsSetForStart, type LeveledSettingsOfStart } from '@/components/settings/levels/LeveledSettingsBeforeStart';
 import { LeveledSettingPlacesContext } from '@/components/settings/levels/leveledSettingPlaces';
-import { OFFERED_LEVELED_SETTING_IDS } from '@/components/settings/levels/offeredLeveledSettings';
+import { START_LEVELED_SETTING_IDS } from '@/components/settings/levels/offeredLeveledSettings';
 import { useOpenTeamDefaults } from '@/components/settings/teams/defaults/useOpenTeamDefaults';
 import { Icon } from '@/components/ui/icons/Icon';
 import { PhoneSheetPushContext, usePhoneSheetPush, type PhoneSheetPushStack } from '@/components/ui/popover/phoneSheetPush';
@@ -35,7 +35,7 @@ type OptionsChipParams = Readonly<{
 function BeforeStartPicker(props: OptionsChipParams & Pick<AgentInputContentPopoverRenderArgs, 'maxHeight' | 'presentation' | 'requestClose'>) {
     const { openPreset, requestClose, start } = props;
     const { declared } = start;
-    const settingIds = React.useMemo(() => [...OFFERED_LEVELED_SETTING_IDS, ...(declared ?? []).flatMap(({ settings }) => settings.map(({ id }) => id))], [declared]);
+    const settingIds = React.useMemo(() => [...START_LEVELED_SETTING_IDS, ...(declared ?? []).flatMap(({ settings }) => settings.map(({ id }) => id))], [declared]);
     const groupNames = useLeveledSettingGroupNames(start.scope ?? null, start.context, settingIds);
     const openTeam = useOpenTeamDefaults(props.serverId, start.context.primaryTeamId);
     const places = React.useMemo(() => {

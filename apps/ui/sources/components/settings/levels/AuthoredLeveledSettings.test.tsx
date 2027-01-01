@@ -120,9 +120,11 @@ it('doesn’t offer helpers at the same time on a Bot, and still shows a number 
     const preset = (await offered({})).ids;
     expect(preset).toContain(atOnceId);
     expect(preset).toContain('usageLimitRecoveryPreference');
-    // How much a Bot asks is chosen in its Session's composer, so its settings don't offer that a second time.
+    // How much a Bot asks is its Session's own record: without that, as for a guest, its settings don't offer it.
     expect(preset).toContain('approvalInvolvement');
     expect((await offered({ bot: bot() })).ids).toEqual(preset.filter(id => id !== atOnceId && id !== 'approvalInvolvement'));
+    const involvement = { value: 'imp', write: { saving: false, failure: null, retry: async () => {} }, onChange: () => {} } as const;
+    expect((await offered({ bot: { ...bot(), involvement } })).ids).toEqual(preset.filter(id => id !== atOnceId));
     const stored = (await offered({ bot: bot(), settings: { [atOnceId]: { limit: 6 } } })).screen;
     expect(stored.getTextContent(stored.findByTestId(`more-${atOnceId}`)!)).toContain('6');
 });

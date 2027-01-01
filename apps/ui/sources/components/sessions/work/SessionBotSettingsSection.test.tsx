@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { buildAskMeApprovalProfileIdV1 } from '@happier-dev/protocol/actions/approvalProfileIdV1';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { SessionMetadataOwnerPatchV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 
@@ -71,7 +72,8 @@ async function renderBot(source?: string) {
         return current ? <SessionBotSettingsSection session={current} serverId={serverId} /> : null;
     }
     const stored = () => record.ownerMetadata?.t === 'plain' ? record.ownerMetadata.v.work?.settings : undefined;
-    return { screen: await renderScreen(<Info />), reopen: () => renderScreen(<Info />), stored, home };
+    const profile = () => record.ownerMetadata?.t === 'plain' ? record.ownerMetadata.v.runtime?.approvalProfileId : undefined;
+    return { screen: await renderScreen(<Info />), reopen: () => renderScreen(<Info />), stored, profile, home };
 }
 
 it('stores each answer for a Bot at once, nothing before one is chosen, and takes it out again', async () => {
@@ -124,6 +126,22 @@ it.each([['automaticFixRounds', '0', { maxRounds: 0 }], ['usageLimitRecoveryPref
     await chooseDropdownMenuItem(screen, 'session-bot-settings-add', settingId);
     await chooseDropdownMenuItem(screen, `session-bot-settings-${settingId}`, option);
     await act(async () => { await vi.waitFor(() => expect(stored()).toEqual({ [settingId]: value })); });
+});
+
+it('chooses how much a Bot asks in its Session’s own record, where its composer reads it too', async () => {
+    const asks = 'session-bot-settings-approvalInvolvement';
+    const { screen, stored, profile, home } = await renderBot();
+    expect(screen.findByTestId(asks)).toBeNull();
+    await chooseDropdownMenuItem(screen, 'session-bot-settings-add', 'approvalInvolvement');
+    expect(home.writes).toBe(0);
+    await chooseDropdownMenuItem(screen, asks, 'ask');
+    await act(async () => { await vi.waitFor(() => expect(profile()).toBe(buildAskMeApprovalProfileIdV1(null))); });
+    // It is no stored setting of the Bot: a second copy could say something else than the Session does.
+    expect(stored() ?? {}).toEqual({});
+    await act(async () => { await vi.waitFor(() => expect(screen.getTextContent(screen.findByTestId(asks)!)).toContain('Ask me')); });
+    await screen.pressByTestIdAsync(`${asks}.takeOut`);
+    await act(async () => { await vi.waitFor(() => expect(profile() ?? null).toBeNull()); });
+    await act(async () => { await vi.waitFor(() => expect(screen.findByTestId(asks)).toBeNull()); });
 });
 
 it('calls the Project what its lists do, not what its shared source is called', async () => {

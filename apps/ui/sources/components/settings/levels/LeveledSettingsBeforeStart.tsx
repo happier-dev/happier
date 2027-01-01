@@ -5,6 +5,7 @@ import { HappierPressable, type HappierFocusable } from '@happier-dev/plugin-ui/
 import type { LeveledSettingChoicesV1 } from '@happier-dev/protocol/teams/leveledSettingsV1';
 import type { LeveledSettingNearerLayerV1, ManagedSessionDefaultsContext } from '@happier-dev/protocol/teams/managedDefaults';
 
+import type { ApprovalInvolvementControl } from '@/components/sessions/agentInput/components/ApprovalInvolvementSection';
 import { isMobileLayoutWidth } from '@/components/sessions/layout/isMobileLayoutWidth';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { Icon } from '@/components/ui/icons/Icon';
@@ -14,12 +15,13 @@ import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope
 import { t } from '@/text';
 import { useWindowWidth } from '@/utils/platform/useWindowWidth';
 
+import { APPROVAL_INVOLVEMENT_OPTIONS, approvalInvolvementTitle, approvalInvolvementWords, type ApprovalInvolvementChoice } from './approvalInvolvementWords';
 import { LeveledSettingAnswer, QUIET_ICON_PX, readLeveledSettingAnswer } from './LeveledSettingAnswer';
 import { LeveledSettingAskBox, useLeveledSettingAsk } from './LeveledSettingAsk';
 import type { RefusedStartSetting } from './leveledSettingStartWords';
 import { describeLeveledSettingPlace, insideSentence, type LeveledSettingNames } from './leveledSettingWords';
 import {
-    LEVELED_SETTING_GROUPS, OFFERED_LEVELED_SETTING_IDS, offeredLeveledSetting, type AuthoredLeveledSetting, type DeclaredSettingsOfOwner, type OfferedLeveledSettingId,
+    LEVELED_SETTING_GROUPS, offeredLeveledSetting, START_LEVELED_SETTING_IDS, type AuthoredLeveledSetting, type DeclaredSettingsOfOwner, type PresetLeveledSettingId,
 } from './offeredLeveledSettings';
 
 /** What a start brings with it: its own choices, and everything they are weighed against. */
@@ -30,6 +32,11 @@ export type LeveledSettingsOfStart = Readonly<{
     /** What the chosen Preset, Crew and Role bring. */
     setup: readonly LeveledSettingNearerLayerV1[];
     names: LeveledSettingNames;
+    /** How much agents ask, as the composer's own control decides it; left out where this start has no such control. */
+    involvement?: Pick<ApprovalInvolvementControl, 'value' | 'notes' | 'onChange'> & Readonly<{
+        /** Takes this start's own level back; `next` counts from then on. */
+        onReset: (next: ApprovalInvolvementChoice | undefined) => void;
+    }>;
     /** What the chosen Agent declares itself. */
     declared?: readonly DeclaredSettingsOfOwner[];
     /** The Account this start belongs to, and what it calls the Groups it is in. */
@@ -40,10 +47,33 @@ export type LeveledSettingsOfStart = Readonly<{
 }>;
 
 /** One of Happier's own by its id, or what the Agent declares. */
-type StartSetting = OfferedLeveledSettingId | DeclaredSettingsOfOwner['settings'][number];
+type StartSetting = PresetLeveledSettingId | DeclaredSettingsOfOwner['settings'][number];
 const idOf = (setting: StartSetting): string => typeof setting === 'string' ? setting : setting.id;
 
+const ownSettings = (start: LeveledSettingsOfStart, ids: readonly PresetLeveledSettingId[]) => ids.filter(id => id !== 'approvalInvolvement' || start.involvement);
+
+/**
+ * The level the composer's control shows where no stored choice explains it: a permission mode or an approval profile
+ * was set on its own. Then the line names what counts and how to leave it, instead of whose choice it is.
+ */
+function levelSetApart(start: LeveledSettingsOfStart, settingId: string): NonNullable<LeveledSettingsOfStart['involvement']> | null {
+    const { involvement } = start;
+    if (settingId !== 'approvalInvolvement' || !involvement) return null;
+    const { counts } = authoredStateOf(start, offeredLeveledSetting('approvalInvolvement'));
+    return counts.status === 'available' && counts.value !== involvement.value ? involvement : null;
+}
+
 function stateOf<Value extends LeveledSettingChoicesV1[string] | undefined>(start: LeveledSettingsOfStart, setting: AuthoredLeveledSetting<Value>) {
+    const state = authoredStateOf(start, setting);
+    const { involvement } = start;
+    if (setting.id !== 'approvalInvolvement' || !involvement) return state;
+    const level = (value: unknown) => APPROVAL_INVOLVEMENT_OPTIONS.find(option => option.value === value)?.value;
+    return { ...state,
+        choose: async (value: Value) => { const chosen = level(value); if (chosen) involvement.onChange(chosen); },
+        reset: async () => involvement.onReset(state.next.status === 'available' ? level(state.next.value) : undefined) };
+}
+
+function authoredStateOf<Value extends LeveledSettingChoicesV1[string] | undefined>(start: LeveledSettingsOfStart, setting: AuthoredLeveledSetting<Value>) {
     const state = authoredLeveledSettingState({ setting, source: 'request', settings: start.settings, onChange: start.onChange,
         context: start.context, others: start.setup, names: start.names, scope: start.scope, groupNames: start.groupNames });
     const refused = start.refused?.setting;
@@ -57,7 +87,8 @@ function stateOf<Value extends LeveledSettingChoicesV1[string] | undefined>(star
 
 /** The settings somebody chose or fixed for this start; the others are as Happier ships them. */
 export function leveledSettingsSetForStart(start: LeveledSettingsOfStart): readonly StartSetting[] {
-    return [...OFFERED_LEVELED_SETTING_IDS, ...(start.declared ?? []).flatMap(({ settings }) => settings)].filter(setting => {
+    return [...ownSettings(start, START_LEVELED_SETTING_IDS), ...(start.declared ?? []).flatMap(({ settings }) => settings)].filter(setting => {
+        if (levelSetApart(start, idOf(setting))) return false;
         const { counts } = typeof setting === 'string' ? stateOf(start, offeredLeveledSetting(setting)) : stateOf(start, setting);
         return counts.status !== 'available' || counts.lock !== null || counts.groupConflict || counts.source !== 'default';
     });
@@ -121,7 +152,7 @@ export const LeveledSettingsBeforeStart = React.memo(function LeveledSettingsBef
         {/* Two lists: each one opens at its own top. */}
         <ScrollView key={all ? 'all' : 'set'} style={styles.lines} contentContainerStyle={styles.linesEnd} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
             {all ? [
-                ...LEVELED_SETTING_GROUPS.map(({ id, settings }) => ({ id, title: t(`leveledSettings.start.groups.${id}`), settings })),
+                ...LEVELED_SETTING_GROUPS.map(({ id, settings }) => ({ id, title: t(`leveledSettings.start.groups.${id}`), settings: ownSettings(start, settings) })),
                 ...(props.declared ?? []).map(({ owner, settings }) => ({ id: owner.key, title: t(`leveledSettings.owner.${owner.kind}`, { name: owner.name }), settings })),
             ].map(({ id: group, title, settings }, index) => <View key={group}>
                     <Text variant="meta" emphasis="medium" style={[styles.group, index === 0 ? styles.groupFirst : null]}>{title}</Text>
@@ -150,13 +181,16 @@ function StartLine<Value extends LeveledSettingChoicesV1[string] | undefined>(pr
     const answer = readLeveledSettingAnswer({ state, words, names });
     const testID = `before-start.${setting.id}`;
     const ask = useLeveledSettingAsk({ state, title: setting.title, words, mine: answer.mine, open });
-    const said = answer.shown === undefined ? t('leveledSettings.start.unknown') : words.say?.(answer.shown) ?? insideSentence(words.short(answer.shown));
+    const apart = levelSetApart(props.start, setting.id);
+    const said = apart ? apart.value === 'own_rules' ? insideSentence(approvalInvolvementTitle('own_rules')) : approvalInvolvementWords.say?.(apart.value)
+        : answer.shown === undefined ? t('leveledSettings.start.unknown') : words.say?.(answer.shown) ?? insideSentence(words.short(answer.shown));
     const mark = counts.lock ? 'lock' : answer.unreadable ? 'key' : null;
     const brief = (value: (typeof options)[number]['value']) => {
         const figure = words.figure?.(value);
         return figure ? `${figure.amount} ${figure.unit}` : words.short(value);
     };
-    const counted = answer.shown === undefined ? null : words.short(answer.shown);
+    const counted = apart ? apart.value === 'own_rules' ? null : approvalInvolvementWords.short(apart.value)
+        : answer.shown === undefined ? null : words.short(answer.shown);
     return <View style={[styles.line, props.first ? null : styles.lineBelow]}>
         <HappierPressable testID={testID} accessibilityRole="button" expanded={open} onPress={props.onToggle} style={styles.lineHead}>
             <View style={styles.lineWords}>
@@ -164,7 +198,7 @@ function StartLine<Value extends LeveledSettingChoicesV1[string] | undefined>(pr
                     <Text variant="label" style={styles.dot}>{' · '}</Text>
                     <Text variant="label" emphasis="medium" style={styles.value}>{said}</Text>
                 </Text>
-                {answer.source ? <View style={styles.from}>
+                {answer.source && !apart ? <View style={styles.from}>
                     {mark ? <Icon name={mark} size={13} color={theme.colors.text.secondary} /> : null}
                     <Text testID={`${testID}.from`} variant="body" style={styles.fromText}>{answer.source}</Text>
                 </View> : null}
@@ -181,7 +215,8 @@ function StartLine<Value extends LeveledSettingChoicesV1[string] | undefined>(pr
                     </HappierPressable>;
                 })}
             </View> : null}
-            <LeveledSettingAnswer testID={testID} state={state} answer={answer} words={words} names={names} compact ask={ask} tryAgain={props.tryAgain} />
+            {apart ? <Text testID={`${testID}.apart`} variant="body" style={styles.apart}>{t('leveledSettings.involvement.ownRulesHint')}</Text>
+                : <LeveledSettingAnswer testID={testID} state={state} answer={answer} words={words} names={names} compact ask={ask} tryAgain={props.tryAgain} />}
             {ask.box && !props.tryAgain ? <LeveledSettingAskBox testID={testID} box={ask.box} /> : null}
         </> : null}
     </View>;
@@ -208,6 +243,7 @@ const styles = StyleSheet.create((theme) => ({
     value: { color: theme.colors.text.primary },
     from: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s6 },
     fromText: { color: theme.colors.text.secondary },
+    apart: { color: theme.colors.text.secondary, paddingTop: theme.space.s12, paddingBottom: theme.space.s16 },
     choices: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.space.s6, marginTop: 14 },
     choicesPhone: { marginTop: 0, marginBottom: theme.space.s16 },
     choice: {

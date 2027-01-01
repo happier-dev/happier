@@ -7,7 +7,7 @@ import type { OwnDeclaredSettingChoice } from '@/hooks/settings/useLeveledSettin
 import { t } from '@/text';
 
 import { LeveledSettingPlacesContext, type LeveledSettingPlaces } from './leveledSettingPlaces';
-import { LEVELED_SETTING_GROUPS, OFFERED_LEVELED_SETTINGS } from './offeredLeveledSettings';
+import { LEVELED_SETTING_GROUPS, PRESET_LEVELED_SETTINGS } from './offeredLeveledSettings';
 import { LeveledSettingsBeforeStart, leveledSettingsSetForStart, type LeveledSettingsOfStart } from './LeveledSettingsBeforeStart';
 // Last: on its own it would load the words of the settings before they exist (an import circle).
 import { createDeclaredLeveledSettingsFixture } from '@/dev/testkit/fixtures/declaredLeveledSettingFixtures';
@@ -53,15 +53,15 @@ it('says that nobody set anything, and still offers every option', async () => {
 });
 
 it('says every choice of a start in whole sentences, each in the one group it belongs to', async () => {
-    const { screen, chosen } = await renderStart({});
+    const { screen, chosen } = await renderStart({ involvement: { value: 'imp', onChange: () => {}, onReset: () => {} } });
     await screen.pressByTestIdAsync('before-start.all');
     const said = screen.getTextContent();
     const places = ['How it works', 'Big work · start right away', 'Save as tasks · when it helps', 'Helpers at the same time · no limit', 'Messages from other sessions · collect for 2 minutes',
-        'What you hear', 'If a helper goes quiet · tell the lead after 10 minutes', 'Check-in · pause after 5 turns without you',
+        'What you hear', 'How much agents ask · only about important things', 'If a helper goes quiet · tell the lead after 10 minutes', 'Check-in · pause after 5 turns without you',
         'When something doesn’t work', 'Rounds of repair · up to three, then ask me', 'If an account reaches its limit · ask me'].map(sentence => said.indexOf(sentence));
     expect(places.every(at => at >= 0), said).toBe(true);
     expect([...places].sort((left, right) => left - right)).toEqual(places);
-    expect(LEVELED_SETTING_GROUPS.flatMap(({ settings }) => settings).sort()).toEqual(Object.keys(OFFERED_LEVELED_SETTINGS).sort());
+    expect(LEVELED_SETTING_GROUPS.flatMap(({ settings }) => settings).sort()).toEqual(Object.keys(PRESET_LEVELED_SETTINGS).sort());
 
     await screen.pressByTestIdAsync('before-start.automaticFixRounds');
     await screen.pressByTestIdAsync('before-start.automaticFixRounds:0');
@@ -77,6 +77,43 @@ it('says every choice of a start in whole sentences, each in the one group it be
     for (const sentence of ['If an account reaches its limit · use another account', 'Helpers at the same time · up to four', 'Rounds of repair · none, ask me first', 'Check-in · never pause', 'Save as tasks · only when I ask']) {
         expect(screen.getTextContent()).toContain(sentence);
     }
+});
+
+const level = 'before-start.approvalInvolvement';
+
+it('shows how much agents ask as the composer decides it, and changes it there', async () => {
+    const onChange = vi.fn();
+    const onReset = vi.fn();
+    const asks = (value: NonNullable<LeveledSettingsOfStart['involvement']>['value']) => ({ value, onChange, onReset });
+    const withoutControl = await renderStart({});
+    await withoutControl.screen.pressByTestIdAsync('before-start.all');
+    expect(withoutControl.screen.findByTestId(level)).toBeNull();
+    await withoutControl.screen.unmount();
+
+    const chosen = { settings: { approvalInvolvement: 'ask' }, involvement: asks('ask') } satisfies Partial<LeveledSettingsOfStart>;
+    expect(counted(chosen)).toEqual(['approvalInvolvement']);
+    const { screen } = await renderStart(chosen);
+    expect(screen.getTextContent()).toContain('How much agents ask · before anything changes');
+    await screen.pressByTestIdAsync(level);
+    await screen.pressByTestIdAsync(`${level}:own`);
+    expect(onChange).toHaveBeenCalledExactlyOnceWith('own');
+    await screen.pressByTestIdAsync(`${level}.back`);
+    expect(onReset).toHaveBeenCalledExactlyOnceWith('imp');
+    await screen.unmount();
+
+    // A mode set on its own: no level is chosen, and nobody's choice is claimed for it.
+    onChange.mockClear();
+    const apart = { involvement: asks('own_rules'), context: { memberDefaults: { settings: { approvalInvolvement: 'ask' as const } } } };
+    expect(counted(apart)).toEqual([]);
+    const own = (await renderStart(apart)).screen;
+    await own.pressByTestIdAsync('before-start.all');
+    expect(own.getTextContent()).toContain('How much agents ask · own rules');
+    expect(own.findByTestId(`${level}.from`)).toBeNull();
+    await own.pressByTestIdAsync(level);
+    for (const id of ['ask', 'imp', 'own']) expect(own.findByTestId(`${level}:${id}`)?.props.accessibilityState?.checked, id).toBe(false);
+    expect(own.findByTestId(`${level}.apart`)).toBeTruthy();
+    await own.pressByTestIdAsync(`${level}:imp`);
+    expect(onChange).toHaveBeenCalledExactlyOnceWith('imp');
 });
 
 it('counts what somebody chose or fixed, and not what Happier ships', () => {

@@ -69,6 +69,8 @@ type AgentInputContentPopoverEntry = Readonly<{
     edgeFades?: AgentInputContentPopoverConfig['edgeFades'];
     edgeIndicators?: AgentInputContentPopoverConfig['edgeIndicators'];
     initialVisibility?: AgentInputContentPopoverConfig['initialVisibility'];
+    /** See `AgentInputContentPopover`'s `autoFocusOnOpen`. */
+    autoFocusOnOpen?: boolean;
 }>;
 
 type AgentInputMenuAnchorRefs = Readonly<{
@@ -109,6 +111,7 @@ function renderContentPopover(entry: AgentInputContentPopoverEntry, place: Place
             edgeFades={entry.edgeFades}
             edgeIndicators={entry.edgeIndicators}
             initialVisibility={entry.initialVisibility}
+            autoFocusOnOpen={entry.autoFocusOnOpen}
         />,
     );
 }
@@ -319,6 +322,8 @@ export const AgentInputOverlayLayer = React.memo(function AgentInputOverlayLayer
                     onSelect={props.onApprovalInvolvementSelect} styles={props.styles} beside={involvementBeside} /> : null}
             </View>,
             onRequestClose: props.onPermissionPopoverRequestClose,
+            // The keyboard goes into the lists; without this Tab would leave the chip and close them.
+            autoFocusOnOpen: true,
             // Both lists are seen whole where the window has the room.
             maxHeightCap: props.approvalInvolvement ? 640 : 420,
             maxWidthCap: involvementBeside ? 620 : 420,

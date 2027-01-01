@@ -30,9 +30,14 @@ export function ApprovalInvolvementSection(props: Readonly<{
 }>) {
     const { control } = props;
     const { theme } = useUnistyles();
-    const line = { borderColor: theme.colors.border.default };
+    // The line between the two lists keeps clear of the panel's edges.
+    const line = { borderColor: theme.colors.border.default, ...(props.beside
+        ? { flex: 1, borderLeftWidth: StyleSheet.hairlineWidth, marginVertical: theme.space.s6 }
+        : { borderTopWidth: StyleSheet.hairlineWidth, marginHorizontal: theme.space.s6 }) };
+    // The rows keep their own places beside or under the other list.
+    const rows = props.beside ? { marginVertical: -theme.space.s6 } : { marginHorizontal: -theme.space.s6 };
     const ownRules = control.value === 'own_rules';
-    return <View style={[line, props.beside ? { flex: 1, borderLeftWidth: StyleSheet.hairlineWidth } : { borderTopWidth: StyleSheet.hairlineWidth }]}><PermissionModePicker<ApprovalInvolvementV1>
+    return <View style={line}><View style={rows}><PermissionModePicker<ApprovalInvolvementV1>
         title={t('leveledSettings.involvement.title')}
         testIDPrefix="approval-involvement-"
         options={APPROVAL_INVOLVEMENT_OPTIONS.map(({ value }) => ({
@@ -44,5 +49,5 @@ export function ApprovalInvolvementSection(props: Readonly<{
         disabled={Boolean(control.refusal)}
         onSelect={props.onSelect}
         styles={props.styles}
-    /></View>;
+    /></View></View>;
 }

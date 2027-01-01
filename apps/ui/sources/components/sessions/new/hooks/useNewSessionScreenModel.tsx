@@ -6294,6 +6294,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
     // What counts for this one start, beside every place that chose something. A host-bound start gets it from its host.
     const ownPresetId = preset && launchProfiles.some(row => row.id === preset.id) && !readBuiltInSessionPreset(preset.id) ? preset.id : null;
     const startScope = managedSessionDefaults.binding.kind === 'bound' ? managedSessionDefaults.binding.scope : null;
+    const { control: levelControl, resetLevel } = approvalInvolvement;
     const optionsChip = React.useMemo(() => {
         if (!targetServerId || !offersStartOptions) return null;
         const { context } = managedSessionDefaults.read;
@@ -6304,6 +6305,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
             start: {
                 settings: startSettings, onChange: setStartSettings, refused: refusedStartSetting, context, scope: startScope,
                 declared: declaredStartSettings,
+                involvement: levelControl ? { ...levelControl, onReset: resetLevel } : undefined,
                 setup: [{ source: 'preset', settings: preset?.settings }, { source: 'crew-row', settings: crewLeadSetup?.settings }],
                 names: {
                     projectName: launchProjectName,
@@ -6313,7 +6315,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
                 },
             },
         });
-    }, [cloudHomeSelected, crewLeadSetup, declaredStartSettings, offersStartOptions, refusedStartSetting, launchProjectName, managedProjectRead, managedSessionDefaults.read, openProfileEdit, ownPresetId, preset,
+    }, [cloudHomeSelected, crewLeadSetup, declaredStartSettings, offersStartOptions, refusedStartSetting, launchProjectName, levelControl, resetLevel, managedProjectRead, managedSessionDefaults.read, openProfileEdit, ownPresetId, preset,
         previewCrew?.name, setStartSettings, startScope, startSettings, targetServerId]);
     const hostActionChips = embeddedHost?.extraActionChips;
     const composerExtraActionChips = React.useMemo(

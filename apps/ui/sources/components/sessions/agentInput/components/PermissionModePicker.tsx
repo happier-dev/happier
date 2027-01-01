@@ -67,7 +67,7 @@ export function PermissionModePicker<T extends string = PermissionMode>(props: {
                     {props.notes.map((note) => <Text key={note} style={props.styles.overlayOptionDescription}>{note}</Text>)}
                 </View>
             ) : null}
-            {props.options.map((option) => {
+            <View accessibilityRole="radiogroup" accessibilityLabel={props.title}>{props.options.map((option) => {
                 const isSelected = props.selected === option.value;
                 return (
                     <HappierPressable
@@ -81,7 +81,7 @@ export function PermissionModePicker<T extends string = PermissionMode>(props: {
                         onPress={() => props.onSelect(option.value)}
                         style={({ pressed }) => [props.styles.overlayOptionRow, pressed ? props.styles.overlayOptionRowPressed : null]}
                     >
-                        <HappierRadioMark selected={isSelected} theme={presentationTheme} style={{ marginRight: theme.space.s12 }} />
+                        <HappierRadioMark selected={isSelected} theme={presentationTheme} style={{ marginRight: theme.space.s12, marginTop: theme.space.s2 }} />
                         <View style={{ flex: 1 }}>
                             <Text
                                 style={[
@@ -101,7 +101,7 @@ export function PermissionModePicker<T extends string = PermissionMode>(props: {
                         ) : null}
                     </HappierPressable>
                 );
-            })}
+            })}</View>
         </View>
     );
 }

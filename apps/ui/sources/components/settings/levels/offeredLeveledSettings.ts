@@ -115,12 +115,12 @@ export function offeredLeveledSetting<Id extends PresetLeveledSettingId>(id: Id)
 }
 
 /** All of them before a start: each one stands in one group, in the order it is read there. */
-export const LEVELED_SETTING_GROUPS: readonly Readonly<{ id: 'works' | 'hear' | 'fails'; settings: readonly OfferedLeveledSettingId[] }>[] = [
+export const LEVELED_SETTING_GROUPS: readonly Readonly<{ id: 'works' | 'hear' | 'fails'; settings: readonly PresetLeveledSettingId[] }>[] = [
     { id: 'works', settings: [...WORK_START_SETTING_IDS, 'coordinationWorkAtOnce', 'sessionMessageCollect'] },
-    { id: 'hear', settings: ['coordinationHelperQuietReport', 'coordinationAutonomousCheckIn'] },
+    { id: 'hear', settings: ['approvalInvolvement', 'coordinationHelperQuietReport', 'coordinationAutonomousCheckIn'] },
     { id: 'fails', settings: ['automaticFixRounds', 'usageLimitRecoveryPreference'] },
 ];
-/** What a Preset can carry. How much an agent asks has its own control in the composer, so the other places leave it out. */
+/** What a Preset can carry, and what one start can choose. Before a start and in a Session, how much an agent asks is decided with the composer's own control. */
 export type PresetLeveledSettingId = 'approvalInvolvement' | OfferedLeveledSettingId;
 export const PRESET_LEVELED_SETTINGS: { readonly [Id in PresetLeveledSettingId]: OfferedLeveledSetting<Id> } = {
     approvalInvolvement: {
@@ -130,6 +130,9 @@ export const PRESET_LEVELED_SETTINGS: { readonly [Id in PresetLeveledSettingId]:
     ...OFFERED_LEVELED_SETTINGS,
 };
 export const PRESET_LEVELED_SETTING_IDS: readonly PresetLeveledSettingId[] = [OFFERED_LEVELED_SETTING_IDS[0]!, 'approvalInvolvement', ...OFFERED_LEVELED_SETTING_IDS.slice(1)];
+/** Their order in the list of what somebody set for a start. */
+export const START_LEVELED_SETTING_IDS: readonly PresetLeveledSettingId[] = OFFERED_LEVELED_SETTING_IDS.flatMap(id =>
+    id === 'usageLimitRecoveryPreference' ? [id, 'approvalInvolvement' as const] : [id]);
 /** What "Add a setting" leaves out on a Bot. One that is stored there anyway keeps its row. */
 export const SETTINGS_NOT_ADDED_ON_BOT: readonly PresetLeveledSettingId[] = ['coordinationWorkAtOnce'];
 

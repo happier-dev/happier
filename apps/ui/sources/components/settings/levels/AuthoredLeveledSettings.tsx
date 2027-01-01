@@ -1,5 +1,6 @@
 import * as React from 'react';
 import type { ScrollView } from 'react-native';
+import type { ApprovalInvolvementV1 } from '@happier-dev/protocol/actions/approvalProfiles';
 import type { LeveledSettingChoicesV1 } from '@happier-dev/protocol/teams/leveledSettingsV1';
 
 import { isMobileLayoutWidth } from '@/components/sessions/layout/isMobileLayoutWidth';
@@ -21,6 +22,8 @@ export type LeveledSettingsOfBot = Readonly<
     Pick<Parameters<typeof authoredLeveledSettingState>[0], 'context' | 'names' | 'scope' | 'groupNames'> & {
         /** The last change, and the setting it was for. */
         write: AuthoredLeveledSettingWrite & Readonly<{ id: string | null }>; mark?: React.ReactNode;
+        /** How much the Bot asks. Its Session's record says it and its composer shows the same, so it isn't among the stored settings. */
+        involvement?: Readonly<{ value: ApprovalInvolvementV1; write: AuthoredLeveledSettingWrite; onChange: (level: ApprovalInvolvementV1) => void }>;
         /** A row was opened to choose in: what counts without a choice is needed from now on. */
         onAdd: () => void }>;
 
@@ -35,7 +38,8 @@ function AuthoredRow<Value extends LeveledSettingChoicesV1[string] | undefined>(
     const phone = isMobileLayoutWidth(useWindowWidth());
     const state = authoredLeveledSettingState({
         setting, source: bot ? 'bot' : 'preset', settings: props.settings, onChange: next => onChange(next, id),
-        ...(bot ? { context: bot.context, names: bot.names, scope: bot.scope, groupNames: bot.groupNames,
+        // A running Session keeps its level whatever the settings pages say, so nothing else stands beside it.
+        ...(bot?.involvement && id === 'approvalInvolvement' ? { names: bot.names, write: bot.involvement.write } : bot ? { context: bot.context, names: bot.names, scope: bot.scope, groupNames: bot.groupNames,
             write: bot.write.id === id ? bot.write : { ...bot.write, failure: null } } : {}),
     });
     // A Bot's rows stand in the narrow Info part: the title is enough there, and the cross ends its line.
@@ -59,13 +63,24 @@ export const AuthoredLeveledSettings = React.memo(function AuthoredLeveledSettin
     /** What the Agent it is for declares itself, and the choices stored here for something else. */
     declared?: Readonly<{ owners: readonly DeclaredSettingsOfOwner[]; leftovers: readonly LeveledSettingLeftover[] }>;
 }>) {
-    const { bot, declared, settings = {}, testID } = props;
+    const { bot, declared, testID } = props;
+    const level = bot?.involvement;
     const offers = props.others?.offers ?? NO_OFFERS;
     const [adding, setAdding] = React.useState(false);
-    const ids: readonly PresetLeveledSettingId[] = bot ? OFFERED_LEVELED_SETTING_IDS : PRESET_LEVELED_SETTING_IDS;
+    const ids: readonly PresetLeveledSettingId[] = bot && !level ? OFFERED_LEVELED_SETTING_IDS : PRESET_LEVELED_SETTING_IDS;
     // Rows somebody added here. Until an answer is chosen nothing is stored, so they are gone when the page opens again.
     const [added, setAdded] = React.useState<readonly string[]>([]);
     const takeOut = React.useCallback((id: string) => setAdded(current => current.filter(other => other !== id)), []);
+    // "Ask me for important things" is what Happier ships, so like every other setting it only stands here once added.
+    const settings = level && level.value !== 'imp' ? { ...props.settings, approvalInvolvement: level.value } : props.settings ?? {};
+    const change: Change = (next, id) => {
+        if (!level || id !== 'approvalInvolvement') {
+            const { approvalInvolvement: _level, ...stored } = next;
+            return props.onChange(level ? stored : next, id);
+        }
+        const chosen = next.approvalInvolvement as ApprovalInvolvementV1 | undefined ?? 'imp';
+        if (chosen !== level.value) level.onChange(chosen);
+    };
     const isSet = (id: string) => Object.hasOwn(settings, id);
     const stands = (id: string) => isSet(id) || added.includes(id);
     const owners = declared?.owners ?? [];
@@ -78,7 +93,7 @@ export const AuthoredLeveledSettings = React.memo(function AuthoredLeveledSettin
     const categoryTitles = owners.length > 0 ? Object.fromEntries(owners.map(({ owner }) => [owner.key, t(`leveledSettings.owner.${owner.kind}`, { name: owner.name })])) : undefined;
     const others = declared ? 0 : Object.keys(settings).length - rows.filter(isSet).length;
     const filled = rows.length + agentRows.length + others > 0;
-    const row = { settings, bot, onChange: props.onChange, onTakeOut: takeOut, popoverBoundaryRef: props.popoverBoundaryRef };
+    const row = { settings, bot, onChange: change, onTakeOut: takeOut, popoverBoundaryRef: props.popoverBoundaryRef };
     const group = <ItemGroup {...(props.others && !filled ? {} : { title: props.title, description: t(bot ? filled ? 'leveledSettings.bot.counts' : 'leveledSettings.bot.empty'
         : filled ? 'leveledSettings.authored.counts' : 'leveledSettings.authored.empty') })}>
         {rows.map(id => <AuthoredRow key={id} setting={offeredLeveledSetting(id)} testID={`${testID}-${id}`} {...row} />)}

@@ -1137,13 +1137,14 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
         // positioning is handled by `Popover`
     },
     overlaySection: {
-        paddingVertical: theme.space.s16,
+        paddingTop: theme.space.s16,
+        paddingBottom: theme.space.s10,
     },
     overlaySectionTitle: {
         ...Typography.variant('meta', 'semiBold'),
         color: theme.colors.text.secondary,
         paddingHorizontal: theme.space.s16,
-        paddingBottom: theme.space.s4,
+        paddingBottom: theme.space.s6,
     },
     overlayInlineRefreshButton: {
         minWidth: 30,
@@ -1393,7 +1394,7 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
     },
     overlayOptionRow: {
         flexDirection: 'row',
-        alignItems: 'center',
+        alignItems: 'flex-start',
         paddingHorizontal: theme.space.s16,
         paddingVertical: theme.space.s8,
     },
@@ -1401,9 +1402,8 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
         backgroundColor: theme.colors.surface.pressed,
     },
     overlayOptionLabel: {
-        fontSize: 14,
+        ...Typography.variant('label', 'medium'),
         color: theme.colors.text.primary,
-        ...Typography.default(),
     },
     overlayOptionLabelSelected: {
         color: theme.colors.radio.active,
@@ -1412,7 +1412,7 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
         color: theme.colors.text.primary,
     },
     overlayOptionDescription: {
-        ...Typography.variant('micro'),
+        ...Typography.variant('meta'),
         color: theme.colors.text.secondary,
     },
     overlayEmptyText: {
