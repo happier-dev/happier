@@ -235,6 +235,9 @@ import { createConnectedAccountAttemptTransactionApi } from '@/api/client/connec
 import { buildConfiguredAcpAgentSelectionV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { MCP_OAUTH_CALLBACK_URL_V1, MCP_SIGN_IN_CONNECTED_SERVICE_REF_V1 } from '@happier-dev/protocol/mcp/oauth/mcpOAuthClientIdentityV1';
 import { MCP_SIGN_IN_CONNECTED_ACCOUNT_DESCRIPTOR } from '@/mcp/oauth/mcpSignInRuntime';
+import { mcpPluginServerProjectionKeyV1 } from '@happier-dev/protocol/mcp/servers/pluginItemsV1';
+import { mcpPluginItemIdV1 } from '@happier-dev/protocol/mcp/servers/settingsV1';
+import { computeGitBlobShaV1, computeGitTreeShaV1 } from '@happier-dev/protocol/registries/registryGitTreeV1';
 import { MCP_SERVER_CATALOG_ROWS_ROUTE_V1, sealMcpServerCatalogContentV1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
 import { BUILT_IN_REGISTRY_SOURCES_V1 } from '@happier-dev/protocol/registries';
 import { ACP_REGISTRY_V1_FIXTURE } from '../../../../../packages/protocol/src/registries/formats/fixtures/acpRegistryV1Fixture';
@@ -4432,10 +4435,10 @@ async function openAgentActions(actions: readonly ActionId[], { allowed = true, 
 
 const mcpCatalogRow = ({ home }: Home, token: string, change?: object) => axios.request({ url: `${home.baseUrl}${MCP_SERVER_CATALOG_ROWS_ROUTE_V1}`,
   ...(change ? { method: 'POST', data: change } : {}), headers: { Authorization: `Bearer ${token}`, ...buildCurrentAccountStoredContentCompatibilityHttpHeaders() } });
-const saveMcpServer = async (fixture: Home, token: string) => expect((await mcpCatalogRow(fixture, token, {
+const saveMcpServer = async (fixture: Home, token: string, remote: object = {}) => expect((await mcpCatalogRow(fixture, token, {
   expectedRevision: 'absent', sourceSettingsVersion: 1, referencedSavedSecretIds: [], savedSecretRevisions: [],
   content: sealMcpServerCatalogContentV1({ mode: 'plain', material: null, writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }),
-    catalog: { v: 1, servers: [{ id: 'linear', name: 'linear', transport: 'http', remote: { url: 'https://example.test/mcp', headers: {} },
+    catalog: { v: 1, servers: [{ id: 'linear', name: 'linear', transport: 'http', remote: { url: 'https://example.test/mcp', headers: {}, ...remote },
       env: {}, createdAt: 1, updatedAt: 1 }], bindings: [] } }),
 })).data).toMatchObject({ status: 'updated' });
 const newSkill = { source: { kind: 'upload', files: [{ path: 'SKILL.md', contentKind: 'utf8',
@@ -4447,14 +4450,8 @@ const storedSession = async (id: string) => {
   return JSON.stringify([metadata, ownerMetadata]);
 };
 
-it("changes and signs in to a saved MCP server from the person's own Agent", async () => {
-  const { fixture, home, session, answer, arrived } = await openAgentActions(['mcp.servers.tools.set', 'mcp.servers.signIn.start']);
-  await saveMcpServer(fixture, fixture.ownerCredentials.token);
-  const changed = await session.run('mcp.servers.tools.set', { serverId: 'linear', tools: { write: 'allow' } });
-  expect({ changed, refused: fixture.refused }).toMatchObject({ changed: { ok: true, result: { revision: 1 } } });
-  expect((await mcpCatalogRow(fixture, fixture.ownerCredentials.token)).data)
-    .toMatchObject({ content: { v: { servers: [{ id: 'linear', tools: { overrides: { write: 'allow' } } }] } } });
-
+type AgentActions = Awaited<ReturnType<typeof openAgentActions>>;
+function answerMcpSignIn({ fixture, home, answer }: Pick<AgentActions, 'fixture' | 'home' | 'answer'>) {
   // The sign-in runs on this computer. Its OAuth server is the absent network; Home keeps the real attempt.
   const attemptId = randomUUID();
   const service = MCP_SIGN_IN_CONNECTED_SERVICE_REF_V1;
@@ -4483,9 +4480,21 @@ it("changes and signs in to a saved MCP server from the person's own Agent", asy
   });
   answer(CONNECTED_ACCOUNT_AUTHENTICATION_READ_RPC_METHOD, () => ({ status: 'awaitingOAuth', attemptId, authorizationUrl,
     callbackUrl: MCP_OAUTH_CALLBACK_URL_V1, expiresAtMs: Date.now() + 60_000 }));
+  return { result: { attemptId, authorizationUrl, machineId: home.machineId }, values: () => values };
+}
+
+it("changes and signs in to a saved MCP server from the person's own Agent", async () => {
+  const { fixture, home, session, answer, arrived } = await openAgentActions(['mcp.servers.tools.set', 'mcp.servers.signIn.start']);
+  await saveMcpServer(fixture, fixture.ownerCredentials.token);
+  const changed = await session.run('mcp.servers.tools.set', { serverId: 'linear', tools: { write: 'allow' } });
+  expect({ changed, refused: fixture.refused }).toMatchObject({ changed: { ok: true, result: { revision: 1 } } });
+  expect((await mcpCatalogRow(fixture, fixture.ownerCredentials.token)).data)
+    .toMatchObject({ content: { v: { servers: [{ id: 'linear', tools: { overrides: { write: 'allow' } } }] } } });
+
+  const signedIn = answerMcpSignIn({ fixture, home, answer });
   const signIn = await session.run('mcp.servers.signIn.start', { serverId: 'linear' });
-  expect({ signIn, refused: fixture.refused }).toMatchObject({ signIn: { ok: true, result: { attemptId, authorizationUrl, machineId: home.machineId } } });
-  expect(values).toMatchObject({ serverId: 'linear', resource: 'https://example.test/mcp' });
+  expect({ signIn, refused: fixture.refused }).toMatchObject({ signIn: { ok: true, result: signedIn.result } });
+  expect(signedIn.values()).toMatchObject({ serverId: 'linear', resource: 'https://example.test/mcp' });
   expect(new Set(arrived.map(call => call.machineId))).toEqual(new Set([home.machineId]));
 }, 180_000);
 
@@ -4648,4 +4657,121 @@ it("gives a guest's Agent on another person's computer none of these second step
     { ok: false, errorCode: 'action_forbidden', details: { incomplete: [{ step: 'session_include' }] } },
     { ok: false, errorCode: 'agent_install_partial', details: { jobs: [], failures: [{ machineId: home.machineId }] } },
   ]);
+}, 180_000);
+
+it("signs in to a plugin's MCP server", async () => {
+  const { fixture, home, session, answer } = await openAgentActions(['mcp.servers.signIn.start']);
+  const server = { pluginId: 'acme.tools', localId: 'remote' };
+  const serverId = mcpPluginItemIdV1(server);
+  answer(RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE, () => ({ protocolVersion: 1, projection: { v: 2, generation: 1,
+    agentsById: {}, familiesById: { mcp: { family: 'mcp', entriesById: { [mcpPluginServerProjectionKeyV1(server)]: { id: server.localId, ...server,
+      contributionKind: 'server', title: 'Remote tools', kind: 'static', transport: { kind: 'http', url: 'https://plugin.example.test/mcp', auth: { kind: 'oauth' } } } } } } } }));
+  const signedIn = answerMcpSignIn({ fixture, home, answer });
+  const signIn = await session.run('mcp.servers.signIn.start', { serverId });
+  expect({ signIn, refused: fixture.refused }).toMatchObject({ signIn: { ok: true, result: signedIn.result } });
+  expect(signedIn.values()).toMatchObject({ serverId, resource: 'https://plugin.example.test/mcp' });
+}, 180_000);
+
+const firstServer = { expectedRevision: 'absent', entry: { id: 'linear', name: 'linear', transport: 'http',
+  remote: { url: 'https://example.test/mcp', headers: {} }, env: {}, createdAt: 1, updatedAt: 1 } };
+
+it("adds the person's very first MCP server", async () => {
+  const { fixture, home, session } = await openAgentActions(['mcp.servers.create']);
+  // Their Settings changed since this computer last saw them.
+  await db.account.update({ where: { id: home.accountId }, data: { settingsVersion: { increment: 1 } } });
+  const created = await session.run('mcp.servers.create', firstServer);
+  expect({ created, refused: fixture.refused }).toMatchObject({ created: { ok: true } });
+  expect(fixture.refused.filter(line => line.includes('/v2/account/settings') || line.includes(MCP_SERVER_CATALOG_ROWS_ROUTE_V1))).toEqual([]);
+  expect((await mcpCatalogRow(fixture, fixture.ownerCredentials.token)).data).toMatchObject({ status: 'present', content: { v: { servers: [{ id: 'linear' }] } } });
+}, 180_000);
+
+/** The computer holds the sign-in of the saved server and can remove it. */
+function answerMcpSignOut(answer: AgentActions['answer'], revoked: unknown = undefined) {
+  const service = MCP_SIGN_IN_CONNECTED_SERVICE_REF_V1;
+  const account = { service, accountId: 'linear' };
+  answer(CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD, request => {
+    const { command } = ConnectedAccountControlCommandRequestSchema.parse(request);
+    return command.operation === 'describeService' ? { status: 'described', service, descriptor: MCP_SIGN_IN_CONNECTED_ACCOUNT_DESCRIPTOR,
+      occurrenceId: 'this computer', sourceCustody: { kind: 'host' }, operationTransport: { kind: 'v4' },
+      accounts: [{ ref: account, status: 'connected', authenticationModeId: 'oauth', configurationReady: true, configurationRevision: 'configuration-1',
+        revisionSemantics: 'revisioned', credentialRevision: 'csr_aaaaaaaaaaaaaaaaaaaaaa', scopes: ['read'] }] }
+      : revoked ?? { status: 'revoked', account, remoteStatus: 'remoteRevoked' };
+  });
+  return { account, credentialRevision: 'csr_aaaaaaaaaaaaaaaaaaaaaa' };
+}
+const signOuts = (arrived: AgentActions['arrived']) => arrived.map(call => ConnectedAccountControlCommandRequestSchema.safeParse(call.request))
+  .flatMap(request => request.success && request.data.command.operation === 'revokeAccount' ? [request.data.command] : []);
+
+it('removes an MCP server together with its sign-in', async () => {
+  const { fixture, session, answer, arrived } = await openAgentActions(['mcp.servers.delete']);
+  await saveMcpServer(fixture, fixture.ownerCredentials.token, { auth: { kind: 'oauth' } });
+  const { account, credentialRevision } = answerMcpSignOut(answer);
+  const deleted = await session.run('mcp.servers.delete', { expectedRevision: 0, serverId: 'linear', removeBindings: true });
+  expect({ deleted, refused: fixture.refused }, JSON.stringify({ deleted, refused: fixture.refused })).toMatchObject({ deleted: { ok: true, result: { signOut: { status: 'revoked', remoteStatus: 'remoteRevoked' } } } });
+  expect(signOuts(arrived)).toMatchObject([{ account, expectedCredentialRevision: credentialRevision, cleanupGroupReferences: true }]);
+  expect((await mcpCatalogRow(fixture, fixture.ownerCredentials.token)).data).toMatchObject({ content: { v: { servers: [] } } });
+}, 180_000);
+
+it("keeps an MCP server whose sign-in couldn't be removed", async () => {
+  const { fixture, session, answer } = await openAgentActions(['mcp.servers.delete']);
+  await saveMcpServer(fixture, fixture.ownerCredentials.token, { auth: { kind: 'oauth' } });
+  answerMcpSignOut(answer, { status: 'conflict', code: 'connect_credential_mutation_superseded' });
+  expect(await session.run('mcp.servers.delete', { expectedRevision: 0, serverId: 'linear', removeBindings: true }))
+    .toMatchObject({ ok: false, errorCode: 'connect_credential_mutation_superseded' });
+  expect((await mcpCatalogRow(fixture, fixture.ownerCredentials.token)).data).toMatchObject({ content: { v: { servers: [{ id: 'linear' }] } } });
+}, 180_000);
+
+/** One skill in the public Registry; only its network is absent. */
+function answerSkillRegistry() {
+  const commit = '1'.repeat(40);
+  const bytes = Buffer.from('---\nname: release-notes\ndescription: Write notes\n---\nWrite them.');
+  const sha = computeGitTreeShaV1([{ path: 'SKILL.md', unixMode: 0o644, bytes }]);
+  const api = 'https://api.github.com/repos/acme/skills';
+  const answers: Readonly<Record<string, () => Response>> = {
+    [`${api}/commits/HEAD`]: () => Response.json({ sha: commit }),
+    [`${api}/commits/${commit}`]: () => Response.json({ sha: commit }),
+    [`${api}/git/trees/${commit}?recursive=1`]: () => Response.json({ sha: 'root', tree: [{ path: 'release-notes', mode: '040000', type: 'tree', sha },
+      { path: 'release-notes/SKILL.md', mode: '100644', type: 'blob', sha: computeGitBlobShaV1(bytes), size: bytes.length }] }),
+    [`https://raw.githubusercontent.com/acme/skills/${commit}/release-notes/SKILL.md`]: () => new Response(bytes),
+  };
+  const network = globalThis.fetch;
+  const upstream = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) =>
+    answers[input instanceof Request ? input.url : String(input)]?.() ?? network(input, init));
+  onTestFinished(() => upstream.mockRestore());
+  return { sourceId: 'builtin:skills-sh', itemId: 'acme/skills/release-notes' };
+}
+
+it('turns a skill from the Registry on in the Session whose Agent installed it', async () => {
+  const { fixture, home, session } = await openAgentActions(['prompt_registry.install']);
+  await updateMachineRegistration(current => ({ ...current, machineId: home.machineId }));
+  const result = await session.run('prompt_registry.install', { machineId: home.machineId, ...answerSkillRegistry() });
+  expect({ result, refused: fixture.refused }, JSON.stringify({ result, refused: fixture.refused })).toMatchObject({ result: { ok: true, result: { artifactId: expect.any(String) } } });
+  const { artifactId } = z.object({ result: z.object({ artifactId: z.string() }) }).parse(result).result;
+  expect(await storedSession(session.sessionId)).toContain(artifactId);
+}, 180_000);
+
+it('asks before a first server, a removal or a Registry skill, and does nothing yet', async () => {
+  const { fixture, home, session, answer, arrived } = await openAgentActions(['mcp.servers.create', 'mcp.servers.delete', 'prompt_registry.install'], { allowed: false });
+  await updateMachineRegistration(current => ({ ...current, machineId: home.machineId }));
+  answerMcpSignOut(answer);
+  const first = await session.run('mcp.servers.create', firstServer);
+  expect((await mcpCatalogRow(fixture, fixture.ownerCredentials.token)).data).toMatchObject({ status: 'absent' });
+  await saveMcpServer(fixture, fixture.ownerCredentials.token, { auth: { kind: 'oauth' } });
+  const asked = [first, await session.run('mcp.servers.delete', { expectedRevision: 0, serverId: 'linear', removeBindings: true }),
+    await session.run('prompt_registry.install', { machineId: home.machineId, ...answerSkillRegistry() })];
+  expect(asked, JSON.stringify(asked)).toMatchObject(asked.map(() => ({ ok: true, result: { kind: 'approval_request_created' } })));
+  expect(signOuts(arrived)).toEqual([]);
+  expect((await mcpCatalogRow(fixture, fixture.ownerCredentials.token)).data).toMatchObject({ content: { v: { servers: [{ id: 'linear' }] } } });
+}, 180_000);
+
+it("gives a guest's Agent on another person's computer no first server, removal or Registry skill", async () => {
+  const { fixture, home, guest, session } = await openAgentActions(['mcp.servers.create', 'mcp.servers.delete', 'prompt_registry.install'], { asker: 'guest' });
+  await updateMachineRegistration(current => ({ ...current, machineId: home.machineId }));
+  const first = await session.run('mcp.servers.create', firstServer);
+  expect((await mcpCatalogRow(fixture, guest!.credentials.token)).data).toMatchObject({ status: 'absent' });
+  await saveMcpServer(fixture, guest!.credentials.token, { auth: { kind: 'oauth' } });
+  const results = [first, await session.run('mcp.servers.delete', { expectedRevision: 0, serverId: 'linear', removeBindings: true }),
+    await session.run('prompt_registry.install', { machineId: home.machineId, ...answerSkillRegistry() })];
+  expect(results, JSON.stringify(results)).toMatchObject(results.map(() => ({ ok: false })));
+  expect((await mcpCatalogRow(fixture, guest!.credentials.token)).data).toMatchObject({ content: { v: { servers: [{ id: 'linear' }] } } });
 }, 180_000);

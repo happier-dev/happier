@@ -155,10 +155,13 @@ export function isPresentPersonResumeRoot(binding: ExternalActionExecutionAuthor
     && readExternalActionBindingAuthority(binding) === 'present_user' && context?.authority === 'present_user';
 }
 
-/** The inner steps of an admitted sign-in to one of the person's MCP servers; each handler checks what its step carries. */
-const MCP_SERVER_SIGN_IN_PHASE_METHODS: readonly string[] = [RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE,
-  CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD, CONNECTED_ACCOUNT_AUTHENTICATION_COMMAND_RPC_METHOD,
-  CONNECTED_ACCOUNT_AUTHENTICATION_READ_RPC_METHOD];
+/** The inner steps of an admitted sign-in to one of the person's MCP servers, or of the sign-out before it is removed; each handler checks what its step carries. */
+const MCP_SERVER_SIGN_IN_PHASE_METHODS: Readonly<Partial<Record<string, readonly string[]>>> = {
+  'mcp.servers.signIn.start': [RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE,
+    CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD, CONNECTED_ACCOUNT_AUTHENTICATION_COMMAND_RPC_METHOD,
+    CONNECTED_ACCOUNT_AUTHENTICATION_READ_RPC_METHOD],
+  'mcp.servers.delete': [CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD],
+};
 
 function isConnectedAccountControlPhase(actionId: string, input: Parameters<CliMachineActionCall>[0]): boolean {
   if (input.method !== CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD) return false;
@@ -494,8 +497,7 @@ export function createCliMachineActionTransport(
       && admittedOwnMachineRoot.actionId === input.effectActionId
       && isConnectedAccountControlPhase(admittedOwnMachineRoot.actionId, input);
     const admittedMcpServerSignIn = admittedOwnMachineRoot !== undefined
-      && admittedOwnMachineRoot.actionId === 'mcp.servers.signIn.start'
-      && MCP_SERVER_SIGN_IN_PHASE_METHODS.includes(input.method);
+      && MCP_SERVER_SIGN_IN_PHASE_METHODS[admittedOwnMachineRoot.actionId]?.includes(input.method) === true;
     const signedRollbackWake = externalRequest && input.effectActionId === SESSION_ROLLBACK_ACTION_ID_V1;
     const rollbackSessionId = managedBinding?.target.kind === 'session' ? managedBinding.target.sessionId : undefined;
     // Both resume phases run on the Machine that already admitted this Session

@@ -62,7 +62,9 @@ export function createCliPromptsActionDeps(
 ): Pick<ActionExecutorDeps, 'registryActionExecute' | 'promptDocGet' | 'promptDocCreate' | 'promptDocFavoriteSet' | 'promptsLibraryList' | 'promptInvocationsList' | 'promptInvocationResolve' | 'promptDocUpdate' | 'skillsRead' | 'skillActionExecute' | 'skillMachineActionExecute' | 'promptBundleUpdate' | 'promptRegistryInstall'> {
   const promptStoreForContext = (context: ActionExecutorContext | undefined, effectActionId: string) =>
     promptLibraryStoreForContext(context, effectActionId) ?? notSupported();
-  const executeSkillAction = async ({ actionId, input, context }: Parameters<NonNullable<ActionExecutorDeps['skillActionExecute']>>[0]) => {
+  /** `effectActionId` is the admitted Action, when another one than the skill step it runs. */
+  const executeSkillAction = async ({ actionId, input, context }: Parameters<NonNullable<ActionExecutorDeps['skillActionExecute']>>[0],
+    effectActionId: ActionId = actionId) => {
       if (!approvalsStore || !params.credentials) return notSupported();
       const readFoundSkillBundle: NonNullable<Parameters<typeof createSkillActionExecuteV1>[0]['readFoundSkillBundle']> = async (machineId, path, signal) => {
         const [{ isServerProfileHomeIdentity }, { createFoundSkillBundleReader }] = await Promise.all([import("@/server/serverProfiles"), import("@/cli/actions/foundSkillBundleReader")]);
@@ -70,7 +72,7 @@ export function createCliPromptsActionDeps(
         const localMachine = localHome ? await readCurrentMachineControlIdentity() : null;
         return createFoundSkillBundleReader({ machineId: localMachine?.machineId ?? null,
           machineRPC: (targetMachineId, method, request, transferSignal) => callMachineAction({ machineId: targetMachineId, method, request,
-            context, authority: context.authority, effectActionId: actionId, exactMachine: true,
+            context, authority: context.authority, effectActionId, exactMachine: true,
             ...(context.serverId ? { serverId: context.serverId } : {}),
             ...(context.rpcSessionAuthorization ? { authorization: context.rpcSessionAuthorization } : {}),
             ...(transferSignal ? { signal: transferSignal } : {}),
@@ -80,7 +82,7 @@ export function createCliPromptsActionDeps(
       const { createCliRegistryHostV1 } = await import("@/registries/createCliRegistryHost");
       const registry = createCliRegistryHostV1({ credentials: params.credentials, port: approvalsStore.promptLibraryStore.organization, signal: context.signal,
         operationContext: params.savedSecretOperationContext });
-      const execute = createSkillActionExecuteV1({ store: promptStoreForContext(context, actionId), skillRules: approvalsStore.skillRules, randomId: randomUUID, readFoundSkillBundle, readPluginSkills: approvalsStore.readPluginSkills,
+      const execute = createSkillActionExecuteV1({ store: promptStoreForContext(context, effectActionId), skillRules: approvalsStore.skillRules, randomId: randomUUID, readFoundSkillBundle, readPluginSkills: approvalsStore.readPluginSkills,
         savedBy: artifactSavedByFromActionContextV1(context),
         readRegistryItem: registry.readRegistryItem, readRegistrySource: registry.readRegistrySource,
         fetchRegistrySkillFiles: registry.filesForPointer, readLinkSkills: registry.readLinkSkills, fetchLinkSkillFiles: registry.fetchLinkSkillFiles,
@@ -88,8 +90,8 @@ export function createCliPromptsActionDeps(
           const port = createCliSessionCapabilitiesActionDeps({ credentials: params.credentials!,
             serverId: params.serverId ?? configuration.activeServerId, serverHttpBaseUrl: params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl(),
             operationContext: params.savedSecretOperationContext,
-            skillRulesForContext: caller => skillRulesForContext(caller, actionId) ?? notSupported(), callMachineAction,
-            resolveAuthorizationHeaders: (_selectionActionId, caller, request) => resolveServerRequestHeaders(caller, actionId, request),
+            skillRulesForContext: caller => skillRulesForContext(caller, effectActionId) ?? notSupported(), callMachineAction,
+            resolveAuthorizationHeaders: (_selectionActionId, caller, request) => resolveServerRequestHeaders(caller, effectActionId, request),
           }).sessionCapabilities!;
           return setSessionCapabilityV1({ port, request: { sessionId, kind: 'skill', id: skillId, state: 'on' },
             context: { ...context, ...(signal ? { signal } : {}) } });
@@ -276,7 +278,7 @@ export function createCliPromptsActionDeps(
           return REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.items.read'].parse(await registry.execute('registries.items.read',
             { kind: 'skill', sourceId, itemId: normalizedItemId })).item;
         },
-        installLibrary: input => executeSkillAction({ actionId: 'skills.install', input, context }),
+        installLibrary: input => executeSkillAction({ actionId: 'skills.install', input, context }, 'prompt_registry.install'),
         request, signal,
       });
     },

@@ -104,6 +104,21 @@ describe("the second step of an Agent's admitted Action", () => {
         expect(await guest.http('POST', MCP_SERVER_CATALOG_ROWS_ROUTE_V1, change)).toBe(false);
     });
 
+    it("starts the person's first MCP catalog, and only for an MCP change", async () => {
+        const f = await openCase();
+        const first = { ...change, expectedRevision: 'absent', sourceSettingsVersion: 0 };
+        const write = async (actionId: ActionId, body: object = first, signer = f.computer) =>
+            await (await f.admit(actionId, {})).http('POST', MCP_SERVER_CATALOG_ROWS_ROUTE_V1, body, signer);
+        expect({ create: await write('mcp.servers.create'), rules: await write('mcp.rules.set'),
+            unnamedSettings: await write('mcp.servers.create', { ...change, expectedRevision: 'absent' }),
+            settings: await (await f.admit('mcp.servers.create', {})).http('GET', '/v2/account/settings'),
+            use: await write('session.capabilities.set'), skill: await write('prompt_registry.install'), read: await write('mcp.servers.list'),
+            otherComputer: await write('mcp.servers.create', first, await createComputer(f.guest.id)),
+        }).toEqual({ create: true, rules: true, unnamedSettings: false, settings: false, use: false, skill: false, read: false, otherComputer: false });
+        const guest = await (await openCase('guest')).admit('mcp.servers.create', {});
+        expect(await guest.http('POST', MCP_SERVER_CATALOG_ROWS_ROUTE_V1, first)).toBe(false);
+    });
+
     it('changes what the Session that asked uses, and no other Session', async () => {
         const f = await openCase();
         const other = await createSession(f.owner.id, f.computer.id);
@@ -111,7 +126,7 @@ describe("the second step of an Agent's admitted Action", () => {
             expectedOwnerMetadata: { t: 'plain', v: { v: 1 } }, ownerMetadata: { t: 'plain', v: { v: 1 } },
             sharedMetadata: { ciphertext: '{}', expectedVersion: 0 }, agentState: { ciphertext: null, expectedVersion: 0 } };
         const stranger = await createSession(f.guest.id, f.computer.id);
-        for (const actionId of ['skills.install', 'skills.found.adopt', 'session.capabilities.set'] as const) {
+        for (const actionId of ['skills.install', 'skills.found.adopt', 'prompt_registry.install', 'session.capabilities.set'] as const) {
             const change = await f.admit(actionId, {});
             const write = (sessionId: string, signer = f.computer) => change.http('PATCH', `/v2/sessions/${sessionId}`, patch, signer);
             expect({ actionId, own: await write(f.sessionId), other: await write(other), stranger: await write(stranger),

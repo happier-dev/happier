@@ -7235,14 +7235,15 @@ function isSessionMcpCatalogChangeHttpPurpose(verified: VerifiedSignedChildReque
     if (!root.success || getActionSpec(root.data).sideEffectClass === 'read') return false;
     if (root.data === SESSION_CAPABILITIES_SET_ACTION_ID_V1 && proof.method.toUpperCase() !== 'GET') return false;
     return (isMcpServerActionIdV1(root.data) || root.data === MCP_RULES_SET_ACTION_ID_V1
-        || root.data === SESSION_CAPABILITIES_SET_ACTION_ID_V1) && isMcpCatalogRowHttpOperation(proof);
+        || root.data === SESSION_CAPABILITIES_SET_ACTION_ID_V1) && isMcpCatalogRowHttpOperation(proof, true);
 }
 
-function isMcpCatalogRowHttpOperation(proof: ExternalActionExecutionRequestProof): boolean {
+/** Usage Coach only changes a catalog that exists. An admitted MCP change may also save the person's first one. */
+function isMcpCatalogRowHttpOperation(proof: ExternalActionExecutionRequestProof, mayStartCatalog = false): boolean {
     if (proof.method.toUpperCase() === 'GET') return proof.body === undefined
         && (proof.routeInput === undefined || sameManagedInput(proof.routeInput, {}));
     const mutation = proof.method.toUpperCase() === 'POST' ? McpServerCatalogRowMutationV1Schema.safeParse(proof.body) : null;
-    return mutation?.success === true && typeof mutation.data.expectedRevision === 'number' && mutation.data.content !== null
+    return mutation?.success === true && (mayStartCatalog || typeof mutation.data.expectedRevision === 'number') && mutation.data.content !== null
         && (proof.routeInput === undefined || sameManagedInput(proof.routeInput, mutation.data));
 }
 
