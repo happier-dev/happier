@@ -143,8 +143,14 @@ test('Bot template entry doors use the shared agent-visible Action opener', () =
     || path === 'apps/ui/sources/components/sessions/access/sessionShareSheetAdapter.tsx'
     || path === 'apps/ui/sources/components/sessions/access/SessionAccessEditor.tsx';
   assert.deepEqual(report().findings.filter(site => owns(site.filePath)), []);
-  for (const actionId of ['roles.get', BOT_TEMPLATE_DRAFT_ACTION_ID_V1, BOT_TEMPLATE_OPEN_ACTION_ID_V1]) {
-    assert.ok(report().actions.some(site => site.filePath.endsWith('/openBotTemplate.ts') && site.actionId === actionId), actionId);
+  const templateActions = [
+    { actionId: 'roles.get', file: 'botTemplateDraftActions.ts' },
+    { actionId: BOT_TEMPLATE_DRAFT_ACTION_ID_V1, file: 'botTemplateDraftActions.ts' },
+    { actionId: BOT_TEMPLATE_OPEN_ACTION_ID_V1, file: 'openBotTemplate.ts' },
+  ] as const;
+  for (const { actionId, file } of templateActions) {
+    assert.ok(report().actions.some(site => owns(site.filePath) && site.filePath.endsWith('/' + file)
+      && site.actionId === actionId), actionId);
     for (const surface of ['agent', 'mcp'] as const) {
       assert.ok(listActionSpecsForCatalogSurface({ surface }).some(spec => spec.id === actionId));
     }
