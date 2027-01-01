@@ -187,12 +187,16 @@ const chatReply = (text?: string) => [chat(text ? { content: text } : {}, 'stop'
 
 async function withScriptedLocalVoice(
     protocol: 'openai-chat' | 'openai-responses' | 'anthropic',
-    responses: ReadonlyArray<ReadonlyArray<object | '[DONE]'> | (() => Promise<ReadonlyArray<object | '[DONE]'>>)>,
+    responses: ReadonlyArray<ReadonlyArray<object | '[DONE]'> | ((write: (frame: object) => void) => Promise<ReadonlyArray<object | '[DONE]'>>)>,
     test: (voice: {
         start: (userText: string) => ReturnType<VoiceAgentManager['startTurnStream']>;
+        readPage: (streamId: string) => ReturnType<VoiceAgentManager['readTurnStream']>;
         read: (streamId: string) => Promise<Awaited<ReturnType<VoiceAgentManager['readTurnStream']>>['events']>;
         cancel: (streamId: string) => ReturnType<VoiceAgentManager['cancelTurnStream']>;
-        requests: Array<{ messages: Array<{ role: string; content: string; tool_call_id?: string }> }>;
+        requests: Array<{
+            messages: Array<{ role: string; content: string; tool_call_id?: string }>;
+            input?: unknown[];
+        }>;
     }) => Promise<void>,
 ) {
     const requests: Parameters<typeof test>[0]['requests'] = [];
@@ -206,7 +210,7 @@ async function withScriptedLocalVoice(
             return;
         }
         res.writeHead(200, { 'content-type': 'text/event-stream' });
-        res.end((typeof script === 'function' ? await script() : script).map(sse).join(''));
+        res.end((typeof script === 'function' ? await script(frame => { res.write(sse(frame)); }) : script).map(sse).join(''));
     }, async endpointUrl => {
         const direct = bindDirectVoiceTurn(tools => bindBackgroundTaskStreamingGeneration({
             route: readProviderBrokerGenerationRouteV1(protocol)!,
@@ -229,6 +233,7 @@ async function withScriptedLocalVoice(
             });
             await test({
                 start: userText => manager.startTurnStream({ voiceAgentId, userText }),
+                readPage: streamId => manager.readTurnStream({ voiceAgentId, streamId, cursor: 0, waitForEvents: true }),
                 async read(streamId) {
                     const events = [];
                     let cursor = 0;
@@ -257,33 +262,162 @@ function voiceOutputs(events: Awaited<ReturnType<ScriptedVoice['read']>>) {
 describe('Local Voice Action speech and conversation history', () => {
     const claim = 'Sent. Thanks.';
     const responsesCall = { ...call, name: VOICE_ACTION_FUNCTION_NAME, arguments: JSON.stringify(sentAction) };
+    const heard = 'I can help.';
+    const reasoning = { type: 'reasoning', id: 'reasoning-1', summary: [], encrypted_content: 'encrypted' };
+    const thinking = { type: 'thinking', thinking: 'Internal planning.', signature: 'signed' };
+    const anthropicCall = { type: 'tool_use', id: 'send', name: VOICE_ACTION_FUNCTION_NAME, input: sentAction };
+    const refused = { ok: false, errorCode: 'permission_denied' };
     it.each([
         ['openai-chat', [
-            chat({ content: 'I can help.' }),
+            chat({ content: heard + ' ' }),
             ...chatAction('send', sentAction, claim),
+        ], chatReply('The send request was refused.'), [
+            { role: 'assistant', content: heard, tool_calls: [{ id: 'send', type: 'function',
+                function: { name: VOICE_ACTION_FUNCTION_NAME, arguments: JSON.stringify(sentAction) } }] },
+            { role: 'tool', tool_call_id: 'send', content: JSON.stringify(refused) },
         ]],
         ['openai-responses', [
-            { type: 'response.output_text.delta', delta: 'I can help.' },
+            { type: 'response.output_text.delta', delta: heard + ' ' },
             { type: 'response.output_item.added', item: { ...responsesCall, arguments: '' } },
             { type: 'response.output_text.delta', delta: claim },
-            { type: 'response.completed', response: { output: [responsesCall,
-                { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: claim }] }] } },
+            { type: 'response.completed', response: { output: [reasoning,
+                { type: 'message', role: 'assistant', phase: 'commentary',
+                    content: [{ type: 'output_text', text: heard + ' ' }] },
+                responsesCall, { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: claim }] }] } },
+        ], fixtures[1].reply, [
+            reasoning,
+            { role: 'assistant', content: heard, phase: 'commentary' },
+            responsesCall,
+            { type: 'function_call_output', call_id: responsesCall.call_id, output: JSON.stringify(refused) },
         ]],
         ['anthropic', [
-            claudeStart(0, { type: 'text', text: 'I can help.' }), { type: 'content_block_stop', index: 0 },
-            claudeStart(1, { type: 'tool_use', id: 'send', name: VOICE_ACTION_FUNCTION_NAME, input: sentAction }),
-            { type: 'content_block_stop', index: 1 },
-            claudeStart(2, { type: 'text', text: '' }), claudeDelta(2, { type: 'text_delta', text: claim }),
-            { type: 'content_block_stop', index: 2 },
+            claudeStart(0, thinking), { type: 'content_block_stop', index: 0 },
+            claudeStart(1, { type: 'text', text: heard + ' ' }), { type: 'content_block_stop', index: 1 },
+            claudeStart(2, anthropicCall), { type: 'content_block_stop', index: 2 },
+            claudeStart(3, { type: 'text', text: '' }), claudeDelta(3, { type: 'text_delta', text: claim }),
+            { type: 'content_block_stop', index: 3 },
             { type: 'message_delta', delta: { stop_reason: 'tool_use' } }, { type: 'message_stop' },
+        ], fixtures[2].reply, [
+            { role: 'assistant', content: [thinking, { type: 'text', text: heard }, anthropicCall] },
+            { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'send', content: JSON.stringify(refused) }] },
         ]],
-    ] as const)('offers a tool without speaking its unverified result (%s)', async (protocol, frames) => {
-        await withScriptedLocalVoice(protocol, [frames], async voice => {
+    ] as const)('offers a tool and replays only the emitted speech (%s)', async (protocol, frames, reply, exchange) => {
+        await withScriptedLocalVoice(protocol, [frames, reply], async voice => {
             const { streamId } = await voice.start('Send a message.');
             const output = voiceOutputs(await voice.read(streamId));
-            expect(output).toContainEqual(expect.objectContaining({ kind: 'side_effect', action: sentAction }));
-            expect(output.filter(item => item.kind === 'speech_segment').map(item => item.text)).toEqual(['I can help.']);
-            expect(output).toContainEqual(expect.objectContaining({ kind: 'turn_final', text: 'I can help.' }));
+            const effect = output.find(item => item.kind === 'side_effect');
+            expect(effect?.action).toEqual(sentAction);
+            if (!effect) throw new Error('Expected the send Action');
+            expect.soft(output.filter(item => item.kind === 'speech_segment').map(item => item.text)).toEqual([heard]);
+            expect.soft(output).toContainEqual(expect.objectContaining({ kind: 'turn_final', text: heard }));
+            const continued = await voice.start(formatVoiceToolResultsFollowUp({
+                toolResults: [{ ...effect.action, result: refused }],
+            }));
+            expect(voiceOutputs(await voice.read(continued.streamId))).toContainEqual(
+                expect.objectContaining({ kind: 'turn_final' }));
+            const request = voice.requests[1];
+            expect((request.input ?? request.messages).slice(1)).toEqual(exchange);
+        });
+    });
+
+    it.each([
+        { scenario: 'refusal', claimBeforeCall: false, results: [{ ok: false, errorCode: 'permission_denied' }] },
+        { scenario: 'success', claimBeforeCall: true, results: [{ ok: true, status: 'accepted', localId: 'message-1' }] },
+        { scenario: 'success then refusal', claimBeforeCall: false, results: [{ ok: true, status: 'accepted', localId: 'message-1' },
+            { ok: false, errorCode: 'permission_denied' }] },
+    ])('replays the tool outcomes and only the speech emitted before them ($scenario)', async ({ results, claimBeforeCall }) => {
+        const premature = 'I sent the message';
+        const actions = [sentAction, { ...sentAction, args: { ...sentAction.args, message: 'A second message.' } }];
+        const calls = results.map((_, index) => ({
+            id: `send-${index + 1}`, type: 'function',
+            function: { name: VOICE_ACTION_FUNCTION_NAME, arguments: JSON.stringify(actions[index]) },
+        }));
+        const continuationText = results.at(-1)?.ok ? 'The message was accepted.' : 'The last request was refused.';
+        await withScriptedLocalVoice('openai-chat', [
+            [
+                ...(claimBeforeCall ? [chat({ content: premature })] : []),
+                chat({ tool_calls: calls.map((call, index) => ({ index, ...call })) }),
+                ...(!claimBeforeCall ? [chat({ content: premature })] : []),
+                chat({}, 'tool_calls'), '[DONE]',
+            ],
+            chatReply(continuationText),
+            chatReply('That is what happened.'),
+        ], async voice => {
+            const first = await voice.start('Send a message.');
+            const output = voiceOutputs(await voice.read(first.streamId));
+            const effects = output.filter(item => item.kind === 'side_effect');
+            expect(effects.map(effect => effect.action)).toEqual(actions.slice(0, results.length));
+            expect.soft(output.filter(item => item.kind === 'speech_segment').map(item => item.text)).toEqual([]);
+            expect.soft(output.find(item => item.kind === 'turn_final')?.text).toBe('');
+
+            const continued = await voice.start(formatVoiceToolResultsFollowUp({
+                toolResults: effects.map((effect, index) => ({ ...effect.action, result: results[index] })),
+            }));
+            expect(voiceOutputs(await voice.read(continued.streamId))).toContainEqual(
+                expect.objectContaining({ kind: 'turn_final', text: continuationText }));
+            const followUp = await voice.start('What happened?');
+            expect(voiceOutputs(await voice.read(followUp.streamId))).toContainEqual(
+                expect.objectContaining({ kind: 'turn_final', text: 'That is what happened.' }));
+
+            expect(voice.requests).toHaveLength(3);
+            const exchange = [
+                { role: 'assistant', content: null, tool_calls: calls },
+                ...calls.map(({ id }, index) => ({
+                    role: 'tool', tool_call_id: id, content: JSON.stringify(results[index]),
+                })),
+            ];
+            expect.soft(voice.requests[1].messages.slice(1)).toEqual(exchange);
+            expect.soft(voice.requests[2].messages.slice(1)).toEqual([
+                ...exchange, { role: 'assistant', content: continuationText },
+                { role: 'user', content: expect.stringContaining('What happened?') },
+            ]);
+        });
+    });
+
+    it('retains a whole sentence emitted before a late tool call is refused', async () => {
+        const firstSentence = 'I sent the message.';
+        const releaseTool = createDeferred<void>();
+        const refusal = { ok: false, errorCode: 'permission_denied' };
+        await withScriptedLocalVoice('openai-chat', [
+            async write => {
+                write(chat({ content: firstSentence + ' ' }));
+                await releaseTool.promise;
+                return chatAction('late-send', sentAction);
+            },
+            chatReply('The send request was refused.'),
+            chatReply('The message did not go through.'),
+        ], async voice => {
+            try {
+                const first = await voice.start('Send a message.');
+                const page = await voice.readPage(first.streamId);
+                const speech = voiceOutputs(page.events).filter(item => item.kind === 'speech_segment');
+                expect(page.done).toBe(false);
+                expect(speech.map(item => item.text.trim())).toEqual([firstSentence]);
+
+                releaseTool.resolve();
+                const output = voiceOutputs(await voice.read(first.streamId));
+                const effect = output.find(item => item.kind === 'side_effect');
+                if (!effect) throw new Error('Expected the send Action');
+                expect(output.filter(item => item.kind === 'speech_segment').map(item => item.text).join('').trim()).toBe(firstSentence);
+                const continued = await voice.start(formatVoiceToolResultsFollowUp({
+                    toolResults: [{ ...effect.action, result: refusal }],
+                }));
+                expect(voiceOutputs(await voice.read(continued.streamId))).toContainEqual(
+                    expect.objectContaining({ kind: 'turn_final', text: 'The send request was refused.' }));
+                const followUp = await voice.start('Did it go through?');
+                voiceOutputs(await voice.read(followUp.streamId));
+                for (const { messages } of voice.requests.slice(1)) {
+                    expect.soft(messages.slice(1, 3)).toEqual([
+                        { role: 'assistant', content: firstSentence, tool_calls: [{
+                            id: 'late-send', type: 'function',
+                            function: { name: VOICE_ACTION_FUNCTION_NAME, arguments: JSON.stringify(sentAction) },
+                        }] },
+                        { role: 'tool', tool_call_id: 'late-send', content: JSON.stringify(refusal) },
+                    ]);
+                }
+            } finally {
+                releaseTool.resolve();
+            }
         });
     });
 

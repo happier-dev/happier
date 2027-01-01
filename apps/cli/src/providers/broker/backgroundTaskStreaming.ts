@@ -23,6 +23,7 @@ type ToolResultsInput = Readonly<{
 type StreamTurnInput = Readonly<{
     signal: AbortSignal;
     onTextDelta?: (delta: string) => void;
+    settleToolSpeech?: () => string;
 }> & (Readonly<{
     text: string;
     images?: readonly ExecutionRunVoiceTurnImage[];
@@ -190,9 +191,13 @@ function projectTools(protocol: GenerationProtocol, tools: readonly BackgroundTa
     });
 }
 
-type Round = Readonly<{ continueWith: JsonObject[]; calls: ToolArguments[]; finishedAnswer: boolean }>;
+type Round = Readonly<{
+    continueWith: (spokenToolSpeech?: string) => JsonObject[];
+    calls: ToolArguments[];
+    finishedAnswer: boolean;
+}>;
 
-/** Keep the provider's raw round for correlation and expose only text that precedes known calls. */
+/** Keep the calls and provider context for replay. Publish text only until a call starts. */
 async function readRound(
     protocol: GenerationProtocol,
     frames: AsyncIterable<string>,
@@ -212,18 +217,31 @@ async function readRound(
             if (event.type !== 'response.completed') continue;
             const output = record(event.response)?.output;
             if (!Array.isArray(output)) throw invalidStream();
-            const continueWith = output.map(item => {
+            const outputItems = output.map(item => {
                 const outputItem = record(item);
                 if (!outputItem) throw invalidStream();
                 return outputItem;
             });
-            const calls = continueWith.filter(item => item.type === 'function_call').map(item => ({
+            const calls = outputItems.filter(item => item.type === 'function_call').map(item => ({
                 id: readString(item.call_id), name: readString(item.name), arguments: readString(item.arguments),
             }));
-            const finishedAnswer = continueWith.every(item => item.type === 'reasoning'
+            const finishedAnswer = outputItems.every(item => item.type === 'reasoning'
                 || item.type === 'message' && Array.isArray(item.content)
                 && item.content.every(part => record(part)?.type === 'output_text'));
-            return { continueWith, calls, finishedAnswer };
+            return {
+                calls, finishedAnswer,
+                continueWith: spoken => {
+                    if (spoken === undefined) return outputItems;
+                    const items = outputItems.filter(item => item.type !== 'message');
+                    if (spoken) {
+                        const phase = outputItems.find(item => item.type === 'message')?.phase;
+                        items.splice(items.findIndex(item => item.type === 'function_call'), 0, {
+                            role: 'assistant', content: spoken, phase,
+                        });
+                    }
+                    return items;
+                },
+            };
         }
         throw invalidStream();
     }
@@ -240,10 +258,17 @@ async function readRound(
                 const calls = [...pending.entries()].sort(([a], [b]) => a - b).map(([, call]) => {
                     return { id: readString(call.id), name: readString(call.name), arguments: call.arguments };
                 });
-                return { calls, finishedAnswer: finishReason === 'stop' && !refused,
-                    continueWith: text.trim() || calls.length ? [{ role: 'assistant', content: text || null, ...(calls.length ? {
-                    tool_calls: calls.map(({ id, name, arguments: args }) => ({ id, type: 'function', function: { name, arguments: args } })),
-                } : {}) }] : [] };
+                return {
+                    calls, finishedAnswer: finishReason === 'stop' && !refused,
+                    continueWith: (content = text) => content.trim() || calls.length ? [{
+                        role: 'assistant', content: content || null,
+                        ...(calls.length ? {
+                            tool_calls: calls.map(({ id, name, arguments: args }) => ({
+                                id, type: 'function', function: { name, arguments: args },
+                            })),
+                        } : {}),
+                    }] : [],
+                };
             }
             const event = readJson(frame);
             if (event.error) throw invalidStream();
@@ -284,8 +309,16 @@ async function readRound(
             const calls = content.filter(block => block.type === 'tool_use').map(block => ({
                 id: readString(block.id), name: readString(block.name), arguments: JSON.stringify(block.input),
             }));
-            return { continueWith: content.length ? [{ role: 'assistant', content }] : [], calls,
-                finishedAnswer: stopReason === 'end_turn' || stopReason === 'stop_sequence' };
+            return {
+                calls, finishedAnswer: stopReason === 'end_turn' || stopReason === 'stop_sequence',
+                continueWith: spoken => {
+                    const blocks = spoken === undefined ? content : content.filter(block => block.type !== 'text');
+                    if (spoken) {
+                        blocks.splice(blocks.findIndex(block => block.type === 'tool_use'), 0, { type: 'text', text: spoken });
+                    }
+                    return blocks.length ? [{ role: 'assistant', content: blocks }] : [];
+                },
+            };
         }
         if (event.type === 'content_block_start') {
             const index = readIndex(event.index);
@@ -440,13 +473,15 @@ export function createBackgroundTaskStreaming(input: Readonly<{
             }
             if (admitsToolResults || !ids.size) commitInput();
             if (ids.size) {
+                const spoken = turn.settleToolSpeech?.();
                 pendingTurn = {
                     inputItems: admitsToolResults ? [] : next,
                     onPromptCommitted: admitsToolResults ? undefined : onPromptCommitted,
-                    items: round.continueWith, rejectedItems, toolIds: ids,
+                    items: round.continueWith(spoken), rejectedItems, toolIds: ids,
                 };
+                text = spoken ?? text;
             } else {
-                history.push(...round.continueWith);
+                history.push(...round.continueWith());
                 pendingTurn = null;
             }
             return { text: silent ? '' : text, toolCalls };

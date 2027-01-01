@@ -1409,7 +1409,11 @@ export class VoiceAgentManager {
               images: params.images,
               signal: stream.preparationAbortController.signal,
               onPromptCommitted: this.onDirectPromptCommitted(voiceAgent),
-              onRejectedAttempt: () => { stream.outputSpeechBuffer = ''; },
+              settleToolSpeech: () => {
+                // Tool turns keep the speech already sent to the client.
+                stream.outputSpeechBuffer = '';
+                return redactTranscriptSecrets(stream.outputSpeechText);
+              },
               onTextDelta: (delta) => {
                 if (stream.cancelled) return;
                 stream.traceFirstText?.({ phase: 'agent_first_text', source: 'delta' });

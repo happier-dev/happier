@@ -16,7 +16,7 @@ export type DirectVoiceTurn = ((input: Readonly<{
   images?: readonly ExecutionRunVoiceTurnImage[];
   signal: AbortSignal;
   onTextDelta?: (delta: string) => void;
-  onRejectedAttempt?: () => void;
+  settleToolSpeech?: () => string;
   onPromptCommitted?: () => void;
 }>) => Promise<Readonly<{ text: string; actions: VoiceAssistantAction[]; sentPreparedPrompt: boolean }>>) & Readonly<{
   imageDestination?: string;
@@ -24,6 +24,8 @@ export type DirectVoiceTurn = ((input: Readonly<{
 }>;
 
 type PendingCall = Readonly<{ id: string; action: VoiceAssistantAction }>;
+
+const noToolSpeech = () => '';
 
 function correlateToolResults(pending: readonly PendingCall[], results: unknown) {
   if (!Array.isArray(results) || results.length !== pending.length) {
@@ -49,10 +51,10 @@ export function bindDirectVoiceTurn(
   const stream = createStreaming(tools);
   let pending: Readonly<{ firstEffectId?: string; calls: readonly PendingCall[] }> | undefined;
   const send: DirectVoiceTurn = async ({
-    userText, prompt, firstEffectId, signal, onTextDelta, onRejectedAttempt, onPromptCommitted, images,
+    userText, prompt, firstEffectId, signal, onTextDelta, settleToolSpeech = noToolSpeech, onPromptCommitted, images,
   }) => {
     let turn: Parameters<typeof stream>[0] = {
-      text: prompt, signal, onTextDelta, onPromptCommitted, ...(imageDestination ? { images } : {}),
+      text: prompt, signal, onTextDelta, settleToolSpeech, onPromptCommitted, ...(imageDestination ? { images } : {}),
     };
     const payload = parseVoiceToolResultsFollowUp(userText);
     // A new Run never made the call these results answer; it reads them as text.
@@ -62,7 +64,7 @@ export function bindDirectVoiceTurn(
       const lines = userText.split('\n');
       const instructionLine = lines.findIndex(line => line.startsWith(VOICE_TOOL_RESULT_INSTRUCTIONS_PREFIX));
       const instruction = instructionLine < 0 ? undefined : lines.slice(instructionLine).join('\n').trimEnd();
-      turn = { toolResults, followUpInstruction: instruction, signal, onTextDelta };
+      turn = { toolResults, followUpInstruction: instruction, signal, onTextDelta, settleToolSpeech };
     } else {
       pending = undefined;
     }
@@ -83,8 +85,7 @@ export function bindDirectVoiceTurn(
           calls: decoded.actions.map((action, index) => ({ id: result.toolCalls[index].id, action })),
         } : undefined;
         const rejection = rejectedBatches.at(-1);
-        // A repaired call is read out from its Action's outcome.
-        const text = !rejection ? result.text : decoded.actions.length ? '' : result.text.trim() ? result.text : rejection.refusal;
+        const text = rejection && !decoded.actions.length && !result.text.trim() ? rejection.refusal : result.text;
         if (rejection && text) onTextDelta?.(text);
         return { text, actions: decoded.actions, sentPreparedPrompt };
       }
@@ -92,7 +93,6 @@ export function bindDirectVoiceTurn(
       // No Action of a refused answer reaches the App. Reply to every provider
       // call before allowing the model to send a repaired answer.
       pending = undefined;
-      onRejectedAttempt?.();
       // Provider call IDs can change even when a repair repeats the same inputs.
       const rejectedBatch = result.toolCalls.map(({ name, args }) => ({ name, args }));
       if (rejectedBatches.some(previous => isDeepStrictEqual(rejectedBatch, previous.calls))) {
@@ -108,7 +108,7 @@ export function bindDirectVoiceTurn(
         }),
       }));
       // A repair already belongs to a rejected exchange. Speak its answer only after decoding it.
-      turn = { toolResults, followUpInstruction: repairInstruction, repair: true, signal };
+      turn = { toolResults, followUpInstruction: repairInstruction, repair: true, signal, settleToolSpeech: noToolSpeech };
     }
   };
   return Object.assign(send, {
