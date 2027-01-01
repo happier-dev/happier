@@ -348,7 +348,7 @@ it.each([
                         const bucket = healthyBucket + offset * hourMs;
                         const low = inboxOnly ? offset === 1 || bucket === relapseBucket || (correctedPreviousPeriod && offset === 0)
                             : (_title === encryptedTelegramCase ? [4, 12, 20] : [4, 9, 17]).includes(offset);
-                        const severe = !inboxOnly && _title !== encryptedTelegramCase && (offset === 11 || offset === 20);
+                        const severe = !inboxOnly && _title !== encryptedTelegramCase && (offset === 10 || offset === 20);
                         return { isTotal: 0, bucket, events: low ? observedValue : severe ? severeValue : limit + 1, actors: 0 };
                     }),
                 ].map(row => JSON.stringify(row)).join('\n'));
@@ -2302,7 +2302,7 @@ it.each([
                 const received = await openNotice(written[0]!, 'plain', installedAccount.id);
                 expect(readNoticeBody(received.body).source).toEqual({
                     kind: 'host', topic: 'shared_chart_check', event: 'noticed',
-                    chartRef: { artifactId: armedAnalytics.viewArtifactId }, occurredAtMs: delayedLook - hourMs,
+                    chartRef: { artifactId: armedAnalytics.viewArtifactId }, occurredAtMs: delayedLook - 3 * hourMs,
                 });
             }
             const batch = retainedJobs.get(approval.ref.permissionId);
@@ -2315,22 +2315,21 @@ it.each([
             expect(batchNotice.header).not.toHaveProperty('metricCurve');
             expect(batchNotices[0]).not.toHaveProperty('metricCurve');
             expect(JSON.stringify(phoneAlerts().at(-1))).not.toContain('metricCurve');
-            const batchCrossing = delayedLook - hourMs;
-            expect(batch).toHaveProperty('result.crossings', [delayedLook - 3 * hourMs, batchCrossing]);
+            const batchCrossing = delayedLook - 3 * hourMs;
+            expect(batch).toHaveProperty('result.crossings', [batchCrossing]);
             expect(readPushTapRouteV1(phoneAlerts().at(-1)?.data)).toMatchObject({
                 topic: 'notify_me', data: { crossing: batchCrossing },
             });
             if (encryptionMode === 'plain') {
-                const points = Array.from({ length: 12 }, (_, offset) => {
-                    const periodEnd = analyticsStartsAt + offset * hourMs;
-                    const value = offset === 4 || offset === 9 ? observedValue : offset === 11 ? severeValue : limit + 1;
-                    return { value, periodStart: periodEnd - hourMs, periodEnd };
-                });
-                expect(readNoticeBody(batchNotice.body)).toMatchObject({
-                    metricCurve: { points, limit: { value: limit, side: 'below' }, pointIndex: 11 },
+                expect(batch).toHaveProperty('result.facts', expect.arrayContaining([
+                    expect.objectContaining({ value: severeValue, secondLimit: severeLimit, periodEnd: batchCrossing + hourMs }),
+                ]));
+                const { body, metricCurve } = readNoticeBody(batchNotice.body);
+                expect(metricCurve?.limit).toEqual({ value: limit, side: 'below' });
+                expect(metricCurve?.points[metricCurve.pointIndex]).toEqual({
+                    value: observedValue, periodStart: batchCrossing - hourMs, periodEnd: batchCrossing,
                 });
                 expect(batchNotice.header).toMatchObject({ title: crossingTitle, source });
-                const body = readNoticeBody(batchNotice.body).body;
                 expect(body).toContain(String(severeValue));
                 expect(body).not.toContain(String(limit + 1));
                 expect(phoneAlerts().at(-1)).toMatchObject({ to: pushToken, title: crossingTitle, body });

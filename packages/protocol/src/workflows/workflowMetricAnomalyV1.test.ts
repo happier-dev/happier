@@ -322,6 +322,51 @@ test('a later cooldown or recovery reading leads the notice from one look', () =
   }
 });
 
+test.each([
+  { values: [44, 25], notice: [25, 3], crossings: [2], investigation: 2, position: 'after a crossing' },
+  { values: [44, 42], notice: [44, 2], crossings: [2], investigation: 2, position: 'without a severe breach' },
+  { values: [25, 44], notice: [25, 2], crossings: [2], investigation: 2, position: 'at a crossing' },
+  { values: [44, 42, 25], previouslyTold: true, notice: [25, 4], crossings: [], position: 'in a later look' },
+  { values: [44, 25, 42], notice: [25, 3], crossings: [2], investigation: 2, position: 'before an ordinary reading' },
+  { values: [44, 25, 60], notice: [25, 3], crossings: [2], position: 'before recovery' },
+  { values: [44, 25, 60, 42], notice: [42, 5], crossings: [2, 5], investigation: 5, position: 'before a new crossing' },
+])('selects the notice reading $position and retains the crossing periods', ({
+  values, previouslyTold, notice: [value, endDay], crossings, investigation,
+}) => {
+  const condition = { kind: 'threshold', seasonality: 'none', direction: 'below', threshold: 50,
+    severeThreshold: 30, cooldownMs: day } as const;
+  const periods = [80, ...values].map((value, i) => ({ period: { from: i * day, to: (i + 1) * day }, value }));
+  function look(count: number, prior: Parameters<typeof readWorkflowMetricAlertSeries>[0]['prior']) {
+    const input = {
+      series: { periods: periods.slice(0, count), missingPeriods: [],
+        provenance: { queryRef: {}, completeness: { complete: true } } },
+      condition, prior, now: count * day, includeLimit: true,
+    };
+    return foldWorkflowMetricAlertObservations(readWorkflowMetricAlertSeries(input), input);
+  }
+
+  let prior = look(1, null).state ?? null;
+  if (previouslyTold) {
+    const previous = look(2, prior);
+    assert.equal(previous.kind, 'deliver');
+    assert.ok(previous.state);
+    prior = { ...previous.state, lastDeliveredAt: 2 * day };
+  }
+  const result = look(periods.length, prior);
+  assert.equal(result.kind, 'deliver');
+  assert.deepEqual(result.crossings, crossings.map(end => end * day));
+  const crossing = result.investigation.crossing;
+  assert.equal(crossing?.period.to, investigation === undefined ? undefined : investigation * day);
+  assert.equal(crossing?.value, investigation === undefined ? undefined : periods[investigation - 1]?.value);
+  assert.equal(result.state.lastObservedPeriodTo, periods.at(-1)?.period.to);
+  assert.equal(result.state.signal, values.at(-1) === 60 ? 'recovered' : 'active');
+  assert.deepEqual(result.noticeReading, {
+    kind: value === 25 ? 'severe' : 'breach', value, periodFrom: (endDay - 1) * day, periodTo: endDay * day,
+    crossedLimit: value === 25 ? 30 : 50,
+  });
+  assert.equal(result.noticeCurvePeriodTo, (crossings.at(-1) ?? periods.length) * day);
+});
+
 test('two completed crossings count in order when they arrive with a missing day', () => {
   const condition = { kind: 'threshold', seasonality: 'none', direction: 'below', threshold: 50,
     consecutiveReadings: 2, cooldownMs: day } as const;

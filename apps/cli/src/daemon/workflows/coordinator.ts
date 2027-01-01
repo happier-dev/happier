@@ -3910,6 +3910,7 @@ async function executeBlockBody(
       const latest = series.periods.at(-1);
       let noticeCopy: WorkflowAlertNotice['copy'];
       let noticeValue = latest?.value;
+      let pointPeriodEnd = latest?.period.to;
       const incompletePeriod = usesAddressedMetricReading(condition) ? series.incompleteCurrentPeriod : undefined;
       let measured: Pick<CompleteMetricPeriod, 'period' | 'value'> | undefined = latest;
       let evaluation: MetricAnomalyEvaluation | undefined;
@@ -3939,6 +3940,7 @@ async function executeBlockBody(
           const reading = folded.noticeReading;
           if ((folded.kind === 'deliver' || folded.kind === 'deliverRecovery') && reading) {
             noticeValue = reading.value;
+            pointPeriodEnd = folded.noticeCurvePeriodTo ?? pointPeriodEnd;
             const toNoticeReading = ({ periodFrom, periodTo, value }: typeof reading) => ({
               value: String(value), periodStart: periodFrom, periodEnd: periodTo,
             });
@@ -3995,8 +3997,8 @@ async function executeBlockBody(
               } satisfies WorkflowMetricInvestigationEvidenceV1 } : {}),
             };
             const limit = condition.kind === 'threshold' ? { value: condition.threshold, side: condition.direction } : undefined;
-            const curve = deliversCrossing && (noticeCopy || latest)
-              ? buildWorkflowMetricNoticeCurveV1(series.periods, noticeCopy?.latest.periodEnd ?? latest!.period.to, limit)
+            const curve = deliversCrossing && pointPeriodEnd !== undefined
+              ? buildWorkflowMetricNoticeCurveV1(series.periods, pointPeriodEnd, limit)
               : undefined;
             const inherited = prior?.conditionFingerprint === numeric.conditionFingerprint ? prior?.reaction?.untold : undefined;
             const untold = saved?.untold ?? inherited ?? (curve ? { curve, ...(noticeCopy ? { copy: noticeCopy } : {}) } : undefined);
@@ -4035,7 +4037,6 @@ async function executeBlockBody(
         await context.deps.store.commitFact({ key: recordingRoot.key, lifecycle: recordingRoot.lifecycle,
           checkReading: projectWorkflowCheckReading(at, evaluation, measured, incompletePeriod) });
       }
-      const pointPeriodEnd = noticeCopy?.latest.periodEnd ?? latest?.period.to;
       if (notifies && matched) {
         const limit = condition.kind === 'threshold' ? { value: condition.threshold, side: condition.direction } : undefined;
         const curve = pointPeriodEnd === undefined ? undefined : buildWorkflowMetricNoticeCurveV1(series.periods, pointPeriodEnd, limit);
@@ -5515,7 +5516,7 @@ async function executeActionBlock(
         : authoredBinding;
       try {
         const comparison = field === 'message' && binding.kind === 'text' ? alertNotice?.comparison : undefined;
-        // A Watch message names the value that crossed, even when a report includes more recent periods.
+        // A Watch message uses the reading selected for its notice.
         const fieldRuntime = comparison ? {
           ...runtime,
           resolveResultPath: (producer, path, missingPathCode, projection) =>

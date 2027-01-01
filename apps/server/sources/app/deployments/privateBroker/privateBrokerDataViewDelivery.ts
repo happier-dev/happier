@@ -280,7 +280,7 @@ export async function runPrivateBrokerDataViewDelivery(input: Input): Promise<
                 : { decision: 'skip' };
             return { ok: true, result: { ...result, ...reading, ...cleanup, ...(runProjection ? { runProjection } : {}) } };
         }
-        const { kind, state, readings, noticeReading, earlierReadings, crossings } = decision;
+        const { kind, state, readings, noticeReading, noticeCurvePeriodTo, earlierReadings, crossings } = decision;
         const includeHomeFacts = includeFacts === true;
         type Fact = NonNullable<BrokerDataViewPrivateAlertResultV1['facts']>[number];
         function toFact({ kind: readingKind, value, crossedLimit, periodTo, periodFrom }: NonNullable<typeof noticeReading>): Fact | undefined {
@@ -297,8 +297,8 @@ export async function runPrivateBrokerDataViewDelivery(input: Input): Promise<
             ...earlierReadings.filter(reading => reading.periodTo < noticeFact.periodEnd).map(toFact).filter(fact => fact !== undefined),
             noticeFact,
         ];
-        const metricCurve = includeHomeFacts && delivers && noticeReading
-            ? buildWorkflowMetricNoticeCurveV1(series.data.periods, noticeReading.periodTo,
+        const metricCurve = includeHomeFacts && delivers && noticeCurvePeriodTo !== undefined
+            ? buildWorkflowMetricNoticeCurveV1(series.data.periods, noticeCurvePeriodTo,
                 condition.kind === 'threshold' ? { value: condition.threshold, side: condition.direction } : undefined)
             : undefined;
         const investigationPeriod = decision.investigation.crossing?.period.to;
