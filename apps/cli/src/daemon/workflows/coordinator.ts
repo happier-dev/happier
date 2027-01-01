@@ -1045,7 +1045,8 @@ async function resolveWorkflowTaskStart(
     ? { actionId: row.execution.actionId, input: row.execution.input } : undefined;
   // Replay projects the output of the same authored Action occurrence without the execution input.
   const action = seeded
-    ? replay && !seeded.isMock(row.recordId) && row.blockKind === 'action' && block?.kind === 'action' ? block : undefined
+    ? replay && !seeded.isMock(row.recordId) && row.blockKind === 'action'
+      && block && 'kind' in block && block.kind === 'action' ? block : undefined
     : executed;
   if (!action) return undefined;
   const requester = replay ? context.deps.requesterWorkAttributionV1
