@@ -59,7 +59,7 @@ describe('the database connection catalog', () => {
     });
 });
 
-it('projects the connection engine with its existing value-free login reference', async () => {
+it('projects the connection name and engine with its existing value-free login reference', async () => {
     const { collection } = createWorkbenchAccountCollectionFixture({ definition: databaseConnections, pluginId: plugin.manifest.id });
     const ref = { ownerAccountId: 'owner', connectionId: 'reports-db' };
     const savedSecretRef = formatSharedSavedSecretRefV1('reports-login');
@@ -78,7 +78,7 @@ it('projects the connection engine with its existing value-free login reference'
     try {
         await expect(kit.invokeAction(DATABASE_CONNECTION_PERSONAL_SECRET_ACTION_LOCAL_ID_V1, ref, {
             requesterAccount: { accountId: ref.ownerAccountId },
-        })).resolves.toEqual({ engine: 'postgresql', sharedSecretRef: savedSecretRef, teamIds: ['analytics'] });
+        })).resolves.toEqual({ label: 'Reports', engine: 'postgresql', sharedSecretRef: savedSecretRef, teamIds: ['analytics'] });
     } finally {
         await kit.dispose();
     }
