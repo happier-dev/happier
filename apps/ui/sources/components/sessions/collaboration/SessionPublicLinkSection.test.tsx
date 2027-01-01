@@ -229,7 +229,7 @@ describe('SessionPublicLinkSection', () => {
         publication.removePublicLink.mockResolvedValue({ changed: true });
         const screen = await renderScreen(<PublicLink presentation="inline" />);
         await vi.waitFor(() => expect(screen.findHostByTestId('session-public-link-options')).not.toBeNull());
-        expect(screen.findByTestId('session-public-link-consent')).not.toBeNull();
+        expect(screen.findHostByTestId('session-public-link-consent')?.props.value).toBe(false);
         expect(screen.findByTestId('session-public-link-network-off')).not.toBeNull();
         expect(screen.findByTestId('session-public-link-create')).toBeNull();
         expect(screen.findByTestId('session-public-link-options-cancel')).toBeNull();
@@ -239,6 +239,7 @@ describe('SessionPublicLinkSection', () => {
 
         await screen.pressByTestIdAsync('session-public-link-options-create');
         await vi.waitFor(() => expect(screen.findHostByTestId('session-public-link-url')).not.toBeNull());
+        expect(publication.createPublicLink.mock.lastCall).toContainEqual(expect.objectContaining({ isConsentRequired: false }));
         expect(screen.findByTestId('session-public-link-options')).toBeNull();
 
         // Turning the link off returns the tab to its setup.

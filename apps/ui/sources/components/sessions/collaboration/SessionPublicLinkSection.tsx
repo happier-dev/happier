@@ -259,7 +259,7 @@ export function SessionPublicLinkCard(props: Readonly<{
     const [showQr, setShowQr] = React.useState(false);
     const [expiry, setExpiry] = React.useState<Expiry>('7');
     const [uses, setUses] = React.useState<Uses>('unlimited');
-    const [consent, setConsent] = React.useState(true);
+    const [consent, setConsent] = React.useState(false);
     const [networkOff, setNetworkOff] = React.useState(false);
     const [comments, setComments] = React.useState<PublicShareCommentSettingsV1 | null>(null);
     const [creating, setCreating] = React.useState(false);
