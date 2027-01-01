@@ -9,7 +9,10 @@ import { readPendingQueueV2ActivationEligibilityFromServer, readPendingQueueV2Ac
 import { readSessionAccessGrants, SessionAccessGrantEnvelopeHostError } from '@/api/sessionAccessGrantEnvelopeHost';
 import { SESSION_METADATA_LAYOUT_VERSION_V1, SessionTeamShareStatementV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { reportPendingSessionActivationFailure } from '@/api/session/pendingActivationTransport';
-import { buildInactiveSessionResumeSpawnOptions } from '@/daemon/sessions/runtimeSnapshot/buildInactiveSessionResumeSpawnOptions';
+import { buildInactiveSessionResumeSpawnOptions, type BuildInactiveSessionResumeSpawnOptionsParams } from '@/daemon/sessions/runtimeSnapshot/buildInactiveSessionResumeSpawnOptions';
+import { recoverLegacyResumeAgentAdmission } from '@/daemon/spawn/recoverLegacyResumeAgentAdmission';
+import { isPluginCensusHomeUnreachable } from '@/plugins/projection/registry/builtIn/enablement';
+import { resolveBackendTargetFromSessionMetadata } from '@/session/backendTargets/resolveBackendTargetFromSessionMetadata';
 import { PersistedProviderResumeBindingError } from '@/providers/lifecycle/readPersistedResumeSelection';
 import { buildProviderSpawnErrorResult } from '@/daemon/spawn/buildProviderSpawnErrorResult';
 import { SPAWN_SESSION_ERROR_CODES, type SpawnSessionOptions, type SpawnSessionResult } from '@/session/shared/spawnSessionContract';
@@ -463,9 +466,9 @@ async function activateAtAdmittedHome(
     nativeResume = decision.nativeResume;
     admittedPendingSessionAttach = { sessionId: params.sessionId, context: evidence.attach };
   }
-  let result: SpawnSessionResult;
+  let result: SpawnSessionResult | undefined;
   try {
-    const options = buildInactiveSessionResumeSpawnOptions({
+    const resumeOptionsInput: BuildInactiveSessionResumeSpawnOptionsParams = {
       sessionId: params.sessionId,
       rawSession: ownEncrypted
         ? { runtimeActivityRevision: finalRawSession.runtimeActivityRevision }
@@ -479,31 +482,37 @@ async function activateAtAdmittedHome(
         requestId: params.requestId,
         requestedAt: authorization.requestedAt,
       },
-    });
+    };
+    let options = buildInactiveSessionResumeSpawnOptions(resumeOptionsInput);
     if (!options) {
-      return await rejectTerminal('identity-unavailable');
+      const admission = await recoverLegacyResumeAgentAdmission(resolveBackendTargetFromSessionMetadata(metadata), params.signal);
+      if (admission.kind === 'refused') result = admission.error;
+      if (admission.kind === 'refreshed') options = buildInactiveSessionResumeSpawnOptions(resumeOptionsInput);
     }
-    if (options.machineId !== params.machineId) {
-      return { status: 'not-needed', reason: 'target-mismatch' };
-    }
+    if (options) {
+      if (options.machineId !== params.machineId) {
+        return { status: 'not-needed', reason: 'target-mismatch' };
+      }
 
-    if (openedSession && admittedPendingSessionAttach && !await confirmOwnSessionWakeLaunch({
-      credentials: params.credentials, sessionId: params.sessionId, rawSession: finalRawSession, opened: openedSession,
-      accountEncryptionMode: activationMode, attach: admittedPendingSessionAttach.context, nativeResume, options,
-    })) return await rejectUnproved();
-    if (!await isCurrent()) return { status: 'not-needed', reason: 'authorization-stale' };
-    result = await params.spawnSessionForInternalResume({
-      ...options,
-      ...(admittedPendingSessionAttach ? { admittedPendingSessionAttach } : {}),
-      ...(params.requester ? { requesterWorkAttributionV1: params.requester.attribution,
-        verifyRequesterMachineAdmissionCurrent: isCurrent } : {}),
-    }, { requestId: finalAuthorization.requestId, requestedAt: finalAuthorization.requestedAt,
-      ...(!params.requester ? { admittedSessionOwnerRead: finalSnapshot.admittedSessionOwnerRead } : {}),
-      ...(pendingCandidate.personMessageAt === undefined ? {} : { personMessageAt: pendingCandidate.personMessageAt }) });
+      if (openedSession && admittedPendingSessionAttach && !await confirmOwnSessionWakeLaunch({
+        credentials: params.credentials, sessionId: params.sessionId, rawSession: finalRawSession, opened: openedSession,
+        accountEncryptionMode: activationMode, attach: admittedPendingSessionAttach.context, nativeResume, options,
+      })) return await rejectUnproved();
+      if (!await isCurrent()) return { status: 'not-needed', reason: 'authorization-stale' };
+      result = await params.spawnSessionForInternalResume({
+        ...options,
+        ...(admittedPendingSessionAttach ? { admittedPendingSessionAttach } : {}),
+        ...(params.requester ? { requesterWorkAttributionV1: params.requester.attribution,
+          verifyRequesterMachineAdmissionCurrent: isCurrent } : {}),
+      }, { requestId: finalAuthorization.requestId, requestedAt: finalAuthorization.requestedAt,
+        ...(!params.requester ? { admittedSessionOwnerRead: finalSnapshot.admittedSessionOwnerRead } : {}),
+        ...(pendingCandidate.personMessageAt === undefined ? {} : { personMessageAt: pendingCandidate.personMessageAt }) });
+    }
   } catch (error) {
     if (!(error instanceof PersistedProviderResumeBindingError)) throw error;
     result = buildProviderSpawnErrorResult(error.providerError);
   }
+  if (!result) return await rejectTerminal('identity-unavailable');
   const outcome = classifyPendingActivationSpawnResult(result, params.sessionId);
   if (outcome.status === 'not-needed' && result.type === 'error' && isSessionSpawnBrokerUnavailable(result)
     && await params.retryAfterEndpointPublication) {
@@ -541,8 +550,13 @@ export function classifyPendingActivationSpawnResult(result: SpawnSessionResult,
   const refusal = result.type === 'error' ? readSessionAutoResumeRefusalV1(result.errorDetail) : null;
   // Only a person ends a Stop or an archive. Asking again would keep the change feed at this message.
   if (refusal === 'held_by_person' || refusal === 'archived') return { status: 'not-needed', reason: 'held' };
+  // A direct transport refusal at plugin admission happens before the Agent can take the message.
+  const launchError = result.type === 'error' && result.errorDetail?.kind === 'launch_error' ? result.errorDetail : undefined;
   if (result.type === 'error' && (
-    result.errorCode === SPAWN_SESSION_ERROR_CODES.DAEMON_RPC_UNAVAILABLE
+    launchError?.code === 'plugin_account_census_failed' && isPluginCensusHomeUnreachable({
+      code: launchError.code, unavailableCause: launchError.failureCause?.actionCause,
+    })
+    || result.errorCode === SPAWN_SESSION_ERROR_CODES.DAEMON_RPC_UNAVAILABLE
     || result.errorCode === SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED && (
       result.runtimeFailureReason === 'transport_unavailable'
       || refusal !== null
