@@ -229,6 +229,7 @@ import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/boot
 import { MCP_REQUESTER_SDK_FIXTURE_KEY, startMcpRequesterParent } from '@/agent/runtime/session/loop/runHostSessionRuntime.mcpRequester.composed.testkit';
 import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
 import { WORKFLOW_RUN_STORAGE_HTTP_PATH } from '@/daemon/workflows/workflowRunStorageClient';
+import { ConnectedServiceTemporaryThrottleRetryScheduler } from '@/daemon/connectedServices/runtimeAuth/temporaryThrottleRetryScheduler';
 import { prepareWorkflowRunStartV1, WorkflowActionOutputSchemasV1 } from '@happier-dev/protocol/workflows';
 import { projectAcceptedWorkflowRunTarget } from '../../../../ui/sources/sync/domains/workflows/projectAcceptedWorkflowRunTarget';
 import { makeShareEligibleForTest } from '../../../../server/sources/testkit/shareEligibility.testkit';
@@ -1234,6 +1235,7 @@ describe('managed catalog original Account transport', () => {
     let automationWorker: ReturnType<typeof startAutomationWorker> | undefined;
     let workflowWake: Promise<void> | undefined;
     let recipientStore: ReturnType<typeof createCredentialedAccountArtifactStore> | undefined;
+    const recoveryLifecycle = vi.spyOn(ConnectedServiceTemporaryThrottleRetryScheduler.prototype, 'recordTurnLifecycle');
     try {
       await software.startInstalledRuntime();
       if (kind === 'guest-preset') {
@@ -3029,6 +3031,11 @@ describe('managed catalog original Account transport', () => {
         await serverScopedRpcSocketPool.stopAll();
         for (const tracked of trackedSessions.values()) await tracked.requesterSessionRuntimeContext?.dispose();
         await credentialCustody?.cleanup();
+        // Turn custody is acknowledged before the recovery writer has released its file lock.
+        // The Agent and Workflow producers are stopped, so join their writes before removing the profile.
+        await Promise.allSettled(recoveryLifecycle.mock.results.flatMap(result =>
+          result.type === 'return' ? [result.value] : []));
+        recoveryLifecycle.mockRestore();
         await software.dispose(); await app.close(); await io.close();
         resetRuntimeFetch(); restoreHttp();
       }
