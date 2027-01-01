@@ -1273,11 +1273,13 @@ describe('WorkflowStartPicker plugin workflows', () => {
     })).toMatchObject({ kind: 'available', content: { inputs: { request: draft, previousRoundContext: null },
       origin: { kind: 'direct', originSessionId: session.id } } });
   });
-  /** Starting on another person's Machine first asks the person; Home refuses only their confirmed Start. */
-  async function confirmSharedMachineStart(screen: Awaited<ReturnType<typeof renderScreen>>) {
-    await vi.waitFor(() => expect(findAllHostTestInstances(screen.root, node => typeof node.props.testID === 'string')
-      .map(node => node.props.testID)).toContain('actions.confirmation-review.decision-approve'), { timeout: 5_000 });
-    await screen.pressByTestIdAsync('actions.confirmation-review.decision-approve');
+  /** A refused placement never asks the person to approve an unavailable Start. */
+  async function expectRefusedSharedMachineStart(screen: Awaited<ReturnType<typeof renderScreen>>) {
+    await vi.waitFor(() => expect(screen.findByTestId('workflow-run-inputs-start-problem-details')).not.toBeNull(), { timeout: 5_000 });
+    expect(screen.findByTestId('actions.confirmation-review.decision-approve')).toBeNull();
+    await screen.pressByTestIdAsync('workflow-run-inputs-start-problem-details');
+    expect(screen.getTextContent()).toContain('pq_account_foreign_machine');
+    expect(starts()).toEqual([]);
   }
   it('keeps the New Session prompt and waits for a deliberate Start after choosing an owned Machine', async () => {
     inlinePlacementPopover.active = true;
@@ -1328,11 +1330,7 @@ describe('WorkflowStartPicker plugin workflows', () => {
       await screen.pressByTestIdAsync('workflow-choice:builtin:plan-with-a-panel');
       await vi.waitFor(() => expect(screen.findHostByTestId('workflow-run-inputs-run')?.props.accessibilityState?.disabled).toBe(false));
       await screen.pressByTestIdAsync('workflow-run-inputs-run');
-      await confirmSharedMachineStart(screen);
-      await vi.waitFor(() => expect(screen.findByTestId('workflow-run-inputs-start-problem-details')).not.toBeNull(), { timeout: 5_000 });
-      await screen.pressByTestIdAsync('workflow-run-inputs-start-problem-details');
-      expect(screen.getTextContent()).toContain('pq_account_foreign_machine');
-      expect(starts()).toEqual([]);
+      await expectRefusedSharedMachineStart(screen);
       expect(screen.findByTestId('workflow-run-inputs-choose-own-machine')).not.toBeNull();
       await screen.pressByTestIdAsync('workflow-run-inputs-choose-own-machine');
       const ownOption = `new-session-workflow-where-machine-option:${own.id}`;
@@ -1387,11 +1385,7 @@ describe('WorkflowStartPicker plugin workflows', () => {
     expect(screen.findByType(WorkflowRunComposer).props.values).toMatchObject({ request: 'Keep this draft' });
     await vi.waitFor(() => expect(screen.findHostByTestId('workflow-run-inputs-run')?.props.accessibilityState?.disabled).toBe(false));
     await screen.pressByTestIdAsync('workflow-run-inputs-run');
-    await confirmSharedMachineStart(screen);
-    await vi.waitFor(() => expect(screen.findByTestId('workflow-run-inputs-start-problem-details')).not.toBeNull(), { timeout: 5_000 });
-    await screen.pressByTestIdAsync('workflow-run-inputs-start-problem-details');
-    expect(screen.getTextContent()).toContain('pq_account_foreign_machine');
-    expect(starts()).toEqual([]);
+    await expectRefusedSharedMachineStart(screen);
     expect(screen.findByTestId('workflow-run-inputs-choose-own-machine')).not.toBeNull();
     await screen.pressByTestIdAsync('workflow-run-inputs-choose-own-machine');
     const ownOption = `workflow-start-where-machine-option:${own.id}`;
