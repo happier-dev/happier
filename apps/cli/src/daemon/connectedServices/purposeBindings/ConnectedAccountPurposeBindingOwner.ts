@@ -2557,13 +2557,15 @@ export function createActiveAccountSettingsConnectedAccountPurposeBindingStore(i
       const published = input.operationContext
         ? readConnectedAccountCatalogFromSnapshot(readSnapshot(), 'purposes')
         : readPublishedConnectedAccountCatalog({ key: 'purposes', scopeKey: resolveAccountSettingsScopeKey(credentials) });
-      // Only first demand needs the loader. A normal republish retains the
-      // prior settled row; a published clear/refusal remains authoritative.
-      const catalog = published.status === 'loading'
+      // Demand loads an unpublished row or reobserves a Home outage.
+      // Published clears and all other refusals remain authoritative.
+      const needsRefresh = published.status === 'loading'
+        || (published.status === 'unavailable' && published.reason === 'unreachable');
+      const catalog = needsRefresh
         ? requirePurposeCatalog(await refreshActiveConnectedAccountCatalog({ credentials, key: 'purposes', signal,
             operationContext: input.operationContext, readMode: 'admitted' }))
         : requirePurposeCatalog(published);
-      if (published.status === 'loading') await operation.verifyCurrent(signal);
+      if (needsRefresh) await operation.verifyCurrent(signal);
       operation.assertCurrent();
       return catalog.record.value;
     },

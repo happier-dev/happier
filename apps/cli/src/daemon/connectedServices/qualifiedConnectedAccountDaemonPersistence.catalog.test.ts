@@ -3,6 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { refreshDemandedActiveConnectedAccountCatalogs } from '@/settings/connectedAccounts/hydrateConnectedAccountCatalog';
+import * as localPersistence from '@/persistence';
 import { createActiveAccountSettingsConnectedAccountSecrets, createQualifiedConnectedAccountDaemonPersistence } from './qualifiedConnectedAccountDaemonPersistence';
 
 const token = 'connected-catalog-account';
@@ -52,6 +54,31 @@ describe('connected service configuration catalog materialization', () => {
     await expect(persistence.configuration.read({ kind: 'service', service, modeId: 'api-key' })).rejects.toMatchObject({
       code: 'connected_account_configuration_persistence_unavailable',
     });
+  });
+
+  it('rereads the service configuration on demand after a reconnect refresh could not reach Home', async () => {
+    const credentials = { token, encryption: null };
+    vi.spyOn(localPersistence, 'readStoredCredentials').mockResolvedValue(credentials);
+    setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), rawSettings: {},
+      settingsVersion: 5, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey,
+      connectedConfigurationCatalog: { status: 'loading' } });
+    const persistence = createQualifiedConnectedAccountDaemonPersistence({ credentials,
+      getAccountEncryptionMode: async () => 'plain',
+      secrets: createActiveAccountSettingsConnectedAccountSecrets({ expectedScopeKey: scopeKey }) });
+    const read = () => persistence.configuration.read({ kind: 'service', service, modeId: 'api-key' });
+    const entry = { service, modeId: 'api-key', revision: 'original', values: { endpoint: 'https://old.example.test' }, secretRefs: {} };
+    mockHomeConfigurationRow({ status: 'present', revision: 4,
+      content: { t: 'plain', v: { key: 'configurations', value: { v: 1, entries: [entry] } } } });
+    await expect(read()).resolves.toMatchObject({ revision: entry.revision });
+
+    vi.spyOn(axios, 'get').mockRejectedValue(Object.assign(new Error('Connection refused'), { code: 'ECONNREFUSED' }));
+    await refreshDemandedActiveConnectedAccountCatalogs({ token });
+    await expect(read()).rejects.toMatchObject({ code: 'connected_account_configuration_persistence_unavailable',
+      data: { failureCause: { errorCode: 'unreachable' } } });
+
+    mockHomeConfigurationRow({ status: 'present', revision: 5,
+      content: { t: 'plain', v: { key: 'configurations', value: { v: 1, entries: [] } } } });
+    await expect(read()).resolves.toBeNull();
   });
 
   it('never materializes the safe display projection of a partial configuration row', async () => {

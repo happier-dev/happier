@@ -1,14 +1,17 @@
+import { createPurposeTargetResolver } from '@happier-dev/cli-common/connectedAccounts';
+import { PluginConnectedAccountAuthenticationV2Schema, QualifiedConnectedAccountProfileV4Schema } from '@happier-dev/protocol';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ConnectedAccountCatalogSnapshotV1 } from '@happier-dev/protocol/connect/connectedAccountCatalogV1';
 import { commitActiveConnectedAccountCatalog, commitActiveProfileCatalog, commitActivePromptLibraryCatalog,
   commitActiveSavedSecretCatalog, getActiveAccountSettingsSnapshotLifetimeToken,
   getActiveAccountSettingsSnapshot, setActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { createActiveAccountSettingsConnectedAccountPurposeBindingStore } from './ConnectedAccountPurposeBindingOwner';
+import { createActiveAccountSettingsConnectedAccountPurposeBindingStore, createConnectedAccountPurposeBindingOwner } from './ConnectedAccountPurposeBindingOwner';
 import * as persistence from '@/persistence';
 import axios from 'axios';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
-import { refreshActiveConnectedAccountCatalog } from '@/settings/connectedAccounts/hydrateConnectedAccountCatalog';
+import { refreshActiveConnectedAccountCatalog, refreshDemandedActiveConnectedAccountCatalogs } from '@/settings/connectedAccounts/hydrateConnectedAccountCatalog';
+import { createStablePluginConnectedAccountsHost } from '@/plugins/runtime/invocation/services/connectedAccounts';
 
 const purpose = { consumer: { pluginId: 'happier.voice.test', localId: 'speech' }, purpose: 'voice-api' };
 const service = { pluginId: 'happier.connected-account.test', localId: 'api' };
@@ -64,6 +67,91 @@ describe('connected purpose catalog store', () => {
     // A genuinely published clear is authoritative, unlike temporary loading.
     expect(await store.read(undefined, { published: true })).toEqual({ v: 1, bindings: [] });
     expect(catalogReads).toBe(1);
+  });
+
+  it.each(['restored', 'withdrawn', 'forbidden'] as const)(
+    'uses the current purpose binding after a reconnect refresh (%s)', async scenario => {
+      const account = value.bindings[0]!.target.account;
+      const authentication = PluginConnectedAccountAuthenticationV2Schema.parse({ defaultModeId: 'token', modes: [{
+        id: 'token', kind: 'manual', outcomeReconciliation: 'none',
+        fields: [{ id: 'token', title: 'Token', required: true, schema: { type: 'string' } }],
+      }] });
+      const unexpected = async (): Promise<never> => { throw new Error('A binding lookup cannot select or open credentials'); };
+      const owner = createConnectedAccountPurposeBindingOwner({
+        store: createActiveAccountSettingsConnectedAccountPurposeBindingStore({ credentials }),
+        resolveTarget: createPurposeTargetResolver({ available: true,
+          resolveService: async () => ({ service, authentication }),
+          listAccounts: async () => [QualifiedConnectedAccountProfileV4Schema.parse({
+            ref: account, authenticationModeId: 'token', status: 'connected', revisionSemantics: 'revisioned',
+            credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS', configurationReady: true, configurationRevision: 'config-one', scopes: [], displayName: 'Selected',
+          })] }),
+        selectTarget: unexpected, materializeAccount: unexpected,
+        projectTargetAccounts: unexpected, assertTargetAccountMaterializable: unexpected,
+      });
+      const signal = new AbortController().signal;
+      const connectedAccounts = createStablePluginConnectedAccountsHost(owner).bind({
+        plugin: { id: purpose.consumer.pluginId, version: '1.0.0' },
+        contribution: { id: purpose.consumer.localId, qualifiedId: 'happier.voice.test/actions/speech' },
+        occurrenceId: 'purpose-reconnect', correlationId: 'purpose-reconnect', surface: 'cli',
+        signal, retirementSignal: signal, isOccurrenceCurrent: () => true,
+      }, [{ purpose: purpose.purpose, serviceRefs: [service], operations: ['use'], materializationKinds: [] }]);
+      const actionRead = () => connectedAccounts.getBinding(purpose.purpose);
+      const refusal = (reason: string) => ({
+        code: 'plugin_connected_account_settings_unavailable', details: { reason },
+      });
+      let home: 'online' | 'offline' | 'forbidden' = 'online';
+      let homeValue = value;
+      let rowReads = 0;
+      vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue(credentials);
+      vi.spyOn(axios, 'get').mockImplementation(async input => {
+        const path = new URL(String(input)).pathname;
+        if (path.endsWith('/connected-accounts/purposes')) rowReads += 1;
+        if (home === 'offline') throw Object.assign(new Error('Connection refused'), { code: 'ECONNREFUSED' });
+        if (path.endsWith('/currentness')) return { status: 200, data: { mode: 'plain', version: 1,
+          signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
+        if (path.endsWith('/connected-accounts/purposes')) return home === 'forbidden'
+          ? { status: 403, data: {} } : { status: 200, data: { status: 'present', revision: homeValue === value ? 3 : 4,
+            content: { t: 'plain', v: { key: 'purposes', value: homeValue } } } };
+        throw new Error(`Unexpected Home read: ${path}`);
+      });
+      publish({ status: 'loading' });
+      await expect(actionRead()).resolves.toMatchObject({ account });
+
+      home = scenario === 'forbidden' ? 'forbidden' : 'offline';
+      await refreshDemandedActiveConnectedAccountCatalogs({ token: credentials.token });
+      expect(getActiveAccountSettingsSnapshot()?.connectedPurposeCatalog).toEqual({
+        status: 'unavailable', reason: scenario === 'forbidden' ? 'forbidden' : 'unreachable',
+      });
+      const readsAfterRefresh = rowReads;
+      if (scenario === 'forbidden') {
+        home = 'online';
+        await expect(actionRead()).rejects.toMatchObject(refusal('forbidden'));
+        expect(rowReads).toBe(readsAfterRefresh);
+        return;
+      }
+
+      if (scenario === 'withdrawn') homeValue = { v: 1, bindings: [] };
+      home = 'online';
+      const results = await Promise.all([actionRead(), actionRead(), actionRead()]);
+      if (scenario === 'withdrawn') expect(results).toEqual([null, null, null]);
+      else for (const result of results) expect(result).toMatchObject({ account });
+      expect(rowReads).toBe(readsAfterRefresh + 1);
+    },
+  );
+
+  it('settles one demand with the typed outage while Home is still unreachable', async () => {
+    const get = vi.spyOn(axios, 'get').mockRejectedValue(Object.assign(new Error('Connection refused'), { code: 'ECONNREFUSED' }));
+    publish({ status: 'loading' });
+    vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue(credentials);
+    await refreshDemandedActiveConnectedAccountCatalogs({ token: credentials.token });
+    expect(getActiveAccountSettingsSnapshot()?.connectedPurposeCatalog).toEqual({ status: 'unavailable', reason: 'unreachable' });
+    get.mockClear();
+
+    const store = createActiveAccountSettingsConnectedAccountPurposeBindingStore({ credentials });
+    await expect(store.read(undefined, { published: true })).rejects.toMatchObject({
+      code: 'plugin_connected_account_settings_unavailable', details: { reason: 'unreachable' },
+    });
+    expect(get.mock.calls.filter(([url]) => url.endsWith('/connected-accounts/purposes'))).toHaveLength(1);
   });
 
   it('does not wake purpose readers for unrelated or same-value catalog publications, but keeps binding and authority changes live', () => {
