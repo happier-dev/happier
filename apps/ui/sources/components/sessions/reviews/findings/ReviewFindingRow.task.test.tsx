@@ -44,3 +44,19 @@ it.each(['card', 'page'] as const)('offers the selected saved finding to Tasks f
         expect(screen.findHostByTestId('review-finding-task:canonical-comment')).toBeNull();
     } finally { await screen.unmount(); restoreGlobals(); }
 });
+
+it.each(['card', 'page'] as const)('marks both reviewers of a %s finding when they use the same Agent', async density => {
+    const reported = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const screen = await renderScreen(<ReviewFindingRow rowId="both"
+        finding={{ id: 'finding', title: 'A defect', summary: 'What is wrong', category: 'correctness', severity: 'high' }}
+        density={density} attribution={{ label: 'Both', backendIds: ['claude', 'claude'] }} reviewers={[]} original={null} divided={false}
+        decision="undecided" decisionDisabled={false} decisionNote={null} onDecide={() => {}} followUp={null} threadEntries={[]}
+        pendingQuestion={null} expanded={false} onToggleExpanded={() => {}}
+        askContext={{ sessionId: 'session', serverId: 'home', accountLifetime: null, draftRunId: 'run',
+            recipient: { label: 'Reviewer', accessibilityLabel: 'Reviewer', backendIds: [] }, waitingLabel: 'Waiting' }}
+        onAsk={async () => false} />);
+    try {
+        expect(screen.findHostByTestId('review-finding-attribution:both')).not.toBeNull();
+        expect(reported.mock.calls.filter(([message]) => String(message).includes('same key'))).toEqual([]);
+    } finally { await screen.unmount(); reported.mockRestore(); }
+});

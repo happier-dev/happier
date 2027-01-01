@@ -254,8 +254,8 @@ export const ReviewFindingRow = React.memo(function ReviewFindingRow(props: Read
                                 {location ? <StructuredFindText blockId={`${props.findBlockPrefix}:location`} text={location} selectable numberOfLines={1} style={styles.location} /> : null}
                                 {props.attribution ? (
                                     <View testID={`review-finding-attribution:${rowId}`} style={styles.attribution}>
-                                        {props.attribution.backendIds.map((backendId) => (hasAgentIconMark(backendId, theme)
-                                            ? <AgentIcon key={backendId} agentId={backendId} size={ICON_SIZE.xs} />
+                                        {props.attribution.backendIds.map((backendId, index) => (hasAgentIconMark(backendId, theme)
+                                            ? <AgentIcon key={`${backendId}:${index}`} agentId={backendId} size={ICON_SIZE.xs} />
                                             : null))}
                                         <Text numberOfLines={1} style={styles.attributionText}>{props.attribution.label}</Text>
                                     </View>
@@ -348,8 +348,8 @@ function ReviewFindingPageRow(props: Readonly<React.ComponentProps<typeof Review
             location={location ? <Text selectable numberOfLines={1} style={styles.location}>{location}</Text> : null}
             attribution={props.attribution || props.check ? <>
                 {props.attribution ? <View testID={`review-finding-attribution:${rowId}`} style={styles.attribution}>
-                    {props.attribution.backendIds.map((backendId) => (hasAgentIconMark(backendId, theme)
-                        ? <AgentIcon key={backendId} agentId={backendId} size={ICON_SIZE.xs} /> : null))}
+                    {props.attribution.backendIds.map((backendId, index) => (hasAgentIconMark(backendId, theme)
+                        ? <AgentIcon key={`${backendId}:${index}`} agentId={backendId} size={ICON_SIZE.xs} /> : null))}
                     <Text numberOfLines={1} style={styles.attributionText}>{props.attribution.label}</Text>
                 </View> : null}
                 {props.check ? <ReviewFindingCheckWord check={props.check} rowId={rowId} /> : null}
