@@ -195,7 +195,7 @@ import { ProjectServiceRelocateInputV1Schema } from '@happier-dev/protocol/works
 
 import { readWebLatencyTracePoint, timeWebLatencyPhase, withWebLatencyTrace } from '@/daemon/externalActions/webLatencyTrace';
 import { createPrivateWorkspaceSyncSourceSeedPreparation, preparePrivateWorkspaceSyncExecution } from './workspaceSyncPrivateExecution';
-import { isHostRequesterUnrestrictedOwner } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
+import { isHostRequesterUnrestrictedOwner, isRequesterOwnWorkPlacedOnDaemonForHost } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { resolveMachineAgentExecutionPlacementV1 } from '@happier-dev/protocol/machines/agentIsolationV1';
 import { OpenProjectResultV1Schema, type OpenProjectInputV1, type OpenProjectResultV1, type ProjectOpenSyncMaterializationResultV1 } from '@happier-dev/protocol/projects/openProjectV1';
 
@@ -3357,8 +3357,12 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
     if (identity.kind === 'unknown') return { kind: 'unavailable', reason: 'requester_authority_unavailable' };
     const memberRequester = resolveHostRequesterAgentExecutionIdentity(identity);
     if (context.machineAdmission && requiresRequesterWorkspaceCapture(context.machineAdmission)) {
+      const snapshot = input.agentIsolation?.read();
+      if (isRequesterOwnWorkPlacedOnDaemonForHost(identity, () => snapshot)) {
+        return { kind: 'available', homeDir: resolveMachineRpcWorkingDirectory(), workspaceRoot: null };
+      }
       if (memberRequester.kind !== 'isolated' || !input.agentIsolation?.readMember || resolveHostRequesterAgentPlacementForHost({
-        identity: memberRequester, snapshot: input.agentIsolation.read() }) !== 'member') return { kind: 'unavailable', reason: 'agent_isolation_unavailable' };
+        identity: memberRequester, snapshot }) !== 'member') return { kind: 'unavailable', reason: 'agent_isolation_unavailable' };
       try {
         const member = await readAgentIsolationMemberDirectories(input.agentIsolation, { requesterIdentity: { ...memberRequester,
           homeServerIdentityId: semanticServerId }, rpcContext: context, signal: context.signal });

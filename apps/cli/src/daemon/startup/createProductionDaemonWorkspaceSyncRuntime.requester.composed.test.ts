@@ -53,6 +53,9 @@ import { recoverPrivateWorkspaceSyncExecutions } from './recoverPrivateWorkspace
 import { workspaceCheckoutNativeBoundary as native } from '@/workspaces/activation/workspaceCheckoutNative.testkit';
 import { composeBindChildSourcePhaseTestRuntime } from './createProductionDaemonWorkspaceSyncRuntime.testkit';
 import { createRequesterWorkspaceSyncFixture } from './createRequesterWorkspaceSyncFixture.testkit';
+import { deriveSessionCreationTagV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
+import { createManagedSessionDirectories, predictManagedSessionCreationDirectory } from '@/session/creation/managedSessionDirectories';
+import { createMachineSessionTargetPreparation } from '@/rpc/handlers/sessionServerStartLifecycleAdapter';
 import { prepareProjectServiceMoveChildren } from '@/daemon/local/services/actions/projectServiceMoveChildren';
 import { ProjectServiceRelocateInputV1Schema } from '@happier-dev/protocol/workspaces/projectServiceRelocationV1';
 import { deriveWorkspaceSyncRelationshipId } from '@happier-dev/protocol/workspaces/workspaceSyncAdmissionV1';
@@ -558,6 +561,38 @@ it.skipIf(process.platform !== 'linux').each(['foreign destination', 'foreign Pr
     expect(setup.custodianRows).toEqual(setup.custodianBefore);
   },
 );
+
+it.skipIf(process.platform !== 'linux').each([
+  { isolation: 'disabled', isolationOff: true },
+  { isolation: 'effective', isolationOff: false },
+])('prepares a managed Session for a Can use requester with $isolation isolation', async ({ isolationOff }) => {
+  executionBoundary.member = !isolationOff;
+  const { installed, fixture, account, member } = await createRequesterWorkspaceSyncFixture({ role: 'use', isolationOff, socketIo });
+  const prepare = createMachineSessionTargetPreparation({
+    requesterContext: {
+      signal: new AbortController().signal,
+      callerAuthority: 'present_user',
+      callerInputAuthorization: account.authorization,
+      verifyMachineAdmissionCurrent: async () => installed.isHomeCurrent(),
+      machineAdmission: {
+        actorAccountId: 'member-a', custodianAccountId: 'requester',
+        machineId: installed.machineId, installationId: installed.installation.installationId,
+        role: 'use', encryptionMode: 'plain',
+      },
+    },
+    readRequesterWorkspaceScope: fixture.parent.workspaceSync.readRequesterWorkspaceScope,
+  });
+  const sessionCreationTag = deriveSessionCreationTagV1({
+    callerCreationNamespace: 'present-user', creationKey: 'can-use-managed-session',
+  });
+  const expected = isolationOff
+    ? createManagedSessionDirectories({}).prepareForCreation({ sessionCreationTag })
+    : predictManagedSessionCreationDirectory({ root: member.workspaceRoot, sessionCreationTag });
+
+  await expect(prepare({ directory: { kind: 'managed' }, sessionCreationTag })).resolves.toMatchObject({
+    ok: true, directoryKind: 'managed', directory: expected.directory,
+  });
+});
 
 it.skipIf(process.platform !== 'linux').each(['use', 'manage'] as const)('enforces %s Sync admission through requester Account rows and filesystem authority', async role => {
   executionBoundary.member = role === 'use';
