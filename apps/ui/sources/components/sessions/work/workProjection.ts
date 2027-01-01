@@ -44,7 +44,7 @@ import type { readAgentSessionStopScope } from '@/agents/backendCatalog/currentA
  * - **Agent activity** (`useSessionAgentActivity`) — background runs, in-session agents and the
  *   workflow runs an agent reported.
  * - **Workflow activity** (`useSessionWorkflowActivity`) — the live progress of in-session workflow runs.
- * - **Managed workflow runs** (`useSessionManagedWorkflowRuns`) — FIN runs this Session started, with the
+ * - **Managed workflow runs** (`useSessionManagedWorkflowRuns`) — Runs whose results report to this Session, with the
  *   server's attention predicate.
  * - **Action operations** — admitted Project commands for this exact Home, Account and Session,
  *   whether or not their output terminal exists yet. A represented workflow keeps its command leaves.
@@ -403,6 +403,7 @@ export type WorkProjectionInput = Readonly<{
     runStops?: ReadonlyMap<string, Readonly<{ sideQuestion?: true }>>;
     canSendAgentMessages?: boolean;
     agentEntries: readonly AgentActivityEntry[];
+    handedOverTranscriptRunIds?: ReadonlySet<string>;
     readExecutionRunResult?: (entryId: string) => Pick<ExecutionRunPublicState,
         'resultRecipientSessionId' | 'resultOutstanding' | 'resultHostMachineId'> | undefined;
     runMachines?: ReadonlyMap<string, Pick<MachinePresenceSummary, 'name' | 'reachability'>>;
@@ -741,7 +742,7 @@ export function projectWork(input: WorkProjectionInput, previous?: WorkProjectio
         };
         if (entry.kind === 'workflow_run') {
             const workflowRunId = runId ?? entry.id;
-            if (seenRunIds.has(workflowRunId)) continue;
+            if (seenRunIds.has(workflowRunId) || input.handedOverTranscriptRunIds?.has(workflowRunId)) continue;
             seenRunIds.add(workflowRunId);
             const progress = progressFor(workflowRunId);
             workflows.push({

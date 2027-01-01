@@ -462,7 +462,9 @@ const WorkflowRunListSelectionV1Schema = lazyZodSchema(() => z.strictObject({
   states: z.optional(z.array(WorkflowRunStateV1Schema).check(z.minLength(1))),
   attention: z.optional(WorkflowRunAttentionFilterV1Schema),
   originSessionId: zMini.optional(preservedBoundedNfcString(191, 'Session ids')),
-  /** Include opened waits on an exact Session-origin or Triage subject page. */
+  /** Select the Runs that currently report to this Session. */
+  workSessionId: zMini.optional(preservedBoundedNfcString(191, 'Session ids')),
+  /** Include opened waits on an exact Session or Triage subject page. */
   includeActiveWaits: z.optional(z.literal(true)),
   /** Open settled authored human reviews on this private page. */
   includeAnsweredReviews: z.optional(z.literal(true)),
@@ -497,8 +499,11 @@ function checkWorkflowRunListSelectionV1(
     key !== 'triggerId' && key !== 'automationId' && key !== 'limit' && key !== 'includeTriggerDispositions' && key !== 'machineId'))) {
     context.addIssue({ code: 'custom', path: ['includeTriggerDispositions'], message: 'Dispositions require the first private page of an exact trigger' });
   }
-  if (value.includeActiveWaits && !value.originSessionId && !value.subject) {
-    context.addIssue({ code: 'custom', path: ['includeActiveWaits'], message: 'Active waits require an exact Session origin or Triage subject' });
+  if (value.workSessionId !== undefined && value.originSessionId !== undefined) {
+    context.addIssue({ code: 'custom', path: ['workSessionId'], message: 'Work Session and origin Session are mutually exclusive' });
+  }
+  if (value.includeActiveWaits && !value.originSessionId && !value.workSessionId && !value.subject) {
+    context.addIssue({ code: 'custom', path: ['includeActiveWaits'], message: 'Active waits require an exact Session or Triage subject' });
   }
   if (value.includeAnsweredReviews && (value.includeActiveWaits || value.invocationProvenance || value.subject)) {
     context.addIssue({ code: 'custom', path: ['includeAnsweredReviews'], message: 'Answered reviews require their own private selection' });
@@ -687,7 +692,7 @@ export function workflowActivityDisplayRunIdsV1(runs: readonly WorkflowRunSummar
 
 export const WorkflowActivityListRequestV1Schema = lazyZodSchema(() => z.extend(z.omit(z.strictObject(WorkflowRunListRequestV1Schema.shape), {
   projection: true, originDiscussionId: true, targetSessionId: true, underSessionId: true, invocationProvenance: true, includeActiveWaits: true, includeAnsweredReviews: true, subject: true,
-  repositoryWorkflowLookupKeys: true,
+  repositoryWorkflowLookupKeys: true, workSessionId: true,
 }), { includeRunDisplay: z.optional(z.boolean()) }));
 export const WorkflowActivityListResultV1Schema: z.ZodMiniObject<{
     retained: typeof WorkflowRunListResultV1Schema;

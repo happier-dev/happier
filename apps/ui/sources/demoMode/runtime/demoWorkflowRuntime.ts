@@ -100,7 +100,7 @@ export function registerDemoWorkflow(backend: DemoBackend, demo: DemoStory, cloc
             && (args.sourceArtifactIds === undefined || (run.sourceArtifactId !== null && args.sourceArtifactIds.includes(run.sourceArtifactId)))
             && (!args.machineId || args.machineId === run.machineId) && (!args.states || args.states.includes(run.state))
             && (!args.origin || args.origin === run.origin.kind) && (!args.attention || run.attentionRequired)
-            && !args.originSessionId && !args.originDiscussionId && !args.targetSessionId && !args.underSessionId
+            && !args.originSessionId && !args.workSessionId && !args.originDiscussionId && !args.targetSessionId && !args.underSessionId
             && !args.automationId && !args.triggerId).reverse();
         const { rows, ...cursor } = page(candidates, args.cursor, args.limit);
         if (args.projection === 'machine_control') return { projection: args.projection, runs: [],

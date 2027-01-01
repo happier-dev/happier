@@ -324,7 +324,8 @@ import { useSessionSelector } from "@/sync/store/hooks";
 import { SESSION_WORK_STATE_STATUS_BADGE_KEY } from "@/components/sessions/workState/sessionWorkStatePresentation";
 import { resolveSessionActivityStatusBadgePresentation, shouldRetainSessionActivityStatusBadge, summarizeSessionManagedWorkflowRuns } from "@/components/sessions/workState/sessionActivityPresentation";
 import { SessionWorkerQuestion } from "@/components/sessions/work/SessionWorkerQuestion";
-import { EMPTY_SESSION_WORKFLOW_ACTIVITY, IDLE_SESSION_MANAGED_WORKFLOW_RUNS, useSessionWorkSources } from "@/components/sessions/work/sessionWorkSources";
+import { useSessionManagedWorkflowRuns } from "@/components/workflows/run/useContextManagedWorkflowRuns";
+import { EMPTY_SESSION_WORKFLOW_ACTIVITY, useSessionWorkSources } from "@/components/sessions/work/sessionWorkSources";
 import { groupWorkByState, type WorkItem } from "@/components/sessions/work/workProjection";
 import type { SessionCrewTreeRow } from "@/components/sessions/work/projectSessionCrewTree";
 
@@ -2155,13 +2156,12 @@ export function useSessionComposerController({
         },
         [actionExecutor, sessionAccountLifetime, sessionAccountScope, sessionId],
     );
-    // UIW1 live workflow activity and the managed Workflow Runs whose provenance is this Session
-    // (`originSessionId` is the canonical Run-list filter; the Session does not own these Runs and they
-    // stay inspectable in Workflows after it ends). Both are read once, by the Work sources owner the
-    // focused surface mounts above this view.
+    // The composer badge and popover share the transcript's origin window. Work has its own delivery relation.
     const sessionWorkSources = useSessionWorkSources();
     const sessionWorkflowActivity = sessionWorkSources?.workflowActivity ?? EMPTY_SESSION_WORKFLOW_ACTIVITY;
-    const sessionManagedWorkflowRuns = sessionWorkSources?.managedRuns ?? IDLE_SESSION_MANAGED_WORKFLOW_RUNS;
+    const sessionManagedWorkflowRuns = useSessionManagedWorkflowRuns({
+        sessionId, serverId: sessionRouteServerId, enabled: sessionWorkSources?.sessionId === sessionId,
+    });
     // The badge's managed half. Observed activity has a headline and managed
     // Runs do not, so a managed-only Session had no badge — and therefore no
     // reachable popover — until this signal existed. The two lifecycles stay

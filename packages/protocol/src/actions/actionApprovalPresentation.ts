@@ -402,7 +402,7 @@ export type ApprovalActionReference =
 const SESSION_REFERENCE_KEYS = new Set([
   'sessionId', 'managerSessionId', 'expectedManagerSessionId', 'leadSessionId', 'expectedLeadSessionId',
   'sourceSessionId', 'targetSessionId', 'returnToSessionId',
-  'underSessionId', 'parentSessionId', 'originSessionId', 'mentionedSessionIds',
+  'underSessionId', 'parentSessionId', 'originSessionId', 'workSessionId', 'mentionedSessionIds',
 ]);
 
 const PRINCIPAL_OPERAND_REFERENCES = new Map<string, 'account' | 'team'>([

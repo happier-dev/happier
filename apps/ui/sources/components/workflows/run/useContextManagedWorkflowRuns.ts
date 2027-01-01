@@ -22,7 +22,7 @@ import { workflowRunDetailActions } from '@/sync/domains/workflows/workflowRunDe
 import { refreshWorkflowRunInvocationHistory } from '@/sync/domains/workflows/workflowInvocationReads';
 import { subscribeVisibleWorkflowRunListInvalidation } from '@/sync/domains/workflows/workflowRunListInvalidation';
 import { publishOpenedWorkflowRunDetail } from '@/sync/engine/workflows/refreshWorkflowRun';
-import { discussionWorkflowRunListFilterId, selectWorkflowRunWindowInvocations, sessionWorkflowRunListFilterId } from '@/sync/store/domains/workflowRuns';
+import { discussionWorkflowRunListFilterId, selectWorkflowRunWindowInvocations, sessionWorkflowRunListFilterId, type SessionWorkflowRunListRelation } from '@/sync/store/domains/workflowRuns';
 import {
     projectWorkflowFlow,
     type WorkflowFlowNodeRunState,
@@ -36,8 +36,8 @@ import {
 /**
  * Contextual managed Workflow Runs from a Session or Discussion, using one list lifecycle.
  *
- * `originSessionId` selects provenance, `targetSessionId` selects destinations, and Discussions
- * select `originDiscussionId` from the same storage owner. The
+ * `originSessionId` selects provenance, `targetSessionId` selects destinations, and `workSessionId` selects
+ * where results report. Discussions use `originDiscussionId` from the same storage owner. The
  * complete relation's summaries carry the canonical server attention fact.
  * They are asked of the same Action front door, so this hook adds no
  * second run store and invents no local attention rule. Following every byte
@@ -98,8 +98,7 @@ export function useSessionManagedWorkflowRuns(params: Readonly<{
     sessionId: string | null;
     serverId: string | null;
     enabled?: boolean;
-    /** "Writes here" uses the same Run-list owner, with its destination relation. */
-    relation?: 'origin' | 'destination';
+    relation?: SessionWorkflowRunListRelation;
 }>): SessionManagedWorkflowRunsState {
     return useContextManagedWorkflowRuns({
         resource: params.sessionId ? { kind: 'session', id: params.sessionId } : null,
@@ -113,7 +112,7 @@ export function useContextManagedWorkflowRuns(params: Readonly<{
     serverId: string | null;
     enabled?: boolean;
     companionPresented?: boolean;
-    relation?: 'origin' | 'destination';
+    relation?: SessionWorkflowRunListRelation;
     accountLifetime?: ServerAccountScopeLifetime;
 }>): SessionManagedWorkflowRunsState {
     const resourceId = params.resource?.id.trim() ? params.resource.id : null;

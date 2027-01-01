@@ -5114,6 +5114,8 @@ describe("workflowRunService (integration)", () => {
                 recipientEnvelope: recipientSessionId === owner.sessionId ? null : resultRecipientEnvelope(owner.accountId, id, recipientSessionId, mode) });
         const pull = (originSessionId: string) => request({ operation: "delivery.pull", originSessionId,
             pageByteLimit: EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES });
+        const readWork = (workSessionId: string) => request({ operation: "list",
+            request: { workSessionId, includeActiveWaits: true }, pageByteLimit: EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES });
         const installationId = await readMachineInstallationId(owner.machineId);
         const complete = async (id: string) => {
             if (!privateAccount) {
@@ -5130,6 +5132,15 @@ describe("workflowRunService (integration)", () => {
                 accountCurrentness: witness, errorCode: "waiting_for_keys" })).resolves.toBe(true);
         };
         try {
+            const beforeMove = await db.accountChange.findFirstOrThrow({ where: {
+                accountId: owner.accountId, kind: "account", entityId: `workflow-run:${runId}`,
+            } });
+            const oldWork = await readWork(owner.sessionId);
+            expect(oldWork.statusCode).toBe(200);
+            expect(oldWork.json()).toMatchObject({ runs: [{ id: runId }] });
+            const foreignWork = await readWork(foreign.sessionId);
+            expect(foreignWork.statusCode).toBe(403);
+            expect(foreignWork.json()).toMatchObject({ error: "run_access_denied" });
             expect((await move(runId, foreign.sessionId)).json()).toMatchObject({ error: "run_access_denied" });
             if (mode === "e2ee") {
                 const legacyDestination = await db.session.create({ data: {
@@ -5144,6 +5155,14 @@ describe("workflowRunService (integration)", () => {
             expect(moves.find(response => response.statusCode === 409)?.json()).toMatchObject({ error: "currentness_conflict" });
             const successorId = moves.findIndex(response => response.statusCode === 200) === 0 ? successors[0]!.id : successors[1]!.id;
             expect(moves.find(response => response.statusCode === 200)?.json()).toEqual({ runId, recipientSessionId: successorId });
+            expect((await readWork(owner.sessionId)).json()).toMatchObject({ runs: [] });
+            expect((await readWork(successorId)).json()).toMatchObject({
+                runs: [{ id: runId, resultRecipientSessionId: successorId }],
+            });
+            const afterMove = await db.accountChange.findFirstOrThrow({ where: {
+                accountId: owner.accountId, kind: "account", entityId: `workflow-run:${runId}`,
+            } });
+            expect(afterMove.cursor).toBeGreaterThan(beforeMove.cursor);
             expect((await listWorkflowRuns({ accountId: owner.accountId, originSessionId: owner.sessionId,
                 pageByteLimit: EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES })).runs.find(run => run.id === runId))
                 .toMatchObject({ resultRecipientSessionId: successorId, resultOutstanding: true });
@@ -5210,6 +5229,150 @@ describe("workflowRunService (integration)", () => {
             updates[0]!.acknowledgeAccepted();
             expect(await read()).toEqual([]);
             expect((await move(runId, owner.sessionId, successorId)).json()).toMatchObject({ error: "ineligible_state" });
+        } finally {
+            await app.close();
+        }
+    });
+
+    it.each([
+        { mode: "plain", denied: false }, { mode: "e2ee", denied: false }, { mode: "plain", denied: true },
+    ] as const)("hands Workflow step reports to the successor ($mode, refused=$denied)", async ({ mode, denied }) => {
+        const { createOrRejoinLayout1SessionByTag } = await import("@/app/session/create/createOrRejoinLayout1SessionByTag");
+        const { prepareLayout1SessionCreate } = await import("@/app/session/create/prepareLayout1SessionCreate");
+        const { sealSessionOwnerMetadataEnvelopeV1 } = await import("@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1");
+        const { applySessionTurnMutation } = await import("@/app/session/sessionWriteService");
+        const { observeSessionFollowSourceRoutes } = await import("@/app/session/follow/sessionFollowEdgeService");
+        const owner = await seed();
+        const privateAccount = mode === "e2ee" ? await createEnrolledE2eeFixtureAccount() : null;
+        if (privateAccount) {
+            owner.accountId = privateAccount.id;
+            await db.machine.update({ where: { id: owner.machineId }, data: {
+                accountId: owner.accountId, metadata: "encrypted-machine-metadata", dataEncryptionKey: null,
+            } });
+            await db.session.update({ where: { id: owner.sessionId }, data: { accountId: owner.accountId, encryptionMode: mode } });
+        }
+        const successor = await db.session.create({ data: {
+            tag: randomUUID(), accountId: owner.accountId, metadata: "{}", encryptionMode: mode,
+        }, select: { id: true } });
+        const runId = randomUUID();
+        const recipient = privateAccount
+            ? (await inTx(tx => readCurrentAccountResourceRecipientsInTx(tx, [owner.accountId]))).get(owner.accountId)?.recipient
+            : null;
+        if (privateAccount && !recipient) throw new Error("expected enrolled Workflow owner recipient");
+        await admitWorkflowRun({ ...owner, runId,
+            origin: { kind: "direct", originSessionId: owner.sessionId },
+            acceptedEnvelope: await acceptedEnvelope({ ...owner, runId, originSessionId: owner.sessionId, mode, deliver: true }),
+            resultDelivery: { kind: "originating_session" },
+            ...(privateAccount && recipient ? { recipientKeyEnvelopes: [{
+                recipientAccountId: owner.accountId, recipientContentPublicKeyFingerprint: recipient.bindingFingerprint,
+                encryptedDataKey: privacyKit.encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+                    suite: "self", purpose: "workflow-run", contentRoot: privateAccount.cliEncryption.contentRoot,
+                    dataKey: e2eeWorkflowContent.runDataKey, randomBytes: tweetnacl.randomBytes,
+                })),
+            }] } : {}) });
+        const installationId = await readMachineInstallationId(owner.machineId);
+        expect((await claimAutomationRun({ ...owner, scope: "workflow", leaseDurationMs: 30_000,
+            claimRequest: { machineInstallationId: installationId, nonce: randomUUID(), expiresAt: new Date(Date.now() + 60_000) },
+        }))?.run?.id).toBe(runId);
+
+        const authentication = createPresentUserSessionAccessAuthentication();
+        const startStep = async (managerSessionId = owner.sessionId) => {
+            const prepared = prepareLayout1SessionCreate({
+                accountId: owner.accountId, tag: randomUUID(),
+                metadata: mode === "plain" ? JSON.stringify({ v: 1 }) : "opaque-shared-ciphertext",
+                ownerMetadata: privateAccount
+                    ? sealSessionOwnerMetadataEnvelopeV1({
+                        ownerMetadata: { v: 1 }, material: { type: "contentRoot", contentRoot: privateAccount.cliEncryption.contentRoot },
+                        randomBytes: tweetnacl.randomBytes,
+                        writePolicy: admitAccountWritePolicy({ mode: "e2ee", accountScopedWriteV2At: Date.now() }),
+                    })
+                    : { t: "plain", v: { v: 1 } },
+                agentState: null,
+                dataEncryptionKey: privateAccount ? privacyKit.encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+                    suite: "self", purpose: "session", contentRoot: privateAccount.cliEncryption.contentRoot,
+                    dataKey: tweetnacl.randomBytes(32), randomBytes: tweetnacl.randomBytes,
+                })) : null,
+                accountEncryptionMode: mode, storagePolicy: "optional",
+                defaultAccountMode: "e2ee", requestedEncryptionMode: undefined, requestedStorageState: undefined,
+                organizationPlacement: undefined, originKind: "run_step", originRunId: runId,
+                originSessionId: owner.sessionId, manager: { sessionId: managerSessionId },
+            });
+            if (!prepared.ok) throw new Error("Workflow step birth preparation failed");
+            const birth = await createOrRejoinLayout1SessionByTag(prepared.prepared, authentication);
+            if (birth.kind !== "created") throw new Error("Workflow step was not born: " + JSON.stringify(birth));
+            const turn = { v: 1, sessionId: birth.session.id, turnId: randomUUID() } as const;
+            const startedAt = Date.now();
+            expect(await applySessionTurnMutation({ actorUserId: owner.accountId, authentication,
+                mutation: { ...turn, action: "begin", mutationId: randomUUID(), observedAt: startedAt },
+            })).toMatchObject({ ok: true, didApply: true });
+            return { turn, startedAt };
+        };
+        const stopStep = async ({ turn, startedAt }: Awaited<ReturnType<typeof startStep>>) => {
+            expect(await applySessionTurnMutation({ actorUserId: owner.accountId, authentication,
+                mutation: { ...turn, action: "cancel", reason: "explicit_stop", mutationId: randomUUID(), observedAt: startedAt + 1 },
+            })).toMatchObject({ ok: true, didApply: true });
+            const stoppedTurn = await db.sessionTurn.findUniqueOrThrow({
+                where: { sessionId_turnId: { sessionId: turn.sessionId, turnId: turn.turnId } },
+                select: { turnId: true, status: true },
+            });
+            expect(stoppedTurn.status).toBe("cancelled");
+            return { id: stoppedTurn.turnId, status: "cancelled" } as const;
+        };
+        const observe = (sourceSessionId: string, destinationSessionId: string, sourceTurn: Awaited<ReturnType<typeof stopStep>>) =>
+            observeSessionFollowSourceRoutes({ accountId: owner.accountId, sourceSessionId, authentication,
+                request: { v: 1, destinationSessionId, sourceTurn } });
+        const { app, headers } = await createReviewStorageApp(owner.accountId);
+        const handover = (from: string, to: string) => app.inject({
+            method: "POST", url: "/v3/automations/runs/workflow-storage", headers, payload: {
+                operation: "delivery.handover", runId, expectedRecipientSessionId: from, recipientSessionId: to,
+                recipientEnvelope: to === owner.sessionId ? null : resultRecipientEnvelope(owner.accountId, runId, to, mode),
+            },
+        });
+        try {
+            if (denied) {
+                const move = await handover(owner.sessionId, successor.id);
+                expect(move.statusCode, move.body).toBe(200);
+                const step = await startStep(successor.id);
+                const { putSessionAccessGrantInTx } = await import("@/app/session/access/sessionAccessGrantService");
+                const guest = await seed();
+                const team = await db.team.create({ data: { name: JSON.stringify({ t: "plain", v: "Handover audience" }) } });
+                await db.teamMembership.createMany({ data: [
+                    { teamId: team.id, accountId: owner.accountId, role: "owner" },
+                    { teamId: team.id, accountId: guest.accountId, role: "member" },
+                ] });
+                expect(await inTx(tx => putSessionAccessGrantInTx(tx, {
+                    actorAccountId: owner.accountId, sessionId: owner.sessionId, authentication,
+                    subject: { kind: "account", accountId: guest.accountId },
+                    grant: { accessLevel: "view", canApprovePermissions: false },
+                }))).toMatchObject({ ok: true, changed: true });
+                const refused = await handover(successor.id, owner.sessionId);
+                expect.soft(refused.statusCode, refused.body).toBe(403);
+                expect.soft(refused.json()).toMatchObject({ error: "run_access_denied" });
+                expect.soft(await db.automationRun.findUnique({ where: { id: runId }, select: { resultRecipientSessionId: true } }))
+                    .toEqual({ resultRecipientSessionId: successor.id });
+                const turn = await stopStep(step);
+                expect(await observe(step.turn.sessionId, successor.id, turn))
+                    .toMatchObject({ ok: true, routes: [{ relation: "manager", destinationSessionId: successor.id }] });
+                return;
+            }
+
+            const running = await startStep();
+            const waiting = await startStep();
+            const waitingTurn = await stopStep(waiting);
+            expect(await observe(waiting.turn.sessionId, owner.sessionId, waitingTurn))
+                .toMatchObject({ ok: true, routes: [{ relation: "manager", destinationSessionId: owner.sessionId }] });
+            const move = await handover(owner.sessionId, successor.id);
+            expect(move.statusCode, move.body).toBe(200);
+            const runningTurn = await stopStep(running);
+            const next = await startStep();
+            expect.soft(await db.sessionFollowEdge.findUnique({ where: { managerSourceSessionId: next.turn.sessionId },
+                select: { destinationSessionId: true } })).toEqual({ destinationSessionId: successor.id });
+            const nextTurn = await stopStep(next);
+            for (const [step, turn] of [[running, runningTurn], [waiting, waitingTurn], [next, nextTurn]] as const) {
+                expect.soft(await observe(step.turn.sessionId, owner.sessionId, turn)).toMatchObject({ ok: true, routes: [] });
+                expect.soft(await observe(step.turn.sessionId, successor.id, turn))
+                    .toMatchObject({ ok: true, routes: [{ relation: "manager", destinationSessionId: successor.id }] });
+            }
         } finally {
             await app.close();
         }

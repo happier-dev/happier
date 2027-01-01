@@ -7,6 +7,8 @@ import { readSessionLiveManagedSessionCountV1, readSessionManagerSessionIdV1 } f
 import { useShallow } from 'zustand/react/shallow';
 
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
+import { useWorkflowRunWindow } from '@/components/workflows/library/workflowLibraryReads';
+import { exactWorkflowRunWindowId } from '@/sync/domains/workflows/workflowRunListActions';
 import { useSessionAgentActivity, type SessionAgentActivityState } from '@/hooks/session/useSessionAgentActivity';
 import { useSessionViewShellSession } from '@/components/sessions/shell/sessionViewStableSession';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
@@ -474,7 +476,7 @@ export function useSessionWorkSourcesOwner(params: Readonly<{
         metadata: params.ownerMetadata,
         enabled,
     });
-    const managedRuns = useSessionManagedWorkflowRuns({ sessionId: params.sessionId, serverId: params.serverId, enabled });
+    const managedRuns = useSessionManagedWorkflowRuns({ sessionId: params.sessionId, serverId: params.serverId, enabled, relation: 'work' });
     const normalizedServerId = params.serverId?.trim() ?? '';
     const profilesGeneration = useServerProfilesGeneration(enabled);
     const activeServerId = useActiveServerSnapshot(enabled).serverId;
@@ -668,6 +670,19 @@ export function useSessionWorkSourcesOwner(params: Readonly<{
     const readFailureDiagnostic = useWorkReportFailureDiagnostics(reportSources, operationBinding, namedSessionsDemandActive);
 
     const { entries, readSubagentForEntry, subagents } = params.agentActivity;
+    // Resolve retained activity by Run id, including references older than the open list page.
+    const transcriptRunIds = React.useMemo(() => entries.flatMap(entry =>
+        entry.kind === 'workflow_run' && entry.runId ? [entry.runId] : [],
+    ), [entries]);
+    const transcriptRunWindow = useWorkflowRunWindow(exactWorkflowRunWindowId(transcriptRunIds), {
+        enabled: enabled && targetsActiveServer && managedRuns.phase !== 'idle' && transcriptRunIds.length > 0,
+        demandSignal: presentation,
+        readMode: 'complete',
+        includeFailureDetails: false,
+    });
+    const handedOverTranscriptRunIds = React.useMemo(() => new Set(transcriptRunWindow.rows.flatMap(({ id, summary }) =>
+        summary?.resultRecipientSessionId && summary.resultRecipientSessionId !== params.sessionId ? [id] : [],
+    )), [transcriptRunWindow.rows, params.sessionId]);
     const runMachineIds = React.useMemo(() => [...new Set([
         ...managedRuns.runs.flatMap(run => readWaitingRunMachineId(run) ?? []),
         ...subagents.flatMap(({ runRef }) => runRef?.resultOutstanding ? runRef.resultHostMachineId ?? [] : []),
@@ -694,6 +709,7 @@ export function useSessionWorkSourcesOwner(params: Readonly<{
             pieceSessions: pieceSessionSources,
             readReportFailureDiagnostic: readFailureDiagnostic,
             agentEntries: entries,
+            handedOverTranscriptRunIds,
             runMachines,
             readExecutionRunResult: (entryId) => readSubagentForEntry(entryId)?.runRef,
             readExecutionRunFailure: (entryId) => readSubagentForEntry(entryId)?.executionRunFailure,
@@ -718,7 +734,7 @@ export function useSessionWorkSourcesOwner(params: Readonly<{
         }, previous);
         previousProjection.current = { sessionId: params.sessionId, serverId: operationServerId, accountId: operationAccountId, projection: next };
         return next;
-    }, [actionOperations, entries, leadCanWrite, managedRunSources, operationAccountId, operationServerId, ownTriggerRunIds, params.sessionId, pieceSources, pieceSessionSources, readFailureDiagnostic, readSubagentForEntry, reportSources, runMachines, savedWorkNotice, subagents, nativeTasksRead, workCapacity, workflowActivity.activeRuns]);
+    }, [actionOperations, entries, handedOverTranscriptRunIds, leadCanWrite, managedRunSources, operationAccountId, operationServerId, ownTriggerRunIds, params.sessionId, pieceSources, pieceSessionSources, readFailureDiagnostic, readSubagentForEntry, reportSources, runMachines, savedWorkNotice, subagents, nativeTasksRead, workCapacity, workflowActivity.activeRuns]);
 
     const lifetime = useActiveServerAccountScopeLifetime(enabled);
     const readWork = useEventCallback(() => ({

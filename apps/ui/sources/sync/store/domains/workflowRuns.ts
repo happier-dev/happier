@@ -24,8 +24,10 @@ export function workflowRunListWindowStoreKey(id: WorkflowRunListWindowId, scope
 export type WorkflowRunListWindowStoreId = WorkflowRunListWindowId | `account:${string}`;
 
 /** Complete contextual relations include finished Runs, unlike the active destination chip. */
-export function sessionWorkflowRunListFilterId(sessionId: string, relation: 'origin' | 'destination'): `session-origin:${string}` | `session-destination:${string}` {
-    return relation === 'origin' ? `session-origin:${sessionId}` : `session-destination:${sessionId}`;
+export type SessionWorkflowRunListRelation = 'origin' | 'destination' | 'work';
+
+export function sessionWorkflowRunListFilterId(sessionId: string, relation: SessionWorkflowRunListRelation): `session-${SessionWorkflowRunListRelation}:${string}` {
+    return `session-${relation}:${sessionId}`;
 }
 
 /** The storage owner's complete Discussion provenance relation, including finished Runs. */

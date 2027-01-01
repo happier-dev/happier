@@ -51,6 +51,7 @@ const answers: Readonly<Partial<Record<ActionId, ReadAnswer>>> = {
   // Space membership can add Reviews from outside the named Sessions.
   'reviews.list': input => typeof input.spaceId === 'string'
     || (namesNoReviewSourceSession(input) && (!Array.isArray(input.sourceSessionIds) || input.sourceSessionIds.length === 0)),
+  // A Run handed to `workSessionId` can come from a Session this requester can't open.
   'workflow.run.list': namesNo('originSessionId', 'targetSessionId', 'underSessionId'),
   'action.operations.list': namesNo('sessionId'),
   'usage.query': input => !Array.isArray(input.queries) || !input.queries.length

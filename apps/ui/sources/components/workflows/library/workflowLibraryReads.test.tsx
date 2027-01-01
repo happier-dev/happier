@@ -733,16 +733,16 @@ describe('unified Workflow Library', () => {
         expect(hook.getCurrent().phase).toBe('failed');
     });
 
-    it('FIN B2 shares the complete Session read when transcript mounts after Work at 1,000 Runs', async () => {
+    it('shares the complete origin window between the composer badge and transcript at 1,000 Runs', async () => {
         storage.setState({ settings: { ...storage.getState().settings, experiments: true, featureToggles: { automations: true } } });
         const summaries = Array.from({ length: 1000 }, (_, index) => createWorkflowRunSummaryFixture({
             ...run(`context-${index}`), origin: { kind: 'direct', originSessionId: 'context-session' },
         }));
         const pending = createDeferred<void>();
         home.answer(serverId, route, { body: await runPage(summaries), respondAfter: pending.promise });
-        const work = await renderHook(() => useSessionManagedWorkflowRuns({ sessionId: 'context-session', serverId }));
+        const badge = await renderHook(() => useSessionManagedWorkflowRuns({ sessionId: 'context-session', serverId }));
         await act(async () => pending.resolve());
-        await waitForHomeGovernance(() => expect(work.getCurrent().phase).toBe('loaded'));
+        await waitForHomeGovernance(() => expect(badge.getCurrent().phase).toBe('loaded'));
         const transcript = await renderHook(() => useSessionManagedWorkflowRuns({ sessionId: 'context-session', serverId }));
         await waitForHomeGovernance(() => expect(transcript.getCurrent().runs).toHaveLength(summaries.length));
         expect(home.requestsFor(route)).toHaveLength(1);

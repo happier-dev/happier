@@ -12,11 +12,15 @@ export function workflowResultRecipient(row: RecipientRow): string | null {
     return row.resultRecipientSessionId ?? row.originSessionId;
 }
 
-export function workflowResultRecipientWhere(sessionId: string | Prisma.StringNullableFilter): Prisma.AutomationRunWhereInput {
-    return { OR: [
+export function workflowResultRecipientArms(sessionId: string | Prisma.StringNullableFilter): Prisma.AutomationRunWhereInput[] {
+    return [
         { resultRecipientSessionId: sessionId },
         { resultRecipientSessionId: null, originSessionId: sessionId },
-    ] };
+    ];
+}
+
+export function workflowResultRecipientWhere(sessionId: string | Prisma.StringNullableFilter): Prisma.AutomationRunWhereInput {
+    return { OR: workflowResultRecipientArms(sessionId) };
 }
 
 export function hasOutstandingWorkflowResult(row: RecipientRow & {

@@ -1,8 +1,8 @@
 import { acquireSessionAccountCursorLocksInTx } from "@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx";
 import { openWorkflowResultRecipientStoredEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
-import { hasOutstandingWorkflowResult, workflowDeliveryRecipient, workflowDeliveryResultConditions, workflowResultRecipient, workflowResultRecipientSelect, workflowResultRecipientWhere } from './workflowResultRecipient';
+import { hasOutstandingWorkflowResult, workflowDeliveryRecipient, workflowDeliveryResultConditions, workflowResultRecipient, workflowResultRecipientArms, workflowResultRecipientSelect, workflowResultRecipientWhere } from './workflowResultRecipient';
 import { mayInjectSessionContextInTx } from '@/app/session/access/sessionContextInjection';
-import { resolveEffectiveSessionAccessForSessionsInTx } from '@/app/session/access/sessionAccess';
+import { assertSessionCapabilityInTx, resolveEffectiveSessionAccessForSessionsInTx } from '@/app/session/access/sessionAccess';
 import { isDeepStrictEqual } from 'node:util';
 import { AUTOMATION_CHECK_NOW_SUBJECT_KIND } from '@happier-dev/protocol/automations/automationSubjectV1';
 import { WorkflowCheckReadingV1Schema } from '@happier-dev/protocol/workflows/workflowReadingV1';
@@ -94,6 +94,7 @@ import { markAccountProjectionChanges, type AccountChangePublication } from "@/a
 import { acquireWorkflowPublicationLocksInTx, acquireWorkflowRunOwnerPublicationLocksInTx, getCachedWorkflowRunRecipientsInTx } from "./acquireWorkflowPublicationLocksInTx";
 import type { WorkflowPublicationScope } from "./workflowPublicationAudience";
 import { invalidateRunFollowDestinationsInTx } from '@/app/session/follow/sessionFollowEdgeService';
+import { prepareWorkflowStepManagerHandoverInTx } from '@/app/session/follow/sessionManagerService';
 import { markAccountChangesForSessionAccounts } from "@/app/session/changeTracking/markAccountChangesForSessionAccounts";
 import { publishManagedRunWakeInTx, publishManagedContextWakeInTx } from '@/app/machines/managed/managedWake';
 import { acquireAccountEncryptionTransitionFenceInTx } from "@/app/encryption/accountEncryptionTransition";
@@ -2112,8 +2113,7 @@ export async function pullWorkflowRunOriginDelivery(params: PageOptions & Readon
             ] });
             const successors = await readArm({ resultRecipientSessionId: params.originSessionId, originSessionId: { not: null },
                 ...workflowDeliveryResultConditions.successor, ...pendingDelivery });
-            const rows = [...origins, ...successors].sort((a, b) =>
-                b.createdAt.getTime() - a.createdAt.getTime() || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0));
+            const rows = [...origins, ...successors].sort(compareWorkflowRunListOrder);
             const candidates = rows.slice(0, batchSize);
             const { attentionIds, failedStepTimes } = await readWorkflowRunAttentionIndexInTx(tx, candidates, params.accountId);
             const continuation = await readWorkflowRunFrontierContinuationsInTx(tx, candidates);
@@ -2189,7 +2189,7 @@ export async function handoverWorkflowRunResult(params: Readonly<{
 }>) {
     const { accountId, runId, recipientSessionId, expectedRecipientSessionId, recipientEnvelope, authentication } = params;
     return await inTx(async tx => {
-        await acquireSessionAccountCursorLocksInTx(tx, [recipientSessionId], [accountId]);
+        const handOverStepManagers = await prepareWorkflowStepManagerHandoverInTx(tx, params);
         const mode = await loadAccountModeTx(tx, accountId);
         const account = await tx.account.findUnique({ where: { id: accountId }, select: { status: true } });
         if (account?.status !== 'active') throw new WorkflowRunServiceError("run_access_denied");
@@ -2246,6 +2246,11 @@ export async function handoverWorkflowRunResult(params: Readonly<{
             data: { resultRecipientSessionId: returningToOrigin ? null : recipientSessionId, resultRecipientEnvelope: recipientEnvelope, updatedAt: row.updatedAt },
         });
         if (updated.count !== 1) throw new WorkflowRunServiceError("currentness_conflict");
+        const stepRefusal = await handOverStepManagers();
+        if (stepRefusal?.error === "manager_forbidden") throw new WorkflowRunServiceError("run_access_denied");
+        if (stepRefusal?.error === "manager_cycle") throw new WorkflowRunServiceError("ineligible_state");
+        if (stepRefusal?.error === "manager_cas_conflict") throw new WorkflowRunServiceError("currentness_conflict");
+        await publishWorkflowRunChangeTx(tx, [accountId], runId);
         if (AUTOMATION_RUN_TERMINAL_STATES.some(state => state === row.state)) {
             await publishWorkflowDeliveryInTx(tx, { accountId, runId, revision: row.revision, sessionId: recipientSessionId, wake: true });
         }
@@ -2448,6 +2453,10 @@ function workflowRunActivityWhere(): Prisma.AutomationRunWhereInput {
     };
 }
 
+function compareWorkflowRunListOrder(a: { createdAt: Date; id: string }, b: { createdAt: Date; id: string }): number {
+    return b.createdAt.getTime() - a.createdAt.getTime() || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0);
+}
+
 export async function listWorkflowRuns(params: PageOptions & Readonly<{
     accountId: string; runId?: string; origin?: "automation" | "direct"; states?: readonly WorkflowRunState[]; attention?: "required";
     starter?: WorkflowRunListRequestV1['starter'];
@@ -2460,7 +2469,7 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
     includeActiveWaits?: WorkflowRunListRequestV1['includeActiveWaits'];
     includeAnsweredReviews?: WorkflowRunListRequestV1['includeAnsweredReviews'];
     includeTriggerDispositions?: WorkflowRunListRequestV1['includeTriggerDispositions'];
-    originSessionId?: string; originDiscussionId?: string; targetSessionId?: string; underSessionId?: string; automationId?: string; triggerId?: string; machineId?: string; sourceArtifactId?: string;
+    originSessionId?: string; workSessionId?: string; originDiscussionId?: string; targetSessionId?: string; underSessionId?: string; automationId?: string; triggerId?: string; machineId?: string; sourceArtifactId?: string;
     sourceArtifactIds?: readonly string[];
     repositoryWorkflowLookupKeys?: readonly string[];
     projection?: "membership" | "activity";
@@ -2505,6 +2514,7 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
         runIds: params.runIds ? [...params.runIds].sort() : null, invocationProvenance: params.invocationProvenance ?? null,
         ...(addressed ? { addressedSummaries: true } : {}),
         origin: params.origin ?? null, states: [...(params.states ?? [])].sort(), attention: params.attention ?? null, originSessionId: params.originSessionId ?? null, targetSessionId: params.targetSessionId ?? null, underSessionId: params.underSessionId ?? null, automationId: params.automationId ?? null, machineId: params.machineId ?? null,
+        ...(params.workSessionId === undefined ? {} : { workSessionId: params.workSessionId }),
         ...(params.triggerId ? { triggerId: params.triggerId } : {}),
         ...(params.occurrenceKey ? { occurrenceKey: params.occurrenceKey } : {}),
         ...(params.starter ? { starter: params.starter } : {}),
@@ -2567,12 +2577,14 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
             ] }] : []),
         ],
     } satisfies Prisma.AutomationRunWhereInput);
+    const workArms = params.workSessionId === undefined ? null : workflowResultRecipientArms(params.workSessionId);
     const readVisibility = (tx: Tx, triggerAudience?: WorkflowRunAudiencePair) => {
         if (ownerOnly || selectedSourceIds?.length === 0) return [];
         return selectedSourceIds !== undefined && params.runId === undefined && params.runIds === undefined
             ? withWorkflowRunAccess(() => resolveWorkflowRunVisibilityScopesInTx(tx, { actorAccountId: accountId, sourceArtifactIds: selectedSourceIds,
                 authentication: params.authentication }))
-            : readWorkflowRunCandidateVisibilityInTx(tx, accountId, [filters(afterDate, afterId)], triggerAudience, params.authentication);
+            : readWorkflowRunCandidateVisibilityInTx(tx, accountId, workArms === null ? [filters(afterDate, afterId)]
+                : workArms.map(arm => ({ ...filters(afterDate, afterId), ...arm })), triggerAudience, params.authentication);
     };
     const captureBatch = async (tx: Tx, callerScope: Prisma.AutomationRunWhereInput,
         readPageKeys: ReturnType<typeof createWorkflowRunKeyProjectionReader> | null,
@@ -2581,12 +2593,15 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
         const exactAttention = params.attention === "required";
         const scanSize = exactAttention ? WORKFLOW_PAGE_DATABASE_BATCH_ROWS : batchSize;
         const { AND: pageConditions, ...where } = filters(pageAfterDate, pageAfterId);
-        const rows = await tx.automationRun.findMany({
-            where: { ...where, AND: [...pageConditions, callerScope] },
+        const readArm = (arm: Prisma.AutomationRunWhereInput) => tx.automationRun.findMany({
+            where: { ...where, ...arm, AND: [...pageConditions, callerScope] },
             orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: scanSize + 1,
             select: { ...workflowRunListSelect, workflowAcceptedSnapshotEnvelope: programRequired, workflowDisplaySummaryEnvelope: !membershipOnly,
                 repositoryWorkflowLookupKey: repositoryWorkflowLookupKeys !== undefined },
-        }) as WorkflowRunListCapturedRow[];
+        }) as Promise<WorkflowRunListCapturedRow[]>;
+        // The two disjoint Work arms use the Session indexes before merging into the existing cursor order.
+        const rows = workArms === null ? await readArm({})
+            : (await Promise.all(workArms.map(readArm))).flat().sort(compareWorkflowRunListOrder);
         const scanned = rows.slice(0, scanSize);
         const index = await readWorkflowRunAttentionIndexInTx(tx, scanned.filter(row => row.workflowCustodyState !== null), accountId);
         const observed = scanned.map(row => ({ ...row, failedStepAt: index.failedStepTimes.get(row.id) }));
@@ -2636,6 +2651,12 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
     const wanted = params.limit ?? (params.runIds ? params.runIds.length : WORKFLOW_PAGE_DATABASE_BATCH_ROWS);
     const page = await captureReadSnapshot({
         capture: async tx => {
+            if (params.workSessionId !== undefined) {
+                if (!params.authentication) throw new WorkflowRunServiceError("run_access_denied");
+                const session = await assertSessionCapabilityInTx({ tx, accountId, sessionId: params.workSessionId,
+                    capability: "readTranscript", authentication: params.authentication });
+                if (!session.ok) throw new WorkflowRunServiceError("run_access_denied");
+            }
             // Public membership consumes the captured access scope, not private key readiness.
             const readPageKeys = membershipOnly ? null : createWorkflowRunKeyProjectionReader(accountId, ownerOnly ? "caller" : "audience", params.authentication, params.retainedHistory);
             const dispositionTriggerId = params.includeTriggerDispositions && !publicSelection ? params.triggerId : undefined;

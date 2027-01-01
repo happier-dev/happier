@@ -10,7 +10,7 @@ import { projectSessionCreationAuthorizationMachineId, type SessionCreationExecu
 
 export type SessionCreationPublicationInput = Pick<PreparedLayout1SessionCreate,
     "accountId" | "tag" | "initialAccess" | "primaryTeamId" | "manager"
-    | "discussionParticipant" | "originSessionId" | "originRunId" | "initialTriggers" | "teamCredentialBindings"
+    | "discussionParticipant" | "originSessionId" | "originKind" | "originRunId" | "initialTriggers" | "teamCredentialBindings"
     | "preparedFinalSessionId" | "initialProjectKey" | "launch" | "managedCreation" | "enrolledManagedBirth"> & Readonly<{
         sessionCreationAuthorization?: SessionCreationExecutionAuthorization;
     }>;
@@ -47,7 +47,14 @@ export async function readLayout1SessionCreatePublicationAudienceInTx(tx: Tx, in
         ? await getSessionLifecycleAutomationPublicationAudienceInTx(tx, [incumbent.id])
         : incumbent ? { sessionIds: [], accountIds: [], hasAdmissionCandidates: false }
         : await readNewbornSessionCreationLifecycleAudienceInTx(tx, input);
+    // The resolved manager can have a different Account publication audience.
+    const runRecipient = input.originKind === "run_step" && input.originRunId && input.manager
+        ? await tx.automationRun.findFirst({
+            where: { accountId: input.accountId, id: input.originRunId }, select: { resultRecipientSessionId: true },
+        })
+        : null;
     const seedSessionIds = [
+        ...(runRecipient?.resultRecipientSessionId ? [runRecipient.resultRecipientSessionId] : []),
         ...(incumbent ? [incumbent.id] : []),
         ...(input.manager ? [input.manager.sessionId] : []),
         ...(input.originSessionId ? [input.originSessionId] : []),

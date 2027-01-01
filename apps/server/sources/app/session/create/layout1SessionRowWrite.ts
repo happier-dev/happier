@@ -6,6 +6,7 @@ import { initializeSessionOwnerReadStateInTx } from "@/app/session/personal/read
 import { resolveSessionAccessForOperation } from "@/app/session/access/sessionAccess";
 import { attachCreatedSessionManagerInTx, type SessionManagerSetResult } from "@/app/session/follow/sessionManagerService";
 import { workflowRunIdentityWhere } from "@/app/workflows/workflowRunService";
+import { workflowResultRecipient, workflowResultRecipientSelect } from "@/app/workflows/workflowResultRecipient";
 import { readSessionDirectoryKind } from '@happier-dev/protocol/sessions/metadata/directory';
 import { SESSION_METADATA_LAYOUT_VERSION_V1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { validateSessionDisplayProjectionV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
@@ -258,12 +259,17 @@ export async function insertLayout1SessionRowInTx(
         });
         if (originAccess.status !== "allowed") throw new SessionCreationOriginError();
     }
+    let workflowManagerSessionId: string | undefined;
     if (prepared.originRunId !== undefined) {
         const run = await tx.automationRun.findFirst({
             where: workflowRunIdentityWhere({ accountId: prepared.accountId, runId: prepared.originRunId }),
-            select: { id: true },
+            select: workflowResultRecipientSelect,
         });
         if (!run) throw new SessionCreationOriginError();
+        if (prepared.originKind === "run_step" && prepared.manager?.sessionId === run.originSessionId) {
+            // A step born during handover may keep the old manager and can be handed over from its chat.
+            workflowManagerSessionId = workflowResultRecipient(run) ?? undefined;
+        }
     }
     if (prepared.discussionParticipant) {
         if (!prepared.discussionParticipantLaunch) throw new SessionCreationOriginError();
@@ -484,7 +490,7 @@ export async function insertLayout1SessionRowInTx(
             managerSessionId: prepared.manager.sessionId, setByAnotherPerson: prepared.manager.setByAnotherPerson,
             policy: prepared.manager.policy,
             authentication: params.authentication,
-        });
+        }, workflowManagerSessionId);
         // People who read the lead but not this Session keep it from reporting there; it still starts, without the lead.
         const startsWithoutLead = !relation.ok && relation.error === "manager_forbidden" && relation.reason === "pairwise";
         if (!relation.ok && !startsWithoutLead) throw new SessionCreationManagerError(relation);

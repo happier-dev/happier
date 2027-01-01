@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import * as privacyKit from "privacy-kit";
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from "@happier-dev/protocol";
 import { db } from "@/storage/db";
+import { createPresentUserSessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication.testkit";
 import { inReadSnapshot, inTx } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { captureSqlTelemetry } from "@/utils/sqlTelemetry";
@@ -14,7 +15,7 @@ import {
 } from "./workflowRunAccess";
 import { SqliteDriverAdapterFactory } from "@/storage/sqliteDriverAdapter";
 import { readWorkflowRunOriginWakeCandidatesInTx } from "./workflowRunAttention";
-import { ackWorkflowRunOriginDelivery, pullWorkflowRunOriginDelivery } from "./workflowRunService";
+import { ackWorkflowRunOriginDelivery, listWorkflowRuns, pullWorkflowRunOriginDelivery } from "./workflowRunService";
 
 type SqlSummary = Awaited<ReturnType<typeof captureSqlTelemetry>>["summary"];
 type SqlFingerprint = NonNullable<NonNullable<SqlSummary>["sqlFingerprints"]>[number];
@@ -493,6 +494,10 @@ describe("W95A-4 workflow run facts select trim & origin delivery ack SQL cost c
         };
         await checkPlan("pull", async () => (await pullWorkflowRunOriginDelivery({
             accountId, originSessionId: emptySession, pageByteLimit: 65536,
+        })).runs);
+        await checkPlan("Work list", async () => (await listWorkflowRuns({
+            accountId, workSessionId: emptySession, includeActiveWaits: true, pageByteLimit: 65536,
+            authentication: createPresentUserSessionAccessAuthentication(),
         })).runs);
         await checkPlan("wake census", () => inReadSnapshot(tx => readWorkflowRunOriginWakeCandidatesInTx(tx, {
             accountIds: [accountId], originSessionIds: [emptySession],

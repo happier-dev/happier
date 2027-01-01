@@ -11,6 +11,8 @@ import { WorkflowRunListResultV1Schema } from '@happier-dev/protocol/workflows/a
 import { WorkflowResultRecipientEncryptionRequiredDetailsV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 
 import { WORKER_KIND_GLYPHS } from '@/components/sessions/work/workerKindGlyphs';
+import { resolveWorkflowProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
+import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import type { WorkProjection } from '@/components/sessions/work/workProjection';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
@@ -103,6 +105,11 @@ function describeFailedRun({ state, failure, retry }: RunFailure, from: string, 
     const now = failure.errorCode === 'currentness_conflict' ? retry?.recipientSessionId : undefined;
     const lead = now && now !== from ? readSessionDisplayTitle({ sessionId: now, serverId }) : null;
     if (lead) return t('sessionWork.row.reportsTo', { lead });
+    if (failure.errorCode === 'run_access_denied') {
+        return resolveWorkflowProblemPresentation(new WorkflowActionError({
+            message: failure.error, rawCode: failure.errorCode, rawDetails: failure.details, actionFailure: failure,
+        }), 'run').message;
+    }
     return failure.errorCode === 'content_unavailable' && WorkflowResultRecipientEncryptionRequiredDetailsV1Schema.safeParse(failure.details).success
         ? t('workflows.problem.resultRecipientEncryptionRequired')
         : resolveActionExecutionErrorMessage(failure, t('common.requestFailed'));

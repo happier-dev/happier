@@ -350,8 +350,9 @@ it('gives the saved job to the new lead first, and lets the rest follow', async 
 
 it('moves selected Runs independently and resolves lost and conflicting replies from their owners', async () => {
     const workflowId = 'cfe93e6d-5e85-4157-a704-67903014e5a0';
+    const refusedId = 'cfdcb920-6c8c-4c33-9ef6-4057a6ab3721';
     const nestedId = '52d40ce6-06e1-4f4f-9f2d-cd09b6d32f89';
-    const recipients = new Map<string, string>([workflowId, nestedId, 'review', 'offline', 'excluded'].map(id => [id, 'lead']));
+    const recipients = new Map<string, string>([workflowId, refusedId, nestedId, 'review', 'offline', 'excluded'].map(id => [id, 'lead']));
     const attempts: Array<[string, string]> = [];
     const readWorkflow = (id: string) => createWorkflowRunSummaryFixture({ id, resultRecipientSessionId: recipients.get(id),
         resultOutstanding: true, resultFollowsRun: id === nestedId });
@@ -378,11 +379,14 @@ it('moves selected Runs independently and resolves lost and conflicting replies 
         },
         workflowAction: async ({ actionId, input }) => {
             if (actionId === WORKFLOW_RUN_LIST_ACTION_ID_V1) return {
-                runs: (WorkflowRunListRequestV1Schema.parse(input).runIds ?? [workflowId, nestedId]).map(readWorkflow), metadataByRunId: {},
+                runs: (WorkflowRunListRequestV1Schema.parse(input).runIds ?? [workflowId, refusedId, nestedId]).map(readWorkflow), metadataByRunId: {},
             };
             if (actionId !== WORKFLOW_RUN_HANDOVER_ACTION_ID_V1) throw new Error(actionId);
             expect(editJob).toHaveBeenCalledOnce();
             const request = WorkflowRunHandoverRequestV1Schema.parse(input);
+            if (request.runId === refusedId) {
+                throw createActionExecuteFailureError({ ok: false, errorCode: 'run_access_denied', error: 'run_access_denied' });
+            }
             const result = handover(request.runId, request);
             expect(result).toHaveProperty('recipientSessionId');
             throw createActionExecuteFailureError({ ok: false, errorCode: 'workflow_outcome_unresolved', error: 'workflow_outcome_unresolved' });
@@ -400,7 +404,7 @@ it('moves selected Runs independently and resolves lost and conflicting replies 
         sessionId: 'lead', reportSessions: [], agentEntries: deriveAgentActivityEntries({
             headline: null, local: subagents.map(subagent => toLocalAgentActivityEntry({ subagent })),
         }).entries, workflowHeadlineRuns: [], ownTriggerRunIds: new Set<string>(),
-        managedRuns: WorkflowRunListResultV1Schema.parse(workflows.result).runs.map(run => ({ run, title: run.id === nestedId ? 'Nested Workflow' : 'Workflow to give' })),
+        managedRuns: WorkflowRunListResultV1Schema.parse(workflows.result).runs.map(run => ({ run, title: run.id === nestedId ? 'Nested Workflow' : run.id === refusedId ? 'Restricted Workflow' : 'Workflow to give' })),
         describeAgentStatus: () => 'Working', describeProgress: () => '',
         readExecutionRunResult: (entryId: string) => subagents.find(agent => agent.id === entryId)?.runRef,
         runMachines: new Map([['studio', { name: 'Studio', reachability: 'reachable' as const }], ['shop', { name: 'Shop', reachability: 'unreachable' as const }]]),
@@ -424,6 +428,13 @@ it('moves selected Runs independently and resolves lost and conflicting replies 
         const goods: readonly HandOverGood[] = screen.findAll(node => Array.isArray(node.props.goods))[0]!.props.goods;
         expect(goods).toContainEqual(expect.objectContaining({ key: `run:${workflowId}`, state: 'over' }));
     }, SLOW);
+    await vi.waitFor(() => {
+        const card = screen.findByTestId(`hand-over:run:${refusedId}`);
+        expect(card).not.toBeNull();
+        expect(screen.getTextContent()).toContain('You don’t have access to this.');
+    }, SLOW);
+    expect(screen.findByTestId(`hand-over:run:${refusedId}:again`)).toBeNull();
+    expect(recipients.get(refusedId)).toBe('lead');
     expect([...moved.keys()].sort()).toEqual(['page', 'tests']);
     expect(recipients.get('offline')).toBe('lead');
     expect(recipients.get('excluded')).toBe('lead');

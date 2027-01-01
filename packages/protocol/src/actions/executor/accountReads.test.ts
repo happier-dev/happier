@@ -73,7 +73,7 @@ const reads: readonly (readonly [ActionId, readonly object[], readonly object[]]
   ['projects.inspect', [{ workspace: { workspaceId: 'other' } }], [{ workspace: { workspaceId: 'checkout', machineId: 'machine' } }]],
   ['usage.query', [{ queries: [{ query: {} }] }], []],
   ['reviews.list', [{}], [{ sourceSessionId: 'session' }]],
-  ['workflow.run.list', [{}], [{ originSessionId: 'session' }, { underSessionId: 'session' }]],
+  ['workflow.run.list', [{}, { workSessionId: 'session' }], [{ originSessionId: 'session' }, { underSessionId: 'session' }]],
   ['action.operations.list', [{}], [{ sessionId: 'session' }]],
   ['memory.search', [memoryQuery({ type: 'global' }), memoryQuery({ type: 'session', sessionId: 'private' })], [memoryQuery({ type: 'session', sessionId: 'session' })]],
   ['memory.get_window', [{}, { sessionId: 'private' }], [{ sessionId: 'session' }]],

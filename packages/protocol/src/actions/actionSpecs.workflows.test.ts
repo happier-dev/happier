@@ -2,6 +2,17 @@ import { expect, it } from 'vitest';
 import { doesExternalActionConsumeRequesterAccountContentV1, getActionSpec, listVoiceToolActionSpecs } from './actionSpecs.js';
 import { hasInputDependentAgentApprovalDefaultV1, isAgentInitiatedApprovalRequiredByDefault, isApprovalRequiredByActionsSettings } from './actionApprovalPolicy.js';
 import { ActionsSettingsV1Schema } from './actionSettings.js';
+import { getActionDefinitionForCatalogSurface } from './actionCatalog.js';
+
+it('describes the Work Session selection and accepts it instead of the origin selection', () => {
+  const id = 'workflow.run.list';
+  const spec = getActionSpec(id);
+  const input = { workSessionId: 'lead-session', includeActiveWaits: true };
+  expect(getActionDefinitionForCatalogSurface({ id, surface: 'agent' })?.inputSchema)
+    .toHaveProperty('properties.workSessionId');
+  expect(spec.inputSchema.safeParse(input).success).toBe(true);
+  expect(spec.inputSchema.safeParse({ ...input, originSessionId: 'old-lead' }).success).toBe(false);
+});
 
 it('opens boundary Resume content only for automation or a private project restriction', () => {
   const input = { mode: 'boundary', runId: '11111111-1111-4111-8111-111111111111', expectedRevision: 2 };
