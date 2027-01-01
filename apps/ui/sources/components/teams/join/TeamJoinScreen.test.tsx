@@ -1537,7 +1537,7 @@ it.each([
             disclosedRecovery = config.props?.secret instanceof Uint8Array
                 && config.props.secret.length === 32
                 && Buffer.from(config.props.secret).toString('base64url') !== changed.secret;
-            queueMicrotask(() => { void config.props.onSaved(); });
+            queueMicrotask(() => { void config.props?.onSaved(); });
         }
         return 'recovery-modal';
     });
