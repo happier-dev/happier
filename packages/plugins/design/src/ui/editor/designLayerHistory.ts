@@ -116,6 +116,8 @@ export function designHistoryRequiresWorkRevision(entry: DesignLayerHistoryEntry
 
 /** Undo replays onto the frame as it is now, so an edit inside one layer only needs that layer and its lock unchanged. */
 function editedLayerChanged(before: DesignLayerTreeV1, after: DesignLayerTreeV1, edit: DesignLayerEditV1): boolean {
+  // Parameter definitions are checked at the work level and do not write any frame layers.
+  if (edit.op === 'set_parameters') return false;
   if (edit.op !== 'set_text' && edit.op !== 'set_styles' && edit.op !== 'set_attributes') return true;
   return !after.nodes[edit.nodeId] || !sameDesignLayer(before.nodes[edit.nodeId], after.nodes[edit.nodeId])
     || designLayerLockFor(before, edit.nodeId) !== designLayerLockFor(after, edit.nodeId);

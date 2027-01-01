@@ -4977,6 +4977,56 @@ it.each(['unchanged', 'earlier edit', 'new edit'] as const)(
   },
 );
 
+it.each(['Undo', 'Redo'] as const)('keeps peer checkout styles through Fill %s', async direction => {
+  const fixture = await mountCheckoutFill();
+  let nextRead: (() => void) | undefined;
+  const studio = await fixture.mount(REPO.path, async (id, value) => {
+    const result = await fixture.invoke(id, value);
+    if (id === DESIGN_ACTION_IDS.read) nextRead?.();
+    return result;
+  });
+  const press = async (label: string) => { await act(async () => button(studio.root, label).click()); };
+  await press('Fill');
+  await press('Single');
+  await setFillHeadline(studio.root, 'New headline');
+  await press('Create design');
+  await press('Design');
+  await vi.waitFor(() => expect(button(studio.root, 'Undo').disabled).toBe(false));
+  if (direction === 'Redo') {
+    await press('Undo');
+    await vi.waitFor(async () => expect(filledHeadline((await fixture.open()).work)).toBe('Original'));
+  }
+
+  const directory = dirname(join(fixture.directory, REPO.path));
+  const beforePeer = await fixture.open();
+  await fixture.invoke(DESIGN_ACTION_IDS.edit, {
+    ref: REPO, frameId: FRAME, expectedFrameRevision: beforePeer.work.frames[FRAME]!.frameRevision,
+    repoSaveBasis: beforePeer.repoSaveBasis, mutationId: 'peer-style',
+    operations: [{ op: 'set_styles', nodeId: 'next', styles: { color: 'red' } }],
+  });
+  const details = join(directory, fixture.manifest.frames.checkout!.file);
+  const peer = (await readFile(details, 'utf8')).replace('Team plan', 'Later peer plan');
+  expect(peer).toContain('Later peer plan');
+  await writeFile(details, peer);
+  expect((await fixture.open()).work.frames[FRAME]!.layerTree.nodes.next).toMatchObject({ styles: { color: 'red' } });
+
+  await openMore(studio.root);
+  await act(async () => {
+    const refreshed = new Promise<void>(resolve => { nextRead = resolve; });
+    button(studio.root, 'Refresh checkout').click();
+    await refreshed;
+    nextRead = undefined;
+  });
+  expect(button(studio.root, direction).disabled).toBe(false);
+  await press(direction);
+  const expected = direction === 'Undo' ? 'Original' : 'New headline';
+  await vi.waitFor(async () => expect(filledHeadline((await fixture.open()).work)).toBe(expected));
+  const final = (await fixture.open()).work;
+  expect(final.parameters).toEqual([{ ...repoBulkWork().parameters![0], defaultValue: expected }]);
+  expect(final.frames[FRAME]!.layerTree.nodes.next).toMatchObject({ styles: { color: 'red' } });
+  expect(await readFile(details, 'utf8')).toBe(peer);
+});
+
 function filledHeadline(work: ReturnType<typeof repoWork>) {
   const tree = work.frames[FRAME]!.layerTree;
   const headline = tree.nodes.headline;
