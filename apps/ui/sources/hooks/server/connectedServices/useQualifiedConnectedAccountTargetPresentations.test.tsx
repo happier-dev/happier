@@ -91,9 +91,9 @@ describe('captured Home qualified Account presentation', () => {
             displayName: 'Review pool', policy: { v: 2 }, activeConnectedAccountId: null,
             generation: 1, runtimeStateRevision: 1, state: { v: 1 }, createdAt: 1, updatedAt: 1, members: [],
         });
-        const run: Parameters<typeof useExecutionRunEmptyPoolName>[0] = {
+        const run = {
             startedByAccountId: owner,
-            resolvedSelection: { source: 'explicit' as const, connectedServices: { v: 2 as const, bindingsByServiceId: {
+            resolvedSelection: { connectedServices: { v: 2 as const, bindingsByServiceId: {
                 'custom.safe-profile/compute': { source: 'connected' as const, selection: 'group' as const, groupId: group.ref.groupId },
             } } },
             error: { code: 'no_eligible_member' },
@@ -101,7 +101,7 @@ describe('captured Home qualified Account presentation', () => {
         const progress = WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1', blockKind: 'step',
             attempt: '0', logicalInvocationRecordId: '44444444-4444-4444-8444-444444444444', invocationPath: { blockId: 'a', scope: [] },
             reason: { code: 'no_eligible_member' }, execution: { kind: 'detached_run', runId: 'refused', localInputId: 'refused-input',
-                runtimeSelection: { connectedServices: run.resolvedSelection?.connectedServices } } });
+                runtimeSelection: run.resolvedSelection } });
         let hook: Readonly<{ unmount(): Promise<void> }> | undefined;
         try {
             storage.getState().activateProfileScope(scope);
