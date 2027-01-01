@@ -1,6 +1,6 @@
 import { isTerminalAutomationRunStateV3 } from '@happier-dev/protocol/automations/automationRunStateV3';
 import { isWorkflowRunStartedByOriginAgentV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
-import { composeWorkflowRunWorkerUpdateV1 } from '@happier-dev/protocol/workflows/composeWorkflowRunWorkerUpdateV1';
+import { composeWorkflowRunWorkerUpdateV1, workflowRunWorkerUpdateLocalIdPartsV1 } from '@happier-dev/protocol/workflows/composeWorkflowRunWorkerUpdateV1';
 import { classifyWorkerUpdateEventV1, type WorkerUpdateV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import { resolveWorkerUpdateFollowDeliveryV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
 import { openWorkflowAcceptedSnapshotStoredEnvelopeV1, openWorkflowCheckpointStoredEnvelopeV1, openWorkflowFinalResultStoredEnvelopeV1, openWorkflowProgressStoredEnvelopeV1, openWorkflowResultRecipientStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
@@ -396,7 +396,7 @@ export function createWorkflowOriginContextInputPort(options: WorkflowOriginInpu
           } else if (outcome !== 'openable') failed = true;
           continue;
         }
-        const worker = { localId: `workflow-run:${runId}:${revision}`, update, ...(promptUpdate ? { promptUpdate } : {}),
+        const worker = { localId: workflowRunWorkerUpdateLocalIdPartsV1(runId, revision).join(''), update, ...(promptUpdate ? { promptUpdate } : {}),
           ...(finishedAtMs === undefined ? {} : { finishedAtMs }),
           recheckAdmission: (recheckSignal: AbortSignal) => owner.isWorkerCurrent({
             runId, revision, attentionRequired, state: update.ownerState,

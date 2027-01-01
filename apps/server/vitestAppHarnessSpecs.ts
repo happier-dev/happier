@@ -47,6 +47,7 @@ export const appHarnessSpecs = [
     'sources/app/automations/savedHealthMemberView.sqlite.composed.integration.spec.ts',
     'sources/app/api/routes/machines/machinesRoutes.requesterCustody.sqlite.composed.integration.spec.ts',
     'sources/app/workflows/workflowRunAttention.composed.integration.spec.ts',
+    'sources/app/workflows/workflowRunService.composed.integration.spec.ts',
     'sources/app/discussions/discussionExternalComposer.sqlite.composed.integration.spec.ts',
     'sources/app/iroh/startupDiscovery.ui.composed.integration.spec.ts',
     'sources/app/api/routes/discussions/discussionAttachmentTransport.sqlite.composed.integration.spec.ts',

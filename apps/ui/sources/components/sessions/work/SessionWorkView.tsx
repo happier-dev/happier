@@ -431,7 +431,7 @@ const LeadSessionWorkView = React.memo((props: Readonly<{
     // Keep known archived rows in List while their read restarts. Preserve the view preference.
     const view = expandedMapTab || nothingYet || (holdWorkingPlace && archivedCount > 0) ? 'list' : preferredView;
     const {
-        map: workMap, leadTitle, leadAgentId, openItem, canOpenItem, readParentRunPress, showItemInTranscript,
+        map: workMap, leadTitle, leadAgentId, openItem, canOpenItem, readParentRunPress, readWorkflowRunPress, showItemInTranscript,
         openSubagentPreview, readSubagentFullPress,
     } = useSessionWorkMap({
         sessionId: props.sessionId,
@@ -915,7 +915,7 @@ const LeadSessionWorkView = React.memo((props: Readonly<{
                         {phone && pausedJobLine ? <View style={styles.phoneContent}>{pausedJobLine}</View> : pausedJobLine}
                         <SessionWorkTimeline fills endSpace={writesHere ? WORK_MESSAGE_FIELD_SPACE : undefined} lead={timelineLead} live={projection.summary.outstanding > 0} projection={shownWork ?? projection}
                             sessionId={props.sessionId} serverId={sessionServerId} lifetime={presented ? lifetime ?? null : null}
-                            size={phone ? 'phone' : 'pane'} onOpenItem={pressItem} canOpenItem={canOpenItem} />
+                            size={phone ? 'phone' : 'pane'} onOpenItem={pressItem} canOpenItem={canOpenItem} readWorkflowRunPress={readWorkflowRunPress} />
                     </View>
                 ) : <ScrollView
                     ref={scrollRef}

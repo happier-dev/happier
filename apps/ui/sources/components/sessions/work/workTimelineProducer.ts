@@ -13,7 +13,10 @@ import type { WorkItem, WorkProjection } from './workProjection';
 
 type Delivered = Extract<SessionWorkTimelinePageV1['exchanges'][number], { kind: 'delivered' }>;
 
-function toBranch(item: WorkItem): HappierWorkTimelineBranch {
+type TimelineWork = Pick<WorkItem, 'key' | 'kind' | 'agentId' | 'timelineStarterKey' | 'timelineStartedAtMs' | 'timelineReturn' | 'timelineEndedAtMs'>
+    & { title: string | null };
+
+function toBranch(item: TimelineWork): HappierWorkTimelineBranch {
     return {
         key: item.key,
         title: item.title,
@@ -28,6 +31,11 @@ function toBranch(item: WorkItem): HappierWorkTimelineBranch {
 
 const sessionKey = (id: string) => `session:${id}`;
 
+function readWorkTimelineWorkflowReturns(history: SessionWorkTimelineHistory | null) {
+    return new Map(history?.kind === 'ready'
+        ? history.pages.flatMap(page => (page.workflowReturns ?? []).map(row => [`run:${row.runId}`, row] as const)) : []);
+}
+
 /** Nobody recorded who began a Session that was put under a lead later; who it stands under is known. */
 const standsUnder = (item: WorkItem | undefined, lead: HappierWorkTimelineActor) => item ? { underKey: item.parentKey ?? lead.key } : undefined;
 
@@ -36,11 +44,22 @@ export function projectSessionWorkTimeline(input: Readonly<{
     lead: HappierWorkTimelineActor;
     projection: WorkProjection;
     history: SessionWorkTimelineHistory | null;
-}>): HappierWorkTimelineInput<SessionWorkTimelineLocatorV1> | null {
+}>): (HappierWorkTimelineInput<SessionWorkTimelineLocatorV1> & Readonly<{
+    workflowReturns?: ReturnType<typeof readWorkTimelineWorkflowReturns>;
+}>) | null {
     if (!input.active) return null;
     const { lead, projection, history } = input;
     if (history === null || history.kind === 'unavailable') return null;
-    const nonSessions = [...projection.workflows, ...projection.backgroundRuns, ...projection.agents].map(toBranch);
+    const workflowReturns = readWorkTimelineWorkflowReturns(history);
+    const workflows = new Map<string, TimelineWork>(projection.workflows.map(work => [work.key, work]));
+    for (const [key, row] of workflowReturns) {
+        workflows.set(key, {
+            key, kind: 'workflow_run', agentId: null, title: workflows.get(key)?.title ?? null,
+            timelineStarterKey: sessionKey(row.starterSessionId), timelineStartedAtMs: row.startedAt,
+            timelineReturn: { atMs: row.observedAt, recipientKey: sessionKey(row.recipientSessionId) },
+        });
+    }
+    const nonSessions = [...workflows.values(), ...projection.backgroundRuns, ...projection.agents].map(toBranch);
     if (history.kind === 'older_home') {
         return { lead, branches: [...[...projection.sessions, ...projection.archivedSessions].map(item => ({ ...toBranch(item), ...standsUnder(item, lead) })), ...nonSessions], events: [] };
     }
@@ -137,5 +156,5 @@ export function projectSessionWorkTimeline(input: Readonly<{
     branches.push(...projection.sessions.filter(({ key }) => !told.has(key)).map(item => ({ ...toBranch(item), ...standsUnder(item, lead), agentId: item.agentId })));
     // The line that comes back already tells its last reply.
     const replies = new Set([...returned.values()].map(reply => `exchange:${reply.recipient.messageId}`));
-    return { lead: historicalLead, branches: [...branches, ...nonSessions], events: events.filter(({ key }) => !replies.has(key)) };
+    return { lead: historicalLead, workflowReturns, branches: [...branches, ...nonSessions], events: events.filter(({ key }) => !replies.has(key)) };
 }

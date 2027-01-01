@@ -182,12 +182,13 @@ export const SessionWorkTimelineContent = React.memo(function SessionWorkTimelin
     size: HappierWorkTimelineSize;
     onOpenItem: (item: WorkItem) => void;
     canOpenItem?: (item: WorkItem) => boolean;
+    readWorkflowRunPress?: (runId: string, title: string) => () => void;
     /** It has its place for itself: the bar stays, the lines scroll under it. Else the page it stands in scrolls. */
     fills?: boolean;
     /** Room at the end for what stands over it. */
     endSpace?: number;
 }>) {
-    const { canOpenItem, history, lead, onOpenItem, projection, serverId } = props;
+    const { canOpenItem, history, lead, onOpenItem, projection, readWorkflowRunPress, serverId } = props;
     const router = useRouter();
     const onOpenMessage = React.useCallback((locator: SessionWorkTimelineLocatorV1) => {
         router.push(buildScopedSessionRouteHref({ sessionId: locator.sessionId, serverId, messageId: locator.messageId }) as never);
@@ -231,14 +232,13 @@ export const SessionWorkTimelineContent = React.memo(function SessionWorkTimelin
     // A helper handed over, or the Session a Run came back to, is no longer in this Work; its own title still names it.
     const outsideWork = React.useMemo(() => {
         if (!serverId) return [];
-        const returns = new Set(projection.backgroundRuns.flatMap(({ timelineReturn }) =>
-            timelineReturn ? [timelineReturn.recipientKey] : []));
+        const returns = new Set(told?.branches.flatMap(({ end }) => end.kind === 'returned' ? [end.recipientKey] : []));
         const members = history?.kind === 'ready'
             ? history.pages.flatMap(page => page.members.map(({ sessionId }) => `session:${sessionId}`)) : [];
         return [...new Set([...returns, ...members])].flatMap(key => key === lead.key || itemByKey.get(key)?.title ? [] : [{
             key, sessionId: key.slice('session:'.length), serverId, isReturn: returns.has(key) && !itemByKey.has(key),
         }]);
-    }, [history, itemByKey, lead.key, projection.backgroundRuns, serverId]);
+    }, [history, itemByKey, lead.key, serverId, told]);
     const outsideTitles = useSessionDisplayNameProjections(outsideWork, projectSessionDisplayTitle);
     const { outsideNames, returnActors } = React.useMemo(() => {
         const outsideNames = new Map<string, string>();
@@ -330,10 +330,14 @@ export const SessionWorkTimelineContent = React.memo(function SessionWorkTimelin
         const together = item.kind === 'started' ? item.lines.find(({ members }) => members.length > 1) : item.kind === 'now' && (item.line?.members.length ?? 0) > 1 ? item.line : null;
         if (together) return () => setGroupKey(together.key);
         const line = item.kind === 'finished' || item.kind === 'now' ? item.line : item.kind === 'started' && item.lines.length === 1 ? item.lines[0]! : null;
-        const work = item.kind === 'event' && (item.event.kind === 'interruption' || item.event.kind === 'resumed') ? itemByKey.get(item.event.branchKey)
-            : line?.members.length === 1 ? itemByKey.get(line.members[0]!.key) : undefined;
-        return work && canOpenItem?.(work) !== false ? () => onOpenItem(work) : undefined;
-    }, [canOpenItem, itemByKey, onOpenItem, onOpenMessage]);
+        const key = item.kind === 'event' && (item.event.kind === 'interruption' || item.event.kind === 'resumed') ? item.event.branchKey
+            : line?.members.length === 1 ? line.members[0]!.key : undefined;
+        if (key === undefined) return;
+        const work = itemByKey.get(key);
+        if (work) return canOpenItem?.(work) !== false ? () => onOpenItem(work) : undefined;
+        const returned = told?.workflowReturns?.get(key);
+        if (returned) return readWorkflowRunPress?.(returned.runId, nameOf(key));
+    }, [canOpenItem, itemByKey, nameOf, onOpenItem, onOpenMessage, readWorkflowRunPress, told]);
     const renderMark = React.useCallback((agentId: string | null, size: number, actor: HappierWorkTimelineActor) => {
         const work = itemByKey.get(actor.key);
         const historical = history?.kind === 'ready' && actor.key.startsWith('session:');

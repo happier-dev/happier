@@ -180,6 +180,13 @@ export type SessionWorkTimelinePageV1 = {
     notice?: SessionWorkTimelineNoticeV1;
     messageKind?: SessionWorkTimelineMessageKindV1;
   })[];
+  workflowReturns?: {
+    runId: string;
+    starterSessionId: string;
+    startedAt: number;
+    recipientSessionId: string;
+    observedAt: number;
+  }[];
   personInputs: { locator: SessionWorkTimelineLocatorV1; at: number }[];
 };
 
@@ -224,6 +231,13 @@ export const SessionWorkTimelinePageV1Schema: z.ZodMiniType<SessionWorkTimelineP
         messageKind: z.optional(z.enum(SESSION_WORK_TIMELINE_MESSAGE_KINDS)),
       }),
     ])),
+    workflowReturns: z.optional(z.array(z.strictObject({
+      runId: z.string(),
+      starterSessionId: z.string(),
+      startedAt: timestamp,
+      recipientSessionId: z.string(),
+      observedAt: timestamp,
+    }))),
     personInputs: z.array(z.strictObject({ locator, at: timestamp })),
   });
 }));

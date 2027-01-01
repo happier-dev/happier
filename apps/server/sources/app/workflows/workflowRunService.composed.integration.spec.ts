@@ -66,6 +66,13 @@ import { REVIEW_TRY_IT_COMPARE_START_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_
 import { readWorkflowStartRunIdV1 } from "@happier-dev/protocol/workflows/workflowInvocationIdentityV1";
 
 import { db } from "@/storage/db";
+import { registerSessionWorkTimelineRoute } from "@/app/api/routes/session/registerSessionWorkTimelineRoute";
+import { createSessionMessage } from "@/app/session/sessionWriteService";
+import { commitRuntimeSessionEvent } from "@happier-dev/agent-session-host/publishRuntimeSessionEvent";
+import { createCapturedServerReadTransport } from "../../../../ui/sources/sync/runtime/orchestration/serverScopedRpc/capturedServerReadTransport";
+import { readSessionWorkTimelineHistory } from "../../../../ui/sources/sync/domains/session/listing/workTimelineHistory";
+import { projectSessionWorkTimeline } from "../../../../ui/sources/components/sessions/work/workTimelineProducer";
+import { projectWork } from "../../../../ui/sources/components/sessions/work/workProjection";
 import { inTx, type Tx } from "@/storage/inTx";
 import { markAccountChanged } from "@/app/changes/markAccountChanged";
 import { readSessionUsageAccountingChangedV1 } from '@happier-dev/protocol/changes';
@@ -298,6 +305,12 @@ vi.mock('expo-server-sdk', () => ({ Expo: class {
     async sendPushNotificationsAsync(messages: unknown[]) { return await sendPush(messages); }
     async getPushNotificationReceiptsAsync() { return {}; }
 } }));
+
+const pushWorkflowRoute = vi.hoisted(() => vi.fn());
+vi.mock("expo-router", async () => {
+    const { createExpoRouterMock } = await import("../../../../ui/sources/dev/testkit/mocks/router");
+    return createExpoRouterMock({ router: { push: pushWorkflowRoute } }).module;
+});
 
 describe("workflowRunService (integration)", () => {
     let harness: LightSqliteHarness;
@@ -1563,7 +1576,9 @@ describe("workflowRunService (integration)", () => {
         { offline: true, handedOver: false },
         { offline: false, handedOver: true },
     ])("delivers attention from revision zero and after ack (origin offline: $offline, handed over: $handedOver)", async ({ offline, handedOver }) => {
+        process.env.HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY = "optional";
         const seeded = await seedPendingAdmission();
+        await db.session.update({ where: { id: seeded.sessionId }, data: { encryptionMode: "plain" } });
         // Exercise the zero ack boundary independently of unrelated allocation revisions.
         await db.automationRun.update({ where: { id: seeded.runId }, data: {
             revision: 0, originSessionId: seeded.sessionId, originDeliveryAckRevision: 0,
@@ -1575,6 +1590,28 @@ describe("workflowRunService (integration)", () => {
         await commitWorkflowInvocationFact({ ...seeded.fact, lifecycle: "running" });
         expect((await getWorkflowRun(seeded)).run.revision).toBe(0);
         const { app, headers } = await createReviewStorageApp(seeded.accountId);
+        registerSessionWorkTimelineRoute(app);
+        const readTransport = createCapturedServerReadTransport({
+            serverId: `composed-${seeded.accountId}`, credentials: { token: headers.authorization.slice("Bearer ".length) },
+            prepared: { endpointUrl: "https://workflow-timeline.test", generation: 1,
+                request: async (path, _init, _options, consume) => {
+                    const response = await app.inject({ method: "GET", url: path, headers });
+                    expect(response.statusCode, response.body).toBe(200);
+                    return consume(new Response(response.body, { status: response.statusCode, headers: { "Content-Type": "application/json" } }));
+                },
+            },
+        });
+        const lead = { key: `session:${seeded.sessionId}`, title: "Lead", agentId: null, startedAtMs: null };
+        const readWork = async (runs: readonly Awaited<ReturnType<typeof getWorkflowRun>>["run"][]) => {
+            const history = await readSessionWorkTimelineHistory({ sessionId: seeded.sessionId, active: true, readTransport });
+            if (history?.kind !== "ready") throw new Error(JSON.stringify(history));
+            const projection = projectWork({ sessionId: seeded.sessionId, reportSessions: [], agentEntries: [],
+                workflowHeadlineRuns: [], managedRuns: runs.map(run => ({ run, title: "Workflow", word: run.state })),
+                ownTriggerRunIds: new Set(), describeAgentStatus: () => "", describeProgress: () => "" });
+            return { projection, history, lead };
+        };
+        const readTimeline = async (runs: readonly Awaited<ReturnType<typeof getWorkflowRun>>["run"][]) =>
+            projectSessionWorkTimeline({ active: true, ...await readWork(runs) })!;
         const signal = new AbortController().signal;
         const { createSessionFollowWakeSignal, publishSessionFollowWakeInvalidation } = await import(
             "../../../../cli/src/agent/runtime/session/follow/sessionFollowWakeSignal"
@@ -1668,13 +1705,14 @@ describe("workflowRunService (integration)", () => {
                 .resolves.toEqual({ acknowledgedRevision: 3 });
             await commitWorkflowInvocationFact({ ...seeded.fact, expectedLifecycle: "waiting_for_approval", lifecycle: "completed" });
             expect(await second[0]!.recheckAdmission(signal)).toBe(false);
-            const terminalResult = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowFinalResultStoredEnvelopeV1({
-                mode: "plain", binding: { v: 1, purpose: "final_result", accountId: seeded.accountId, runId: seeded.runId },
+            const terminalResult = (runId: string, invocationId: string) => serializeWorkflowStoredContentEnvelopeV1(sealWorkflowFinalResultStoredEnvelopeV1({
+                mode: "plain", binding: { v: 1, purpose: "final_result", accountId: seeded.accountId, runId },
                 finalResult: { kind: "happier.workflow-final-result.v1", result: { kind: "text", value: "done" },
-                    producerInvocation: { recordId: seeded.invocationId } },
+                    producerInvocation: { recordId: invocationId } },
             }));
-            await transitionWorkflowRun({ ...seeded, parentAttempt: 1, expectedRevision: 4, state: "succeeded", custodyState: "settled",
-                checkpointEnvelope: checkpointEnvelope(seeded.accountId, seeded.runId, seeded.rootId, 2n), resultEnvelope: terminalResult,
+            const finalCheckpoint = checkpointEnvelope(seeded.accountId, seeded.runId, seeded.rootId, 2n);
+            await transitionWorkflowRun({ ...seeded, parentAttempt: 1, expectedRevision: 4, state: "succeeded", custodyState: offline ? "pending" : "settled",
+                checkpointEnvelope: finalCheckpoint, resultEnvelope: terminalResult(seeded.runId, seeded.invocationId),
                 invocationTransitions: [{ id: seeded.rootId, expectedLifecycle: "pending", lifecycle: "completed" }] });
             publishSessionFollowWakeInvalidation(seeded.sessionId);
             if (offline) origin = connectOrigin();
@@ -1689,9 +1727,130 @@ describe("workflowRunService (integration)", () => {
             const terminal = terminalUpdates[0]!;
             expect(terminal.update).toMatchObject({ wake: "finished", result: "done" });
             expect(await terminal.recheckAdmission(signal)).toBe(true);
+            const recipientId = successor?.id ?? seeded.sessionId;
+            const publishCard = async (card: PreparedUpdate) => {
+                await commitRuntimeSessionEvent({ localId: card.localId, agentId: "codex",
+                    event: { type: "worker-update", update: card.update },
+                    session: { sessionId: recipientId, enqueueAgentMessageCommitted: async (agentId, body, options) => {
+                        // Cross the daemon's transcript queue boundary into the real Home writer.
+                        const written = await createSessionMessage({ inputAdmission: "transcriptOnly", actorUserId: seeded.accountId,
+                            sessionId: recipientId, localId: options.localId, messageRole: "event",
+                            content: { t: "plain", v: { role: "agent", content: { type: "acp", agentId, data: body } } } });
+                        if (!written.ok) throw new Error(JSON.stringify(written));
+                        return { persisted: true, delivered: true, committedSequence: written.message.seq };
+                    } },
+                });
+                return db.sessionMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId: recipientId, localId: card.localId } } });
+            };
+            const message = await publishCard(terminal);
+            const beforeAck = (await getWorkflowRun(seeded)).run;
+            expect(beforeAck).toMatchObject({ revision: 5, originDeliveryAckRevision: 3 });
+            // The card's own Session change refreshes an open Timeline. The later ack is no Session change.
+            const before = await readTimeline([beforeAck]);
+            expect(before.branches.find(branch => branch.key === `run:${seeded.runId}`)?.end).toEqual({
+                kind: "returned", atMs: message.createdAt.getTime(), recipientKey: `session:${recipientId}`,
+            });
             terminal.acknowledgeAccepted();
             expect(await recipient.take(signal)).toBeNull();
-            expect((await getWorkflowRun(seeded)).run).toMatchObject({ revision: 5, originDeliveryAckRevision: 5, workflowCustodyState: "settled" });
+            const accepted = (await getWorkflowRun(seeded)).run;
+            expect(accepted).toMatchObject({ revision: 5, originDeliveryAckRevision: 5, workflowCustodyState: offline ? "pending" : "settled" });
+            const { runs } = await workflowRunService.listWorkflowRuns({ accountId: seeded.accountId, workSessionId: seeded.sessionId,
+                authentication: createPresentUserSessionAccessAuthentication(),
+                pageByteLimit: EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES });
+            expect(runs.map(run => run.id)).toEqual(successor ? [] : [seeded.runId]);
+            const timeline = await readTimeline(runs);
+            expect(timeline.branches.find(branch => branch.key === `run:${seeded.runId}`)).toMatchObject({
+                starterKey: `session:${seeded.sessionId}`,
+                end: { kind: "returned", atMs: message.createdAt.getTime(), recipientKey: `session:${recipientId}` },
+            });
+            if (successor) {
+                const [React, { act, pressTestInstanceAsync, renderScreen }, { SessionWorkTimelineContent }, { useSessionWorkOpeners }] = await Promise.all([
+                    import("react"),
+                    import("../../../../ui/sources/dev/testkit"),
+                    import("../../../../ui/sources/components/sessions/work/SessionWorkTimeline"),
+                    import("../../../../ui/sources/components/sessions/work/useSessionWorkOpeners"),
+                ]);
+                const work = await readWork(runs);
+                const serverId = "workflow-timeline-home";
+                function OpenTimeline() {
+                    const openers = useSessionWorkOpeners({ sessionId: seeded.sessionId, serverId, scopeId: lead.key, subagents: [] });
+                    return React.createElement(SessionWorkTimelineContent, {
+                        ...work, serverId, live: false, size: "phone", onRetry: () => {},
+                        onOpenItem: openers.openItem, canOpenItem: openers.canOpenItem, readWorkflowRunPress: openers.readWorkflowRunPress,
+                    });
+                }
+                const screen = await renderScreen(React.createElement(OpenTimeline));
+                try {
+                    await act(async () => screen.findHostByTestId("session-work-timeline-scope")!.props.onLayout({
+                        nativeEvent: { layout: { x: 0, y: 0, width: 390, height: 600 } },
+                    }));
+                    const row = screen.findByTestId(`session-work-timeline-row:end:run:${seeded.runId}`);
+                    expect(row).toBeTruthy();
+                    await pressTestInstanceAsync(row!);
+                    expect(pushWorkflowRoute).toHaveBeenCalledWith(`/workflows/runs/${seeded.runId}?serverId=${serverId}`);
+                } finally {
+                    await screen.unmount();
+                }
+                return;
+            }
+            if (offline) {
+                await transitionWorkflowRun({ ...seeded, parentAttempt: 1, expectedRevision: 5,
+                    state: "succeeded", custodyState: "settled", checkpointEnvelope: finalCheckpoint });
+                const settled = (await getWorkflowRun(seeded)).run;
+                expect(settled).toMatchObject({ revision: 6, originDeliveryAckRevision: 5, workflowCustodyState: "settled" });
+                const reread = await readTimeline([settled]);
+                expect(reread.branches.find(branch => branch.key === `run:${seeded.runId}`)?.end).toEqual({
+                    kind: "returned", atMs: message.createdAt.getTime(), recipientKey: `session:${recipientId}`,
+                });
+                return;
+            }
+
+            const now = new Date();
+            const prepareSettled = async (count: number, state: "succeeded" | "failed") => {
+                const runIds = Array.from({ length: count }, () => randomUUID());
+                for (const runId of runIds) {
+                    const origin = { kind: "direct" as const, originSessionId: seeded.sessionId };
+                    await admitWorkflowRun({ ...seeded, runId, origin,
+                        acceptedEnvelope: await acceptedEnvelope({ ...seeded, runId, originSessionId: seeded.sessionId, deliver: true }),
+                        resultDelivery: { kind: "originating_session" } });
+                }
+                await db.automationRun.updateMany({ where: { id: { in: runIds } }, data: {
+                    state, workflowCustodyState: "settled", revision: 1, startedAt: now, finishedAt: now,
+                } });
+                if (state === "succeeded") {
+                    for (const runId of runIds) {
+                        const id = randomUUID();
+                        await db.workflowRunInvocation.create({ data: { id, runId, sequence: 0n, parentRecordId: null,
+                            memberOrdinal: 0n, lifecycle: "completed", contentEnvelope: progressEnvelope({
+                                accountId: seeded.accountId, runId, id, sequence: 0n, parentRecordId: null, memberOrdinal: 0n,
+                            }) } });
+                        await db.automationRun.update({ where: { id: runId }, data: { resultEnvelope: terminalResult(runId, id) } });
+                    }
+                }
+                const port = connectOrigin();
+                const updates = await port.prepareWorkerUpdates({ signal, maxUtf8Bytes: 65536 });
+                expect(updates).toHaveLength(count);
+                for (const update of updates) {
+                    expect(await update.recheckAdmission(signal)).toBe(true);
+                    await publishCard(update);
+                    update.acknowledgeAccepted();
+                }
+                expect(await port.prepareWorkerUpdates({ signal, maxUtf8Bytes: 65536 })).toEqual([]);
+                return runIds;
+            };
+            const [failedId] = await prepareSettled(1, "failed");
+            const failed = (await getWorkflowRun({ accountId: seeded.accountId, runId: failedId! })).run;
+            const counts: number[] = [];
+            for (const [additional, total] of [[1, 2], [18, 20]] as const) {
+                await prepareSettled(additional, "succeeded");
+                const { result, summary } = await captureSqlTelemetry(() => readTimeline([failed]));
+                counts.push(summary?.sqlCount ?? 0);
+                expect(result.branches.filter(branch => branch.end.kind === "returned")).toHaveLength(total);
+                expect(result.branches.find(branch => branch.key === `run:${failedId}`)?.end).toEqual({ kind: "ended", atMs: now.getTime() });
+            }
+            console.info("Workflow Timeline SQLite statements", { twoReturns: counts[0], twentyReturns: counts[1] });
+            expect(counts[0]).toBeGreaterThan(0);
+            expect(counts[1]).toBe(counts[0]);
         } finally {
             followWake.dispose();
             await app.close();

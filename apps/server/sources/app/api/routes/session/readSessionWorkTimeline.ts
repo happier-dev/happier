@@ -9,6 +9,7 @@ import type { SessionAccessAuthentication } from '@/app/session/access/sessionAc
 import { readSessionTranscriptRowsInTx, sessionTranscriptReadDenial } from '@/app/session/access/readSessionTranscriptRows';
 import { readStoredSessionInputAdmissionReceipt } from '@/app/session/messages/storedSessionInputAdmissionReceipt';
 import { buildSessionMessagesPublicationWhere, resolveSessionTranscriptPublicationCeiling } from '@/app/session/sessionTranscriptPublicationPolicy';
+import { readWorkflowRunTimelineReturns } from '@/app/workflows/readWorkflowRunTimelineReturns';
 import { TEAM_CREDENTIAL_ONLY_USAGE_SOURCES } from '@/app/usage/usageSourceClassifier';
 import { inReadSnapshot, type Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
@@ -137,9 +138,11 @@ export async function readSessionWorkTimeline(input: TimelineInput) {
             return [{ original: message, destination, localId: returnedInputLocalId, resultId: outcome.result.messageId,
                 ...(outcome.kind === 'answer' ? { messageKind: 'answer' as const } : {}) }];
         });
+        const workflowReturns = await readWorkflowRunTimelineReturns(tx, input.accountId, [...possibleBirthPage]);
         const observedIds = [...new Set([
             ...arrivals.map(arrival => arrival.original.sourceSessionId),
             ...returns.flatMap(row => [row.original.sessionId, row.destination]),
+            ...workflowReturns.map(row => row.recipient_id),
         ])].filter(id => !birth.has(id));
         if (observedIds.length) {
             const observed = await readSessionTranscriptRowsInTx(tx, { ...input, sessionIds: observedIds });
@@ -280,6 +283,15 @@ export async function readSessionWorkTimeline(input: TimelineInput) {
             }),
             exchanges: [...[...exchangesByRecipient].filter(([recipient]) => pageRowIds.has(recipient)).flatMap(([, exchanges]) => exchanges),
                 ...projectedReturns.filter(({ anchor }) => pageRowIds.has(anchor)).map(({ event }) => event)],
+            workflowReturns: workflowReturns.flatMap(row => {
+                if (!pageRowIds.has(row.starter_id) || !allowed(row.recipient_id)) return [];
+                const ceiling = resolveSessionTranscriptPublicationCeiling(access.rows.get(row.recipient_id)!);
+                if (ceiling !== null && row.seq > ceiling) return [];
+                return [{
+                    runId: row.run_id, starterSessionId: row.starter_id, startedAt: new Date(row.started_at).getTime(),
+                    recipientSessionId: row.recipient_id, observedAt: new Date(row.observed_at).getTime(),
+                }];
+            }),
             personInputs,
         };
         return { status: 200 as const, body };

@@ -37,7 +37,7 @@ export const SessionWorkHappenedView = React.memo((props: Readonly<{ sessionId: 
     const lifetime = useSessionViewerSourceAccountLifetime() ?? null;
     const scrollRef = React.useRef<ScrollView>(null);
     const page = usePageScroller({ presentation: 'page', style: styles.scroll, scrollRef });
-    const { leadTitle, leadAgentId, openItem, canOpenItem } = useSessionWorkMap({
+    const { leadTitle, leadAgentId, openItem, canOpenItem, readWorkflowRunPress } = useSessionWorkMap({
         sessionId: props.sessionId, serverId: props.serverId, scopeId: props.scopeId, session, projection, active: false,
         subagents: sources?.agentActivity.subagents ?? [], agentActivity: sources?.agentActivity,
     });
@@ -59,7 +59,7 @@ export const SessionWorkHappenedView = React.memo((props: Readonly<{ sessionId: 
                     actions={actions} />
                 <View onLayout={onWidth}>
                     {width > 0 ? <SessionWorkTimeline lead={lead} live={projection.summary.outstanding > 0} projection={projection} size={width >= WIDE_WORK_MIN ? 'page' : phone ? 'phone' : 'pane'}
-                        sessionId={props.sessionId} serverId={props.serverId} lifetime={presented ? lifetime : null} onOpenItem={openItem} canOpenItem={canOpenItem} /> : null}
+                        sessionId={props.sessionId} serverId={props.serverId} lifetime={presented ? lifetime : null} onOpenItem={openItem} canOpenItem={canOpenItem} readWorkflowRunPress={readWorkflowRunPress} /> : null}
                 </View>
             </PageFrame>
         </ScrollView>,
