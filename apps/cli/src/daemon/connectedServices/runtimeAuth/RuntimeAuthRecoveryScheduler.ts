@@ -2214,10 +2214,11 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
     matches: (intent: RuntimeAuthRecoveryIntent) => boolean | Promise<boolean>;
     owns: (sessionId: string) => Promise<boolean>;
   }>): Promise<void> {
-    await this.#wakeUsageLimitWaits({
+    await this.#wakeSettledWaits({
       sessionIds: [...this.#recoveryKeysBySessionId.keys()],
       reason: 'quota_observed',
-      eligible: intent => intent.armedAtMs <= input.fetchedAtMs && readUsageLimitPoolHold(intent.classification) !== 'ask',
+      eligible: intent => intent.classification.kind === 'usage_limit' && intent.armedAtMs <= input.fetchedAtMs
+        && readUsageLimitPoolHold(intent.classification) !== 'ask',
       owns: input.owns,
       matches: input.matches,
     });
@@ -2230,18 +2231,24 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
     sessionId: string;
     target: Readonly<{ serviceId: string; groupId: string; profileId: string }>;
   }>): Promise<void> {
-    await this.#wakeUsageLimitWaits({
+    await this.#wakeSettledWaits({
       sessionIds: [input.sessionId],
       reason: 'pool_switched',
-      eligible: intent => intent.serviceId === input.target.serviceId
-        && intent.groupId === input.target.groupId,
+      eligible: intent => {
+        if (intent.serviceId !== input.target.serviceId || intent.groupId !== input.target.groupId) return false;
+        if (intent.classification.kind === 'usage_limit') return true;
+        // An applied account can end a capacity wait when only the pool was exhausted.
+        if (intent.classification.kind !== 'capacity' || intent.lastError !== 'no_eligible_member') return false;
+        const providerFloorMs = resolveRuntimeAuthRecoveryProviderFloorMs(readRuntimeAuthRecoveryTiming(intent));
+        return providerFloorMs === null || providerFloorMs <= this.#nowMs();
+      },
     });
   }
 
   /**
-   * A real change can wake a settled usage-limit wait. The first in-band attempt retains custody until it settles.
+   * A real change can wake a settled wait. The first in-band attempt retains custody until it settles.
    */
-  async #wakeUsageLimitWaits(input: Readonly<{
+  async #wakeSettledWaits(input: Readonly<{
     sessionIds: readonly string[];
     reason: string;
     eligible: (intent: RuntimeAuthRecoveryIntent) => boolean;
@@ -2249,7 +2256,7 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
     matches?: (intent: RuntimeAuthRecoveryIntent) => boolean | Promise<boolean>;
   }>): Promise<void> {
     const eligible = (intent: RuntimeAuthRecoveryIntent) => intent.status === 'waiting'
-      && intent.classification.kind === 'usage_limit' && intent.resumePromptMode !== 'off'
+      && intent.resumePromptMode !== 'off'
       && (intent.lastSettledTransition === 'scheduled' || intent.nextRetryAtMs !== null) && input.eligible(intent);
     const wakes = [];
     const read = this.#readSessionSnapshot(input.sessionIds);

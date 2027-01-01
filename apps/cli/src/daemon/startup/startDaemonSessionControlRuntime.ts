@@ -12090,7 +12090,7 @@ export async function startDaemonSessionControlRuntime(
       onRecipientApplied: (applied) => {
         // A recovery may apply a generation itself, so its wake must run outside this application.
         void runtimeAuthRecoveryScheduler.wakeAfterPoolSwitch(applied).catch(error =>
-          logger.warn('[DAEMON RUN] Usage-limit check after a pool switch failed', serializeAxiosErrorForLog(error)));
+          logger.warn('[DAEMON RUN] Runtime auth recovery check after a pool switch failed', serializeAxiosErrorForLog(error)));
       },
       enforceGroupUnavailable: async ({ sessionId, serviceId, groupId, reason }) => {
         await assertSessionAccountCurrent(sessionId, accountContext);
