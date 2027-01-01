@@ -329,6 +329,17 @@ describe('Action failure presentation', () => {
         expect(said('session.message.send')).not.toBe(t(key));
     });
 
+    it('names the attachment only when reading it was the refused step', () => {
+        const said = (phase: string, errorCode = 'task_storage_unavailable') => resolveActionExecutionFailureMessage({
+            ok: false, errorCode, error: errorCode, effectAttempted: false,
+            failureCause: { phase, errorClass: 'Error', errorCode, httpStatus: null },
+        }, 'Fallback');
+        const unreadable = t('session.runtimeFailure.composerAttachmentUnreadable');
+        expect(said('session.message.attachment_read')).toBe(unreadable);
+        expect(said('session.message.send')).toBe('Fallback');
+        expect(said('session.message.send', 'session_not_found')).toBe(t('errors.sessionNotFound'));
+    });
+
     it('says an API token is gone when the Home no longer has the selected one', () => {
         expect(presentActionExecutionFailure({ ok: false, errorCode: 'api_token_required', error: 'api_token_required' }, 'Fallback').reason)
             .toBe(t('approvalProfileConnections.failure.connectionGone'));

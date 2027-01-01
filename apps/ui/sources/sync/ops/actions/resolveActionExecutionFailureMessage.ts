@@ -666,6 +666,7 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     // A transport wrapper can say Forbidden while its producer names unavailable
     // infrastructure. Present that validated cause before the wrapper's generic copy.
     const cause = record.failureCause === undefined ? null : readActionFailureCauseV1(record.failureCause);
+    if (cause?.phase === 'session.message.attachment_read') return t('session.runtimeFailure.composerAttachmentUnreadable');
     if (code === 'provider_unavailable' && cause
         && (cause.phase === MANAGED_INSPECT_ACTION_ID_V1 || cause.phase === MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1
             || isManagedPowerOrDeleteActionIdV1(cause.phase))) {

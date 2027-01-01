@@ -621,6 +621,7 @@ describe('shared guest Send through the screen action caller', () => {
             if (state === 'refused') {
                 expect(spawnRequests).toEqual([]);
                 expect(settled).toHaveBeenCalledWith(expect.objectContaining({ status: 'rejected', errorCode: 'task_not_found' }));
+                expect(hook.getCurrent().startFailureLine?.text).toBe('session.runtimeFailure.composerAttachmentUnreadable');
                 expect(readNewSessionDraftFromRepository({ scope, draftId })).toMatchObject({
                     input: text, composerAttachments: [attachment],
                 });

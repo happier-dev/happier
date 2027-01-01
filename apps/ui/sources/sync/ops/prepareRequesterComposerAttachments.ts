@@ -1,6 +1,7 @@
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createActionExecuteFailureError, parseActionExecuteFailure, readActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { INTERNAL_TASK_READ_ACTION_ID_V1 } from '@happier-dev/protocol/actions/internalTaskActionIdsV1';
 import { InternalTaskReadOutputSchema } from '@happier-dev/protocol/actions/internalTaskActions';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
@@ -30,6 +31,23 @@ import { HappyError } from '@/utils/errors/errors';
 
 function attachmentReadRefusal(code: string): Error {
     return createActionExecuteFailureError({ ok: false, errorCode: code, error: code, effectAttempted: false });
+}
+
+/** The step a refused send names, so every surface says the attachment couldn't be read. */
+const ATTACHMENT_READ_FAILURE_PHASE = 'session.message.attachment_read';
+
+/** The owner's code, details and request id stay; only the step is added. */
+function nameAttachmentRead(error: unknown): Error {
+    const failure = parseActionExecuteFailure(error instanceof HappyError ? error.cause : error)
+        ?? { ok: false as const, ...normalizeActionExecutorThrownError(error) };
+    const cause = failure.failureCause === undefined ? null : readActionFailureCauseV1(failure.failureCause);
+    const failureCause = cause && !('kind' in cause) ? { ...cause, phase: ATTACHMENT_READ_FAILURE_PHASE }
+        : { phase: ATTACHMENT_READ_FAILURE_PHASE, errorClass: 'Error' as const, errorCode: failure.errorCode, httpStatus: null };
+    // The submit owner keeps the cause, details and request id of the App's own error only.
+    return new HappyError(failure.error, error instanceof HappyError && error.canTryAgain, {
+        code: failure.errorCode, details: failure.details, failureCause,
+        effectAttempted: failure.effectAttempted, requestId: failure.requestId, cause: { ...failure, failureCause },
+    });
 }
 
 export function isTriageEntryAttachment(attachment: ComposerAttachmentDraftV1): boolean {
@@ -72,7 +90,7 @@ export async function prepareRequesterComposerAttachments(input: Readonly<{
         actionCaller: { kind: 'host' as const },
         signal,
     };
-    return prepareComposerAttachmentDispatchContextsForSendV1({
+    return await prepareComposerAttachmentDispatchContextsForSendV1({
         attachments,
         requesterSide: true,
         read: async attachment => {
@@ -131,5 +149,9 @@ export async function prepareRequesterComposerAttachments(input: Readonly<{
                 verificationInstruction: renderTaskVerificationInstructionV1(observation.taskFields?.howTested),
             });
         },
+    }).catch((error: unknown) => {
+        // A withdrawn send is no refusal.
+        if (signal?.aborted) throw error;
+        throw nameAttachmentRead(error);
     });
 }

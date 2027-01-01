@@ -85,7 +85,7 @@ const task = TaskResourceV1Schema.parse({
         done: false, createdAt: 1, updatedAt: 1,
     } },
 });
-type Scenario = 'scoped' | 'full' | 'refused' | 'own' | 'retry';
+type Scenario = 'scoped' | 'full' | 'refused' | 'refusedFull' | 'own' | 'retry';
 type Boundary = Awaited<ReturnType<typeof createExternalActionAccountHttpBoundary>>;
 type PendingRequest = { localId: string; requestedAction: { v: 1; kind: string }; content: { t: string; v: { meta: unknown } } };
 let scenario: Scenario;
@@ -122,7 +122,7 @@ const runtime = installSessionPaneRuntimeTestHarness({
         const path = address.pathname;
         if (path === taskPath) {
             taskReads.push(new Headers(init?.headers).get('authorization'));
-            return scenario === 'refused'
+            return scenario === 'refused' || scenario === 'refusedFull'
                 ? Response.json({ error: 'task_storage_unavailable' }, { status: 503 })
                 : Response.json(task);
         }
@@ -161,7 +161,7 @@ afterEach(async () => {
 });
 
 describe('Task attachments sent from the open Session composer', () => {
-    it.each(['scoped', 'full', 'refused', 'own', 'retry'] as const)('sends an attached Task (%s)', async target => {
+    it.each(['scoped', 'full', 'refused', 'refusedFull', 'own', 'retry'] as const)('sends an attached Task (%s)', async target => {
         scenario = target;
         const scope = runtime.accountScope;
         if (!scope) throw new Error('Expected the mounted Account');
@@ -225,20 +225,22 @@ describe('Task attachments sent from the open Session composer', () => {
         await act(async () => { send.props.onPress(); });
         const observed = () => JSON.stringify({ requests: actionRequests, projectionReads, boundaryErrors, alerts: showAlert.mock.calls, draft: draft()?.composer.text.value });
 
-        if (target === 'refused') {
+        if (target === 'refused' || target === 'refusedFull') {
             const detailsButton = await vi.waitFor(() => {
                 const button = showAlert.mock.calls.flatMap(([, , buttons]) => buttons ?? [])
                     .find(button => button.text === 'approvals.technicalDetails');
                 expect(button, observed()).toBeDefined();
                 return button!;
             });
+            expect(showAlert.mock.calls.at(-1)?.[1]).toBe('session.runtimeFailure.composerAttachmentUnreadable');
             await act(async () => { detailsButton.onPress?.(); });
             expect(showAlert).toHaveBeenLastCalledWith('approvals.technicalDetails', expect.stringContaining('task_storage_unavailable'));
             expect(taskReads).toEqual([`Bearer ${token}`]);
             expect(draft()?.composer.text.value).toBe(text);
             expect(readSessionDraftValue(scope, sessionId, 'structuredInput.composerAttachments')).toEqual([attachment]);
             expect(pendingRequests).toEqual([]);
-            expect(actionRequests).toEqual([]);
+            if (scoped) expect(actionRequests).toEqual([]);
+            expect(remoteSends).toEqual([]);
             expect(prepareCalls).toEqual([]);
             return;
         }
