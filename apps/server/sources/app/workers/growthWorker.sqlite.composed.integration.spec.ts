@@ -2278,14 +2278,21 @@ describe('Growth worker SQLite execution', () => {
         { mode: 'stop-after-manual', behavior: 'does not charge a stopped due Run for a destination sent in an earlier Run' },
         { mode: 'due-after-manual-confirmed', behavior: 'charges the new send after a manual publication' },
         { mode: 'due-after-manual-refused', behavior: 'releases the new reservation when its only send is refused' },
+        { mode: 'due-after-partial-refused', behavior: 'releases the reservation after an earlier partial and a definite refusal', reverse: false },
+        { mode: 'due-after-partial-refused', behavior: 'releases the reservation when the earlier partial is first', reverse: true },
+        { mode: 'due-after-partial-confirmed', behavior: 'charges the new send after an earlier partial', reverse: false },
+        { mode: 'due-after-partial-confirmed', behavior: 'charges the new send when the earlier partial is first', reverse: true },
         { mode: 'due', behavior: 'repairs its first provider receipt' },
         { mode: 'manual', behavior: 'publishes only the chosen target early' },
         { mode: 'cancel-one', behavior: 'cancels only the selected destination' },
         { mode: 'cancel-last', behavior: 'cancels its last destination with no send' },
-    ] as const)('settles an entitled two-target Cloud Social occurrence once and $behavior', async ({ mode }) => {
+    ] as const)('settles an entitled two-target Cloud Social occurrence once and $behavior', async (scenario) => {
+        const { mode } = scenario;
+        const reverse = 'reverse' in scenario && scenario.reverse;
+        const earlierPartial = mode === 'due-after-partial-refused' || mode === 'due-after-partial-confirmed';
         const owner = await account('pro');
         const { store, siteId } = await cloudSite(owner.id);
-        const dueAfterManual = mode === 'due-after-manual-confirmed' || mode === 'due-after-manual-refused';
+        const dueAfterManual = earlierPartial || mode === 'due-after-manual-confirmed' || mode === 'due-after-manual-refused';
         const manualFirst = mode === 'manual' || mode === 'stop-after-manual' || dueAfterManual;
         const stopDuringSend = mode === 'stop' || mode === 'stop-after-receipt' || mode === 'stop-after-manual';
         const due = new Date(Date.now() + (mode === 'manual' ? 60_000 : -1_000));
@@ -2293,8 +2300,8 @@ describe('Growth worker SQLite execution', () => {
         const secondId = randomUUID();
         const rule = await db.automation.create({ data: {
             accountId: owner.id, name: 'Cloud Social cross-post', templateCiphertext: 'opaque-social-definition',
-            templateVersion: 1, cloudSiteId: siteId, cloudJobKind: 'social_publish', cloudScheduledPostId: firstId,
-            cloudGrowthTarget: { additionalScheduledPostIds: [secondId] },
+            templateVersion: 1, cloudSiteId: siteId, cloudJobKind: 'social_publish', cloudScheduledPostId: reverse ? secondId : firstId,
+            cloudGrowthTarget: { additionalScheduledPostIds: [reverse ? firstId : secondId] },
             triggers: { create: { kind: 'schedule', enabled: true, scheduleKind: 'once', scheduledAt: due, nextRunAt: due } },
         }, include: { triggers: true } });
         for (const [id, identity, text] of [[firstId, 'alice', 'Approved Alice'], [secondId, 'bob', 'Approved Bob']] as const) {
@@ -2312,7 +2319,8 @@ describe('Growth worker SQLite execution', () => {
             } });
             expect(await store.createScheduledSocialPost({ id, siteId, automationId: rule.id,
                 account: { service: { pluginId: 'happier.social', localId: 'x' }, accountId: identity },
-                parts: [{ text }], scheduledAt: due.getTime(), outcome: null,
+                parts: [{ text }, ...(earlierPartial && id === secondId ? [{ text: 'Remaining Bob' }] : [])],
+                scheduledAt: due.getTime(), outcome: null,
                 cloudCredential: { resourceId, revision: 1 },
             })).toMatchObject({ ok: true });
         }
@@ -2327,8 +2335,8 @@ describe('Growth worker SQLite execution', () => {
                     signal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true });
                 });
             }
-            const ok = (mode !== 'due' || text === 'Approved Alice')
-                && (mode !== 'due-after-manual-refused' || text === 'Approved Bob');
+            const ok = text !== 'Remaining Bob' && (mode !== 'due' || text === 'Approved Alice')
+                && ((mode !== 'due-after-manual-refused' && mode !== 'due-after-partial-refused') || text === 'Approved Bob');
             return new Response(JSON.stringify(ok ? { data: { id: text === 'Approved Bob' ? 'bob-post' : 'alice-post' } } : { title: 'Bad Request' }),
                 { status: ok ? 201 : 400 });
         });
@@ -2348,10 +2356,12 @@ describe('Growth worker SQLite execution', () => {
                 const runId = result.json().run.id;
                 expect((await start(secondId)).json().run.id).toBe(runId);
                 expect((await start(firstId)).statusCode).toBe(409);
-                expect(await waitSeoRun(runId)).toMatchObject({ state: 'succeeded' });
+                expect(await waitSeoRun(runId)).toMatchObject(earlierPartial
+                    ? { state: 'outcome_uncertain', errorCode: 'social_partial' } : { state: 'succeeded' });
             });
             expect(provider.mock.calls.map(([, request]) => JSON.parse(String(request?.body))))
-                .toEqual([{ text: 'Approved Bob' }]);
+                .toEqual(earlierPartial ? [{ text: 'Approved Bob' }, { text: 'Remaining Bob', reply: { in_reply_to_tweet_id: 'bob-post' } }]
+                    : [{ text: 'Approved Bob' }]);
             expect((await store.readScheduledSocialPost(firstId))?.value.outcome).toBeNull();
             expect(await db.automation.findUniqueOrThrow({ where: { id: rule.id }, select: { enabled: true } }))
                 .toEqual({ enabled: true });
@@ -2359,13 +2369,13 @@ describe('Growth worker SQLite execution', () => {
         }
         if (dueAfterManual) {
             const previousPublication = (await store.readScheduledSocialPost(secondId))?.value.outcome;
-            expect(previousPublication).toMatchObject({ status: 'published', posts: [{ id: 'bob-post' }] });
+            expect(previousPublication).toMatchObject({ status: earlierPartial ? 'partial' : 'published', posts: [{ id: 'bob-post' }] });
             expect(await usage(owner.id, 'growth_social_jobs')).toMatchObject({ reserved: 0, settled: 1 });
 
             await runAutomationScheduleWorkerPass({ now: new Date() });
             const run = await db.automationRun.findFirstOrThrow({ where: { automationId: rule.id, causeKind: 'trigger' } });
-            const confirmed = mode === 'due-after-manual-confirmed';
-            expect(await waitSeoRun(run.id)).toMatchObject(confirmed
+            const confirmed = mode === 'due-after-manual-confirmed' || mode === 'due-after-partial-confirmed';
+            expect(await waitSeoRun(run.id)).toMatchObject(confirmed && !earlierPartial
                 ? { state: 'succeeded' }
                 : { state: 'outcome_uncertain', errorCode: 'social_partial' });
             expect((await store.readScheduledSocialPost(firstId))?.value.outcome).toMatchObject(confirmed
@@ -2373,7 +2383,7 @@ describe('Growth worker SQLite execution', () => {
                 : { status: 'failed', code: 'provider_rejected' });
             expect((await store.readScheduledSocialPost(secondId))?.value.outcome).toEqual(previousPublication);
             expect(provider.mock.calls.map(([, request]) => JSON.parse(String(request?.body)).text))
-                .toEqual(['Approved Bob', 'Approved Alice']);
+                .toEqual(earlierPartial ? ['Approved Bob', 'Remaining Bob', 'Approved Alice'] : ['Approved Bob', 'Approved Alice']);
             expect(await usage(owner.id, 'growth_social_jobs')).toMatchObject({ reserved: 0, settled: confirmed ? 2 : 1 });
             return;
         }

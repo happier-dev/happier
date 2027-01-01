@@ -590,13 +590,13 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                     if (brokerResults === 'not_due') {
                         return { kind: 'retry', dueAt: Date.now() + ACCOUNT_DIRECTORY_ASSERTION_CLOCK_SKEW_MS };
                     }
-                    const group: { outcome: SocialOccurrenceOutcome; publication: 'none' | 'retained' | 'fresh' } = {
-                        outcome: { kind: 'succeeded' }, publication: 'none',
+                    type Publication = 'none' | 'retained' | 'fresh';
+                    const group: { outcome: SocialOccurrenceOutcome; publication: Publication; uncertainEffect: boolean } = {
+                        outcome: { kind: 'succeeded' }, publication: 'none', uncertainEffect: false,
                     };
-                    const addOutcome = (settled: SocialOccurrenceOutcome, retained = false) => {
-                        if (settled.kind === 'succeeded' && group.publication !== 'fresh') {
-                            group.publication = retained ? 'retained' : 'fresh';
-                        }
+                    const addOutcome = (settled: SocialOccurrenceOutcome, publication: Publication = 'none') => {
+                        if (publication !== 'none' && group.publication !== 'fresh') group.publication = publication;
+                        if (settled.kind === 'outcome_uncertain' && publication === 'none') group.uncertainEffect = true;
                         if (group.outcome.kind === 'succeeded' || settled.kind === 'outcome_uncertain' && group.outcome.kind !== 'outcome_uncertain') {
                             group.outcome = settled;
                         }
@@ -606,7 +606,7 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                             if (result.status === 'failed') {
                                 addOutcome(socialOccurrenceOutcome({ ok: false, error: result.code }, claim.recoveryOnly === true));
                             } else if (result.status === 'published') {
-                                addOutcome({ kind: 'succeeded' });
+                                addOutcome({ kind: 'succeeded' }, 'fresh');
                             } else {
                                 addOutcome({ kind: 'outcome_uncertain', errorCode: result.status === 'partial' ? 'social_partial' : 'social_outcome_unknown' });
                             }
@@ -640,8 +640,9 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                             }).then(value => ({ ok: true as const, value }), error => growthFailure(error, attemptSignal));
                             if (result.ok && result.value.status === 'cancelled') continue;
                             if (result.ok && 'historyError' in result.value && !await retainReceipt(scheduledPostId, result.value)) return;
+                            const confirmed = result.ok && (result.value.status === 'published' || result.value.status === 'partial');
                             addOutcome(socialOccurrenceOutcome(result, claim.recoveryOnly === true),
-                                result.ok && 'retained' in result.value);
+                                confirmed ? 'retained' in result.value ? 'retained' : 'fresh' : 'none');
                         }
                     }
                     if (brokerResults?.length && brokerResults.every(result => 'retained' in result && result.retained)) {
@@ -650,7 +651,7 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                     const outcome = group.publication !== 'none' && group.outcome.kind === 'failed'
                         ? { kind: 'outcome_uncertain' as const, errorCode: 'social_partial' } : group.outcome;
                     // A replacement attempt can read a retained publication from this same Run.
-                    if (claim.attempt === 1 && group.publication === 'retained' && group.outcome.kind !== 'outcome_uncertain') {
+                    if (claim.attempt === 1 && group.publication === 'retained' && !group.uncertainEffect) {
                         return { ...outcome, retainedSocialPublication: true };
                     }
                     return outcome;
