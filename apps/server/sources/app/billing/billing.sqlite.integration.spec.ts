@@ -520,6 +520,8 @@ describe("Polar billing end to end on a real database", () => {
         const changes: Record<string, unknown>[] = [];
         let failedChange: 402 | 504 | null = null;
         let loseResumeReply = false;
+        let ordersUnavailable = false;
+        let failedOrders = 0;
         let failedRestore: "refused" | "timeout" | "applied" | "unreadable" | null = null;
         const app = await buildApp({ ...CLOUD_ENV, HAPPIER_PLANS__CONFIG: config(false) }, async (input, init) => {
             const { pathname } = new URL(String(input));
@@ -563,6 +565,10 @@ describe("Polar billing end to end on a real database", () => {
             if (pathname === "/v1/subscriptions/" && failedRestore === "unreadable" && sub.cancel_at_period_end === false) {
                 return Response.json({}, { status: 503 });
             }
+            if (pathname === "/v1/orders/" && ordersUnavailable) {
+                failedOrders++;
+                return Response.json({}, { status: 503 });
+            }
             return fake.fetchImpl(input, init);
         });
         const headers = { "x-test-user-id": account.id };
@@ -572,6 +578,10 @@ describe("Polar billing end to end on a real database", () => {
             expect(response.statusCode, response.body).toBe(200);
             return AccountPlanResponseV1Schema.parse(response.json());
         };
+        const occupancy = () => db.planSubscriberOccupancy.findUniqueOrThrow({
+            where: { subjectKind_subjectId_planId: { subjectKind: "account", subjectId: account.id, planId: "plus" } },
+            select: { endsAt: true },
+        });
         const open = () => post("/v1/billing/checkout", {
             product: "plan:plus:year", returnUrl: "https://app.happier.dev/settings/plan",
         });
@@ -619,7 +629,12 @@ describe("Polar billing end to end on a real database", () => {
             // Only the period of the next bill changes, and the App still hears of it, once.
             const changeSeq = async () => (await db.account.findUniqueOrThrow({ where: { id: account.id }, select: { seq: true } })).seq;
             const seqBeforeMonthly = await changeSeq();
+            expect(await occupancy()).toEqual({ endsAt: new Date(annualEnd) });
+            ordersUnavailable = true;
             expect((await switchTo("month")).statusCode).toBe(200);
+            ordersUnavailable = false;
+            expect(failedOrders).toBeGreaterThan(0);
+            expect(await occupancy()).toEqual({ endsAt: new Date(annualEnd) });
             expect(await changeSeq()).toBe(seqBeforeMonthly + 1);
             await post("/v1/billing/refresh", {});
             expect(await changeSeq()).toBe(seqBeforeMonthly + 1);
@@ -696,8 +711,35 @@ describe("Polar billing end to end on a real database", () => {
             // Retrying the authorized change keeps the plan going and charges the difference now.
             changes.length = 0;
             const seqBeforeYearly = await changeSeq();
+            const oldMonthlyEnd = "2027-04-01T00:00:00Z";
+            const newAnnualEnd = "2028-03-01T00:00:00Z";
+            expect(await occupancy()).toEqual({ endsAt: new Date(oldMonthlyEnd) });
+            const [other, store] = await Promise.all([
+                db.account.create({ data: { publicKey: randomUUID() } }),
+                db.account.create({ data: { publicKey: randomUUID(), plan: "plus", planSource: "app_store",
+                    planEndsAt: new Date("2027-05-04T00:00:00Z") } }),
+            ]);
+            const team = await db.team.create({ data: { name: "Other Team" } });
+            const unchangedTerms = [
+                { subjectKind: "account", subjectId: account.id, planId: "entry", endsAt: new Date("2027-05-01T00:00:00Z") },
+                { subjectKind: "account", subjectId: other.id, planId: "plus", endsAt: new Date("2027-05-02T00:00:00Z") },
+                { subjectKind: "team", subjectId: team.id, planId: "team", endsAt: new Date("2027-05-03T00:00:00Z") },
+                { subjectKind: "account", subjectId: store.id, planId: "plus", endsAt: store.planEndsAt },
+            ];
+            await db.planSubscriberOccupancy.createMany({ data: unchangedTerms });
+            const failedBeforeYearly = failedOrders;
+            ordersUnavailable = true;
             expect((await switchTo("year", { renewalShown: true })).statusCode).toBe(200);
+            ordersUnavailable = false;
+            expect(failedOrders).toBeGreaterThan(failedBeforeYearly);
             expect(await changeSeq()).toBe(seqBeforeYearly + 1);
+            expect.soft(await occupancy()).toEqual({ endsAt: new Date(newAnnualEnd) });
+            for (const { endsAt, ...subjectKind_subjectId_planId } of unchangedTerms) {
+                await expect(db.planSubscriberOccupancy.findUniqueOrThrow({
+                    where: { subjectKind_subjectId_planId }, select: { endsAt: true },
+                })).resolves.toEqual({ endsAt });
+            }
+            expect.soft((await read()).plan).toMatchObject({ endsAt: Date.parse(newAnnualEnd) });
             expect(changes).toEqual([{ cancel_at_period_end: false }, { product_id: yearlyId, proration_behavior: "invoice" }]);
             expect(sub).toMatchObject({ product_id: yearlyId, cancel_at_period_end: false });
             expect((await read()).plan).toMatchObject({ id: "plus", interval: "year", renews: true });

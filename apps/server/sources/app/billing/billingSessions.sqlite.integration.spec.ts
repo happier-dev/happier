@@ -6,7 +6,9 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import { homeDomainActionPathForMethod } from "@/app/api/routes/actions/homeDomainActionRoute";
 import { registerHomeBillingRoutes } from "@/app/api/routes/home/homeBillingRoutes";
 import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
+import { registerAccountPlanRoute } from "@/app/plans/registerAccountPlanRoute";
 import { registerHomePlanEditorRoutes } from "@/app/plans/registerHomePlanEditorRoutes";
+import { registerPublicPlansRoute } from "@/app/plans/registerPublicPlansRoute";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
@@ -540,10 +542,13 @@ describe("authenticated billing sessions", () => {
     });
 
     it.each([
-        { scenario: "Plans change now", useHome: false, otherPlus: false, effectiveAt: "now" },
-        { scenario: "Home Set plan now with another live Plus", useHome: true, otherPlus: true, effectiveAt: "now" },
-        { scenario: "Home Set plan at renewal", useHome: true, otherPlus: false, effectiveAt: "renewal" },
-    ] as const)("reconciles subscriber rows when Polar orders are unavailable ($scenario)", async ({ useHome, otherPlus, effectiveAt }) => {
+        { scenario: "Plans change now", useHome: false, storeEndOrder: null, effectiveAt: "now" },
+        { scenario: "Home Set plan now with a longer Store term", useHome: true, storeEndOrder: "later", effectiveAt: "now" },
+        { scenario: "Home Set plan now with a shorter Store term", useHome: true, storeEndOrder: "earlier", effectiveAt: "now" },
+        { scenario: "Home Set plan at renewal", useHome: true, storeEndOrder: null, effectiveAt: "renewal" },
+    ] as const)("reconciles subscriber rows when Polar orders are unavailable ($scenario)", async ({ useHome, storeEndOrder, effectiveAt }) => {
+        const upperPlanId = "extended";
+        const hasStoreTerm = storeEndOrder !== null;
         const entryProductId = "897b5f06-d925-45a8-8de7-af2815372d01";
         const storeProductId = "happier_plus_monthly";
         const baseline = readPlansConfig(env);
@@ -556,12 +561,14 @@ describe("authenticated billing sessions", () => {
             ...env,
             HAPPIER_FEATURE_PLANS__ENABLED: "true",
             HAPPIER_PLANS__CONFIG: JSON.stringify({ ...baseline.config, supporter: null, plans: [
-                entry, { ...plus, prices: plus.prices.map(price => ({ ...price, storeProductId })) },
+                entry, { ...plus, id: upperPlanId, name: "Extended", maxActiveSubscribers: 1, prices: plus.prices.map(price => ({ ...price, storeProductId })) },
             ] }),
-            REVENUECAT_SECRET_KEY: otherPlus ? "fixture" : undefined,
+            REVENUECAT_SECRET_KEY: hasStoreTerm ? "fixture" : undefined,
         });
         const member = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
         const owner = useHome ? await db.account.create({ data: { homeRole: "owner", encryptionMode: "plain" } }) : null;
+        const buyer = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
+        const buyerHeaders = { "x-test-user-id": buyer.id };
         const memberHeaders = { "x-test-user-id": member.id };
         const subject = { subjectKind: "account", subjectId: member.id };
         const subscriberRows = async () => ({
@@ -573,7 +580,9 @@ describe("authenticated billing sessions", () => {
         const now = Date.now();
         const periodStart = new Date(now - 3 * dayMs).toISOString();
         const periodEnd = new Date(now + dayMs);
-        const storeEnd = new Date(now + 2 * dayMs);
+        const storeEnd = new Date(now + (storeEndOrder === "earlier" ? 0.5 : 2) * dayMs);
+        const storeGraceEnd = storeEndOrder === "earlier" ? new Date(now + 0.75 * dayMs) : null;
+        const storedStoreEnd = storeGraceEnd ?? storeEnd;
         const subscriptionId = "sub-live-plus";
         let currentProductId = productId;
         let pendingProductId: string | null = null;
@@ -588,18 +597,21 @@ describe("authenticated billing sessions", () => {
         });
         const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
             const url = new URL(String(input));
-            if (otherPlus && url.hostname === "api.revenuecat.com") {
+            if (hasStoreTerm && url.hostname === "api.revenuecat.com" && url.pathname.endsWith(`/${member.id}`)) {
                 return Response.json({ subscriber: {
-                    entitlements: { plus: { product_identifier: storeProductId } },
+                    entitlements: { [upperPlanId]: { product_identifier: storeProductId } },
                     subscriptions: { [storeProductId]: {
                         purchase_date: new Date(now - 4 * dayMs).toISOString(),
-                        expires_date: storeEnd.toISOString(), store: "app_store", is_sandbox: false,
+                        expires_date: storeEnd.toISOString(), unsubscribe_detected_at: periodStart,
+                        ...(storeGraceEnd && { grace_period_expires_date: storeGraceEnd.toISOString() }),
+                        store: "app_store", is_sandbox: false,
                     } },
                     non_subscriptions: {},
                 } });
             }
             if (url.pathname === "/v1/subscriptions/") {
-                return Response.json({ items: [providerSubscription()], pagination: { total_count: 1, max_page: 1 } });
+                const items = url.searchParams.get("metadata[reference_id]") === member.id ? [providerSubscription()] : [];
+                return Response.json({ items, pagination: { total_count: items.length, max_page: 1 } });
             }
             if (url.pathname === `/v1/subscriptions/${subscriptionId}` && init?.method === "PATCH") {
                 const update = JSON.parse(String(init.body));
@@ -614,6 +626,7 @@ describe("authenticated billing sessions", () => {
                 }
                 return Response.json({ items: [], pagination: { total_count: 0, max_page: 1 } });
             }
+            if (url.pathname === "/v1/checkouts/" && init?.method === "POST") return Response.json({ url: checkoutUrl });
             return new Response("{}", { status: 404 });
         });
         vi.stubGlobal("fetch", fetchImpl);
@@ -621,6 +634,8 @@ describe("authenticated billing sessions", () => {
             await withAuthenticatedTestApp(app => {
                 billingRoutes(app, { fetchImpl });
                 registerHomeBillingRoutes(app);
+                registerAccountPlanRoute(app);
+                registerPublicPlansRoute(app);
             }, async app => {
                 const refresh = async () => {
                     const result = await app.inject({ method: "POST", url: "/v1/billing/refresh", headers: memberHeaders });
@@ -628,12 +643,11 @@ describe("authenticated billing sessions", () => {
                 };
                 await refresh();
                 const before = await subscriberRows();
-                const plusOccupancy = { planId: "plus", endsAt: otherPlus ? storeEnd : periodEnd };
-                expect(before.occupancy).toEqual([plusOccupancy]);
-                expect(before.periods).toMatchObject([{ planId: "plus", endedMonth: null }]);
+                expect(before.occupancy).toEqual([{ planId: upperPlanId, endsAt: storeEndOrder === "later" ? storeEnd : periodEnd }]);
+                expect(before.periods).toMatchObject([{ planId: upperPlanId, endedMonth: null }]);
 
                 failOrderRead = true;
-                const reviewedSource = { subscriptionId, planId: "plus", interval: "month", endsAt: periodEnd.getTime(), renews: true };
+                const reviewedSource = { subscriptionId, planId: upperPlanId, interval: "month", endsAt: periodEnd.getTime(), renews: true };
                 if (owner) {
                     const result = await app.inject({
                         method: "POST", url: homeDomainActionPathForMethod("home.billing.plan.set", "POST"),
@@ -660,26 +674,62 @@ describe("authenticated billing sessions", () => {
                 } else {
                     expect(currentProductId).toBe(entryProductId);
                     expect.soft(after.occupancy).toEqual([
-                        { planId: "entry", endsAt: periodEnd }, ...(otherPlus ? [plusOccupancy] : []),
+                        { planId: "entry", endsAt: periodEnd }, ...(hasStoreTerm ? [{ planId: upperPlanId, endsAt: storedStoreEnd }] : []),
                     ]);
-                    if (otherPlus) {
+                    if (hasStoreTerm) {
                         expect.soft(after.periods).toEqual(before.periods);
                     } else {
                         expect.soft(after.periods).toMatchObject([
                             { planId: "entry", startedByChange: true, endedMonth: null },
-                            { planId: "plus", endedByChange: true, endedMonth: expect.any(String) },
+                            { planId: upperPlanId, endedByChange: true, endedMonth: expect.any(String) },
                         ]);
                     }
                 }
                 expect(await db.account.findUniqueOrThrow({ where: { id: member.id } }))
-                    .toMatchObject({ plan: otherPlus || effectiveAt === "renewal" ? "plus" : "entry" });
+                    .toMatchObject({ plan: hasStoreTerm || effectiveAt === "renewal" ? upperPlanId : "entry" });
 
+                if (hasStoreTerm) {
+                    const readOffers = async (full: boolean) => {
+                        const publicOffers = await app.inject({ url: "/v1/plans?availability=true" });
+                        expect(publicOffers.statusCode, publicOffers.body).toBe(200);
+                        expect.soft(publicOffers.json().plans).toContainEqual(expect.objectContaining({ id: upperPlanId, full }));
+                        const accountOffers = await app.inject({ url: "/v1/account/plan", headers: buyerHeaders });
+                        expect(accountOffers.statusCode, accountOffers.body).toBe(200);
+                        expect.soft(accountOffers.json().offers.plans).toContainEqual(expect.objectContaining({ id: upperPlanId, full }));
+                    };
+                    const checkout = () => app.inject({
+                        method: "POST", url: "/v1/billing/checkout", headers: buyerHeaders,
+                        payload: { product: `plan:${upperPlanId}:month` },
+                    });
+                    vi.useFakeTimers({ toFake: ["Date"] });
+                    try {
+                        vi.setSystemTime(new Date(storedStoreEnd.getTime() - 60_000));
+                        await readOffers(true);
+                        const full = await checkout();
+                        expect.soft(full.statusCode, full.body).toBe(409);
+                        expect.soft(full.json()).toEqual({ error: "plan_capacity_reached" });
+
+                        vi.setSystemTime(new Date(storedStoreEnd.getTime() + 60_000));
+                        await readOffers(false);
+                        const available = await checkout();
+                        expect.soft(available.statusCode, available.body).toBe(200);
+                    } finally {
+                        vi.useRealTimers();
+                    }
+                }
                 failOrderRead = false;
                 await refresh();
-                expect(await subscriberRows()).toEqual(after);
+                const recovered = await subscriberRows();
+                if (hasStoreTerm) {
+                    expect(recovered.occupancy).toEqual([{ planId: "entry", endsAt: periodEnd }, { planId: upperPlanId, endsAt: storeEnd }]);
+                    expect(recovered.periods).toEqual(before.periods);
+                } else {
+                    expect.soft(recovered).toEqual(after);
+                }
             });
         } finally {
             vi.unstubAllGlobals();
+            await db.planSubscriberOccupancy.deleteMany({ where: subject });
         }
     });
 

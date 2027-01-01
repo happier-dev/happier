@@ -7,8 +7,8 @@ import { readTransactionDatabaseTime } from "@/storage/transactionDatabaseTime";
 import { warn } from "@/utils/logging/log";
 
 import { isPolarSubscriptionPastDue, LIVE_SUBSCRIPTION_STATUSES } from "./billingFacts";
-import { isPolarTeamProduct } from "./polarProductFacts";
-import { writeSubscriberTermsInTx } from "./subscriberIntake";
+import { isMonthlySubscription, isPolarTeamProduct } from "./polarProductFacts";
+import { extendSubscriberTermInTx, isOccupyingPolarSubscription, TEAM_SUBSCRIBER_OFFER_ID, writeSubscriberTermsInTx } from "./subscriberIntake";
 import { createPolarClient, PolarRequestError, readPolarConfig, type PolarTeamClient, type PolarUnitSubscription } from "./polarClient";
 
 type CancellationClient = Pick<PolarTeamClient, "listSubscriptionsForTeam" | "revokeSubscription" | "cancelSubscriptionAtPeriodEnd">;
@@ -145,6 +145,12 @@ export async function processTeamBillingCancellation(
             const funding = team?.planSubscriptionId ? scheduled.get(team.planSubscriptionId)
                 : scheduled.size === 1 ? scheduled.values().next().value : undefined;
             if (team && funding) {
+                if (team.planEndsAt && funding.endsAt > team.planEndsAt
+                    && isMonthlySubscription(funding.subscription) && isOccupyingPolarSubscription(funding.subscription.status)) {
+                    await extendSubscriberTermInTx(tx, "team", intent.teamId, {
+                        planId: TEAM_SUBSCRIBER_OFFER_ID, endsAt: funding.endsAt,
+                    });
+                }
                 await writeTeamPlanStateInTx(tx, intent.teamId, {
                     planEndsAt: funding.endsAt,
                     planVoiceBillingBlocked: isPolarSubscriptionPastDue(funding.subscription),

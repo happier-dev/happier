@@ -360,7 +360,8 @@ export async function writeConfirmedPolarAccountPlanChange(
     if (!term || !endsAt) return;
     const confirmed = polarPlanCandidate(subscription, term, endsAt);
     const previousTerm = readPolarAccountPlanFacts(previous, plans);
-    const previousEndsAt = toDate(previous.current_period_end)?.getTime();
+    const previousEnd = toDate(previous.current_period_end);
+    const changesPlan = previousTerm !== null && term.planId !== previousTerm.planId;
     const now = new Date();
     await inTx(async tx => {
         if (!await acceptBillingReconcileEpochInTx(tx, accountId, epoch)) return;
@@ -370,23 +371,30 @@ export async function writeConfirmedPolarAccountPlanChange(
         const remaining = candidates.filter(candidate => candidate.source !== "polar"
             || (candidate.subscriptionId !== previous.id
                 // The legacy Account projection has a term but no provider subscription ID.
-                && (hasSnapshot || candidate.planId !== previousTerm?.planId || candidate.endsAt?.getTime() !== previousEndsAt)));
+                && (hasSnapshot || candidate.planId !== previousTerm?.planId || candidate.endsAt?.getTime() !== previousEnd?.getTime())));
         const polar = [confirmed, ...remaining.filter(candidate => candidate.source === "polar")];
         const primary = pickBillingPlan(polar, table.planOrder) ?? confirmed;
         const next = [primary, ...polar.filter(candidate => candidate !== primary),
             ...remaining.filter(candidate => candidate.source !== "polar")];
         const subscriptionsChanged = await writeProviderPlanCandidatesInTx(tx, accountId, next, false);
-        if (previousTerm && term.planId !== previousTerm.planId) {
-            // A partial reply identifies this subscription only. Other providers still own their terms.
-            const vacatedPlanId = remaining.some(candidate => candidate.planId === previousTerm.planId)
-                ? undefined : previousTerm.planId;
-            const occupied = isOccupyingPolarSubscription(subscription.status) ? { planId: term.planId, endsAt } : null;
-            const payment = readPolarSubscriptionPayment(subscription).paid;
-            const higherCandidate = remaining.some(candidate => isNewAccountSubscriberIntake(plans, candidate.planId, term.planId));
-            await writeConfirmedAccountSubscriberPlanChangeInTx(tx, accountId, {
-                vacatedPlanId, term: occupied,
-                paidPlan: payment && !higherCandidate ? { planId: term.planId, ...payment } : null,
-            }, now);
+        if (previousTerm) {
+            const extendsTerm = previousEnd !== null && endsAt > previousEnd;
+            if (changesPlan || extendsTerm) {
+                const remainingEnds = changesPlan
+                    ? remaining.filter(candidate => candidate.planId === previousTerm.planId).map(candidate => candidate.endsAt)
+                    : [];
+                const remainingEnd = latestDate(remainingEnds);
+                const formerOffer = !changesPlan ? undefined
+                    : remainingEnds.length === 0 ? { planId: previousTerm.planId }
+                    : previousEnd && remainingEnd && !remainingEnds.includes(null)
+                        ? { planId: previousTerm.planId, replacement: { previousEnd, endsAt: remainingEnd } }
+                        : undefined;
+                const occupied = isOccupyingPolarSubscription(subscription.status) ? { planId: term.planId, endsAt } : null;
+                const payment = changesPlan ? readPolarSubscriptionPayment(subscription).paid : null;
+                const paidPlan = payment && !remaining.some(candidate => isNewAccountSubscriberIntake(plans, candidate.planId, term.planId))
+                    ? { planId: term.planId, ...payment } : null;
+                await writeConfirmedAccountSubscriberPlanChangeInTx(tx, accountId, { formerOffer, term: occupied, paidPlan }, now);
+            }
         }
         const plan = await applyKnownAccountPlanInTx(tx, account, next, table, now);
         if (subscriptionsChanged && !plan.changed) await markAccountChangedForPlanInTx(tx, accountId);

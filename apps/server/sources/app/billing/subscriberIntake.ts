@@ -50,25 +50,40 @@ export async function writeSubscriberTermsInTx(
     await recordSubscriberPeriodInTx(tx, kind, subjectId, paid, now);
 }
 
+/** Extend a verified term without displacing another subscription's longer term for the same offer. */
+export async function extendSubscriberTermInTx(
+    tx: Tx, subjectKind: SubscriberSubjectKind, subjectId: string, { planId, endsAt }: SubscriberTerm,
+): Promise<void> {
+    const subject = { subjectKind, subjectId, planId };
+    const where = { subjectKind_subjectId_planId: subject };
+    const occupied = await tx.planSubscriberOccupancy.findUnique({ where, select: { endsAt: true } });
+    if (extendsOccupancy(occupied?.endsAt, endsAt)) {
+        await tx.planSubscriberOccupancy.upsert({ where, create: { ...subject, endsAt }, update: { endsAt } });
+    }
+}
+
 /** Apply one confirmed plan change and preserve terms from the other subscriptions. */
 export async function writeConfirmedAccountSubscriberPlanChangeInTx(
     tx: Tx, accountId: string, change: Readonly<{
-        vacatedPlanId?: string;
+        formerOffer?: Readonly<{ planId: string; replacement?: Readonly<{ previousEnd: Date; endsAt: Date }> }>;
         term: SubscriberTerm | null;
         paidPlan: PaidSubscriptionFacts['plan'];
     }>, now: Date,
 ): Promise<void> {
     const subject = { subjectKind: 'account', subjectId: accountId };
-    if (change.vacatedPlanId) {
-        await tx.planSubscriberOccupancy.deleteMany({ where: { ...subject, planId: change.vacatedPlanId } });
+    if (change.formerOffer) {
+        const { planId, replacement } = change.formerOffer;
+        if (replacement) {
+            // A different deadline can belong to another subscription.
+            await tx.planSubscriberOccupancy.updateMany({
+                where: { ...subject, planId, endsAt: replacement.previousEnd }, data: { endsAt: replacement.endsAt },
+            });
+        } else {
+            await tx.planSubscriberOccupancy.deleteMany({ where: { ...subject, planId } });
+        }
     }
     if (change.term) {
-        const { planId, endsAt } = change.term;
-        const where = { subjectKind_subjectId_planId: { ...subject, planId } };
-        const occupied = await tx.planSubscriberOccupancy.findUnique({ where, select: { endsAt: true } });
-        if (extendsOccupancy(occupied?.endsAt, endsAt)) {
-            await tx.planSubscriberOccupancy.upsert({ where, create: { ...subject, planId, endsAt }, update: { endsAt } });
-        }
+        await extendSubscriberTermInTx(tx, 'account', accountId, change.term);
     }
     if (change.paidPlan) {
         await recordSubscriberPeriodInTx(tx, 'account', accountId, { plan: change.paidPlan, endedAt: null }, now);

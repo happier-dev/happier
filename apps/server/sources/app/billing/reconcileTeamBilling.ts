@@ -17,7 +17,7 @@ import { log } from "@/utils/logging/log";
 
 import { changeKeptPolarSubscription } from "./accountPlanSubscription";
 import { isPolarSubscriptionPastDue, LIVE_SUBSCRIPTION_STATUSES } from "./billingFacts";
-import { isOccupyingPolarSubscription, TEAM_SUBSCRIBER_OFFER_ID, writeSubscriberTermsInTx } from "./subscriberIntake";
+import { extendSubscriberTermInTx, isOccupyingPolarSubscription, TEAM_SUBSCRIBER_OFFER_ID, writeSubscriberTermsInTx } from "./subscriberIntake";
 import { latestDate } from "./subscriberPeriods";
 import { PolarRequestError, teamCustomerId, type PolarClient, type PolarOrder, type PolarReferralDiscountClient, type PolarTeamClient, type PolarUnitSubscription } from "./polarClient";
 import { findTeamPolarCheckoutOrder, hasCompletedPolarCheckoutSubscription, provePolarCustomer, type PaidPolarCheckout } from "./polarCheckoutReceipt";
@@ -352,6 +352,9 @@ export async function confirmPendingTeamSeatRequest(input: Readonly<{
             if (!plan || (plan.planSubscriptionId !== team.planSubscriptionId && plan.planSubscriptionId !== subscription.id)
                 || await countActiveTeamSeats(tx, input.teamId) > confirmedUnits) throw new TeamSeatTakenError();
             await supersedeBillingReconcileEpochInTx(tx, teamCustomerId(input.teamId));
+            if (plan.planEndsAt && planEndsAt && planEndsAt > plan.planEndsAt) {
+                await extendSubscriberTermInTx(tx, "team", input.teamId, { planId: TEAM_SUBSCRIBER_OFFER_ID, endsAt: planEndsAt });
+            }
             await writeTeamPlanStateInTx(tx, input.teamId, {
                 paidSeats: confirmedUnits, planEndsAt, planVoiceBillingBlocked: false,
                 planCancellationScheduled: subscription.cancel_at_period_end === true && !keepsPlan,

@@ -22,6 +22,7 @@ import { machinesRoutes } from "@/app/api/routes/machines/machinesRoutes";
 import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { deleteAccountForErasure } from "@/app/plugins/data/accountDataErase";
 import { registerAccountPlanRoute } from "@/app/plans/registerAccountPlanRoute";
+import { registerPublicPlansRoute } from "@/app/plans/registerPublicPlansRoute";
 import { registerTeamInvitationRoutes } from "@/app/teams/invitations/registerTeamInvitationRoutes";
 import { registerTeamMemberRoutes } from "@/app/teams/memberships/registerTeamMemberRoutes";
 import { registerTeamRoutes } from "@/app/teams/registerTeamRoutes";
@@ -169,6 +170,53 @@ describe("A Team's plan from purchase to repurchase (database integration)", () 
         expect(response.statusCode, response.body).toBe(200);
         await vi.waitFor(() => expect(polar.live(teamId).pendingUnits).toBe(unitsAtRenewal), { timeout: 10_000 });
     };
+
+    it("counts a renewed Team through the term acknowledged by the cancellation route", async () => {
+        registerPublicPlansRoute(app);
+        const config = JSON.parse(env.HAPPIER_PLANS__CONFIG);
+        config.teams.maxActiveSubscribers = 1;
+        env.HAPPIER_PLANS__CONFIG = JSON.stringify(config);
+        vi.stubEnv("HAPPIER_PLANS__CONFIG", env.HAPPIER_PLANS__CONFIG);
+        const owner = await createAccount();
+        const teamId = await createTeam("Ending Team", owner, []);
+        const isOfferFull = async () => {
+            const response = await app.inject({ url: "/v1/plans?availability=true" });
+            expect(response.statusCode, response.body).toBe(200);
+            return response.json().teams.full;
+        };
+        const cancel = () => post("/v1/teams/billing/cancel", owner, { v: 1, teamId });
+
+        vi.useFakeTimers({ toFake: ["Date"] });
+        try {
+            expect(await isOfferFull()).toBe(false);
+            await buy(teamId, owner);
+            const subscription = polar.live(teamId);
+            const oldEnd = subscription.end;
+            expect(await isOfferFull()).toBe(true);
+            let failCancellation = true;
+            polarFetch = async (input, init) => {
+                if (failCancellation && init?.method === "PATCH" && new URL(String(input)).pathname === `/v1/subscriptions/${subscription.id}`) {
+                    return new Response(null, { status: 503 });
+                }
+                return polar.fetchImpl(input, init);
+            };
+            expect((await cancel()).json()).toEqual({ status: "pending" });
+            failCancellation = false;
+
+            vi.setSystemTime(new Date(oldEnd + 1));
+            polar.reachPeriodEnd(teamId);
+            expect((await cancel()).json()).toEqual({ status: "scheduled" });
+            expect(await readSeats(teamId, owner)).toMatchObject({
+                paidSeats: 1,
+                billingActions: { cancellationPending: false, periodEndsAt: new Date(subscription.end).toISOString() },
+            });
+            expect.soft(await isOfferFull()).toBe(true);
+            vi.setSystemTime(new Date(subscription.end + 1));
+            expect(await isOfferFull()).toBe(false);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
 
     it("keeps the renewed Team active when cancellation is acknowledged on its first renewal payment", async () => {
         vi.stubEnv("HAPPIER_PLANS__MACHINES_ROLLOUT_MODE", "enforce");
@@ -1102,6 +1150,38 @@ describe("A Team's plan from purchase to repurchase (database integration)", () 
         expect(await db.teamMembership.findUnique({ where: { teamId_accountId: { teamId, accountId: target } } })).toBeNull();
         expect((await approve(teamId, owner, pending[0].id)).json()).toMatchObject({ status: "confirmed" });
         expect(polar.charges(teamId).filter(charge => charge.reason === "subscription_update")).toHaveLength(1);
+    });
+
+    it("counts the renewed Team term when a seat is confirmed", async () => {
+        const [owner, joining] = [await createAccount(), await createAccount()];
+        const teamId = await createTeam("Renewed Team", owner, []);
+        await buy(teamId, owner);
+        const requestId = await requestSeat(teamId, owner, joining);
+        const previousEnd = polar.live(teamId).end;
+        const readTerm = () => db.planSubscriberOccupancy.findUniqueOrThrow({
+            where: { subjectKind_subjectId_planId: { subjectKind: "team", subjectId: teamId, planId: "team" } },
+            select: { endsAt: true },
+        });
+        expect(await readTerm()).toEqual({ endsAt: new Date(previousEnd) });
+
+        vi.useFakeTimers({ toFake: ["Date"] });
+        try {
+            vi.setSystemTime(new Date(previousEnd + 1));
+            polar.reachPeriodEnd(teamId);
+            const renewedEnd = new Date(polar.live(teamId).end);
+            const yes = await quoteApproval(teamId, owner);
+            expect(await readTerm()).toEqual({ endsAt: new Date(previousEnd) });
+
+            const decided = await approve(teamId, owner, requestId, yes);
+            expect(decided.statusCode, decided.body).toBe(200);
+            expect(decided.json()).toMatchObject({ status: "confirmed" });
+            expect(await db.team.findUniqueOrThrow({
+                where: { id: teamId }, select: { paidSeats: true, planEndsAt: true },
+            })).toEqual({ paidSeats: 2, planEndsAt: renewedEnd });
+            expect(await readTerm()).toEqual({ endsAt: renewedEnd });
+        } finally {
+            vi.useRealTimers();
+        }
     });
 
     it("honors the shown terms when the charge for the same seat falls", async () => {
