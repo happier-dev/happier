@@ -1429,6 +1429,7 @@ describe('listPendingPermissionRequests', () => {
                 kind: 'permission',
                 arguments: { command: 'printf hello > hello.txt' },
                 createdAt: 2,
+                createdAtIsTranscriptOnly: true,
             },
         ]);
     });
