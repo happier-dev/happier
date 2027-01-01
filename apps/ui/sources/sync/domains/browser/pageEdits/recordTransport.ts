@@ -94,7 +94,7 @@ function preparePublishedPageEvents(
     existing: DeploymentVersionDraftV1 | undefined,
     serving: Serving,
 ): DeploymentVersionPageEventV1[] {
-    const editedIds = new Set(versions.map(version => version.id));
+    const editedIds = new Set<string>(versions.map(version => version.id));
     for (const version of existing?.pageEditor?.versions ?? []) editedIds.add(version.id);
     const pageIds = new Set(serving.versions.filter(version => version.value.kind === 'page').map(version => version.id));
     const events = (existing?.pageEvents ?? []).filter(event => !editedIds.has(event.versionId));

@@ -163,7 +163,7 @@ it('publishes the counted press on the page reached from the site start page', a
         }),
     });
     const diagnostics = { picker: { pick: async () => ({ kind: 'picked' as const, part }) } };
-    let browser = { ...view, currentUrl: startPage.address };
+    let browser: PageEditorHostInput['view'] = { ...view, currentUrl: startPage.address };
     await show({ ...startPage, event });
     const hook = await renderHook(() => usePageEditorHost({ lifetime, view: browser, record, diagnostics }));
     try {
@@ -244,7 +244,7 @@ it('saves the first change against the settled page and keeps the editor deliver
 
 it('keeps a changed draft on its page and finds the followed draft again from its opening address', async () => {
     const page = { ...startPage, projectSourceId: 'waiting-signup' };
-    let browser = { ...view, currentUrl: page.address };
+    let browser: PageEditorHostInput['view'] = { ...view, currentUrl: page.address };
     const hook = await renderHook(() => usePageEditorHost({ lifetime, view: browser }));
     try {
         await act(async () => { await show(page); });
@@ -295,7 +295,7 @@ it.each([
             save: async () => ({ ok: true, result: { revision: 1 } }),
         }),
     });
-    let browser = { ...view, currentUrl: startPage.address };
+    let browser: PageEditorHostInput['view'] = { ...view, currentUrl: startPage.address };
     await show({ ...startPage, ...options });
     const hook = await renderHook(() => usePageEditorHost({ lifetime, view: browser, record }));
     try {
