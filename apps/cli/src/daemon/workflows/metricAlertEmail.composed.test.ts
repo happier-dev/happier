@@ -187,13 +187,13 @@ const alertScenarios = [
   { name: 'severe repeat, gap and recovery', kind: 'ordered',
     observed: [[-1, 20], [0, 40], [1, 42], [2, 43], [3, 41], [11, 45], [12, 10], [13, 20], [14, 40]],
     checks: [[-1], [1, 20, 40], [2], [4], [12], [13, 10], [15, 20, 40], [15]] },
-  { name: 'one look sees Monday and Tuesday cross and Wednesday recover', kind: 'catch-up',
+  { name: 'keeps the original crossing in the reopened Inbox after a later recovery', kind: 'catch-up',
     observed: [[-1, 25], [0, 40], [1, 80], [2, 30]],
     checks: [[0], [3, 40, 80, 30], [3]] },
   { name: 'latest crossing uses the authored text and older readings explain the look', kind: 'details',
     observed: [[-1, 25], [0, 40], [1, 30], [2, 41], [3, 30], [4, 42], [5, 62], [6, 30], [7, 80]],
     checks: [[0], [1, 40], [2, 30], [4, 41, 30], [6, 42], [7, 30], [8, 80]] },
-  { name: 'hourly orders keep the newest value, one recovery and the authored single alert', kind: 'hourly',
+  { name: 'hourly orders bind authored copy to the period that crossed', kind: 'hourly',
     observed: [[-1, 66], [0, 44], [1, 42], [2, 41], [3, 28], [4, 62], [5, 44], [6, 62], [7, 40], [8, 66]],
     checks: [[0], [3, 44], [4, 28], [5, 62], [6, 44], [9, 62, 40, 66], [9]] },
   { name: 'interrupted send retains its admitted number', kind: 'retry',
@@ -418,7 +418,7 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
   const accountId = shared?.ownerId ?? 'metric-owner';
   const machineId = shared?.machineId ?? 'machine-1';
   const serverIdentityId = 'srv_metric_home';
-  const checksInbox = scenario === inboxScenario || destination === 'inbox';
+  const checksInbox = scenario.kind === 'catch-up' || scenario === inboxScenario || destination === 'inbox';
   const hasPhone = scenario === inboxScenario || shared !== null;
   const home = await startNoticeHome(accountId, serverIdentityId, mode, scenario.kind !== 'investigation');
   const { credentials, serverHttpBaseUrl } = home;
@@ -533,7 +533,7 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
         { kind: 'action', id: 'series', actionId: readSeries.id, input: { viewRef: { kind: 'literal', value: viewRef },
           range: { kind: 'metric_series_range', granularity, seasonality: 'none', previewDays: 30 } } },
         { kind: 'action', id: 'notice', actionId: NOTIFICATION_NOTIFY_ME_ACTION_ID,
-          input: { title: { kind: 'literal', value: 'Orders alert' }, message: granularity === 'hour' ? checkMessage : { kind: 'literal', value: authoredMessage },
+          input: { title: { kind: 'literal', value: 'Orders alert' }, message: granularity === 'hour' || scenario.kind === 'catch-up' ? checkMessage : { kind: 'literal', value: authoredMessage },
             open: { kind: 'literal', value: link },
             ...(destination === 'email' ? { channelDestinations: { kind: 'literal' as const, value: [{
               channelId: email.channelId, destination: { ...email.destination,
@@ -773,7 +773,7 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
       if (beforeResume) {
         await expect(run()).rejects.toThrow(WorkflowRuntimeInterruption);
         const admittedMessage = savedMessage();
-        if (scenario.kind === 'retry') expect(admittedMessage).toBe("It's 42. You wanted to know above 35. Also 40 on Dec 14.");
+        if (scenario.kind === 'retry') expect(admittedMessage).toBe(authoredMessage);
         beforeResume();
         const result = await run();
         expect(result.state, JSON.stringify([result, store.list()])).toBe('succeeded');
@@ -1305,8 +1305,9 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
           expect(item.header).not.toHaveProperty('metricCurve');
           const body = currentNotice = await home.openNotice(item.artifactId);
           expect(body).toMatchObject({ type: item.header.type });
+          const noticeOffset = scenario.kind === 'catch-up' ? 1 : offset;
           const points = Array.from({ length: 12 }, (_, index) => {
-            const offsetForPoint = offset - 12 + index;
+            const offsetForPoint = noticeOffset - 12 + index;
             return {
               value: scenario.observed.find(([observedOffset]) => observedOffset === offsetForPoint)?.[1]
                 ?? (10 + (60 + offsetForPoint) % 2),
@@ -1314,7 +1315,14 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
               periodEnd: jump + (offsetForPoint + 1) * unit,
             };
           });
-          expect(body.metricCurve).toEqual({ points, pointIndex: 11 });
+          if (scenario.kind === 'catch-up') {
+            expect(body.metricCurve?.points[body.metricCurve.pointIndex]).toEqual({
+              value: 40, periodStart: jump, periodEnd: jump + unit,
+            });
+            expect(checkReading).toMatchObject({ outcome: 'good', value: 30, period: { to: due } });
+          } else {
+            expect(body.metricCurve).toEqual({ points, pointIndex: 11 });
+          }
           expect(checkReading?.told).toEqual({
             title: item.header.title,
             body: body.body,
@@ -1324,7 +1332,7 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
           const receipt = await notify.mock.results.at(-1)?.value;
           expect(receipt).toMatchObject({
             attemptedChannels: expect.any(Number),
-            deliveredChannels: destination === 'email' && !smtpUnavailable ? 2 : 1,
+            deliveredChannels: destination === 'email' && hasPhone && !smtpUnavailable ? 2 : 1,
           });
           expect(receipt.attemptedChannels).toBeGreaterThan(0);
         } else {
@@ -1369,31 +1377,29 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
         const mail = Buffer.from(sent.mimeBase64, 'base64').toString('utf8');
         if (scenario.kind === 'hourly') {
           const expectedNotice = ({
-            3: ['Orders alert', "It's 41. You wanted to know below 50. Also 44 at 08:00 and 42 at 09:00."],
+            3: ['Orders alert', 'Order count is 44. The team is watching.'],
             4: ['Orders alert', "Order count is 28. The team is watching. It's also below 30."],
             5: ['Back to normal: Orders alert', "It's 62."],
             6: ['Orders alert', 'Order count is 44. The team is watching.'],
-            9: ['Back to normal: Orders alert', "It's 66. It was 40 at 15:00."],
+            9: ['Orders alert', 'Order count is 40. The team is watching.'],
           } as Record<number, readonly [string, string]>)[offset]!;
           expect(sentMessage).toBe(expectedNotice[1]);
           expect(mail).toContain(`Subject: ${expectedNotice[0]}`);
           expect(mail.replace(/=\r?\n/g, '')).toContain(expectedNotice[1]);
         } else if (scenario.kind === 'details') {
           if (offset === 1) expect(sentMessage).toBe(authoredMessage);
-          if (offset === 4) expect(sentMessage).toBe("It's 30. It was 41 on Dec 16.");
-          if (offset === 6) expect(sentMessage).toBe("It's 62. You wanted to know above 35. Also 42 on Dec 18.");
+          if (offset === 4 || offset === 6) expect(sentMessage).toBe(authoredMessage);
           if (offset === 8) expect(sentMessage).toBe(`${authoredMessage} It's also above 70.`);
         } else if (scenario.kind === 'streak' && offset === 0) {
           expect(sentMessage).toBe(authoredMessage);
         } else if (scenario.kind === 'streak') {
           expect(sentMessage).toBe("It's 10.");
         } else if (scenario.kind === 'ordered') {
-          if (offset === 1) expect(sentMessage).toBe("It's 40. You wanted to know above 15. Also 20 on Dec 13. It's also above 30.");
+          if (offset === 1 || offset === 15) expect(sentMessage).toBe(authoredMessage);
           if (offset === 13) expect(sentMessage).toBe("It's 10.");
-          if (offset === 15) expect(sentMessage).toBe("It's 40. You wanted to know above 15. Also 20 on Dec 27. It's also above 30.");
         } else if (scenario.kind === 'catch-up') {
-          expect(sentMessage).toBe("It's 30. It was 40 on Dec 14 and 80 on Dec 15.");
-          expect(mail).toContain('Subject: Back to normal: Orders alert');
+          expect(sentMessage).toBe('Order count is 40. The team is watching.');
+          expect(mail).toContain('Subject: Orders alert');
           expect(alertConditionStates?.notice).toMatchObject({ lastObservedPeriodTo: due, lastDeliveredAt: expect.any(Number) });
         }
         if (!ordered) {

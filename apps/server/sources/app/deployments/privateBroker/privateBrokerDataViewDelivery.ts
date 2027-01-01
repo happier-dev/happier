@@ -280,14 +280,10 @@ export async function runPrivateBrokerDataViewDelivery(input: Input): Promise<
                 : { decision: 'skip' };
             return { ok: true, result: { ...result, ...reading, ...cleanup, ...(runProjection ? { runProjection } : {}) } };
         }
-        const { kind, state, readings, latestReading: lastObservedReading, earlierReadings, crossings } = decision;
-        const crossing = crossings.at(-1);
-        // Keep the summary on the crossing even when this look also measured a later period.
-        const latestReading = crossing === undefined || lastObservedReading?.periodTo === crossing
-            ? lastObservedReading : earlierReadings.find(reading => reading.periodTo === crossing);
+        const { kind, state, readings, noticeReading, earlierReadings, crossings } = decision;
         const includeHomeFacts = includeFacts === true;
         type Fact = NonNullable<BrokerDataViewPrivateAlertResultV1['facts']>[number];
-        function toFact({ kind: readingKind, value, crossedLimit, periodTo, periodFrom }: NonNullable<typeof latestReading>): Fact | undefined {
+        function toFact({ kind: readingKind, value, crossedLimit, periodTo, periodFrom }: NonNullable<typeof noticeReading>): Fact | undefined {
             const reading = { value, periodEnd: periodTo, periodStart: periodFrom };
             if (readingKind === 'recovery') return reading;
             if (condition.kind === 'threshold') return {
@@ -296,13 +292,13 @@ export async function runPrivateBrokerDataViewDelivery(input: Input): Promise<
             };
             return crossedLimit !== undefined && Number.isFinite(crossedLimit) ? { ...reading, limit: crossedLimit } : undefined;
         }
-        const noticeFact = delivers && (includeHomeFacts || telegram) && latestReading ? toFact(latestReading) : undefined;
+        const noticeFact = delivers && (includeHomeFacts || telegram) && noticeReading ? toFact(noticeReading) : undefined;
         const facts = noticeFact && [
             ...earlierReadings.filter(reading => reading.periodTo < noticeFact.periodEnd).map(toFact).filter(fact => fact !== undefined),
             noticeFact,
         ];
-        const metricCurve = includeHomeFacts && delivers && latestReading
-            ? buildWorkflowMetricNoticeCurveV1(series.data.periods, latestReading.periodTo,
+        const metricCurve = includeHomeFacts && delivers && noticeReading
+            ? buildWorkflowMetricNoticeCurveV1(series.data.periods, noticeReading.periodTo,
                 condition.kind === 'threshold' ? { value: condition.threshold, side: condition.direction } : undefined)
             : undefined;
         const investigationPeriod = decision.investigation.crossing?.period.to;
@@ -316,8 +312,8 @@ export async function runPrivateBrokerDataViewDelivery(input: Input): Promise<
             // The chat is authorized independently of whether the Home may receive the facts.
             const presentation = facts && formatHostedDataViewAlertNotice(facts);
             let text = presentation?.body;
-            if (text !== undefined && source.kind === 'analytics_view' && latestReading) {
-                text = `${text} For the ${formatWorkflowMetricAlertPeriodLabel(latestReading.periodTo, latestReading.periodFrom)}.`;
+            if (text !== undefined && source.kind === 'analytics_view' && noticeReading) {
+                text = `${text} For the ${formatWorkflowMetricAlertPeriodLabel(noticeReading.periodTo, noticeReading.periodFrom)}.`;
             }
             if (text === undefined) {
                 const periodStarts = new Map(series.data.periods.map(({ period }) => [period.to, period.from]));

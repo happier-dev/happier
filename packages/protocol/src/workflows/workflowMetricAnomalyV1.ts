@@ -728,7 +728,11 @@ export function foldWorkflowMetricAlertObservations(
     && series.provenance.completeness.complete && !series.truncatedTail && !availability?.missedUpdate;
   const investigation = { comparable, crossing: comparable && prior ? investigationCrossing : undefined };
   if (!latest || !state) return { kind: 'skip' as const, availability, investigation };
-  return { kind: delivery ?? latest.kind, state, readings, latestReading, earlierReadings, crossings, availability, investigation };
+  const crossing = crossings.at(-1);
+  // A look can measure a later period after the crossing it delivers.
+  const noticeReading = crossing === undefined || latestReading?.periodTo === crossing
+    ? latestReading : earlierReadings.find(reading => reading.periodTo === crossing);
+  return { kind: delivery ?? latest.kind, state, readings, latestReading, noticeReading, earlierReadings, crossings, availability, investigation };
 }
 
 export function formatWorkflowMetricAlertPeriodLabel(periodTo: number, periodFrom?: number): string {

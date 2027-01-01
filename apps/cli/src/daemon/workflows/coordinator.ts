@@ -3627,7 +3627,7 @@ async function executeBlock(
 
 type WorkflowAlertNotice = Readonly<{
   copy?: WorkflowMetricPendingNotice['copy'];
-  comparison?: Readonly<{ producer: WorkflowAuthoredResultReference['producer']; value: number }>;
+  comparison?: Readonly<{ producer: WorkflowAuthoredResultReference['producer']; path: WorkflowAuthoredResultReference['path']; value: number }>;
   notice?: WorkflowPrivateNotice;
   missingUpdates?: true;
   pendingMessage?: string;
@@ -3877,7 +3877,7 @@ async function executeBlockBody(
           folded = foldWorkflowMetricAlertObservations(observations, { series, condition, prior, now, ...view,
             scheduled: cause.triggerKind === 'schedule', priorComparable: prior?.reaction?.comparable ?? false });
           decision = folded;
-          const reading = folded.latestReading;
+          const reading = folded.noticeReading;
           if ((folded.kind === 'deliver' || folded.kind === 'deliverRecovery') && reading) {
             noticeValue = reading.value;
             const toNoticeReading = ({ periodFrom, periodTo, value }: typeof reading) => ({
@@ -3890,7 +3890,7 @@ async function executeBlockBody(
             noticeCopy = {
               kind: reading.kind === 'recovery' ? 'recovery' : threshold ? 'threshold' : 'alert',
               latest: toNoticeReading(reading),
-              earlier: folded.earlierReadings.map(toNoticeReading),
+              earlier: folded.earlierReadings.filter(earlier => earlier.periodTo < reading.periodTo).map(toNoticeReading),
               ...(threshold ? { threshold } : {}),
               ...(secondThreshold ? { secondThreshold } : {}),
               clock: 'local',
@@ -3981,8 +3981,10 @@ async function executeBlockBody(
         const limit = condition.kind === 'threshold' ? { value: condition.threshold, side: condition.direction } : undefined;
         const curve = pointPeriodEnd === undefined ? undefined : buildWorkflowMetricNoticeCurveV1(series.periods, pointPeriodEnd, limit);
         alertNotice = { copy: noticeCopy, notice: { kind: recovery ? 'recovery' : 'crossing', curve: pending?.curve ?? curve },
-          ...(usesAddressedMetricReading(condition) && noticeValue !== undefined
-            ? { comparison: { producer: condition.series.producer, value: noticeValue } } : {}) };
+          ...(noticeValue !== undefined
+            ? { comparison: { producer: condition.series.producer, value: noticeValue,
+                path: usesAddressedMetricReading(condition) ? [WORKFLOW_READING_RESULT_FIELD_V1, 'value']
+                  : [...condition.series.path, 'periods', 'last', 'value'] } } : {}) };
         if (pending && deliveredAlert?.state.reaction) {
           const { observationKey, state } = deliveredAlert;
           const reaction = deliveredAlert.state.reaction;
@@ -5447,7 +5449,7 @@ async function executeActionBlock(
         const fieldRuntime = comparison ? {
           ...runtime,
           resolveResultPath: (producer, path, missingPathCode, projection) =>
-            sameStrictJsonValue(producer, comparison.producer) && sameStrictJsonValue(path, [WORKFLOW_READING_RESULT_FIELD_V1, 'value'])
+            sameStrictJsonValue(producer, comparison.producer) && sameStrictJsonValue(path, comparison.path)
               ? Promise.resolve(comparison.value)
               : runtime.resolveResultPath!(producer, path, missingPathCode, projection),
         } satisfies WorkflowValueResolutionRuntime : runtime;
