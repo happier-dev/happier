@@ -82,9 +82,6 @@ export const instrumentStripStyles = StyleSheet.create((theme) => ({
         flexWrap: 'wrap',
         columnGap: theme.space.s12,
         rowGap: theme.space.s6,
-        maxWidth: '100%',
-    },
-    connectionActionsStacked: {
         flexBasis: '100%',
         paddingBottom: theme.space.s6,
     },

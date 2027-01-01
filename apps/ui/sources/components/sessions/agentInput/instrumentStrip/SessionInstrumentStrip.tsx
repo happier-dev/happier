@@ -543,7 +543,7 @@ export const SessionInstrumentStrip = React.memo(function SessionInstrumentStrip
                     )}
                     {/* The status line's one recovery ends its sentence (lab `b-ask E`), drawn by the shared text link. */}
                     {props.connectionStatus.detailsAction ? (
-                        <View style={[instrumentStripStyles.connectionActions, wrapsAction ? instrumentStripStyles.connectionActionsStacked : null]}>
+                        <View style={instrumentStripStyles.connectionActions}>
                             {connectionActions}
                         </View>
                     ) : connectionActions}
