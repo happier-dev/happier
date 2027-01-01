@@ -2349,13 +2349,16 @@ export function createClaudeAgentSdkTurnOperations(
             return { behavior: 'deny', message: 'Tools are disabled for this execution run.', interrupt: true };
         }
         const permissionAtRequest = currentPermission;
+        const { removalSafetyCheck, ...permissionOptions } = options;
         const exitsPlan = isExitPlanModeToolName(toolName);
         const planExitCeiling = (mode: ClaudePermissionModeInput) => livePermissionModeFor({
             ...mode,
             agentModeId: mode.agentModeId === 'plan' ? null : mode.agentModeId,
         });
         const admitted = await permissionEngine.canCallTool(toolName, input, {
-            ...options,
+            ...permissionOptions,
+            ...(removalSafetyCheck && sessionContext && !params.executionRunId
+                && livePermissionModeFor(permissionAtRequest) === 'bypassPermissions' ? { removalSafetyCheck: true } : {}),
             ...(sessionContext && !params.executionRunId && currentPermission.agentModeId === CLAUDE_ASK_FIRST_MODE_ID
                 ? { useNativePermissionSuggestions: true } : {}),
         }, exitsPlan ? planExitCeiling(permissionAtRequest) : undefined);

@@ -58,6 +58,30 @@ const SHARED_ACTION_REQUEST = {
 };
 
 describe('public status pending request projection', () => {
+    it('keeps the pending approval description beside its own transcript tool call', () => {
+        const input = { command: 'pwd' };
+        const suggestions = [{ type: 'addRules', rules: [{ toolName: 'Bash', ruleContent: 'pwd' }] }];
+        const facts = createPendingFacts({ active: true, agentState: AgentStateSchema.parse({
+            requests: {
+                first: { tool: 'Bash', kind: 'permission', arguments: input, createdAt: 100,
+                    promptDescription: 'Check the working directory' },
+                second: { tool: 'Bash', kind: 'permission', arguments: input, createdAt: 110,
+                    promptDescription: 'Check this other working directory' },
+            },
+        }) });
+        const messages = [{
+            kind: 'tool-call', id: 'tool-message', createdAt: 100, children: [],
+            tool: { id: 'first', name: 'Bash', state: 'running', input,
+                createdAt: 100, startedAt: 100, completedAt: null, description: 'Tool description',
+                permission: { id: 'first', kind: 'permission', status: 'pending', requestCreatedAt: 100, suggestions } },
+        }] satisfies Message[];
+
+        expect(listPendingRequests(facts, messages)).toMatchObject([
+            { id: 'first', promptDescription: 'Check the working directory', permissionSuggestions: suggestions },
+            { id: 'second', promptDescription: 'Check this other working directory' },
+        ]);
+    });
+
     it('keeps the replacement question and its creation time while an older question with the same ID is in the transcript', () => {
         const previous = { questions: [{ question: 'Start the draft?' }] };
         const current = { questions: [{ question: 'Send the draft?' }] };

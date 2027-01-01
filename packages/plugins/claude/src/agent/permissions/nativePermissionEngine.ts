@@ -6,7 +6,9 @@ import type {
   InteractionTransientAuthorQuestionV1,
   InteractionTransientQuestionAnswerV1,
 } from '@happier-dev/plugin-sdk/interactions';
+import { MAX_INTERACTION_TRANSIENT_PROMPT_CODE_POINTS_V1 } from '@happier-dev/protocol/plugins/interactions/transientV1';
 
+import { CLAUDE_YOLO_REMOVAL_SAFETY_POLICY_SETTING_KEY, resolveClaudeYoloRemovalSafetyPolicy } from '../../agentSettings/definition.js';
 import type { PermissionResult } from '../sdk/types.js';
 import { isAskUserQuestionToolName } from './askUserQuestion.js';
 import { completeClaudePlanModeBestEffort, isExitPlanModeToolName, limitClaudePlanExitPermission, resolveClaudePermissionResult, type ClaudePermissionContext, type ClaudePermissionEngine, type ClaudePermissionDecision } from './createClaudePermissionEngine.js';
@@ -194,9 +196,30 @@ export async function requestClaudeNativePermissionDecision(
     return nativeChoices;
   };
   if (options.preToolUse) buildNativeChoices.acceptsListedToolApproval = true;
+  const reason = options.decisionReason?.trim();
+  const description = reason && !/\p{Surrogate}/u.test(reason)
+    && [...reason].length <= MAX_INTERACTION_TRANSIENT_PROMPT_CODE_POINTS_V1 ? reason : undefined;
+  if (options.removalSafetyCheck && !options.signal?.aborted) {
+    try {
+      const value = await context.services.settings.forScope({ kind: 'account' }).get(CLAUDE_YOLO_REMOVAL_SAFETY_POLICY_SETTING_KEY);
+      const policy = resolveClaudeYoloRemovalSafetyPolicy(value);
+      if (policy === 'allow_once') buildNativeChoices.fullAccessAnswer = { decision: 'approved' };
+      if (policy === 'deny') {
+        buildNativeChoices.fullAccessAnswer = {
+          decision: 'denied',
+          rationale: ['Declined under your Claude YOLO removal-check preference.', description].filter(Boolean).join(' '),
+        };
+      }
+    } catch (error) {
+      context.services.logger.warn('Could not read the Claude YOLO removal-check preference', {
+        errorType: error instanceof Error ? error.name : typeof error,
+      });
+    }
+  }
   const requestApproval = options.requestNativeChildApproval ?? context.services.interactions.requestApproval;
   const result = await requestApproval({
     kind: 'approval', title: 'Claude permission', nativeChoices,
+    ...(description ? { description } : {}),
     subject: { kind: 'tool', name: toolName, input: toolInput.data,
       ...(toolCallId ? { toolCallId } : {}),
     },

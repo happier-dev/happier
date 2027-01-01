@@ -160,6 +160,9 @@ test.describe('ui e2e: permission prompts (composer card)', () => {
       await page.getByTestId('session-composer-send').click();
       const card = page.getByTestId('permission-prompt-card');
       await expect(card).toHaveCount(1, { timeout: 180_000 });
+      if (flow.key !== 'plan-feedback') {
+        await expect(card.getByText('This file is outside the project directory.', { exact: true })).toBeVisible();
+      }
 
       if (flow.key === 'plan-feedback') {
         await page.getByTestId('session-composer-input').fill(planGuidance);

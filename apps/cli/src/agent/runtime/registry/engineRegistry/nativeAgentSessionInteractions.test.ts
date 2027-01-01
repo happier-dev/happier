@@ -634,12 +634,14 @@ describe('native Agent current-session interactions', () => {
             const fixture = createFixture();
             const pending = fixture.public.requestApproval(approvalRequest);
             const { id, request } = await fixture.publishedRequest();
-            expect(request).toMatchObject({ tool: 'Bash', kind: 'permission', arguments: approvalRequest.subject.input });
+            expect(request).toMatchObject({ tool: 'Bash', kind: 'permission',
+                arguments: approvalRequest.subject.input, promptDescription: approvalRequest.description });
             await expect(fixture.respond({
                 id, approved: status === 'approved', decision,
             }, 'permission')).resolves.toBeUndefined();
             await expect(pending).resolves.toMatchObject({ kind: 'approval', status, ...(persistence ? { persistence } : {}) });
             expect(fixture.session.__getAgentState().requests).toEqual({});
+            expect(fixture.session.__getAgentState().completedRequests?.[id]).not.toHaveProperty('promptDescription');
         }
     });
 

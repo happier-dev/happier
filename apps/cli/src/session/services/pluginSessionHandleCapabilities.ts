@@ -129,7 +129,10 @@ export function bindNativePermissionChoices(
     ...(buildNativeChoices ? {
       buildNativeChoices: Object.assign(
         (facts: Parameters<typeof buildNativeChoices>[0]) => withoutModeChanges(buildNativeChoices(facts)),
-        { acceptsListedToolApproval: buildNativeChoices.acceptsListedToolApproval },
+        {
+          acceptsListedToolApproval: buildNativeChoices.acceptsListedToolApproval,
+          fullAccessAnswer: buildNativeChoices.fullAccessAnswer,
+        },
       ),
     } : {}),
   };

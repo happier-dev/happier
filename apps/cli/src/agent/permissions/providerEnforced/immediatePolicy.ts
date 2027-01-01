@@ -372,11 +372,18 @@ export function resolveImmediateToolPermission(input: Readonly<{
   if (!run) {
     if (asksWorkspaceWrite) return null;
     if ((mode === 'yolo' || mode === 'bypassPermissions') && resolveAgentRequestKind(toolName) === 'permission') {
-      // Codex keeps the starting policy in flight. A verified owner turn can answer
-      // its command offers under current Full access without remembering a rule.
-      if (mode === 'yolo' && !confinement && shell && context?.nativeChoices?.source === 'codex'
-        && !session?.nativeSandboxOn && context.followsSessionPolicy && facts.effective.authority === 'admittedSessionInputV1'
-        && !facts.effective.sourceAuthority) return native({ decision: 'approved' }, 'session_full_access');
+      if (!confinement && shell && context?.nativeChoices && !session?.nativeSandboxOn
+        && context.followsSessionPolicy && facts.effective.authority === 'admittedSessionInputV1'
+        && !facts.effective.sourceAuthority) {
+        const candidate = context.buildNativeChoices?.fullAccessAnswer;
+        if (context.requireExplicitApproval === 'provider' && candidate) {
+          return resolveNativePermissionImmediateDecision(candidate, context.nativeChoices, 'session_full_access');
+        }
+        // Codex keeps its starting policy in flight and defers the exact offer to this owner.
+        if (mode === 'yolo' && context.nativeChoices.source === 'codex') {
+          return native({ decision: 'approved' }, 'session_full_access');
+        }
+      }
       if (context?.hostPermissionIntent) return native({ decision: 'approved' }, 'session_full_access');
       const listedRead = confinement === 'listed' && session?.acceptsListedToolApproval
         && context?.source === NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE && isDefaultReadOnlyToolName(toolName);

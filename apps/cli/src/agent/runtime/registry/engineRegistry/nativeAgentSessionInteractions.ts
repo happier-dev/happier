@@ -257,6 +257,8 @@ async function presentBoundPermissionRequest(
                 ...(request.kind === 'approval' ? bindNativePermissionChoices({
                     nativeChoices: request.nativeChoices, buildNativeChoices: params.buildNativeChoices,
                 }, params.preparePermissionModeIntent) : {}),
+                ...(request.kind === 'approval' && request.description !== undefined
+                    ? { promptDescription: request.description } : {}),
                 ...(request.kind === 'questions' && permissionContext?.lifetime === 'occurrence'
                     ? { origin: 'host_occurrence_question' as const }
                     : permissionContext?.origin ? { origin: permissionContext.origin } : {}),

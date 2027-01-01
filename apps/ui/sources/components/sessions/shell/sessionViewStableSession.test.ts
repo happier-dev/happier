@@ -168,6 +168,16 @@ describe('buildSessionViewShellSessionSignature', () => {
         );
     });
 
+    it('changes when only the pending approval description hydrates', () => {
+        const request = { tool: 'Bash', kind: 'permission', arguments: { command: 'pwd' }, createdAt: 10 };
+        const base = createSession({ agentStateVersion: 6, agentState: { requests: { request } } });
+        const hydrated = createSession({ agentStateVersion: 6, agentState: {
+            requests: { request: { ...request, promptDescription: 'Check the directory' } },
+        } });
+
+        expect(buildSessionViewShellSessionSignature(hydrated)).not.toBe(buildSessionViewShellSessionSignature(base));
+    });
+
     it('stays stable for pending request notification-only updates', () => {
         const base = createSession({
             agentStateVersion: 6,

@@ -1270,13 +1270,17 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
             const agentId = readSessionHookSidechainAgentId(record.request);
             const onPermissionAbort = this.config.options?.onPermissionAbort;
             const toolUseId = typeof record.request.tool_use_id === 'string' ? record.request.tool_use_id : undefined;
-            const restrictEditGrant = record.request.decision_reason_type === 'workingDir'
-                || record.request.decision_reason_type === 'safetyCheck';
-            const requireExplicitApproval = record.request.requires_user_interaction === true
+            const reasonType = record.request.decision_reason_type;
+            const decisionReason = typeof record.request.decision_reason === 'string' ? record.request.decision_reason.trim() : '';
+            const requiresUser = record.request.requires_user_interaction === true;
+            // Claude uses safetyCheck for several safeguards. A hook's reason text cannot classify the request.
+            const removalSafetyCheck = reasonType === 'safetyCheck' && !requiresUser && toolName === 'Bash'
+                && /^(?:Dangerous rm(?:dir)? operation\b|This command could not be (?:fully )?checked for dangerous rm operations\b|Checking this command took too long, and it may remove files\b)/.test(decisionReason);
+            const restrictEditGrant = reasonType === 'workingDir' || reasonType === 'safetyCheck';
+            const requireExplicitApproval = requiresUser
                 || record.request.suppress_always_allow_rule === true
-                || record.request.decision_reason_type === 'rule'
-                || (record.request.decision_reason_type === 'hook'
-                    && record.request.decision_reason_hook_event === 'PreToolUse');
+                || reasonType === 'rule' || reasonType === 'safetyCheck'
+                || (reasonType === 'hook' && record.request.decision_reason_hook_event === 'PreToolUse');
             return canCallTool(toolName, normalizeToolInput(record.request.input), {
                 requestId: record.request_id,
                 signal,
@@ -1284,6 +1288,8 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
                 ...(toolUseId ? { toolUseId } : {}),
                 ...(agentId ? { agentId } : {}),
                 ...(requireExplicitApproval ? { requireExplicitApproval: true } : {}),
+                ...(decisionReason ? { decisionReason } : {}),
+                ...(removalSafetyCheck ? { removalSafetyCheck: true } : {}),
                 ...(restrictEditGrant ? { allowSessionEditGrant: false } : {}),
                 ...(Array.isArray(record.request.permission_suggestions)
                     ? { permissionSuggestions: record.request.permission_suggestions } : {}),

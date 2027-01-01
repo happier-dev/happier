@@ -39,6 +39,24 @@ export {
 export type ClaudeSettingSourceV2 = (typeof CLAUDE_SETTING_SOURCES_V2)[number];
 export type ClaudeRemoteDebugCategory = (typeof CLAUDE_REMOTE_DEBUG_CATEGORIES)[number];
 
+export const CLAUDE_YOLO_REMOVAL_SAFETY_POLICY_SETTING_KEY = 'claudeYoloRemovalSafetyPolicy';
+const CLAUDE_YOLO_REMOVAL_SAFETY_POLICIES = [
+  { value: 'ask', title: 'Ask', description: 'Show the request and wait for your decision.' },
+  { value: 'deny', title: 'Deny automatically', description: 'Decline the request without asking you.' },
+  {
+    value: 'allow_once',
+    title: 'Approve automatically',
+    description: 'Approve each matching command once. The command runs without review.',
+  },
+] as const;
+export type ClaudeYoloRemovalSafetyPolicy = (typeof CLAUDE_YOLO_REMOVAL_SAFETY_POLICIES)[number]['value'];
+const DEFAULT_CLAUDE_YOLO_REMOVAL_SAFETY_POLICY: ClaudeYoloRemovalSafetyPolicy = 'ask';
+
+export function resolveClaudeYoloRemovalSafetyPolicy(raw: unknown): ClaudeYoloRemovalSafetyPolicy {
+  return CLAUDE_YOLO_REMOVAL_SAFETY_POLICIES.find(({ value }) => value === raw)?.value
+    ?? DEFAULT_CLAUDE_YOLO_REMOVAL_SAFETY_POLICY;
+}
+
 export const CLAUDE_UNIFIED_TERMINAL_WORKSPACE_TRUST_POLICIES = [
   'ask_every_time',
   'always_trust_happier_workspaces',
@@ -310,6 +328,22 @@ const CLAUDE_AGENT_SETTINGS_FIELDS = [
     },
   },
   {
+    id: CLAUDE_YOLO_REMOVAL_SAFETY_POLICY_SETTING_KEY,
+    title: fieldTitle(CLAUDE_YOLO_REMOVAL_SAFETY_POLICY_SETTING_KEY, 'File removal safety checks'),
+    description: fieldDescription(
+      CLAUDE_YOLO_REMOVAL_SAFETY_POLICY_SETTING_KEY,
+      'Applies when Happier recognizes a Claude file removal safety check in a YOLO session using the Agent SDK.',
+    ),
+    schema: { type: 'string', enum: CLAUDE_YOLO_REMOVAL_SAFETY_POLICIES.map(({ value }) => value) },
+    default: DEFAULT_CLAUDE_YOLO_REMOVAL_SAFETY_POLICY,
+    presentation: {
+      control: 'select',
+      options: CLAUDE_YOLO_REMOVAL_SAFETY_POLICIES.map(({ value, title, description }) => (
+        option(CLAUDE_YOLO_REMOVAL_SAFETY_POLICY_SETTING_KEY, value, title, description)
+      )),
+    },
+  },
+  {
     id: 'claudeRemoteSettingSourcesV2',
     title: fieldTitle('claudeRemoteSettingSourcesV2', 'Setting sources'),
     description: fieldDescription('claudeRemoteSettingSourcesV2', 'Controls which Claude settings are loaded.'),
@@ -575,6 +609,7 @@ export const CLAUDE_AGENT_SETTINGS_CONTRIBUTION = {
         },
         fields: [
           'claudeDynamicModelProbeEnabled',
+          CLAUDE_YOLO_REMOVAL_SAFETY_POLICY_SETTING_KEY,
           'claudeRemoteDebugEnabled',
           'claudeRemoteVerboseEnabled',
           'claudeRemoteDebugCategories',
@@ -632,6 +667,7 @@ type ClaudeSettingsDefaults = Record<typeof CLAUDE_SESSION_RETENTION_SETTING_ID,
   claudeUnifiedTerminalQuestionResponseLocation: ClaudeUnifiedTerminalResponseLocation;
   claudeUnifiedTerminalPermissionResponseLocation: ClaudeUnifiedTerminalResponseLocation;
   claudeUnifiedTerminalWorkspaceTrust: ClaudeUnifiedTerminalWorkspaceTrustPolicy;
+  [CLAUDE_YOLO_REMOVAL_SAFETY_POLICY_SETTING_KEY]: ClaudeYoloRemovalSafetyPolicy;
   claudeRemoteSettingSources: 'project' | 'user_project' | 'none';
   claudeRemoteSettingSourcesV2: ClaudeSettingSourceV2[];
   claudeLocalPermissionBridgeEnabled: boolean;

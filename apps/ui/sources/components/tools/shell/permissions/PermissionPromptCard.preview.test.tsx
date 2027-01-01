@@ -355,11 +355,15 @@ describe('PermissionPromptCard (preview)', () => {
     it('shows all of a shell command that waits for an answer, with the variables set before it', async () => {
         toolDetailSetting = 'summary';
         const command = 'REMOTE=upstream git push --force-with-lease "$REMOTE" feat/composer-drafts';
-        const request = { id: 'perm-shell', tool: 'Bash', arguments: { command } } as PendingPermissionRequest;
+        const promptDescription = 'Provider requires confirmation before continuing.\n**Allow always**';
+        const request: PendingPermissionRequest = { id: 'perm-shell', kind: 'permission', createdAt: 1,
+            tool: 'Bash', arguments: { command }, promptDescription };
         const commandLines = async (chrome: 'card' | 'inline') => {
             const screen = await renderWithSessionTranscriptSource(<PermissionPromptCard request={request} chrome={chrome}
                 location={{ kind: 'top', messageId: `shell-${chrome}`, seq: null }} sessionId="session-1" metadata={null}
                 canApprovePermissions={true} />);
+            expect(screen.tree.root.findAll(node => String(node.type) === 'Text'
+                && node.props.children === promptDescription)).toHaveLength(1);
             const textOf = (node: { children: readonly unknown[] }): string => node.children
                 .map(child => typeof child === 'string' ? child : textOf(child as { children: readonly unknown[] })).join('');
             const text = screen.tree.root.findAll(node => String(node.type) === 'Text' && node.props.selectable

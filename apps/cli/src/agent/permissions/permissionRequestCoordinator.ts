@@ -33,6 +33,7 @@ import {
 } from './permissionRequestOwner';
 
 export type PermissionRequestCoordinatorRequest = Readonly<{
+    promptDescription?: string;
     nativeChoices?: NativePermissionChoicesV1 | null;
     nativeChoiceAvailability?: readonly NativePermissionChoiceAvailabilityV1[];
     questionV1?: SessionQuestionContextV1;
@@ -107,6 +108,7 @@ export type PermissionRequestCoordinatorCompletion<TResult> = Readonly<{
 export type PermissionRequestCoordinatorStore = Readonly<{
     changeQuestionHandler?(params: AgentStateQuestionHandlerChange): Promise<boolean>;
     publishRequest(params: Readonly<{
+        promptDescription?: string;
         nativeChoices?: NativePermissionChoicesV1 | null;
         nativeChoiceAvailability?: readonly NativePermissionChoiceAvailabilityV1[];
         questionV1?: SessionQuestionContextV1;
@@ -424,6 +426,7 @@ export class PermissionRequestCoordinator<TResult> {
             this.observePublication(entry, this.store.publishRequest({
                 requestId: entry.requestId,
                 toolName: entry.toolName,
+                ...(request.promptDescription !== undefined ? { promptDescription: request.promptDescription } : {}),
                 ...(typeof entry.nativeChoices !== 'undefined' ? { nativeChoices: entry.nativeChoices } : {}),
                 ...(entry.nativeChoiceAvailability ? { nativeChoiceAvailability: entry.nativeChoiceAvailability } : {}),
                 toolInput: entry.toolInput,

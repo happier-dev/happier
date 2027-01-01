@@ -431,12 +431,14 @@ describe('AgentStateRequestStore', () => {
         ] } as const;
         const raw = { requestId: 'postgres-request', toolName: 'mcp__postgres__query',
             toolInput: { sql: 'select 1', password: 'postgres' }, createdAt: 1, turnId: 'postgres-turn', nativeChoices,
+            promptDescription: '  Confirm use of the postgres credential  ',
             questionV1: { mode: 'continue', assumption: 'use the postgres role', lasting: false } } as const;
         try {
             await store.publishRequestAndWait(raw);
             const stored = state.requests?.['postgres-request'];
             expect(stored).toMatchObject({ tool: 'mcp__postgres__query', turnId: 'postgres-turn',
                 arguments: { sql: 'select 1', password: TRANSCRIPT_SECRET_REDACTED },
+                promptDescription: `Confirm use of the ${TRANSCRIPT_SECRET_REDACTED} credential`,
                 nativeChoices: { requirementId: 'postgres-requirement', source: 'postgres', choices: [{
                     id: 'allow_once', label: `Allow ${TRANSCRIPT_SECRET_REDACTED} once`,
                     rulePreview: `mcp__${TRANSCRIPT_SECRET_REDACTED}__query` }] },

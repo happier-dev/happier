@@ -659,6 +659,116 @@ describe('native Agent tool approval policy', () => {
     await expect(outcome).resolves.toMatchObject([{ status: 'rejected' }]);
   });
 
+  it.each([
+    { name: 'one-time approval', candidate: { decision: 'approved' }, behavior: 'approved' },
+    { name: 'automatic denial', candidate: { decision: 'denied', rationale: 'Native removal check declined' }, behavior: 'denied' },
+    { name: 'no opt-in', candidate: undefined, behavior: 'pending' },
+    { name: 'owner required a person', candidate: { decision: 'approved' }, requirePerson: true, behavior: 'pending' },
+    { name: 'default causal ceiling', candidate: { decision: 'approved' }, ceiling: 'default', behavior: 'pending' },
+  ] as const)('uses the native Full access offer within the host ceiling ($name)', async scenario => {
+    const session = new FakeSession();
+    const handler = new ProviderEnforcedPermissionHandler(session as never, { logPrefix: '[Removal safety]' });
+    handler.setPermissionMode('yolo');
+    const toolInput = { command: 'rm -rf "$TARGET/.cache"' };
+    const requestId = 'removal-tool-use';
+    const nativeChoices = buildClaudePermissionChoices({ requestId, toolName: 'Bash', toolInput });
+    const buildNativeChoices = Object.assign(() => nativeChoices, { fullAccessAnswer: scenario.candidate });
+    const pending = handler.handleToolCall(requestId, 'Bash', toolInput, {
+      source: NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE,
+      nativeChoices, buildNativeChoices,
+      requireExplicitApproval: 'requirePerson' in scenario ? true : 'provider',
+      followsSessionPolicy: !('ceiling' in scenario),
+      causalPermissionAuthority: {
+        kind: 'admittedSessionInputV1',
+        admittedPermissionCeiling: 'ceiling' in scenario ? scenario.ceiling : 'yolo',
+      },
+    });
+    void pending.catch(() => {});
+    try {
+      if (scenario.behavior === 'pending') {
+        expect(session.agentState.requests[requestId]).toMatchObject({ tool: 'Bash' });
+      } else {
+        expect(session.agentState.requests[requestId]).toBeUndefined();
+        await expect(pending).resolves.toMatchObject({
+          decision: scenario.behavior,
+          ...('rationale' in scenario.candidate ? { rationale: scenario.candidate.rationale } : {}),
+          nativeChoice: { requirementId: requestId, choiceId: scenario.behavior === 'approved' ? 'allow' : 'deny' },
+        });
+        expect(session.agentState.completedRequests[requestId]).not.toHaveProperty('allowedTools');
+      }
+    } finally {
+      await handler.reset();
+    }
+  });
+
+  it('applies the Claude YOLO preference at the native SDK handoff without answering a hook', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'happier-claude-removal-check-'));
+    const session = new FakeSession();
+    session.metadata = createTestMetadata({ flavor: 'claude' });
+    const handler = new ProviderEnforcedPermissionHandler(session as never, { logPrefix: '[Removal safety]' });
+    handler.setPermissionMode('yolo');
+    const services = createNativeAgentSessionServices({ permissionHandler: handler,
+      pluginId: 'happier.agent.claude', contributionId: 'claude', runtimeId: 'claude',
+      sessionId: session.sessionId, occurrenceId: 'removal-occurrence', isCurrent: () => true,
+      signal: new AbortController().signal,
+      readActiveTurnAdmissionWitness: () => ({ inputId: 'input-1', turnId: 'turn-1', userMessageSeq: 1,
+        userMessageSeqs: [1], followsSessionPolicy: true,
+        causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'yolo' } }),
+    });
+    const exec = createSdkExecFixture();
+    const hostOwners = createNativeAgentSessionHostServiceOwners({
+      runtimeRegistry: null,
+      identity: { pluginId: 'happier.agent.claude', agentId: 'claude', occurrenceId: 'removal-occurrence' },
+      backend: {
+        id: 'claude', agentId: 'claude', provenance: 'first_party', source: { kind: 'bundled' },
+        definition: { kindVersion: 1, id: 'claude', agentId: 'claude' },
+        runtimeKind: 'custom', pluginId: 'happier.agent.claude',
+      },
+      agent: {
+        id: 'claude', provenance: 'first_party', source: { kind: 'bundled' },
+        definition: { kindVersion: 1, id: 'claude', ownedBackendIds: ['claude'] },
+        pluginId: 'happier.agent.claude',
+      },
+      hostSession: { session, machineId: 'machine-1', permissionHandler: handler },
+      sessionId: session.sessionId, directory, happyHomeDir: directory, signal: new AbortController().signal,
+    });
+    const ctx = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service,
+      { exec: exec.service, toolExecution: hostOwners.toolExecution });
+    const permissionEngine = createClaudeNativePermissionEngine({ services: {
+      ...services, settings: { forScope: () => ({ get: async () => 'allow_once' }) },
+    } } as unknown as Parameters<typeof createClaudeNativePermissionEngine>[0]);
+    const operations = createClaudeAgentSdkTurnOperations({ ctx, permissionEngine, directory,
+      happierSessionId: session.sessionId, launchEnv: {}, permissionMode: 'yolo' });
+    const command = { command: 'du -sh .' };
+    const reason = 'This command could not be fully checked for dangerous rm operations';
+    const permissionFrame = { subtype: 'can_use_tool', tool_name: 'Bash', input: command, decision_reason: reason };
+    try {
+      await operations.sendProviderTurnPrompt('Measure the workspace disk use.');
+      await exec.emit({ type: 'control_request', request_id: 'removal', request: {
+        ...permissionFrame, tool_use_id: 'removal-use', decision_reason_type: 'safetyCheck',
+      } });
+      await vi.waitFor(() => expect(exec.written).toContainEqual(expect.objectContaining({
+        type: 'control_response', response: expect.objectContaining({ request_id: 'removal',
+          response: { behavior: 'allow', updatedInput: command } }),
+      })));
+      expect(session.agentState.completedRequests['removal-use']).toMatchObject({ status: 'approved' });
+      expect(session.agentState.completedRequests['removal-use']).not.toHaveProperty('allowedTools');
+
+      await exec.emit({ type: 'control_request', request_id: 'hook', request: {
+        ...permissionFrame, tool_use_id: 'hook-use', decision_reason_type: 'hook', decision_reason_hook_event: 'PreToolUse',
+      } });
+      await vi.waitFor(() => expect(session.agentState.requests['hook-use']).toMatchObject({ tool: 'Bash', promptDescription: reason }));
+      expect(exec.written).not.toContainEqual(expect.objectContaining({
+        type: 'control_response', response: expect.objectContaining({ request_id: 'hook' }),
+      }));
+    } finally {
+      await operations.disposeProviderSession();
+      await hostOwners.dispose();
+      await handler.reset();
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   it('keeps a birth-approved builtin writer below an admitted read-only ceiling without denying selected external MCP', async () => {
     const session = new FakeSession();
     session.metadata = { allowedTools: ['Write', 'mcp__wilson-intake__*'], unlistedTools: 'deny' };

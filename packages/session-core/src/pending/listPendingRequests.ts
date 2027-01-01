@@ -40,6 +40,7 @@ export type PendingRequestFacts = Readonly<{
 
 export type SessionPendingRequest = Readonly<{
     revisesPlanRequestId?: string;
+    promptDescription?: string;
     /** Producer stamp on a transcript permission row, distinct from its publication time. */
     requestCreatedAt?: number;
     /** The row timestamp is publication time only and cannot identify the request occurrence. */
@@ -198,6 +199,7 @@ function mergePendingRequestMetadata(
         ...(secondary.inSidechain ? { inSidechain: true } : {}),
         ...(secondary.deferred ? { deferred: true } : {}),
         ...(revisesPlanRequestId ? { revisesPlanRequestId } : {}),
+        ...(secondary.promptDescription ? { promptDescription: secondary.promptDescription } : {}),
         ...(secondary.nativeChoices ?? preferred.nativeChoices ? { nativeChoices: secondary.nativeChoices ?? preferred.nativeChoices } : {}),
         ...(secondary.nativeChoiceAvailability ?? preferred.nativeChoiceAvailability ? { nativeChoiceAvailability: secondary.nativeChoiceAvailability ?? preferred.nativeChoiceAvailability } : {}),
         ...(preferred.questionV1 ?? secondary.questionV1 ? { questionV1: preferred.questionV1 ?? secondary.questionV1 } : {}),
@@ -430,7 +432,8 @@ export function listPendingTranscriptRequests(
 type PendingAgentStateRequestFacts = Readonly<{
     requests?: Readonly<Record<string, Pick<NonNullable<AgentState['requests']>[string],
         'tool' | 'kind' | 'source' | 'arguments' | 'createdAt' | 'turnId' | 'sidechainId' | 'revisesPlanRequestId'
-        | 'questionV1' | 'questionKind' | 'currentHandler' | 'deferred' | 'permissionSuggestions' | 'mcpTool'> & Readonly<{ nativeChoices?: NativePermissionChoicesV1 | null; nativeChoiceAvailability?: readonly NativePermissionChoiceAvailabilityV1[] }>>> | null;
+        | 'questionV1' | 'questionKind' | 'currentHandler' | 'deferred' | 'permissionSuggestions' | 'mcpTool'
+        | 'promptDescription'> & Readonly<{ nativeChoices?: NativePermissionChoicesV1 | null; nativeChoiceAvailability?: readonly NativePermissionChoiceAvailabilityV1[] }>>> | null;
     completedRequests?: Readonly<Record<string, unknown>> | null;
 }>;
 
@@ -469,6 +472,7 @@ function listPendingAgentStateRequests(
                 requestKind: request.kind,
             }),
             arguments: request.arguments,
+            ...('promptDescription' in request && request.promptDescription ? { promptDescription: request.promptDescription } : {}),
             ...(mcpTool.success ? { mcpTool: mcpTool.data } : {}),
             ...(question.success ? { questionV1: question.data } : {}),
             ...(request.questionKind ? { questionKind: request.questionKind } : {}),

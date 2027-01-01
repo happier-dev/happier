@@ -7,6 +7,7 @@ import {
   CLAUDE_UNIFIED_TERMINAL_WORKSPACE_TRUST_POLICIES,
   DEFAULT_CLAUDE_UNIFIED_TERMINAL_RESUME_CHOICE,
   DEFAULT_CLAUDE_UNIFIED_TERMINAL_WORKSPACE_TRUST_POLICY,
+  resolveClaudeYoloRemovalSafetyPolicy,
 } from './definition.js';
 
 describe('CLAUDE_AGENT_SETTINGS_CONTRIBUTION', () => {
@@ -20,6 +21,24 @@ describe('CLAUDE_AGENT_SETTINGS_CONTRIBUTION', () => {
   it('exposes Happier attribution as an account setting that defaults off', () => {
     expect(CLAUDE_AGENT_SETTINGS_CONTRIBUTION.fields.find((field) => field.id === 'claudeCodeIncludeInNativeHistory'))
       .toMatchObject({ default: false, schema: { type: 'boolean' }, presentation: { control: 'switch' } });
+  });
+
+  it('lets the account choose how Claude SDK YOLO removal checks are handled, defaulting to ask', () => {
+    const key = 'claudeYoloRemovalSafetyPolicy';
+    const values = ['ask', 'deny', 'allow_once'];
+    const field = CLAUDE_AGENT_SETTINGS_CONTRIBUTION.fields.find((entry) => entry.id === key);
+    expect(CLAUDE_AGENT_SETTINGS_CONTRIBUTION.scope).toBe('account');
+    expect(field).toMatchObject({
+      default: 'ask',
+      schema: { type: 'string', enum: values },
+      presentation: { control: 'select', options: values.map((value) => expect.objectContaining({ value })) },
+    });
+    expect(CLAUDE_REMOTE_AGENT_SETTINGS_DEFAULTS).toHaveProperty(key, 'ask');
+    expect(CLAUDE_AGENT_SETTINGS_CONTRIBUTION.presentation.sections.find((section) => section.id === 'claude-remote-sdk')?.fields)
+      .toContain(key);
+    expect(values.map(resolveClaudeYoloRemovalSafetyPolicy)).toEqual(values);
+    expect(resolveClaudeYoloRemovalSafetyPolicy(undefined)).toBe('ask');
+    expect(resolveClaudeYoloRemovalSafetyPolicy('always')).toBe('ask');
   });
 
   it('offers Herdr through the existing unified terminal host setting', () => {

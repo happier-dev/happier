@@ -5180,6 +5180,8 @@ export abstract class BasePermissionHandler {
                 requestId: toolCallId,
                 toolName,
                 toolInput: input,
+                ...(!isQuestion && options?.causalPermissionContext?.promptDescription !== undefined
+                    ? { promptDescription: options.causalPermissionContext.promptDescription } : {}),
                 ...(options?.nativeChoices ? { nativeChoices: options.nativeChoices,
                     nativeChoiceAvailability: projectNativePermissionChoiceAvailability(options.nativeChoices, 'owner'),
                 } : {}),

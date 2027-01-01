@@ -39,6 +39,7 @@ const AgentStateObjectSchema = z.looseObject({
         canDetach: z.nullish(z.boolean()),
     })),
     requests: z.nullish(z.record(z.string(), z.object({
+        promptDescription: z.catch(z.optional(z.string()), undefined),
         nativeChoices: z.optional(NativePermissionChoicesV1Schema),
         nativeChoiceAvailability: z.optional(z.array(NativePermissionChoiceAvailabilityV1Schema)),
         requesterAccountId: z.catch(z.optional(z.string()), undefined),

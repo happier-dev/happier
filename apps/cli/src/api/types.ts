@@ -939,6 +939,7 @@ export type AgentState = {
       requests?: {
         [id: string]: {
           tool: string,
+          promptDescription?: string,
           nativeChoices?: import('@happier-dev/protocol/sessions/permissions/respondRpcParamsV1').NativePermissionChoicesV1 | null,
           nativeChoiceAvailability?: readonly import('@happier-dev/protocol/sessions/permissions/respondRpcParamsV1').NativePermissionChoiceAvailabilityV1[],
         /**

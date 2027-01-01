@@ -343,6 +343,7 @@ type AgentStateRequestPublication = Readonly<{
     requestId: string;
     toolName: string;
     toolInput: unknown;
+    promptDescription?: string;
     nativeChoices?: NativePermissionChoicesV1 | null;
     nativeChoiceAvailability?: readonly NativePermissionChoiceAvailabilityV1[];
     questionV1?: SessionQuestionContextV1;
@@ -1353,6 +1354,8 @@ export class AgentStateRequestStore {
         entryTemplate.tool = params.toolName;
         entryTemplate.kind = params.kind ?? resolveAgentRequestKind(params.toolName, undefined, params.questionV1);
         entryTemplate.arguments = params.toolInput;
+        const promptDescription = params.promptDescription?.trim();
+        if (promptDescription) entryTemplate.promptDescription = redactTranscriptSecrets(promptDescription);
         entryTemplate.createdAt = params.createdAt;
         if (typeof params.source === 'string') entryTemplate.source = params.source;
         if (params.requesterAccountId) entryTemplate.requesterAccountId = params.requesterAccountId;
@@ -2175,6 +2178,7 @@ export class AgentStateRequestStore {
                         if (!isSelected(id, entry)) continue;
                         if (params.observedRetirement && this.canJournalRequestRetirement(id, entry) !== durableRetirement) continue;
                         delete pendingRequests[id];
+                        delete entry.promptDescription;
                         entry.completedAt = now;
                         entry.status = 'canceled';
                         entry.reason = params.reason;
@@ -2627,6 +2631,7 @@ export function hasUndeliveredSessionQuestionAnswer(entry: Readonly<{ status?: u
 }
 
 function prepareStoredCompletedEntry(entry: Record<string, unknown>): void {
+    delete entry.promptDescription;
     redactAgentStateRequestContent(entry);
     if (hasUndeliveredSessionQuestionAnswer(entry)) {
         // Choose the ID format before first delivery; retained legacy completions are replayed as stored.
@@ -2866,6 +2871,7 @@ function removeRequestsCoveredByCompletedEntry(params: Readonly<{
 
         delete params.requests[requestId];
         const coveredEntry = clonePlainObjectToNullProto(request) ?? Object.create(null);
+        delete coveredEntry.promptDescription;
         removePermissionResponseClaim(coveredEntry);
         copyCompletedCoverageFields(coveredEntry, params.completedEntry as Record<string, unknown>);
         params.completedRequests[requestId] = coveredEntry as AgentStateCompletedEntry;

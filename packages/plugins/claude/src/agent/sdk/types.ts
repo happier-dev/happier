@@ -98,6 +98,8 @@ export interface CanCallToolCallback {
         agentId?: string;
         signal: AbortSignal;
         requireExplicitApproval?: true;
+        decisionReason?: string;
+        removalSafetyCheck?: true;
         allowSessionEditGrant?: false;
         permissionSuggestions?: readonly unknown[];
         onPermissionAbort?: () => void;

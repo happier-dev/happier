@@ -1487,6 +1487,7 @@ async function runSdkStreamUntilEof() {
       emitSdk(assistant);
       const request = createCanUseToolControlRequest('Write', writeInput);
       request.request.tool_use_id = writeToolUseId;
+      request.request.decision_reason = 'This file is outside the project directory.';
       if (scenario === 'permission-redirect-write' || process.env.HAPPIER_E2E_FAKE_CLAUDE_PERMISSION_PATH) {
         const answer = stdinReader.awaitControlResponse(request.request_id);
         emitSdk(request);

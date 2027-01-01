@@ -289,6 +289,9 @@ export type SessionPermissionChoicesProducerV1 = {
   (facts: Readonly<{ mcpTool: ResolvedMcpToolIdentityV1 | null }>): NativePermissionChoicesV1;
   /** This offer accepts a once-only answer from the host's confined Session tool list. */
   acceptsListedToolApproval?: true;
+  /** The provider's opt-in answer for an exact occurrence in a Session with Full access. */
+  fullAccessAnswer?: Readonly<{ decision: 'approved' } | { decision: 'denied'; rationale: string }>;
+
 };
 
 export type SessionPermissionDecisionRequestV1 = Readonly<{

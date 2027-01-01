@@ -28,6 +28,31 @@ describe('createClaudeNativePermissionEngine', () => {
     },
   );
 
+  it.each([
+    { policy: 'ask', answer: undefined },
+    { policy: 'deny', answer: { decision: 'denied', rationale: expect.stringContaining('Dangerous rm operation') } },
+    { policy: 'allow_once', answer: { decision: 'approved' } },
+    { policy: 'allow_all', answer: undefined },
+  ] as const)('offers the Account choice to the host for a typed removal check ($policy)', async ({ policy, answer }) => {
+    const requestApproval = vi.fn<InteractionsService['requestApproval']>(async () => ({
+      requestId: 'native-removal', kind: 'approval', status: 'approved', persistence: 'once',
+    }));
+    const context = { services: {
+      interactions: { requestApproval },
+      settings: { forScope: () => ({ get: async () => policy }) },
+    } } as unknown as AgentSessionRuntimeContext;
+    const decisionReason = 'Dangerous rm operation on a possibly empty variable';
+    await createClaudeNativePermissionEngine(context).canCallTool('Bash', { command: 'rm -rf "$TARGET/.cache"' }, {
+      toolUseId: 'native-removal', requireExplicitApproval: true, removalSafetyCheck: true, decisionReason,
+    });
+
+    const [request, options] = requestApproval.mock.calls[0]!;
+    expect(request.description).toBe(decisionReason);
+    expect(request.nativeChoices?.choices.every(choice => choice.scope === 'once')).toBe(true);
+    expect(options?.buildNativeChoices?.fullAccessAnswer).toEqual(answer);
+    expect(options?.requireExplicitApproval).toBe(true);
+  });
+
   it('keeps an MCP Session grant on the host while returning only a native once decision', async () => {
     const engine = createClaudeNativePermissionEngine({ services: { interactions: {
       requestApproval: async (request: { allowSessionPersistence?: boolean }) => request.allowSessionPersistence === true

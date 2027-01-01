@@ -246,6 +246,9 @@ export const PermissionPromptCard = React.memo(function PermissionPromptCard(pro
                 />
             )}
         >
+            {props.request.promptDescription ? (
+                <Text variant="meta" selectable style={styles.requestText}>{props.request.promptDescription}</Text>
+            ) : null}
             {inputPreview ? (
                 <View style={styles.mcpBody}>
                     {/* The comparison of both versions names what changes; the start and end of its input would not. */}
@@ -282,7 +285,7 @@ export const PermissionPromptCard = React.memo(function PermissionPromptCard(pro
                     ) : null}
                 </View>
             ) : agentWords ? (
-                <Text variant="meta" testID="permission-prompt-agent-words" selectable style={styles.agentWords}>
+                <Text variant="meta" testID="permission-prompt-agent-words" selectable style={styles.requestText}>
                     {t('tools.common.permissionSummary.agentSays', { words: agentWords })}
                 </Text>
             ) : isPreviewVisible ? (
@@ -336,7 +339,7 @@ const styles = StyleSheet.create((theme) => ({
     viewButtonPressed: {
         backgroundColor: theme.colors.surface.pressedOverlay,
     },
-    agentWords: {
+    requestText: {
         color: theme.colors.text.secondary,
         marginBottom: theme.space.s8,
     },

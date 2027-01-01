@@ -1,3 +1,4 @@
+import type { CanCallToolCallback } from './types.js';
 import { readFileSync } from 'node:fs';
 import { mkdtemp, readFile, rename, rm, rmdir, stat, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -941,6 +942,32 @@ describe('Claude plugin SDK query', () => {
                     requireExplicitApproval: true,
                 }),
             );
+        } finally {
+            await running.dispose();
+        }
+    });
+
+    it.each([
+        { source: 'safetyCheck', qualifies: true },
+        { source: 'hook', qualifies: false },
+        { source: 'rule', qualifies: false },
+        { source: undefined, qualifies: false },
+        { source: 'safetyCheck', requiresUser: true, qualifies: false },
+    ] as const)('preserves the typed origin of a Claude removal check (%o)', async (scenario) => {
+        const { ctx, spawnClient, stream } = createContextFixture();
+        const canCallTool = vi.fn<CanCallToolCallback>(async () => ({ behavior: 'deny', message: 'Declined' }));
+        const running = query(ctx, { prompt: prompt(), options: { canCallTool } });
+        const reason = 'Dangerous rm operation not ruled out — the shell may read this command differently than it was parsed';
+        const input = { command: 'printf "%s" "example"' };
+        try {
+            await spawnClient.mock.results[0]?.value;
+            await stream.emit({ type: 'control_request', request_id: 'removal-request', request: {
+                subtype: 'can_use_tool', tool_use_id: 'toolu_removal', tool_name: 'Bash',
+                input, decision_reason: reason, decision_reason_type: scenario.source,
+                requires_user_interaction: 'requiresUser' in scenario,
+            } });
+            expect(canCallTool.mock.calls[0]?.[2]).toMatchObject({ decisionReason: reason });
+            expect(canCallTool.mock.calls[0]?.[2].removalSafetyCheck).toBe(scenario.qualifies ? true : undefined);
         } finally {
             await running.dispose();
         }

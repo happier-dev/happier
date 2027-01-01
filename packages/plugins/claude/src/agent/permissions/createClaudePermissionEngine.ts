@@ -31,6 +31,8 @@ export type ClaudePermissionEngine = Readonly<{
             toolUseId?: string | null;
             agentId?: string | null;
             requireExplicitApproval?: true;
+            decisionReason?: string;
+            removalSafetyCheck?: true;
             nativeSubagentInheritsPlan?: true;
             allowSessionEditGrant?: false;
             preToolUse?: true;
