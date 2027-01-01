@@ -15,6 +15,7 @@ import { InboxNumberCard, InboxNumberLook } from '@/components/inbox/cards/Inbox
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
+import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { CheckComputerCanSend, CheckComputerSends } from '@/components/workflows/checks/CheckHomeSecret';
 import type { CheckOwnReads } from '@/components/workflows/checks/CheckRunOwn';
 import { CheckSendTo } from '@/components/workflows/checks/CheckSendTo';
@@ -259,7 +260,7 @@ function SendToSpecimen() {
     const [selected, setSelected] = React.useState<React.ComponentProps<typeof CheckSendTo>['selected']>([]);
     const lifetime = useActiveServerAccountScopeLifetime();
     const [secret, setSecret] = React.useState<HostedWorkerSecretPinV1 | null>(null);
-    return <ItemList testID="send-to.page"><ItemGroup surface="none" title={t('viewChecks.then')}><View style={{ gap: 12 }}>
+    return <ItemList testID="send-to.page"><ItemGroup surface="none" title={t('viewChecks.then')}><View style={{ gap: 12, paddingHorizontal: PAGE_LIST_METRICS.headingOpticalInsetPx }}>
         <CheckSendTo testID="send-to.home" options={PLACES} selected={selected} onChange={setSelected} machineId={null} homeTells failure={null} />
         <CheckSendTo testID="send-to.computer" options={PLACES} selected={[{ channelId: 'builtin:expo_push' }, { channelId: 'email' }]} onChange={null} machineId={null} homeTells={false} failure={null} />
         <CheckSendTo testID="send-to.telegram" options={[PLACES[1]!, { value: HOME_CHANNEL, label: 'Telegram' }]} selected={TELEGRAM_CHOSEN} onChange={null} machineId={null} homeTells failure={null} />

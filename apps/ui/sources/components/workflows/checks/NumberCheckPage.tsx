@@ -212,7 +212,7 @@ export function NumberCheckDetail(props: Readonly<{
     const { theme } = useUnistyles();
     const [noLook, setNoLook] = React.useState<string | null>(null);
     const { crossingRefusal, startResponse, responseComputer } = props;
-    const [start, setStart] = React.useState<Readonly<{ refusalId: string; failed: string | null }> | null>(null);
+    const [start, setStart] = React.useState<Readonly<{ refusalId: string; failed: StartRefusal | null }> | null>(null);
     const refusedStart = start !== null && start.refusalId === crossingRefusal?.id ? start : null;
     const shownCrossing = React.useRef<number | null | undefined>(undefined);
     React.useEffect(() => {
@@ -221,7 +221,7 @@ export function NumberCheckDetail(props: Readonly<{
     }, [props.crossing]);
     const startNow = async (refusal: AutomationTriggerDispositionEntryV1, begin: StartMetricCheckResponse) => {
         const startedAt = shownCrossing.current;
-        const say = (failed: string | null) => setStart({ refusalId: refusal.id, failed });
+        const say = (failed: StartRefusal | null) => setStart({ refusalId: refusal.id, failed });
         say(null);
         try {
             const result = await begin();
@@ -230,7 +230,7 @@ export function NumberCheckDetail(props: Readonly<{
             // Somebody who went on meanwhile stays where they are.
             if (shownCrossing.current === startedAt) props.onOpenLook(result.route);
         } catch (error) {
-            say(resolveWorkflowProblemPresentation(error).message);
+            say({ title: resolveWorkflowProblemPresentation(error).message });
         }
     };
     const now = useMetricCheckNow(metric);
@@ -345,9 +345,9 @@ export function NumberCheckDetail(props: Readonly<{
             title={t('automations.detail.runMeta.dispatchState.started')}
             action={{ testID: 'number-check.open-response', label: t('common.open'), onPress: () => props.onOpenLook(props.responseRun!) }} /> : null}
         {crossingRefusal ? <PageNotice testID="number-check.crossing-refusal" tone="warning" iconName="warning-circle"
-            title={formatTriggerDispositionTitle(crossingRefusal)}
+            title={(responseComputer?.on === false ? null : refusedStart?.failed?.title) ?? formatTriggerDispositionTitle(crossingRefusal)}
             announce={refusedStart?.failed ? 'alert' : undefined}
-            description={startResponse && responseComputer?.on === false ? sayStartOnceOn(responseComputer.name) : refusedStart?.failed ?? undefined}
+            description={startResponse && responseComputer?.on === false ? sayStartOnceOn(responseComputer.name) : refusedStart?.failed?.description}
             action={startResponse && responseComputer?.on ? { testID: 'number-check.start-response', label: t('common.start'),
                 loading: refusedStart?.failed === null, onPress: () => void startNow(crossingRefusal, startResponse) } : null} /> : null}
         {noLook ? <ItemGroup surface="none"><View style={styles.aligned}><SurfaceStateCard testID="number-check.no-look" kind="error" size="line" title={noLook} /></View></ItemGroup> : null}
@@ -357,7 +357,7 @@ export function NumberCheckDetail(props: Readonly<{
         {past && saidAbove ? askWhy ? <ItemGroup surface="none"><View style={[styles.aligned, styles.next]}>{askWhy}</View></ItemGroup> : null : past && last ? <PageNotice testID="number-check.past" iconName="warning-circle" tone={kind === 'crossed_second_limit' ? 'danger' : 'warning'}
             title={sided ? t('viewChecks.pastOn', { ...sided, day: formatWithCachedDateTimeFormatter(last.at, undefined, { weekday: 'long' }) }) : word(metric, last)}
             description={sided ? [t('viewChecks.messageWords', sided), look?.words, look?.own?.returned].filter(Boolean).join(look?.own ? '\n' : ' ') : metricCheckByline(row)}
-            action={look ? { testID: 'number-check.look', label: metricCheckLookAction(look), onPress: () => props.onOpenLook(look.route) } : null}
+            action={look ? { testID: 'number-check.look', display: 'default', label: metricCheckLookAction(look), onPress: () => props.onOpenLook(look.route) } : null}
             control={improve ?? askWhy} />
             : unread ? <PageNotice testID="number-check.unread" iconName="warning-circle" tone="warning" title={word(metric)} description={metricCheckByline(row)} /> : null}
         <ItemGroup surface="none" testID="number-check.recent"><View style={styles.bars}>
@@ -442,20 +442,26 @@ export function NumberCheckDetail(props: Readonly<{
     </ItemList></CorePluginUiPresentationScope>;
 }
 
-/** A notice as wide as the page's own column, where the bars and the numbers stand. */
-const PageNotice = (props: React.ComponentProps<typeof AttentionBanner>) => <ItemGroup surface="none"><View style={stylesheet.aligned}>
-    <AttentionBanner {...props} placement="inline" />
+/** A notice as wide as the page's own column, where the bars and the numbers stand. Its buttons keep their own width on a phone. */
+const PageNotice = ({ action, control, ...props }: Omit<React.ComponentProps<typeof AttentionBanner>, 'control'> & Readonly<{ control?: React.ReactNode }>) => <ItemGroup surface="none"><View style={stylesheet.aligned}>
+    <AttentionBanner {...props} placement="inline" actionPlacement={action && control ? 'below' : undefined} control={action ? <>
+        <RoundButton testID={action.testID} size="small" display={action.display ?? 'secondary'} title={action.label} loading={action.loading} onPress={action.onPress} />
+        {control}
+    </> : control} />
 </View></ItemGroup>;
 
 const sayStartOnceOn = (name: string | null) => sayWithComputer(name ?? t('viewChecks.thisComputer'), computer => t('viewChecks.startOnceOn', { computer }));
 
-/** Why the Home still couldn't start it. The notice's title already says that there was no computer. */
-function describeStartRefusal(refusal: AutomationTriggerDispositionEntryV1, result: Exclude<Awaited<ReturnType<StartMetricCheckResponse>>, { kind: 'run' }>, computer: string | null): string {
+/** What a notice says instead once its button was refused: another reason is its title, the same one only says when it can start. */
+type StartRefusal = Readonly<{ title?: string; description?: string }>;
+
+/** Why the Home still couldn't start it. */
+function describeStartRefusal(refusal: AutomationTriggerDispositionEntryV1, result: Exclude<Awaited<ReturnType<StartMetricCheckResponse>>, { kind: 'run' }>, computer: string | null): StartRefusal {
     const reason = result.kind === 'blocked' ? result.reason : 'admission_unavailable';
-    return reason === refusal.reasonCode ? sayStartOnceOn(computer)
-        : reason === 'concurrentRunLimitReached' ? formatTriggerDispositionTitle({ ...refusal, reasonCode: reason })
+    if (reason === refusal.reasonCode) return { description: sayStartOnceOn(computer) };
+    return { title: reason === 'concurrentRunLimitReached' ? formatTriggerDispositionTitle({ ...refusal, reasonCode: reason })
         : reason === 'hostedEventLimitReached' ? t(`${m}.homeCheck.alertMonthUsed`)
-            : resolveWorkflowProblemPresentation(new WorkflowActionError({ message: reason, rawCode: reason })).message;
+            : resolveWorkflowProblemPresentation(new WorkflowActionError({ message: reason, rawCode: reason })).message };
 }
 
 /** What the window knows of the check beyond its limit. */

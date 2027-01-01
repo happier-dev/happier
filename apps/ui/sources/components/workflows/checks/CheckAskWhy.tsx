@@ -25,7 +25,7 @@ export function CheckAskWhy(props: Readonly<{ testID: string; lifetime: ServerAc
   const [sources, setSources] = React.useState<readonly InvestigationSource[] | null>(null);
   const end = React.useCallback(() => setSources(null), []);
   return <>
-    <RoundButton testID={testID} size="small" display="secondary" title={t('projects.deployments.monitoring.metric.askWhy')} loading={sources !== null}
+    <RoundButton testID={testID} size="small" title={t('projects.deployments.monitoring.metric.askWhy')} loading={sources !== null}
       onPress={() => setSources([{ kind: 'evidence', id, name, evidence: writeCurveEvidence(sentence, curve, route), route }])} />
     {sources ? <InvestigationStart lifetime={lifetime} sources={sources} onEnd={end} /> : null}
   </>;

@@ -147,6 +147,8 @@ function sealedNumberNotice(now: number, scope: ServerAccountScope | null) {
 /** Notices of numbers as the Home stores them: two that crossed need the person, one that is back is an update. */
 function numberNotices(now: number, scope: ServerAccountScope | null) {
   const today = Math.floor(now / DAY) * DAY;
+  // The day the last point stands for, as its chart dates it.
+  const day = new Intl.DateTimeFormat('en', { weekday: 'long', timeZone: 'UTC' }).format(today - DAY);
   const notice = (id: string, title: string, body: string, values: readonly number[], at: number, limit?: WorkflowMetricNoticeCurveV1['limit'], type: 'blocked' | 'update' = 'blocked') => {
     const source = { kind: 'host', topic: 'notify_me', actionRequestId: id, open: { kind: 'data_view', artifactId: `view-${id}`, revision: 1 },
       ...(id === 'specimen-baskets' ? { check: INBOX_SPECIMEN_BASKETS_CHECK } : {}) } as const;
@@ -158,9 +160,9 @@ function numberNotices(now: number, scope: ServerAccountScope | null) {
     return { artifact, header: artifact.header };
   };
   return [
-    notice('specimen-baskets', 'Fewer baskets are bought', '41 on Tuesday. You wanted to know below 50.', FELL, now - 4 * 60 * MINUTE, { value: 50, side: 'below' }),
-    notice('specimen-signups', 'Newsletter signups', '12 on Tuesday, unlike the days before it.', [31, 28, 34, 30, 37, 12], now - 5 * 60 * MINUTE),
-    notice('specimen-refunds', 'Money paid back', 'Back to 240 on Tuesday. You wanted to know above 1,000.', [120, 90, 1180, 1240, 240], now - 6 * 60 * MINUTE, { value: 1000, side: 'above' }, 'update'),
+    notice('specimen-baskets', 'Fewer baskets are bought', `41 on ${day}. You wanted to know below 50.`, FELL, now - 4 * 60 * MINUTE, { value: 50, side: 'below' }),
+    notice('specimen-signups', 'Newsletter signups', `12 on ${day}, unlike the days before it.`, [31, 28, 34, 30, 37, 12], now - 5 * 60 * MINUTE),
+    notice('specimen-refunds', 'Money paid back', `Back to 240 on ${day}. You wanted to know above 1,000.`, [120, 90, 1180, 1240, 240], now - 6 * 60 * MINUTE, { value: 1000, side: 'above' }, 'update'),
   ];
 }
 

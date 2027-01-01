@@ -181,6 +181,23 @@ it('joins the numbers it told about with straight lines', async () => {
     expect(paths.filter(path => path.includes('C'))).toEqual([]);
 });
 
+it('writes the number before a fall above its peak, clear of the line, also right under the top of the plot', async () => {
+    measureCharts();
+    const { CheckToldChart } = await import('@/components/workflows/checks/CheckToldChart');
+    const DAY = 86_400_000;
+    const values = [31, 28, 34, 30, 37, 12];
+    const curve = { pointIndex: 5, points: values.map((value, index) => ({ value, periodStart: index * DAY, periodEnd: (index + 1) * DAY })) };
+    const page = await renderPage(<div data-testid="number-check.page"><CheckToldChart testID="peak" name="Signups" curve={curve} phone={false} onPress={() => {}} /></div>);
+    await page.shown('peak.told');
+    const dot = page.find('peak.told')!;
+    // The highest point of the line as it is drawn.
+    const drawn = [...page.find('peak')!.querySelectorAll('path[fill="none"]')].map(path => path.getAttribute('d') ?? '').join(' ');
+    const peak = Math.min(...[...drawn.matchAll(/[ML]\s*-?[\d.]+[\s,]+(-?[\d.]+)/gu)].map(([, y]) => Number(y)));
+    expect(peak).toBeLessThan(parseFloat(dot.style.top));
+    const word = [...dot.parentElement!.children].find(child => child.textContent === '37') as HTMLElement;
+    expect(parseFloat(word.style.top) + parseFloat(word.style.height)).toBeLessThanOrEqual(peak);
+});
+
 it('tells when no number comes once somebody wants that', async () => {
     const page = await openPage('page-quiet');
     expect(page.find('number-check.submit')).toBeNull();
@@ -356,6 +373,8 @@ it('starts what had no computer once that computer is on, and says why when the 
     expect(on.text('number-check.crossing-refusal')).not.toContain('already running');
     // The notice whose button was pressed says it, not a line of its own between two notices.
     await vi.waitFor(async () => { await act(async () => {}); expect(on.text('number-check.crossing-refusal')).toContain('already running as many Workflows'); }, { timeout: 15_000 });
+    // The computer is on by now, so the reason it wasn't started then isn't said beside the new one.
+    expect(on.text('number-check.crossing-refusal')).not.toContain('No computer to run on');
     expect(on.find('number-check.start-response')).not.toBeNull();
     await close?.();
 

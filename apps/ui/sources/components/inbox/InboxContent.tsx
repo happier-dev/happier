@@ -252,7 +252,9 @@ const InboxItemRow = React.memo(function InboxItemRow(props: Readonly<{
         facts={[source, item.expectedDuring ? t('inbox.actionOperations.expectedDuring', { operation: item.expectedDuring.kind }) : null,
             item.discussion && item.discussion.newMessageCount > 1 ? t('inbox.work.rows.newMessages', { count: item.discussion.newMessageCount }) : null, props.sharedCheck?.chart, fact]}
         byline={byline}
-        selected={props.selected} showDivider={props.showDivider && !framed} narrow={props.narrow}
+        selected={props.selected} showDivider={props.showDivider && !framed}
+        // A number's card has the time at its edge on a phone too, not on a line of its own under the sentence.
+        narrow={props.narrow && !curve}
         wrapNoticeCopy={framed ? true : item.wrapNoticeCopy}
         phase={item.phase ?? (item.view === 'needs_you' || curve ? 'attention' : 'finished')} status={item.workStatus}
         time={item.createdAt > 0 ? <InboxRelativeTime timestamp={item.createdAt} /> : undefined}
