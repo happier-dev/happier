@@ -1,6 +1,7 @@
-import type { SessionWorkTimelineMessageKindV1 } from '@happier-dev/protocol/sessions/read/sessionReadBatchV1';
-
 import type { HappierWorkTimelineItem } from './WorkTimelineView.js';
+
+/** What a line said to another: it asked, answered or reported. A plain message has none. */
+type HappierWorkTimelineMessageKind = 'ask' | 'answer' | 'report';
 
 export type HappierWorkTimelineActor = Readonly<{
     key: string;
@@ -12,7 +13,7 @@ export type HappierWorkTimelineActor = Readonly<{
 export type HappierWorkTimelineEnd =
     | Readonly<{ kind: 'ongoing' }>
     | Readonly<{ kind: 'ended'; atMs: number | null }>
-    | Readonly<{ kind: 'returned'; atMs: number | null; recipientKey: string; messageKind?: SessionWorkTimelineMessageKindV1 }>;
+    | Readonly<{ kind: 'returned'; atMs: number | null; recipientKey: string; messageKind?: HappierWorkTimelineMessageKind }>;
 
 export type HappierWorkTimelineBranch = HappierWorkTimelineActor & Readonly<{
     starterKey: string | null;
@@ -25,7 +26,7 @@ type HappierWorkTimelinePoint = Readonly<{ key: string; atMs: number | null }>;
 
 export type HappierWorkTimelineEvent<TOpen> = HappierWorkTimelinePoint & (
     | Readonly<{ kind: 'agent_changed'; branchKey: string; agentId: string; modelId: string | null }>
-    | Readonly<{ kind: 'exchange'; senderKey: string; recipientKey: string; open: TOpen | null; messageKind?: SessionWorkTimelineMessageKindV1 }>
+    | Readonly<{ kind: 'exchange'; senderKey: string; recipientKey: string; open: TOpen | null; messageKind?: HappierWorkTimelineMessageKind }>
     /** What the recipient was told about a line, not by whoever has it: nothing crosses from there. */
     | Readonly<{ kind: 'notice'; branchKey: string; recipientKey: string; about: 'quiet' | 'stopped' | 'no_result'; open: TOpen | null }>
     | Readonly<{ kind: 'person_step'; branchKey: string; step: 'input' | 'approval' | 'answer' | 'pause' | 'resume' | 'handover' }>
