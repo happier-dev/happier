@@ -3417,6 +3417,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
         return await resolvePatMachineTarget({
           credentials,
           ...(params.machineId !== undefined ? { requestedMachineId: params.machineId } : {}),
+          allowSoleInactiveMachine: true,
           serverApiUrl: resolveActionServerApiUrl(),
           allowConfiguredMachineTarget: fixedServerId === null,
         });

@@ -199,7 +199,7 @@ describe('resolveCurrentAccountMachineTarget', () => {
       { ...currentMachine('reachable'), activeAt: nowMs },
     ] });
 
-    expect(await resolveCurrentAccountMachineTarget({ token: 'token' })).toMatchObject({
+    expect(await resolveCurrentAccountMachineTarget({ token: 'token', allowSoleInactiveMachine: true })).toMatchObject({
       kind: 'selected', target: { machineId: 'reachable' },
     });
   });
@@ -334,6 +334,16 @@ describe('resolveCurrentAccountMachineTarget', () => {
     expect(await resolveCurrentAccountMachineTarget({ token: 'token' })).toMatchObject({ kind: 'unavailable', code: 'no_current_machine' });
     boundaries.axiosGet.mockResolvedValue({ data: [{ ...currentMachine('shared'), access: { ...access, accessState: 'ready' } }] });
     expect(await resolveCurrentAccountMachineTarget({ token: 'token' })).toMatchObject({ kind: 'selected', target: { machineId: 'shared' } });
+  });
+
+  it('chooses the sole eligible inactive Machine even with a pending shared Machine in inventory', async () => {
+    const pending = { ...machinePublication.machine, id: 'pending', active: false, metadata: null, daemonState: null,
+      access: { ...machinePublication.machine.access, accessState: 'key_pending' } };
+    const offline = { ...currentMachine('offline'), active: false };
+    boundaries.axiosGet.mockResolvedValue({ data: [pending, offline] });
+    expect(await resolveCurrentAccountMachineTarget({ token: 'token', allowSoleInactiveMachine: true })).toMatchObject({
+      kind: 'selected', target: { machineId: 'offline' },
+    });
   });
 
   it('projects the complete signed Account inventory without hiding revoked machines', async () => {

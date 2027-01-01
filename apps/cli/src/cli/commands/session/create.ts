@@ -180,13 +180,14 @@ export async function cmdSessionCreate(
           kind: 'session_create',
           error: {
             code: machineTarget.code,
+            ...(machineTarget.message ? { message: machineTarget.message } : {}),
             ...(machineTarget.candidates ? { candidates: machineTarget.candidates } : {}),
             ...(machineTarget.details ? { details: machineTarget.details } : {}),
           },
         });
         return;
       }
-      throw Object.assign(new Error(machineTarget.code), {
+      throw Object.assign(new Error(machineTarget.message ?? machineTarget.code), {
         code: machineTarget.code,
         ...(machineTarget.candidates ? { candidates: machineTarget.candidates } : {}),
         ...(machineTarget.details ? { details: machineTarget.details } : {}),

@@ -290,11 +290,17 @@ it.each(['opencode', 'installed-agent'])('resolves %s for a token whose Account 
 });
 
 it.each([
-  { machineIds: [], explicit: false },
-  { machineIds: ['offline-machine'], explicit: false },
-  { machineIds: ['offline-machine'], explicit: true },
-])('prints the typed no-active-Machine refusal and exits 1 for inventory $machineIds (explicit: $explicit)', async ({ machineIds, explicit }) => {
+  { scenario: 'no computers', machineIds: [], explicit: false, expectedTarget: null },
+  { scenario: 'two inactive computers', machineIds: ['office-one', 'office-two'], explicit: false, expectedTarget: null },
+  { scenario: 'one offline computer', machineIds: ['offline-machine'], explicit: false, expectedTarget: 'offline-machine' },
+  { scenario: 'one explicitly named offline computer', machineIds: ['offline-machine'], explicit: true, expectedTarget: 'offline-machine' },
+  { scenario: 'one reconnecting computer', machineIds: ['offline-machine'], explicit: false, expectedTarget: 'offline-machine' },
+])('uses the existing Home start path with $scenario', async ({ scenario, machineIds, explicit, expectedTarget }) => {
   const requests: string[] = [];
+  const spawnTargets: string[] = [];
+  const reconnecting = scenario === 'one reconnecting computer';
+  const spawnArrived = Promise.withResolvers<boolean>();
+  const computerReconnected = Promise.withResolvers<void>();
   const keys = installationKeyPairFixture();
   const installationId = 'installed';
   const serverIdentityId = 'srv_home';
@@ -344,6 +350,17 @@ it.each([
         }));
         return;
       }
+      spawnTargets.push(machineId);
+      if (reconnecting) {
+        spawnArrived.resolve(true);
+        await computerReconnected.promise;
+        response.end(JSON.stringify({ v: 1, actionId: 'session.spawn_new', requestId, execution: { ok: true, result: {
+          type: 'success', sessionId: 'reconnected-session', disposition: 'created',
+          executionTarget: { serverId: configuration.activeServerId, machineId },
+          organizationPlacement: { sectionId: null, tagIds: [] }, initialInput: { status: 'notRequested' },
+        } } }));
+        return;
+      }
       response.end(JSON.stringify({ v: 1, actionId: 'session.spawn_new', requestId,
         execution: { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable',
           details: { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine', machineId } } }));
@@ -365,19 +382,36 @@ it.each([
         provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
       const output = captureStdoutJsonOutput();
       try {
-        await cmdSessionCreate(['--path', '/tmp', '--json', ...(explicit ? ['--machine-id', 'offline-machine'] : [])], {
+        const creation = cmdSessionCreate(['--path', '/tmp', '--json', ...(explicit ? ['--machine-id', 'offline-machine'] : [])], {
           readCredentialsFn: async () => ({ token, encryption: null, credentialProvenance: 'stored_session' }),
         });
-        expect(output.json(), requests.join('\n')).toMatchObject({ v: 1, ok: false, kind: 'session_create',
-          error: { code: 'machine_offline', details: explicit ? { machineId: 'offline-machine' } : { machineIds },
-            ...(explicit ? { message: expect.stringContaining('Office Linux') } : {}) } });
-        expect(process.exitCode).toBe(1);
-        // An explicitly addressed computer reaches Home's Action dispatcher.
+        if (reconnecting) {
+          const reachedHome = await Promise.race([spawnArrived.promise, creation.then(() => false)]);
+          computerReconnected.resolve();
+          expect(reachedHome, 'the create command should reach Home before its computer reconnects').toBe(true);
+        }
+        await creation;
+        if (reconnecting) {
+          expect(output.json()).toMatchObject({ v: 1, ok: true, kind: 'session_create',
+            data: { created: true, session: { id: 'reconnected-session' } } });
+        } else {
+          expect(output.json(), requests.join('\n')).toMatchObject({ v: 1, ok: false, kind: 'session_create',
+            error: { code: 'machine_offline', details: expectedTarget ? { machineId: expectedTarget } : { machineIds },
+              ...(expectedTarget ? { message: expect.stringContaining('Office Linux') } : {}) } });
+          if (machineIds.length > 1) {
+            const { error } = output.json();
+            expect(error.message).toContain('--machine-id');
+            for (const id of machineIds) expect(error.message).toContain(id);
+          }
+          expect(process.exitCode).toBe(1);
+        }
+        expect(spawnTargets).toEqual(expectedTarget ? [expectedTarget] : []);
         expect(requests.filter(request => request.startsWith('POST ') && request !== 'POST /v1/home/governance/get'))
-          .toEqual(explicit ? ['POST /v1/actions/session.spawn_new/execution-authorization', 'POST /v1/actions/session.spawn_new'] : []);
+          .toEqual(expectedTarget ? ['POST /v1/actions/session.spawn_new/execution-authorization', 'POST /v1/actions/session.spawn_new'] : []);
       } finally { output.restore(); }
     });
   } finally {
+    computerReconnected.resolve();
     await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
     process.exitCode = previousExitCode;
   }

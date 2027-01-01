@@ -224,7 +224,7 @@ export function createPrepareSessionSpawnInput(params: CliActionDepsParams, home
       if (!machineId && isOriginalCliActionContext(context) && canReadPrivateSessionDefaults(custody.credentials, context)) {
         // A standalone terminal without a local Machine still has its Account's existing selector.
         const { resolveCurrentAccountMachineTarget } = await import('@/api/machine/resolveCurrentAccountMachineTarget');
-        const selection = await resolveCurrentAccountMachineTarget({ token: custody.credentials.token,
+        const selection = await resolveCurrentAccountMachineTarget({ token: custody.credentials.token, allowSoleInactiveMachine: true,
           serverHttpBaseUrl: requesterServerHttpBaseUrl, ...(context.signal ? { signal: context.signal } : {}) });
         if (selection.kind === 'selection_required') {
           throw createActionExecuteFailureError({ ok: false, errorCode: 'machine_selection_required',

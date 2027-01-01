@@ -69,7 +69,7 @@ export type CliActionSessionTarget =
 
 export type CliActionMachineTarget =
   | Readonly<{ ok: true; machineId: string }>
-  | Readonly<{ ok: false; code: string; candidates?: readonly string[]; details?: Readonly<Record<string, unknown>> }>;
+  | Readonly<{ ok: false; code: string; message?: string; candidates?: readonly string[]; details?: Readonly<Record<string, unknown>> }>;
 
 /**
  * Optional reusable SDK client handle for long-lived PAT surfaces (such as stdio
@@ -211,6 +211,7 @@ function encryptedDaemonTarget(credentials: StoredCredentials, machineId: string
 export async function resolvePatMachineTarget(params: Readonly<{
   credentials: StoredCredentials;
   requestedMachineId?: string;
+  allowSoleInactiveMachine?: boolean;
   signal?: AbortSignal;
   serverApiUrl: string;
   allowConfiguredMachineTarget: boolean;
@@ -234,6 +235,7 @@ export async function resolvePatMachineTarget(params: Readonly<{
   const resolved = await resolveCurrentAccountMachineTarget({
     token: params.credentials.token,
     ...(params.requestedMachineId !== undefined ? { requestedMachineId: params.requestedMachineId } : {}),
+    ...(params.allowSoleInactiveMachine ? { allowSoleInactiveMachine: true } : {}),
     ...(!params.allowConfiguredMachineTarget ? { serverHttpBaseUrl: params.serverApiUrl } : {}),
     ...(params.signal ? { signal: params.signal } : {}),
   });
@@ -241,7 +243,9 @@ export async function resolvePatMachineTarget(params: Readonly<{
   if (resolved.kind === 'selection_required') {
     return { ok: false, code: 'machine_selection_required', candidates: resolved.candidates.map(({ machineId }) => machineId) };
   }
-  return { ok: false, code: resolved.code, ...(resolved.details ? { details: resolved.details } : {}) };
+  return { ok: false, code: resolved.code,
+    ...(params.allowSoleInactiveMachine ? { message: resolved.message } : {}),
+    ...(resolved.details ? { details: resolved.details } : {}) };
 }
 
 export async function resolvePatSessionTarget(params: Readonly<{

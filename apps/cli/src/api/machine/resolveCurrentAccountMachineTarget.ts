@@ -390,6 +390,7 @@ export async function resolveCurrentAccountAdministrationMachine(params: Paramet
 export async function resolveCurrentAccountMachineTarget(params: Readonly<{
   token: string;
   requestedMachineId?: string;
+  allowSoleInactiveMachine?: boolean;
   serverHttpBaseUrl?: string;
   signal?: AbortSignal;
 }>): Promise<CurrentAccountMachineTargetResolution> {
@@ -406,23 +407,23 @@ export async function resolveCurrentAccountMachineTarget(params: Readonly<{
 
   try {
     const inventory = await listCurrentAccountMachines(params);
-    const candidates = inventory
-      // A restricted Runner is a Session-scoped target chosen explicitly, never
-      // an automatic current-daemon selection.
-      .filter((row) => (
-        row.kind === 'persistent'
-        && isMachineReachableV1({ machine: row }) && row.revokedAt === null && row.replacedByMachineId === null
-        && (!row.access || row.access.accessState === 'ready')
-      ))
-      .map((row) => ({ machineId: row.id, machineLabel: row.label }));
+    // A restricted Runner is a Session-scoped target chosen explicitly.
+    const currentMachines = inventory.filter(row => row.kind === 'persistent'
+      && row.revokedAt === null && row.replacedByMachineId === null);
+    const eligible = currentMachines.filter(row => !row.access || row.access.accessState === 'ready');
+    const reachable = eligible.filter(row => isMachineReachableV1({ machine: row }));
+    // Session start can address the only eligible Machine and let Home wait for it.
+    const candidates = (reachable.length === 0 && params.allowSoleInactiveMachine && eligible.length === 1 ? eligible : reachable)
+      .map(row => ({ machineId: row.id, machineLabel: row.label }));
     if (candidates.length === 0) {
-      const currentMachines = inventory.filter(row => row.kind === 'persistent'
-        && row.revokedAt === null && row.replacedByMachineId === null);
+      const selectionHint = params.allowSoleInactiveMachine && eligible.length > 1
+        ? ` Select a Machine with --machine-id (${eligible.map(row => row.id).join(', ')}).`
+        : '';
       if (currentMachines.every(row => !isMachineReachableV1({ machine: row }))) return {
-        kind: 'unavailable', code: 'machine_offline', message: 'No active machine is available.',
+        kind: 'unavailable', code: 'machine_offline', message: `No active machine is available.${selectionHint}`,
         details: { machineIds: currentMachines.map(row => row.id) },
       };
-      return unavailable('no_current_machine', 'No current machine is available.');
+      return unavailable('no_current_machine', `No current machine is available.${selectionHint}`);
     }
     if (candidates.length > 1) return { kind: 'selection_required', candidates };
     return { kind: 'selected', target: candidates[0]! };
