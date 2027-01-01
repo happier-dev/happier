@@ -12054,6 +12054,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.surface.session.repositoryHostingSignInRequired'
     | 'plugins.triage.surface.session.resumeFailedIn'
     | 'plugins.triage.surface.session.review'
+    | 'plugins.triage.surface.session.reviewFolderMismatch'
     | 'plugins.triage.surface.session.reviewLinkPending'
     | 'plugins.triage.surface.session.reviewStartUnsupported'
     | 'plugins.triage.surface.session.selectedSessionName'
@@ -25045,6 +25046,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.surface.session.repositoryHostingSignInRequired",
   "plugins.triage.surface.session.resumeFailedIn",
   "plugins.triage.surface.session.review",
+  "plugins.triage.surface.session.reviewFolderMismatch",
   "plugins.triage.surface.session.reviewLinkPending",
   "plugins.triage.surface.session.reviewStartUnsupported",
   "plugins.triage.surface.session.selectedSessionName",

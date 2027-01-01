@@ -2101,6 +2101,13 @@ export type ActionDtoShape_07cc9726df8ca435 = [
         schedule: ActionDtoShape_304c1cfeaced2337;
     }
 ][0];
+export type ActionDtoShape_07ce493fee2b5396 = [
+    {
+        ok: false;
+        error: 'access_removed' | 'broker_credential_owner_required' | 'broker_credential_replaced' | 'broker_credential_withdrawn' | 'broker_signer_unavailable' | 'resource_corrupt' | 'share_again_required' | 'source_owner_required' | 'team_seat_required';
+        errorCode: 'access_removed' | 'broker_credential_owner_required' | 'broker_credential_replaced' | 'broker_credential_withdrawn' | 'broker_signer_unavailable' | 'resource_corrupt' | 'share_again_required' | 'source_owner_required' | 'team_seat_required';
+    }
+][0];
 export type ActionDtoShape_07cf7febdec961ca = [
     {
         kind: 'session';
@@ -6246,13 +6253,6 @@ export type ActionDtoShape_165564918ceaecc3 = [
     {
         recipientContentPublicKeyFingerprint: string;
         encryptedDataKey: string;
-    }
-][0];
-export type ActionDtoShape_1658225bc9e007c1 = [
-    {
-        ok: false;
-        error: 'access_removed' | 'broker_credential_owner_required' | 'broker_credential_replaced' | 'broker_credential_withdrawn' | 'resource_corrupt' | 'share_again_required' | 'source_owner_required' | 'team_seat_required';
-        errorCode: 'access_removed' | 'broker_credential_owner_required' | 'broker_credential_replaced' | 'broker_credential_withdrawn' | 'resource_corrupt' | 'share_again_required' | 'source_owner_required' | 'team_seat_required';
     }
 ][0];
 export type ActionDtoShape_165fae10d981caed = [
@@ -37910,6 +37910,9 @@ export type ActionDtoShape_8a52c4495fc1f448 = [
         live?: ActionDtoShape_5aa81a39e6c350b1;
     }
 ][0];
+export type ActionDtoShape_8a56f58b2f2aadf7 = [
+    ActionDtoShape_18c4b4fb3193abfc | ActionDtoShape_69b7fa1372cc79a9 | ActionDtoShape_38fc063f108a8b71 | ActionDtoShape_f0a4487b0cc023ca | ActionDtoShape_23f4c33c76b271ad | ActionDtoShape_045ce964ea391ad1 | ActionDtoShape_07ce493fee2b5396 | ActionDtoShape_3e6b1c2279772cba | ActionDtoShape_c7b14501cb876f88 | ActionDtoShape_a48311015068d27e | ActionDtoShape_fc62b97e5aad0cee | ActionDtoShape_fcb9352548c6e468 | ActionDtoShape_bc7f07146091ab32 | ActionDtoShape_32d631af69377b7e | ActionDtoShape_96deb93bb5de81fa | ActionDtoShape_53866ae0f698ec0e | ActionDtoShape_22c1fd7d62f03ab1
+][0];
 export type ActionDtoShape_8a5dec290e6ea8be = [
     undefined | ActionDtoShape_e9293312cb3b79f1
 ][0];
@@ -42488,9 +42491,6 @@ export type ActionDtoShape_9c92c7428177d4a2 = [
 ][0];
 export type ActionDtoShape_9c9b5b416ec256e9 = [
     undefined | ActionDtoShape_fd9021e5c16cf6d6
-][0];
-export type ActionDtoShape_9c9bc391395ee9e6 = [
-    ActionDtoShape_18c4b4fb3193abfc | ActionDtoShape_69b7fa1372cc79a9 | ActionDtoShape_38fc063f108a8b71 | ActionDtoShape_f0a4487b0cc023ca | ActionDtoShape_23f4c33c76b271ad | ActionDtoShape_045ce964ea391ad1 | ActionDtoShape_1658225bc9e007c1 | ActionDtoShape_3e6b1c2279772cba | ActionDtoShape_c7b14501cb876f88 | ActionDtoShape_a48311015068d27e | ActionDtoShape_fc62b97e5aad0cee | ActionDtoShape_fcb9352548c6e468 | ActionDtoShape_bc7f07146091ab32 | ActionDtoShape_32d631af69377b7e | ActionDtoShape_96deb93bb5de81fa | ActionDtoShape_53866ae0f698ec0e | ActionDtoShape_22c1fd7d62f03ab1
 ][0];
 export type ActionDtoShape_9cacaf7fe96d0bc5 = [
     {
