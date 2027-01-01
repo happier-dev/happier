@@ -251,7 +251,9 @@ describe('mounted Side Chat Actions', () => {
             release();
             await page.unmount();
         }
-        expect(await executor.execute(SIDE_CHAT_ACTION_IDS.list, {}, context)).toEqual(unavailable);
+        expect(await executor.execute(SIDE_CHAT_ACTION_IDS.list, {}, context)).toEqual({
+            ok: true, result: { status: 'unavailable', reason: 'side_chat_unmounted' },
+        });
     });
 
     it('propagates abort and returns schema-valid unavailable when ui.side_chat.switch cannot apply', async () => {

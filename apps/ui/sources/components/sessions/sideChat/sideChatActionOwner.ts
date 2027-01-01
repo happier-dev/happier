@@ -163,7 +163,7 @@ export async function readOrPresentSessionHandoffComposer(
 export function invokeSideChatAction(actionId: SideChatActionId, input: unknown, context: ActionExecutorContext) {
     context.signal?.throwIfAborted();
     const owner = mounted;
-    if (!owner && actionId === SIDE_CHAT_ACTION_IDS.open) {
+    if (!owner && (actionId === SIDE_CHAT_ACTION_IDS.open || actionId === SIDE_CHAT_ACTION_IDS.list)) {
         return { status: 'unavailable' as const, reason: 'side_chat_unmounted' };
     }
     const accountId = context.runtimeAccountId ?? context.expectedAccountId;

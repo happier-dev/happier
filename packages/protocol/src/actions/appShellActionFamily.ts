@@ -235,7 +235,7 @@ const SideChatListInputSchema = lazyZodSchema(() => z.union([
   z.strictObject({ ...SideChatRecordTargetSchema.shape, cursor: SessionRecordHistoryRequestV1Schema.shape.cursor }),
 ]));
 export const SideChatListResultSchema = lazyZodSchema(() => z.union([
-  ReadUnavailableSchema,
+  z.strictObject({ status: z.literal('unavailable'), reason: z.optional(z.literal('side_chat_unmounted')) }),
   z.strictObject({
     status: z.literal('ready'),
     chats: z.array(z.strictObject({ target: SideChatTargetSchema, collapsed: z.boolean(), bodyVisible: z.optional(z.boolean()), focused: z.boolean() })),

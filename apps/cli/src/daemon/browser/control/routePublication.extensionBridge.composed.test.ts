@@ -88,8 +88,10 @@ describe('daemon live extension bridge wiring (composed)', () => {
   let homeUrl: string;
   let home: ReturnType<typeof createServer>;
   const teamPolicies = new Map<string, 'allow' | 'capture_only' | 'deny' | 403 | 503>();
+  let holdPolicyRead: (() => void) | undefined;
   beforeEach(async () => {
     teamPolicies.clear();
+    holdPolicyRead = undefined;
     home = createServer((request, response) => {
       const url = new URL(request.url ?? '/', 'http://localhost');
       if (!url.pathname.startsWith('/v2/sessions/') || url.searchParams.get('projection') !== 'browser-policy'
@@ -98,6 +100,12 @@ describe('daemon live extension bridge wiring (composed)', () => {
         return;
       }
       const sessionId = decodeURIComponent(url.pathname.slice('/v2/sessions/'.length));
+      if (holdPolicyRead) {
+        const started = holdPolicyRead;
+        holdPolicyRead = undefined;
+        started();
+        return;
+      }
       const userBrowserExtension = teamPolicies.get(sessionId);
       if (userBrowserExtension === 403 || userBrowserExtension === 503) { response.writeHead(userBrowserExtension).end(); return; }
       response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
@@ -763,7 +771,8 @@ describe('daemon live extension bridge wiring (composed)', () => {
           };
         }
         if (req.actionId === 'ui.side_chat.list') {
-          return { ok: true as const, result: { v: 1, execution: { ok: true, result: { status: 'ready', chats: [] } } } };
+          return { ok: true as const, answeringClientId: 'native-host-home-app',
+            result: { v: 1, execution: { ok: true, result: { status: 'ready', chats: [] } } } };
         }
         if (req.actionId === 'session.authoring.open') {
           handedOffTabs.push(req.input);
@@ -1167,6 +1176,7 @@ describe('daemon live extension bridge wiring (composed)', () => {
         if (actionId === 'ui.side_chat.list') {
           return {
             ok: true as const,
+            answeringClientId: 'app-with-session',
             result: {
               v: 1,
               execution: {
@@ -1430,7 +1440,7 @@ describe('daemon live extension bridge wiring (composed)', () => {
     }
   });
 
-  it.each(['request', 'shutdown', 'unavailable', 'foreign-session', 'no-target', 'draft-refused', 'pre-aborted', 'request-during-open'] as const)('preserves the typed Browser capture failure for %s after successful delivery', async failure => {
+  it.each(['request', 'shutdown', 'unavailable', 'foreign-session', 'no-target', 'draft-refused', 'pre-aborted', 'request-during-open', 'request-during-policy', 'shutdown-during-policy'] as const)('preserves the typed Browser capture failure for %s after successful delivery', async failure => {
     const custodianAccountId = 'acct-capture-cancel';
     const extensionBridge = createExtensionCdpControlTransport({ custodianAccountId });
     const shutdown = new AbortController();
@@ -1455,7 +1465,8 @@ describe('daemon live extension bridge wiring (composed)', () => {
             markStarted?.();
             await finishOpen.promise;
             // The App can have finished opening before its reply reaches the daemon.
-            return { ok: true, result: { v: 1, execution: { ok: true, result: { status: 'applied' } } } };
+            return { ok: true, answeringClientId: 'app-capture-control',
+              result: { v: 1, execution: { ok: true, result: { status: 'applied' } } } };
           }
           expect(params).toMatchObject({ actionId: 'session.draft.append' });
           appendedDrafts++;
@@ -1512,6 +1523,11 @@ describe('daemon live extension bridge wiring (composed)', () => {
       else if (failure === 'no-target') transportMode = 'empty';
       else if (failure === 'draft-refused') transportMode = 'draft-refused';
       else transportMode = 'pending';
+      const duringPolicy = failure === 'request-during-policy' || failure === 'shutdown-during-policy';
+      if (duringPolicy) {
+        transportMode = 'ready';
+        holdPolicyRead = markStarted;
+      }
       if (failure === 'pre-aborted') request.abort();
       pending = bridge.execute('browser.bridge.captureToTarget', {
         ...capture,
@@ -1535,6 +1551,18 @@ describe('daemon live extension bridge wiring (composed)', () => {
         expect(observedSignal?.aborted).toBe(false);
         (failure === 'request' ? request : shutdown).abort();
         expect(observedSignal?.aborted).toBe(true);
+      }
+      if (duringPolicy) {
+        await started;
+        (failure === 'request-during-policy' ? request : shutdown).abort();
+        expect.soft(parseActionExecuteFailure(await pending)).toMatchObject({ ok: false, errorCode: 'request_aborted' });
+        expect(appendedDrafts).toBe(1);
+        if (failure === 'request-during-policy') {
+          expect(await bridge.execute('browser.bridge.captureToTarget', capture, { authorization: scope.authorization }))
+            .toMatchObject({ status: 'captured' });
+          expect(appendedDrafts).toBe(2);
+        }
+        return;
       }
       const result = await pending;
       if (failure === 'foreign-session' || failure === 'no-target') {
@@ -1704,26 +1732,33 @@ describe('daemon live extension bridge wiring (composed)', () => {
     let sideChatOpenReason: string | undefined;
     let machineClientAvailable = true;
     const listRefusal = { ok: false as const, errorCode: 'client_not_available', error: 'The selected app disconnected.' };
-    let sideChatList: 'ready' | 'refused' | 'unavailable' = 'ready';
+    let sideChatList: 'ready' | 'refused' | 'unavailable' | 'no-responder' = 'ready';
     const sideChats: Array<{ collapsed: boolean; focused: boolean; target: { serverId: string; sessionId: string } }> = [];
 
     const fakeApiMachine = {
       hasConnectedClientRpcHandler: () => true,
-      callConnectedClientRpc: async (method: string, params: unknown) => {
+      callConnectedClientRpc: async (method: string, params: unknown, options?: { answeringClient?: { sessionId?: string; clientId?: string } }) => {
         const req = params as Record<string, unknown>;
+        const selected = options?.answeringClient;
+        // The socket only advertises the visible Session. An account request can reach its App.
+        if (selected?.sessionId && selected.sessionId !== activeRouteSessionId) {
+          return { ok: false as const, errorCode: RPC_ERROR_CODES.CLIENT_NOT_AVAILABLE };
+        }
         clientRpcCalls.push({ method, params: req });
         const actionId = String(req.actionId ?? '');
         if (method === BROWSER_CAPTURE_TARGET_CLIENT_RPC_METHOD) {
           return { ok: true as const, result: { v: 1, sessionId: activeRouteSessionId }, answeringClientId: 'app-with-session' };
         }
         if (actionId === 'ui.side_chat.list') {
+          if (sideChatList === 'no-responder') return { ok: false as const, errorCode: RPC_ERROR_CODES.CLIENT_NOT_AVAILABLE };
           return {
             ok: true as const,
+            answeringClientId: 'side-chat-app',
             result: {
               v: 1,
               execution: sideChatList === 'refused' ? listRefusal : {
                 ok: true,
-                result: sideChatList === 'unavailable' ? { status: 'unavailable' } : { status: 'ready', chats: sideChats },
+                result: sideChatList === 'unavailable' ? { status: 'unavailable', reason: 'side_chat_unmounted' } : { status: 'ready', chats: sideChats },
               },
             },
           };
@@ -1731,6 +1766,7 @@ describe('daemon live extension bridge wiring (composed)', () => {
         if (actionId === 'ui.side_chat.open') {
           return {
             ok: true as const,
+            answeringClientId: selected?.clientId ?? 'side-chat-app',
             result: {
               v: 1,
               execution: {
@@ -1826,6 +1862,16 @@ describe('daemon live extension bridge wiring (composed)', () => {
       expect(clientRpcCalls).toHaveLength(before);
       expect(stagedMessages).toEqual([]);
 
+      clientRpcCalls.length = 0;
+      const namedCapture = await extensionBridge.handleCaptureSubmit({
+        kind: 'capture_submit', mode: 'tab', destination: 'active_session', sessionId: 'sess-named-draft',
+        url: 'https://app.example.com/named', payload: { kind: 'tab', textExcerpt: 'Only in the named draft' },
+      });
+      expect.soft(namedCapture).toEqual({ captured: true });
+      expect.soft(clientRpcCalls.map(call => call.params)).toEqual([
+        expect.objectContaining({ actionId: 'session.draft.append', input: expect.objectContaining({ sessionId: 'sess-named-draft' }) }),
+      ]);
+
       // Switching the App route supplies the new Session at the next capture.
       clientRpcCalls.length = 0;
       activeRouteSessionId = 'sess-next-active-route';
@@ -1861,11 +1907,11 @@ describe('daemon live extension bridge wiring (composed)', () => {
         target: { serverId: 'home-w6a', sessionId: 'sess-existing-sidechat' },
       });
       clientRpcCalls.length = 0;
-      expect(await captureSideChat()).toEqual({ captured: true });
-      expect(clientRpcCalls).toContainEqual(expect.objectContaining({
+      expect.soft(await captureSideChat()).toEqual({ captured: true });
+      expect.soft(clientRpcCalls).toContainEqual(expect.objectContaining({
         params: expect.objectContaining({
           actionId: 'session.draft.append',
-          input: expect.objectContaining({ sessionId: 'sess-existing-sidechat' }),
+          input: expect.objectContaining({ sessionId: 'sess-existing-sidechat', clientId: 'side-chat-app' }),
         }),
       }));
 
@@ -1877,6 +1923,10 @@ describe('daemon live extension bridge wiring (composed)', () => {
         actions: ['ui.side_chat.list'],
       });
 
+      clientRpcCalls.length = 0;
+      sideChatList = 'no-responder';
+      expect.soft(await captureSideChat()).toMatchObject({ captured: false, errorCode: 'client_not_available' });
+      expect.soft(clientRpcCalls.map(call => call.params.actionId)).toEqual(['ui.side_chat.list']);
       clientRpcCalls.length = 0;
       sideChatList = 'ready';
       sideChats.length = 0;
@@ -1936,6 +1986,22 @@ describe('daemon live extension bridge wiring (composed)', () => {
           }),
         }),
       );
+      for (const [id, selectorPath] of [['short-id', 'read-only=div#short-id'], ['x'.repeat(15_500), 'read-only=div']]) {
+        clientRpcCalls.length = 0;
+        const captured = await extensionBridge.handleCaptureSubmit({
+          kind: 'capture_submit', mode: 'element', destination: 'side_chat', newSideChat: true,
+          url: 'https://app.example.com/element',
+          payload: { kind: 'element', tagName: 'div', id, text: 'Hi', outerHTML: '<div>Hi</div>' },
+        });
+        expect.soft(captured).toEqual({ captured: true });
+        expect.soft(clientRpcCalls.map(call => call.params.actionId)).toEqual(['ui.side_chat.open']);
+        const openInput = clientRpcCalls[0]?.params.input as { browserContext?: unknown } | undefined;
+        const parsed = BrowserCaptureComposerContextV1Schema.safeParse(openInput?.browserContext);
+        expect.soft(parsed.success && parsed.data.contexts).toEqual(expect.arrayContaining([
+          expect.objectContaining({ kind: 'browserSelectedElement', selectorPath, accessibleName: 'Hi' }),
+          expect.objectContaining({ kind: 'browserDomSnapshotSummary', summary: '<div>Hi</div>' }),
+        ]));
+      }
       sideChats.length = 0;
 
       // An unmounted host answers List and Open differently.

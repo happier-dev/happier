@@ -38,6 +38,7 @@ export function captureBrowserContext(
     ...itemBase(), kind: 'browserPageReference', redactionLevel: 'metadataOnly',
   };
   const contexts: BrowserContextItemV1[] = [page];
+  let addSelectorId: ((fits: () => boolean) => void) | undefined;
   // Keep the full label and exact URL when they fit. An incomplete URL would point somewhere else.
   const title = text(capture.title);
   const url = text(capture.url);
@@ -74,9 +75,14 @@ export function captureBrowserContext(
       const name = text(facts.text);
       if (/^[a-z][a-z0-9-]*$/iu.test(tagName)) {
         // Extension captures do not establish that the selector has a unique page match.
-        const selector = /^[a-z_][a-z0-9_-]*$/iu.test(id) ? `${tagName}#${id}` : tagName;
-        const selectorPath = 'read-only=' + selector;
+        const selectorPath = 'read-only=' + tagName;
         const item = { ...itemBase(), kind: 'browserSelectedElement' as const, selectorPath, accessibleName: '' };
+        if (/^[a-z_][a-z0-9_-]*$/iu.test(id)) {
+          addSelectorId = fits => {
+            item.selectorPath = `${selectorPath}#${id}`;
+            if (!fits()) item.selectorPath = selectorPath;
+          };
+        }
         contexts.push(item);
         if (name) fields.push({ value: name, set: (value) => { item.accessibleName = value; } });
       }
@@ -128,6 +134,7 @@ export function captureBrowserContext(
     }
     set(points.slice(0, low).join('').trimEnd(), true);
   }
+  addSelectorId?.(fits);
   // A tab handoff carries the tab identity separately, even before page metadata is available.
   if (!options?.includeTabHandoffReference && contexts.length === 1 && !page.url && !page.title) {
     throw new ExtensionBridgeTransportError('capture_page_unavailable', 'Happier cannot capture this page.');

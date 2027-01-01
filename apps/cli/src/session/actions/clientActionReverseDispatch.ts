@@ -46,6 +46,7 @@ export type ClientActionMachineRpc = Readonly<{
 
 type ClientActionReverseRequest = Omit<Parameters<NonNullable<ActionExecutorDeps['clientActionExecute']>>[0], 'context' | 'execute'> & Readonly<{
   context: ActionExecutorContext;
+  onAnsweringClient?: (clientId: string) => void;
   execute?: Parameters<NonNullable<ActionExecutorDeps['clientActionExecute']>>[0]['execute'];
 }>;
 
@@ -59,7 +60,7 @@ export function createClientActionReverseDispatcher(
   getMachineClient: () => ClientActionMachineRpc | null | undefined,
   voiceRun?: VoiceRunActionDispatchRequestV1['voiceRun'],
 ): (request: ClientActionReverseRequest) => Promise<ActionExecuteResult> {
-  return async ({ actionId, input, context, executeChild, admittedHostReviewedChildren }) => {
+  return async ({ actionId, input, context, onAnsweringClient, executeChild, admittedHostReviewedChildren }) => {
     const principalAccountId = readActionPrincipalAccountId(context);
     const currentUiContextAction = isCurrentUiContextActionId(actionId);
     const exactUiRoute = currentUiContextAction && !voiceRun ? context.sideChatUiRouteV1 : undefined;
@@ -104,7 +105,7 @@ export function createClientActionReverseDispatcher(
     const spec = getActionSpec(actionId);
     const requesterAppReview = requiresRequesterAppReview(spec, input, context.actionCaller, context.surface);
     const unavailable = () => {
-      if (exactUiRoute) return clientNotAvailable();
+      if (exactUiRoute || onAnsweringClient) return clientNotAvailable();
       if (requesterAppReview) return {
         ok: false as const,
         errorCode: 'client_not_available',
@@ -265,6 +266,7 @@ export function createClientActionReverseDispatcher(
       const voiceResult = voiceRun ? UiActionDispatchResultV1Schema.safeParse(response.result) : null;
       const execution = voiceRun ? voiceResult?.success ? voiceResult.data.execution : null
         : parseClientActionDispatchResult(actionId, response.result);
+      if (execution?.ok && response.answeringClientId) onAnsweringClient?.(response.answeringClientId);
       if (listsThemeDevices && execution?.ok && execution.result && typeof execution.result === 'object') {
         return { ...execution, result: { ...execution.result, devices: response.answeringClients ?? [] } };
       }
