@@ -5,7 +5,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { MachineReadBatchRequestV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
 import type { PluginMachineExecutionOriginV1 } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
-import { DaemonContributionRegistryProjectionDescribeRequestSchema, PluginProjectionV2Schema,
+import { buildDeferredDaemonProjectionSections, DaemonContributionRegistryProjectionDescribeRequestSchema, PluginProjectionV2Schema,
     DaemonPluginUiArtifactBytesReadResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { normalizePluginUiDestinationBindingV1, computePluginUiArtifactFileSetSha256DigestV1,
     computePluginUiArtifactSha256DigestV1 } from '@happier-dev/protocol/plugins/ui';
@@ -20,9 +20,9 @@ import { pluginArtifactTransferDaemonState } from '@/dev/testkit/harness/pluginA
 import { installReactDomPortalBoundaryForTests } from '@/dev/testkit/mocks/reactDom';
 import { loadVitestPackageForNodeRequire } from '@/dev/vitestRnShim';
 
-const boundary = vi.hoisted(() => ({ rpc: vi.fn(), tab: 'plugin' }));
+const boundary = vi.hoisted(() => ({ rpc: vi.fn(), tab: 'plugin', serverId: 'srv_machine_plugin_use' }));
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({
-    params: () => ({ id: 'owner-machine', serverId: 'srv_machine_plugin_use', tab: boundary.tab, pluginId: 'acme.machine-use', localId: 'status' }),
+    params: () => ({ id: 'owner-machine', serverId: boundary.serverId, tab: boundary.tab, pluginId: 'acme.machine-use', localId: 'status' }),
 }).module);
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock({
     useWindowDimensions: () => ({ width: 1440, height: 1000, scale: 1, fontScale: 1 }),
@@ -67,7 +67,7 @@ afterEach(async () => {
 it.each([
     { title: 'opens the page of a plugin installed on the viewer\'s own Machine without Account installation census', tab: 'plugin', custodianId: 'viewer-b' },
     { title: 'says where the plugin is instead of running its native page from another person\'s Machine', tab: 'plugin', custodianId: 'owner-a' },
-    { title: 'limits the Machine Overview projection to the tab catalog and its translation resources', tab: 'overview', custodianId: 'owner-a' },
+    { title: 'shares one Machine Overview manifest between the Agents tile and the plugin tab catalog', tab: 'overview', custodianId: 'owner-a' },
 ])('$title', async ({ tab, custodianId }) => {
     boundary.tab = tab;
     if (tab === 'plugin') {
@@ -76,7 +76,8 @@ it.each([
         disposePluginUiBridge = await loadVitestPackageForNodeRequire('@happier-dev/plugin-ui');
     }
     await prepareSessionDraftPersistenceStorage();
-    const serverIdentityId = 'srv_machine_plugin_use';
+    const serverIdentityId = tab === 'overview' ? 'srv_machine_plugin_overview' : 'srv_machine_plugin_use';
+    boundary.serverId = serverIdentityId;
     const pluginId = 'acme.machine-use';
     const own = custodianId === 'viewer-b';
     const machine = createMachineFixture({ id: 'owner-machine', active: true, activeAt: Date.now(), storageMode: 'plain',
@@ -89,7 +90,7 @@ it.each([
         [other.id, createPlainSharedMachineRowFixture({ id: other.id, custodianAccountId: 'owner-a', role: 'use', machine: other })],
     ]);
     const machineRowReads: Array<Readonly<{ machineIds: readonly string[]; usesViewerCredentials: boolean }>> = [];
-    connection = await restoreServerAccountForTest({ serverUrl: 'https://machine-plugin-use.example.test', serverIdentityId, accountId: 'viewer-b',
+    connection = await restoreServerAccountForTest({ serverUrl: tab === 'overview' ? 'https://machine-plugin-overview.example.test' : 'https://machine-plugin-use.example.test', serverIdentityId, accountId: 'viewer-b',
         request: async (url, init) => {
             const path = new URL(String(url)).pathname;
             if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
@@ -179,11 +180,21 @@ it.each([
     }), { homeId: serverIdentityId, accountId: 'viewer-b' });
     const described: string[] = [];
     const sectionDemands: (readonly string[] | undefined)[] = [];
+    const readSectionDigests = new Set<string>();
+    const deferred = buildDeferredDaemonProjectionSections({
+        protocolVersion: 1, projectionDigest: 'c'.repeat(64), projection,
+    });
     boundary.rpc.mockImplementation(async (request: { method: string; machineId: string; payload: unknown }) => {
         if (request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
+            const { sectionDemand, sectionRead } = DaemonContributionRegistryProjectionDescribeRequestSchema.parse(request.payload);
+            if (tab === 'overview' && sectionRead) {
+                readSectionDigests.add(sectionRead.digest);
+                for (const digest of sectionRead.includeDigests ?? []) readSectionDigests.add(digest);
+                return deferred.read(sectionRead.digest, sectionRead.offset, sectionRead.includeDigests);
+            }
             described.push(request.machineId);
-            sectionDemands.push(DaemonContributionRegistryProjectionDescribeRequestSchema.parse(request.payload).sectionDemand);
-            return { protocolVersion: 1, projection };
+            sectionDemands.push(sectionDemand);
+            return tab === 'overview' ? deferred.manifest : { protocolVersion: 1, projection };
         }
         if (artifacts.handles(request.method)) return artifacts.request(request);
         if (request.method === RPC_METHODS.DAEMON_PLUGIN_UI_TARGETED_CONTRIBUTIONS_READ) return {
@@ -211,9 +222,13 @@ it.each([
         await vi.waitFor(async () => {
             await flushHookEffects();
             expect(screen.getTextContent()).toContain('Owner status');
+            // A narrow reply exposes each owner's demand even when the other owner asks for the manifest first.
+            const loadedSections = Object.entries(deferred.manifest.sections)
+                .filter(([, digest]) => readSectionDigests.has(digest))
+                .map(([section]) => section);
+            expect(loadedSections.sort()).toEqual(['agentsById', 'base', 'familiesById.pluginUi', 'installedPackagesById', 'resourcesById']);
         });
         expect(described).toEqual([machine.id]);
-        expect(sectionDemands).toEqual([['familiesById.pluginUi', 'resourcesById']]);
         return;
     }
     // An opened plugin page asks a shared Machine once what it has installed, and reads the page itself only here.

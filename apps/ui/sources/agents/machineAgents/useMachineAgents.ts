@@ -334,7 +334,11 @@ function useInventoryDriver(target: MachineAgentsTarget) {
     const projectionReaders = useInventoryProjectionReaders(serverId, machineIds);
     const projectionRevisions = useInventoryProjectionRevisions(projectionReaders);
     const revision = enabled ? projectionReaders[0]!.readRevision() : 0;
-    const projection = useDaemonMergedProjectionInputs({ machineId, serverId, sections: INVENTORY_PROJECTION_SECTIONS, enabled, load: enabled && online && shouldLoad });
+    // A first-open inventory acquires the projection through the presentation effect below.
+    const projection = useDaemonMergedProjectionInputs({
+        machineId, serverId, sections: INVENTORY_PROJECTION_SECTIONS, enabled,
+        load: enabled && online && shouldLoad && !loadIfMissing,
+    });
     const readAcp = React.useCallback(() => lifetime ? getAcpCatalogSnapshot(lifetime.scope) : null, [lifetime]);
     const acpCatalog = React.useSyncExternalStore(subscribeAcpCatalogSnapshots, readAcp, readAcp);
     React.useEffect(() => enabled && lifetime && shouldLoad && (!agentId || definitionId)
@@ -351,8 +355,7 @@ function useInventoryDriver(target: MachineAgentsTarget) {
         return unsubscribe;
     }, [acpCatalog, authentication, installedAgentIds, key, lifetime, online, reachabilityRevision, revision, machineId, projection.inputs, projection.phase, projection.failureReason, serverId]);
     React.useEffect(() => {
-        if (!lifetime || !key || !online || !shouldLoad
-            || loadIfMissing && machineAgentInventoryStore.read(key).status !== 'idle') return;
+        if (!lifetime || !key || !online || !shouldLoad) return;
         return followSignal(presentation, (presented) => {
             if (!presented) return;
             const abort = new AbortController();
@@ -362,9 +365,11 @@ function useInventoryDriver(target: MachineAgentsTarget) {
             // acquisition loaded must not cancel and restart that same demand.
             let release = () => {};
             const acquire = async () => {
-                if (loadIfMissing && (machineAgentInventoryStore.read(key).status !== 'idle' || acquiringInventories.has(key))) return;
+                const status = machineAgentInventoryStore.read(key).status;
+                // The observer can still be settling its initial snapshot when the surface opens.
+                if (loadIfMissing && ((status !== 'idle' && status !== 'loading') || acquiringInventories.has(key))) return;
                 const releaseThis = release = holdInventoryAcquisition(key);
-                if (machineAgentInventoryStore.read(key).status === 'idle') publishObservation.current();
+                if (status === 'idle') publishObservation.current();
                 try {
                     await refreshMachineAgents({ serverId, machineId, accountLifetime: lifetime, agentId, definitionId,
                         signal: abort.signal, retryWhileObserved: abort.signal });

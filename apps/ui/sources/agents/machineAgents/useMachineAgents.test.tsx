@@ -19,6 +19,7 @@ import { resolveMachineAgentPickerPlacement, resolveMachineAgentStatus } from '@
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
 import * as serverProfiles from '@/sync/domains/server/serverProfiles';
 import { countStoreNotifications } from '@/dev/testkit/performance/counts';
+import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, TeamCredentialResourceCatalogEntryV1Schema, TeamCredentialResourceDiscoverInputV1Schema } from '@happier-dev/protocol/teams';
 import { teamCredentialDisplayNameFixture, teamSummaryFixture } from '@/dev/testkit/fixtures/teamFixtures';
 import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } from '@happier-dev/agents/agent-ids';
@@ -429,9 +430,18 @@ describe('machine inventory lifecycle boundary', () => {
             return { jobs: [] };
         });
         vi.useFakeTimers();
-        const hook = await renderHook(({ open }: { open: boolean }) => useMachineAgents({
-            serverId: server.id, machineId: machine.id, loadIfMissing: open,
-        }), { initialProps: { open: false } });
+        let current: ReturnType<typeof useMachineAgents>;
+        function Inventory() {
+            const snapshot = useMachineAgents({ serverId: server.id, machineId: machine.id, loadIfMissing: true });
+            useLayoutEffect(() => { current = snapshot; }, [snapshot]);
+            return null;
+        }
+        const content = (open: boolean) => createElement(PluginSurfaceFocusEligibilityProvider, {
+            active: open, children: createElement(Inventory),
+        });
+        const screen = await renderScreen(content(false));
+        const projectionReads = () => network.requests.filter(request =>
+            request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE).length;
         const detects = () => network.requests.filter(request => request.method === 'capabilities.detect').length;
         const idle = async () => {
             for (let beat = 0; beat < 30; beat++) await act(async () => {
@@ -442,25 +452,28 @@ describe('machine inventory lifecycle boundary', () => {
         try {
             await idle();
             expect(detects()).toBe(0);
-            await hook.rerender({ open: true });
-            await vi.waitFor(() => expect(hook.getCurrent().agents[0]).toMatchObject({
+            expect(projectionReads()).toBe(0);
+            await screen.update(content(true));
+            await vi.waitFor(() => expect(current.agents[0]).toMatchObject({
                 installed: true, version: '1.0.0', latestVersion: '2.0.0', state: 'updateAvailable',
             }));
             const acquired = detects();
             expect(acquired).toBe(2);
+            expect(projectionReads()).toBe(1);
             await idle();
             expect(detects()).toBe(acquired);
-            await hook.rerender({ open: false });
+            await screen.update(content(false));
             await idle();
             expect(detects()).toBe(acquired);
             latestVersion = '3.0.0';
-            await hook.rerender({ open: true });
+            await screen.update(content(true));
             // Reopening keeps the last learned vendor fact under the existing
             // freshness policy; an explicit refresh requests the changed fact.
-            await vi.waitFor(() => expect(hook.getCurrent().agents[0]?.latestVersion).toBe('2.0.0'));
-            await act(async () => { await hook.getCurrent().refresh(); });
-            await vi.waitFor(() => expect(hook.getCurrent().agents[0]?.latestVersion).toBe('3.0.0'));
-        } finally { await hook.unmount(); vi.useRealTimers(); }
+            await vi.waitFor(() => expect(current.agents[0]?.latestVersion).toBe('2.0.0'));
+            expect(projectionReads()).toBe(1);
+            await act(async () => { await current.refresh(); });
+            await vi.waitFor(() => expect(current.agents[0]?.latestVersion).toBe('3.0.0'));
+        } finally { await screen.unmount(); vi.useRealTimers(); }
     });
 
     it.each(['active', 'manual', 'withdrawn'] as const)('keeps capability failure recovery owned by %s inventory demand', async demand => {
