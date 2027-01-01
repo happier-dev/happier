@@ -152,12 +152,15 @@ export function createPluginSurfaceHostReadStore(input: Readonly<{
                     return readAdmittedSource()?.getSnapshot() ?? permissionSnapshot;
                 },
                 subscribe(listener, live) {
+                    // A live reader joining one that this mount still shows shares its admission. Asking again
+                    // would withdraw the value from every reader on the page. A one-time read asks for its own.
+                    const held = retainedAdmission || (live && subscriptions.size > 0) ? readAdmittedSource() : null;
                     const subscription: Subscription = { listener, live };
                     subscriptions.add(subscription);
-                    if (retainedAdmission && source && current()) {
-                        subscription.release = watchSource(source, subscription);
+                    if (held) {
+                        subscription.release = watchSource(held, subscription);
                     } else {
-                        // A cached borrowed value is not an admission for this consumer.
+                        // A cached borrowed value without a current reader is not an admission for this consumer.
                         void ensureAdmission();
                     }
                     return () => {

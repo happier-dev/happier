@@ -53,6 +53,70 @@ describe('surface host read typed selection', () => {
         } finally { release(); surface.dispose(); account.dispose(); }
     });
 
+    it('keeps the value for a mounted reader when another reader joins and leaves', async () => {
+        const reference = { hostRead: 'review.get', input: { reviewId: 'review-1', roundOrdinal: 1 } } as const;
+        const content = { contentType: 'application/json', digest: 'round-1', bytes: new TextEncoder().encode('1') };
+        const account = createPluginUiResourceStore({ client: {
+            readResource: async () => content,
+            watchResource: async () => ({ admittedDigest: content.digest, dispose() {} }),
+        } });
+        const shared = account.getEntry(reference);
+        const admit = vi.fn(async () => shared);
+        const surface = createPluginSurfaceHostReadStore({ admit,
+            isCurrent: () => true, lifetimeSignal: new AbortController().signal });
+        const entry = surface.getEntry(reference);
+        const values: unknown[] = [];
+        const release = entry.subscribe(() => { values.push(entry.getSnapshot().value); }, true);
+        try {
+            await expect.poll(() => entry.getSnapshot()).toMatchObject({ value: content, freshness: 'fresh', subscription: 'live' });
+            values.length = 0;
+            const asked = admit.mock.calls.length;
+            const leave = entry.subscribe(() => {}, true);
+            expect(entry.getSnapshot()).toMatchObject({ value: content, freshness: 'fresh' });
+            leave();
+            expect(entry.getSnapshot()).toMatchObject({ value: content, freshness: 'fresh' });
+            expect(values).not.toContain(undefined);
+            expect(admit).toHaveBeenCalledTimes(asked);
+
+            // Once nobody on the page shows it, the next reader needs its own admission.
+            release();
+            const next = entry.subscribe(() => {}, true);
+            expect(entry.getSnapshot().value).toBeUndefined();
+            await expect.poll(() => entry.getSnapshot().value).toEqual(content);
+            expect(admit.mock.calls.length).toBeGreaterThan(asked);
+            next();
+        } finally { release(); surface.dispose(); account.dispose(); }
+    });
+
+    it('asks again for a one-time reader while a live reader holds the value', async () => {
+        const reference = { hostRead: 'review.get', input: { reviewId: 'review-1', roundOrdinal: 1 } } as const;
+        const content = { contentType: 'application/json', digest: 'round-1', bytes: new TextEncoder().encode('1') };
+        const account = createPluginUiResourceStore({ client: {
+            readResource: async () => content,
+            watchResource: async () => ({ admittedDigest: content.digest, dispose() {} }),
+        } });
+        const shared = account.getEntry(reference);
+        let denied = false;
+        const surface = createPluginSurfaceHostReadStore({
+            admit: async () => {
+                if (denied) throw Object.assign(new Error('Denied'), { code: 'denied' });
+                return shared;
+            },
+            isCurrent: () => true, lifetimeSignal: new AbortController().signal,
+        });
+        const entry = surface.getEntry(reference);
+        const release = entry.subscribe(() => {}, true);
+        let releaseOnce: (() => void) | undefined;
+        try {
+            await expect.poll(() => entry.getSnapshot()).toMatchObject({ value: content, freshness: 'fresh' });
+            denied = true;
+            releaseOnce = entry.subscribe(() => {}, false);
+            expect(entry.getSnapshot().value).toBeUndefined();
+            await expect.poll(() => entry.getSnapshot().error?.code).toBe('denied');
+            expect(entry.getSnapshot().value).toBeUndefined();
+        } finally { releaseOnce?.(); release(); surface.dispose(); account.dispose(); }
+    });
+
     it('publishes live readiness when a cached Resource watch settles during mount admission', async () => {
         const reference = { hostRead: 'usage.query', input: { queries: [{}] } } as const;
         const content = { contentType: 'application/json', digest: 'cached', bytes: new TextEncoder().encode('7') };
