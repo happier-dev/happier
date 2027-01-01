@@ -29,9 +29,9 @@
 .office-note { flex: none; padding: 8px 16px; color: var(--o-quiet); }
 
 /* The viewer draws a sheet only on white. In the dark it is turned with everything on it, hues kept, so the file's own colours stay what they are;
-   a sheet with a photo stays light. Everything below is therefore written for white. */
+   a sheet with a photo stays light. Everything below is therefore written for white, its scrollbars too. */
 .office-page[data-theme=dark] .office-viewer:not([data-pictures]) [data-testid="xlsx-grid"],
-.office-page[data-theme=dark] .office-viewer:not([data-pictures]) ~ .office-typing-in-place { filter: invert(.9) hue-rotate(180deg); }
+.office-page[data-theme=dark] .office-viewer:not([data-pictures]) ~ .office-typing-in-place { filter: invert(.9) hue-rotate(180deg); color-scheme: light; }
 .office-viewer { --o-pick: #007aff; }
 .office-viewer :is([data-testid="xlsx-column-headers"], [data-testid="xlsx-row-headers"], [data-testid="xlsx-grid-corner"]) { background: #f6f6f5 !important; color: #73767c !important; filter: grayscale(1); font: 11px/1 var(--happier-plugin-text-body-family, system-ui), system-ui, sans-serif !important; }
 .office-viewer [data-testid="xlsx-grid-corner"] > span { display: none; }
