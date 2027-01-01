@@ -12,6 +12,7 @@ import { createDeferred, standardCleanup } from '@/dev/testkit';
 import { createAccountKvHttpFixture } from '@/dev/testkit/fixtures/accountKvHttpFixture';
 import { encodeBase64StoredJsonContentEnvelope } from '@/sync/encryption/base64StoredJsonContent';
 import { createSessionFilesViewFixture, fileViewSnapshot, installSessionFilesViewBoundaries, prepareSessionFilesViewTestkit } from '@/components/sessions/files/views/sessionFilesViewTestkit';
+import { HappyError } from '@/utils/errors/errors';
 import type { FileChangesReview } from './useFileChangesReview';
 
 installSessionFilesViewBoundaries();
@@ -442,6 +443,36 @@ describe('File changes dependency settlement', () => {
         ]);
         expect(capture).toMatchObject({ loading: false, error: null });
     });
+    it.each([
+        [new HappyError('server_unreachable', false, { code: 'endpoint_offline', kind: 'network' }),
+            'server_unreachable', 'settingsPlugins.targetSelection.unreachableThisHome'],
+        [new RpcError('Machine socket unavailable', 'machine_socket_unavailable'),
+            'machine_socket_unavailable', 'errors.daemonUnavailableBody'],
+    ] as const)('presents a disconnected capture (%s) and reads the diff on Retry', async (transportError, errorCode, copyKey) => {
+        let offline = true;
+        fixture = await createSessionFilesViewFixture({ rootPath: '/repo', rpc: request => {
+            if (request.method !== RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE) return undefined;
+            if (offline) throw transportError;
+            return { success: true, comparison, metadata: { sourceKey: comparison.id, source: comparison.source } };
+        } });
+        const currentFixture = fixture;
+        let failure: FileChangesReview['failure'];
+        function Probe() {
+            const review = useFileChangesReview({ scope: currentFixture.scope, sessionId: 's1', filePath: 'a.ts',
+                liveDiff: null, refreshLiveDiff: () => {}, onChangesScopeChange: () => {}, active: true });
+            failure = review.failure;
+            return <FileChangesBody review={review} keyboardActive={false}>{surface => <>{surface.unifiedDiff}</>}</FileChangesBody>;
+        }
+        const screen = await fixture.render(<Probe />);
+        await vi.waitFor(() => expect(screen.findByTestId('file-changes-error')).not.toBeNull());
+        expect.soft(failure?.errorCode).toBe(errorCode);
+        expect(screen.getTextContent()).toContain(t(copyKey));
+
+        offline = false;
+        await screen.pressByTestIdAsync('file-changes-error-action');
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('+new'));
+    });
+
     it.each(['RPC_OUTCOME_UNKNOWN', 'FORBIDDEN'])('settles capture failure %s and retries once through the real capture owner', async errorCode => {
         const pending = createDeferred<void>();
         let captures = 0;

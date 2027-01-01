@@ -3,7 +3,7 @@ import { classifyScmOperationErrorCode, mapGitScmErrorCode, readGitScmSshFailure
 import { parseScmRemoteUrl } from '@happier-dev/plugin-sdk/scm';
 import { buildSshTarget } from '@happier-dev/protocol/ssh/sshTarget';
 import { t } from '@/text';
-import { describeActionExecutionPrerequisite } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { describeActionExecutionPrerequisite, describeConnectionUnavailableFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 
 export function describeScmSshFailure(reason: string | undefined, remoteUrl?: string | null): Readonly<{
     title?: string;
@@ -52,6 +52,11 @@ export function getScmUserFacingError(input: {
 }): string {
     const prerequisite = describeActionExecutionPrerequisite(input.actionErrorCode);
     if (prerequisite) return prerequisite.message;
+    if (input.actionErrorCode
+        && (input.errorCode === SCM_OPERATION_ERROR_CODES.BACKEND_UNAVAILABLE || input.errorCode === SCM_OPERATION_ERROR_CODES.REMOTE_NETWORK_FAILED)) {
+        const availability = describeConnectionUnavailableFailure(input.actionErrorCode);
+        if (availability) return availability;
+    }
     const rawError = input.error?.toLowerCase() ?? '';
     const rawFallback = input.fallback.toLowerCase();
     if (input.remoteUrl !== undefined && (input.errorCode === SCM_OPERATION_ERROR_CODES.COMMAND_FAILED

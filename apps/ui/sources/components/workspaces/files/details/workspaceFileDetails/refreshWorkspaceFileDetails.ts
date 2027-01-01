@@ -2,6 +2,7 @@ import { t } from '@/text';
 import { config } from '@/config';
 import { workspaceReadFile, workspaceStatFile } from '@/sync/ops/workspaceFileSystem/fileReadWrite';
 import { workspaceFileSystemTargetFromScope } from '@/sync/ops/workspaceFileSystem/workspaceTarget';
+import { describeConnectionUnavailableFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { isBinaryContent, isTextReadableFileViewerKind, resolveFileViewerKind } from '@/scm/utils/filePresentation';
 import { decodeBase64 } from '@/encryption/base64';
 import type { ScmDiffArea } from '@happier-dev/protocol/scm/workingSnapshot';
@@ -98,7 +99,9 @@ export async function refreshWorkspaceFileDetails(input: Readonly<{
     let diffContent: string | null = null;
     let fileContent: WorkspaceFileDetailsFileContent | null = null;
     const fileFailure = (error: string, errorCode?: string, fileWriteSupported = true): WorkspaceFileDetailsRefreshResult => ({
-        status: 'ready', error, ...(errorCode ? { errorCode } : {}), diffContent, fileContent: null, fileWriteSupported,
+        status: 'ready',
+        error: describeConnectionUnavailableFailure(errorCode, error) ?? error,
+        ...(errorCode ? { errorCode } : {}), diffContent, fileContent: null, fileWriteSupported,
     });
 
     let fileTask: Promise<WorkspaceFileDetailsRefreshResult> | null = null;

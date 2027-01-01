@@ -14,6 +14,7 @@ import { ACP_CATALOG_ROWS_ROUTE_V1, AcpCatalogRowReadResponseV1Schema } from '@h
 import { ExternalActionRequestEnvelopeV1Schema, ExternalActionResponseEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { applyProjectAccountRowsFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { HappyError } from '@/utils/errors/errors';
 import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { createSessionFilesViewFixture, fileViewSnapshot, installSessionFilesViewBoundaries, prepareSessionFilesViewTestkit } from '@/components/sessions/files/views/sessionFilesViewTestkit';
 
@@ -452,6 +453,20 @@ describe('WorkspaceScmReviewDetailsView', () => {
         expect(fixture.requests.filter(request => request.method === 'scm.diffSummary.capture')).toEqual([
             expect.objectContaining({ targetId: 'm1', payload: expect.objectContaining({ cwd: '/repo', sessionId: 's1', source: captured.source }) }),
         ]);
+    });
+    it('shows the Home outage as the reason a captured Session comparison is unavailable', async () => {
+        fixture = await createSessionFilesViewFixture({ rootPath: '/repo', rpc: request => {
+            if (request.method === 'scm.status.snapshot') return { success: true, snapshot: fileViewSnapshot({ rootPath: '/repo' }) };
+            if (request.method === 'scm.diffSummary.capture') {
+                throw new HappyError('server_unreachable', false, { code: 'endpoint_offline', kind: 'network' });
+            }
+            return undefined;
+        } });
+        const screen = await renderMeasuredReview(<WorkspaceScmReviewDetailsView scopeId="project:offline-evidence"
+            machineId="m1" serverId={fixture.home.id} rootPath="/repo"
+            evidenceSessionId="s1" comparison={{ kind: 'session' }} />);
+        await vi.waitFor(() => expect(screen.findByTestId('source-control-unavailable-action')).not.toBeNull());
+        expect(screen.getTextContent()).toContain(t('settingsPlugins.targetSelection.unreachableThisHome'));
     });
     it('starts a no-Session review using captured Machine evidence and the canonical detached Action', async () => {
         const inventoryRequests: unknown[] = [];

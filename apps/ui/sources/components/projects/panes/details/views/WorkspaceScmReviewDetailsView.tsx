@@ -483,7 +483,8 @@ const WorkspaceReviewBody = React.memo((props: WorkspaceScmReviewDetailsViewProp
                         : error && (!snapshot || stoppedWithNothingKept) ? <SourceControlUnavailableState details={error.message} errorCode={error.errorCode} failure={error.failure} workspaceScope={scope} onRetry={() => { void refresh(); }} />
                             : snapshot?.repo.isRepo === false ? <NotSourceControlRepositoryState /> : null
                     : !capture.comparison ? capture.loading ? <PaneLoadingFallback />
-                        : <SourceControlUnavailableState details={capture.error ?? t('scmComparison.unsupportedReason')} onRetry={capture.retry} /> : null}
+                        : <SourceControlUnavailableState details={capture.error ?? t('scmComparison.unsupportedReason')}
+                            failure={capture.failure ?? undefined} onRetry={capture.retry} /> : null}
                 scopeOptions={scopeOptions} evidenceSessionId={props.evidenceSessionId} onLoadMoreEvidenceSessions={props.onLoadMoreEvidenceSessions}
                 onSelectComparison={onSelectComparison}
                 onSelectView={onSelectView} rootPath={props.rootPath}
@@ -519,7 +520,7 @@ const WorkspaceReviewBody = React.memo((props: WorkspaceScmReviewDetailsViewProp
                         initialScrollTop={mountedInitialReviewState.scrollTop} onScrollTopChange={onScrollTopChange}
                         initialCollapsedPaths={mountedInitialReviewState.collapsedPaths} onCollapsedPathsChange={onCollapsedPathsChange} />
                         : capture.loading ? <PaneLoadingFallback /> : <SourceControlUnavailableState details={capture.error ?? t('scmComparison.unsupportedReason')}
-                            onRetry={capture.retry} />
+                            failure={capture.failure ?? undefined} onRetry={capture.retry} />
                     : <ChangedFilesReview
                 activeReviewFile={activeReviewFile}
                 detailsHeader={WORKSPACE_REVIEW_DETAILS_HEADER}

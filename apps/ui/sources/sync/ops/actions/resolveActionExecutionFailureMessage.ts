@@ -1059,6 +1059,15 @@ export function resolveActionExecutionErrorMessage(error: unknown, fallbackMessa
     return readFailureMessage(error, options) ?? fallbackMessage;
 }
 
+/** Connection copy for Home-scoped readers that otherwise retain their own failure message. */
+export function describeConnectionUnavailableFailure(errorCode: unknown, adapterMessage?: string): string | null {
+    const code = errorCode == null || errorCode === 'action_failed' ? adapterMessage : errorCode;
+    if (!isHomeUnreachableFailureCode(code) && !isMachineUnreachableFailureCode(code) && code !== RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE) {
+        return null;
+    }
+    return readFailureMessage({ errorCode: code }, { closedCodesOnly: true, transportTarget: 'home' });
+}
+
 export type QuestionAnswerFailure = Readonly<{ failure: string; homeUnreachable?: true }>;
 
 /** Preserve the Home refusal for the question presenter that owns the retry interaction. */

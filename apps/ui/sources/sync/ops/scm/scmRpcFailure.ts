@@ -3,7 +3,8 @@ import { getScmRpcOutputSchema, getScmRpcSideEffectClass } from '@happier-dev/pr
 import { isRpcMachineAdmissionUnavailableError, isRpcMethodNotAvailableError, isRpcMethodNotFoundError, isRpcSessionMachineControlUnavailableError, readMachineRpcFailureReply, readRpcErrorCode, type RpcErrorCarrier } from '@happier-dev/protocol/rpcErrors';
 import { RPC_ERROR_CODES, RPC_ERROR_MESSAGES, RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { readRpcRequestDisposition } from '@happier-dev/sync-client';
-import { isTransientConnectivityError } from '@/sync/runtime/connectivity/transientConnectivityErrors';
+import { isTransientConnectivityError, readServerUnreachableFetchCode } from '@/sync/runtime/connectivity/transientConnectivityErrors';
+import { describeConnectionUnavailableFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { isMachineRpcTimeoutError } from '@/sync/runtime/orchestration/serverScopedRpc/machineRpcTimeoutError';
 import { readActionFailureCauseV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { projectMachineDaemonRpcFailure } from '@/sync/domains/machines/machineDaemonRpcErrors';
@@ -151,12 +152,22 @@ export function scmFallbackError(error: unknown, context: ScmRpcFailureContext):
             ...(context.method.startsWith('scm.diffSummary.') ? {} : { outcome: createScmOperationUnknownOutcome(reconciliationFor(context)) }),
         });
     }
-    // Preserve recognized read outages through the existing native failure
-    // vocabulary. Generic refusals still quarantine private Work witnesses.
+    // An unanswered Home or Machine is a transport cause for this read.
     if (isMachineRpcTimeoutError(error)) return finish({
         success: false, error: SCM_READ_FAILURE_MESSAGE, errorCode: SCM_OPERATION_ERROR_CODES.COMMAND_TIMEOUT,
     });
-    if (isTransientConnectivityError(error)) return finish({
+    const transient = isTransientConnectivityError(error);
+    const connectionCode = rpcErrorCode ?? readServerUnreachableFetchCode(error);
+    const connectionMessage = describeConnectionUnavailableFailure(connectionCode);
+    if (connectionCode && connectionMessage) {
+        return finish({
+            success: false,
+            error: connectionMessage,
+            errorCode: transient ? SCM_OPERATION_ERROR_CODES.REMOTE_NETWORK_FAILED : SCM_OPERATION_ERROR_CODES.BACKEND_UNAVAILABLE,
+            actionErrorCode: connectionCode,
+        });
+    }
+    if (transient) return finish({
         success: false, error: SCM_READ_FAILURE_MESSAGE, errorCode: SCM_OPERATION_ERROR_CODES.REMOTE_NETWORK_FAILED,
     });
     return finish({ success: false, error: SCM_READ_FAILURE_MESSAGE, errorCode: SCM_OPERATION_ERROR_CODES.REPOSITORY_REFRESH_FAILED });
