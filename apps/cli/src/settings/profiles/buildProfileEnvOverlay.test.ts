@@ -154,6 +154,21 @@ describe('buildProfileEnvOverlay', () => {
     }).TOKEN).toBe('synthetic-${suffix}:synthetic-${suffix}');
   });
 
+  it.each(['', 'authored-value'])('uses the resolved saved secret over the Preset variable of the same name (%j)', async (authored) => {
+    const { expandProfileEnvOverlay } = await import('./buildProfileEnvOverlay.js');
+    const params = {
+      profile: makeDeepSeekProfile(), processEnv: {},
+      envOverlayRaw: { DEEPSEEK_AUTH_TOKEN: authored, ANTHROPIC_AUTH_TOKEN: '${DEEPSEEK_AUTH_TOKEN}' },
+    };
+    const saved = 'synthetic-${DEEPSEEK_AUTH_TOKEN}';
+    expect(expandProfileEnvOverlay({ ...params, resolvedEnvironment: { DEEPSEEK_AUTH_TOKEN: saved } }))
+      .toEqual({ DEEPSEEK_AUTH_TOKEN: saved, ANTHROPIC_AUTH_TOKEN: saved });
+    if (!authored) {
+      expect(() => expandProfileEnvOverlay({ ...params, resolvedEnvironment: {} }))
+        .toThrow(/missing required environment values/);
+    }
+  });
+
   it('keeps shell and prompted Preset secrets opaque during expansion', async () => {
     const { buildProfileEnvOverlay, expandProfileEnvOverlay } = await import('./buildProfileEnvOverlay.js');
     const profile = makeDeepSeekProfile();

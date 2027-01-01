@@ -1647,6 +1647,29 @@ describe('runBackendSessionCliCommand', () => {
       });
   });
 
+  it('starts with the saved key of a Preset that also lists the variable without a value', async () => {
+    const profile = AIBackendProfileSchema.parse({ id: 'own-gateway', name: 'Own gateway',
+      environmentVariables: [{ name: 'OPENAI_API_KEY', value: '' }],
+      envVarRequirements: [{ name: 'OPENAI_API_KEY', kind: 'secret', required: true }] });
+    vi.stubEnv('OPENAI_API_KEY', undefined);
+    vi.spyOn(persistenceModule, 'readStoredCredentials').mockResolvedValue({ token: 'x', encryption: null });
+    vi.spyOn(authModule, 'ensureMachineIdForCredentials').mockResolvedValue({ machineId: 'machine-1' } as any);
+    serveSignedInAccount({ source: 'network', settings: { profiles: [profile],
+      secretBindingsByProfileId: { 'own-gateway': { OPENAI_API_KEY: 'secret-bound' } } } as any,
+      settingsVersion: 9, loadedAtMs: Date.now(), whenRefreshed: null } as any);
+    foregroundAdmissionMocks.claim.mockResolvedValueOnce({ ok: true, environment: { OPENAI_API_KEY: 'synthetic-saved' },
+      unsetEnvironmentVariableNames: [], sensitiveEnvironmentVariableNames: ['OPENAI_API_KEY'] });
+    let launched: any;
+    runSessionCommandSpy.mockImplementation(async (_backendId: string, options: any) => {
+      launched = await resolveLateSessionCommandOptions(options);
+    });
+    try {
+      await runBackendSessionCliCommand({ context: { args: ['codex', '--profile', 'own-gateway'], terminalRuntime: null } as any,
+        backendIdForSessionRuntime: 'codex', agentIdForAccountSettings: 'codex' as any });
+    } finally { vi.unstubAllEnvs(); }
+    expect(launched.environmentVariables).toMatchObject({ OPENAI_API_KEY: 'synthetic-saved' });
+  });
+
   it('starts without a required Preset key that the picked Provider replaces', async () => {
     const profile = AIBackendProfileSchema.parse({ id: 'own-gateway', name: 'Own gateway',
       envVarRequirements: [{ name: 'OPENAI_API_KEY', kind: 'secret', required: true }] });

@@ -160,13 +160,26 @@ export function expandProfileEnvOverlay(params: Readonly<{
     ...params.processEnv,
     ...params.resolvedEnvironment,
   };
+  const requiredSecretEnvNames = new Set<string>();
+  const resolvedSecretNames: string[] = [];
+  // As in New Session, a resolved saved value replaces the Preset's own variable of that name.
+  // The Preset editor keeps that variable, usually empty, beside the secret requirement.
+  const envOverlayRaw: Record<string, string> = { ...params.envOverlayRaw };
+  for (const requirement of params.profile.envVarRequirements ?? []) {
+    if ((requirement.kind ?? 'secret') !== 'secret') continue;
+    if (requirement.required === true) requiredSecretEnvNames.add(requirement.name);
+    const resolved = params.resolvedEnvironment[requirement.name];
+    if (resolved === undefined) continue;
+    envOverlayRaw[requirement.name] = resolved;
+    resolvedSecretNames.push(requirement.name);
+  }
   const unresolvedOutputKeys = new Set<string>();
   const envOverlayExpanded = expandEnvironmentVariables(
-    params.envOverlayRaw,
+    envOverlayRaw,
     sourceEnv,
     {
       warnOnUndefined: false,
-      literalNames: new Set(params.foregroundSatisfiedSecretRequirementNames),
+      literalNames: new Set([...params.foregroundSatisfiedSecretRequirementNames ?? [], ...resolvedSecretNames]),
       onUnresolvedReferences: (key) => unresolvedOutputKeys.add(key),
     },
   );
@@ -175,17 +188,9 @@ export function expandProfileEnvOverlay(params: Readonly<{
       .filter((requirement) => requirement.required === true)
       .map((requirement) => requirement.name),
   );
-  const requiredSecretEnvNames = new Set<string>(
-    (params.profile.envVarRequirements ?? [])
-      .filter((requirement) => (
-        requirement.required === true
-        && (requirement.kind ?? 'secret') === 'secret'
-      ))
-      .map((requirement) => requirement.name),
-  );
   const missingRequired = [...requiredEnvNames].filter((name) => {
     if (params.leftOutNames?.includes(name)) return false;
-    const value = params.envOverlayRaw[name] ?? sourceEnv[name];
+    const value = envOverlayRaw[name] ?? sourceEnv[name];
     return typeof value !== 'string'
       || (requiredSecretEnvNames.has(name) ? value.length === 0 : value.trim().length === 0);
   });
@@ -195,7 +200,7 @@ export function expandProfileEnvOverlay(params: Readonly<{
     );
   }
   const keysDependingOnRequired = new Set<string>();
-  for (const [key, value] of Object.entries(params.envOverlayRaw)) {
+  for (const [key, value] of Object.entries(envOverlayRaw)) {
     if (!value.includes('${')) continue;
     for (const refName of extractTemplateVarNames(value)) {
       if (requiredEnvNames.has(refName)) {
