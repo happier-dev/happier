@@ -2331,7 +2331,7 @@ export const DESIGN_FILL_CSS = `
 ${DESIGN_PARAMETER_FIELD_CSS}
 .dcf-acts{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
 .dcf-foot{flex:none;display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:8px;padding:12px 16px;border-top:1px solid var(--dce-divider)}
-.dcf-foot .dce-btn.primary{flex:1;justify-content:center}
+.dcf-foot .dce-btn{flex:1 0 auto;justify-content:center;padding-inline:10px}
 .dcf-stage{overflow:auto;touch-action:auto}
 .dcf-frames{display:flex;flex-wrap:wrap;align-items:flex-start;gap:48px 40px;padding:48px 36px}
 .dcf-fr{margin:0;display:flex;flex-direction:column;gap:6px}

@@ -1492,8 +1492,10 @@ export const DESIGN_EDITOR_PARTS_CSS = `
 .dce-sheethead:has(h2){height:auto;min-height:40px}
 .dce-sheethead:has(em) h2{flex:0 1 auto}
 .dce-sheethead em{margin-right:auto;font-style:normal;font-size:var(--dce-label-size);font-variant-numeric:tabular-nums;color:var(--dce-text3)}
-.dce-pagepick{display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 12px;border-radius:16px;background:var(--dce-field);font-size:var(--dce-label-size);font-weight:var(--dce-semi)}
-.dce-pagepick svg{color:var(--dce-text3)}
+.dce-sheethead>.dce-crumbw{min-width:0}
+.dce-pagepick{display:inline-flex;align-items:center;gap:6px;min-width:0;max-width:100%;height:32px;padding:0 12px;border-radius:16px;background:var(--dce-field);font-size:var(--dce-label-size);font-weight:var(--dce-semi)}
+.dce-pagepick svg{flex:none;color:var(--dce-text3)}
+.dce-pagepick span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 /* 30 pt visual rows; the chevron and the eye extend an invisible 44 × 44 target past the row */
 .dce-touch .dce-lr{height:30px;font-size:15px;border-radius:8px;--dce-lr-step:18px}
 .dce-touch .dce-lr .g svg{width:15px;height:15px}

@@ -4343,7 +4343,7 @@ function LayersBody(props: LayersBodyProps) {
         <div className="dce-sheethead">
           <b>{say('plugins.design.ui.layers', 'Layers')}</b>
           <DesignMenu label={say('plugins.design.ui.pages', 'Pages')} triggerLabel={page?.title ?? say('plugins.design.ui.page2', 'Page')} align="end" triggerClassName="dce-pagepick"
-            trigger={<><DesignIcon name="pages" size={14} />{page?.title ?? say('plugins.design.ui.page2', 'Page')}<DesignIcon name="chevD" size={12} /></>}>
+            trigger={<><DesignIcon name="pages" size={14} /><span>{page?.title ?? say('plugins.design.ui.page2', 'Page')}</span><DesignIcon name="chevD" size={12} /></>}>
             {(close) => designPages(work).map(({ id, title }) => (
               <button key={id} type="button" role="menuitemradio" aria-checked={id === props.pageId} className={`dce-mi2${id === props.pageId ? ' on' : ''}`}
                 disabled={!props.onPage} onClick={() => { close(); props.onPage?.(id); }}>

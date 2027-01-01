@@ -170,11 +170,14 @@ export const DESIGN_EXPORT_CSS = `
 .dce-sheet .dce-xfmt .g svg{width:18px;height:18px}
 .dce-sheet .dce-xp .dce-xcode > .dce-code{flex:none;max-height:420px}
 .dce-sheet .dce-xp > .pv{flex:none;overflow:visible;padding:4px 0 16px}
+/* The sheet scrolls as one, so the code takes its own height and what follows stands under it. */
+.dce-sheet .dce-xp > .pv > .dce-xcode{flex:none}
 .dce-sheet .dce-xp > .acts{position:sticky;bottom:0;margin:auto -16px 0;padding:12px 16px calc(12px + env(safe-area-inset-bottom,0px));background:var(--dce-float);border-top:1px solid var(--dce-divider)}
 .dce-sheet .dce-xp > .acts .dim,.dce-sheet .dce-xp > .acts .sp{display:none}
 .dce-sheet .dce-xp > .acts:has(.dce-xnote){flex-wrap:wrap}
 .dce-sheet .dce-xp > .acts .dce-xnote{flex:1 0 100%}
 .dce-sheet .dce-xp > .acts .dce-btn{flex:1;height:44px;justify-content:center}
+.dce-sheet .dce-xp > .acts > :has(> .dce-btn){display:flex;flex:1}
 `;
 
 function DownloadMenu({ files, download, tone = 'primary' }: {
