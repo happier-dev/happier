@@ -49,7 +49,8 @@ type OfferedPlan = Readonly<Omit<PlanInput, 'compare' | 'copy' | 'joins' | 'revi
     deliveryKey?: string;
     begunTaskIds?: ReadonlySet<string>;
     /** A Work save selects from its pressed offer using the current Task list. */
-    selectTasksBeforeSave?: (list: ListedTasks) => readonly PlanInput['tasks'][number][];
+    selectTasksBeforeSave?: (list: ListedTasks) =>
+        readonly PlanInput['tasks'][number][] | Promise<readonly PlanInput['tasks'][number][]>;
 }>;
 type SavedPlanTasks = Pick<ReturnType<typeof InternalTaskPlanCreateAppliedSchema.parse>, 'jobTaskId' | 'tasks' | 'alreadySaved'>;
 type ActionReply = ReturnType<typeof InternalTaskCreateOutputSchema.parse> | ReturnType<typeof InternalTaskReadOutputSchema.parse>;
@@ -422,7 +423,8 @@ export function usePlanTaskSave({ sessionId, serverId, source: { kind, id }, tit
         const selectTasks = operation === 'save' && !retry ? selectTasksBeforeSave : undefined;
         // The press can outlive the view while the Run owner answers. An updated offer still supersedes this view.
         const ownsOffer = active.current === offer || (pressedAccount && active.current === null);
-        if (!ownsOffer || (!hasPlan && !selectTasks)) return Promise.resolve(null);
+        const canBuildPlan = hasPlan || selectTasks || pressedTasks?.length || (operation === 'check' && offer.lastWrite);
+        if (!ownsOffer || !canBuildPlan) return Promise.resolve(null);
         if (!binding || !(pressedAccount ? pressedAccount.isCurrent() : isCurrent())) {
             if (operation === 'save' && !offer.pending && canSavePlanTasks(offer.presented.state)) publish({ state: { kind: 'refused', reason: 'task_scope_mismatch' } });
             return Promise.resolve(null);
@@ -476,7 +478,8 @@ export function usePlanTaskSave({ sessionId, serverId, source: { kind, id }, tit
                     if (list.status !== 'ok' || !areServerAccountScopesEqual(list.scope, binding.scope)) {
                         return { state: { kind: 'refused', reason: 'task_content_unavailable' } };
                     }
-                    const selected = selectTasks(list);
+                    const selected = await selectTasks(list);
+                    if (active.current !== offer || !isCurrent()) return null;
                     if (selected.length === 0) return { state: { kind: 'saved', count: 0 }, saved: { tasks: [] } };
                     plan = { ...plan, tasks: [...selected] };
                     offer.lastWrite = plan;

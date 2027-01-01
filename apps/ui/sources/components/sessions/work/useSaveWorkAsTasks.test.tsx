@@ -10,6 +10,14 @@ import {
     InternalTaskPlanCreateInputSchema,
 } from '@happier-dev/protocol/actions/internalTaskActions';
 
+import { WORKFLOW_RUN_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { WorkflowInvocationDetailV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { WorkflowRunGetResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
+import { executeInternalTaskAction, type AccountJsonKvCollectionPort } from '@happier-dev/protocol/todos/todoActionOperationsV1';
+import { TodoItemV1Schema } from '@happier-dev/protocol/todos/todoSessionLinkV1';
+
+import { createWorkflowDefinitionFixture, createWorkflowInvocationIndexFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { act, createDeferred, findAllHostTestInstances, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createSessionFixture, createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
@@ -35,7 +43,9 @@ import { useSaveWorkAsTasks } from './useSaveWorkAsTasks';
 import { projectWork, type WorkProjection, type WorkProjectionInput } from './workProjection';
 import { WorkTasksPressProvider } from './workTasksPress';
 
-const { write, read, list } = vi.hoisted(() => ({ write: vi.fn(), read: vi.fn(), list: vi.fn() }));
+const { write, read, list, getRun, history } = vi.hoisted(() => ({
+    write: vi.fn(), read: vi.fn(), list: vi.fn(), getRun: vi.fn(), history: vi.fn(),
+}));
 
 // The Task Action endpoint is the boundary. Keep the front door, mounted
 // Account admission, Work projection, save hook and rendered line real.
@@ -46,6 +56,8 @@ vi.mock('@/sync/ops/actions/frontDoorRuntimeActionExecutor', async importOrigina
         createFrontDoorActionExecute: (executor, options) => original.createFrontDoorActionExecute(executor ?? {
             execute: (id, input, context) => {
                 if (id === INTERNAL_TASK_LIST_ACTION_ID_V1) return list(input, context?.expectedAccountId, context?.serverId);
+                if (id === WORKFLOW_RUN_GET_ACTION_ID_V1) return getRun(input);
+                if (id === 'workflow.run.invocations.list') return history(input);
                 if (id !== 'tasks.internal.read') throw new Error(`Unexpected Action read: ${id}`);
                 return read(input, context?.expectedAccountId);
             },
@@ -62,6 +74,8 @@ beforeEach(() => {
     write.mockReset();
     read.mockReset();
     list.mockReset();
+    getRun.mockReset();
+    history.mockReset();
 });
 afterEach(standardCleanup);
 
@@ -217,6 +231,146 @@ it('says what a job offers in the menu only when several helpers would become Ta
     expect(hint()).toBe(words(false));
     await screen.show(work('lead', { reportSessions: [report('build', 'Build', 'in_progress', 1), report('deploy', 'Deploy', 'in_progress', 2)] }));
     expect(hint()).toBe(words(true));
+});
+
+function mountWorkflowWork(options: { repeat?: boolean; otherWork?: boolean } = {}) {
+    const run = createWorkflowRunSummaryFixture({
+        ownerAccountId: 'owner', origin: { kind: 'direct', originSessionId: 'lead' }, startedBy: 'agent',
+    });
+    const step = (id: string, name: string) => ({
+        kind: 'step', id, name, document: { text: name, references: [], attachments: [] },
+        input: [], result: { kind: 'text' },
+    } satisfies WorkflowDefinitionV1['blocks'][number]);
+    const definition = createWorkflowDefinitionFixture({ blocks: [
+        step('step-0', 'Read the brief'), step('step-1', 'Draft the change'),
+        options.repeat ? {
+            kind: 'loop', id: 'step-2', name: 'Refine until ready',
+            repetition: {
+                kind: 'evaluate', maxIterations: 3, history: 'latest',
+                evaluator: { ...step('judge', 'Decide whether to continue'), result: { kind: 'decision', decisions: ['continue', 'stop'] } },
+            },
+            body: [step('revise', 'Revise the draft')],
+        } : step('step-2', 'Verify the draft'),
+    ] });
+    getRun.mockReturnValue({ ok: true, result: WorkflowRunGetResultV1Schema.parse({
+        run, definition, authoredDefinition: definition, callerAccess: { canEdit: true }, checkpoint: null,
+        acceptedContext: {
+            startedBy: 'agent', source: { kind: 'inline' }, inputs: {},
+            machineId: 'machine-1', executionTarget: { kind: 'session' }, materializedLeaves: [], frozenChildren: {},
+            workspaceTarget: { project: { machineId: 'machine-1', directory: '/repo', checkoutRootPath: '/repo' } },
+            origin: { kind: 'direct', originSessionId: 'lead' },
+        },
+    }) });
+    const invocation = (position: number, lifecycle: 'running' | 'completed', parentRevision: number) => {
+        const root = position < 0;
+        const index = createWorkflowInvocationIndexFixture({
+            id: root ? 'root' : `invocation-${position}`, runId: run.id, parentRecordId: root ? null : 'root',
+            memberOrdinal: String(root ? 0 : position), sequence: String(position + 1), lifecycle,
+        });
+        return WorkflowInvocationDetailV1Schema.parse({
+            index, parentRevision,
+            progress: {
+                kind: 'happier.workflow-progress.v1', invocationPath: { blockId: root ? '$root' : `step-${position}`, scope: [] },
+                blockKind: root ? 'root' : 'step', logicalInvocationRecordId: index.id, attempt: index.attempt,
+                ...(root ? {} : { execution: { kind: 'session_ready', sessionId: `worker-${position}` } }),
+                ...(lifecycle === 'completed' ? { result: 'The brief is ready.' } : {}),
+            },
+        });
+    };
+    const setHistory = (lastStepStarted: boolean) => {
+        const parentRevision = lastStepStarted ? 2 : 1;
+        const invocationDetails = [invocation(-1, 'running', parentRevision), invocation(0, 'completed', parentRevision),
+            invocation(1, 'running', parentRevision), ...(lastStepStarted ? [invocation(2, 'running', parentRevision)] : [])];
+        history.mockReturnValue({ ok: true, result: { invocations: invocationDetails.map(({ index }) => index), invocationDetails, parentRevision } });
+    };
+    setHistory(false);
+    return { setHistory, projection: work('lead', {
+        reportSessions: options.otherWork ? [report('helper', 'Check the release', 'in_progress', 1)] : [],
+        managedRuns: [{ run, title: 'Release', word: 'Running' }],
+    }) };
+}
+
+it('saves a Run’s finished, running and unstarted steps, and finds the same Tasks after another step starts', async () => {
+    const { mount, home } = await setup();
+    const { projection, setHistory } = mountWorkflowWork();
+    const rows = new Map<string, { key: string; value: unknown; version: number }>();
+    const port: AccountJsonKvCollectionPort = {
+        read: async key => rows.get(key) ?? { value: null, version: -1 },
+        list: async () => Array.from(rows.values()),
+        mutate: async mutations => {
+            const results = mutations.map(row => ({ ...row, version: row.version + 1 }));
+            for (const row of results) rows.set(row.key, row);
+            return { success: true, results };
+        },
+    };
+    const scope = { serverId: home.homes.home!.id, accountId: 'owner' };
+    const execute = async (actionId: 'tasks.internal.create' | 'tasks.internal.read', input: unknown) =>
+        executeInternalTaskAction({
+            actionId, input, scope, port, requireCurrent() {}, createId: () => 'unused',
+            acceptanceAuthor: { kind: 'person', accountId: scope.accountId },
+        });
+    const replies: ReturnType<typeof InternalTaskPlanCreateAppliedSchema.parse>[] = [];
+    write.mockImplementation(async input => {
+        const result = InternalTaskPlanCreateAppliedSchema.parse(await execute('tasks.internal.create', input));
+        replies.push(result);
+        if (replies.length === 1) throw new TypeError('Connection lost after saving');
+        return { ok: true, result };
+    });
+    read.mockImplementation(async input => ({ ok: true, result: await execute('tasks.internal.read', input) }));
+    const screen = await mount(projection);
+    expect(history).not.toHaveBeenCalled();
+    await screen.save();
+    await vi.waitFor(() => expect(screen.lineText()).toContain(t('session.planOutput.saveUnsure')));
+    const first = replies[0]!;
+    expect(first.jobTaskId).toBeTruthy();
+    expect(first.tasks).toHaveLength(3);
+    const tasks = first.tasks.map(({ taskId }) => TodoItemV1Schema.parse(rows.get(`todo.${taskId}`)?.value));
+    expect(tasks).toMatchObject([
+        { title: 'Read the brief', state: 'ready_for_review', settledClaim: { attempt: { sessionId: 'worker-0' } }, report: 'The brief is ready.' },
+        { title: 'Draft the change', state: 'started', attemptBinding: { sessionId: 'worker-1' }, blockedBy: [tasks[0]!.id] },
+        { title: 'Verify the draft', state: 'unstarted', blockedBy: [tasks[1]!.id] },
+    ]);
+    expect(tasks[2]!.attemptBinding).toBeUndefined();
+
+    setHistory(true);
+    await screen.pressByTestIdAsync(CHECK);
+    await vi.waitFor(() => expect(screen.findHostByTestId(CLOSE)).toBeTruthy());
+    expect(history).toHaveBeenCalledTimes(1);
+    expect(read.mock.calls).toEqual([write.mock.calls[0]]);
+    await screen.pressByTestIdAsync(CLOSE);
+    await screen.save();
+    await vi.waitFor(() => expect(screen.lineText()).toContain(t('session.planOutput.workAlreadySaved')));
+    expect(replies[1]).toMatchObject({ jobTaskId: first.jobTaskId, tasks: first.tasks });
+    expect(getRun).toHaveBeenCalledTimes(1);
+    expect(history).toHaveBeenCalledTimes(2);
+});
+
+it('leaves all Work unsaved if the Run history cannot be read and reads again on retry', async () => {
+    const { mount } = await setup();
+    const { projection } = mountWorkflowWork({ otherWork: true });
+    history.mockRejectedValueOnce(new Error('Cannot open Run history'));
+    const screen = await mount(projection);
+    await screen.save();
+    await vi.waitFor(() => expect(screen.lineText()).toContain(t('session.planOutput.nothingAdded')));
+    expect(write).not.toHaveBeenCalled();
+    await screen.pressByTestIdAsync(AGAIN);
+    await vi.waitFor(() => expect(screen.lineText()).toContain(savedText({ count: 4, working: 2, review: 1, open: 1, needsYou: 0 })));
+    expect(history).toHaveBeenCalledTimes(2);
+    expect(write).toHaveBeenCalledTimes(1);
+});
+
+it('saves an unevaluated repeat as one authored open part', async () => {
+    const { mount } = await setup();
+    const { projection } = mountWorkflowWork({ repeat: true });
+    const screen = await mount(projection);
+    await screen.save();
+    await vi.waitFor(() => expect(screen.lineText()).toContain(savedText({ count: 3, working: 1, review: 1, open: 1, needsYou: 0 })));
+    const { plan } = InternalTaskPlanCreateInputSchema.parse(write.mock.calls[0]?.[0]);
+    expect(plan.tasks).toHaveLength(3);
+    const repeat = plan.tasks[2]!;
+    expect(repeat).toMatchObject({ title: 'Refine until ready', blockedBy: [plan.tasks[1]!.id] });
+    expect(repeat.work).toBeUndefined();
+    expect(repeat.endedAttempt).toBeUndefined();
 });
 
 it('checks a lost reply using the original offer without writing a second time', async () => {

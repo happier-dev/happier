@@ -2,6 +2,7 @@ import * as React from 'react';
 import type { InternalTaskListOutput } from '@happier-dev/protocol/actions/internalTaskActions';
 import { ExecutionRunIntentSchema } from '@happier-dev/protocol/execution/runs/index';
 
+import { readSessionManagedWorkflowRunFlow } from '@/components/workflows/run/useContextManagedWorkflowRuns';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { usePlanTaskSave } from '@/components/sessions/plans/usePlanTaskSave';
 import type { ItemAction } from '@/components/ui/lists/itemActions';
@@ -11,12 +12,13 @@ import { readServerAccountScopeOwnerLifetime, type ServerAccountScopeLifetime } 
 import { storage } from '@/sync/domains/state/storage';
 import { t } from '@/text';
 
+import { projectWorkflowWorkTasks } from './projectWorkflowWorkTasks';
 import type { SessionWorkSources } from './sessionWorkSources';
 import { useLeadAgent } from './useLeadAgent';
 import { WorkTasksSaved, type WorkTasksCounts } from './WorkTasksSaved';
 import { useWorkSelection } from './workSelection';
 import { useWorkTasksPress, type WorkTasksPlace, type WorkTasksPress } from './workTasksPress';
-import { hasWorkTasksToSave, projectWorkTasksToSave, readWorkTasksAlreadyRepresented, type WorkTasksToSaveInput } from './workTasksToSave';
+import { hasWorkTasksToSave, projectWorkTasksToSave, readWorkTaskSaveRuns, readWorkTasksAlreadyRepresented, type WorkTasksToSaveInput } from './workTasksToSave';
 import { useWorkShowPreference, useWorkViewPreference } from './workViewPreference';
 
 type Sources = Pick<SessionWorkSources, 'projection' | 'agentActivity' | 'operationBinding' | 'taskItems'>;
@@ -29,6 +31,26 @@ function countParts(parts: Offer['parts']): WorkTasksCounts {
         waiting: count('waiting'), open: count('can_start') };
 }
 
+function readTaskDrafts(parts: Offer['parts']) {
+    return parts.map(({ key, title, about, blockedBy, work, endedAttempt }) => ({
+        id: key, title, ...(about ? { about } : {}), ...(blockedBy ? { blockedBy } : {}),
+        ...(work ? { work } : {}), ...(endedAttempt ? { endedAttempt } : {}),
+    }));
+}
+
+async function readPressedWorkflowParts({ sessionId, account, workflowRuns }: WorkTasksPress): Promise<Offer['parts']> {
+    const controller = new AbortController();
+    const retirement = account.onRetire(() => controller.abort());
+    try {
+        return (await Promise.all(workflowRuns.map(async run => projectWorkflowWorkTasks(
+            run, sessionId, await readSessionManagedWorkflowRunFlow(run.runId, account, controller.signal),
+        )))).flat();
+    } finally {
+        controller.abort();
+        retirement.dispose();
+    }
+}
+
 /** Saves what stood there at the press, once. A lost reply is checked with exactly that, never with newer work. */
 function SaveWorkOnce(props: Readonly<{
     press: WorkTasksPress; finished: React.RefObject<boolean>; onAdded: () => void; onAgain: () => void; onClose: () => void;
@@ -36,17 +58,22 @@ function SaveWorkOnce(props: Readonly<{
     const { press: { sessionId, serverId, account, offer }, finished, onAdded } = props;
     const router = useRouter();
     const { name: leadName } = useLeadAgent(sessionId, serverId);
-    const tasks = React.useMemo(() => offer.parts.map(({ key, title, about, work, endedAttempt }) => ({ id: key, title, ...(about ? { about } : {}), ...(work ? { work } : {}), ...(endedAttempt ? { endedAttempt } : {}) })), [offer]);
-    const selectTasksBeforeSave = React.useCallback((list: Extract<InternalTaskListOutput, { status: 'ok' }>) => {
-        const represented = readWorkTasksAlreadyRepresented(sessionId, offer.projection, offer.parts, list);
-        if (tasks.every(({ id }) => represented.has(id))) return [];
-        return tasks.map(task => {
+    const tasks = React.useMemo(() => readTaskDrafts(offer.parts), [offer.parts]);
+    const pressedParts = React.useRef(offer.parts);
+    const selectTasksBeforeSave = React.useCallback(async (list: Extract<InternalTaskListOutput, { status: 'ok' }>) => {
+        const runs = props.press.workflowRuns;
+        const parts = runs.length ? [...offer.parts, ...await readPressedWorkflowParts(props.press)] : offer.parts;
+        pressedParts.current = parts;
+        const drafts = runs.length ? readTaskDrafts(parts) : tasks;
+        const represented = readWorkTasksAlreadyRepresented(sessionId, offer.projection, parts, list);
+        if (drafts.every(({ id }) => represented.has(id))) return [];
+        return drafts.map(task => {
             const representedBy = represented.get(task.id);
             return representedBy === undefined ? task : { ...task, representedBy };
         });
-    }, [sessionId, offer, tasks]);
+    }, [sessionId, offer, props.press, tasks]);
     const { state, saved, account: saveAccount, ready, openHref, save, check, saveAsNew } = usePlanTaskSave({
-        sessionId, serverId, source: { kind: 'session_work', id: offer.sourceId ?? sessionId },
+        sessionId, serverId, source: { kind: 'session_work', id: offer.sourceId ?? props.press.workflowRuns[0]?.runId ?? sessionId },
         title: undefined, tasks, visible: false, selectTasksBeforeSave,
     });
     const asked = React.useRef(false);
@@ -65,7 +92,7 @@ function SaveWorkOnce(props: Readonly<{
         if (!saved) return countParts(offer.parts);
         const alreadySaved = new Set(saved.alreadySaved);
         const added = new Set(saved.tasks.map(({ planTaskId }) => planTaskId));
-        const parts = offer.parts.filter(({ key }) => added.has(key) && !alreadySaved.has(key));
+        const parts = pressedParts.current.filter(({ key }) => added.has(key) && !alreadySaved.has(key));
         return parts.length === 0 ? null : countParts(parts);
     }, [saved, offer]);
     const added = Boolean(saved) && counts !== null;
@@ -78,7 +105,9 @@ function SaveWorkOnce(props: Readonly<{
     return (
         <WorkTasksSaved counts={counts} job={saved?.jobTaskId !== undefined} leadName={leadName} state={state} onSave={props.onAgain} onCheck={async () => { await check(); }}
             onOpen={openHref ? () => router.push(openHref as never) : undefined}
-            onSaveAsNew={async () => { await saveAsNew(); }} onClose={props.onClose} />
+            onSaveAsNew={async () => {
+                await saveAsNew(undefined, props.press.workflowRuns.length ? readTaskDrafts(pressedParts.current) : undefined);
+            }} onClose={props.onClose} />
     );
 }
 
@@ -124,7 +153,10 @@ export function useSaveWorkAsTasks(input: Readonly<{
         setPress(current => {
             const here = current && current.sessionId === sessionId && current.serverId === serverId && current.account === account;
             if (here && !finished.current) return current;
-            return { number: (current?.number ?? 0) + 1, place, sessionId, serverId, account, offer: { ...offer, projection: work.projection } };
+            return {
+                number: (current?.number ?? 0) + 1, place, sessionId, serverId, account,
+                offer: { ...offer, projection: work.projection }, workflowRuns: readWorkTaskSaveRuns(work),
+            };
         });
     }, [account, finished, place, serverId, sessionId, setPress, work]);
     const action = React.useMemo<ItemAction | null>(() => !work || !offered || !account ? null : {

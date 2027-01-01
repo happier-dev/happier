@@ -219,6 +219,8 @@ export type WorkItem = Readonly<{
     asks?: string;
     /** What it does now or said last, without where it runs and whom it reports to. */
     doing?: string;
+    managedWorkflowState?: WorkflowRunSummaryV1['state'];
+    workflowStepRunId?: string;
     workflowStepProgress?: NonNullable<WorkflowRunSummaryV1['stepProgress']>;
     /** Observations for Timeline, independent of present-day reporting and last activity. */
     timelineStarterKey?: string;
@@ -510,6 +512,7 @@ function projectSessionWorkItem(
         state: 'waiting', bucket: 'working', tone: 'neutral', attentionType: null,
         word: t('session.usageLimitRecovery.status.waitingForQuotaReset'),
     };
+    const workflowStepRunId = readSessionWorkflowStepRunId(source);
     const cause = source.failureIssue
         ? readWorkSessionFailure(source.failureIssue, input.readReportFailureDiagnostic?.(source), { machineId: source.machineId, serverId: input.serverId, sessionId: source.sessionId })
         : readWorkSessionWait(source, key, status, input.serverId);
@@ -523,6 +526,7 @@ function projectSessionWorkItem(
         ...(source.activity && (status.attentionType === 'decision' || status.attentionType === 'approval') ? { asks: source.activity } : {}),
         ...(source.activity ? { doing: source.activity } : {}),
         ...(source.facts[0] ? { place: source.facts[0] } : {}),
+        ...(workflowStepRunId ? { workflowStepRunId } : {}),
         ...(source.origin?.kind === 'execution_run' || source.origin?.kind === 'run_step' ? { startedByRun: true } : {}),
         ...(source.machineId ? { machineId: source.machineId } : {}),
         timelineStartedAtMs: source.createdAt,
@@ -712,6 +716,7 @@ export function projectWork(input: WorkProjectionInput, previous?: WorkProjectio
                 ? { resultHandover: { recipientSessionId: resultRecipientSessionId, reachable: true } } : {}),
             ...(cause ? { cause } : {}),
             kind: 'workflow_run',
+            managedWorkflowState: source.run.state,
             title: source.title,
             agentId: null,
             facts: [...(source.time ? [source.time] : []), ...progressFacts(progress, input.describeProgress)],
@@ -957,6 +962,7 @@ function retainWorkItems(next: readonly WorkItem[], previous: readonly WorkItem[
             && item.parentKey === old.parentKey && item.level === old.level && item.operation === old.operation
             && item.managerSessionId === old.managerSessionId && item.startedByRun === old.startedByRun
             && shallow(item.folderSession, old.folderSession)
+            && item.managedWorkflowState === old.managedWorkflowState && item.workflowStepRunId === old.workflowStepRunId
             && item.timelineStarterKey === old.timelineStarterKey
             && item.timelineStartedAtMs === old.timelineStartedAtMs && item.timelineEndedAtMs === old.timelineEndedAtMs
             && shallow(item.timelineReturn, old.timelineReturn)

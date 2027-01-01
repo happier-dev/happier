@@ -18,11 +18,11 @@ import { getStorage, useStorage, useActiveServerAccountScope, useActiveServerAcc
 import { allSignals, useLayoutPresentationSignal, type LayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useOptionalSessionSurfacePresenceSignal } from '@/components/sessions/shell/sessionSurfacePresence';
 import { useWorkflowRunWindow } from '@/components/workflows/library/workflowLibraryReads';
-import { workflowRunDetailActions } from '@/sync/domains/workflows/workflowRunDetailActions';
+import { createWorkflowRunDetailActions } from '@/sync/domains/workflows/workflowRunDetailActions';
 import { refreshWorkflowRunInvocationHistory } from '@/sync/domains/workflows/workflowInvocationReads';
 import { subscribeVisibleWorkflowRunListInvalidation } from '@/sync/domains/workflows/workflowRunListInvalidation';
 import { publishOpenedWorkflowRunDetail } from '@/sync/engine/workflows/refreshWorkflowRun';
-import { discussionWorkflowRunListFilterId, selectWorkflowRunWindowInvocations, sessionWorkflowRunListFilterId, type SessionWorkflowRunListRelation } from '@/sync/store/domains/workflowRuns';
+import { discussionWorkflowRunListFilterId, selectWorkflowInvocationCurrentOpened, selectWorkflowRunWindowInvocations, sessionWorkflowRunListFilterId, type SessionWorkflowRunListRelation } from '@/sync/store/domains/workflowRuns';
 import {
     projectWorkflowFlow,
     type WorkflowFlowNodeRunState,
@@ -31,6 +31,8 @@ import {
 import {
     projectWorkflowFlowRunStates,
     projectWorkflowInvocationStructure,
+    readCurrentWorkflowInvocationProgress,
+    type WorkflowInvocationOpenedEvidence,
 } from '@/components/workflows/run/workflowInvocationStructure';
 
 /**
@@ -213,6 +215,8 @@ function readFlowRunDefinitionOnce(
     runId: string,
     signal: AbortSignal,
 ): Promise<WorkflowDefinitionV1 | null> {
+    const cached = getStorage().getState().workflowRunDetailsById[workflowRunStoreKey(runId, lifetime.scope)]?.definition;
+    if (cached) return Promise.resolve(cached);
     let byRunId = pendingFlowRunDefinitions.get(lifetime);
     if (!byRunId) {
         byRunId = new Map();
@@ -222,7 +226,7 @@ function readFlowRunDefinitionOnce(
     if (inFlight) return inFlight;
     const abort = new AbortController();
     const retirement = lifetime.onRetire(() => abort.abort());
-    const pending = workflowRunDetailActions.getRun(runId, abort.signal, { includeUsage: false }).then(
+    const pending = createWorkflowRunDetailActions({ accountLifetime: lifetime }).getRun(runId, abort.signal, { includeUsage: false }).then(
         (detail) => {
             if (!lifetime.isCurrent()) return null;
             publishOpenedWorkflowRunDetail(detail, lifetime.scope);
@@ -237,6 +241,39 @@ function readFlowRunDefinitionOnce(
     // Keep caller cancellation local without aborting a shared in-flight read for sibling rows.
     if (signal.aborted) return Promise.resolve(null);
     return pending;
+}
+
+function projectRunFlowDefinition(definition: WorkflowDefinitionV1): WorkflowFlowProjection {
+    return projectWorkflowFlow(definition, undefined, undefined, { presentation: 'run' });
+}
+
+function projectRunFlowStates(
+    definition: WorkflowDefinitionV1,
+    invocations: readonly WorkflowRunInvocationIndexV1[],
+    evidence?: ReadonlyMap<string, WorkflowInvocationOpenedEvidence>,
+): SessionManagedWorkflowRunFlow['runStates'] {
+    const structure = projectWorkflowInvocationStructure({ definition, invocations, invocationEvidenceById: evidence });
+    return projectWorkflowFlowRunStates({ invocations, structure });
+}
+
+/** One press uses the mini-map's authored flow and full history with the opened worker/result evidence. */
+export async function readSessionManagedWorkflowRunFlow(
+    runId: string, lifetime: ServerAccountScopeLifetime, signal: AbortSignal,
+): Promise<SessionManagedWorkflowRunFlow & Readonly<{ evidence: ReadonlyMap<string, WorkflowInvocationOpenedEvidence> }>> {
+    const [definition] = await Promise.all([
+        readFlowRunDefinitionOnce(lifetime, runId, signal),
+        refreshWorkflowRunInvocationHistory({ runId, accountLifetime: lifetime, signal, includeContent: true }),
+    ]);
+    if (!definition || signal.aborted || !lifetime.isCurrent()) throw new Error('Workflow Run content unavailable');
+    const history = getStorage().getState().workflowRunInvocationsByRunId[workflowRunStoreKey(runId, lifetime.scope)];
+    const invocations = selectWorkflowRunWindowInvocations(history, 'history');
+    const evidence = new Map<string, WorkflowInvocationOpenedEvidence>();
+    for (const invocation of invocations) {
+        const opened = selectWorkflowInvocationCurrentOpened(history, invocation.id);
+        if (!opened || !readCurrentWorkflowInvocationProgress(invocation, opened)) throw new Error('Workflow Run history unavailable');
+        evidence.set(invocation.id, opened);
+    }
+    return { projection: projectRunFlowDefinition(definition), runStates: projectRunFlowStates(definition, invocations, evidence), evidence };
 }
 
 /**
@@ -354,13 +391,12 @@ export function useSessionManagedWorkflowRunFlowRead(
     const definitionValue = contentKey === null ? null
         : openedDefinition ?? cachedDetailDefinition ?? (definition?.key === contentKey ? definition.value : null);
     const projection = React.useMemo(
-        () => (definitionValue === null ? null : projectWorkflowFlow(definitionValue, undefined, undefined, { presentation: 'run' })),
+        () => (definitionValue === null ? null : projectRunFlowDefinition(definitionValue)),
         [definitionValue],
     );
     const flow = React.useMemo(() => {
         if (projection === null || definitionValue === null) return null;
-        const structure = projectWorkflowInvocationStructure({ definition: definitionValue, invocations });
-        return { projection, runStates: projectWorkflowFlowRunStates({ invocations, structure }) };
+        return { projection, runStates: projectRunFlowStates(definitionValue, invocations) };
     }, [definitionValue, invocations, projection]);
     return {
         flow, invocationsLoaded,

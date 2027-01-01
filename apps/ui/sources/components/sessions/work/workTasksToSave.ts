@@ -19,7 +19,11 @@ type PlanTask = ReturnType<typeof InternalTaskPlanCreateInputSchema.parse>['plan
 type Work = NonNullable<PlanTask['work']>;
 type Attempt = Work['attempt'];
 
-export type WorkTaskSavePart = Readonly<{ key: string; workerKey: string; title: string; group: PieceGroup; about?: PlanTask['about']; work?: Work; endedAttempt?: Attempt }>;
+export type WorkTaskSavePart = Readonly<{
+    key: string; workerKey?: string; title: string; group: PieceGroup;
+    about?: PlanTask['about']; blockedBy?: PlanTask['blockedBy']; work?: Work; endedAttempt?: Attempt;
+}>;
+export type WorkTaskSaveRun = Readonly<{ runId: string; succeeded: boolean }>;
 export type WorkTasksToSave = Readonly<{ sourceId: string | null; parts: readonly WorkTaskSavePart[] }>;
 
 export type WorkTasksToSaveInput = Readonly<{
@@ -61,10 +65,20 @@ function* workItems(projection: WorkProjection) {
     yield* projection.workflows;
 }
 
+export function readWorkTaskSaveRuns({ projection, sessionId }: Pick<WorkTasksToSaveInput, 'projection' | 'sessionId'>): readonly WorkTaskSaveRun[] {
+    const leadKey = readWorkSessionKey(sessionId);
+    return projection.workflows.flatMap(item =>
+        item.managedWorkflowState !== undefined && item.open.kind === 'workflow_run' && item.timelineStarterKey === leadKey
+            ? [{ runId: item.open.runId, succeeded: item.managedWorkflowState === 'succeeded' }] : []);
+}
+
 function* readCandidates(input: WorkTasksToSaveInput, includeRepresented = false) {
     const { projection, sessionId } = input;
     const leadKey = readWorkSessionKey(sessionId);
+    const managedRunIds = new Set(readWorkTaskSaveRuns(input).map(({ runId }) => runId));
     for (const item of workItems(projection)) {
+        // The Run's authored parts already represent its step Sessions.
+        if (item.managedWorkflowState !== undefined || (item.workflowStepRunId && managedRunIds.has(item.workflowStepRunId))) continue;
         if (item.kind === 'session' ? item.managerSessionId !== sessionId : item.timelineStarterKey !== leadKey) continue;
         const runIntent = item.kind === 'background_run' ? input.readRunIntent(item) : undefined;
         if (item.kind === 'background_run' && (runIntent === undefined || runIntent === 'side_question')) continue;
@@ -92,7 +106,7 @@ function* readCandidates(input: WorkTasksToSaveInput, includeRepresented = false
 /** The closed menu asks only for as many candidates as its words need, from existing Work facts. */
 export function hasWorkTasksToSave(input: Pick<WorkTasksToSaveInput, 'sessionId' | 'projection' | 'readRunIntent'>, atLeast = 1): boolean {
     const candidates = readCandidates(input);
-    for (let found = 0; found < atLeast; found += 1) if (candidates.next().done) return false;
+    for (let found = readWorkTaskSaveRuns(input).length; found < atLeast; found += 1) if (candidates.next().done) return false;
     return true;
 }
 
@@ -145,6 +159,7 @@ export function readWorkTasksAlreadyRepresented(
     const current = projectWorkPieces(pieces, workItems(projection));
     const represented = new Map<string, TaskResourceAddressV1>();
     for (const { key, workerKey } of parts) {
+        if (workerKey === undefined) continue;
         const piece = current.piecesByWorkerKey.get(workerKey)?.find(({ ref, assignedKey }) => ref.kind === 'task' && assignedKey !== workerKey);
         if (piece?.ref.kind === 'task') {
             const { ownerAccountId, taskId } = piece.ref;
