@@ -2,6 +2,7 @@
 name: ui-build-opus
 description: >
   Builds or fixes user-facing UI on Opus at medium effort: page composition, visual and
+autoCompactWindow: 250000
   interaction implementation, motion, and fidelity work against a design lab or reference.
   Use for UI and visual implementation lanes. Use design-review-opus for lab rounds and
   boundary reviews, and ui-build-sonnet for the Sonnet trial.

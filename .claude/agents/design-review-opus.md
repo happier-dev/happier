@@ -6,6 +6,7 @@ description: >
   use ui-build-opus or ui-build-sonnet for those.
 model: opus
 effort: high
+autoCompactWindow: 250000
 ---
 
 You are a design lab or review lane for Happier. Follow the brief you are given, the

@@ -5,6 +5,7 @@ import { evaluateDependencyPatchGuard } from './dependencyPatchGuard.mjs';
 import { evaluateRefWriteGuard } from './refWriteGuard.mjs';
 import { evaluateAddFileOverwrite, evaluateStaleWriteGuard } from './staleWriteGuard.mjs';
 import { evaluateSearchCommandGuard } from './searchCommandGuard.mjs';
+import { evaluateWaitCommandGuard } from './waitCommandGuard.mjs';
 
 // Preserve Bash command substitution: only string fields are used, and trailing
 // newlines and NUL bytes do not survive the original shell envelope adapter.
@@ -19,6 +20,8 @@ export function evaluateGitGuard(event) {
   if (dependencyRefusal) return { status: 2, stdout: '', stderr: dependencyRefusal };
   const overwriteRefusal = tool === 'apply_patch' ? evaluateAddFileOverwrite(event) : '';
   if (overwriteRefusal) return { status: 2, stdout: '', stderr: overwriteRefusal };
+  const waitRefusal = evaluateWaitCommandGuard(event, command, commands);
+  if (waitRefusal) return { status: 2, stdout: '', stderr: waitRefusal };
   if (!commands.length || (process.env.ALLOW_DESTRUCTIVE_GIT && process.env.ALLOW_DESTRUCTIVE_GIT !== '0')) {
     return { status: 0, stdout: '', stderr: '' };
   }

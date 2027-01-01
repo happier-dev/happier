@@ -1,6 +1,8 @@
 {
-  "autoCompactWindow": 400000,
+  "autoCompactWindow": 300000,
   "cleanupPeriodDays": 120,
+  "disableClaudeAiConnectors": true,
+  "skillListingBudgetFraction": 0.004,
   "enableAllProjectMcpServers": true,
   "env": {
     "CLAUDE_CODE_MAX_OUTPUT_TOKENS": "64000"
