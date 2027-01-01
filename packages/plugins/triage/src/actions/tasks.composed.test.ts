@@ -1,3 +1,12 @@
+// @vitest-environment jsdom
+import * as React from 'react';
+import { act } from 'react';
+import { defineUiSurface } from '@happier-dev/plugin-ui';
+import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
+import { createPluginUiTestkit, createSurfaceContextFixture, type PluginUiTestkit } from '@happier-dev/plugin-sdk/testing';
+import { TriageJobStory } from '../ui/detail/job/useJobStory.js';
+import { useTriageJob } from '../ui/detail/job/useTriageJob.js';
+import { useTriageTaskInventory } from '../ui/detail/job/useTriageTaskInventory.js';
 import { fixture as taskStoreFixture, graphFixture } from '../internalTasks/taskGraph.test-support.js';
 import { PluginError, type JsonValue, type PluginAccountApi, type PluginServices } from '@happier-dev/plugin-sdk';
 import { TASK_RETURNED_EVENT_REF_V1 } from '@happier-dev/plugin-sdk/events';
@@ -6,11 +15,12 @@ import type { StorageService } from '@happier-dev/plugin-sdk/storage';
 import { createPluginClientTestkit, createPluginTestkit, type PluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import {
     projectSavedJobTrackerCopy,
+    TRIAGE_TASKS_COPY_JOB_ACTION_REF_V1,
     TriageSourceDescriptorV1Schema,
     TriageTaskWriteResultV1Schema,
     type TriageTaskWriteResultV1,
 } from '@happier-dev/triage-protocol/v1';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { ReviewCommentV1Schema } from '@happier-dev/protocol/reviews/comments/v1';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { PLUGIN_MANIFEST, TRIAGE_PLUGIN, TRIAGE_SOURCES_CONTRIBUTION_POINT_REF_V1 } from '../manifest.js';
@@ -32,6 +42,8 @@ import { activate as activateTriageWorkClient, TRIAGE_ENTITY_DRAG_DROP_ARTIFACT_
 import { TriageCopyJobResultV1Schema } from './tasksProtocol.js';
 import { projectTriageCopyJobPreviewV1 } from '../ui/detail/copyJobPreview.js';
 import { settleTriageTaskDropResult } from '../ui/list/taskDropOutcome.js';
+
+(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const { fixture, configured, source, instanceId, base, initialTask, entryRef } = externalTaskSourceFixture;
 const secondInstanceId = 'ba9752ad-48f8-4a4c-9054-a9ff99a1fc12';
@@ -1397,8 +1409,7 @@ describe('Tasks through a separately authored source and registered aggregate Ac
                 let retry: Promise<unknown> | undefined;
                 const projection = projectSavedJobTrackerCopy({
                     destination: input.destination, job: 'The job', place: 'Forge', tasks, press: { kind: 'settled', result: copied },
-                    send: (confirmed, taskIds) => {
-                        expect(confirmed).toEqual([]);
+                    send: taskIds => {
                         expect(taskIds).toEqual([edited]);
                         retry = aggregate.invokeAction('tasks/copy-job-v1', { ...input, taskIds }, { surface: 'ui' });
                     },
@@ -1464,8 +1475,7 @@ describe('Tasks through a separately authored source and registered aggregate Ac
                 const view = projectSavedJobTrackerCopy({
                     destination, job: plan.title, place: 'Forge', tasks: [...untouched, await read(c)],
                     press: { kind: 'settled', result },
-                    send: (confirmed, taskIds) => {
-                        expect(confirmed).toEqual([]);
+                    send: taskIds => {
                         retry = push({ taskIds });
                     },
                 });
@@ -1576,6 +1586,109 @@ describe('Tasks through a separately authored source and registered aggregate Ac
         }
     });
 
+    it('keeps an unanswered copy on the mounted Job page and on a clean reopen', async () => {
+        const storage = await graphFixture({ rows: new Map() });
+        try {
+            const saved = await storage.execute('tasks.internal.create', { plan: {
+                source: { kind: 'plan_run', id: 'mounted-copy' }, sessionId: 'lead', title: 'The job', trackerCopy: true,
+                tasks: [{ id: 'part', title: 'Loses reply', blockedBy: [] }],
+            } });
+            if (saved.status !== 'plan_applied' || !('jobTaskId' in saved) || !saved.jobTaskId) throw new Error('Expected saved plan job');
+            const jobTaskId = saved.jobTaskId;
+            const entryRef = storage.ref(jobTaskId);
+            const destination = { source, sourceInstanceId: instanceId, kindId: 'issue' };
+            function Job() {
+                const read = useTriageJob({ entryRef, inventory: useTriageTaskInventory(jobTaskId), trackerDestination: destination });
+                return React.createElement(TriageJobStory, {
+                    entryRef, sourceInstanceId: 'internal', read, canEdit: false, onApplied: async () => {},
+                    children: job => job?.subTasks,
+                });
+            }
+            await withExternalTaskSource(async ({ aggregate, writes }) => {
+                const opened: string[] = [];
+                async function mount(mountNonce: string) {
+                    let ui!: PluginUiTestkit;
+                    await act(async () => { ui = await createPluginUiTestkit({
+                        identity: { instanceId: jobTaskId, mountNonce },
+                        authorPlugin: { id: 'happier.triage', version: '0.0.0' },
+                        surface: defineUiSurface(() => React.createElement(Job)),
+                        surfaceContext: createSurfaceContextFixture(),
+                        adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+                        handlers: {
+                            executeAction: async ({ action, input }) => {
+                                const id = typeof action === 'string' ? action : action.localId;
+                                return id === TRIAGE_TASKS_COPY_JOB_ACTION_REF_V1.localId
+                                    ? await aggregate.invokeAction(id, input, { surface: 'ui', agentCaller: false, authority: 'present_user' })
+                                    : await storage.invoke(id, input);
+                            },
+                            openExternalLink: ({ url }) => { opened.push(url); },
+                        },
+                    }); });
+                    return ui;
+                }
+                const notice = (kind: string) => document.querySelector<HTMLElement>(`[data-testid="triage-job-tracker-${kind}"]`);
+                const buttons = (kind: string) => Array.from(notice(kind)?.querySelectorAll<HTMLElement>('button, [role="button"]') ?? []);
+                const mounted = await mount('mounted-copy');
+                try {
+                    const send = await mounted.getByRole('button', { name: 'Try again' });
+                    await act(async () => { await mounted.press(send); });
+                    await vi.waitFor(() => expect(notice('unknown')?.textContent).toContain('Loses reply'));
+                    const repeat = buttons('unknown').find(button => button.textContent?.trim() === 'Send again');
+                    if (repeat) await act(async () => repeat.click());
+                    expect(writes.filter(write => JSON.stringify(write.input).includes('Loses reply'))).toHaveLength(1);
+                    const actions = buttons('unknown');
+                    expect(actions).toHaveLength(1);
+                    expect(actions[0]?.textContent).toContain('Open ');
+                    await act(async () => actions[0]?.click());
+                    expect(opened).toEqual([expect.stringMatching(/^https:/)]);
+                } finally {
+                    await act(async () => mounted.dispose());
+                }
+                const reopened = await mount('reopened-copy');
+                try {
+                    await vi.waitFor(() => expect(notice('unknown')?.textContent).toContain('Loses reply'));
+                    expect(buttons('unknown').every(button => button.textContent?.startsWith('Open '))).toBe(true);
+                    expect(writes.filter(write => JSON.stringify(write.input).includes('Loses reply'))).toHaveLength(1);
+                } finally {
+                    await act(async () => reopened.dispose());
+                }
+            }, {
+                hostTaskAction: storage.execute,
+                createOutcome: title => title === 'Loses reply' ? 'uncertain' : undefined,
+            });
+        } finally {
+            await storage.kit.dispose();
+        }
+    });
+
+    it.each([false, true])('retries the same exact UUID only after proved absence: %s', async verifiedAbsent => {
+        const storage = await taskStoreFixture(undefined, new Map([
+            ['todo.job-1', { value: { id: 'job-1', title: 'The job', group: true, done: false, createdAt: 1, updatedAt: 1 }, version: 1 }],
+        ]));
+        try {
+            let first = true;
+            await withExternalTaskSource(async ({ aggregate, readRequests, writes }) => {
+                const push = () => aggregate.invokeAction('tasks/copy-job-v1', {
+                    v: 1, destination: { source, sourceInstanceId: instanceId, kindId: 'issue' }, jobTaskId: 'job-1',
+                    items: [{ taskId: 'job-1', fields: { title: 'The job' } }],
+                }, { surface: 'ui', agentCaller: false, authority: 'present_user' });
+                await expect(push()).resolves.toMatchObject({ kind: 'copied', items: [{ outcome: { kind: 'unknown' } }] });
+                first = false;
+                const retry = await push();
+                expect(writes).toHaveLength(verifiedAbsent ? 2 : 1);
+                expect(writes[0]?.input).toMatchObject({ requestedId: expect.any(String) });
+                if (verifiedAbsent) expect(writes[1]?.input).toEqual(writes[0]?.input);
+                expect(readRequests).toEqual([Reflect.get(writes[0]!.input as object, 'requestedId')]);
+                expect(retry).toMatchObject({ kind: 'copied', items: [{ outcome: { kind: verifiedAbsent ? 'made' : 'unknown' } }] });
+            }, {
+                hostTaskAction: storage.execute, copyIssueByUuid: true, verifiedAbsent,
+                createOutcome: () => first ? 'uncertainAbsent' : undefined,
+            });
+        } finally {
+            await storage.kit.dispose();
+        }
+    });
+
     it.each([true, false])('reopens a partial tracker copy with exact recovery: %s', async (copyIssueByUuid) => {
         const tasks = [
             { id: 'job-1', title: 'The job', group: true },
@@ -1594,7 +1707,6 @@ describe('Tasks through a separately authored source and registered aggregate Ac
             items: tasks.map(task => ({ taskId: task.id, fields: { title: task.title } })),
         };
         let refuse = true;
-        let loseReply = true;
         try {
             await withExternalTaskSource(async ({ aggregate, writes, readRequests }) => {
                 const push = () => aggregate.invokeAction('tasks/copy-job-v1', input, { surface: 'ui' });
@@ -1633,52 +1745,25 @@ describe('Tasks through a separately authored source and registered aggregate Ac
                 expect(writes.slice(5).map(write => write.input)).toEqual(Array.from({ length: 2 },
                     () => expect.objectContaining({ fields: { title: 'Will refuse' } })));
                 if (!copyIssueByUuid) {
-                    if (!('todo' in stored) || stored.todo.version === undefined) throw new Error('Expected the saved attempt version');
-                    const confirmed = { ...input, confirmMissingTasks: [{ taskId: 'part-2', expectedVersion: stored.todo.version }] };
-                    expect(await aggregate.invokeAction('tasks/copy-job-v1', confirmed, {
+                    const retry = TriageCopyJobResultV1Schema.parse(await aggregate.invokeAction('tasks/copy-job-v1', input, {
                         surface: 'agent', agentCaller: true, authority: 'account_automation',
-                    })).toMatchObject({ kind: 'refused', reason: 'invalidCaller' });
-                    expect(writes).toHaveLength(7);
-                    const person = { surface: 'ui', agentCaller: false, authority: 'present_user' } as const;
-                    const retry = TriageCopyJobResultV1Schema.parse(await aggregate.invokeAction('tasks/copy-job-v1', confirmed, person));
+                    }));
                     const text = (_key: string, fallback: string) => fallback;
                     const previewOptions = { input, result: retry, placeLabel: 'Engineering', homeReadsPrivateCopy: false } as const;
                     const placeUrl = 'https://tracker.example/engineering';
-                    const preview = projectTriageCopyJobPreviewV1({ ...previewOptions, placeUrl }, text);
-                    expect(preview.unknownParts).toEqual([
-                        { taskId: 'part-2', expectedVersion: expect.any(Number), placeLabel: 'Engineering', placeUrl },
+                    expect(projectTriageCopyJobPreviewV1({ ...previewOptions, placeUrl }, text).unknownParts).toEqual([
+                        { taskId: 'part-2', placeLabel: 'Engineering', placeUrl },
                     ]);
                     expect(projectTriageCopyJobPreviewV1(previewOptions, text).unknownParts[0]).not.toHaveProperty('placeUrl');
-
-                    await expect(aggregate.invokeAction('tasks/copy-job-v1', confirmed, person))
-                        .resolves.toMatchObject({ kind: 'copied', items: expect.arrayContaining([
-                            expect.objectContaining({ taskId: 'part-2', outcome: expect.objectContaining({ kind: 'unknown' }) }),
-                        ]) });
-                    expect(writes).toHaveLength(8);
-                    const expectedVersion = preview.unknownParts[0]?.expectedVersion;
-                    if (expectedVersion === undefined) throw new Error('Expected the version of the latest Unknown part');
-                    const confirmedAgain = { ...input, confirmMissingTasks: [{ taskId: 'part-2', expectedVersion }] };
-                    loseReply = false;
-                    const copies = await Promise.all([
-                        aggregate.invokeAction('tasks/copy-job-v1', confirmedAgain, person),
-                        aggregate.invokeAction('tasks/copy-job-v1', confirmedAgain, person),
-                    ]);
-                    const made = await aggregate.invokeAction('tasks/copy-job-v1', confirmedAgain, person);
-                    expect(copies).toEqual(expect.arrayContaining([expect.objectContaining({
-                        kind: 'copied', items: expect.arrayContaining([expect.objectContaining({ taskId: 'part-2', outcome: expect.objectContaining({ kind: 'made' }) })]),
-                    })]));
-                    expect(made).toMatchObject({ kind: 'copied', items: expect.arrayContaining([
-                        expect.objectContaining({ taskId: 'part-2', outcome: expect.objectContaining({ kind: 'made' }) }),
-                    ]) });
-                    expect(writes).toHaveLength(9);
+                    expect(writes).toHaveLength(7);
                 }
                 expect(await storage.execute('tasks.internal.read', { taskId: 'part-2' })).toMatchObject({
                     status: 'applied', todo: copyIssueByUuid
-                        ? { about: expect.objectContaining({ entryId: recoverId }) } : { title: 'Loses reply', about: expect.objectContaining({ source }) },
+                        ? { about: expect.objectContaining({ entryId: recoverId }) } : { title: 'Loses reply' },
                 });
             }, {
                 hostTaskAction: storage.execute, copyIssueByUuid,
-                createOutcome: title => title === 'Loses reply' && loseReply ? 'uncertain' : title === 'Will refuse' && refuse ? 'refused' : undefined,
+                createOutcome: title => title === 'Loses reply' ? 'uncertain' : title === 'Will refuse' && refuse ? 'refused' : undefined,
             });
         } finally {
             await storage.kit.dispose();

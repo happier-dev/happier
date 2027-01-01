@@ -42,7 +42,7 @@ export function useSavedPlanJob({ sessionId, account, jobTaskId, trackerDestinat
                 ...ref, qualifiedId: { ...ref.qualifiedId, id: task.sourceItemId },
             }))?.source;
             return {
-                taskId: task.address.taskId, title: item.title, version: task.version,
+                taskId: task.address.taskId, title: item.title,
                 about: task.sourceItemId === undefined ? undefined : readTriageEntryRouteSegmentV1(task.sourceItemId) ?? undefined,
                 designation: source?.designation, url: source?.url, trackerCopyAttempt: task.trackerCopyAttempt, creationIntent: task.creationIntent,
                 trackerLabel: source?.tracker, savedPlanJobTaskId: task.savedPlanJobTaskId,
@@ -68,7 +68,7 @@ export function useSavedPlanJob({ sessionId, account, jobTaskId, trackerDestinat
             destination: trackerSource, job: job.item.title,
             place: trackerPlace ?? facts.find(task => task.trackerLabel !== undefined)?.trackerLabel ?? '',
             tasks: facts, press: currentPress?.state,
-            ...(retryDestination ? { send: (confirmed, taskIds) => send(account, jobTaskId, retryDestination, { confirmed, taskIds }) } : {}),
+            ...(retryDestination ? { send: taskIds => send(account, jobTaskId, retryDestination, { taskIds }) } : {}),
         }) : undefined;
         const projectRow = ({ taskId, title, workState, statusLine, href }: typeof jobFacts) => ({
             taskId, title, workState, statusLine, href, issue: tracker?.issues.get(taskId),

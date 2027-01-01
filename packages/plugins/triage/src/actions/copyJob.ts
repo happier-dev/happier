@@ -41,7 +41,6 @@ async function copyItem(
     item: ReviewedItem,
     destination: TriageCopyJobInputV1['destination'],
     task: Task,
-    confirmedVersion: Task['version'],
     automatic: AutomaticTask | undefined,
     readPlace: (attempt: CopyAttempt) => Promise<string | undefined>,
     context: TriageDataActionContext,
@@ -59,7 +58,7 @@ async function copyItem(
 
     let version = task.version;
     const unknown = (failure?: Extract<CopyItem['outcome'], { kind: 'unknown' }>['failure']): CopyItem => ({
-        taskId, outcome: { kind: 'unknown', expectedVersion: version, ...(failure === undefined ? {} : { failure }) },
+        taskId, outcome: { kind: 'unknown', ...(failure === undefined ? {} : { failure }) },
     });
     async function alreadyCopying(attempt: CopyAttempt): Promise<CopyItem> {
         const place = await readPlace(attempt);
@@ -129,19 +128,23 @@ async function copyItem(
         const outcome = await automaticOutcome(task);
         if (outcome) return outcome;
     }
-    if (pending && !sameDestination) return alreadyCopying(pending);
-    if (pending?.recoveryScope !== undefined) {
+    if (pending) {
+        if (!sameDestination) return alreadyCopying(pending);
+        if (pending.recoveryScope === undefined) return unknown();
         const entryRef = { source: pending.source, kindId: pending.kindId, collisionScope: pending.recoveryScope, entryId: pending.id };
         try {
             const observed = await reobserve({ v: 1, sourceInstanceId: pending.sourceInstanceId, entryRef }, context);
-            if (observed.kind === 'observed' && observed.observation.outcome.kind === 'present') {
-                return await bind(pending.id, entryRef, observed.observation.outcome.snapshot.designation, observed.observation.outcome.locator.webUrl);
+            if (observed.kind !== 'observed') return unknown();
+            const outcome = observed.observation.outcome;
+            if (outcome.kind === 'present') {
+                return await bind(pending.id, entryRef, outcome.snapshot.designation, outcome.locator.webUrl);
             }
+            if (outcome.kind !== 'absent') return unknown();
         } catch {
             throwIfAborted(context.signal);
+            return unknown();
         }
     }
-    if (pending && confirmedVersion !== version) return unknown();
 
     let started: string | undefined;
     let interrupted: CopyItem | undefined;
@@ -150,9 +153,8 @@ async function copyItem(
             role: 'create',
             input: { v: 1, ...destination, fields: item.fields },
             prepareCopy: async (recoveryScope) => {
-                const id = sameDestination && earlier.recoveryScope === recoveryScope
-                    && (pending === undefined || recoveryScope !== undefined)
-                    ? earlier.id : mintTriageOpaqueIdV1();
+                if (pending && pending.recoveryScope !== recoveryScope) return { refusal: 'task_tracker_copy_pending' };
+                const id = sameDestination && earlier.recoveryScope === recoveryScope ? earlier.id : mintTriageOpaqueIdV1();
                 const begin: EditCopy = {
                     kind: 'begin',
                     attempt: {
@@ -214,18 +216,13 @@ export const copyTriageJobToTrackerV1: TriageDataActionHandler<TriageCopyJobInpu
     if (!isTriageHostActionCaller(context) || sameTriageSourceIdentity(input.destination.source, INTERNAL_TASK_SOURCE_V1)) {
         return { kind: 'refused', reason: 'invalidCaller' };
     }
-    const confirmed = 'confirmMissingTasks' in input ? input.confirmMissingTasks : undefined;
     const automatic = 'automaticTasks' in input ? input.automaticTasks : undefined;
     const targets = 'taskIds' in input ? input.taskIds : undefined;
-    if ((automatic && (confirmed || targets || input.items)) || (targets && input.items)) {
+    if ((automatic && (targets || input.items)) || (targets && input.items)) {
         return { kind: 'refused', reason: 'task_job_changed' };
     }
     const automaticTasks = automatic && new Map(automatic.map(task => [task.taskId, task]));
     const targetIds = targets && new Set(targets);
-    const confirmedVersions = new Map(confirmed?.map(({ taskId, expectedVersion }) => [taskId, expectedVersion]));
-    if (confirmedVersions.size > 0 && (context.agentCaller !== false || context.authority !== 'present_user')) {
-        return { kind: 'refused', reason: 'invalidCaller' };
-    }
     const options = { signal: context.signal };
     let jobTaskId: string;
     let reviewed = input.items;
@@ -278,11 +275,8 @@ export const copyTriageJobToTrackerV1: TriageDataActionHandler<TriageCopyJobInpu
         } }]))
         : new Map(reviewed.map(item => [item.taskId, item]));
     if ((reviewed !== undefined && (items.size !== reviewed.length || items.size !== tasks.size || [...tasks.keys()].some(id => !items.has(id))))
-        || (confirmed !== undefined && confirmedVersions.size !== confirmed.length)
         || (automatic && automaticTasks?.size !== automatic.length)
-        || (targets && (targetIds?.size !== targets.length || targets.some(id => !tasks.has(id))))
-        || (targetIds && [...confirmedVersions.keys()].some(id => !targetIds.has(id)))
-        || [...confirmedVersions.keys()].some(id => !tasks.has(id))) {
+        || (targets && (targetIds?.size !== targets.length || targets.some(id => !tasks.has(id))))) {
         return { kind: 'refused', reason: 'task_job_changed' };
     }
     const places = new Map<string, Promise<string | undefined>>();
@@ -308,7 +302,7 @@ export const copyTriageJobToTrackerV1: TriageDataActionHandler<TriageCopyJobInpu
         }
         if (automaticTasks && task.about !== undefined) continue;
         throwIfAborted(context.signal);
-        outcomes.push(await copyItem(item, input.destination, task, confirmedVersions.get(id), automaticTasks?.get(id), readPlace, context));
+        outcomes.push(await copyItem(item, input.destination, task, automaticTasks?.get(id), readPlace, context));
     }
     return { kind: 'copied', jobTaskId, items: outcomes };
 };

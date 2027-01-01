@@ -60,13 +60,11 @@ export function useTriageJobTracker(
         ? destination : undefined;
     return projectSavedJobTrackerCopy({
         destination: source, place: readTriageSourceDescriptorV1(surface, source.source, text)?.displayName ?? '', job: job.root.title, tasks, press,
-        ...(retry && job.complete ? { send: (confirmed, taskIds) => {
+        ...(retry && job.complete ? { send: taskIds => {
             if (execution.status === 'pending') return;
             setPressed({ accountId, serverId, jobTaskId, destination: retry, targets: taskIds,
                 previous: press?.kind === 'settled' ? press.result : press?.previous });
-            void execute({ v: 1, jobTaskId, destination: retry, taskIds,
-                ...(confirmed.length ? { confirmMissingTasks: confirmed } : {}),
-            });
+            void execute({ v: 1, jobTaskId, destination: retry, taskIds });
         } } : {}),
     });
 }

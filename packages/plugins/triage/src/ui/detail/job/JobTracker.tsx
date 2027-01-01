@@ -42,7 +42,7 @@ function Notice({ tracker: { copy }, news, words }: Readonly<{ tracker: TriageJo
             {url === undefined ? null : <Button size="small" variant="plain" title={text('plugins.triage.tasks.job.tracker.open', 'Open {place}', { place })}
               onPress={() => { void host.openExternalLink(url); }} />}
             {sends.onSend === undefined ? null : <Button size="small" variant="secondary" disabled={sending} onPress={sends.onSend}
-              title={news.kind === 'unknown' ? text('plugins.triage.tasks.job.tracker.send', 'Send again') : text('plugins.triage.tasks.job.tryAgain', 'Try again')} />}
+              title={text('plugins.triage.tasks.job.tryAgain', 'Try again')} />}
           </Row>
         )}
       </Row>
@@ -79,7 +79,7 @@ function noticeWords(place: string, { made, total }: Readonly<{ made: number; to
   if (news.kind === 'unknown') return {
     ...names, title: news.sending === true ? making : one ? text('plugins.triage.tasks.job.tracker.unsure', '“{title}” may already have an issue', { title })
       : text('plugins.triage.tasks.job.tracker.unsureParts', '{count} issues may already be there', many),
-    detail: text('plugins.triage.tasks.job.tracker.unsureDetail', '{place} didn’t answer. Look there first, and send it again only if it’s missing.', { place }),
+    detail: text('plugins.triage.tasks.job.tracker.unsureDetail', '{place} didn’t answer. Look there for the issue.', { place }),
   };
   const missing = news.sending === true ? making : one ? text('plugins.triage.tasks.job.tracker.missing', '“{title}” has no issue yet', { title })
     : text('plugins.triage.tasks.job.tracker.madeOf', '{made} of {total} issues in {place}.', { made, total, place });

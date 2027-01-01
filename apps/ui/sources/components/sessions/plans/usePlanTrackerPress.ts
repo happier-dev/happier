@@ -7,9 +7,8 @@ import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/
 import { readMachineTargetForSession } from '@/sync/ops/sessionMachineTarget';
 
 type Press = Readonly<{ account: ServerAccountScopeLifetime; jobTaskId: string; destination: TriageTaskCreationDestinationV1; state: SavedJobTrackerPress }>;
-type Confirmations = readonly { taskId: string; expectedVersion: number }[];
 type AutomaticTasks = NonNullable<Extract<TriageCopyJobInputV1, { jobTaskId: string }>['automaticTasks']>;
-type Send = Readonly<{ automatic: readonly AutomaticTasks[number][] }> | Readonly<{ confirmed: Confirmations; taskIds: readonly string[] }>;
+type Send = Readonly<{ automatic: readonly AutomaticTasks[number][] }> | Readonly<{ taskIds: readonly string[] }>;
 
 export function readPlanTrackerPress(press: Press | null, account: ServerAccountScopeLifetime | null, jobTaskId: string): Press | undefined {
     return press?.jobTaskId === jobTaskId && press.account.isCurrent()
@@ -44,7 +43,7 @@ export function usePlanTrackerPress(execute: ReturnType<typeof useMountedActionE
             action: TRIAGE_TASKS_COPY_JOB_ACTION_REF_V1,
             input: { v: 1, jobTaskId, destination, ...('automatic' in selection
                 ? { automaticTasks: selection.automatic }
-                : { taskIds: selection.taskIds, ...(selection.confirmed.length ? { confirmMissingTasks: selection.confirmed } : {}) }) },
+                : { taskIds: selection.taskIds }) },
         }, { retainEffectResult: true, ...(machineId ? { executionRunTargetMachineId: machineId } : {}), onApprovalPending: () => publish({ kind: 'waiting', ...progress }) }).then(result => {
             if (!result.ok) {
                 if (result.effectAttempted === false) settle({ kind: 'refused', reason: result.errorCode ?? 'task_tracker_copy_unavailable' });

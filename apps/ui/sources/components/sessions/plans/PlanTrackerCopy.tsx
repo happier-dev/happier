@@ -93,7 +93,7 @@ export function PlanTrackerNotice({ copy, news, testID }: Readonly<{ copy: PlanT
                 {news.kind === 'unknown' && news.onOpenPlace ? <RoundButton testID={`${testID}-open`} size="small" display="ghost"
                     title={t('session.planOutput.trackerOpen', { place: copy.place })} onPress={news.onOpenPlace} /> : null}
                 {sends.onSend ? <RoundButton testID={`${testID}-send`} size="small" display="secondary" disabled={sending}
-                    title={t(news.kind === 'unknown' ? 'session.pendingMessages.actions.sendAgain' : 'plugins.triage.tasks.job.tryAgain')} onPress={sends.onSend} /> : null}
+                    title={t('plugins.triage.tasks.job.tryAgain')} onPress={sends.onSend} /> : null}
             </View>}
         </View>
     );

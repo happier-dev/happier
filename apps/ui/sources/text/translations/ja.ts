@@ -11600,7 +11600,7 @@ localTailscale: {
       trackerRefused: ({ place, reason }: { place: string; reason: 'computer' | 'authentication' | 'permission' | 'rateLimit' | null }) => reason === 'computer' ? `コンピューターが接続されていないため、${place}には送信されていません。` : reason === null ? `${place}に拒否されました。` : `${place}に拒否されました：${{ authentication: 'もう一度サインインしてください', permission: 'このアカウントでは課題を作成できません', rateLimit: '一度に送る数が多すぎます' }[reason]}。`,
       trackerOthers: ({ count }: { count: number }) => `残りの${count}件はあります。`,
       trackerUnsure: ({ title, count }: { title: string | null; count: number }) => title !== null ? `「${title}」の課題はすでにあるかもしれません` : `${count}件の課題がすでにあるかもしれません`,
-      trackerUnsureDetail: ({ place }: { place: string }) => `${place}から応答がありませんでした。先に${place}を確認し、見つからない場合だけもう一度送信してください。`,
+      trackerUnsureDetail: ({ place }: { place: string }) => `${place}から応答がありませんでした。そこで課題を確認してください。`,
       trackerOpen: ({ place }: { place: string }) => `${place}を開く`,
       trackerWaiting: 'あなたの承認を待っています',
       trackerWaitingDetail: ({ place }: { place: string }) => `承認するまで${place}に課題は作成されません。`,

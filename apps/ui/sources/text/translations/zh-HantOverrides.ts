@@ -9939,7 +9939,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             trackerRefused: ({ place, reason }: { place: string; reason: 'computer' | 'authentication' | 'permission' | 'rateLimit' | null }) => reason === 'computer' ? `未向 ${place} 傳送請求：你的電腦未連線。` : reason === null ? `${place} 拒絕了。` : `${place} 拒絕了：${{ authentication: '請重新登入', permission: '你的帳戶不能在那裡建立議題', rateLimit: '一次太多' }[reason]}。`,
             trackerOthers: ({ count }: { count: number }) => `其餘 ${count} 個已經在那裡。`,
             trackerUnsure: ({ title, count }: { title: string | null; count: number }) => title !== null ? `「${title}」可能已經有議題` : `${count} 個議題可能已經存在`,
-            trackerUnsureDetail: ({ place }: { place: string }) => `${place} 沒有回應。請先到那裡查看，確定沒有時再重新傳送。`,
+            trackerUnsureDetail: ({ place }: { place: string }) => `${place} 沒有回應。請到那裡查看該議題。`,
             trackerOpen: ({ place }: { place: string }) => `開啟 ${place}`,
             trackerWaiting: '等待你同意',
             trackerWaitingDetail: ({ place }: { place: string }) => `在此之前不會在 ${place} 中建立議題。`,

@@ -1,15 +1,19 @@
 import * as React from 'react';
+import { buildWorkBoardItemKeyV1, type BoardItemRefV1 } from '@happier-dev/protocol/boards/workBoardV1';
+import type { PluginWorkItemV1 } from '@happier-dev/protocol/plugins/contributions/workItems';
+import { TodoItemV1StoredSchema } from '@happier-dev/protocol/todos/todoSessionLinkV1';
 import { AgentStateSchema } from '@happier-dev/session-core/state';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { executeInternalTaskAction } from '@happier-dev/protocol/todos/todoActionOperationsV1';
 import type { PluginAccountApi, PluginServices } from '@happier-dev/plugin-sdk';
 import { createPluginTestkit, type PluginTestkit } from '@happier-dev/plugin-sdk/testing';
-import { TRIAGE_TASKS_COPY_JOB_ACTION_REF_V1 as copyAction, TriageSourceDescriptorV1Schema } from '@happier-dev/triage-protocol/v1';
+import { buildTriageEntryRouteSegmentV1, TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, TRIAGE_TASKS_COPY_JOB_ACTION_REF_V1 as copyAction, TriageSourceDescriptorV1Schema } from '@happier-dev/triage-protocol/v1';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 
 import { createTestSessionTranscriptSource, renderWithSessionTranscriptSource, standardCleanup } from '@/dev/testkit';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { installSessionActionRpcBoundary } from '@/dev/testkit/harness/sessionActionRpcBoundary';
+import { PresentedSessionTaskItemsContext, type PresentedSessionTaskItems } from '@/components/sessions/work/sessionWorkTaskItems';
 import { readCurrentAppShellPluginUiProjection } from '@/components/appShell/plugins/committedPluginUiProjection';
 import { t } from '@/text';
 
@@ -43,8 +47,11 @@ afterEach(async () => { replies.clear(); await standardCleanup(); });
 type TaskActionInput = Parameters<typeof executeInternalTaskAction>[0];
 
 /** The Triage plugin with its real copy Action, its Tasks on the given Home, and one stand-in tracker connected to it. */
-async function connectTracker(taskAction: (actionId: string, input: unknown) => Promise<unknown>) {
-    const tracker = createExternalTaskSource({ createOutcome: () => undefined });
+async function connectTracker(
+    taskAction: (actionId: string, input: unknown) => Promise<unknown>,
+    createOutcome: NonNullable<Parameters<typeof createExternalTaskSource>[0]>['createOutcome'] = () => undefined,
+) {
+    const tracker = createExternalTaskSource({ createOutcome });
     const contributor = await createPluginTestkit({ manifest: tracker.definition.manifest, module: tracker.definition });
     const { collections, control } = createTestkitCorpusCollections();
     const { source } = externalTaskSourceFixture;
@@ -82,14 +89,18 @@ async function connectTracker(taskAction: (actionId: string, input: unknown) => 
     return { triage, writes: tracker.writes };
 }
 
-it('makes one issue for the job and one for its part when Start is pressed on the card', async () => {
+it.each([
+    { press: 'start', loseReply: false, scenario: 'Start and retry chat delivery' },
+    { press: 'save', loseReply: true, scenario: 'Save Tasks and lose a tracker reply' },
+])('makes one issue per saved part on the mounted card during $scenario', async ({ press, loseReply }) => {
     const { source, instanceId } = externalTaskSourceFixture;
     const copyErrors: unknown[] = [];
     let created = 0;
+    let trackerCreates = 0;
     const { triage, writes } = await connectTracker(async (actionId, input) => executeInternalTaskAction({
         actionId: actionId as TaskActionInput['actionId'], input, scope: { serverId, accountId: 'owner' },
         port: home.taskStore, requireCurrent() {}, createId: () => `created-${created++}`,
-    }));
+    }), () => ++trackerCreates >= 2 && loseReply ? 'uncertain' : undefined);
     const answers: unknown[] = [];
     replies.set(SESSION_RPC_METHODS.SESSION_PLAN_OFFER_RESPOND_V1, params => {
         if ((params as { decision: string }).decision === 'start') expect(writes).toEqual([]);
@@ -100,7 +111,7 @@ it('makes one issue for the job and one for its part when Start is pressed on th
     const serverId = home.offer.serverId!;
     await installShippedTriage(async input => {
         try {
-            return await triage.invokeAction(copyAction.localId, input as Parameters<PluginTestkit['invokeAction']>[1], { surface: 'ui' });
+            return await triage.invokeAction(copyAction.localId, input as Parameters<PluginTestkit['invokeAction']>[1], { surface: 'ui', agentCaller: false, authority: 'present_user' });
         } catch (error) {
             copyErrors.push(error);
             throw error;
@@ -120,26 +131,74 @@ it('makes one issue for the job and one for its part when Start is pressed on th
         serverId, sessionId: 'lead', agentState, navigate: vi.fn(), interaction: deriveTranscriptInteractionFromSession(session),
         actions: { respondToPermission: async () => {}, answerUserAction: async () => {}, abort: async () => {}, submitMessage: async () => {} },
     });
-    const screen = await renderWithSessionTranscriptSource(<ModalProvider>
-        <SessionPlanOfferMessageCard offer={{ ...offer, plan }} sessionId="lead" serverId={serverId} canSendMessages />
-    </ModalProvider>, { ...transcript, kind: 'app' });
+    const card = (work: PresentedSessionTaskItems | null) => <ModalProvider>
+        <PresentedSessionTaskItemsContext.Provider value={work}>
+            <SessionPlanOfferMessageCard offer={{ ...offer, plan }} sessionId="lead" serverId={serverId} canSendMessages />
+        </PresentedSessionTaskItemsContext.Provider>
+    </ModalProvider>;
+    const screen = await renderWithSessionTranscriptSource(card(null), { ...transcript, kind: 'app' });
     await vi.waitFor(() => expect(screen.findByTestId('plan-card-tracker')).toBeTruthy());
     expect(writes).toEqual([]);
 
-    await screen.pressByTestIdAsync('plan-card-start');
+    await screen.pressByTestIdAsync(`plan-card-${press}`);
 
     await vi.waitFor(async () => {
         expect(copyErrors).toEqual([]);
         const saved = (await home.taskStore.list()).filter(({ key }) => key !== 'todo.index');
         expect(saved).toHaveLength(2);
-        for (const { value } of saved) expect(value).toMatchObject({ about: { source, kindId: 'issue' } });
-        expect(new Set(saved.map(({ value }) => JSON.stringify(value.about))).size).toBe(2);
+        if (loseReply) {
+            expect(saved.map(({ value }) => value)).toEqual(expect.arrayContaining([
+                expect.objectContaining({ about: expect.objectContaining({ source, kindId: 'issue' }) }),
+                expect.objectContaining({ title: 'Build the shop page', trackerCopyAttempt: expect.objectContaining({ source, kindId: 'issue' }) }),
+            ]));
+        } else {
+            for (const { value } of saved) expect(value).toMatchObject({ about: { source, kindId: 'issue' } });
+            expect(new Set(saved.map(({ value }) => JSON.stringify(value.about))).size).toBe(2);
+        }
     });
     // The stand-in tracker got exactly one Create for the job and one for its part.
     expect(writes.map(({ role }) => role)).toEqual(['create', 'create']);
     expect(writes.map(({ input }) => input)).toEqual(expect.arrayContaining([
         expect.objectContaining({ fields: expect.objectContaining({ title: 'Build the shop page' }) }),
     ]));
+    if (loseReply) {
+        // Publish the Work read from the Home's actual saved rows while keeping this card mounted.
+        const scope = { accountId: 'owner', serverId };
+        const items = new Map<string, PluginWorkItemV1>();
+        const refs: BoardItemRefV1[] = [];
+        const ref = (id: string): BoardItemRefV1 => ({ kind: 'task', pluginId: TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, qualifiedId: { id, serverId } });
+        for (const { key, value, version } of await home.taskStore.list()) {
+            if (key === 'todo.index') continue;
+            const task = TodoItemV1StoredSchema.parse(value);
+            const taskRef = ref(task.id);
+            refs.push(taskRef);
+            const sourceItemId = task.about && buildTriageEntryRouteSegmentV1(task.about);
+            const { initialTask } = externalTaskSourceFixture;
+            if (sourceItemId !== undefined) items.set(buildWorkBoardItemKeyV1(ref(sourceItemId)), {
+                title: initialTask.snapshot.title, category: null, linkedSessions: [],
+                source: { tracker: 'Example source', url: initialTask.locator.webUrl },
+            });
+            items.set(buildWorkBoardItemKeyV1(taskRef), {
+                title: task.title, category: null, linkedSessions: [],
+                task: { address: { ownerAccountId: scope.accountId, taskId: task.id }, version,
+                    group: task.group, parent: task.parentId ? { itemId: task.parentId, title: 'Build the shop page' } : undefined,
+                    sourceItemId, trackerCopyAttempt: task.trackerCopyAttempt, creationIntent: task.creationIntent },
+            });
+        }
+        await screen.update(card({ scope, sessionId: 'lead', links: [], items: { refs, linkedRefs: refs, items, complete: true, settled: true } }));
+        const notice = 'plan-card-tracker-unknown';
+        await vi.waitFor(() => expect(screen.findByTestId(notice)).toBeTruthy());
+        const send = screen.findByTestId(`${notice}-send`);
+        if (send) {
+            await screen.pressByTestIdAsync(`${notice}-send`);
+            await vi.waitFor(() => expect(writes.length).toBeGreaterThan(2));
+        }
+        expect(writes).toHaveLength(2);
+        expect(send === null).toBe(true);
+        expect(screen.findByTestId(notice)).toBeTruthy();
+        expect(screen.findByTestId(`${notice}-open`)).toBeTruthy();
+        return;
+    }
     expect(answers).toEqual([
         { offerId: 'shop-offer', decision: 'check_start', responseId: expect.any(String) },
         { ...answers[0] as object, decision: 'start' },

@@ -11839,7 +11839,7 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
       trackerRefused: ({ place, reason }: { place: string; reason: 'computer' | 'authentication' | 'permission' | 'rateLimit' | null }) => reason === 'computer' ? `Запрос в ${place} не отправлен: компьютер не подключён.` : reason === null ? `Отказ от ${place}.` : `Отказ от ${place}: ${{ authentication: 'войдите там снова', permission: 'вашей учётной записи нельзя создавать там задачи', rateLimit: 'слишком много сразу' }[reason]}.`,
       trackerOthers: ({ count }: { count: number }) => count === 1 ? 'Другая уже там.' : `Остальные уже там (${count}).`,
       trackerUnsure: ({ title, count }: { title: string | null; count: number }) => title !== null ? `Для «${title}», возможно, уже есть задача` : `Задачи, которые, возможно, уже есть: ${count}`,
-      trackerUnsureDetail: ({ place }: { place: string }) => `${place} не отвечает. Сначала проверьте там и отправьте ещё раз, только если задачи нет.`,
+      trackerUnsureDetail: ({ place }: { place: string }) => `${place} не ответил. Поищите задачу там.`,
       trackerOpen: ({ place }: { place: string }) => `Открыть ${place}`,
       trackerWaiting: 'Ждёт вашего согласия',
       trackerWaitingDetail: ({ place }: { place: string }) => `До этого в ${place} ничего не создаётся.`,

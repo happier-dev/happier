@@ -6,7 +6,6 @@ import {
 import { TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1 } from './constants.js';
 import { TriageSourceFailureV1Schema } from './diagnostics.js';
 import { TriageTaskCreateFieldsV1Schema } from './tasks.js';
-import { TriageTaskVersionV1Schema } from './listSourceSchemas.js';
 
 export const TRIAGE_TASKS_COPY_JOB_ACTION_REF_V1 = {
     pluginId: TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, localId: TRIAGE_TASKS_COPY_JOB_ACTION_LOCAL_ID_V1,
@@ -14,9 +13,6 @@ export const TRIAGE_TASKS_COPY_JOB_ACTION_REF_V1 = {
 
 const taskIdentifier = defineProtocolString({ minLength: 1 });
 const copyDestination = defineProtocolObject(TriageTaskCreationDestinationV1Fields, { policy: 'closed' });
-const copyTaskVersion = defineProtocolObject({
-    taskId: taskIdentifier, expectedVersion: TriageTaskVersionV1Schema,
-}, { policy: 'closed' });
 const copyTaskText = defineProtocolObject({
     taskId: taskIdentifier, title: defineProtocolString(), notes: defineProtocolString().optional(),
 }, { policy: 'closed' });
@@ -28,7 +24,6 @@ export const TriageCopyJobInputV1Schema = defineProtocolUnion([
     defineProtocolObject({
         v: defineProtocolLiteral(1),
         jobTaskId: taskIdentifier,
-        confirmMissingTasks: defineProtocolArray(copyTaskVersion, { minItems: 1 }).optional(),
         taskIds: defineProtocolArray(taskIdentifier, { minItems: 1 }).optional(),
         automaticTasks: defineProtocolArray(copyTaskText, { minItems: 1 }).optional(),
         destination: copyDestination,
@@ -48,8 +43,7 @@ const copyPartOutcomeV1 = defineProtocolObject({
         defineProtocolObject({ kind: defineProtocolLiteral('made'), entryRef: TriageEntryRefV1Schema, number: defineProtocolString().optional(), url: defineProtocolString().optional() }, { policy: 'closed' }),
         defineProtocolObject({ kind: defineProtocolLiteral('refused'), reason: taskIdentifier, failure: TriageSourceFailureV1Schema.optional() }, { policy: 'closed' }),
         defineProtocolObject({ kind: defineProtocolLiteral('alreadyCopying'), place: taskIdentifier.optional() }, { policy: 'closed' }),
-        defineProtocolObject({ kind: defineProtocolLiteral('unknown'), expectedVersion: TriageTaskVersionV1Schema.optional(),
-            failure: TriageSourceFailureV1Schema.optional() }, { policy: 'closed' }),
+        defineProtocolObject({ kind: defineProtocolLiteral('unknown'), failure: TriageSourceFailureV1Schema.optional() }, { policy: 'closed' }),
     ]),
 }, { policy: 'closed' });
 export const TriageCopyJobResultV1Schema = defineProtocolUnion([
@@ -86,10 +80,9 @@ export type SavedJobTrackerDestination = ReturnType<typeof copyDestination.parse
 export type SavedJobTrackerTask = Readonly<{
     taskId: string;
     title: string;
-    version?: number;
     about?: TriageEntryRefV1;
     creationIntent?: 'ordinary' | 'adopted' | 'tracker_copy';
-    trackerCopyAttempt?: Omit<SavedJobTrackerDestination, 'placeId' | 'initialStatusId'> & Readonly<{ refused?: true }>;
+    trackerCopyAttempt?: Omit<SavedJobTrackerDestination, 'placeId' | 'initialStatusId'> & Readonly<{ refused?: true; recoveryScope?: string }>;
     designation?: string;
     url?: string;
 }>;
@@ -121,7 +114,6 @@ export type SavedJobTrackerIssue = Readonly<{ kind: 'made'; number: string }>
  */
 export type SavedJobTrackerRefusal = 'computer' | 'authentication' | 'permission' | 'rateLimit';
 
-type TrackerConfirmation = { taskId: string; expectedVersion: number };
 type TrackerNews = Readonly<{ kind: 'waiting' }>
     | Readonly<{ kind: 'alreadyCopying'; titles: readonly string[]; place?: string }>
     /** `unsent`: saved for the tracker, but the press ended before it reached them, so no issue can be there. */
@@ -143,7 +135,7 @@ export function projectSavedJobTrackerCopy(input: Readonly<{
     place: string;
     tasks: readonly SavedJobTrackerTask[];
     press?: SavedJobTrackerPress;
-    send?: (confirmed: readonly TrackerConfirmation[], taskIds: readonly string[]) => void;
+    send?: (taskIds: readonly string[]) => void;
 }>) {
     const { destination, tasks, press } = input;
     const inFlight = press?.kind === 'making' || press?.kind === 'waiting';
@@ -154,7 +146,7 @@ export function projectSavedJobTrackerCopy(input: Readonly<{
     const unsent: SavedJobTrackerTask[] = [];
     const uncertain: SavedJobTrackerTask[] = [];
     const otherPlaces = new Map<string | undefined, string[]>();
-    const confirmed: TrackerConfirmation[] = [];
+    const recoverable: string[] = [];
     const targets = press?.kind !== 'settled' && press?.targets ? new Set(press.targets) : undefined;
     const keepProgress = result !== undefined || (press?.kind !== 'settled' && press?.repeat === true);
     let made = 0;
@@ -208,19 +200,21 @@ export function projectSavedJobTrackerCopy(input: Readonly<{
         } else if (pending || outcome?.kind === 'unknown' || lostReply) {
             uncertain.push(task);
             issues.set(task.taskId, { kind: sending && press.kind === 'making' ? 'making' : 'unknown' });
-            const version = pending ? task.version : outcome?.kind === 'unknown' ? outcome.expectedVersion : undefined;
-            if (version !== undefined) confirmed.push({ taskId: task.taskId, expectedVersion: version });
+            if (pending && attempt.recoveryScope !== undefined && isSavedJobTrackerCopyDestination(attempt, destination)) {
+                recoverable.push(task.taskId);
+            }
         } else if (sending && press.kind === 'making') {
             issues.set(task.taskId, { kind: 'making' });
         }
     }
     const news: TrackerNews[] = [];
     if (press?.kind === 'waiting') news.push({ kind: 'waiting' });
-    const add = (kind: 'refused' | 'unsent' | 'unknown', rows: readonly SavedJobTrackerTask[], confirmations: readonly TrackerConfirmation[]) => {
+    const add = (kind: 'refused' | 'unsent' | 'unknown', rows: readonly SavedJobTrackerTask[]) => {
         if (!rows.length) return;
         const taskIds = rows.map(task => task.taskId);
-        // An answer that never came may hide an issue, so only the window that pressed offers to send it again.
-        const onSend = input.send && !inFlight && (press || kind !== 'unknown') ? () => input.send?.(confirmations, taskIds) : undefined;
+        // A pending copy can only be checked by its exact tracker identity.
+        const sendIds = kind === 'unknown' ? (press ? recoverable : []) : taskIds;
+        const onSend = input.send && !inFlight && sendIds.length ? () => input.send?.(sendIds) : undefined;
         news.push({ kind, titles: rows.map(task => task.title),
             ...(onSend === undefined ? {} : { onSend }),
             ...(kind === 'refused' && reason !== undefined ? { reason } : {}),
@@ -228,9 +222,9 @@ export function projectSavedJobTrackerCopy(input: Readonly<{
             ...(inFlight && targets && taskIds.some(id => targets.has(id)) ? { sending: true } : {}),
         });
     };
-    add('refused', refused, []);
-    add('unsent', unsent, []);
-    add('unknown', uncertain, confirmed);
+    add('refused', refused);
+    add('unsent', unsent);
+    add('unknown', uncertain);
     for (const [place, titles] of otherPlaces) {
         news.push({ kind: 'alreadyCopying', titles, ...(place === undefined ? {} : { place }) });
     }

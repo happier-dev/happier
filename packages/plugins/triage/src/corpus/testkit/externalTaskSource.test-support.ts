@@ -41,8 +41,9 @@ export type ExternalTaskSourceOptions = Readonly<{
     versionedEdits?: boolean;
     taskParent?: typeof entryRef;
     copyIssueByUuid?: boolean;
+    verifiedAbsent?: boolean;
     acceptsTaskBody?: boolean;
-    createOutcome?: (title: string) => 'refused' | 'uncertain' | undefined;
+    createOutcome?: (title: string) => 'refused' | 'uncertain' | 'uncertainAbsent' | undefined;
 }>;
 
 const requiredResolution = { id: 'resolution', label: 'Resolution', kind: 'choice',
@@ -146,6 +147,7 @@ export function createExternalTaskSource(options: ExternalTaskSourceOptions = {}
                         const { localRef } = protocol.operations.get.declaration.input.schema.parse(raw);
                         readRequests.push(localRef.entryId);
                         const exact = created.get(localRef.entryId);
+                        if (!exact && options.verifiedAbsent) return { kind: 'absent' as const, localRef };
                         if (!exact) throw new Error('Unknown issue UUID');
                         return exact;
                     }
@@ -183,6 +185,7 @@ export function createExternalTaskSource(options: ExternalTaskSourceOptions = {}
                             if (outcome === 'refused') return { kind: 'refused', reason: 'providerRefused' };
                             const entryId = input.requestedId ?? String(writes.length);
                             const observation = { ...task, localRef: { ...task.localRef, entryId }, snapshot: { ...task.snapshot, title: input.fields.title } };
+                            if (outcome === 'uncertainAbsent') return { kind: 'uncertain' };
                             created.set(entryId, observation);
                             if (outcome === 'uncertain') return { kind: 'uncertain' };
                             return { kind: 'applied', observation };

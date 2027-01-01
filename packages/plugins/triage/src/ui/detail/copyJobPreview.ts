@@ -19,7 +19,7 @@ export function projectTriageCopyJobPreviewV1<ReviewedReport>(
     const { input, placeLabel, placeUrl, result, homeReadsPrivateCopy, reportBack } = options;
     const unknownParts = result?.kind === 'copied' ? result.items
         .flatMap(({ taskId, outcome }) => outcome.kind === 'unknown' ? [{
-            taskId, expectedVersion: outcome.expectedVersion, placeLabel, ...(placeUrl === undefined ? {} : { placeUrl }),
+            taskId, placeLabel, ...(placeUrl === undefined ? {} : { placeUrl }),
         }] : []) : [];
     return {
         label: text('plugins.triage.tasks.copyJob', 'Copy job to tracker'),

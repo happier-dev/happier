@@ -86,5 +86,5 @@ it('reads tracked and untracked saved jobs from the same existing Work subscript
     expect(pressable(offered)).toEqual(['unsent']);
     const notice = offered?.tracker?.news?.[0];
     if (notice?.kind === 'unsent') notice.onSend?.();
-    expect(trackerPress.send).toHaveBeenCalledExactlyOnceWith(account, 'tracked', offer, { confirmed: [], taskIds: ['local'] });
+    expect(trackerPress.send).toHaveBeenCalledExactlyOnceWith(account, 'tracked', offer, { taskIds: ['local'] });
 });

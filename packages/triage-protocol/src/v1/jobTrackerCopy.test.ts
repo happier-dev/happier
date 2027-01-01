@@ -10,8 +10,8 @@ const destination = {
 const entryRef = { source: destination.source, kindId: 'issue', collisionScope: 'workspace', entryId: 'opaque' };
 const tasks = [
     { taskId: 'job', title: 'The job', about: entryRef, trackerCopyAttempt: destination, designation: 'SHOP-44' },
-    { taskId: 'part-a', title: 'A', version: 3, trackerCopyAttempt: { ...destination, refused: true as const } },
-    { taskId: 'part-b', title: 'B', version: 8, trackerCopyAttempt: destination },
+    { taskId: 'part-a', title: 'A', trackerCopyAttempt: { ...destination, refused: true as const } },
+    { taskId: 'part-b', title: 'B', trackerCopyAttempt: destination },
 ];
 
 describe('saved job tracker copy', () => {
@@ -24,7 +24,7 @@ describe('saved job tracker copy', () => {
         expect(readSavedJobTrackerSource([tasks[0], { ...tasks[2], trackerCopyAttempt: second }]).source).toMatchObject(second);
     });
 
-    it('uses the displayed number, carries a refusal, and only confirms the unresolved version', () => {
+    it('uses the displayed number, carries a refusal, and keeps the unanswered part without a resend', () => {
         const send = vi.fn();
         const result = projectSavedJobTrackerCopy({
             destination, job: 'The job', place: 'Linear', tasks, send,
@@ -39,9 +39,9 @@ describe('saved job tracker copy', () => {
             ['part-b', { kind: 'unknown' }],
         ]);
         result.copy.news?.[0]?.kind === 'refused' && result.copy.news[0].onSend?.();
-        expect(send).toHaveBeenNthCalledWith(1, [], ['part-a']);
+        expect(send).toHaveBeenCalledExactlyOnceWith(['part-a']);
         result.copy.news?.[1]?.kind === 'unknown' && result.copy.news[1].onSend?.();
-        expect(send).toHaveBeenNthCalledWith(2, [{ taskId: 'part-b', expectedVersion: 8 }], ['part-b']);
+        expect(send).toHaveBeenCalledTimes(1);
     });
 
     it.each([
@@ -81,7 +81,8 @@ describe('saved job tracker copy', () => {
             const notice = projection.copy.news?.[0];
             if (notice?.kind !== kind) throw new Error('Expected the press outcome');
             notice.onSend?.();
-            expect(send).toHaveBeenCalledExactlyOnceWith([], targets);
+            if (kind === 'refused') expect(send).toHaveBeenCalledExactlyOnceWith(targets);
+            else expect(send).not.toHaveBeenCalled();
         }
     });
 
@@ -117,12 +118,16 @@ describe('saved job tracker copy', () => {
         ]);
     });
 
-    it('shows the original place and only offers to confirm parts sent to the pressed destination', () => {
+    it('shows the original place and only offers exact recovery for parts sent to the pressed destination', () => {
         const send = vi.fn();
         const pressedDestination = { ...destination, sourceInstanceId: '23beeb3e-d5db-45c5-ab66-1915f6462011' };
         const result = projectSavedJobTrackerCopy({
             destination: pressedDestination, job: 'The job', place: 'Other connection', send,
-            tasks: [tasks[2], { taskId: 'part-c', title: 'C', version: 4, trackerCopyAttempt: pressedDestination }],
+            tasks: [
+                tasks[2],
+                { taskId: 'part-c', title: 'C', trackerCopyAttempt: { ...pressedDestination, recoveryScope: 'workspace' } },
+                { taskId: 'part-d', title: 'D', trackerCopyAttempt: pressedDestination },
+            ],
             press: { kind: 'settled', result: { kind: 'copied', jobTaskId: 'job', items: [
                 { taskId: 'part-b', outcome: { kind: 'alreadyCopying', place: 'First connection' } },
                 { taskId: 'part-c', outcome: { kind: 'unknown' } },
@@ -133,7 +138,8 @@ describe('saved job tracker copy', () => {
         expect(alreadyCopying).toEqual({ kind: 'alreadyCopying', place: 'First connection', titles: ['B'] });
         if (unknown?.kind !== 'unknown') throw new Error('Expected the unanswered notice for this destination');
         unknown.onSend?.();
-        expect(send).toHaveBeenCalledExactlyOnceWith([{ taskId: 'part-c', expectedVersion: 4 }], ['part-c']);
+        expect(unknown.titles).toEqual(['C', 'D']);
+        expect(send).toHaveBeenCalledExactlyOnceWith(['part-c']);
     });
 
     it('offers the unanswered notice a web address from an issue made in this job', () => {
@@ -164,11 +170,11 @@ describe('saved job tracker copy', () => {
         const notice = reopened.copy.news?.[1];
         if (notice?.kind !== 'unsent') throw new Error('Expected the parts that were never sent');
         notice.onSend?.();
-        expect(send).toHaveBeenCalledExactlyOnceWith([], ['part-c', 'part-d']);
+        expect(send).toHaveBeenCalledExactlyOnceWith(['part-c', 'part-d']);
         const refused = reopened.copy.news?.[0];
         if (refused?.kind !== 'refused') throw new Error('Expected the refused part');
         refused.onSend?.();
-        expect(send).toHaveBeenLastCalledWith([], ['part-a']);
+        expect(send).toHaveBeenLastCalledWith(['part-a']);
         // One of them has its attempt by now: both still belong to the press that is running.
         const sending = projectSavedJobTrackerCopy({ ...input, tasks: input.tasks.map(task => task.taskId === 'part-c' ? { ...task, trackerCopyAttempt: destination } : task),
             press: { kind: 'making', repeat: true, targets: ['part-c', 'part-d'] } });

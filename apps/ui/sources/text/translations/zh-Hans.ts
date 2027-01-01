@@ -10974,7 +10974,7 @@ export const zhHans: TranslationStructure = {
       trackerRefused: ({ place, reason }: { place: string; reason: 'computer' | 'authentication' | 'permission' | 'rateLimit' | null }) => reason === 'computer' ? `未向 ${place} 发送请求：你的电脑未连接。` : reason === null ? `${place} 拒绝了。` : `${place} 拒绝了：${{ authentication: '请重新登录', permission: '你的账户不能在那里创建议题', rateLimit: '一次太多' }[reason]}。`,
       trackerOthers: ({ count }: { count: number }) => `其余 ${count} 个已经在那里。`,
       trackerUnsure: ({ title, count }: { title: string | null; count: number }) => title !== null ? `“${title}”可能已经有议题` : `${count} 个议题可能已经存在`,
-      trackerUnsureDetail: ({ place }: { place: string }) => `${place} 没有回应。请先去那里查看，确实没有时再重新发送。`,
+      trackerUnsureDetail: ({ place }: { place: string }) => `${place} 没有回应。请到那里查看该议题。`,
       trackerOpen: ({ place }: { place: string }) => `打开 ${place}`,
       trackerWaiting: '等待你同意',
       trackerWaitingDetail: ({ place }: { place: string }) => `在此之前不会在 ${place} 中创建议题。`,

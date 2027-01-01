@@ -12036,7 +12036,7 @@ const enSession = {
     trackerRefused: ({ place, reason }: { place: string; reason: 'computer' | 'authentication' | 'permission' | 'rateLimit' | null }) => reason === 'computer' ? `${place} wasn’t asked: your computer isn’t connected.` : reason === null ? `${place} refused it.` : `${place} refused it: ${{ authentication: 'sign in there again', permission: 'your account may not make issues there', rateLimit: 'too many at once' }[reason]}.`,
     trackerOthers: ({ count }: { count: number }) => count === 1 ? 'The other one is there.' : `The other ${count} are there.`,
     trackerUnsure: ({ title, count }: { title: string | null; count: number }) => title !== null ? `“${title}” may already have an issue` : `${count} issues may already be there`,
-    trackerUnsureDetail: ({ place }: { place: string }) => `${place} didn’t answer. Look there first, and send it again only if it’s missing.`,
+    trackerUnsureDetail: ({ place }: { place: string }) => `${place} didn’t answer. Look there for the issue.`,
     trackerOpen: ({ place }: { place: string }) => `Open ${place}`,
     trackerWaiting: 'Waiting for your yes',
     trackerWaitingDetail: ({ place }: { place: string }) => `No issue is made in ${place} before that.`,
