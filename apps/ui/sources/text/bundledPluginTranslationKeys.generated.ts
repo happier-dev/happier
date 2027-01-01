@@ -10663,6 +10663,39 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.cameBack.commentLine'
     | 'plugins.triage.cameBack.earlierCode'
     | 'plugins.triage.cameBack.title'
+    | 'plugins.triage.closing.afterAll'
+    | 'plugins.triage.closing.answer'
+    | 'plugins.triage.closing.answerGoes'
+    | 'plugins.triage.closing.answerTo'
+    | 'plugins.triage.closing.arrived'
+    | 'plugins.triage.closing.canChange'
+    | 'plugins.triage.closing.closeUnknown'
+    | 'plugins.triage.closing.closing'
+    | 'plugins.triage.closing.commentAndClose'
+    | 'plugins.triage.closing.commentAndCloseIt'
+    | 'plugins.triage.closing.commentAndMove'
+    | 'plugins.triage.closing.commentRefused'
+    | 'plugins.triage.closing.commentThere'
+    | 'plugins.triage.closing.commentUnknown'
+    | 'plugins.triage.closing.inYourName'
+    | 'plugins.triage.closing.leaveForNow'
+    | 'plugins.triage.closing.leaveOpen'
+    | 'plugins.triage.closing.left'
+    | 'plugins.triage.closing.look'
+    | 'plugins.triage.closing.lookAt'
+    | 'plugins.triage.closing.looking'
+    | 'plugins.triage.closing.lookingClosed'
+    | 'plugins.triage.closing.lookingFor'
+    | 'plugins.triage.closing.maybeOpen'
+    | 'plugins.triage.closing.maybeThere'
+    | 'plugins.triage.closing.moving'
+    | 'plugins.triage.closing.notKnown'
+    | 'plugins.triage.closing.onlyClosing'
+    | 'plugins.triage.closing.posted'
+    | 'plugins.triage.closing.posting'
+    | 'plugins.triage.closing.thisIssue'
+    | 'plugins.triage.closing.tryAgain'
+    | 'plugins.triage.closing.unanswered'
     | 'plugins.triage.comparison.choose'
     | 'plugins.triage.comparison.empty'
     | 'plugins.triage.comparison.search'
@@ -11220,6 +11253,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.stands.deployed'
     | 'plugins.triage.stands.deploying'
     | 'plugins.triage.stands.doneLeftOpen'
+    | 'plugins.triage.stands.fixedIn'
     | 'plugins.triage.stands.issueClosed'
     | 'plugins.triage.stands.issueOpen'
     | 'plugins.triage.stands.issueStillOpen'
@@ -23501,6 +23535,39 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.cameBack.commentLine",
   "plugins.triage.cameBack.earlierCode",
   "plugins.triage.cameBack.title",
+  "plugins.triage.closing.afterAll",
+  "plugins.triage.closing.answer",
+  "plugins.triage.closing.answerGoes",
+  "plugins.triage.closing.answerTo",
+  "plugins.triage.closing.arrived",
+  "plugins.triage.closing.canChange",
+  "plugins.triage.closing.closeUnknown",
+  "plugins.triage.closing.closing",
+  "plugins.triage.closing.commentAndClose",
+  "plugins.triage.closing.commentAndCloseIt",
+  "plugins.triage.closing.commentAndMove",
+  "plugins.triage.closing.commentRefused",
+  "plugins.triage.closing.commentThere",
+  "plugins.triage.closing.commentUnknown",
+  "plugins.triage.closing.inYourName",
+  "plugins.triage.closing.leaveForNow",
+  "plugins.triage.closing.leaveOpen",
+  "plugins.triage.closing.left",
+  "plugins.triage.closing.look",
+  "plugins.triage.closing.lookAt",
+  "plugins.triage.closing.looking",
+  "plugins.triage.closing.lookingClosed",
+  "plugins.triage.closing.lookingFor",
+  "plugins.triage.closing.maybeOpen",
+  "plugins.triage.closing.maybeThere",
+  "plugins.triage.closing.moving",
+  "plugins.triage.closing.notKnown",
+  "plugins.triage.closing.onlyClosing",
+  "plugins.triage.closing.posted",
+  "plugins.triage.closing.posting",
+  "plugins.triage.closing.thisIssue",
+  "plugins.triage.closing.tryAgain",
+  "plugins.triage.closing.unanswered",
   "plugins.triage.comparison.choose",
   "plugins.triage.comparison.empty",
   "plugins.triage.comparison.search",
@@ -24058,6 +24125,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.stands.deployed",
   "plugins.triage.stands.deploying",
   "plugins.triage.stands.doneLeftOpen",
+  "plugins.triage.stands.fixedIn",
   "plugins.triage.stands.issueClosed",
   "plugins.triage.stands.issueOpen",
   "plugins.triage.stands.issueStillOpen",
