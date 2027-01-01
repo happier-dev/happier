@@ -12,7 +12,7 @@ import { lazyZodSchema } from '../lazyZodSchema.js';
 import { DeploymentIdentifierV1Schema as id, DeploymentRevisionV1Schema as revision } from './deploymentIdentifiersV1.js';
 import { DeploymentArtifactContentReferenceV1Schema } from './deploymentArtifactContentReferenceV1.js';
 import { DeploymentDomainNetworkExposureV1Schema, DeploymentDomainPlacementV1Schema,
-    DeploymentDomainProviderPlacementV1Schema, NativeCaddyRoutePlacementV1Schema, type NativeCaddyRoutePlacement,
+    DeploymentDomainProviderPlacementV1Schema, NativeCaddyRoutePlacementV1Schema,
     deploymentDomainAnalyticsOriginV1Schema, deploymentDomainDnsHealthV1Schema } from './deploymentDomainHeaderV1.js';
 export { DeploymentDomainHeaderV1Schema, DeploymentDomainNetworkExposureV1Schema, DeploymentDomainPlacementV1Schema,
     DeploymentDomainProviderPlacementV1Schema, DeploymentDomainStateV1Schema, NativeCaddyRoutePlacementV1Schema,
@@ -27,8 +27,6 @@ export { deploymentDomainFailureFactsV1, DeploymentDomainNativeRequiredFactV1Sch
 export { DeploymentDomainCertificateRenewalObservationV1Schema,
     type DeploymentDomainCertificateRenewalObservationV1 } from './deploymentDomainCertificateRenewalV1.js';
 import { MachineInstallationProofV1Schema, type MachineInstallationProofPayloadV1 } from '../machines/identity/installationIdentity.js';
-import { decodeBase64 } from '../crypto/base64.js';
-import { verifyEd25519Signature } from '../crypto/ed25519.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { computeCanonicalDomainSeparatedDigest } from '../crypto/canonicalDigest.js';
 import { MachinePrivateNetworkObservationV1Schema } from '../plugins/contributions/accessProviders.js';
@@ -66,18 +64,13 @@ export const DeploymentDomainTopologyV1Schema = lazyZodSchema(() => z.strictObje
 }));
 export type DeploymentDomainTopologyV1 = z.infer<typeof DeploymentDomainTopologyV1Schema>;
 
+/** Observed native absence. The signed Domain observation that carries it is its proof. */
 export const NativeCaddyRemovalV1Schema = lazyZodSchema(() => z.strictObject({
     kind: z.literal('removed'), placement: NativeCaddyRoutePlacementV1Schema,
-    routeIds: z.array(id).check(z.minLength(1)), proof: MachineInstallationProofV1Schema,
+    routeIds: z.array(id).check(z.minLength(1)),
 }));
 export type NativeCaddyRemoval = z.infer<typeof NativeCaddyRemovalV1Schema>;
 
-/** Exact existing native signature bytes; native custody does not expose route material. */
-export function nativeCaddyRemovalSigningBytes(placement: NativeCaddyRoutePlacement, routeIds: readonly string[]): Uint8Array {
-    return new TextEncoder().encode(JSON.stringify(['happier-native-caddy-removal-v1', placement.serverId, placement.accountId,
-        placement.environmentId, placement.targetLinkId, placement.domainId, placement.machineId, placement.installationId,
-        placement.actionOperationId, placement.requestId, placement.nativeServer, routeIds]));
-}
 export function nativeCaddyDomainRouteIdsV1(domainId: string, listener: 'privateOrigin' | 'public') {
     const routeId = `happier-route-${domainId}-${listener}`, proxyId = `happier-proxy-${domainId}-${listener}`;
     const fallbackId = `happier-fallback-${domainId}-${listener}`, redirectId = `happier-redirect-${domainId}-${listener}`;
@@ -86,14 +79,6 @@ export function nativeCaddyDomainRouteIdsV1(domainId: string, listener: 'private
     return { routeId, proxyId, fallbackId, redirectId, tlsPolicyId, automationPolicyId, certificateId,
         removalIds: listener === 'public' ? [routeId, fallbackId, redirectId, tlsPolicyId, automationPolicyId, certificateId]
             : [routeId, fallbackId] };
-}
-export function verifyNativeCaddyRemovalProofV1(result: NativeCaddyRemoval, expected: NativeCaddyRoutePlacement,
-    expectedRouteIds: readonly string[], publicKey: Uint8Array): boolean {
-    const parsed = NativeCaddyRemovalV1Schema.safeParse(result);
-    return parsed.success && createCanonicalJsonSigningInput(parsed.data.placement) === createCanonicalJsonSigningInput(expected)
-        && createCanonicalJsonSigningInput(parsed.data.routeIds) === createCanonicalJsonSigningInput(expectedRouteIds)
-        && verifyEd25519Signature(nativeCaddyRemovalSigningBytes(parsed.data.placement, parsed.data.routeIds),
-            decodeBase64(parsed.data.proof.signature, 'base64url'), publicKey);
 }
 
 /** Replica dial identities recorded by a successful native Domain apply, never a live inventory. */

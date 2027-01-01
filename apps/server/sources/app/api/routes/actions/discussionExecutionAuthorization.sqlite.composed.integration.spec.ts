@@ -799,8 +799,24 @@ describe('signed Account Discussion HTTP admission', () => {
             const forged = makeProof(body);
             forged.proof = signMachineInstallationProof({ privateKey: tweetnacl.sign.keyPair().secretKey,
                 payload: buildSessionActionChildCreationProofPayloadV1({ machineAdmission, sourceExecution: forged.sourceExecution, body }) });
+            const own = makeProof(body), otherComputer = tweetnacl.sign.keyPair();
+            const fromOtherComputer = (installationId: string): SessionActionChildCreationProofV1['sourceExecution'] => {
+                const { method, requestId, params, externalActionExecution } = own.sourceExecution;
+                return { ...own.sourceExecution, externalActionExecution: { ...externalActionExecution, installationId,
+                    machineSignature: signExternalActionMachineRpcRequestV1({ authorizationToken: authorization.token,
+                        effectActionId: 'session.spawn_new', target: externalActionExecution.target, reviewedChild, installationId,
+                        method, requestId, ...(params === undefined ? {} : { params }), privateKey: otherComputer.secretKey }) } };
+            };
+            // Another computer's source execution, even when this computer signs the creation over it.
+            const foreignSource = fromOtherComputer(randomUUID());
+            const foreign = await send({ ...body, creationAuthorizationProof: { ...own, sourceExecution: foreignSource,
+                proof: signMachineInstallationProof({ privateKey: f.keyPair.secretKey,
+                    payload: buildSessionActionChildCreationProofPayloadV1({ machineAdmission, sourceExecution: foreignSource, body }) }) } });
+            expect(foreign.statusCode, foreign.body).toBe(400);
             for (const payload of [
                 { ...body, creationAuthorizationProof: forged },
+                // A source execution exchanged after the creation was signed.
+                { ...body, creationAuthorizationProof: { ...own, sourceExecution: fromOtherComputer(f.machine.installationId!) } },
                 { ...foreignOrigin, creationAuthorizationProof: makeProof(foreignOrigin) },
                 ...(workflowActionOrigin ? [{ ...body, originSessionId: 'cmvforeignparent',
                     creationAuthorizationProof: makeProof({ ...body, originSessionId: 'cmvforeignparent' }) }] : []),

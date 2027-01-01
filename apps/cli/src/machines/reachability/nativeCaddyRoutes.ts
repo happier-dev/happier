@@ -2,10 +2,9 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import type { HealthCheckResultV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { nativeCaddyDnsResult, readNativeCaddyDnsReadiness, readNativeCaddyDnsChallenge } from './nativeCaddyDnsReadiness';
-import tweetnacl from 'tweetnacl';
 import { isNativeCaddySeedRoute, type NativeCaddyAdminExchange, type NativeCaddyObservationResult } from '@happier-dev/cli-common/machineSetup';
 export { createNativeCaddyAdminExchange, type NativeCaddyAdminExchange } from '@happier-dev/cli-common/machineSetup';
-import { nativeCaddyRemovalSigningBytes as removalBytes, nativeCaddyDomainRouteIdsV1 } from '@happier-dev/protocol/deployments/deploymentDomainV1';
+import { nativeCaddyDomainRouteIdsV1 } from '@happier-dev/protocol/deployments/deploymentDomainV1';
 import type { NativeCaddyRoutePlacement, NativeCaddyRemoval, DeploymentDomainNetworkExposureV1 } from '@happier-dev/protocol/deployments/deploymentDomainV1';
 import { projectDeploymentFailureRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import type { DeploymentDomainCaddyFailureV1 } from '@happier-dev/protocol/deployments/deploymentDomainV1';
@@ -262,7 +261,7 @@ export async function renewNativeCaddyLocalCopies(input: Readonly<{
 }
 
 export function createNativeCaddyRoutes(host: Readonly<{
-    machineId: string; installationId: string; privateKey: Uint8Array; exchange: NativeCaddyAdminExchange;
+    machineId: string; installationId: string; exchange: NativeCaddyAdminExchange;
 }>) {
     const { adminRefusal, readRoot, write } = nativeCaddyConfigAccess(host.exchange);
     const read = async (request: RouteRequest): Promise<Snapshot> => {
@@ -446,10 +445,7 @@ export function createNativeCaddyRoutes(host: Readonly<{
             // Native absence, including an earlier unknown deletion, settles this
             // same admitted request. There is no blind replay or cleanup ledger.
             if (inspect(snapshot, material, request).kind !== 'absent') return { kind: 'unknown', reason: 'removal_unproved' };
-            const routeIds = material.removalIds;
-            return { kind: 'removed', placement: request.placement, routeIds,
-                proof: { version: 1, algorithm: 'ed25519', signature: Buffer.from(tweetnacl.sign.detached(
-                    removalBytes(request.placement, routeIds), host.privateKey)).toString('base64url') } };
+            return { kind: 'removed', placement: request.placement, routeIds: material.removalIds };
         } catch (error) { return failure(error, request.signal, issued); }
     };
     const readStartFirstLeg = async (request: RouteRequest): Promise<

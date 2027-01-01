@@ -6,7 +6,7 @@ import { ArtifactReadBatchResponseV1Schema } from '@happier-dev/protocol/artifac
 import { createDeploymentEnvironmentV1 } from '@happier-dev/deployments/testing/v1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, decodePlainArtifactStoredContent, encodePlainArtifactStoredContent, sealSessionDataKeyBundleV0,
     sealEncryptedDataKeyEnvelopeV1, DeploymentDomainMutationResultV1Schema, DeploymentDomainListResultV1Schema,
-    deploymentDomainObservationProofPayloadV1, nativeCaddyDomainRouteIdsV1, nativeCaddyRemovalSigningBytes,
+    deploymentDomainObservationProofPayloadV1, nativeCaddyDomainRouteIdsV1, type NativeCaddyRemoval,
     type DeploymentDomainObservationBodyV1, type DeploymentDomainPlacementV1 } from '@happier-dev/protocol';
 import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -865,11 +865,11 @@ describe('public Domain storage and native custody', () => {
             expect(captured).toMatchObject({ dockerEngineId: 'domain-engine',
                 environmentContent: { contentArtifactId: f.environment.contentArtifactId, contentHeaderVersion: 1, contentBodyVersion: 1 },
                 targetLinkContent: { contentArtifactId: f.target.contentArtifactId, contentHeaderVersion: 1, contentBodyVersion: 1 } });
-            const signed = (capture: DeploymentDomainPlacementV1, revision: number, state: DeploymentDomainObservationBodyV1['state'], recordReplicas = false) => {
+            const signed = (capture: DeploymentDomainPlacementV1, revision: number, state: DeploymentDomainObservationBodyV1['state'], recordReplicas = false,
+                changedRemoval: Partial<NativeCaddyRemoval> = {}) => {
                 const ids = nativeCaddyDomainRouteIdsV1(input.domainId, capture.listener);
                 const removal = state === 'removed' ? { kind: 'removed' as const, placement: capture.placement, routeIds: ids.removalIds,
-                    proof: { version: 1 as const, algorithm: 'ed25519' as const, signature: encodeBase64(nacl.sign.detached(
-                        nativeCaddyRemovalSigningBytes(capture.placement, ids.removalIds), f.key.secretKey), 'base64url') } } : undefined;
+                    ...changedRemoval } : undefined;
                 const networkExposure = state === 'removed' ? { kind: 'unavailable' as const, reason: 'route_absent' }
                     : { kind: 'ready' as const, listener: capture.listener, listeners: [{ tls: false,
                         automaticHttpsDisabled: true, endpoints: [{ audience: 'privateNetwork' as const, hostPort: 8080,
@@ -965,6 +965,24 @@ describe('public Domain storage and native custody', () => {
             expect((await teardown()).json()).toMatchObject({ ok: false, error: 'unsupported_action' });
             expect((await transition(3, [signed(removing.domain.placements![0]!, 3, 'removed')])).statusCode).toBe(409);
             expect((await transition(3, result.domain.placements!.map(capture => signed(capture, 3, 'removed')))).statusCode).toBe(403);
+            const [firstRemoving, ...otherRemoving] = removing.domain.placements!;
+            const otherRemovals = otherRemoving.map(capture => signed(capture, 3, 'removed'));
+            // The computer signed these, but they name another placement or other routes than the captured ones.
+            for (const changed of [{ environmentId: 'other' }, { domainId: 'other' }, { requestId: 'other' }, { actionOperationId: 'other' },
+                { machineId: 'other' }, { installationId: 'other' }, { nativeServer: 'other' }]) {
+                expect((await transition(3, [signed(firstRemoving!, 3, 'removed', false, {
+                    placement: { ...firstRemoving!.placement, ...changed } }), ...otherRemovals])).statusCode, JSON.stringify(changed)).toBe(403);
+            }
+            const firstRoutes = nativeCaddyDomainRouteIdsV1(input.domainId, firstRemoving!.listener).removalIds;
+            const otherListener = firstRemoving!.listener === 'public' ? 'privateOrigin' : 'public';
+            for (const routeIds of [nativeCaddyDomainRouteIdsV1(input.domainId, otherListener).removalIds, firstRoutes.slice(1)]) {
+                expect((await transition(3, [signed(firstRemoving!, 3, 'removed', false, { routeIds }), ...otherRemovals])).statusCode).toBe(403);
+            }
+            // An observation changed after signing is refused although its removal still fits.
+            expect((await transition(3, [{ ...signed(firstRemoving!, 3, 'removed'),
+                networkExposure: { kind: 'unavailable', reason: 'changed_after_signing' } }, ...otherRemovals])).statusCode).toBe(403);
+            expect((await db.deploymentDomain.findUniqueOrThrow({ where: { id: input.domainId } })))
+                .toMatchObject({ state: 'removing', revision: 3, deletedAt: null });
             const removed = DeploymentDomainMutationResultV1Schema.parse((await transition(3,
                 removing.domain.placements!.map(capture => signed(capture, 3, 'removed')))).json());
             expect(removed).toMatchObject({ ok: true, domain: { state: 'removing', deletedAtMs: expect.any(Number), revision: 4 } });

@@ -6,13 +6,13 @@ import { DeploymentDomainCapturedPlacementsV1Schema,
     type DeploymentDomainGetInputV1, type DeploymentDomainListInputV1, type DeploymentDomainPlacementV1,
     type DeploymentDomainTransitionInputV1, type DeploymentDomainPreparedContentInputV1, deploymentDomainObservationProofPayloadV1,
     type DeploymentDomainNetworkExposureV1,
-    nativeCaddyDomainRouteIdsV1, verifyNativeCaddyRemovalProofV1 } from '@happier-dev/protocol/deployments/deploymentDomainV1';
+    nativeCaddyDomainRouteIdsV1 } from '@happier-dev/protocol/deployments/deploymentDomainV1';
 import { deploymentDomainIdInUseV1, projectDeploymentFailureRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import { DeploymentDomainHeaderV1Schema, DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1, deploymentChildEffectActionIdForRootV1 } from '@happier-dev/protocol';
 import { isDeploymentDomainAddActionIdV1, isDeploymentDomainChildActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { ARTIFACT_LIST_PAGE_MAX_ITEMS_V1 } from '@happier-dev/protocol/artifacts/artifactListSelectionV1';
-import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import type { Tx } from '@/storage/inTx';
 import { getActivePrismaRuntime, getDbProviderFromEnv } from '@/storage/prisma';
 import { resolveDbSqlDialect } from '@/config/databaseProvider';
@@ -1046,9 +1046,9 @@ export async function transitionDeploymentDomainInTx(tx: Tx, input: DeploymentDo
         }
         if (observation.state === 'removed') {
             if (capture.desired && row.state !== 'removing') return deploymentFailure('deployment_conflict');
-            const ids = nativeCaddyDomainRouteIdsV1(row.id, capture.listener);
-            if (!observation.removal || !verifyNativeCaddyRemovalProofV1(observation.removal, capture.placement,
-                ids.removalIds, decodeBase64(capture.installationPublicKey, 'base64url'))) {
+            // The observation proof above signs the removal too; here it must name this capture's exact routes.
+            if (!isDeepStrictEqual(observation.removal, { kind: 'removed', placement: capture.placement,
+                routeIds: nativeCaddyDomainRouteIdsV1(row.id, capture.listener).removalIds })) {
                 return deploymentFailure('deployment_access_denied');
             }
         } else if (!capture.desired || row.state === 'removing') return deploymentFailure('deployment_conflict');

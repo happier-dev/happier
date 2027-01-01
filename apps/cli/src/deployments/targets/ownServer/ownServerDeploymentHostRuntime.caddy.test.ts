@@ -257,7 +257,7 @@ it('assembles the Machine Caddy origin independently of the unpublished workload
     const seed = JSON.parse(prepared.input.initialConfig);
     const [nativeServer, server] = Object.entries(seed.apps.http.servers)[0]!;
     const routes = createNativeCaddyRoutes({ machineId: 'machine', installationId: 'installation',
-        privateKey: new Uint8Array(64), async exchange() { return { status: 200, value: structuredClone(server), etag: 'seed' }; } });
+        async exchange() { return { status: 200, value: structuredClone(server), etag: 'seed' }; } });
     expect(await routes.observe({ placement: { serverId: 'home', accountId: 'owner', environmentId: 'environment',
         targetLinkId: 'link', domainId: 'domain', machineId: 'machine', installationId: 'installation',
         actionOperationId: 'operation', requestId: 'request', nativeServer },

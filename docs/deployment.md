@@ -5936,13 +5936,13 @@ requiring the external infrastructure; Happier adds no renewal scheduler.
 
 A lost native acknowledgement is unsigned `unknown`, not success. The next
 admission observes the same exact IDs rather than blindly replaying effects.
-Only observed absence yields an installation-signed removal binding the Home,
-Account, Environment, target link, Domain, Machine, installation, operation,
-request, native server and route IDs. The teardown consumer verifies that proof
-against its captured placement, expected route/listener and authenticated
-installation key. The verifier derives IDs through the sole route codec rather
-than asking the consumer to rebuild them. It then uses its
-existing settlement writer. Public removal proves absence of all six owned
+Only observed absence yields a removal naming the Home, Account, Environment,
+target link, Domain, Machine, installation, operation, request, native server
+and route IDs. The installation signs it once, as part of the Domain
+observation. The Home verifies that observation with the captured installation
+key and compares the removal with its captured placement and the route IDs that
+the sole route codec derives for the listener. It then uses its existing
+settlement writer. Public removal proves absence of all six owned
 route, redirect, policy and certificate IDs; private removal proves its two
 owned route IDs. Exported native producers alone do not certify the composed
 Domain writer, secret delivery or complete teardown flow.

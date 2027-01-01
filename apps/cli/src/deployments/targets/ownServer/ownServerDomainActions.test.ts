@@ -568,7 +568,7 @@ describe('ownServer domain fan-out cost contracts', () => {
                     const proof = { version: 1 as const, algorithm: 'ed25519' as const, signature: Buffer.alloc(64).toString('base64url') };
                     return {
                         capture: job.capture, state: 'removed' as const,
-                        removal: { kind: 'removed' as const, placement: job.capture.placement, routeIds: ['route-1'], proof },
+                        removal: { kind: 'removed' as const, placement: job.capture.placement, routeIds: ['route-1'] },
                         proof,
                     };
                 },

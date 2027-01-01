@@ -1091,7 +1091,7 @@ describe('own-server target at the Action host boundary', () => {
                     // Only native Caddy HTTP is substituted. Exact material,
                     // incumbent comparison, replica replacement and ACK are real.
                     const routes = createNativeCaddyRoutes({ machineId: 'machine-a', installationId: 'installation-a',
-                        privateKey: new Uint8Array(64), async exchange(request) {
+                        async exchange(request) {
                             request.signal?.throwIfAborted();
                             const etag = JSON.stringify(server);
                             if (request.method === 'GET') {

@@ -464,7 +464,7 @@ it.skipIf(process.platform === 'win32')('reads the complete Domain inventory int
         publicTls: { kind: 'custom', certificatePem: 'native-only-certificate', privateKeyPem: 'native-only-private-key' } };
     const caddy = await observed('100.70.0.2', 9381, true, [...routes, edge, aliasPublic]);
     if (caddy.status !== 'ready') throw new Error('Expected installed native Caddy');
-    const native = createNativeCaddyRoutes({ machineId: 'a', installationId: 'installed-a', privateKey: new Uint8Array(64),
+    const native = createNativeCaddyRoutes({ machineId: 'a', installationId: 'installed-a',
         exchange: createNativeCaddyAdminExchange(caddy.adminSocketPath) });
     const placement = (domainId: string, nativeServer = 'private_app'): NativeCaddyRoutePlacement => ({ serverId: 'home', accountId: 'owner',
         environmentId: 'environment', targetLinkId: 'link', domainId, machineId: 'a', installationId: 'installed-a',

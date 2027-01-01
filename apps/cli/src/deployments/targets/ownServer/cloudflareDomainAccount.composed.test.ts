@@ -19,8 +19,7 @@ import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionApprova
     verifyExternalActionMachineRequestV1, decodeDeploymentChildExecutionV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { DeploymentDomainHeaderV1Schema, DeploymentDomainAddAdmissionInputV1Schema,
     DeploymentDomainNativeSetupObservationV1Schema, DeploymentDomainPreparedContentInputV1Schema, DeploymentDomainTransitionInputV1Schema,
-    deploymentDomainObservationProofPayloadV1, nativeCaddyDomainRouteIdsV1,
-    nativeCaddyRemovalSigningBytes } from '@happier-dev/protocol/deployments/deploymentDomainV1';
+    deploymentDomainObservationProofPayloadV1, nativeCaddyDomainRouteIdsV1 } from '@happier-dev/protocol/deployments/deploymentDomainV1';
 import { encodePlainArtifactStoredContent, decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { QualifiedConnectedAccountProfileV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
@@ -307,8 +306,6 @@ it.each(['connector grant authorization refused', 'create connector grant author
             if (realNativeRemoval) {
                 if (observation.state !== 'removed' || !observation.removal) throw new Error('Expected proved native removal');
                 expect(observation.removal.routeIds).toEqual(nativeCaddyDomainRouteIdsV1(input.domainId, 'privateOrigin').removalIds);
-                expect(nacl.sign.detached.verify(nativeCaddyRemovalSigningBytes(observation.removal.placement,
-                    observation.removal.routeIds), Buffer.from(observation.removal.proof.signature, 'base64url'), targetKeys.publicKey)).toBe(true);
             }
         }
         if (transitionRefused) return { ok: false, error: 'deployment_conflict' };
@@ -615,9 +612,7 @@ it.each(['connector grant authorization refused', 'create connector grant author
                 acknowledge({ ok: true, result: await runNativeJob(job) });
             } else if (unprepared || settledRemoval) {
                 const routeIds = nativeCaddyDomainRouteIdsV1(input.domainId, job.capture.listener).removalIds;
-                const removal = { kind: 'removed' as const, placement: job.capture.placement, routeIds,
-                    proof: { version: 1 as const, algorithm: 'ed25519' as const, signature: encodeBase64(nacl.sign.detached(
-                        nativeCaddyRemovalSigningBytes(job.capture.placement, routeIds), targetKeys.secretKey), 'base64url') } };
+                const removal = { kind: 'removed' as const, placement: job.capture.placement, routeIds };
                 const observation = { capture: job.capture, state: 'removed' as const, removal };
                 acknowledge({ ok: true, result: { ...observation, proof: signMachineInstallationProof({
                     payload: deploymentDomainObservationProofPayloadV1({ expectedDomainRevision: job.expectedDomainRevision, observation }),

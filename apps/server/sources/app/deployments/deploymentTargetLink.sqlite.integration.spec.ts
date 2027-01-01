@@ -6,7 +6,7 @@ import nacl from 'tweetnacl';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent, computeDeploymentTransitionRequestDigestV1,
     signMachineInstallationProof, DeploymentTargetLinkResultV1Schema, DeploymentTargetLinksListResultV1Schema,
     DeploymentDomainMutationResultV1Schema, type DeploymentDomainMutationResultV1, deploymentDomainObservationProofPayloadV1,
-    nativeCaddyDomainRouteIdsV1, nativeCaddyRemovalSigningBytes,
+    nativeCaddyDomainRouteIdsV1,
     DeploymentChildRpcV1Schema, projectDeploymentChildRoutingV1, type DeploymentChildRpcV1,
     DeploymentReceiptResultV1Schema, MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent,
     type DeploymentTransitionInputV1 } from '@happier-dev/protocol';
@@ -29,7 +29,6 @@ import { computeExternalActionRequestEnvelopeDigestV1, encodeExternalActionResol
 import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_EFFECT_ACTION_HEADER,
     EXTERNAL_ACTION_RESOLVED_TARGET_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
 import { createDeploymentInTx, transitionDeploymentInTx } from './deploymentService';
-import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { verifyExternalActionMachineRpcExecution } from '@/app/auth/externalActionExecutionAuthorization';
 import { DEPLOYMENT_MACHINE_REINSTALL_ACTION_IDS_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
@@ -934,9 +933,7 @@ describe('current runtime membership replacement', () => {
                             evidence: { v: 1 as const, items: [{ source: { kind: 'alert' as const, label: 'dns' },
                                 author: { kind: 'process' as const }, text: 'Remaining route healthy' }] } } }
                             : { capture, state: 'removed' as const, removal: { kind: 'removed' as const,
-                                placement: capture.placement, routeIds: ids.removalIds, proof: { version: 1 as const, algorithm: 'ed25519' as const,
-                                    signature: encodeBase64(nacl.sign.detached(nativeCaddyRemovalSigningBytes(capture.placement,
-                                        ids.removalIds), keys.secretKey), 'base64url') } } };
+                                placement: capture.placement, routeIds: ids.removalIds } };
                         return { ...observation, proof: signMachineInstallationProof({ privateKey: keys.secretKey,
                             payload: deploymentDomainObservationProofPayloadV1({ expectedDomainRevision: changed.domain.revision, observation }) }) };
                     });

@@ -1,11 +1,9 @@
 import os from 'node:os';
 import { describe, expect, it, vi } from 'vitest';
 import { readCaddyGeneratedAddressOffer } from '@happier-dev/cli-common/relayAccess';
-import tweetnacl from 'tweetnacl';
 import { materializeCaddyDomainRouteV1, type CaddyDomainRouteInput } from '@/deployments/targets/ownServer/caddyRouteMaterialization';
 import { caddyPublicHttpServerId, materializeCaddyInitialConfigV1, readCaddyTelemetryCollectorBridges } from '@/deployments/targets/ownServer/caddyRouteMaterialization';
 import { nativeCaddyDomainRouteIdsV1, DeploymentDomainNetworkExposureV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
-import { verifyNativeCaddyRemovalProofV1 } from '@happier-dev/protocol/deployments/deploymentDomainV1';
 import { createNativeCaddyRoutes, renewNativeCaddyLocalCopies, type NativeCaddyAdminExchange,
     type NativeCaddyRoutePlacement } from './nativeCaddyRoutes';
 import { createNativeCaddyStartFirstRoutes } from './nativeCaddyStartFirst';
@@ -87,10 +85,8 @@ function caddyBoundary() {
         if (loseNextWrite) { loseNextWrite = false; throw new Error('Native reply lost after effect'); }
         return { status: 200 };
     };
-    const keys = tweetnacl.sign.keyPair();
-    const owner = createNativeCaddyRoutes({ machineId: placement.machineId, installationId: placement.installationId,
-        privateKey: keys.secretKey, exchange });
-    return { owner, keys, server, foreign, writes, reads, exchange,
+    const owner = createNativeCaddyRoutes({ machineId: placement.machineId, installationId: placement.installationId, exchange });
+    return { owner, server, foreign, writes, reads, exchange,
         loseNextWrite: () => { loseNextWrite = true; }, refuseNextWrite: () => { refuseNextWrite = true; },
         unavailableNextWrite: () => { unavailableNextWrite = true; } };
 }
@@ -234,11 +230,8 @@ describe('native Caddy Domain placement owner', () => {
         expect((await native.owner.remove({ placement, route: captured })).kind).toBe('unknown');
         expect(native.server.routes).toEqual([native.foreign]);
         expect(native.server.errors.routes).toHaveLength(1);
-        const removed = await native.owner.remove({ placement, route: captured });
-        expect(removed.kind).toBe('removed');
-        if (removed.kind !== 'removed') throw new Error('Topologyless removal did not settle');
-        expect(verifyNativeCaddyRemovalProofV1(removed, placement,
-            nativeCaddyDomainRouteIdsV1(captured.domainId, captured.listener).removalIds, native.keys.publicKey)).toBe(true);
+        expect(await native.owner.remove({ placement, route: captured })).toEqual({ kind: 'removed', placement,
+            routeIds: nativeCaddyDomainRouteIdsV1(captured.domainId, captured.listener).removalIds });
         expect(native.server.errors.routes).toEqual([]);
         const count = native.writes.length;
         expect((await native.owner.remove({ placement, route: captured })).kind).toBe('removed');
@@ -284,9 +277,7 @@ describe('native Caddy Domain placement owner', () => {
             writes.push(`${request.method} ${request.path}`); version++;
             return { status: 200 };
         };
-        const keys = tweetnacl.sign.keyPair();
-        const owner = createNativeCaddyRoutes({ machineId: placement.machineId, installationId: placement.installationId,
-            privateKey: keys.secretKey, exchange });
+        const owner = createNativeCaddyRoutes({ machineId: placement.machineId, installationId: placement.installationId, exchange });
         const publicPlacement = { ...placement, nativeServer: 'happier_public' };
         const publicRoute: CaddyDomainRouteInput = { ...route, listener: 'public', peerOrigins: [],
             basicAuth: [{ username: 'reader', bcryptHash: 'existing-bcrypt-hash' }],
@@ -327,12 +318,8 @@ describe('native Caddy Domain placement owner', () => {
         expect(await owner.remove({ placement: publicPlacement, route: { ...withoutSecrets, basicAuth: [{ username: 'other-person' }] } }))
             .toEqual({ kind: 'conflict', reason: 'route_conflict' });
         expect(writes).toHaveLength(effectCount);
-        const removed = await owner.remove({ placement: publicPlacement, route: withoutSecrets });
-        expect(removed.kind).toBe('removed');
-        if (removed.kind !== 'removed') throw new Error('Public removal did not settle');
-        expect(removed.routeIds).toEqual(nativeCaddyDomainRouteIdsV1(publicRoute.domainId, 'public').removalIds);
-        expect(verifyNativeCaddyRemovalProofV1(removed, publicPlacement,
-            nativeCaddyDomainRouteIdsV1(withoutSecrets.domainId, withoutSecrets.listener).removalIds, keys.publicKey)).toBe(true);
+        expect(await owner.remove({ placement: publicPlacement, route: withoutSecrets })).toEqual({ kind: 'removed',
+            placement: publicPlacement, routeIds: nativeCaddyDomainRouteIdsV1(publicRoute.domainId, 'public').removalIds });
         expect(tls.certificates.load_pem).toEqual([foreign]);
         expect(await owner.observe({ placement: publicPlacement, route: publicRoute })).toEqual({ kind: 'absent' });
     });
@@ -389,37 +376,23 @@ describe('native Caddy Domain placement owner', () => {
         expect(native.server.routes).toContainEqual(materializeCaddyDomainRouteV1(moved).route);
     });
 
-    it('removes only the admitted owned route and signs exact installed absence for DTEAR', async () => {
+    it('removes only the admitted owned route and names the exact absent routes', async () => {
         const native = caddyBoundary();
         await native.owner.activate({ placement, route });
-        const removed = await native.owner.remove({ placement, route });
-        expect(removed.kind).toBe('removed');
-        if (removed.kind !== 'removed') throw new Error('Native removal did not settle');
+        expect(await native.owner.remove({ placement, route })).toEqual({ kind: 'removed', placement,
+            routeIds: nativeCaddyDomainRouteIdsV1(route.domainId, route.listener).removalIds });
         expect(native.server.routes).toEqual([native.foreign]);
         expect(native.server.errors.routes).toEqual([]);
-        expect(verifyNativeCaddyRemovalProofV1(removed, placement,
-            nativeCaddyDomainRouteIdsV1(route.domainId, route.listener).removalIds, native.keys.publicKey)).toBe(true);
-        for (const changed of [{ environmentId: 'other' }, { domainId: 'other' }, { requestId: 'other' },
-            { actionOperationId: 'other' }, { machineId: 'other' }, { installationId: 'other' }]) {
-            expect(verifyNativeCaddyRemovalProofV1(removed, { ...placement, ...changed },
-                nativeCaddyDomainRouteIdsV1(route.domainId, route.listener).removalIds, native.keys.publicKey)).toBe(false);
-        }
-        expect(verifyNativeCaddyRemovalProofV1(removed, placement,
-            nativeCaddyDomainRouteIdsV1(route.domainId, route.listener).removalIds, tweetnacl.sign.keyPair().publicKey)).toBe(false);
     });
 
-    it('refuses a valid absence proof for the wrong listener while the intended leg remains installed', async () => {
+    it('names only the other listener as absent while the intended leg remains installed', async () => {
         const native = caddyBoundary();
         expect((await native.owner.activate({ placement, route })).kind).toBe('active');
-        const wrongLeg = await native.owner.remove({ placement, route: { ...route, listener: 'public' } });
-        if (wrongLeg.kind !== 'removed') throw new Error('Expected a signed absence for the other listener');
+        expect(await native.owner.remove({ placement, route: { ...route, listener: 'public' } })).toEqual({ kind: 'removed', placement,
+            routeIds: nativeCaddyDomainRouteIdsV1(route.domainId, 'public').removalIds });
         expect((await native.owner.observe({ placement, route })).kind).toBe('active');
-        expect(verifyNativeCaddyRemovalProofV1(wrongLeg, placement,
-            nativeCaddyDomainRouteIdsV1(route.domainId, route.listener).removalIds, native.keys.publicKey)).toBe(false);
-        const removed = await native.owner.remove({ placement, route });
-        if (removed.kind !== 'removed') throw new Error('Expected removal of the intended listener');
-        expect(verifyNativeCaddyRemovalProofV1(removed, placement,
-            nativeCaddyDomainRouteIdsV1(route.domainId, route.listener).removalIds, native.keys.publicKey)).toBe(true);
+        expect(await native.owner.remove({ placement, route })).toEqual({ kind: 'removed', placement,
+            routeIds: nativeCaddyDomainRouteIdsV1(route.domainId, route.listener).removalIds });
     });
 
     it('permits distinct paths on the same host while refusing an overlapping health or app path', async () => {
@@ -565,7 +538,7 @@ describe('native Caddy start-first switch adapter', () => {
 
     it('answers unavailable when Caddy does not reply before anything is written', async () => {
         const silent = createNativeCaddyRoutes({ machineId: placement.machineId, installationId: placement.installationId,
-            privateKey: new Uint8Array(64), async exchange() { throw new Error('No reply'); } });
+            async exchange() { throw new Error('No reply'); } });
         expect(await createNativeCaddyStartFirstRoutes({ routes: silent, legs: [{ placement, route: web, observedReplicaNames: oldWeb }] })
             .switch({ candidate })).toEqual({ kind: 'unavailable', reason: 'native_route_unavailable' });
     });

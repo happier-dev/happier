@@ -91,19 +91,14 @@ async function isDeploymentPrepareBirthInTx(tx: Tx, accountId: string,
     } else if (binding.accountEncryptionMode !== 'e2ee'
         || sourceExecution.params !== undefined && typeof sourceExecution.params !== 'string') return false;
     // Root admission already chose this installation. Birth verifies its current
-    // key and custody, without introducing another permission decision.
+    // key and custody, without introducing another permission decision. The same
+    // installation signs the complete source execution as part of this proof.
     const machine = await tx.machine.findUnique({
         where: { id: binding.machineId },
         select: { accountId: true, installationId: true, installationPublicKey: true },
     });
     return !!machine?.installationPublicKey && machine.installationId === binding.installationId
         && machine.accountId === binding.custodianAccountId
-        && verifyExternalActionMachineRpcRequestV1({ reviewedChild: execution.reviewedChild,
-            authorizationToken: execution.authorization.token, requesterAccountContext: execution.authorization.requesterAccountContext,
-            effectActionId: execution.effectActionId, target: execution.target, installationId: execution.installationId,
-            method: sourceExecution.method, requestId: sourceExecution.requestId,
-            ...(sourceExecution.params === undefined ? {} : { params: sourceExecution.params }),
-            publicKey: machine.installationPublicKey, signature: execution.machineSignature })
         && verifyMachineInstallationProof({ publicKey: machine.installationPublicKey, proof,
             payload: buildSessionActionChildCreationProofPayloadV1({ sourceExecution, machineAdmission, body }) });
 }
