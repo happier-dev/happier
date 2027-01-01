@@ -774,7 +774,7 @@ describe('SidebarMachinesPopoverContent', () => {
     }
 
     it('keeps quiet identifiers separate from long Machine names across the desktop popover', async () => {
-        const name = 'NLDW3-5-36-32 Workshop Build Desk With An Extra Long Name';
+        const name = 'NODE3-5-36-32 Workshop Build Desk With An Extra Long Name';
         const ids = ['2c7e0000-0000-4000-8000-000000000001', '50600000-0000-4000-8000-000000000002'];
         const machines = attentionFleet(ids.length).map((row, index) => ({
             ...row, id: ids[index]!, metadata: { ...row.metadata!, displayName: name, host: 'shared-host' },

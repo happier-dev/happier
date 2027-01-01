@@ -411,7 +411,7 @@ function ComputerScreenViewerBody(props: ComputerScreenViewerProps): React.React
     const hasRecovery = stopFailed || (recovery != null && (props.failure != null || recovery.cause !== 'failed'));
     const target = props.targetTitle ?? t('computerUse.presentation.tabFallback');
     const machine = props.machineName ?? '';
-    // Inside a sentence the name wraps before it, never at one of its hyphens ("NLDW3-" / "5-36-33").
+    // Inside a sentence the name wraps before it, never at one of its hyphens ("NODE3-" / "5-36-33").
     const machineWords = keepHyphenatedNameTogether(machine);
     // A sentence that must name where the Computer is never leaves a blank while the Machine's name is unreadable.
     const machineInSentence = machineWords || t('computerUse.presentation.tabFallback');
@@ -652,7 +652,7 @@ function ComputerScreenViewerBody(props: ComputerScreenViewerProps): React.React
             {props.chrome === 'none' ? null : <View style={stylesheet.bar}>
                 {/* The pane's tab already says Computer, so the bar names only what isn't said yet:
                     the shared window, when there is one, and the Machine as its identity chip
-                    ("● NLDW3"), never a second "Computer On …" line (DA3 D11). */}
+                    ("● NODE3"), never a second "Computer On …" line (DA3 D11). */}
                 <View style={stylesheet.barText}>
                     {props.targetTitle ? (
                         <>

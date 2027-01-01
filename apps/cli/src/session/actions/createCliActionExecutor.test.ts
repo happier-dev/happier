@@ -717,7 +717,7 @@ function createSpawnedSessionRecord(sessionId: string) {
     ownerMetadata: createPlainSessionOwnerMetadataEnvelopeV1(
       SessionOwnerMetadataV1Schema.parse({
         v: 1,
-        workspace: { path: directory, host: 'leeroy-mbp' },
+        workspace: { path: directory, host: 'studio-mac' },
         system: {
           ...(spawnRequest ? { sessionCreationCorrespondenceV1: spawnRequest.sessionCreationCorrespondence } : {}),
         },
@@ -2647,7 +2647,7 @@ describe('createCliActionExecutor', () => {
         metadata: {
           machineId: 'machine-1',
           path: '/repo/current',
-          host: 'leeroy-mbp',
+          host: 'studio-mac',
           permissionMode: 'default',
           permissionModeUpdatedAt: 100,
         },
@@ -2705,7 +2705,7 @@ describe('createCliActionExecutor', () => {
       rawSession: {
         machineId: 'machine-1',
         path: '/repo/current',
-        host: 'leeroy-mbp',
+        host: 'studio-mac',
         metadata: {
           connectedServices: {
             v: 2,

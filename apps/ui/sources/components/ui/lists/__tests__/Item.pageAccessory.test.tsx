@@ -256,7 +256,7 @@ describe('Item page detail on a phone', () => {
         const { View } = await import('react-native');
         const { act } = await import('react-test-renderer');
         const screen = await renderScreen(<ListPresentationProvider value="page">
-            <Item testID="machine" title="NLDW3-5-36-33" titleQualifier="3ca2" detail="Not shared with you"
+            <Item testID="machine" title="NODE3-5-36-33" titleQualifier="3ca2" detail="Not shared with you"
                 icon={<View />} onPress={() => {}} />
         </ListPresentationProvider>);
         const text = (node: ReactTestInstance): string => node.children
@@ -274,7 +274,7 @@ describe('Item page detail on a phone', () => {
         // Natural widths: the name alone is 105, the name with its qualifier 150, the detail 125.
         for (const node of measured().filter(hidden)) {
             const content = text(node);
-            const width = content.includes('Not shared') ? 125 : content.includes('3ca2') ? 150 : content.includes('NLDW3') ? 105 : null;
+            const width = content.includes('Not shared') ? 125 : content.includes('3ca2') ? 150 : content.includes('NODE3') ? 105 : null;
             if (width !== null) await act(async () => { node.props.onLayout(event(width)); });
         }
         const visibleDetail = screen.findAll(node => typeof node.type === 'string' && !hidden(node)

@@ -65,11 +65,11 @@ describe('useSessionListRenderModels', () => {
         const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
         const base = createMachineFixture().metadata!;
         const machines = [createMachineFixture({ id: 'e3b5c02b-0000-4000-8000-000000000001', active: true,
-            metadata: { ...base, displayName: undefined, host: 'NLDW3-5-36-33' } }),
+            metadata: { ...base, displayName: undefined, host: 'NODE3-5-36-33' } }),
         createMachineFixture({ id: '18f6aa00-0000-4000-8000-000000000002', active: false,
-            metadata: { ...base, displayName: undefined, host: 'NLDW3-5-36-33' } })];
+            metadata: { ...base, displayName: undefined, host: 'NODE3-5-36-33' } })];
         const rows = machines.map((machine, index) => ({ ...makeRenderable(`same-host-row-${index}`, {
-            machineId: machine.id, host: 'NLDW3-5-36-33', path: '/chats', name: 'Row',
+            machineId: machine.id, host: 'NODE3-5-36-33', path: '/chats', name: 'Row',
         }), encryptionMode: 'plain' as const }));
         storage.setState({ sessionListRowsByServerId: { 'same-host-home': Object.fromEntries(rows.map(row => [row.id, row])) },
             machineDisplayById: Object.fromEntries(machines.map(machine => [machine.id, machine])) });
@@ -89,8 +89,8 @@ describe('useSessionListRenderModels', () => {
             const headers = hook.getCurrent().projectHeaderViewModelState.projectHeaderViewModelByGroupKey;
             const [online, offline] = [headers.get('g0')?.machineDetail, headers.get('g1')?.machineDetail];
             // The shared host name is the part a narrow header shortens; what tells the two apart stays whole.
-            expect(online?.name).toBe('NLDW3-5-36-33');
-            expect(offline?.name).toBe('NLDW3-5-36-33');
+            expect(online?.name).toBe('NODE3-5-36-33');
+            expect(offline?.name).toBe('NODE3-5-36-33');
             expect(online?.end).toMatch(/^\S+$/);
             expect(offline?.end).toMatch(/^\S+$/);
             expect(online?.end).not.toBe(offline?.end);

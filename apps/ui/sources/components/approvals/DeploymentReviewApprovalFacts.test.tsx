@@ -859,7 +859,7 @@ describe('an Environment update approval (a data Move cutover) reads as what it 
     const approval = readDeploymentEnvironmentUpdateApproval({ actionId: 'deployments.environments.update', actionArgs: previewsArgs });
     expect(approval).not.toBeNull();
     const { rows } = describeDeploymentEnvironmentUpdateFields(approval!,
-      { name: 'field-guide-site Production', services: null, previewsOn: false, previewMachine: 'NLDW3-5-36-33' }, {});
+      { name: 'field-guide-site Production', services: null, previewsOn: false, previewMachine: 'NODE3-5-36-33' }, {});
     const facts = rows.map(row => row.kind === 'value' ? `${row.title}=${row.value}` : row.kind);
     // R22-D7: the decision already names the switch and its Environment; the row says only On, with where copies run.
     expect(facts).toEqual(['projects.deployments.review.updatePreviews=common.on']);
@@ -887,10 +887,10 @@ describe('an Environment update approval (a data Move cutover) reads as what it 
           runtimeTargetLinkId: 'link-runtime', repository: previewTemplate.repository, headRepository: previewTemplate.repository,
           pullRequestId: '5536414932', pullRequestNumber: 3, author: { id: '1', login: 'octo' } } } } });
     expect(approval).toEqual({ templateEnvironmentId: 'env-fg', runtimeTargetLinkId: 'link-runtime', pullRequestNumber: 3 });
-    const { rows } = describeDeploymentPreviewCreateFields(approval!, { name: 'field-guide-site Production', machine: 'NLDW3-5-36-33' });
+    const { rows } = describeDeploymentPreviewCreateFields(approval!, { name: 'field-guide-site Production', machine: 'NODE3-5-36-33' });
     expect(rows.map(row => row.kind === 'value' ? `${row.title}=${row.value}` : row.kind)).toEqual([
       'projects.deployments.review.previewCreate=Create a preview of field-guide-site Production for #3',
-      'projects.deployments.review.previewCreateMachine=NLDW3-5-36-33',
+      'projects.deployments.review.previewCreateMachine=NODE3-5-36-33',
     ]);
     // R22-D7: the reviewed pull request title follows its number.
     const titled = describeDeploymentPreviewCreateFields(approval!, { name: 'field-guide-site Production', machine: null },
@@ -931,9 +931,9 @@ describe('an Environment update approval (a data Move cutover) reads as what it 
   it('R21-D3: the previews note does not repeat what the request\'s own lead already says about reaching this Home', () => {
     const approval = readDeploymentEnvironmentUpdateApproval({ actionId: 'deployments.environments.update', actionArgs: previewsArgs });
     const { rows } = describeDeploymentEnvironmentUpdateFields(approval!,
-      { name: 'field-guide-site Production', services: null, previewsOn: false, previewMachine: 'NLDW3-5-36-33' }, {});
+      { name: 'field-guide-site Production', services: null, previewsOn: false, previewMachine: 'NODE3-5-36-33' }, {});
     const note = rows[0]?.kind === 'value' ? rows[0].note : undefined;
-    expect(note).toBe('Each new pull request in hapier-qa/field-guide-site gets its own copy on NLDW3-5-36-33.');
+    expect(note).toBe('Each new pull request in hapier-qa/field-guide-site gets its own copy on NODE3-5-36-33.');
   });
 
   it('R21-D3: a preview create leads with the Project and the pull request number', () => {

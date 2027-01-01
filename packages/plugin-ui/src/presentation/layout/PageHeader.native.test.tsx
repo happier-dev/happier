@@ -182,7 +182,7 @@ describe('page header entrance parts', () => {
     const parts: string[] = [];
     let renderer!: ReactTestRenderer;
     act(() => {
-      renderer = create(<HappierPageHeader testID="header" title="leeroy-mbp" description="Calm. 2 sessions working."
+      renderer = create(<HappierPageHeader testID="header" title="studio-mac" description="Calm. 2 sessions working."
         leading={<View testID="mark" />} meta={[{ key: 'presence', text: 'Online' }]} actionsLayout="inline"
         actions={<Pressable testID="start"><Text>Start session</Text></Pressable>}
         wrapPart={(part, node) => { parts.push(part); return <View testID={`part-${part}`}>{node}</View>; }} />);
@@ -191,7 +191,7 @@ describe('page header entrance parts', () => {
     const part = (name: string) => renderer.root.findAll(node => node.props.testID === `part-${name}`);
     const inside = (name: string, testID: string) => part(name).some(wrapper => wrapper.findAll(node => node.props.testID === testID).length > 0);
     expect(inside('mark', 'mark')).toBe(true);
-    expect(part('title').some(wrapper => wrapper.findAllByType('Text').some(text => text.props.children === 'leeroy-mbp'))).toBe(true);
+    expect(part('title').some(wrapper => wrapper.findAllByType('Text').some(text => text.props.children === 'studio-mac'))).toBe(true);
     // The identity never carries its facts or its actions: they fade, they do not travel.
     expect(part('title').some(wrapper => wrapper.findAllByType('Text').some(text => text.props.children === 'Online'))).toBe(false);
     expect(part('supporting').some(wrapper => wrapper.findAllByType('Text').some(text => text.props.children === 'Online'))).toBe(true);
@@ -215,7 +215,7 @@ describe('page header facts line', () => {
     }));
     let renderer!: ReactTestRenderer;
     act(() => {
-      renderer = create(<HappierPageHeader testID="header" title="leeroy-mbp" meta={facts('Up 5 min')} />);
+      renderer = create(<HappierPageHeader testID="header" title="studio-mac" meta={facts('Up 5 min')} />);
     });
     onTestFinished(() => { act(() => renderer.unmount()); });
     const fact = (key: string) => renderer.root.findAllByType('View').find(node => node.props.testID === `fact-${key}`)!;
@@ -228,7 +228,7 @@ describe('page header facts line', () => {
     expect(separatorHidden('uptime')).toBe(false);
 
     mounted.clear();
-    act(() => renderer.update(<HappierPageHeader testID="header" title="leeroy-mbp" meta={facts('Up 5 hours 19 minutes')} />));
+    act(() => renderer.update(<HappierPageHeader testID="header" title="studio-mac" meta={facts('Up 5 hours 19 minutes')} />));
     expect(mounted.size).toBe(0);
     // The layout event includes the new y coordinate even when the fact keeps its own width.
     place('uptime', 0);
@@ -250,7 +250,7 @@ describe('page header facts line', () => {
     }));
     let renderer!: ReactTestRenderer;
     act(() => {
-      renderer = create(<HappierPageHeader testID="header" title="leeroy-mbp" meta={facts('Up 5 min')} />);
+      renderer = create(<HappierPageHeader testID="header" title="studio-mac" meta={facts('Up 5 min')} />);
     });
     onTestFinished(() => { act(() => renderer.unmount()); });
     const line = renderer.root.findAll(node => node.props.testID === 'header-meta' && typeof node.type === 'string')[0]!;
@@ -261,7 +261,7 @@ describe('page header facts line', () => {
     expect(typeof measuringAncestor(line).props.onLayout).toBe('function');
     expect(mounts).toBe(3);
     const before = factNodes();
-    act(() => renderer.update(<HappierPageHeader testID="header" title="leeroy-mbp" meta={facts('Up 5 hours 19 minutes')} />));
+    act(() => renderer.update(<HappierPageHeader testID="header" title="studio-mac" meta={facts('Up 5 hours 19 minutes')} />));
     expect(mounts).toBe(3);
     expect(factNodes().every((node, index) => node === before[index])).toBe(true);
     expect(factNodes()[1]!.findAll(node => node.props.children === 'Up 5 hours 19 minutes').length).toBeGreaterThan(0);
@@ -272,7 +272,7 @@ describe('page header facts line', () => {
     const widths: Record<string, number> = { presence: 100, os: 100, cores: 100, memory: 100, cli: 60 };
     let renderer!: ReactTestRenderer;
     act(() => {
-      renderer = create(<HappierPageHeader testID="header" title="NLDW3-5-36-33"
+      renderer = create(<HappierPageHeader testID="header" title="NODE3-5-36-33"
         meta={keys.map(key => ({ key, testID: `fact-${key}`, icon: <View />, text: key }))} />);
     });
     onTestFinished(() => { act(() => renderer.unmount()); });

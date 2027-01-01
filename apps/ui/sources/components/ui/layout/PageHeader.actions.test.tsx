@@ -142,7 +142,7 @@ it('stands the Side Chat launcher in a self-titled page header\'s trailing contr
     return <SideChatInFlowLauncherContext.Provider value={value}>{props.children}</SideChatInFlowLauncherContext.Provider>;
   };
   const launcherIn = async (chromeShowsTitle: boolean, withActions: boolean, inSurface = false) => {
-    const header = <PageHeader testID="header" title="NLDW3" actionsPlacement="page" actionsLayout="inline"
+    const header = <PageHeader testID="header" title="NODE3" actionsPlacement="page" actionsLayout="inline"
       {...(withActions ? { actions: <RoundButton testID="start" title="Start session" /> } : {})} />;
     screen = await renderScreen(
       <SideChatLauncherReserveContext.Provider value={30}>

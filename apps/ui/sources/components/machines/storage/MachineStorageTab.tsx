@@ -960,7 +960,7 @@ function StorageResultSection(
   );
 }
 
-/** "Everything else on leeroy-mbp": the invitation to the whole disk (lab `rs` H, Hp). */
+/** "Everything else on studio-mac": the invitation to the whole disk (lab `rs` H, Hp). */
 function StorageInvite(
   props: Readonly<{
     capacityKey: MachineStorageKey;

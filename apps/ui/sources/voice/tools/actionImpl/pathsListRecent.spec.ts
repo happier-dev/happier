@@ -39,9 +39,9 @@ describe('listRecentPathsForVoiceTool', () => {
         useVoiceTargetStore.setState({ scope: 'global', primaryActionSessionAddress: null, lastFocusedSessionAddress: null });
         storage.setState({
             sessions: { s1: createSessionFixture({ id: 's1', serverId, updatedAt: 1000,
-                metadata: { machineId: 'm1', path: workspacePath, host: 'leeroy-mbp' } }) },
+                metadata: { machineId: 'm1', path: workspacePath, host: 'studio-mac' } }) },
             machines: { m1: createMachineFixture({ id: 'm1', metadata: {
-                displayName: 'Leeroy MacBook Pro', host: 'leeroy-mbp', platform: 'darwin',
+                displayName: 'Leeroy MacBook Pro', host: 'studio-mac', platform: 'darwin',
                 happyCliVersion: 'test', happyHomeDir: '/Users/leeroy/.happier', homeDir: '/Users/leeroy',
             } }) },
             machineListByServerId: {},

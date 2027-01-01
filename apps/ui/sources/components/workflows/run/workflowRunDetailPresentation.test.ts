@@ -2312,8 +2312,8 @@ describe('describeWorkflowSetupOutcome', () => {
 
     it('names the one package a finished Setup installed, and where', () => {
         const outcome = describeWorkflowSetupOutcome({ blocks: [setupBlock([{ name: 'sl', version: '5.02' }])],
-            machine: { id: machineId, name: 'NLDW3' } });
-        expect(outcome?.label).toBe(t('workflows.run.setupInstalledOne', { name: 'sl 5.02', machine: 'NLDW3' }));
+            machine: { id: machineId, name: 'NODE3' } });
+        expect(outcome?.label).toBe(t('workflows.run.setupInstalledOne', { name: 'sl 5.02', machine: 'NODE3' }));
         expect(outcome?.packages).toEqual(['sl 5.02']);
         const run = createWorkflowRunSummaryFixture({ state: 'succeeded', stepProgress: { completed: 1, skipped: 0, total: 1 } });
         const coverage = { observedLeafCounts: { completed: 1, failed: 0, attention: 0 }, coverage: 'complete' as const, knownFailure: false };
@@ -2323,8 +2323,8 @@ describe('describeWorkflowSetupOutcome', () => {
 
     it('counts several packages and lists them', () => {
         const outcome = describeWorkflowSetupOutcome({ blocks: [setupBlock([{ name: 'ripgrep' }, { name: 'fd-find' }, { name: 'jq' }])],
-            machine: { id: machineId, name: 'NLDW3' } });
-        expect(outcome?.label).toBe(t('workflows.run.setupInstalledMany', { count: 3, machine: 'NLDW3' }));
+            machine: { id: machineId, name: 'NODE3' } });
+        expect(outcome?.label).toBe(t('workflows.run.setupInstalledMany', { count: 3, machine: 'NODE3' }));
         expect(outcome?.packages).toEqual(['ripgrep', 'fd-find', 'jq']);
     });
 

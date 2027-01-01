@@ -152,7 +152,7 @@ const CACHES: MachineStorageCategoryListResultV1 = {
 
 function machine(overrides: Partial<Machine> = {}): Machine {
     return createMachineFixture({ id: 'machine', activeAt: Date.now(), presenceProtocolVersion: 1, storageMode: 'plain', isShared: false,
-        metadata: { host: 'leeroy-mbp', platform: 'darwin', happyCliVersion: '0.3.0', happyHomeDir: '/Users/leeroy/.happier', homeDir: '/Users/leeroy' },
+        metadata: { host: 'studio-mac', platform: 'darwin', happyCliVersion: '0.3.0', happyHomeDir: '/Users/leeroy/.happier', homeDir: '/Users/leeroy' },
         access: { role: 'manage', custodian: { accountId: 'owner', displayName: 'Owner' }, resourceMode: 'plain', accessState: 'ready' },
         daemonState: { resources: { v: 1, vitals: { state: 'reporting' },
             host: { logicalCores: 4, memoryTotalBytes: 100, bootedAt: 1 }, attention: { level: 'calm', reasons: [] } } },
@@ -168,7 +168,7 @@ let setControlledParams: ((next: React.ComponentProps<typeof MachineStorageTab>[
 function ControlledStorageTab(props: Readonly<{ serverId: string; initial: React.ComponentProps<typeof MachineStorageTab>['params'] }>) {
     const [params, setParams] = React.useState(props.initial);
     setControlledParams = setParams;
-    return <MachineStorageTab serverId={props.serverId} machineId="machine" machineName="leeroy-mbp" online params={params}
+    return <MachineStorageTab serverId={props.serverId} machineId="machine" machineName="studio-mac" online params={params}
         setParams={(next) => setParams(next as typeof params)} />;
 }
 async function mount(params: React.ComponentProps<typeof MachineStorageTab>['params'], overrides: Partial<Machine> = {},
@@ -209,7 +209,7 @@ async function mount(params: React.ComponentProps<typeof MachineStorageTab>['par
     // The machine page is a page-presentation list; the tab renders inside it.
     const screen = await renderScreen(frame(<ListPresentationProvider value="page"><MachinePageListHostContext.Provider value={listHost}>{controlled
         ? <ControlledStorageTab serverId={serverId} initial={params} />
-        : <MachineStorageTab serverId={serverId} machineId="machine" machineName="leeroy-mbp" online params={params} setParams={setParams} />}</MachinePageListHostContext.Provider></ListPresentationProvider>));
+        : <MachineStorageTab serverId={serverId} machineId="machine" machineName="studio-mac" online params={params} setParams={setParams} />}</MachinePageListHostContext.Provider></ListPresentationProvider>));
     return { screen, setParams, serverId };
 }
 /** A running session on this machine whose worktree is in use (the real session stop Action reaches it by the Machine network). */
@@ -218,7 +218,7 @@ async function holdingSession(serverId: string) {
     const metadata = createSessionFixture().metadata;
     if (!metadata) throw new Error('The canonical Session fixture must have readable metadata');
     const session = installSessionActionFixture({ homes: home, storage, serverId, session: { id: 'sess-1',
-        metadata: { ...metadata, summary: { text: 'Keep my release session', updatedAt: 1 }, path: '/Users/leeroy/dev/happier/.dev/worktree/live', host: 'leeroy-mbp', homeDir: '/Users/leeroy', machineId: 'machine', flavor: 'codex' } } });
+        metadata: { ...metadata, summary: { text: 'Keep my release session', updatedAt: 1 }, path: '/Users/leeroy/dev/happier/.dev/worktree/live', host: 'studio-mac', homeDir: '/Users/leeroy', machineId: 'machine', flavor: 'codex' } } });
     const http = createSessionMetadataHttpBoundary(() => ({ [session.id]: session }));
     // Keep the real owner metadata writer available: resource Stop must leave it untouched.
     const answer = { select: async (_input: unknown, request: Readonly<{ url: string; init: RequestInit | undefined }>) => {
@@ -1699,7 +1699,7 @@ describe('MachineStorageTab', () => {
         const onItsDate = t('machineStorage.localHistory.letGoOnItsDate', { label: 'Claude Code' });
         if (agents === 'one Agent') {
             expect(setChrome.mock.calls.at(-1)?.[0]).toMatchObject({
-                title: t('machineStorage.localHistory.dueTitle', { count: 2, machine: 'leeroy-mbp' }),
+                title: t('machineStorage.localHistory.dueTitle', { count: 2, machine: 'studio-mac' }),
                 subtitle: t('machineStorage.localHistory.dueExplained', { label: 'Claude Code', days: '30 days' }),
             });
             expect(sheet.getTextContent()).toContain(onItsDate);
@@ -1778,8 +1778,8 @@ describe('MachineStorageTab', () => {
         expect(summaryReads()).toHaveLength(0);
         expect(screen.findByTestId('machine-storage-loading')).toBeNull();
         expect(screen.findByTestId('machine-storage-waiting')).not.toBeNull();
-        expect(screen.getTextContent()).toContain(t('projects.checkouts.waiting', { machine: 'leeroy-mbp' }));
-        expect(screen.getTextContent()).not.toContain(t('machineStorage.states.sizingOn', { machine: 'leeroy-mbp' }));
+        expect(screen.getTextContent()).toContain(t('projects.checkouts.waiting', { machine: 'studio-mac' }));
+        expect(screen.getTextContent()).not.toContain(t('machineStorage.states.sizingOn', { machine: 'studio-mac' }));
 
         await act(async () => {
             await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [machine()]);
@@ -2282,7 +2282,7 @@ describe('MachineStorageTab', () => {
             host: { logicalCores: 4, memoryTotalBytes: 100, bootedAt: 1 }, attention: { level: 'needs_you', reasons: [pressure] } } } },
             (rpc) => rpc.method === RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET ? new Promise(() => {}) : undefined);
         await vi.waitFor(async () => { await act(async () => {}); expect(screen.findByTestId('machine-storage-sizing')).not.toBeNull(); });
-        expect(screen.getTextContent()).toContain(t('machineStorage.states.sizingOn', { machine: 'leeroy-mbp' }));
+        expect(screen.getTextContent()).toContain(t('machineStorage.states.sizingOn', { machine: 'studio-mac' }));
         await act(async () => { screen.pressByTestId('machine-storage-sizing-action'); });
         expect(setParams).toHaveBeenCalledWith({ id: 'processes', sort: 'memory' });
     });
@@ -2345,7 +2345,7 @@ describe('MachineStorageTab', () => {
         await act(async () => { pending.resolve({ revision: 1, items: [] }); });
         await vi.waitFor(async () => { await act(async () => {}); expect(screen.getTextContent()).toContain(t('machineStorage.lowDisk.none', { volume: 'Macintosh HD' })); });
         expect(screen.findByTestId('machine-storage-lowdisk-sentence')).toBeNull();
-        expect(screen.getTextContent()).not.toContain(t('machineStorage.lowDisk.description', { count: 0, machine: 'leeroy-mbp' }));
+        expect(screen.getTextContent()).not.toContain(t('machineStorage.lowDisk.description', { count: 0, machine: 'studio-mac' }));
     });
 
     it.each([
@@ -2927,7 +2927,7 @@ describe('MachineStorageTab', () => {
         let screen = storageScreen;
         if (surface === 'Alerts') {
             await storageScreen.unmount();
-            screen = await renderScreen(<ItemList><MachineAlertsPage serverId={serverId} machine={own} machineName="leeroy-mbp" /></ItemList>);
+            screen = await renderScreen(<ItemList><MachineAlertsPage serverId={serverId} machine={own} machineName="studio-mac" /></ItemList>);
         }
         const field = 'machine-alerts-disk-threshold';
         const prompt = modal.current!.spies.prompt;
@@ -3025,7 +3025,7 @@ describe('MachineStorageTab', () => {
         const { MachineOfflineNotice } = await import('@/components/machines/page/MachineOfflineNotice');
         expect(screen.findAllByType(MachineOfflineNotice)).toHaveLength(1);
         // The page header already says it is offline; the tab says only what that means here.
-        expect(screen.getTextContent()).not.toContain(t('machineStorage.states.offlineTitle', { machine: 'leeroy-mbp' }));
+        expect(screen.getTextContent()).not.toContain(t('machineStorage.states.offlineTitle', { machine: 'studio-mac' }));
         expect(screen.getTextContent()).toContain(t('machineStorage.states.offlineReason'));
     });
 
@@ -3110,7 +3110,7 @@ describe('MachineStorageTab', () => {
         await act(async () => { screen.findByTestId(check)?.props.onPress?.(); });
         expect.soft(checks).toBe(1);
         await act(async () => { pending.reject(new RpcError('Disconnected', RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE)); });
-        await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('machineDetailPage.startUnavailable.notAnswering', { machine: 'leeroy-mbp' })));
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('machineDetailPage.startUnavailable.notAnswering', { machine: 'studio-mac' })));
         await screen.pressByTestIdAsync(check);
         await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('machineStorage.reasons.missing')));
         isMissing = false;
@@ -4307,7 +4307,7 @@ describe('MachineStorageTab', () => {
             if (method === RPC_METHODS.DAEMON_STORAGE_SUGGESTIONS_LIST) return { revision: 1, items: payload?.group === 'can-be-rebuilt' ? [item('only', 'Only cache', GB, 'safe', 'downloads_again')] : [] };
             return undefined;
         }, false, { chrome: <ScrollSourceProbe />, refreshControl: <View /> },
-        (page) => <PaneHeaderScrollScope><PaneHeader testID="pane-header" title="leeroy-mbp" />{page}</PaneHeaderScrollScope>);
+        (page) => <PaneHeaderScrollScope><PaneHeader testID="pane-header" title="studio-mac" />{page}</PaneHeaderScrollScope>);
         await vi.waitFor(async () => { await act(async () => {}); expect(screen.getTextContent()).toContain('Only cache'); });
         const shade = () => {
             const opacity = StyleSheet.flatten(screen.findHostByTestId('pane-header-shade')?.props.style)?.opacity as unknown;

@@ -3702,7 +3702,7 @@ const capturedAcpRegistry = {
             "distribution": {
                 "binary": {
                     "linux-x86_64": {
-                        "archive": "https://nldw3-5-36-33.tailfce179.ts.net/sweep164-owned-a983871e/agent-1.1.0.tar.gz",
+                        "archive": "https://node3-5-36-33.example123.ts.net/sweep164-owned-a983871e/agent-1.1.0.tar.gz",
                         "cmd": "sweep164-agent-a983871e",
                         "args": [],
                         "sha256": "51483f518796607d8f31ebb09b09d178eb63d88a0abaa7517aab01c049bbad72"

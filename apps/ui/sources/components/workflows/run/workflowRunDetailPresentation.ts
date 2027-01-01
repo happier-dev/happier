@@ -911,7 +911,7 @@ export function formatWorkflowRunConsequenceSentence(params: Readonly<{
 export type WorkflowSetupOutcome = Readonly<{ label: string; packages: readonly string[] }>;
 
 /**
- * Names what finished Setup steps installed ("Installed sl on NLDW3", "Installed 3 packages"), from the
+ * Names what finished Setup steps installed ("Installed sl on NODE3", "Installed 3 packages"), from the
  * Setup input the Run froze when it started; the step's own result carries only its operation. The frozen
  * leaf's reader (the same one that titles the Run) says nothing unless every change is a package install,
  * so anything else keeps the Run's ordinary wording.

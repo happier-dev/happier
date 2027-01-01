@@ -90,7 +90,7 @@ describe('ManagedMachineConfigurator on a phone', () => {
   });
   it('keeps the managing machine in view as its own row, since the header folds its actions away on a phone', async () => {
     const { Text } = await import('react-native');
-    const screen = await renderConfigurator(vi.fn(), 'Create', undefined, 0, <Text testID="cfg.chip">NLDW3 · 230d</Text>);
+    const screen = await renderConfigurator(vi.fn(), 'Create', undefined, 0, <Text testID="cfg.chip">NODE3 · 230d</Text>);
     const row = screen.findByTestId('cfg.scope');
     expect(row).toBeTruthy();
     expect(row!.findAll(node => node.props.testID === 'cfg.chip').length).toBeGreaterThan(0);

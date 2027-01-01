@@ -94,10 +94,10 @@ describe('workspaceRefs', () => {
     it('groups an accepted checkout into its repository\'s Project when its identity first arrives (owner 11-08)', () => {
         const repositoryIdentity = { kind: 'github' as const, deployment: 'https://github.com', repository: 'acme/app' };
         const refs: WorkspaceRefV1[] = [
-            { id: 'first', serverId: 'home', machineId: 'nldw3', rootPath: '/app', projectKey: 'first', createdAtMs: 1, repositoryIdentity },
-            { id: 'second', serverId: 'home', machineId: 'nldw6', rootPath: '/app', projectKey: 'second', createdAtMs: 5 },
+            { id: 'first', serverId: 'home', machineId: 'node3', rootPath: '/app', projectKey: 'first', createdAtMs: 1, repositoryIdentity },
+            { id: 'second', serverId: 'home', machineId: 'node6', rootPath: '/app', projectKey: 'second', createdAtMs: 5 },
         ];
-        const next = upsertWorkspaceRefByScope(refs, { scope: { serverId: 'home', machineId: 'nldw6', rootPath: '/app' }, nowMs: 9, patch: { repositoryIdentity } });
+        const next = upsertWorkspaceRefByScope(refs, { scope: { serverId: 'home', machineId: 'node6', rootPath: '/app' }, nowMs: 9, patch: { repositoryIdentity } });
         expect(next.map(ref => [ref.id, ref.projectKey])).toEqual([['first', 'first'], ['second', 'first']]);
     });
     it('preserves every candidate and refuses mutation of an ambiguous exact scope', () => {

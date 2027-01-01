@@ -46,7 +46,7 @@ const machineRoster: SelectionListStep = {
         virtualization: 'force',
         options: [{
             id: 'machine',
-            label: 'NLDW6-3-11-20',
+            label: 'NODE6-3-11-20',
             subtitle: 'Online · Version 0.0.0',
             rightAccessory: (
                 <View style={{ flexDirection: 'row', gap: 8 }}>
@@ -62,7 +62,7 @@ const machineRoster: SelectionListStep = {
 const filter: SelectionListFilter = {
     id: 'run-on',
     label: 'Run on',
-    valueLabel: 'NLDW6-3-11-20',
+    valueLabel: 'NODE6-3-11-20',
     popoverSize: 'large',
     renderPopoverContent: () => (
         <SelectionList testID="picker" rootStep={machineRoster} selectedOptionId="machine" onSelect={() => {}}
@@ -86,14 +86,14 @@ it("keeps a machine chooser's name and status on readable lines in the chip's po
         await render(true);
         const measure = () => measureWebLayout(document.body, {
             viewport: { width: 1440, height: 900 },
-            texts: ['NLDW6-3-11-20', 'Online · Version 0.0.0'],
+            texts: ['NODE6-3-11-20', 'Online · Version 0.0.0'],
             settle: replay => act(replay),
         });
         await measure();
         await act(async () => { await new Promise(resolve => setTimeout(resolve, 100)); });
         const layout = await measure();
         const status = layout.textRects('Online · Version 0.0.0');
-        const name = layout.textRects('NLDW6-3-11-20').find(rect => rect.top > 120);
+        const name = layout.textRects('NODE6-3-11-20').find(rect => rect.top > 120);
         expect(status.length).toBeGreaterThan(0);
         expect(name).toBeDefined();
         // One line each: a squeezed name column wraps the status a character per line and clips the name.

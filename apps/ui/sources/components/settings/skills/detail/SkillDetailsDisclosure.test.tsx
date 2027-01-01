@@ -29,7 +29,7 @@ afterEach(() => {
   modalSpies.alert.mockReset();
 });
 
-const machine = { machineId: 'm1', name: 'NLDW6' };
+const machine = { machineId: 'm1', name: 'NODE6' };
 type Call = Readonly<{ actionId: string; input: unknown }>;
 
 async function open(

@@ -920,7 +920,7 @@ export function readManagedDatabaseBackupRebind(code: string, cause: ActionFailu
 
 /**
  * A refusal's recovery from its one owner, with the Machine it points at named as the person sees it everywhere else
- * ("NLDW3-5-36-33 · a729"), never by its raw id (QA-SWEEP-172 #201). The protocol owner names only the id it carries.
+ * ("NODE3-5-36-33 · a729"), never by its raw id (QA-SWEEP-172 #201). The protocol owner names only the id it carries.
  */
 export function readDeploymentRefusalRecovery(
   errorCode: string, details?: unknown, request?: DeploymentRefusalRequestV1, causeCode?: string | null,

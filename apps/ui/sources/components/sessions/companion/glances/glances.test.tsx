@@ -377,7 +377,7 @@ describe('Local services glance', () => {
         await flushHookEffects({ cycles: 2 });
         expect(empty.findByTestId('services.empty')?.props).toMatchObject({ numberOfLines: 1, children: 'widgetGlances.appEmptyTitle' });
         const outage = { kind: 'machineOutage' as const, machineId: 'm1',
-            outage: { kind: 'offline' as const, sentence: 'leeroy-mbp is offline.' } };
+            outage: { kind: 'offline' as const, sentence: 'studio-mac is offline.' } };
         // An offline machine replaces the promise with the reason, said once.
         const offline = await renderScreen(<LocalServicesGlanceView testID="offline" frameStyle="plain" machineName={null}
             state={app([outage])} />);

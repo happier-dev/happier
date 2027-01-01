@@ -3598,7 +3598,7 @@ describe('createHappierMcpServer', () => {
       }),
       getCurrentSessionLocation: () => ({
         path: '/repo/current',
-        host: 'leeroy-mbp',
+        host: 'studio-mac',
         machineId: 'machine-1',
       }),
     } as any));
@@ -3610,7 +3610,7 @@ describe('createHappierMcpServer', () => {
         permissionModeUpdatedAt: 10,
       },
       path: '/repo/current',
-      host: 'leeroy-mbp',
+      host: 'studio-mac',
       machineId: 'machine-1',
     });
   });

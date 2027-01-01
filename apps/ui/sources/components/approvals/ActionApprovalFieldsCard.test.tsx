@@ -848,7 +848,7 @@ it('tells a Machine apart from same-named Machines on its Home by the suffix its
     const home = await upsertServerProfile({ name: 'Personal', serverUrl: 'https://same-name-machines.test' });
     profiles.push(home.id);
     const named = (id: string) => createMachineFixture({ id, metadata: {
-        ...createMachineFixture().metadata!, displayName: 'NLDW3-5-36-33', host: 'nldw3' } });
+        ...createMachineFixture().metadata!, displayName: 'NODE3-5-36-33', host: 'node3' } });
     const target = named('eadc2422-7f3c');
     const peer = named('eadf0913-2b1a');
     await act(async () => {
@@ -861,7 +861,7 @@ it('tells a Machine apart from same-named Machines on its Home by the suffix its
     const presentation = describeApprovalActionFields({ actionId: 'plugins.install', actionArgs: {
         machineId: target.id, source: { kind: 'installed', pluginId: 'acme.storage' } } });
     const screen = await renderScreen(<ActionApprovalFieldsCard presentation={presentation} anatomy="page" serverId={home.id} />);
-    expect(screen.getTextContent()).toContain('NLDW3-5-36-33 · eadc');
+    expect(screen.getTextContent()).toContain('NODE3-5-36-33 · eadc');
 });
 
 it('keeps widget placement internals behind the canonical Details disclosure', async () => {

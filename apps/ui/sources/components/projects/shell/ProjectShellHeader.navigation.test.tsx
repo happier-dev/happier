@@ -25,11 +25,11 @@ describe('Project header page descriptors', () => {
     it('keeps a same-named machine\'s telling suffix whole when the chip shortens', async () => {
         const pages = resolveProjectPageCatalog({ target: { kind: 'project', workspaceRefId: 'project', serverId: 'home' } });
         const screen = await renderScreen(<ProjectShellHeader projectName="Project"
-            checkout={{ machineName: 'NLDW3-5-36-33 · 5ac7', machineNameParts: { name: 'NLDW3-5-36-33', hint: '5ac7' },
+            checkout={{ machineName: 'NODE3-5-36-33 · 5ac7', machineNameParts: { name: 'NODE3-5-36-33', hint: '5ac7' },
                 machineIcon: 'desktop', branch: null, choices: [], onSelect: () => {} }}
             pages={pages.slice(0, 1)} activePage="overview" onSelectPage={() => {}} onNewSession={null} menuActions={[]} />);
         const texts = screen.root.findAll(node => typeof node.props?.children === 'string').map(node => node.props.children as string);
-        expect(texts).toContain('NLDW3-5-36-33');
+        expect(texts).toContain('NODE3-5-36-33');
         expect(texts).toContain('\u00a0· 5ac7');
         await screen.unmount();
     });
@@ -42,7 +42,7 @@ describe('Project header page descriptors', () => {
                 choices: [
                     { id: 'path:/home/coder/api', title: 'main', subtitle: '/home/coder/api', category: t('projects.checkouts.thisMachine'), checked: true },
                     { id: 'ref:ssh', title: 'api', subtitle: 'SSH Remote Host · via nl3 · /home/qa/api', category: t('projects.checkouts.onServers') },
-                    { id: 'ref:mbp', title: 'api', subtitle: 'leeroy-mbp · /repo', category: t('projects.checkouts.otherMachines') },
+                    { id: 'ref:mbp', title: 'api', subtitle: 'studio-mac · /repo', category: t('projects.checkouts.otherMachines') },
                     { id: 'open', title: t('projects.checkouts.openElsewhere'), category: 'open' },
                 ], onSelect: () => {} }}
             pages={pages.slice(0, 1)} activePage="overview" onSelectPage={() => {}} onNewSession={null} menuActions={[]} />);
@@ -75,7 +75,7 @@ describe('Project header page descriptors', () => {
         const pages = resolveProjectPageCatalog({ target: { kind: 'project', workspaceRefId: 'project', serverId: 'home' } });
         const screen = await renderScreen(<HappierMaterialRoleProvider role="content" resolveMaterialColor={() => glass}>
             <ProjectShellHeader projectName="Project"
-                checkout={{ machineName: 'NLDW3', machineNameParts: { name: 'NLDW3', hint: null }, machineIcon: 'desktop', branch: null, choices: [], onSelect: () => {} }}
+                checkout={{ machineName: 'NODE3', machineNameParts: { name: 'NODE3', hint: null }, machineIcon: 'desktop', branch: null, choices: [], onSelect: () => {} }}
                 pages={pages.slice(0, 1)} activePage="overview" onSelectPage={() => {}} onNewSession={null} menuActions={[]} />
         </HappierMaterialRoleProvider>);
         const chip = screen.findHostByTestId('project-shell-header.checkout')!;

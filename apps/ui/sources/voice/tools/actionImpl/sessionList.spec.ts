@@ -38,7 +38,7 @@ let serverId: string;
 
 function row(id = 's1', overrides: Partial<V2SessionRecord> = {}) {
   const session = createSessionFixture({ id, updatedAt: 100, active: true, metadata: {
-    path: '/Users/leeroy/Documents/secret-workspace/payments', host: 'leeroy-mbp',
+    path: '/Users/leeroy/Documents/secret-workspace/payments', host: 'studio-mac',
     summary: { text: 'Confidential billing rewrite', updatedAt: 0 },
   } });
   return V2SessionRecordSchema.parse({

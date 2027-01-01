@@ -1311,15 +1311,15 @@ describe('ComputerScreenViewer', () => {
   it('uses the canonical reachability explanation in the offline card', async () => {
     const screen = await renderScreen(<ComputerScreenViewer {...props({
       machineOnline: false,
-      offlineReason: 'NLDW4-5-40-40 is out of reach',
+      offlineReason: 'NODE4-5-40-40 is out of reach',
     })} />);
-    expect(screen.getTextContent()).toContain('NLDW4-5-40-40 is out of reach');
+    expect(screen.getTextContent()).toContain('NODE4-5-40-40 is out of reach');
     expect(screen.getTextContent()).not.toContain('computerUse.presentation.offlineBody');
     await screen.update(<ComputerScreenViewer {...props({
       machineOnline: false, failure: 'machine_unreachable',
-      offlineReason: 'NLDW4-5-40-40 is out of reach',
+      offlineReason: 'NODE4-5-40-40 is out of reach',
     })} />);
-    expect(screen.getTextContent()).toContain('NLDW4-5-40-40 is out of reach');
+    expect(screen.getTextContent()).toContain('NODE4-5-40-40 is out of reach');
     expect(screen.getTextContent()).not.toContain('computerUse.presentation.offlineBody');
   });
 

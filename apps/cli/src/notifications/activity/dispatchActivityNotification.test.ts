@@ -989,7 +989,7 @@ describe('dispatchActivityNotificationAsync', () => {
   it('keeps idle-stop warning details private while retaining the action route', async () => {
     const delivered: unknown[][] = [];
     const event = { topic: 'guard_stop_warning' as const, machineId: 'machine-1', sessionId: 'tidy-session', stopAt: 300_001,
-      idleMs: 6_900_000, rule: 'idle_sessions' as const, sessionTitle: 'Tidy fixtures', machineName: 'leeroy-mbp' };
+      idleMs: 6_900_000, rule: 'idle_sessions' as const, sessionTitle: 'Tidy fixtures', machineName: 'studio-mac' };
     const input = {
       settings: accountSettingsParse({}), pluginNotifications: null, event,
       notificationChannelCatalog: { status: 'ready' as const, revision: 1, diagnostics: [], channels: [

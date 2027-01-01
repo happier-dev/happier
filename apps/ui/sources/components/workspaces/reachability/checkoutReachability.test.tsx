@@ -121,10 +121,10 @@ describe('checkout reachability', () => {
     });
 
     it('an announced wait among sibling sections is one visible line naming the Machine it shows with (owner P1 11-15)', async () => {
-        const reachability = { unreachable: true, machineName: 'NLDW3-5-36-33', announced: true,
+        const reachability = { unreachable: true, machineName: 'NODE3-5-36-33', announced: true,
             runtime: { online: false, status: 'offline' as const, label: '', nextAction: null, showStatus: true,
                 unreachableFromHome: false, lastSeenAt: null } };
-        const line = t('projects.checkouts.shownWhenReachable', { machine: 'NLDW3-5-36-33' });
+        const line = t('projects.checkouts.shownWhenReachable', { machine: 'NODE3-5-36-33' });
         const section = await renderScreen(<CheckoutUnreachableState reachability={reachability} silent testID="section" />);
         try {
             // One line, seen as well as heard: no second cause and no Retry (the page's notice owns both).

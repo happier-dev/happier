@@ -217,14 +217,14 @@ describe('Deploy an app hand-off card (R10)', () => {
       history: () => [header],
       receipt,
       phases,
-      builder: { name: 'NLDW6-3-11-20', machine: false },
+      builder: { name: 'NODE6-3-11-20', machine: false },
     });
     const screen = await renderScreen(element);
     try {
       await act(async () => {
         await vi.waitFor(() => expect(screen.getTextContent()).toContain('Vercel builds main'), { timeout: 10_000 });
       });
-      expect(screen.getTextContent()).not.toContain('NLDW6-3-11-20 builds');
+      expect(screen.getTextContent()).not.toContain('NODE6-3-11-20 builds');
     } finally {
       await screen.unmount();
       controller.retire();
@@ -241,13 +241,13 @@ describe('Deploy an app hand-off card (R10)', () => {
       platform: platform({ sourceManifestFingerprint: 'source', build: { location: 'provider' } }) } });
     const phases: Phase[] = [];
     const { controller, element } = mount({ history: () => [header],
-      receipt: id => (id === header.id ? running : serving), phases, builder: { name: 'NLDW6-3-11-20', machine: false } });
+      receipt: id => (id === header.id ? running : serving), phases, builder: { name: 'NODE6-3-11-20', machine: false } });
     const screen = await renderScreen(element);
     try {
       await act(async () => {
         await vi.waitFor(() => expect(screen.getTextContent()).toContain('Vercel builds main'), { timeout: 10_000 });
       });
-      expect(screen.getTextContent()).not.toContain('NLDW6-3-11-20 builds');
+      expect(screen.getTextContent()).not.toContain('NODE6-3-11-20 builds');
     } finally {
       await screen.unmount();
       controller.retire();

@@ -61,7 +61,7 @@ const VIEW = createMachineGuardViewFixture({
 
 function machine(overrides: Partial<Machine> = {}): Machine {
     return createMachineFixture({ id: 'machine', activeAt: Date.now(), storageMode: 'plain', isShared: false,
-        metadata: { host: 'leeroy-mbp', platform: 'darwin', happyCliVersion: '0.3.0', happyHomeDir: '/Users/leeroy/.happier', homeDir: '/Users/leeroy', resourcesPolicyV1: savedIdlePolicy },
+        metadata: { host: 'studio-mac', platform: 'darwin', happyCliVersion: '0.3.0', happyHomeDir: '/Users/leeroy/.happier', homeDir: '/Users/leeroy', resourcesPolicyV1: savedIdlePolicy },
         access: { role: 'manage', custodian: { accountId: 'owner', displayName: 'Owner' }, resourceMode: 'plain', accessState: 'ready' },
         daemonState: { resources: { v: 1, vitals: { state: 'reporting' },
             host: { logicalCores: 4, memoryTotalBytes: 100, bootedAt: 1 }, attention: { level: 'calm', reasons: [] } } },
@@ -100,7 +100,7 @@ async function mount(options: Readonly<{ params?: React.ComponentProps<typeof Gu
         }
     });
     const setParams = vi.fn();
-    const screen = await renderScreen(<GuardTab serverId={serverId} machineId="machine" machineName="leeroy-mbp" online
+    const screen = await renderScreen(<GuardTab serverId={serverId} machineId="machine" machineName="studio-mac" online
         params={options.params ?? { id: 'guard' }} setParams={setParams} barAccessoryShown={options.barAccessoryShown} />, { wrapper: MachinePagePresentation });
     return { screen, setParams, serverId };
 }
@@ -168,7 +168,7 @@ describe('GuardTab', () => {
     it('says once that nothing automatic has happened, without a zeroed summary or empty filters, and leads back to the rules', async () => {
         const { screen, setParams } = await mount({ params: { id: 'guard', page: 'activity' } });
         await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('machine-activity-nothing-yet')).not.toBeNull()); });
-        expect(screen.getTextContent()).toContain(t('machineGuard.activity.emptyTitle.7d', { machine: 'leeroy-mbp' }));
+        expect(screen.getTextContent()).toContain(t('machineGuard.activity.emptyTitle.7d', { machine: 'studio-mac' }));
         expect(screen.findByTestId('machine-activity-summary')).toBeNull();
         expect(screen.findByTestId('machine-activity-filter:all')).toBeNull();
         expect(screen.findByTestId('machine-activity-earlier')).not.toBeNull();
@@ -189,10 +189,10 @@ describe('GuardTab', () => {
         } });
         await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('machine-guard-activity-empty')).not.toBeNull()); });
         expect(screen.findByTestId('machine-guard-all-activity')).not.toBeNull();
-        expect(screen.getTextContent()).toContain(t('machineGuard.activity.emptyTitle.7d', { machine: 'leeroy-mbp' }));
+        expect(screen.getTextContent()).toContain(t('machineGuard.activity.emptyTitle.7d', { machine: 'studio-mac' }));
         await screen.pressByTestIdAsync('machine-guard-all-activity');
         expect(setParams).toHaveBeenCalledWith({ id: 'guard', page: 'activity' });
-        await screen.update(<GuardTab serverId={serverId} machineId="machine" machineName="leeroy-mbp" online
+        await screen.update(<GuardTab serverId={serverId} machineId="machine" machineName="studio-mac" online
             params={{ id: 'guard', page: 'activity' }} setParams={setParams} />);
         await screen.pressByTestIdAsync('machine-activity-earlier');
         await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('machine-activity-older-receipt')).not.toBeNull()); });
@@ -221,7 +221,7 @@ describe('GuardTab', () => {
         expect(preview?.entries).toEqual(entries);
         await act(async () => screen.pressByTestId('machine-guard-all-activity'));
         expect(setParams).toHaveBeenCalledWith({ id: 'guard', page: 'activity' });
-        await screen.update(<GuardTab serverId={serverId} machineId="machine" machineName="leeroy-mbp" online
+        await screen.update(<GuardTab serverId={serverId} machineId="machine" machineName="studio-mac" online
             params={{ id: 'guard', page: 'activity' }} setParams={setParams} />);
         await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('machine-activity-receipt-29')).not.toBeNull()); });
         // Both surfaces read the same store query, including receipts outside the Guard view's today window.
@@ -272,7 +272,7 @@ describe('GuardTab', () => {
             await act(async () => { await vi.waitFor(() => expect(writes).toHaveLength(1)); });
             expect(writes[0]).toEqual({ processes: { toolIdleCloseMs: 1001 } });
             expect(policyControl(screen, 'machine-guard-tool-idle-select').props.selectedId).toBe('300000');
-            expect(screen.getTextContent()).toContain(t('machineGuard.saveFailed', { machine: 'leeroy-mbp' }));
+            expect(screen.getTextContent()).toContain(t('machineGuard.saveFailed', { machine: 'studio-mac' }));
             await act(async () => { policyControl(screen, 'machine-guard-browser-limit-select').props.onSelect('custom'); });
             await act(async () => { await vi.waitFor(() => expect(writes).toHaveLength(2)); });
             expect(writes[1]).toEqual({ processes: { browserMaxConcurrent: 12 } });
@@ -324,7 +324,7 @@ describe('GuardTab', () => {
             screen.findByTestId('machine-guard-idle-switch')!.props.onValueChange(true);
             await vi.waitFor(() => expect(writes).toBe(2));
         });
-        const failure = t('machineGuard.saveFailed', { machine: 'leeroy-mbp' });
+        const failure = t('machineGuard.saveFailed', { machine: 'studio-mac' });
         await act(async () => { await vi.waitFor(() => expect(screen.getTextContent().split(failure).length - 1).toBeGreaterThanOrEqual(2)); });
         expect(screen.findByTestId('machine-guard-memory-switch')?.props.value).toBe(false);
         expect(screen.findByTestId('machine-guard-idle-switch')?.props.value).toBe(false);
@@ -405,7 +405,7 @@ describe('GuardTab', () => {
         const { screen } = await mount();
         await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('machine-guard-ladder')).not.toBeNull()); });
         const text = screen.getTextContent();
-        expect(text).toContain('If this were on and leeroy-mbp ran short on memory right now, Happier would:');
+        expect(text).toContain('If this were on and studio-mac ran short on memory right now, Happier would:');
         expect(text).toContain('Close idle browsers');
         expect(text).toContain('frees about 2.3 GiB');
         expect(text).toContain('Browser sidecar');
@@ -413,9 +413,9 @@ describe('GuardTab', () => {
         expect(text).toContain('That is up to 2.3 GiB of the 57 GiB in use. The rest is 3 sessions at work, which are never touched and 47 GiB that isn’t Happier’s.');
         expect(text).toContain('Off. Nothing is stopped for memory.');
         expect(text).toContain('Off. 1 session here has been idle for over 2 h.');
-        expect(text).toContain('Off. 2 are running on leeroy-mbp right now, holding 1.1 GiB.');
+        expect(text).toContain('Off. 2 are running on studio-mac right now, holding 1.1 GiB.');
         expect(text).toContain('Linux only. macOS can’t cap what a session and its processes use together.');
-        expect(text).toContain(t('machineGuard.activity.emptyTitle.7d', { machine: 'leeroy-mbp' }));
+        expect(text).toContain(t('machineGuard.activity.emptyTitle.7d', { machine: 'studio-mac' }));
         expect(screen.findByTestId('machine-guard-activity-empty')).not.toBeNull();
         // Off, the ladder is a preview: no step switches.
         expect(screen.findByTestId('machine-guard-step-browsers-switch')).toBeNull();
@@ -442,7 +442,7 @@ describe('GuardTab', () => {
         const lead = 'machine-guard-terminals-lead-select';
         const warningLabel = () => screen.findByTestId(`${lead}.trigger`)?.props.accessibilityLabel;
         const reopen = async () => {
-            const props = { serverId, machineId: 'machine', machineName: 'leeroy-mbp', online: true, setParams };
+            const props = { serverId, machineId: 'machine', machineName: 'studio-mac', online: true, setParams };
             await screen.update(<GuardTab {...props} params={{ id: 'guard', page: 'activity' }} />);
             await act(async () => {
                 await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [machine({
@@ -515,7 +515,7 @@ describe('GuardTab', () => {
         expect(writes[0]).toEqual({ guard: { memoryGuard: { enabled: true } } });
         await act(async () => { await vi.waitFor(() => expect(screen.getTextContent()).toContain('Act when memory pressure is')); });
         // Saved, but the machine's last answer still runs it off: the row says so until the machine answers with it on.
-        expect(screen.getTextContent()).toContain('Saved. leeroy-mbp hasn’t applied it yet.');
+        expect(screen.getTextContent()).toContain('Saved. studio-mac hasn’t applied it yet.');
         guardAnswer.current = createMachineGuardViewFixture({ ...VIEW, policy: { ...VIEW.policy, memoryGuard: { ...VIEW.policy.memoryGuard, enabled: true } } });
         await act(async () => { machineGuardStore.retryView({ machineId: 'machine', serverId: 'srv_guard_tab', expectedAccountId: 'owner' }); });
         await act(async () => { await vi.waitFor(() => expect(screen.getTextContent()).toContain('Watching. Acts when pressure stays critical for 2 min.')); });
@@ -540,7 +540,7 @@ describe('GuardTab', () => {
         });
         const pause = 'machine-guard-memory-pause';
         const resume = 'machine-guard-memory-resume';
-        const awaiting = t('machineGuard.awaitingMachine', { machine: 'leeroy-mbp' });
+        const awaiting = t('machineGuard.awaitingMachine', { machine: 'studio-mac' });
         const read = async () => { await act(async () => {
             machineGuardStore.retryView({ machineId: 'machine', serverId: 'srv_guard_tab', expectedAccountId: 'owner' });
         }); };
@@ -702,7 +702,7 @@ describe('GuardTab', () => {
         const running = createMachineGuardViewFixture({ ...VIEW, policy: { ...VIEW.policy, idleSessions: { ...VIEW.policy.idleSessions, enabled: true } } });
         const { screen } = await mount({ rpc: method => method === RPC_METHODS.MACHINES_GUARD_GET ? running : undefined });
         await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('machine-guard-ladder')).not.toBeNull()); });
-        expect(screen.getTextContent()).toContain('Saved. leeroy-mbp hasn’t applied it yet.');
+        expect(screen.getTextContent()).toContain('Saved. studio-mac hasn’t applied it yet.');
     });
 
     it('doesn’t call a change saved while the machine hasn’t answered, and shows the old value and why once it drops away', async () => {
@@ -722,7 +722,7 @@ describe('GuardTab', () => {
         });
         await vi.waitFor(async () => {
             await act(async () => {});
-            expect(screen.getTextContent()).toContain(t('machineGuard.saveFailed', { machine: 'leeroy-mbp' }));
+            expect(screen.getTextContent()).toContain(t('machineGuard.saveFailed', { machine: 'studio-mac' }));
         });
         expect(policyControl(screen, 'machine-guard-idle-after-select').props.selectedId).toBe('900000');
         expect(screen.getTextContent()).not.toContain(t('files.editing.statusSaving'));
@@ -741,7 +741,7 @@ describe('GuardTab', () => {
         // The page header already says it is offline: the tab says what that means in the page's one offline notice.
         const { MachineOfflineNotice } = await import('@/components/machines/page/MachineOfflineNotice');
         expect(screen.findAllByType(MachineOfflineNotice)).toHaveLength(1);
-        expect(screen.getTextContent()).not.toContain(t('machineGuard.states.offlineTitle', { machine: 'leeroy-mbp' }));
+        expect(screen.getTextContent()).not.toContain(t('machineGuard.states.offlineTitle', { machine: 'studio-mac' }));
     });
 
     it('says an asleep machine is asleep, gives the as-of time once and offers no retry', async () => {
@@ -773,7 +773,7 @@ describe('GuardTab', () => {
             return undefined;
         } });
         await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('machine-guard-older')).not.toBeNull()); });
-        expect(screen.getTextContent()).toContain('Let leeroy-mbp look after itself');
+        expect(screen.getTextContent()).toContain('Let studio-mac look after itself');
     });
 
     it('lists Activity receipts with their reason and way back; an undone one is struck and offers none', async () => {

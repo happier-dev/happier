@@ -192,8 +192,8 @@ function StatesBoard(props: Readonly<{ phone: boolean }>) {
 
 /** WM: a plugin widget's Machine chip in its header; the title keeps its line whatever the names' lengths. */
 const MACHINE_CHIP_CARDS = [
-    { id: 'short', title: 'Design panel', source: 'Design', machine: 'NLDW3-5-36-33' },
-    { id: 'long-title', title: 'Requests, errors and slowest routes this week', source: 'Telemetry', machine: 'NLDW3-5-36-33' },
+    { id: 'short', title: 'Design panel', source: 'Design', machine: 'NODE3-5-36-33' },
+    { id: 'long-title', title: 'Requests, errors and slowest routes this week', source: 'Telemetry', machine: 'NODE3-5-36-33' },
     { id: 'long-machine', title: 'Analytics view', source: 'Analytics', machine: 'Studio Mac for Product Analytics' },
     { id: 'short-machine', title: 'My tasks', source: 'PRs & Issues', machine: 'devbox' },
     { id: 'german', title: 'Externe Unterhaltungen', source: 'Kanäle', machine: 'Rechner im Büro' },

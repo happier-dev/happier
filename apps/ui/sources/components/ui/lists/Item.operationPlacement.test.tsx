@@ -505,7 +505,7 @@ describe('Item adaptive short value or compact action on a narrow row', () => {
     await described.layout({ row: 358, accessory: 100 });
     expect(described.direction()).toBe('column');
     standardCleanup();
-    // The live listing's "NLDW6-3-11-20 · f759" with its chevron (183px) on a 390 phone row keeps its label's line.
+    // The live listing's "NODE6-3-11-20 · f759" with its chevron (183px) on a 390 phone row keeps its label's line.
     const short = measuredAccessoryRow(await valueRow(), 'Install on');
     await short.layout({ row: 382, accessory: 183, title: 60 });
     expect(short.direction()).not.toBe('column');

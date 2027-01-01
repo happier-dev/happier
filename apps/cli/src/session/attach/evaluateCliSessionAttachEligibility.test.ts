@@ -290,7 +290,7 @@ describe('evaluateCliSessionAttachEligibility', () => {
       credentials,
       rawSession,
       currentMachineId: 'machine-local',
-      currentMachineHost: 'leeroy-mbp',
+      currentMachineHost: 'studio-mac',
       localAttachmentInfo: null,
       insideTmux: false,
     })).resolves.toMatchObject({
@@ -307,7 +307,7 @@ describe('evaluateCliSessionAttachEligibility', () => {
       metadata: JSON.stringify({
         machineId: 'machine-before-reauth',
         flavor: 'claude',
-        host: 'leeroy-mbp',
+        host: 'studio-mac',
         path: '/tmp/workspace',
       }),
     });
@@ -316,7 +316,7 @@ describe('evaluateCliSessionAttachEligibility', () => {
       credentials,
       rawSession,
       currentMachineId: 'machine-after-reauth',
-      currentMachineHost: 'leeroy-mbp',
+      currentMachineHost: 'studio-mac',
       localAttachmentInfo: {
         version: 1,
         sessionId: 'sid_local_marker_after_machine_rotation_1',
@@ -345,7 +345,7 @@ describe('evaluateCliSessionAttachEligibility', () => {
       metadata: JSON.stringify({
         machineId: 'machine-from-ui',
         flavor: 'claude',
-        host: 'leeroy-mbp',
+        host: 'studio-mac',
         path: '/tmp/workspace',
         terminal: {
           mode: 'tmux',
@@ -359,7 +359,7 @@ describe('evaluateCliSessionAttachEligibility', () => {
       credentials,
       rawSession,
       currentMachineId: 'machine-from-cli',
-      currentMachineHost: 'leeroy-mbp.local',
+      currentMachineHost: 'studio-mac.local',
       localAttachmentInfo: null,
       insideTmux: false,
     })).resolves.toMatchObject({
@@ -387,7 +387,7 @@ describe('evaluateCliSessionAttachEligibility', () => {
       metadata: JSON.stringify({
         machineId: 'machine-from-ui',
         flavor: 'claude',
-        host: 'leeroy-mbp',
+        host: 'studio-mac',
         path: '/tmp/workspace',
         terminal: {
           mode: 'tmux',
@@ -401,7 +401,7 @@ describe('evaluateCliSessionAttachEligibility', () => {
       credentials,
       rawSession,
       currentMachineId: 'machine-from-cli',
-      currentMachineHost: 'leeroy-mbp.local',
+      currentMachineHost: 'studio-mac.local',
       localAttachmentInfo: null,
       insideTmux: false,
     })).resolves.toMatchObject({
@@ -420,7 +420,7 @@ describe('evaluateCliSessionAttachEligibility', () => {
       encryptionMode: 'plain',
       metadata: JSON.stringify({
         machineId: 'machine-from-ui',
-        host: 'leeroy-mbp',
+        host: 'studio-mac',
         path: '/tmp/ohmypi-workspace',
         acpConfiguredBackendV1: buildAcpConfiguredBackendV1({
           updatedAt: 1,
@@ -439,7 +439,7 @@ describe('evaluateCliSessionAttachEligibility', () => {
       credentials,
       rawSession,
       currentMachineId: 'machine-from-cli',
-      currentMachineHost: 'leeroy-mbp.local',
+      currentMachineHost: 'studio-mac.local',
       localAttachmentInfo: null,
       insideTmux: false,
     })).resolves.toMatchObject({

@@ -601,7 +601,7 @@ function PresentSentence(
     () => agentNames(unsupported),
     [unsupported, agentNames],
   );
-  // Names stay as written: a digit inside "NLDW4-5-40-40" or an Agent title is part of a name, not a count.
+  // Names stay as written: a digit inside "NODE4-5-40-40" or an Agent title is part of a name, not a count.
   const names = React.useMemo(
     () => [
       ...agents,

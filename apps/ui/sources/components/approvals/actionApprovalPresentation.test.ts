@@ -514,7 +514,7 @@ describe('the shared Action approval presentation owner', () => {
         }
     });
     it('names the person’s native confirmation by its Action while retaining the agent approval label', () => {
-        const input = { actionId: 'session.spawn_new', subject: 'NLDW6-3-11-20' } as const;
+        const input = { actionId: 'session.spawn_new', subject: 'NODE6-3-11-20' } as const;
         expect(presentActionApproval({ ...input, kind: 'confirmation' }).confirmLabel).toBe(getActionSpec(input.actionId).title);
         expect(presentActionApproval(input).confirmLabel).toBe(t('approvals.approve'));
         expect(presentActionApproval({ actionId: 'providers.connections.delete', kind: 'confirmation' }).confirmLabel)
@@ -530,16 +530,16 @@ describe('the shared Action approval presentation owner', () => {
     });
     it('names the operation-read Action before its Machine subject', () => {
         const spec = getActionSpec('action.operations.get');
-        const presentation = presentActionApproval({ actionId: spec.id, subject: 'NLDW6-3-11-20',
-            authoredTitle: 'NLDW6-3-11-20', actionArgs: {
+        const presentation = presentActionApproval({ actionId: spec.id, subject: 'NODE6-3-11-20',
+            authoredTitle: 'NODE6-3-11-20', actionArgs: {
                 serverId: 'home', machineId: 'machine', operationId: 'session-creation', waitForTerminal: true,
             } });
         expect(presentation.title).toContain(spec.title);
-        expect(presentation.title).toContain('NLDW6-3-11-20');
+        expect(presentation.title).toContain('NODE6-3-11-20');
     });
     it('names an unrecognized approval by its Action identifier when no authored title exists', () => {
         const actionId = 'example.plugin.action';
-        expect(presentActionApproval({ actionId, subject: 'NLDW6-3-11-20' }).title).toBe(actionId);
+        expect(presentActionApproval({ actionId, subject: 'NODE6-3-11-20' }).title).toBe(actionId);
     });
     it.each(['en', 'fr'] as const)('presents registry removal consequences and its specific verb in %s', async language => {
         await preloadTranslations(language);
@@ -664,14 +664,14 @@ describe('the shared Action approval presentation owner', () => {
         // The confirmation names where the Service runs through the same Machine reference reader as other Machine Actions.
         expect(readActionApprovalSubject({ actionId: 'localServices.actions.stopManaged', actionArgs: stopArgs })).toEqual({ kind: 'machine', id: 'worker' });
         expect(readActionApprovalSubject({ actionId: 'localServices.actions.restartManaged', actionArgs: restartArgs })).toEqual({ kind: 'machine', id: 'worker' });
-        const stop = presentActionApproval({ actionId: 'localServices.actions.stopManaged', actionArgs: stopArgs, subject: 'NLDW4-5-40-40' });
+        const stop = presentActionApproval({ actionId: 'localServices.actions.stopManaged', actionArgs: stopArgs, subject: 'NODE4-5-40-40' });
         expect(stop).toMatchObject({ title: 'Stop httpPort?', confirmLabel: 'Stop' });
         expect(stop.destructive).toBeFalsy();
-        expect(stop.summary).toBe('This stops httpPort on NLDW4-5-40-40 now. Anything using its address loses its connection.');
-        const restart = presentActionApproval({ actionId: 'localServices.actions.restartManaged', actionArgs: restartArgs, subject: 'NLDW4-5-40-40' });
+        expect(stop.summary).toBe('This stops httpPort on NODE4-5-40-40 now. Anything using its address loses its connection.');
+        const restart = presentActionApproval({ actionId: 'localServices.actions.restartManaged', actionArgs: restartArgs, subject: 'NODE4-5-40-40' });
         expect(restart).toMatchObject({ title: 'Restart httpPort?', confirmLabel: 'Restart' });
         expect(restart.destructive).toBeFalsy();
-        expect(restart.summary).toContain('httpPort on NLDW4-5-40-40');
+        expect(restart.summary).toContain('httpPort on NODE4-5-40-40');
         // Without a known Machine the sentence stays true; without a declared name it says "this service".
         expect(presentActionApproval({ actionId: 'localServices.actions.stopManaged', actionArgs: stopArgs }).summary)
             .toBe('This stops httpPort now. Anything using its address loses its connection.');
@@ -682,7 +682,7 @@ describe('the shared Action approval presentation owner', () => {
         expect(presentActionApproval({ actionId: 'localServices.actions.stopManaged' }).title).toBe('Stop a local service');
         await preloadTranslations('fr');
         setPreferredLanguageFromSettings('fr');
-        expect(presentActionApproval({ actionId: 'localServices.actions.stopManaged', actionArgs: stopArgs, subject: 'NLDW4-5-40-40' }))
+        expect(presentActionApproval({ actionId: 'localServices.actions.stopManaged', actionArgs: stopArgs, subject: 'NODE4-5-40-40' }))
             .toMatchObject({ title: 'Arrêter httpPort ?', confirmLabel: 'Arrêter' });
     });
     it('exposes literal reviewed file operands separately from their formatted approval description', () => {

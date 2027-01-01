@@ -53,7 +53,7 @@ it.each([510, 606, 1100])(
               look={<View testID="look" style={{ width: 28, height: 28 }} />}
               menuActions={[]}
               checkout={{
-                machineName: 'NLDW4-5-40-40', machineNameParts: { name: 'NLDW4-5-40-40', hint: null },
+                machineName: 'NODE4-5-40-40', machineNameParts: { name: 'NODE4-5-40-40', hint: null },
                 machineIcon: 'desktop',
                 branch: null,
                 choices: [],

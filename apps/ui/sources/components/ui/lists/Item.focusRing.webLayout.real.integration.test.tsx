@@ -89,7 +89,7 @@ function expectRingOnContent(ring: WebLayoutFocusRing, card: WebLayoutRect, cont
 
 it('keeps a flat row\'s keyboard ring on its content inside a rounded dialog card, at the row radius', async () => {
     const host = await renderCard(
-        <ItemGroup title="NLDW3 · 503d" description="This Home">
+        <ItemGroup title="NODE3 · 503d" description="This Home">
             <Item testID="review" title="Review" onPress={() => {}} />
             <Item title="Installed" mode="info" showChevron={false} />
         </ItemGroup>,

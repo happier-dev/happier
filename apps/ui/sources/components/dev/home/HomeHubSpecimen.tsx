@@ -127,7 +127,7 @@ const populatedFleet = createHomeFleetWidgetFixture(NOW);
 const fleetInput = {};
 
 const SHOWCASE_SERVICES = { kind: 'ready', scope: 'app', rows: [], runningCount: 0,
-    degraded: [{ kind: 'offline', machineId: 'leeroy-mbp', machineName: 'leeroy-mbp' }], listedMachineCount: 0 } as const;
+    degraded: [{ kind: 'offline', machineId: 'studio-mac', machineName: 'studio-mac' }], listedMachineCount: 0 } as const;
 /** No machine yet: nothing to list and no machine to name. */
 const FIRST_RUN_SERVICES = { kind: 'ready', scope: 'app', rows: [], runningCount: 0, degraded: [], listedMachineCount: 0 } as const;
 

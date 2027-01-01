@@ -358,7 +358,7 @@ it.each([620, 1200])('keeps mark, title and meta one identity block when the act
         await act(async () => root.render(<HappierPageHeader testID="header"
             title={<Text testID="name" style={{ fontSize: 28, lineHeight: 34 }}>Prepare the 0.3 release</Text>}
             leading={<View testID="mark" style={{ width: 40, height: 40 }} />}
-            meta={[{ key: 'machine', text: 'NLDW4-5-40-40', testID: 'fact-machine' }, { key: 'started', text: 'Started 01:35' }]}
+            meta={[{ key: 'machine', text: 'NODE4-5-40-40', testID: 'fact-machine' }, { key: 'started', text: 'Started 01:35' }]}
             actions={<View testID="controls" style={{ width: 300, height: 34 }} />} />));
         const layout = await measureWebLayout(host, { viewport: { width, height: 900 }, settle: replay => act(replay) });
         const name = layout.rect('name');

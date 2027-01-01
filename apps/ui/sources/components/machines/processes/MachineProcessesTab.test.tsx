@@ -119,7 +119,7 @@ const { useMachineDaemonReadTarget } = await import('@/sync/domains/machines/use
 /** The Session's Resources over the same admitted Account, Actions and dialogs as the Machine's Processes. */
 function SessionResourcesConsumer(props: Readonly<{ serverId: string }>) {
   const { accountBinding } = useMachineDaemonReadTarget({ serverId: props.serverId, machineId: 'machine' });
-  return <SessionResourcesBody serverId={props.serverId} machineId="machine" sessionId={SPECIMEN_SESSION_ID} machineName="leeroy-mbp" presentation="page"
+  return <SessionResourcesBody serverId={props.serverId} machineId="machine" sessionId={SPECIMEN_SESSION_ID} machineName="studio-mac" presentation="page"
     memoryTotal={64 * GB} cores={32} detail={SESSION_RESOURCES_SPECIMEN_SCENES['tab-partial']!.detail} connection="live" active
     binding={accountBinding} onRetry={() => {}} processRef={null} onProcessRefChange={() => {}} />;
 }
@@ -138,7 +138,7 @@ function machine(overrides: Partial<Machine> = {}): Machine {
     storageMode: 'plain',
     isShared: false,
     metadata: {
-      host: 'leeroy-mbp',
+      host: 'studio-mac',
       platform: 'darwin',
       happyCliVersion: '0.3.0',
       happyHomeDir: '/Users/leeroy/.happier',
@@ -279,7 +279,7 @@ async function mount(
       serverId,
       activeServerId: serverId,
       machine: current,
-      machineName: 'leeroy-mbp',
+      machineName: 'studio-mac',
       online: options.online === undefined ? true : options.online,
       isServerSwitching: false,
       isHydratingMachine: false,
@@ -295,7 +295,7 @@ async function mount(
     return <MachineProcessesTab
       serverId={serverId}
       machineId="machine"
-      machineName="leeroy-mbp"
+      machineName="studio-mac"
       online={options.online === undefined ? true : options.online}
       params={params}
       setParams={next => {
@@ -319,7 +319,7 @@ async function mount(
         ) : null}
         {options.sessionPane ? <SessionResourcesConsumer serverId={serverId} /> : options.page ? (
           <MachinePagePresenceProvider serverId={serverId} machineId="machine">
-            <PageProcessesTab serverId={serverId} machineId="machine" machineName="leeroy-mbp"
+            <PageProcessesTab serverId={serverId} machineId="machine" machineName="studio-mac"
               params={options.params ?? { id: 'processes' }} setParams={setParams} />
           </MachinePagePresenceProvider>
         ) : <MountedProcessesTab />}
@@ -406,7 +406,7 @@ it('keeps the vitals above "Nothing running" while the machine is short on memor
   const calm = await mount({ answer: nothing });
   expect(calm.screen.findByTestId('machine-processes-nothing')).not.toBeNull();
   // The state agrees with the table beneath it, which still lists Happier itself.
-  expect(textOf(calm.screen.findByTestId('machine-processes-nothing'))).toContain('Only Happier is running on leeroy-mbp');
+  expect(textOf(calm.screen.findByTestId('machine-processes-nothing'))).toContain('Only Happier is running on studio-mac');
   expect(calm.screen.findByTestId('machine-processes-tile-memory')).toBeNull();
   const short = await mount({ answer: nothing, machine: { daemonState: { resources: { v: 1, vitals: { state: 'reporting' },
     host: { logicalCores: 18, memoryTotalBytes: 128 * GB, bootedAt: 1 },
@@ -503,7 +503,7 @@ describe('MachineProcessesTab', () => {
       expect(found).toBeDefined(); return found!;
     });
     expect(menu.props.items.find((item: { id: string }) => item.id === 'kill')).toMatchObject({
-      disabled: true, subtitle: t('machineProcesses.menu.unavailable', { machine: 'leeroy-mbp' }) });
+      disabled: true, subtitle: t('machineProcesses.menu.unavailable', { machine: 'studio-mac' }) });
     expect(transport.rpc.mock.calls.some(call => call[0]?.method === RPC_METHODS.MACHINES_PROCESSES_KILL)).toBe(false);
   });
 
@@ -697,7 +697,7 @@ describe('MachineProcessesTab', () => {
         { name: 'com.docker.virtualization', appGroup: 'Docker Desktop', pid: 901, ref: 'docker-vm', memoryBytes: 5_000, cpuPercent: 0.4 },
       ] }],
     });
-    const machine = { metadata: { host: 'leeroy-mbp', platform: 'darwin', happyCliVersion: '0.3.0', happyHomeDir: '/Users/leeroy/.happier',
+    const machine = { metadata: { host: 'studio-mac', platform: 'darwin', happyCliVersion: '0.3.0', happyHomeDir: '/Users/leeroy/.happier',
       homeDir: '/Users/leeroy', resourcesPolicyV1: { v: 1, processes: { allProcessesVisible: true } } } as Machine['metadata'] };
     device.type = 'phone';
     try {
@@ -722,7 +722,7 @@ describe('MachineProcessesTab', () => {
         { name: 'com.docker.backend', appGroup: 'Docker Desktop', pid: 900, ref: 'docker-backend', memoryBytes: 640, cpuPercent: 0.1 },
       ] }],
     });
-    const { screen } = await mount({ answer, machine: { metadata: { host: 'leeroy-mbp', platform: 'darwin', happyCliVersion: '0.3.0',
+    const { screen } = await mount({ answer, machine: { metadata: { host: 'studio-mac', platform: 'darwin', happyCliVersion: '0.3.0',
       happyHomeDir: '/Users/leeroy/.happier', homeDir: '/Users/leeroy', resourcesPolicyV1: { v: 1, processes: { allProcessesVisible: true } } } as Machine['metadata'] } });
     await act(async () => { screen.pressByTestId('machine-processes-scope:all'); });
     await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('machine-processes-row-a:Docker Desktop')).not.toBeNull()); });
@@ -766,7 +766,7 @@ describe('MachineProcessesTab', () => {
         { name: 'com.docker.backend', appGroup: 'Docker Desktop', pid: 900, ref: 'docker-backend', memoryBytes: 640, cpuPercent: 0.1 },
       ] }],
     });
-    const { screen } = await mount({ answer, machine: { metadata: { host: 'leeroy-mbp', platform: 'darwin', happyCliVersion: '0.3.0',
+    const { screen } = await mount({ answer, machine: { metadata: { host: 'studio-mac', platform: 'darwin', happyCliVersion: '0.3.0',
       happyHomeDir: '/Users/leeroy/.happier', homeDir: '/Users/leeroy', resourcesPolicyV1: { v: 1, processes: { allProcessesVisible: true } } } as Machine['metadata'] } });
     await act(async () => { screen.pressByTestId('machine-processes-scope:all'); });
     await act(async () => { screen.changeTextByTestId('machine-processes-search', 'backend'); });
@@ -784,7 +784,7 @@ describe('MachineProcessesTab', () => {
     const { screen } = await mount({ online: false, waitForRows: false, params });
     expect(screen.findByTestId('machine-processes-offline-empty')).not.toBeNull();
     // The page header says Offline (or Asleep); the tab says only what that means here, in the page's one notice.
-    expect(screen.getTextContent()).not.toContain(t('machineProcesses.states.offlineTitle', { machine: 'leeroy-mbp' }));
+    expect(screen.getTextContent()).not.toContain(t('machineProcesses.states.offlineTitle', { machine: 'studio-mac' }));
     expect(screen.getTextContent()).toContain(t('machineProcesses.states.offlineReason'));
     expect(screen.findByTestId('machine-processes-table')).toBeNull();
     expect(transport.rpc.mock.calls.some(([rpc]: readonly unknown[]) => typeof rpc === 'object' && rpc !== null && 'method' in rpc
@@ -1927,7 +1927,7 @@ describe('MachineProcessesTab', () => {
       answer,
       machine: {
         metadata: {
-          host: 'leeroy-mbp',
+          host: 'studio-mac',
           platform: 'darwin',
           happyCliVersion: '0.3.0',
           happyHomeDir: '/Users/leeroy/.happier',

@@ -147,7 +147,7 @@ export function presentRequesterMachineNotice(params: RequesterMachineNotice): v
 }
 
 function readRequesterMachineNoticeText(params: RequesterMachineNotice): Readonly<{ emphasis: string; message: string }> {
-  // A host name like "NLDW3-5-36-33" wraps around the name, never inside it.
+  // A host name like "NODE3-5-36-33" wraps around the name, never inside it.
   const record = resolveServerScopedMachine(storage.getState(), params.serverId, params.machineId);
   const machine = readMachineNameBesideOwner(record) ?? keepHyphenatedNameTogether(params.machineId);
   const owner = record?.access?.custodian.displayName?.trim() || null;

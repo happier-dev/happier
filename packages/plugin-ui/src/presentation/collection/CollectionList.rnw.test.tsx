@@ -558,11 +558,11 @@ describe('HappierCollectionList (list presentation)', () => {
   it('shortens a long detail before the end that tells same-named groups apart', () => {
     const glyphHost: HappierCollectionListHost = { ...host, useGroupGlyphColor: () => '#000' };
     const mount = mountThroughReactNativeWeb(
-      <HappierCollectionListGroupLabel host={glyphHost} testID="group" title="Chats" detail="NLDW3-5-36-33"
+      <HappierCollectionListGroupLabel host={glyphHost} testID="group" title="Chats" detail="NODE3-5-36-33"
         detailEnd="e3b5 · Offline" disclosure={{ expanded: true, onToggle: () => {} }} />,
     );
     const texts = [...mount.container.querySelectorAll('[data-testid="text-groupCount"]')] as HTMLElement[];
-    const name = texts.find(element => element.textContent === 'NLDW3-5-36-33');
+    const name = texts.find(element => element.textContent === 'NODE3-5-36-33');
     const end = texts.find(element => element.textContent?.includes('e3b5 · Offline'));
     expect(name).toBeTruthy();
     expect(end).toBeTruthy();

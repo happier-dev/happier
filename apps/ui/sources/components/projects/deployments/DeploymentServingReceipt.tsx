@@ -453,7 +453,7 @@ export const DeploymentServingReceipt = React.memo(
               // how it was built in one quiet line with its log, then its steps as tracks, never step names as commands.
               <View style={styles.receiptPart} testID="project-deployments.environment.serving.built">
                 <View style={styles.receiptLine}>
-                  {/* A phone wraps the line rather than cutting the builder's name (R10 D12: "Built on NLDW6-…"); there the
+                  {/* A phone wraps the line rather than cutting the builder's name (R10 D12: "Built on NODE6-…"); there the
                       log stands beside the wrapped words, so no separator trails them. */}
                   {built.text ? <Text variant="meta" numberOfLines={props.phone ? 2 : 1} style={styles.receiptText}>
                     {built.image ? <>{`${built.text} · `}<Text variant="meta" style={styles.receiptIdentifier}>

@@ -4,7 +4,7 @@ import { presentTranscriptLoadIssue } from './transcriptLoadIssuePresentation';
 
 const context = {
   retainedTranscriptVisible: false,
-  machineName: 'NLDW6-3-11-20',
+  machineName: 'NODE6-3-11-20',
   homeName: 'Studio Home',
 } as const;
 
@@ -28,7 +28,7 @@ describe('presentTranscriptLoadIssue', () => {
       context,
     );
     expect(presented.title).toContain('Studio Home');
-    expect(presented.title).not.toContain('NLDW6-3-11-20');
+    expect(presented.title).not.toContain('NODE6-3-11-20');
     expect(presented.body).toBeDefined();
     expect(presented.body).not.toBe(presented.title);
     expect(presented.retryable).toBe(true);
@@ -40,7 +40,7 @@ describe('presentTranscriptLoadIssue', () => {
       { kind: 'authority_unavailable', reason: 'machine_offline' },
     ] as const) {
       expect(presentTranscriptLoadIssue(issue, context).title).toContain(
-        'NLDW6-3-11-20',
+        'NODE6-3-11-20',
       );
     }
   });
@@ -51,7 +51,7 @@ describe('presentTranscriptLoadIssue', () => {
       { kind: 'read_failed', errorCode: 'machine_offline' },
     ] as const) {
       const presented = presentTranscriptLoadIssue(issue, context);
-      expect(presented.body).toContain('NLDW6-3-11-20');
+      expect(presented.body).toContain('NODE6-3-11-20');
       expect(presented.retryable).toBe(true);
     }
   });
@@ -92,7 +92,7 @@ describe('presentTranscriptLoadIssue', () => {
   it('says where a sleeping conversation is, and who can start it', () => {
     const asleep = { kind: 'authority_unavailable', reason: 'session_asleep' } as const;
     const reachable = presentTranscriptLoadIssue(asleep, context);
-    expect(reachable.title).toContain('NLDW6-3-11-20');
+    expect(reachable.title).toContain('NODE6-3-11-20');
     const outOfReach = presentTranscriptLoadIssue(asleep, { ...context, machineName: null });
     expect(outOfReach.title).not.toBe(reachable.title);
     expect(outOfReach.body).not.toBe(reachable.body);

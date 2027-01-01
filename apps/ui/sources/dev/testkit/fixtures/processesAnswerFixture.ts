@@ -53,7 +53,7 @@ function owner(
   };
 }
 
-/** leeroy-mbp (lab `rp` H): a session open in place, a dev server, Happier itself and three left behind. */
+/** studio-mac (lab `rp` H): a session open in place, a dev server, Happier itself and three left behind. */
 export function createProcessesAnswer(
   overrides: Partial<MachineProcessesAnswerV1> = {},
 ): MachineProcessesAnswerV1 {

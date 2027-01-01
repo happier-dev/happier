@@ -129,7 +129,7 @@ export type SessionPlacementChoiceProps = Readonly<{
 
 /**
  * A Machine's name as every list of this Home's Machines says it: told apart from a same-named peer
- * ("NLDW3 · 6420"). Peers are the host's list when it has one, else this Home's, read through a selector so
+ * ("NODE3 · 6420"). Peers are the host's list when it has one, else this Home's, read through a selector so
  * the field wakes only when its own label changes.
  */
 function usePlacementMachineLabel(serverId: string, machine: Machine | null, hostMachines: readonly Machine[] | undefined): string | null {

@@ -120,7 +120,7 @@ describe('plugin page anatomy through the shared page owners', () => {
     { title: 'Advanced', row: 356, detail: 215, titleWidth: 65, icon: true, beneath: true },
     // A phone row: a Machine name the label column could hold whole, beside "Not shared with you". The
     // detail moves beneath rather than cutting the name down to the section floor's width.
-    { title: 'NLDW3-5-36-33', row: 358, detail: 125, titleWidth: 150, icon: true, beneath: true },
+    { title: 'NODE3-5-36-33', row: 358, detail: 125, titleWidth: 150, icon: true, beneath: true },
     // A long label beside a short value: the label keeps the section floor and the value stays on its line.
     { title: 'Notify me when a session finishes', row: 358, detail: 30, titleWidth: 280, icon: false, beneath: false },
   ])('fits page detail using the label and row chrome ($row/$detail/$title)', ({ title, row: rowWidth, detail: detailWidth, titleWidth, icon, beneath }) => {

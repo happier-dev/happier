@@ -22,7 +22,7 @@ it.each([
           id: machineId,
           installationId: 'installation-a',
           metadata: {
-            host: 'NLDW3-5-36-33',
+            host: 'NODE3-5-36-33',
             platform: 'linux',
             happyCliVersion: '0.3.0',
             happyHomeDir: '/h',
@@ -37,12 +37,12 @@ it.each([
     errorCode,
     { ...details, machineId },
   );
-  expect(recovery?.remedy).toContain('NLDW3-5-36-33');
+  expect(recovery?.remedy).toContain('NODE3-5-36-33');
   expect(recovery?.remedy).not.toContain(machineId);
   expect(recovery?.nextAction.machineId).toBe(machineId);
   // QA-SWEEP-172 #203: Add Domain's Cloudflare banner read the failure recovery directly and showed the raw id.
   // Every deployment refusal surface reads through the same naming reader.
   const failure = readDeploymentFailureRecovery(errorCode, { ...details, machineId });
-  expect(failure.remedy).toContain('NLDW3-5-36-33');
+  expect(failure.remedy).toContain('NODE3-5-36-33');
   expect(failure.remedy).not.toContain(machineId);
 });

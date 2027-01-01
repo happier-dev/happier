@@ -114,7 +114,7 @@ describe('HappierWidgetFrame', () => {
     const frame = (frameStyle: HappierWidgetFrameProps['frameStyle']) => (
       <HappierWidgetFrame testID="frame" frameStyle={frameStyle} placement="board" cardStyle={CHROME.card}
         dividerColor={CHROME.divider} renderMaterialSurface={hosted ? renderMaterialSurface : undefined}
-        mark={<Text>mark</Text>} title="Vitals" source="NLDW3" meta={<Text testID="live-meta">now</Text>}
+        mark={<Text>mark</Text>} title="Vitals" source="NODE3" meta={<Text testID="live-meta">now</Text>}
         accessory={<Pressable testID="options" accessibilityRole="button" onPress={() => undefined}><Text>Options</Text></Pressable>}>
         <Body />
       </HappierWidgetFrame>
@@ -332,7 +332,7 @@ describe('HappierWidgetFrame', () => {
     // PRs & Issues at 390: the Machine choice and the filter left the title one letter.
     type Measured = HTMLElement & { __reactLayoutHandler: (event: { nativeEvent: { layout: { x: number; y: number; width: number; height: number } } }) => void };
     const metaPlace = (metaWidth: number, frameStyle: 'card' | 'plain' = 'card') => {
-      const { container } = mount({ frameStyle, title: 'PRs & Issues', source: undefined, sourcePlacement: 'fit', meta: <span data-testid="controls">NLDW3 · Needs you</span> });
+      const { container } = mount({ frameStyle, title: 'PRs & Issues', source: undefined, sourcePlacement: 'fit', meta: <span data-testid="controls">NODE3 · Needs you</span> });
       const lay = (element: Element, width: number) => act(() => (element as Measured).__reactLayoutHandler?.({ nativeEvent: { layout: { x: 0, y: 0, width, height: 28 } } }));
       lay(byId(container, 'frame')!, 358);
       const slot = byId(container, 'controls')!.parentElement!;

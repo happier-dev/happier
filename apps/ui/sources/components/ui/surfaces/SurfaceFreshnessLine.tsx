@@ -258,7 +258,7 @@ const stylesheet = StyleSheet.create((theme) => ({
         color: theme.colors.text.secondary,
         fontVariant: ['tabular-nums'],
     },
-    // Tabular figures keep a changing time from jittering; a reason is prose ("NLDW6-3-11-20 is offline"), set in
+    // Tabular figures keep a changing time from jittering; a reason is prose ("NODE6-3-11-20 is offline"), set in
     // proportional figures so a name with digits never reads as an id.
     reasonText: {
         fontVariant: ['proportional-nums'],

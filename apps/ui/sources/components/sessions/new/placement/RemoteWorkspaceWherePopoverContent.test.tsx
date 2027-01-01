@@ -26,7 +26,7 @@ describe('RemoteWorkspaceWherePopoverContent', () => {
     const baseProps = {
         workspaceName: 'qa-rws-workspace',
         projectName: 'qa-rws-repo',
-        controllerName: 'NLDW3-5-36-33',
+        controllerName: 'NODE3-5-36-33',
         rootPath: '/home/coder/qa-rws-repo',
         providerTitle: 'Coder',
         providerPluginId: 'happier.machine.coder',
@@ -49,7 +49,7 @@ describe('RemoteWorkspaceWherePopoverContent', () => {
             expect(text).toContain('In qa-rws-workspace');
             expect(text).toContain('The agent works in the workspace’s own files');
             expect(text).toContain('Default');
-            expect(text).toContain('On NLDW3-5-36-33, in a copy');
+            expect(text).toContain('On NODE3-5-36-33, in a copy');
             for (const option of PROJECT_FILES_OPTIONS) {
                 expect(text).toContain(t(option.titleKey as never));
             }
@@ -85,7 +85,7 @@ describe('RemoteWorkspaceWherePopoverContent', () => {
         try {
             expect(screen.findAllByTestId('new-session-remote-where-two-way-caution')).toHaveLength(1);
             expect(screen.getTextContent()).toContain(
-                'The agent’s edits and deletions reach qa-rws-workspace as it works. A file you both change waits for your review. A sync keeps running between qa-rws-workspace and NLDW3-5-36-33 while the session lasts.',
+                'The agent’s edits and deletions reach qa-rws-workspace as it works. A file you both change waits for your review. A sync keeps running between qa-rws-workspace and NODE3-5-36-33 while the session lasts.',
             );
 
             await screen.pressByTestIdAsync('new-session-machine-managed-project-copy');
@@ -225,42 +225,42 @@ describe('RemoteWorkspaceWherePopoverContent', () => {
     it('formats the closed Where chip label and outcome sentences for Coder, SSH, and all four copy modes', () => {
         expect(formatRemoteWorkspaceChipLabel({
             workspaceName: 'qa-rws-workspace',
-            controllerName: 'NLDW3-5-36-33',
+            controllerName: 'NODE3-5-36-33',
             placement: 'in_place',
             copyOptionId: null,
         })).toBe('qa-rws-workspace');
 
         expect(formatRemoteWorkspaceChipLabel({
             workspaceName: 'qa-rws-workspace',
-            controllerName: 'NLDW3-5-36-33',
+            controllerName: 'NODE3-5-36-33',
             placement: 'copy',
             copyOptionId: 'copy_once',
-        })).toBe('NLDW3-5-36-33 · copy once');
+        })).toBe('NODE3-5-36-33 · copy once');
 
         expect(formatRemoteWorkspaceChipLabel({
             workspaceName: 'qa-rws-workspace',
-            controllerName: 'NLDW3-5-36-33',
+            controllerName: 'NODE3-5-36-33',
             placement: 'copy',
             copyOptionId: 'git_clone',
-        })).toBe('NLDW3-5-36-33 · git clone');
+        })).toBe('NODE3-5-36-33 · git clone');
 
         expect(formatRemoteWorkspaceChipLabel({
             workspaceName: 'qa-rws-workspace',
-            controllerName: 'NLDW3-5-36-33',
+            controllerName: 'NODE3-5-36-33',
             placement: 'copy',
             copyOptionId: 'keep_synced',
-        })).toBe('NLDW3-5-36-33 · one-way sync');
+        })).toBe('NODE3-5-36-33 · one-way sync');
 
         expect(formatRemoteWorkspaceChipLabel({
             workspaceName: 'qa-rws-workspace',
-            controllerName: 'NLDW3-5-36-33',
+            controllerName: 'NODE3-5-36-33',
             placement: 'copy',
             copyOptionId: 'keep_both_in_sync',
-        })).toBe('NLDW3-5-36-33 · two-way sync');
+        })).toBe('NODE3-5-36-33 · two-way sync');
 
         expect(describeRemoteWorkspaceOutcome({
             workspaceName: 'qa-rws-workspace',
-            controllerName: 'NLDW3-5-36-33',
+            controllerName: 'NODE3-5-36-33',
             rootPath: '/home/coder/qa-rws-repo',
             providerTitle: 'Coder',
             providerPluginId: 'happier.machine.coder',
@@ -276,7 +276,7 @@ describe('RemoteWorkspaceWherePopoverContent', () => {
 
         expect(describeRemoteWorkspaceOutcome({
             workspaceName: 'gpu-box',
-            controllerName: 'NLDW3-5-36-33',
+            controllerName: 'NODE3-5-36-33',
             rootPath: '/home/qa-remote/qa-rws-repo',
             providerTitle: null,
             providerPluginId: 'happier.machine.ssh',
@@ -286,13 +286,13 @@ describe('RemoteWorkspaceWherePopoverContent', () => {
             agent: 'controller',
             copyOptionId: null,
         })).toEqual({
-            text: 'Signs in on NLDW3-5-36-33, works in gpu-box',
+            text: 'Signs in on NODE3-5-36-33, works in gpu-box',
             glyph: 'hard-drives',
         });
 
         expect(describeRemoteWorkspaceOutcome({
             workspaceName: 'qa-rws-workspace',
-            controllerName: 'NLDW3-5-36-33',
+            controllerName: 'NODE3-5-36-33',
             rootPath: '/home/coder/qa-rws-repo',
             providerTitle: 'Coder',
             providerPluginId: 'happier.machine.coder',
@@ -302,13 +302,13 @@ describe('RemoteWorkspaceWherePopoverContent', () => {
             agent: 'workspace',
             copyOptionId: 'copy_once',
         })).toEqual({
-            text: 'Copies /home/coder/qa-rws-repo from qa-rws-workspace to a copy on NLDW3-5-36-33; you review what comes back',
+            text: 'Copies /home/coder/qa-rws-repo from qa-rws-workspace to a copy on NODE3-5-36-33; you review what comes back',
             glyph: 'hard-drives',
         });
 
         expect(describeRemoteWorkspaceOutcome({
             workspaceName: 'qa-rws-workspace',
-            controllerName: 'NLDW3-5-36-33',
+            controllerName: 'NODE3-5-36-33',
             rootPath: '/home/coder/qa-rws-repo',
             providerTitle: 'Coder',
             providerPluginId: 'happier.machine.coder',
@@ -320,13 +320,13 @@ describe('RemoteWorkspaceWherePopoverContent', () => {
             gitRepository: 'acme/api',
             gitBranch: 'main',
         })).toEqual({
-            text: 'Clones acme/api at main into a copy on NLDW3-5-36-33',
+            text: 'Clones acme/api at main into a copy on NODE3-5-36-33',
             glyph: 'hard-drives',
         });
 
         expect(describeRemoteWorkspaceOutcome({
             workspaceName: 'qa-rws-workspace',
-            controllerName: 'NLDW3-5-36-33',
+            controllerName: 'NODE3-5-36-33',
             rootPath: '/home/coder/qa-rws-repo',
             providerTitle: 'Coder',
             providerPluginId: 'happier.machine.coder',
@@ -336,13 +336,13 @@ describe('RemoteWorkspaceWherePopoverContent', () => {
             agent: 'workspace',
             copyOptionId: 'keep_synced',
         })).toEqual({
-            text: 'Syncs /home/coder/qa-rws-repo one way into a copy on NLDW3-5-36-33',
+            text: 'Syncs /home/coder/qa-rws-repo one way into a copy on NODE3-5-36-33',
             glyph: 'hard-drives',
         });
 
         expect(describeRemoteWorkspaceOutcome({
             workspaceName: 'qa-rws-workspace',
-            controllerName: 'NLDW3-5-36-33',
+            controllerName: 'NODE3-5-36-33',
             rootPath: '/home/coder/qa-rws-repo',
             providerTitle: 'Coder',
             providerPluginId: 'happier.machine.coder',
@@ -352,7 +352,7 @@ describe('RemoteWorkspaceWherePopoverContent', () => {
             agent: 'workspace',
             copyOptionId: 'keep_both_in_sync',
         })).toEqual({
-            text: 'Syncs /home/coder/qa-rws-repo both ways with a copy on NLDW3-5-36-33',
+            text: 'Syncs /home/coder/qa-rws-repo both ways with a copy on NODE3-5-36-33',
             glyph: 'hard-drives',
         });
     });

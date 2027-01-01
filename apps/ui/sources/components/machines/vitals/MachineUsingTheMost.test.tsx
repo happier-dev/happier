@@ -72,7 +72,7 @@ it('shows the four biggest owners read-only, closes with the totals, and every w
     <ItemList><UsingTheMost
       serverId="server"
       machineId="machine"
-      machineName="leeroy-mbp"
+      machineName="studio-mac"
       sample={sample}
       cpuCapacityCores={18}
       processes={answer}
@@ -113,7 +113,7 @@ it('shows the four biggest owners read-only, closes with the totals, and every w
   expect(held).toBeGreaterThan(1);
   expect(text).toContain(`${held} processes`);
   expect(text).toContain(`${answer.totals.happier.processCount} in Processes`);
-  expect(text).toContain('Everything else on leeroy-mbp');
+  expect(text).toContain('Everything else on studio-mac');
 
   await screen.pressByTestIdAsync('machine-using-the-most-count');
   await screen.pressByTestIdAsync('machine-using-the-most-open');
@@ -128,7 +128,7 @@ const renderWith = (
   <ItemList><UsingTheMost
     serverId="server"
     machineId="machine"
-    machineName="leeroy-mbp"
+    machineName="studio-mac"
     sample={sample}
     cpuCapacityCores={18}
     processes={processes}

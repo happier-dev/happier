@@ -309,7 +309,7 @@ describe('session isolation outcome line', () => {
     it('renders Coder and SSH default remote workspace outcomes and all four controller-copy mode consequences', async () => {
         const coderBase = {
             workspaceName: 'qa-rws-workspace',
-            controllerName: 'NLDW3-5-36-33',
+            controllerName: 'NODE3-5-36-33',
             rootPath: '/home/coder/qa-rws-repo',
             providerTitle: 'Coder',
             providerPluginId: 'happier.machine.coder',
@@ -378,7 +378,7 @@ describe('session isolation outcome line', () => {
         const { SessionIsolationOutcomeLine } = await import('./SessionIsolationOutcomeLine');
         const remoteWorkspace = {
             workspaceName: 'qa-rws-workspace',
-            controllerName: 'NLDW3-5-36-33',
+            controllerName: 'NODE3-5-36-33',
             rootPath: '/home/coder/qa-rws-repo',
             providerTitle: 'Coder',
             providerPluginId: 'happier.machine.coder',
@@ -392,7 +392,7 @@ describe('session isolation outcome line', () => {
         await renderScreen(
             <SessionIsolationOutcomeLine
                 serverId={serverId}
-                outcome={describeSessionIsolationOutcome({ machineName: 'NLDW3-5-36-33', snapshot: stored, outcome,
+                outcome={describeSessionIsolationOutcome({ machineName: 'NODE3-5-36-33', snapshot: stored, outcome,
                     placementPreset: { presetId: 'node-22' }, remoteWorkspace })}
             />,
         );

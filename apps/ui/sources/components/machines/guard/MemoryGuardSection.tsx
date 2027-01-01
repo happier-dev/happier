@@ -120,7 +120,7 @@ export const MemoryGuardSection = React.memo(function MemoryGuardSection(props: 
     );
 });
 
-/** A sentence with its one name in bold ("If **leeroy-mbp** ran short on memory right now…"). */
+/** A sentence with its one name in bold ("If **studio-mac** ran short on memory right now…"). */
 export function Emphasized(props: Readonly<{ text: string; word: string }>) {
     const at = props.word ? props.text.indexOf(props.word) : -1;
     if (at < 0) return <>{props.text}</>;

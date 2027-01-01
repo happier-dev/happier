@@ -20,7 +20,7 @@ it.each([240, 300, 360])('never ends a wrapped meta line with a separator, in a 
     document.body.appendChild(host);
     const root = createRoot(host);
     try {
-        await act(async () => root.render(<HappierPageHeader testID="header" title="NLDW4-5-40-40 · 0da8" meta={FACTS} />));
+        await act(async () => root.render(<HappierPageHeader testID="header" title="NODE4-5-40-40 · 0da8" meta={FACTS} />));
         const layout = await measureWebLayout(host, {
             viewport: { width, height: 600 },
             settle: async (replay) => { await act(replay); },

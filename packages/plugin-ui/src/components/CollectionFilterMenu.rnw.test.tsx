@@ -332,7 +332,7 @@ describe('every funnel, wherever its list stands (delta 29)', () => {
 
 // Both token producers share the same suffix-preserving value renderer.
 it.each([false, true])('keeps the distinguishing suffix in a separate text run (static: %s)', async (staticToken) => {
-  const name = 'NLDW3-5-36-33 · 58f6';
+  const name = 'NODE3-5-36-33 · 58f6';
   function Tokens() {
     const labels = useCollectionConditionEditorLabels();
     const field = { ...STATUS, id: 'machine', label: 'Machine', valueOptions: [{ value: 'm', label: name }] };
@@ -355,5 +355,5 @@ it.each([false, true])('keeps the distinguishing suffix in a separate text run (
   const token = document.querySelector('[data-testid="suffix-token:machine"]')!;
   const tail = [...token.querySelectorAll('*')].find(node => node.children.length === 0 && node.textContent === '\u00a0· 58f6');
   expect(tail).toBeDefined();
-  expect(token.textContent).toContain('NLDW3-5-36-33');
+  expect(token.textContent).toContain('NODE3-5-36-33');
 });

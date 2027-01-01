@@ -564,11 +564,11 @@ describe('routeSessionGoalControl', () => {
       }),
       metadata: createMetadata({
         machineId: 'machine-before-restart',
-        host: 'LEEROY-MBP.local',
+        host: 'STUDIO-MAC.local',
         homeDir: 'C:\\Users\\Leeroy\\',
       }),
       currentMachineId: 'machine-after-restart',
-      currentMachineHost: 'leeroy-mbp',
+      currentMachineHost: 'studio-mac',
       currentMachineHomeDir: 'c:/users/leeroy',
       operation: 'set',
       request: { status: 'paused' },

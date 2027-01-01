@@ -75,7 +75,7 @@ function props(
       { kind: 'crew', id: 'release' },
     ],
     selected: { kind: 'preset', id: 'code' },
-    composerFacts: [{ id: 'machine', label: 'Machine', value: 'leeroy-mbp' }],
+    composerFacts: [{ id: 'machine', label: 'Machine', value: 'studio-mac' }],
     onChoose: vi.fn(),
     onEditAll: vi.fn(),
     maxHeight: 640,
@@ -121,13 +121,13 @@ describe('StartAsPicker', () => {
       sections: [{ id: 'presets', title: 'Presets', source: { status: 'ready', rows: [review, release] } }],
       recent: [],
       selected: { kind: 'preset', id: 'review' },
-      startFacts: buildSessionStartFacts({ agent: 'Codex', permission: 'Full access', machine: 'leeroy-mbp' },
+      startFacts: buildSessionStartFacts({ agent: 'Codex', permission: 'Full access', machine: 'studio-mac' },
         { profileId: 'review', target: 'preset', permission: 'composer', placement: 'project' }, 'Review'),
     })} />);
     await pressRow(screen, 'start-as-row:preset:review:details');
     const start = screen.findByTestId('start-as-details.start');
     expect(start ? screen.getTextContent(start) : '').toMatch(
-      /Codex[\s\S]*From Review[\s\S]*Full access[\s\S]*Your choice[\s\S]*leeroy-mbp[\s\S]*From the project/);
+      /Codex[\s\S]*From Review[\s\S]*Full access[\s\S]*Your choice[\s\S]*studio-mac[\s\S]*From the project/);
     // The Preset's own "Read only" doesn't apply here any more.
     expect(screen.getTextContent()).not.toContain('Read only');
     await screen.unmount();
@@ -142,7 +142,7 @@ describe('StartAsPicker', () => {
     await pressRow(other, 'start-as-row:preset:release:details');
     const otherDetails = other.getTextContent(other.findByTestId('start-as-details:preset:release')!);
     // One you only look at is one list too: its own values, then what the composer adds.
-    expect(otherDetails).toMatch(new RegExp(`${t('newSession.startAs.startsWith')}[\\s\\S]*Plan[\\s\\S]*leeroy-mbp`));
+    expect(otherDetails).toMatch(new RegExp(`${t('newSession.startAs.startsWith')}[\\s\\S]*Plan[\\s\\S]*studio-mac`));
     expect(otherDetails).not.toContain(t('newSession.startAs.fromComposer'));
     expect(otherDetails).not.toContain('Your choice');
     await other.unmount();
@@ -274,11 +274,11 @@ describe('StartAsPicker', () => {
     });
     const first = root();
     expect(first).toBeDefined();
-    expect(screen.getTextContent()).toContain('leeroy-mbp');
+    expect(screen.getTextContent()).toContain('studio-mac');
 
     await screen.update(<StartAsPicker {...p} composerFacts={[{ id: 'machine', label: 'Machine', value: 'linux-builder' }]} />);
     expect(screen.getTextContent()).toContain('linux-builder');
-    expect(screen.getTextContent()).not.toContain('leeroy-mbp');
+    expect(screen.getTextContent()).not.toContain('studio-mac');
     expect(root()).toBe(first);
     await screen.unmount();
   });

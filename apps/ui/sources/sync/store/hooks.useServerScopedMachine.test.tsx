@@ -166,7 +166,7 @@ describe('useServerScopedMachineLabel', () => {
 
     it('goes from the locked label straight to the name, never through an empty label, and publishes only real changes', async () => {
         const serverId = getActiveServerSnapshot().serverId;
-        const named = createMachineFixture({ metadata: { ...createMachineFixture().metadata!, displayName: 'NLDW3' } });
+        const named = createMachineFixture({ metadata: { ...createMachineFixture().metadata!, displayName: 'NODE3' } });
         const locked = { ...named, metadata: null, availability: { kind: 'locked' as const, reason: 'content_unreadable' as const } };
         // Sync re-reads the row before its content opens: no metadata and no availability yet.
         const hydrating = { ...named, metadata: null, availability: undefined };
@@ -179,8 +179,8 @@ describe('useServerScopedMachineLabel', () => {
         await publish({ ...(hydrating as typeof named), activeAt: 99 });
         await publish(named);
         await publish({ ...named, activeAt: 100 });
-        expect(hook.getCurrent()).toBe('NLDW3');
+        expect(hook.getCurrent()).toBe('NODE3');
         expect(seen).not.toContain(null);
-        expect(seen).toEqual([seen[0], 'NLDW3']);
+        expect(seen).toEqual([seen[0], 'NODE3']);
     });
 });

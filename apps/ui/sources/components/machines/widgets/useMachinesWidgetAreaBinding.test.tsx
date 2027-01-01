@@ -80,8 +80,8 @@ function pinnedMachineOf(binding: Binding | null): unknown {
 
 describe('the All machines dashboard area (plan 60 AGW-19, D5)', () => {
   it.each(['reporting', 'first'] as const)('waits for fleet presence before pinning the %s fallback, then Reset materializes the online machine', async (branch) => {
-    const offline = { serverId: runtime.serverId, machineId: 'NLDW6-3-11-20' };
-    const online = { serverId: runtime.serverId, machineId: 'NLDW4-5-40-40' };
+    const offline = { serverId: runtime.serverId, machineId: 'NODE6-3-11-20' };
+    const online = { serverId: runtime.serverId, machineId: 'NODE4-5-40-40' };
     const initial = {
       needsYou: [],
       reportingMachineKeys: branch === 'reporting' ? [JSON.stringify([offline.serverId, offline.machineId])] : [],

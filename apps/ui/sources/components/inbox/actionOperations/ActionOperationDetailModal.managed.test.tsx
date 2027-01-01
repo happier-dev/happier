@@ -72,7 +72,7 @@ async function seedManagedPowerOperation(
           id: CONTROLLER,
           metadata: {
             ...createMachineFixture().metadata!,
-            displayName: 'NLDW3-5-36-33',
+            displayName: 'NODE3-5-36-33',
             host: 'controller-host',
           },
         }),
@@ -208,7 +208,7 @@ describe('Action details for a managed power operation', () => {
     );
     await flushHookEffects({ cycles: 25 });
     expect(screen.getTextContent()).toContain('lima-happier-studio');
-    expect(screen.getTextContent()).not.toContain('NLDW3-5-36-33');
+    expect(screen.getTextContent()).not.toContain('NODE3-5-36-33');
     expect(screen.getTextContent()).not.toContain(CONTROLLER);
     await screen.unmount();
   });

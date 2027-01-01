@@ -79,7 +79,7 @@ function machine(overrides: Partial<Machine> = {}): Machine {
     storageMode: 'plain',
     isShared: false,
     metadata: {
-      host: 'leeroy-mbp',
+      host: 'studio-mac',
       platform: 'darwin',
       happyCliVersion: '0.3.0',
       happyHomeDir: '/Users/leeroy/.happier',

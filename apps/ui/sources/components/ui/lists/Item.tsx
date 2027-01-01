@@ -2411,7 +2411,7 @@ function ItemRow(props: ItemProps & Readonly<{
                 <Text style={[styles.detail, detailSizeStyle, detailFigures, styles.detailMeasure]} numberOfLines={1} onLayout={handleDetailLayout}
                     aria-hidden accessibilityElementsHidden importantForAccessibility="no-hide-descendants">{detail}</Text>
             ) : null}
-            {/* The label's natural line includes its qualifier ("NLDW3-5-36-33  3ca2"), so a detail beside it
+            {/* The label's natural line includes its qualifier ("NODE3-5-36-33  3ca2"), so a detail beside it
                 never cuts the part that tells two same-named rows apart. */}
             {measuresTitle && titleQualifier ? (
                 <View style={[styles.inlineMarkRow, styles.detailMeasure]} onLayout={handleTitleMeasureLayout}

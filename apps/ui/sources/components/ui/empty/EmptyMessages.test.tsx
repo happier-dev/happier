@@ -65,13 +65,13 @@ describe('EmptyMessages', () => {
         const { EmptyMessages } = await import('./EmptyMessages');
         const session = {
             ...buildSession(),
-            metadata: { host: 'leeroy-mbp', path: '' },
+            metadata: { host: 'studio-mac', path: '' },
         } satisfies Session;
 
         const screen = await renderScreen(<EmptyMessages session={session} />);
         const identity = screen.findHostByTestId('session-empty-messages.identity');
 
-        expect(identity?.children.join('')).toBe('leeroy-mbp · components.emptyMessages.created');
+        expect(identity?.children.join('')).toBe('studio-mac · components.emptyMessages.created');
     });
 
     it('leads with a saved goal that waits for its start, and keeps the plain state without one', async () => {
@@ -79,7 +79,7 @@ describe('EmptyMessages', () => {
         const withGoal = (status: string) => ({
             ...buildSession(),
             metadata: {
-                host: 'leeroy-mbp', path: '',
+                host: 'studio-mac', path: '',
                 sessionWorkStateV1: {
                     v: 1, backendId: 'claude', updatedAt: 1,
                     items: [{ id: 'goal', kind: 'goal', origin: 'happier', title: 'Prove the exit condition', status, updatedAt: 1 }],

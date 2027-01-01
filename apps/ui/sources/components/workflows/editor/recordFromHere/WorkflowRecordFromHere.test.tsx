@@ -41,7 +41,7 @@ vi.mock('@/components/browser/streamed/useBrowserStreamedSurfaceRuntime', () => 
       onBrowserEvent({ v: 1, kind: 'viewOpened', eventId: 'opened', browserSessionId, viewId, occurredAt: 1, platform: 'web', adapterKind: 'chromiumSidecar', engineKind: 'streamedSurface',
         target: { kind: 'externalUrl', targetId: 'app-under-test', url: 'http://localhost:5173/' }, adapterCapabilities: buildBrowserAdapterCapabilities({ adapterKind: 'chromiumSidecar', supportedRenderEngines: ['streamedSurface'], supportedTargetKinds: ['externalUrl'] } as never) });
     }, [browserSessionId, enabled, onBrowserEvent]);
-    return !enabled || !view ? null : { machineName: 'NLDW4', playerState: { phase: 'playing', activeRenderer: 'image', lastFrameUrl: 'data:image/png;base64,AA==', lastFrameAtMs: 1 },
+    return !enabled || !view ? null : { machineName: 'NODE4', playerState: { phase: 'playing', activeRenderer: 'image', lastFrameUrl: 'data:image/png;base64,AA==', lastFrameAtMs: 1 },
       input: { sourceId: 'source', streamId: 'stream', send: () => {}, ...(machine.appliedSize ? { viewport: machine.appliedSize } : {}) } };
   },
 }));

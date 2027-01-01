@@ -55,8 +55,8 @@ describe('formatRequesterDisclosureCopy', () => {
     const { t } = await import('@/text');
     expect(formatRequesterDisclosureCopy({ owner: 'Alice', machine: 'devbox', signIn: 'full' }).title)
       .toBe(t('machineRequester.runsOn', { owner: 'Alice', machine: 'devbox' }));
-    const unnamed = formatRequesterDisclosureCopy({ owner: null, machine: 'NLDW4-5-40-40', signIn: 'full' });
-    expect(unnamed.title).toBe(t('machineRequester.runsOnSomeoneElses', { machine: 'NLDW4-5-40-40' }));
+    const unnamed = formatRequesterDisclosureCopy({ owner: null, machine: 'NODE4-5-40-40', signIn: 'full' });
+    expect(unnamed.title).toBe(t('machineRequester.runsOnSomeoneElses', { machine: 'NODE4-5-40-40' }));
     expect(`${unnamed.title} ${unnamed.description}`).not.toContain(t('shareSheet.person'));
   });
 });

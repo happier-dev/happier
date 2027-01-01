@@ -65,7 +65,7 @@ describe('DiscussionCrewInvite', () => {
     it('offers a computer where a member has none, and still invites it', async () => {
         const onChooseComputer = vi.fn();
         const { screen, onInvite } = await render({ onChooseComputer, groupStartPreviews: () => ({ account: [], runsOn: [
-            { value: { kind: 'known', computerId: 'm1', computerName: 'leeroy-mbp' }, memberNames: ['Planner'] },
+            { value: { kind: 'known', computerId: 'm1', computerName: 'studio-mac' }, memberNames: ['Planner'] },
             { value: { kind: 'noComputerFound' }, memberNames: ['Copywriter'] }] }) });
         await screen.pressByTestIdAsync('discussion-crew-invite.choose-computer');
         expect(onChooseComputer).toHaveBeenCalledOnce();

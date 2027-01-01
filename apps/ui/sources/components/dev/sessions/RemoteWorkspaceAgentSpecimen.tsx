@@ -34,7 +34,7 @@ const CODER: Omit<RemoteWorkspaceOutcomeProps, 'agent' | 'onSelectAgent'> = {
     providerPluginId: 'happier.machine.coder', isSsh: false, providerGlyph: 'terminal', placement: 'in_place', copyOptionId: null,
 };
 // A real fixture's names: the longest the line has to hold on a phone.
-const LONG: typeof CODER = { ...CODER, workspaceName: 'qa-rws-workspace', controllerName: 'NLDW3-5-36-33',
+const LONG: typeof CODER = { ...CODER, workspaceName: 'qa-rws-workspace', controllerName: 'NODE3-5-36-33',
     rootPath: '/home/coder/qa-rws-repo' };
 const SSH: typeof CODER = { ...CODER, workspaceName: 'gpu-box', rootPath: '~/train', providerTitle: null,
     providerPluginId: 'happier.machine.ssh', isSsh: true, providerGlyph: 'hard-drives' };

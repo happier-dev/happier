@@ -10576,7 +10576,7 @@ describe('the Collection toolbar', () => {
       pageChrome: {
         showsTitle: false,
         renderNavigationActions: (primary, _placement, more) => (
-          <>{more?.menu}<Button title="NLDW3-5-36-33 · 2463 Auto" onPress={() => undefined} />{primary}</>
+          <>{more?.menu}<Button title="NODE3-5-36-33 · 2463 Auto" onPress={() => undefined} />{primary}</>
         ),
       },
     });
@@ -10607,7 +10607,7 @@ describe('the Collection toolbar', () => {
   });
 
   it('keeps the F Tasks table at 1440 with four sources and the full execution Machine name in its accessible label', async () => {
-    const name = 'NLDW3-5-36-33';
+    const name = 'NODE3-5-36-33';
     const origin = name + ' · 2463 Auto';
     const attention = '4 sources need attention.';
     const view = mount({

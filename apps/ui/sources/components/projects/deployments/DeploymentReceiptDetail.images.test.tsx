@@ -867,7 +867,7 @@ describe('Receipt → upload provenance', () => {
     const { createMachineFixture, createMachineMetadataFixture } = await import('@/dev/testkit');
     storage.setState({ profileScope: { serverId: scope.serverId, accountId: scope.accountId } });
     storage.getState().applyMachines([createMachineFixture({ id: 'build-box', installationId: 'build-box-install',
-      metadata: createMachineMetadataFixture({ host: 'NLDW6-3-11-20' }) })], true,
+      metadata: createMachineMetadataFixture({ host: 'NODE6-3-11-20' }) })], true,
     { sourceServerId: scope.serverId, sourceAccountId: scope.accountId });
     const controller = createDeploymentReadControllerV1({ scope, transport: {
       listEnvironments: async () => ({ ok: true, value: { items: [], nextCursor: null } }),
@@ -898,7 +898,7 @@ describe('Receipt → upload provenance', () => {
         // Where it was built is the receipt's own record, said as the deploy card says it (R9 D1).
         const section = screen.findAll(node => node.props.testID === prefix && node.props.title !== undefined)[0];
         expect(section?.props.description).toBe(location === 'controller'
-          ? t('projects.deployments.overviewStatus.builtOn', { platform: 'NLDW6‑3‑11‑20' }) : undefined);
+          ? t('projects.deployments.overviewStatus.builtOn', { platform: 'NODE6‑3‑11‑20' }) : undefined);
         if (location === 'controller') {
           expect(row(`${prefix}.image`)?.props.subtitle).toBe('container@sha256:recorded-pin');
           expect(row(`${prefix}.toolchain`)?.props.subtitle).toBe('wrangler recorded-version');

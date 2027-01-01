@@ -11,7 +11,7 @@ const EMPTY_SESSIONS_SCOPE = Object.freeze({ sessions: Object.freeze([]) });
  * what they wait for. While the Machine's record is not loaded, or cannot give a name yet, it is the name the
  * Session recorded (the one its header and Work rows show); `null` only when neither is known, so copy falls
  * back to a sentence without a name rather than printing an id. The name keeps its hyphens unbroken (the label
- * owner's sentence rule), so a line wraps before "NLDW4-5-40-40" rather than inside it.
+ * owner's sentence rule), so a line wraps before "NODE4-5-40-40" rather than inside it.
  */
 export function useSessionMachineName(sessionId: string, serverId?: string | null, readEnabled?: boolean): string | null {
     // The binding, not the reachable target: a machine keeps its name while it sleeps or is out of reach.

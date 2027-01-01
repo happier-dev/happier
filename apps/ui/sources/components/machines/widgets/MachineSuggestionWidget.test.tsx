@@ -228,7 +228,7 @@ function proposal(
     },
     actionId: 'machines.storage.trash.move',
     actionArgs: proposalArgs,
-    summary: 'Find 20 GB to free on leeroy-mbp',
+    summary: 'Find 20 GB to free on studio-mac',
   };
   return overrides.status && overrides.status !== 'open'
     ? ApprovalRequestV2Schema.parse({ ...signed(base), ...overrides })

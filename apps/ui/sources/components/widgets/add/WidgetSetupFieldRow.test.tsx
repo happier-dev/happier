@@ -548,7 +548,7 @@ describe('widget setup fields share the typed-field owners', () => {
         const entry = setup.fields.find(field => field.field.path === 'machine')!;
         expect(entry.field.inputType).toEqual({ hostType: 'machine' });
         const options = [
-            { value: { serverId: 'home', machineId: 'leeroy-mbp' }, label: 'leeroy-mbp', description: 'Online' },
+            { value: { serverId: 'home', machineId: 'studio-mac' }, label: 'studio-mac', description: 'Online' },
             { value: { serverId: 'home', machineId: 'studio' }, label: 'studio', description: 'Offline' },
         ];
         const changes: WidgetSetupFieldChange[] = [];
@@ -556,7 +556,7 @@ describe('widget setup fields share the typed-field owners', () => {
             plainValue={undefined} phone={false} onChange={change => changes.push(change)} testID="setup.machine" />);
         await screen.pressByTestIdAsync('setup.machine.control.trigger');
         // Offline machines are offered too, each with its own state line.
-        expect(screen.getTextContent()).toMatch(/leeroy-mbp.*Online.*studio.*Offline/);
+        expect(screen.getTextContent()).toMatch(/studio-mac.*Online.*studio.*Offline/);
         await screen.pressByTestIdAsync('setup.machine.option.1');
         expect(changes).toEqual([{ kind: 'pin', value: { serverId: 'home', machineId: 'studio' } }]);
     });

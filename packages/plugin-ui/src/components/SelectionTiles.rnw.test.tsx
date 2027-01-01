@@ -736,7 +736,7 @@ describe('SelectionTiles', () => {
     // Owner 2026-11-20 (Which Home): the "…" of a saved Home pushed the check to the middle of the card.
     const onChange = vi.fn();
     const onMenu = vi.fn();
-    const address = 'https://leeroy-mbp.tailfce179.ts.net:8443';
+    const address = 'https://studio-mac.example123.ts.net:8443';
     const mount = mountThroughReactNativeWeb(<HappierSelectionTiles
       density="compact" maximumColumns={2} footerPlacement="trailing" accessibilityLabel="Homes" testIdPrefix="home" value="b" onChange={onChange}
       options={[{ id: 'a', title: 'This Home', subtitle: address, subtitleTruncation: 'middle' }, { id: 'b', title: 'Happier Cloud', subtitle: 'Find your Homes' }]}

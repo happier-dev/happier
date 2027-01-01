@@ -92,7 +92,7 @@ describe('text/i18n', () => {
         expect(t('machineAttention.phrases.memoryCritical', { machine })).toBe('This machine is short on memory');
         expect(t('machineDetailPage.terminalSheetWaitingTitle', { machine })).toBe('Unlocking this machine');
         // A machine's own name is never re-cased.
-        expect(t('machineAttention.phrases.memoryCritical', { machine: 'leeroy-mbp' })).toBe('leeroy-mbp is short on memory');
+        expect(t('machineAttention.phrases.memoryCritical', { machine: 'studio-mac' })).toBe('studio-mac is short on memory');
     });
 
     it('names the unnamed Home so that it reads right at the start of a sentence and inside it', async () => {

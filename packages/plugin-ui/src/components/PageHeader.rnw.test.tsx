@@ -188,7 +188,7 @@ describe('public PageHeader composition', () => {
   it('moves a hanging header\'s controls after the identity once they would squeeze out the name', () => {
     const context = createSurfaceContext();
     const view = mountThroughReactNativeWeb(<PluginUiProvider hostApi={createHostApiStub(context)} context={context}>
-      <PageHeader testID="header" title="NLDW3-5-36-33" actionsLayout="hang" description="One purpose line."
+      <PageHeader testID="header" title="NODE3-5-36-33" actionsLayout="hang" description="One purpose line."
         leading={<View />} actions={<View testID="controls" />} />
     </PluginUiProvider>);
     const handler = (node: Element) => Reflect.get(node, '__reactLayoutHandler') as ((event: HappierLayoutChangeEvent) => void) | undefined;
@@ -215,7 +215,7 @@ describe('public PageHeader composition', () => {
       layout(measured(controls())[0], 280, 34);
       layout(identityColumn(), 318, 60);
       expect(actionsBelow()).not.toBeNull();
-      expect(view.container.querySelector('[role="heading"]')?.textContent).toBe('NLDW3-5-36-33');
+      expect(view.container.querySelector('[role="heading"]')?.textContent).toBe('NODE3-5-36-33');
     } finally {
       view.unmount();
     }
@@ -224,7 +224,7 @@ describe('public PageHeader composition', () => {
   it('keeps the purpose and facts under a title-only mark row before controls that wrap beneath (OWNER-UI-1115B B3)', () => {
     const context = createSurfaceContext();
     const view = mountThroughReactNativeWeb(<PluginUiProvider hostApi={createHostApiStub(context)} context={context}>
-      <HappierPageHeader testID="header" title="NLDW6-3-11-20 · 2e0f" actionsLayout="hang" markSpan="title" description="Short on memory. Swapping for 2 h."
+      <HappierPageHeader testID="header" title="NODE6-3-11-20 · 2e0f" actionsLayout="hang" markSpan="title" description="Short on memory. Swapping for 2 h."
         meta={[{ key: 'presence', text: 'Online' }]} leading={<View />} actions={<View testID="controls" />} />
     </PluginUiProvider>);
     const handler = (node: Element) => Reflect.get(node, '__reactLayoutHandler') as ((event: HappierLayoutChangeEvent) => void) | undefined;

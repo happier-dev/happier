@@ -378,7 +378,7 @@ describe('Discussion Invite source composition', () => {
             .find(option => option.id === 'session:same-id')!;
         expect(option.label).toBe(getSessionName(row, home));
         expect(option.label).toBe('Release review');
-        // Who it is, then how recently it worked (lab dpRev: "Pi on NLDW4 · 2 m ago").
+        // Who it is, then how recently it worked (lab dpRev: "Pi on NODE4 · 2 m ago").
         expect(option.subtitle).toBe(`${t('session.transcriptNavigation.agentOnMachine', { agent: 'Codex', machine: 'review-box' })}`
             + ` · ${formatRelativeTimeShort(session.meaningfulActivityAt!, Date.now())}`);
         // How a session takes part is said once, beside the section title, not repeated on every row.

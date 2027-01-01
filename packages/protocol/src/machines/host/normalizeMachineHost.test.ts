@@ -4,7 +4,7 @@ import { compareMachineHosts, normalizeMachineHost } from './normalizeMachineHos
 
 describe('normalizeMachineHost', () => {
   it('normalizes case and known LAN suffixes', () => {
-    expect(normalizeMachineHost('LEEROY-MBP.local')).toBe('leeroy-mbp');
+    expect(normalizeMachineHost('STUDIO-MAC.local')).toBe('studio-mac');
     expect(normalizeMachineHost('host.lan')).toBe('host');
     expect(normalizeMachineHost('host.localdomain')).toBe('host');
   });
@@ -22,7 +22,7 @@ describe('normalizeMachineHost', () => {
 
 describe('compareMachineHosts', () => {
   it('treats bare and local-suffixed hostnames as equal', () => {
-    expect(compareMachineHosts('LEEROY-MBP.local', 'leeroy-mbp')).toBe(true);
+    expect(compareMachineHosts('STUDIO-MAC.local', 'studio-mac')).toBe(true);
     expect(compareMachineHosts('box.lan', 'BOX')).toBe(true);
     expect(compareMachineHosts('node.localdomain', 'node')).toBe(true);
   });

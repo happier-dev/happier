@@ -49,13 +49,13 @@ const initialCursor = 'a'.repeat(43);
 
 function stopping(stopAt: number): Session {
     return createSessionFixture({ id: 'tidy', active: true, serverId: homeId,
-        metadata: { path: '/w', host: 'leeroy-mbp', homeDir: '/u', machineId: 'm', summary: { text: 'Tidy fixtures', updatedAt: 1 },
+        metadata: { path: '/w', host: 'studio-mac', homeDir: '/u', machineId: 'm', summary: { text: 'Tidy fixtures', updatedAt: 1 },
             sessionGuardStateV1: { v: 1, kind: 'stopping', stopAt, rule: 'idle_sessions' } } as Session['metadata'] });
 }
 
 function stoppingNamed(stopAt: number): Session {
     return createSessionFixture({ id: 'named', active: true, serverId: homeId,
-        metadata: { path: '/w', host: 'leeroy-mbp', homeDir: '/u', machineId: 'm', name: 'Nightly sweep',
+        metadata: { path: '/w', host: 'studio-mac', homeDir: '/u', machineId: 'm', name: 'Nightly sweep',
             sessionGuardStateV1: { v: 1, kind: 'stopping', stopAt, rule: 'idle_sessions' } } as Session['metadata'] });
 }
 

@@ -175,7 +175,7 @@ export function formatMachinePhraseName(parts: Readonly<{ name: string; hint: st
 }
 
 /**
- * A line may break after a hyphen, which splits a host name like "NLDW3-5-36-33" mid-name. A word
+ * A line may break after a hyphen, which splits a host name like "NODE3-5-36-33" mid-name. A word
  * joiner (zero width, no glyph) after each hyphen leaves the break opportunity only at the spaces
  * around the name, so a sentence wraps before the name rather than inside it.
  */

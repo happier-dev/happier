@@ -1393,7 +1393,7 @@ it('keeps a hyphenated Machine name whole inside the What runs sentence (QA-DEPL
   const { controller } = controllerFor({ detail });
   storage.setState({ profileScope: { serverId: scope.serverId, accountId: scope.accountId } });
   storage.getState().applyMachines(machineIds.map(id => createMachineFixture({ id, installationId: `${id}-install`,
-    metadata: createMachineMetadataFixture({ host: 'NLDW4-5-40-40' }) })), true,
+    metadata: createMachineMetadataFixture({ host: 'NODE4-5-40-40' }) })), true,
   { sourceServerId: scope.serverId, sourceAccountId: scope.accountId });
   const lifetime = { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
   const screen = await renderScreen(<DeploymentEnvironmentDetail controller={controller} environmentId={detail.environment.id}
@@ -1404,10 +1404,10 @@ it('keeps a hyphenated Machine name whole inside the What runs sentence (QA-DEPL
     const section = screen.root.findAll(node => node.props.testID === 'project-deployments.environment.services'
       && typeof node.props.description === 'string')[0];
     const description = String(section?.props.description ?? '');
-    expect(description).toContain('NLDW4');
+    expect(description).toContain('NODE4');
     // The sentence wraps between words at 320, never inside the name; the header fact keeps the name as stored.
-    expect(description).toContain(keepNamesWhole('NLDW4-5-40-40'));
-    expect(description).not.toContain('NLDW4-5-40-40');
+    expect(description).toContain(keepNamesWhole('NODE4-5-40-40'));
+    expect(description).not.toContain('NODE4-5-40-40');
   } finally { await screen.unmount(); await act(async () => { controller.retire(); }); }
 });
 
@@ -6424,7 +6424,7 @@ describe('Deployment receipt step logs', () => {
       targetLink: { ...row.targetLink, activeDeploymentId: receipt.deployment.id } })) };
     storage.setState({ profileScope: { serverId: scope.serverId, accountId: scope.accountId } });
     storage.getState().applyMachines([createMachineFixture({ id: 'build-box', installationId: 'build-box-install',
-      metadata: createMachineMetadataFixture({ host: 'NLDW6-3-11-20' }) })], true,
+      metadata: createMachineMetadataFixture({ host: 'NODE6-3-11-20' }) })], true,
     { sourceServerId: scope.serverId, sourceAccountId: scope.accountId });
     const { controller } = controllerFor({ detail, receipt, history: [receipt] });
     try {
@@ -6433,7 +6433,7 @@ describe('Deployment receipt step logs', () => {
         phone={false} deploy={null} review={noReview} onOpenReceipt={() => {}} readLogs={null} />);
       await waitForContent(screen, 'project-deployments.environment.serving.built');
       const line = screen.getTextContent();
-      expect(line).toContain(t('projects.deployments.overviewStatus.builtOn', { platform: 'NLDW6‑3‑11‑20' }));
+      expect(line).toContain(t('projects.deployments.overviewStatus.builtOn', { platform: 'NODE6‑3‑11‑20' }));
     } finally { await act(async () => { controller.retire(); }); }
   });
 

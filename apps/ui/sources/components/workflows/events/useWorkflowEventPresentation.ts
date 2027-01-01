@@ -58,7 +58,7 @@ export type WorkflowEventPresentation = Readonly<{
   agentId: string | null;
   /**
    * A list row's title in two parts when the sentence names a long subject: the row titles the subject and its line
-   * leads with the verb ("NLDW3-5-36-33 · 9eee" / "went offline · 8:08 PM"). The page header keeps the whole sentence.
+   * leads with the verb ("NODE3-5-36-33 · 9eee" / "went offline · 8:08 PM"). The page header keeps the whole sentence.
    */
   rowTitle: Readonly<{ subject: string; verb: string }> | null;
   needsYou: boolean;

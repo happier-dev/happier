@@ -121,7 +121,7 @@ describe('Environment draft Machine Home', () => {
         } });
       const machine = createMachineFixture({ id: machineId, installationId: 'runtime-installation', activeAt: Date.now() });
       await publishMachineInventoryForTest(account.accountLifetime.scope,
-        [{ ...machine, metadata: { ...machine.metadata!, displayName: 'NLDW4-5-40-40' } }]);
+        [{ ...machine, metadata: { ...machine.metadata!, displayName: 'NODE4-5-40-40' } }]);
       const { NewAppScreen } = await import('../starters/NewAppScreen');
       const { t } = await import('@/text');
       const screen = await renderScreen(<NewAppScreen onClose={() => {}} />);
@@ -138,7 +138,7 @@ describe('Environment draft Machine Home', () => {
         await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('newApp.deploy.setupTitleRun')));
         const text = screen.getTextContent();
         expect(text).toContain(t('newApp.deploy.setupLeadImage'));
-        expect(text).not.toContain(t('newApp.deploy.setupTitle', { name: 'Operations', target: 'NLDW4‑5‑40‑40' }));
+        expect(text).not.toContain(t('newApp.deploy.setupTitle', { name: 'Operations', target: 'NODE4‑5‑40‑40' }));
         // A Machine can only say what it runs once the Environment exists: the footer says the press saves it first and
         // asks before anything starts, never that nothing changes until the press (R3-6).
         expect(text).toContain(t('newApp.deploy.savesThenAsks', { action: t('newApp.deploy.deploy') }));

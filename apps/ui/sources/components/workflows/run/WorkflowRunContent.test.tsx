@@ -4088,7 +4088,7 @@ describe('WorkflowRunContent', () => {
   it('leads a stopped step with one recovery card and reads its authored input as words (DESIGN-17 R1)', async () => {
     const screen = await renderContent({
       run: createWorkflowRunSummaryFixture({ state: 'interrupted' }),
-      machineName: 'NLDW6-3-11-20',
+      machineName: 'NODE6-3-11-20',
       machineReachable: false,
       invocations: [
         createWorkflowInvocationIndexFixture({

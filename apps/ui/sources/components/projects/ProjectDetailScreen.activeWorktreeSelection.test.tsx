@@ -305,7 +305,7 @@ describe('ProjectDetailScreen active worktree selection', () => {
         const { ProjectShellHeader } = await import('./shell/ProjectShellHeader');
         const { WidgetGlanceRow } = await import('@/components/widgets/glance/WidgetGlanceRow');
         const named = (id: string) => createMachineFixture({ id, metadata: {
-            ...createMachineFixture().metadata!, host: 'NLDW3-5-36-33', displayName: 'NLDW3-5-36-33',
+            ...createMachineFixture().metadata!, host: 'NODE3-5-36-33', displayName: 'NODE3-5-36-33',
         } });
         storage.getState().applyMachines([named('machine-1'), named('machine-2')], true, { sourceServerId: runtime.serverId });
         const screen = await renderScreen(<runtime.Wrapper>
@@ -314,7 +314,7 @@ describe('ProjectDetailScreen active worktree selection', () => {
                 workspace={{ serverId: runtime.serverId, workspaceId: workspaceRef.id, machineId: workspaceRef.machineId!, rootPath: '/repo' }} />
         </runtime.Wrapper>);
         const headerName = screen.findByType(ProjectShellHeader).props.checkout.machineName;
-        expect(headerName).toBe('NLDW3-5-36-33 · machine-1');
+        expect(headerName).toBe('NODE3-5-36-33 · machine-1');
         const checkout = screen.findAllByType(WidgetGlanceRow).find(node => node.props.testID === 'checkouts.here');
         expect(checkout?.props.fact.split(' · ').slice(0, 2).join(' · ')).toBe(headerName);
         await screen.unmount();

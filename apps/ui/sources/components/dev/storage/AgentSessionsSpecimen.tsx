@@ -87,7 +87,7 @@ export function AgentSessionsSpecimen(props: Readonly<{ state: AgentSessionsSpec
         const all = rows.map(({ row }) => row);
         if (state === 'letGoKept') return openSheet(all.filter(isLocalHistoryKeptOpenEnded));
         const due = all.filter(row => row.source.agentId === 'claude' && row.item?.verdict !== 'forbidden').map((row, index) => ({ ...row, kept: true, leavesAtMs: now + (index + 2) * DAY }));
-        openSheet(state === 'letGoReview' ? due : due.slice(-1), state === 'letGoRefused', 'leeroy-mbp');
+        openSheet(state === 'letGoReview' ? due : due.slice(-1), state === 'letGoRefused', 'studio-mac');
     }, [now, rows, state]);
     return (
         <ItemList testID="agent-sessions-specimen">

@@ -238,7 +238,7 @@ describe('MachineActivityWidget', () => {
 
   it.each([true, false])('dates retained receipts after a failed refresh (bound: %s)', async (bound) => {
     const watch = createDeferred<never>();
-    const current = machine('m1', 'leeroy-mbp');
+    const current = machine('m1', 'studio-mac');
     const { screen, serverId } = await mount({
       bound, machines: [current],
       rpc: method => {
@@ -269,7 +269,7 @@ describe('MachineActivityWidget', () => {
   });
 
   it.each(['manage', 'use'] as const)('offers all-off Set up only for shared Manage (%s)', async (role) => {
-    const shared = machine('m1', 'leeroy-mbp');
+    const shared = machine('m1', 'studio-mac');
     const { screen } = await mount({
       bound: true,
       machines: [{ ...shared, isShared: true, access: { ...shared.access!, role },
@@ -281,7 +281,7 @@ describe('MachineActivityWidget', () => {
   });
 
   it('lets a Use guest resume their own session without offering Start again', async () => {
-    const shared = machine('m1', 'leeroy-mbp');
+    const shared = machine('m1', 'studio-mac');
     const { screen } = await mount({
       bound: true,
       machines: [{ ...shared, isShared: true, access: { ...shared.access!, role: 'use' } }],
@@ -295,7 +295,7 @@ describe('MachineActivityWidget', () => {
   it('explains a refused Start again and keeps the original Activity receipt', async () => {
     const { screen } = await mount({
       bound: true,
-      machines: [machine('m1', 'leeroy-mbp')],
+      machines: [machine('m1', 'studio-mac')],
       undoOff: true,
       rpc: method => method === RPC_METHODS.MACHINES_GUARD_ACTIVITY_LIST ? list([stoppedService({})]) : undefined,
     });
@@ -317,7 +317,7 @@ describe('MachineActivityWidget', () => {
     let entries = [stoppedService({})];
     const { screen } = await mount({
       bound: true,
-      machines: [{ ...machine('m1', 'leeroy-mbp'), isShared }],
+      machines: [{ ...machine('m1', 'studio-mac'), isShared }],
       rpc: (method, payload) => {
         if (method === RPC_METHODS.MACHINES_GUARD_ACTIVITY_LIST)
           return list(entries);
@@ -398,7 +398,7 @@ describe('MachineActivityWidget', () => {
   });
 
   it('lists answered receipts newest first and qualifies missing fleet answers', async () => {
-    const current = [machine('m1', 'leeroy-mbp'), machine('m2', 'edge-1'), { ...machine('m3', 'studio'), active: false, activeAt: Date.now() - 86_400_000 }];
+    const current = [machine('m1', 'studio-mac'), machine('m2', 'edge-1'), { ...machine('m3', 'studio'), active: false, activeAt: Date.now() - 86_400_000 }];
     const { screen, serverId } = await mount({
       bound: false,
       machines: current,
@@ -434,7 +434,7 @@ describe('MachineActivityWidget', () => {
       );
     });
     const text = screen.getTextContent();
-    expect(text).toContain('leeroy-mbp');
+    expect(text).toContain('studio-mac');
     expect(text).toContain('edge-1');
     expect(text.indexOf('website · dev server')).toBeLessThan(
       text.indexOf('Docs link sweep'),
@@ -449,7 +449,7 @@ describe('MachineActivityWidget', () => {
     expect(coverage).toMatch(/2/);
     expect(coverage).not.toMatch(/3/);
     await act(async () => {
-      const answered = [machine('m1', 'leeroy-mbp'), machine('m2', 'edge-1'), machine('m3', 'studio')];
+      const answered = [machine('m1', 'studio-mac'), machine('m2', 'edge-1'), machine('m3', 'studio')];
       publishMachineActivityForTest(answered);
       await publishTruthMachineInventory({ serverId, accountId: 'owner' }, answered);
     });
@@ -462,7 +462,7 @@ describe('MachineActivityWidget', () => {
   it('says nothing happened this week as one quiet line, never an empty list', async () => {
     const { screen } = await mount({
       bound: true,
-      machines: [machine('m1', 'leeroy-mbp')],
+      machines: [machine('m1', 'studio-mac')],
       rpc: (method) =>
         method === RPC_METHODS.MACHINES_GUARD_ACTIVITY_LIST
           ? list([])

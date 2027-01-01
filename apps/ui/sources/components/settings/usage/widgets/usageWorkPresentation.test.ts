@@ -338,10 +338,10 @@ describe('Work display grouping of the canonical allocation', () => {
     expect(work.fixtureContributions.map(row => row.projectKey)).toEqual(['known', 'opaque-a', 'opaque-b']);
   });
   it('counts usage a grouped checkout was stamped with under the Project it belongs to now (owner 11-08)', () => {
-    // "nldw6" joined "payments" after its Sessions were stamped with its own id.
+    // "node6" joined "payments" after its Sessions were stamped with its own id.
     const work = allocate({ contributions: [contribution('a', 's1', 't1', 'payments'),
-      contribution('b', 's2', 't2', 'nldw6')], evidence: [] });
-    const anchorOf = (key: string) => key === 'nldw6' ? 'payments' : key;
+      contribution('b', 's2', 't2', 'node6')], evidence: [] });
+    const anchorOf = (key: string) => key === 'node6' ? 'payments' : key;
     const summary = summarize(work, { metric: 'tokens', costBasis: 'auto' }, new Set(['payments']), anchorOf);
     expect(summary.projects.map(row => [row.projectKey, row.sessionIds])).toEqual([['payments', ['s1', 's2']]]);
     expect(summary.total).toBe(28);

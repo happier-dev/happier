@@ -85,7 +85,7 @@ export type CodeEditSetPopoverProps = Readonly<{
    * tells the Machine its held copy is no longer unsaved; every request of this flow syncs first.
    */
   syncDocument: () => Promise<unknown>;
-  /** "TypeScript · NLDW3" when a server answered on this page. */
+  /** "TypeScript · NODE3" when a server answered on this page. */
   sourceLabel: string | null;
   onRequestClose: () => void;
 }>;

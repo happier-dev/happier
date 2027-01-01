@@ -16,7 +16,7 @@ const { isMachineOnline } = await import('@/utils/sessions/machineUtils');
 const { resolveMachineReachability } =
   await import('@/sync/domains/machines/reachability/machineReachability');
 
-// Live 2026-11-11 (Account A, repo-dev): the server listed NLDW6 f759 active, yet its Machine page never showed
+// Live 2026-11-11 (Account A, repo-dev): the server listed NODE6 f759 active, yet its Machine page never showed
 // Online and Start session stayed disabled. A fetched census row is the server's own presence answer; only a
 // retained warm-cache bit waits for one.
 it('a fetched census row answers presence, while a warm-cache bit alone stays pending', async () => {

@@ -262,7 +262,7 @@ describe('createSessionFromNewSessionComposer', () => {
           return {
             count: async (): Promise<number> => (machineChipVisible ? 1 : 0),
             click: machineChipClickSpy,
-            textContent: async () => (machineChipVisible ? 'leeroy-mbp' : ''),
+            textContent: async () => (machineChipVisible ? 'studio-mac' : ''),
           };
         }
         if (testId === 'new-session-composer-send') {
@@ -458,7 +458,7 @@ describe('createSessionFromNewSessionComposer', () => {
       goto: vi.fn(async (url: string) => {
         currentUrl = url;
         if (url.endsWith('/new/pick/machine')) {
-          machineChipText = 'leeroy-mbp';
+          machineChipText = 'studio-mac';
           currentUrl = 'http://127.0.0.1:3000/new';
         }
       }),

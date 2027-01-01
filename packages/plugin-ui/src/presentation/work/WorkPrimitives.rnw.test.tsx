@@ -855,7 +855,7 @@ describe('Work primitives for plugin authors', () => {
           density="page"
           title="Create prompt document"
           mark={<span data-testid="mark" />}
-          facts={['NLDW6-3-11-20', '8h']}
+          facts={['NODE6-3-11-20', '8h']}
           accessibilityLabel="Create prompt document"
         />,
       ),

@@ -65,7 +65,7 @@ describe('resolveHomeDisplayName', () => {
             'fe80::1',
             'https://old.example.com/home',
             'devbox.internal',
-            'leeroy-mbp.tailfce179.ts.net:8443',
+            'studio-mac.example123.ts.net:8443',
             'localhost',
             'devbox:8443',
         ]) {

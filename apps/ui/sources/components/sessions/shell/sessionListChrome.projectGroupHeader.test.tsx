@@ -1219,7 +1219,7 @@ describe('ProjectGroupHeader menu items', () => {
                 item={{
                     type: 'header',
                     title: '/repo',
-                    subtitle: 'leeroy-mbp',
+                    subtitle: 'studio-mac',
                     headerKind: 'project',
                     groupKey: 'project:repo',
                     workspaceKey: 'legacy_repo',
@@ -1234,7 +1234,7 @@ describe('ProjectGroupHeader menu items', () => {
                 displayTitle="Important Repo"
                 hasCustomLabel={true}
                 canOpenProject={true}
-                machineDetail={{ name: 'leeroy-mbp', end: 'Offline' }}
+                machineDetail={{ name: 'studio-mac', end: 'Offline' }}
                 onOpenProject={vi.fn()}
                 onCreateSession={vi.fn()}
                 onAddFolder={vi.fn()}
@@ -1246,7 +1246,7 @@ describe('ProjectGroupHeader menu items', () => {
         );
 
         expect(screen.getTextContent()).toContain('Important Repo');
-        expect(screen.getTextContent()).toContain('leeroy-mbp');
+        expect(screen.getTextContent()).toContain('studio-mac');
         expect(screen.getTextContent()).toContain('· Offline');
     });
 

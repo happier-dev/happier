@@ -802,7 +802,7 @@ describe('MachineDetailScreen (revoke/forget machine)', () => {
                     updatedAt: Date.now(),
                     seq: 0,
                     metadata: MachinePublishedMetadataV1Schema.parse({ ...createMachineFixture().metadata,
-                        displayName: index % 2 === 0 ? 'leeroy-mbp' : 'L-C-005', host: 'replacement', platform: 'darwin' }),
+                        displayName: index % 2 === 0 ? 'studio-mac' : 'L-C-005', host: 'replacement', platform: 'darwin' }),
                     metadataVersion: 1,
                     daemonState: null,
                     daemonStateVersion: 0,

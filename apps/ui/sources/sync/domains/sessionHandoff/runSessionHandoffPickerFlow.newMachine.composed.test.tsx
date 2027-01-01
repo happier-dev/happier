@@ -93,7 +93,7 @@ describe('handoff whose start fails after the Session moved', () => {
     await vi.waitFor(() => expect(modal.shown[0]?.config.component).toBe(SessionHandoffPickerModal));
     (modal.shown[0]!.config.props as { onResolve: (value: unknown) => void }).onResolve({
       targetMachineId: target.machineId, targetPath: target.path, targetMachineLabel: 'Office Linux',
-      sessionLabel: 'Fix checkout total clipping', sourceMachineLabel: 'leeroy-mbp', workspaceAction: { kind: 'none' },
+      sessionLabel: 'Fix checkout total clipping', sourceMachineLabel: 'studio-mac', workspaceAction: { kind: 'none' },
     });
     expect(await flow).toMatchObject({ ok: false, errorCode: 'SPAWN_FAILED' });
     const shown = modal.shown.find(entry => entry.config.component === ProgressModal);
@@ -270,7 +270,7 @@ describe('handoff to a new machine that could not be created', () => {
       },
       targetMachineLabel: 'Boat · Node 22',
       sessionLabel: 'Fix checkout total clipping',
-      sourceMachineLabel: 'leeroy-mbp',
+      sourceMachineLabel: 'studio-mac',
       workspaceAction: { kind: 'none' },
     });
     const result = await flow;

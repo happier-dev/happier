@@ -87,7 +87,7 @@ describe('SessionPeekDetailsView', () => {
           serverId: 'home-one',
           metadata: {
             path: '/tmp',
-            host: 'nldw4',
+            host: 'node4',
             machineId: 'machine-1',
             flavor: 'muse',
             externalSessionV1: {

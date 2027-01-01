@@ -161,13 +161,13 @@ describe('SessionsListEmptyState', () => {
     it('draws one bordered New session and the Browse link, with no per-Machine card, when a Machine is online', async () => {
         const nowMs = Date.now();
         machinesMock = [
-            createMachine({ id: 'm-online', host: 'leeroy-mbp', active: true, activeAt: nowMs }),
+            createMachine({ id: 'm-online', host: 'studio-mac', active: true, activeAt: nowMs }),
             createMachine({ id: 'm-other', host: 'studio-mac', active: true, activeAt: nowMs }),
         ];
         storage.getState().applySettingsLocal({ featureToggles: { 'sessions.direct': true } });
         const { SessionsListEmptyState } = await import('./SessionsListEmptyState');
         const { RoundButton } = await import('@/components/ui/buttons/RoundButton');
-        const screen = await renderSessions(<SessionsListEmptyState kind="create_session" targetLabel="leeroy-mbp" surface="sidebar" />);
+        const screen = await renderSessions(<SessionsListEmptyState kind="create_session" targetLabel="studio-mac" surface="sidebar" />);
 
         const buttons = screen.findAllByType(RoundButton).map(node => ({ testID: node.props.testID, display: node.props.display, leading: node.props.leading !== undefined }));
         expect(buttons).toEqual([
@@ -197,7 +197,7 @@ describe('SessionsListEmptyState', () => {
 
     it.each(['default', 'sidebar'] as const)('shows the first-run scene and New session on the %s surface', async (surface) => {
         const { SessionsListEmptyState } = await import('./SessionsListEmptyState');
-        const screen = await renderSessions(<SessionsListEmptyState kind="connect_machine" targetLabel="leeroy-mbp" surface={surface} />);
+        const screen = await renderSessions(<SessionsListEmptyState kind="connect_machine" targetLabel="studio-mac" surface={surface} />);
 
         expect(screen.findByProps({ testID: 'session-getting-started-kind-connect_machine' })).toBeTruthy();
         expect(screen.findByProps({ testID: 'sessions-empty-state-first-run' })).toBeTruthy();
@@ -208,7 +208,7 @@ describe('SessionsListEmptyState', () => {
 
     it('leaves a joining or switched-off computer to Home and only says the list is empty', async () => {
         const { SessionsListEmptyState } = await import('./SessionsListEmptyState');
-        const screen = await renderSessions(<SessionsListEmptyState kind="start_daemon" targetLabel="leeroy-mbp" surface="sidebar" />);
+        const screen = await renderSessions(<SessionsListEmptyState kind="start_daemon" targetLabel="studio-mac" surface="sidebar" />);
         const texts = screen.findAllByType('Text' as never).map((node) => flattenTextValue(node.props.children));
 
         expect(texts).toContain('sessionsList.emptyState.title');
@@ -220,7 +220,7 @@ describe('SessionsListEmptyState', () => {
         const { SessionsListEmptyState } = await import('./SessionsListEmptyState');
         const showAll = vi.fn();
         const screen = await renderSessions(
-            <SessionsListEmptyState kind={kind} targetLabel="leeroy-mbp" surface="sidebar" onShowAll={showAll} />,
+            <SessionsListEmptyState kind={kind} targetLabel="studio-mac" surface="sidebar" onShowAll={showAll} />,
         );
         const texts = screen.findAllByType('Text' as never).map((node) => flattenTextValue(node.props.children));
 

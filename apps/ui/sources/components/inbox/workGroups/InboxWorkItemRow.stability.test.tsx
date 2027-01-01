@@ -241,7 +241,7 @@ describe('Inbox Work row stability', () => {
         const { buildActivityOverviewFromSource } = await import('@/activity/source/buildActivityOverviewFromSource');
         const responsive = await import('@/utils/platform/responsive');
         const tablet = vi.spyOn(responsive, 'useIsTablet').mockReturnValue(false);
-        const host = 'nldw3-5-36-32.long-shared-tailnet.example.test:8443';
+        const host = 'node3-5-36-32.long-shared-tailnet.example.test:8443';
         const homes = ['north', 'south'].map((suffix) => ({
             id: 'home-' + suffix, name: '', serverUrl: `https://${host}/${suffix}/`,
             createdAt: 1, updatedAt: 1, lastUsedAt: 1, source: 'manual' as const,

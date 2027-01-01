@@ -31,7 +31,7 @@ afterEach(async () => {
     host = null;
 });
 
-const NAME = 'NLDW4-5-40-40 is short on memory';
+const NAME = 'NODE4-5-40-40 is short on memory';
 
 it.each([true, false])('returns focus on pane close only while the Inbox row remains visible (%s)', async (retained) => {
     const focus = { kind: 'approval', serverId: 'home', id: 'approval-a' } as const;

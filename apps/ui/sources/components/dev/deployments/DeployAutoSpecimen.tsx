@@ -51,8 +51,8 @@ const catalog = DeploySuggestionCatalogV1Schema.parse({
   ],
   machines: [
     {
-      machineId: 'machine-nldw4',
-      label: 'NLDW4-5-40-40',
+      machineId: 'machine-node4',
+      label: 'NODE4-5-40-40',
       online: true,
       homeDir: '/home/baker',
       readiness: 'ready',
@@ -159,8 +159,8 @@ const failedView: NewAppAutoView = {
     },
     {
       kind: 'runner',
-      machineId: 'machine-nldw4',
-      label: 'NLDW4-5-40-40',
+      machineId: 'machine-node4',
+      label: 'NODE4-5-40-40',
       agentTargetKey: 'agent:muse',
       agentTitle: 'muse-spark-1.3-contributor',
     },
