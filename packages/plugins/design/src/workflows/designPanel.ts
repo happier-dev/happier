@@ -275,6 +275,7 @@ const captureFields = (scope?: typeof outer) => ({
     viewportId: result('seed', ['renderTarget', 'viewportId'], scope),
     modeId: result('seed', ['renderTarget', 'modeId'], scope),
     destination: literal('artifact'),
+    preferManaged: literal(true),
     reportUnavailable: literal(true),
 });
 

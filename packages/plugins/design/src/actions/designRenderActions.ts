@@ -157,7 +157,7 @@ export async function runDesignRenderAction(localId: RenderActionId, input: Json
             }
             return undefined;
         } : undefined;
-    const preferManaged = operation.kind === 'screenshot' && !operation.draftScene && !artifact?.clientId
+    const preferManaged = operation.kind === 'screenshot' && !artifact?.clientId
         && 'preferManaged' in parsed.data && parsed.data.preferManaged === true;
     effects.signal.throwIfAborted();
     if (artifact?.clientId && operation.kind === 'pdf') {

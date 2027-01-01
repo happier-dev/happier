@@ -146,6 +146,9 @@ it.each([
     { judge: 'improve_stopped_publishing', allFailed: false },
     { judge: 'improve_keeps_first', allFailed: false },
     { judge: 'improve_saves_twice', allFailed: false },
+    { judge: 'improve_browser_page_closed', allFailed: false },
+    { judge: 'improve_browser_page_open', allFailed: false },
+    { judge: 'improve_browser_without_managed', allFailed: false },
     { judge: 'improve_project_viewport', allFailed: false },
     { judge: 'improve_project_viewport_matching_head', allFailed: false },
     { judge: 'improve_project_viewport_conflict_continue', allFailed: false },
@@ -191,6 +194,10 @@ it.each([
     const largeCapturedCandidates = judge === 'large_captured_candidates';
     const openVariant = judge === 'comparison_with_an_open_variant';
     const withoutManaged = judge === 'comparison_without_managed';
+    const improvementWithoutManaged = judge === 'improve_browser_without_managed';
+    const improvementBrowserComparison = improvementWithoutManaged || judge === 'improve_browser_page_closed'
+        || judge === 'improve_browser_page_open';
+    let initialDesignMounted = improvementBrowserComparison;
     const withoutRenderers = judge === 'comparison_without_renderers';
     const managedAttempts: string[] = [];
     const structuralNotes = judge === 'retained' || withoutRenderers;
@@ -259,7 +266,7 @@ it.each([
     const draftOnly = judge === 'improve_draft_only';
     const improving = signedImprovement || judge === 'improve' || judge === 'improve_stopped' || stoppedPublishingImprovement || judge === 'improve_save_failed'
         || judge === 'improve_concurrent_edit_after_rejection' || judge === 'improve_capture_denied' || judge === 'improve_note_failed' || judge === 'improve_keeps_first' || judge === 'improve_saves_twice' || judge === 'improve_older_version'
-        || judge === 'improve_replay_refused' || judge === 'improve_image_requester_refused' || structureReview || draftOnly || projectViewport;
+        || judge === 'improve_replay_refused' || judge === 'improve_image_requester_refused' || structureReview || draftOnly || projectViewport || improvementBrowserComparison;
     const oversizedParts = judge === 'parts_oversize';
     const nearLimit = judge === 'parts_near_limit';
     const keepParts = judge === 'absent' || oversizedParts || nearLimit;
@@ -423,13 +430,16 @@ it.each([
                     signal: signal ?? context.signal ?? new AbortController().signal,
                     async reverse({ target: exact, operation }) {
                         if (judge === 'improve_capture_denied') return { v: 1, status: 'refused', reason: 'requester_mismatch' };
-                        const mounted = (withoutManaged || (openVariant && exact.ref.artifactId === [...saved.keys()][0]))
-                            && exact.revision.bodyVersion === savedRevision.bodyVersion
-                            && operation.kind === 'screenshot';
-                        if (!mounted) return { v: 1, status: 'unavailable', reason: 'mount_unavailable' };
+                        const initialMount = initialDesignMounted && exact.ref.artifactId === target.ref.artifactId
+                            && exact.revision.bodyVersion === target.revision.bodyVersion;
+                        const exploreMount = (withoutManaged || (openVariant && exact.ref.artifactId === [...saved.keys()][0]))
+                            && exact.revision.bodyVersion === savedRevision.bodyVersion;
+                        if ((!initialMount && !exploreMount) || operation.kind !== 'screenshot') {
+                            return { v: 1, status: 'unavailable', reason: 'mount_unavailable' };
+                        }
                         openedFrame = { artifactId: exact.ref.artifactId, frameId: exact.frameId };
                         return { v: 1, status: 'rendered', target: exact, engine: 'webkit', viewport: { width: 390, height: 844 },
-                            observation: { kind: 'screenshot', pngBase64: rendererFrames[2]! } };
+                            observation: { kind: 'screenshot', pngBase64: rendererFrames[operation.draftScene ? 0 : 2]! } };
                     },
                     async open({ ref, frameId, revision }) {
                         const artifact = saved.get(ref.artifactId);
@@ -454,11 +464,11 @@ it.each([
                     }),
                     async render(frames) {
                         expect(frames).toMatchObject([{ viewport: { width: projectViewport ? 997 : viewerWidthOnly ? 511 : 390, height: projectViewport ? 1024 : 844 }, operation: { kind: 'screenshot' } }]);
-                        if (withoutManaged || withoutRenderers) {
+                        if (withoutManaged || withoutRenderers || improvementWithoutManaged) {
                             managedAttempts.push(openedFrame!.artifactId);
                             return { ok: false, errorCode: 'design_renderer_unavailable' };
                         }
-                        if (sandboxUnavailable) return { ok: false, errorCode: 'sandbox_unavailable' };
+                        if (sandboxUnavailable || judge === 'improve_capture_denied') return { ok: false, errorCode: 'sandbox_unavailable' };
                         if (structureReview || (draftOnly && !(input && typeof input === 'object' && 'draftScene' in input)) || judge === 'retained' || publicationStopped
                             || (mixedCandidates ? saved.get(openedFrame!.artifactId)?.header.title === `Clearer hero ${unpicturedIndex}` : twoStructuralCandidates)) {
                             return { ok: false, errorCode: 'design_renderer_unavailable' };
@@ -870,6 +880,7 @@ it.each([
                 const round = params.iteration!.position;
                 if (params.step.id === 'improveDraft') {
                     await params.beforeInputAdmission();
+                    if (judge === 'improve_browser_page_closed') initialDesignMounted = false;
                     improvementLaunches.push({ engine: params.execution.modelSelection, values: [...params.input.values],
                         target: params.executionTarget.kind, tools: params.execution.allowedTools, unlisted: params.execution.unlistedTools });
                     if (judge === 'improve_stopped' && round === 2) {
@@ -928,7 +939,7 @@ it.each([
                 const { invocationDetails } = await readInvocations();
                 roundsAtJudgeAdmission.push(projectDesignImprovementRounds({ runId, revision: target.revision,
                     invocations: invocationDetails }));
-                const better = briefBoundary ? true : judge === 'improve_keeps_first' ? round === 1
+                const better = briefBoundary ? true : judge === 'improve_keeps_first' || improvementBrowserComparison ? round === 1
                     : judge === 'improve_stopped' || stoppedPublishingImprovement || judge === 'improve_save_failed' || judge === 'improve_saves_twice' || projectViewport || round === 2;
                 const prepared = invocationDetails.find(({ progress }) => progress.invocationPath.blockId === DESIGN_PANEL_PREPARE_DRAFT_ID
                     && progress.invocationPath.scope[0]?.kind === 'iteration' && progress.invocationPath.scope[0].index === round - 1);
@@ -1477,6 +1488,19 @@ it.each([
                 expect.stringContaining('Round 1 heading'), expect.stringContaining('Consider the overall flow'),
             ]));
             await stoppedCard.close();
+            return;
+        }
+        if (improvementBrowserComparison) {
+            await expect(outcome).resolves.toMatchObject({ state: 'succeeded' });
+            expect(improvementSaves).toEqual([{ artifactId: target.ref.artifactId, expectedRevision: target.revision }]);
+            const { invocationDetails } = await readInvocations();
+            const images = invocationDetails.filter(({ progress }) =>
+                ['captureBase', 'captureDraft'].includes(progress.invocationPath.blockId));
+            expect(images.map(({ progress }) => progress.result)).toMatchObject(improvementWithoutManaged
+                ? [{ engine: 'webkit' }, { engine: 'webkit' }, { unavailable: 'design_renderer_unavailable' }]
+                : [{ engine: 'chromium' }, { engine: 'chromium' }, { engine: 'chromium' }]);
+            expect(judgeProviderImages).toEqual((improvementWithoutManaged ? [2, 0, 0] : [0, 1, 1, 2])
+                .map(index => ({ type: 'image', data: rendererFrames[index], mimeType: 'image/png' })));
             return;
         }
         if (conflictingHeadViewport) {
