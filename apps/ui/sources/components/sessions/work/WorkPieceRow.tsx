@@ -14,6 +14,7 @@ import { useWorkTheme, WORK_HOST } from '@/components/work/workTheme';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { machinePresetCollectionHref } from '@/components/settings/machines/collection/machineCollectionModel';
 import { t } from '@/text';
+import { describeWorkflowRunProgress } from '@/components/workflows/presentation/workflowRunProgress';
 
 import { canChooseWork, indexWorkItems, readPieceWorkers } from './workBoardEntries';
 import { presentWorkItem, WorkRowShell } from './WorkItemRow';
@@ -71,12 +72,15 @@ function describePieceDoing(piece: WorkPiece, workers: readonly WorkItem[]): str
     }
     const asking = piece.group === 'needs_you' ? findAskingWorker(piece, workers) : undefined;
     const first = asking ?? workers[0];
-    if (!first) return null;
-    const name = first.title === piece.title ? null : first.title;
-    if (first.key === piece.assignedKey) return name;
-    if (first.asks) return first.asks;
-    if (first.steps && first.status.bucket === 'working') return t('stepIn.step', first.steps);
-    return first.doing ?? name;
+    const name = first && first.title !== piece.title ? first.title : null;
+    if (first && first.key === piece.assignedKey) return name;
+    if (first?.asks) return first.asks;
+    if (first?.steps && first.status.bucket === 'working') return t('stepIn.step', first.steps);
+    if (piece.steps?.kind === 'task') return t('sessionWork.progress', piece.steps);
+    if (piece.steps?.kind === 'workflow') {
+        return describeWorkflowRunProgress(piece.steps.progress) ?? first?.doing ?? name;
+    }
+    return first?.doing ?? name;
 }
 
 /** Since when whoever works on a piece gave no word; null while they do, or nobody said so. */

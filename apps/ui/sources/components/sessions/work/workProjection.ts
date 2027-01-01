@@ -219,6 +219,7 @@ export type WorkItem = Readonly<{
     asks?: string;
     /** What it does now or said last, without where it runs and whom it reports to. */
     doing?: string;
+    workflowStepProgress?: NonNullable<WorkflowRunSummaryV1['stepProgress']>;
     /** Observations for Timeline, independent of present-day reporting and last activity. */
     timelineStarterKey?: string;
     timelineStartedAtMs?: number | null;
@@ -375,7 +376,7 @@ export type WorkReportSessionSource = Readonly<{
 
 export type WorkManagedRunSource = Readonly<{
     run: WorkflowRunWorkStatusSummary & Partial<Pick<WorkflowRunSummaryV1, 'machineId' | 'where'>> & Pick<WorkflowRunSummaryV1, 'id'>
-        & Partial<Pick<WorkflowRunSummaryV1, 'revision' | 'availability' | 'origin' | 'startedBy' | 'createdAt' | 'finishedAt'
+        & Partial<Pick<WorkflowRunSummaryV1, 'revision' | 'availability' | 'origin' | 'startedBy' | 'createdAt' | 'finishedAt' | 'stepProgress'
             | 'resultRecipientSessionId' | 'resultOutstanding' | 'resultFollowsRun'>>;
     canEdit?: boolean;
     title: string;
@@ -723,6 +724,7 @@ export function projectWork(input: WorkProjectionInput, previous?: WorkProjectio
             level: 0,
             status: classifyManagedRun(source),
             progress,
+            ...(source.run.stepProgress ? { workflowStepProgress: source.run.stepProgress } : {}),
             open: { kind: 'workflow_run', runId },
             ...(stopAddress ? { stopAddress } : {}),
             ...(workflowCapacityRetry ? { workflowCapacityRetry } : {}),
@@ -962,6 +964,7 @@ function retainWorkItems(next: readonly WorkItem[], previous: readonly WorkItem[
             && item.outcomeAtMs === old.outcomeAtMs && item.settled === old.settled
             && shallow(item.usageLimit, old.usageLimit) && retainDeep(old.cause, item.cause) === old.cause && item.stalled === old.stalled
             && shallow(item.facts, old.facts) && shallow(item.status, old.status) && shallow(item.progress, old.progress)
+            && retainDeep(old.workflowStepProgress, item.workflowStepProgress) === old.workflowStepProgress
             && shallow(item.steps, old.steps) && item.takesMessages === old.takesMessages && item.quietSinceMs === old.quietSinceMs
             && shallow(item.workflowPause, old.workflowPause)
             && shallow(item.workflowCapacityRetry, old.workflowCapacityRetry)

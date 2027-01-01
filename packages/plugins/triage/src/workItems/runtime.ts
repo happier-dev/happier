@@ -249,6 +249,7 @@ async function readWorkItems(
             ? readTaskBlockerAddressV1(task.entryRef, inventory.scope.accountId) : null;
         const savedLeadSessionId = request.includeNativeTaskFacts ? nativeRead?.savedLeadSessionId : undefined;
         const expectedVersion = observation?.kind === 'present' ? observation.snapshot.version : undefined;
+        const children = snapshot.relations?.children;
         const item: PluginWorkItemV1 = {
             ...(address !== null && inventory !== null ? { task: {
                 address,
@@ -257,6 +258,14 @@ async function readWorkItems(
                         const blocker = readTaskBlockerAddressV1(ref, inventory.scope.accountId);
                         return blocker === null ? [] : [blocker];
                     }) ?? [],
+                    ...(children?.total && children.completed !== undefined ? { steps: {
+                        total: children.total,
+                        completed: children.completed,
+                        children: children.entries?.flatMap(ref => {
+                            const child = readTaskBlockerAddressV1(ref, inventory.scope.accountId);
+                            return child === null ? [] : [child];
+                        }) ?? [],
+                    } } : {}),
                     ...(state === undefined ? {} : { state }),
                     ...(snapshot.taskReadiness === undefined ? {} : { readiness: snapshot.taskReadiness }),
                     ...(expectedVersion === undefined ? {} : { version: expectedVersion }),

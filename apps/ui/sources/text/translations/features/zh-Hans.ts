@@ -20084,6 +20084,9 @@ const zhHans: typeof en = {
         },
         wentOn: ({ name }: { name: string }) => `${name} 继续工作`,
         wrote: ({ sender, recipient }: { sender: string; recipient: string }) => `${sender} 给 ${recipient} 发了消息`,
+        asked: ({ sender, recipient }: { sender: string; recipient: string }) => `${sender}向${recipient}提问`,
+        answered: ({ sender, recipient }: { sender: string; recipient: string }) => `${sender}回答了${recipient}`,
+        reported: ({ sender, recipient }: { sender: string; recipient: string }) => `${sender}向${recipient}报告`,
         heardQuiet: ({ name, recipient }: { name: string; recipient: string }) => `已告知 ${recipient}：${name} 有一段时间没有消息了`,
         heardStopped: ({ name, recipient }: { name: string; recipient: string }) => `已告知 ${recipient}：${name} 已被停止`,
         heardNoResult: ({ name, recipient }: { name: string; recipient: string }) => `已告知 ${recipient}：${name} 结束，没有结果`,
@@ -20259,6 +20262,7 @@ const zhHans: typeof en = {
         answered: ({ answered, total }) => `已回答 ${answered}/${total}`,
     },
     progress: ({ completed, total }) => `${completed} / ${total}`,
+    timeToGo: ({ duration }) => `按这个速度，还要大约 ${duration}`,
     strip: {
         openInSidebar: '在侧边栏中打开',
         stillWorking: ({ count }) => `${count} 项仍在进行`,

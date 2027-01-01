@@ -160,7 +160,7 @@ type SessionWorkTaskFacts = NonNullable<PluginWorkItemV1['task']> & Readonly<{
 }>;
 
 export function projectSessionWorkTaskPiece(
-    { address, title, parent, blockedBy, state, readiness, claim, returnedBy, assigneeSessionId, href }: SessionWorkTaskFacts,
+    { address, title, parent, blockedBy, state, readiness, claim, returnedBy, steps, assigneeSessionId, href }: SessionWorkTaskFacts,
     sessionId: string,
     accountId: string,
 ): WorkPieceSource {
@@ -170,6 +170,7 @@ export function projectSessionWorkTaskPiece(
         title,
         ...(parent === undefined ? {} : { phase: { key: parent.itemId, title: parent.title } }),
         ...(blockedBy === undefined ? {} : { blockedBy }),
+        ...(steps === undefined ? {} : { taskSteps: steps }),
         classification: { state, readiness },
         ...readTaskPause(address.taskId, state, readiness, accountId),
         ...(worker === undefined ? {} : worker.sessionId === sessionId && worker.runId

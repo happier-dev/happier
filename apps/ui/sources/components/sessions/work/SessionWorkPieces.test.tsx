@@ -8,6 +8,7 @@ import { NO_SESSION_AGENT_ACTIVITY_ATTENTION, type AgentActivityEntry } from '@/
 
 import { readSessionWorkStatusFacts } from '@/components/work/status/sessionWorkStatusFacts';
 import { createSessionListRenderableSessionFixture, createSessionViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import type { SessionWorkSources } from './sessionWorkSources';
 import type { WorkPieceSource } from './workPieces';
 
@@ -126,6 +127,47 @@ describe('pieces and agents in the views of a Session’s work', () => {
         await screen.unmount();
     }, 180_000);
 
+    it('shows the Run-based estimate until paused or the last finish becomes stale', async () => {
+        const { SessionWorkOverview } = await import('./SessionWorkOverview');
+        const { projectWork } = await import('./workProjection');
+        const start = Date.now();
+        const firstFinish = start + 20 * 60_000;
+        const lastFinish = start + 40 * 60_000;
+        const staleAt = lastFinish + 40 * 60_000 + 1;
+        const managedRuns = ['first', 'second', 'active'].map((id, index) => ({
+            run: createWorkflowRunSummaryFixture({
+                id, state: index === 2 ? 'running' : 'succeeded',
+                createdAt: new Date(start + index * 60_000).toISOString(),
+                finishedAt: index === 2 ? null : new Date(index === 0 ? firstFinish : lastFinish).toISOString(),
+            }),
+            title: id, word: id,
+        }));
+        const projection = projectWork({
+            sessionId: 'lead', reportSessions: [], workflowHeadlineRuns: [], managedRuns, ownTriggerRunIds: new Set(),
+            agentEntries: [], describeAgentStatus: entry => entry.status, describeProgress: () => '',
+            pieceSources: [...managedRuns.map(({ run }): WorkPieceSource => ({
+                ref: { kind: 'assignment', runId: run.id, name: run.id }, title: run.id, workerRunId: run.id,
+                classification: { state: run.state === 'succeeded' ? 'completed' : 'started' },
+            })), ...['a', 'b', 'c', 'd'].map(id => task(id, 'completed'))],
+        });
+        const overview = (pauseLabel?: string) => <SessionWorkOverview projection={projection} size="pane" pauseLabel={pauseLabel} onOpenItem={() => {}} />;
+        vi.useFakeTimers({ now: staleAt - 1, toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+        try {
+            const screen = await renderScreen(overview());
+            const estimate = () => screen.getTextContent(screen.findHostByTestId('session-work-overview')!);
+            expect(estimate()).toContain('sessionWork.timeToGo');
+            await screen.update(overview('Paused'));
+            expect(estimate()).not.toContain('sessionWork.timeToGo');
+            await screen.update(overview());
+            expect(estimate()).toContain('sessionWork.timeToGo');
+            await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+            expect(estimate()).not.toContain('sessionWork.timeToGo');
+            await screen.unmount();
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
     it('says over the crew how far the job is and explains only the blocks somebody’s row shows', async () => {
         const { SessionWorkProgress } = await import('./SessionWorkProgress');
         const { projection } = await setup();
@@ -181,8 +223,8 @@ describe('pieces and agents in the views of a Session’s work', () => {
             active: true, activeAt: now, latestTurnStatus: 'in_progress', latestTurnStatusObservedAt: now,
         }), now);
         const facts = [
-            ['Taken', { state: 'started', claim: { sessionId: 'busy' } }],
-            ['Given', { state: 'unstarted', readiness: { ready: true } }],
+            ['Taken', { state: 'started', claim: { sessionId: 'busy' }, steps: { completed: 1, total: 2, children: [] } }],
+            ['Given', { state: 'unstarted', readiness: { ready: true }, steps: { completed: 1, total: 2, children: [] } }],
             ['Given while started', { state: 'started' }],
         ] as const;
         const linkedRefs = facts.map(([id]) => ({ kind: 'task', pluginId: 'happier.triage', qualifiedId: { serverId: 'home', id } }) as const);
@@ -211,13 +253,15 @@ describe('pieces and agents in the views of a Session’s work', () => {
         const { describePieceForReaders, describePieceWork } = await import('./WorkPieceRow');
         const busy = projection.sessions;
         expect(given.assignedKey).toBe(busy[0]!.key);
+        expect(describePieceWork(projection.pieces[0]!, busy)).toContain('sessionWork.progress');
         expect(describePieceWork(given, busy)).toContain('Busy helper');
         expect(describePieceWork({ ...given, title: 'Busy helper' }, busy) ?? '').not.toContain('Busy helper');
         const named = { ...given, title: 'Busy helper' };
         expect(describePieceForReaders(given, busy)).toContain('Busy helper');
         expect(describePieceForReaders(named, busy)).toBe(describePieceForReaders(named, []));
         // Back without a word: the agent's mark never stands alone.
-        const back = { ...given, title: 'Busy helper', group: 'ready_for_review' as const };
+        const { steps: _steps, ...givenWithoutSteps } = given;
+        const back = { ...givenWithoutSteps, title: 'Busy helper', group: 'ready_for_review' as const };
         expect(describePieceWork(back, projection.sessions.map(({ doing: _doing, steps: _steps, ...worker }) => worker))).toBe('stepIn.notChecked');
         // With nothing taken, what the Session does itself keeps its own card.
         await screen.update(board(projectWork({

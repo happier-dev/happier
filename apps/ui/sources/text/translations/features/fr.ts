@@ -20236,6 +20236,9 @@ const fr: typeof en = {
         },
         wentOn: ({ name }: { name: string }) => `De nouveau au travail : ${name}`,
         wrote: ({ sender, recipient }: { sender: string; recipient: string }) => `${sender} a écrit à ${recipient}`,
+        asked: ({ sender, recipient }: { sender: string; recipient: string }) => `${sender} a posé une question à ${recipient}`,
+        answered: ({ sender, recipient }: { sender: string; recipient: string }) => `${sender} a répondu à ${recipient}`,
+        reported: ({ sender, recipient }: { sender: string; recipient: string }) => `${sender} a fait un rapport à ${recipient}`,
         heardQuiet: ({ name, recipient }: { name: string; recipient: string }) => `${recipient} a été prévenu : plus de nouvelles de ${name}`,
         heardStopped: ({ name, recipient }: { name: string; recipient: string }) => `${recipient} a été prévenu de l’arrêt de ${name}`,
         heardNoResult: ({ name, recipient }: { name: string; recipient: string }) => `${recipient} a été prévenu : ${name} n’a pas donné de résultat`,
@@ -20411,6 +20414,7 @@ const fr: typeof en = {
         answered: ({ answered, total }) => `${answered} sur ${total} répondues`,
     },
     progress: ({ completed, total }) => `${completed} sur ${total}`,
+    timeToGo: ({ duration }) => `Environ ${duration} à ce rythme`,
     strip: {
         openInSidebar: 'Ouvrir dans la barre latérale',
         stillWorking: ({ count }) => `${count} encore en cours`,

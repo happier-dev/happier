@@ -3,19 +3,22 @@ import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { HappierPressable, PiecePicture, type PiecePictureGroup, type PiecePictureMark } from '@happier-dev/plugin-ui/presentation';
 
-import { formatMachineDuration } from '@/components/machines/durationWords';
+import { formatMachineDuration, formatWorkEstimateDuration } from '@/components/machines/durationWords';
 import { useElapsedMs } from '@/components/sessions/agents/presentation/agentActivityClock';
 import { AgentMarkGlyph } from '@/components/sessions/runs/ExecutionRunAgentMark';
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { Text } from '@/components/ui/text/Text';
 import { useWorkTheme } from '@/components/work/workTheme';
 import { describePieceGroup } from '@/components/work/status/workStatusBuckets';
+import { useSessionListRuntimeDeadlineNowMs } from '@/hooks/session/sessionListRuntimeClock';
 import { t } from '@/text';
+import { useHostActivelyViewed } from '@/utils/runtime/useHostActivelyViewed';
 
 import { canChooseWork, groupWorkForBoard, hasWorkOverview, indexWorkItems, readPieceWorkers, readWorkLeads } from './workBoardEntries';
 import { presentWorkItem } from './WorkItemRow';
 import { readPieceQuietSince, useOpenWorkPiece } from './WorkPieceRow';
 import { SessionWorkComputersLine } from './SessionWorkComputersLine';
-import type { WorkPiece } from './workPieces';
+import { readWorkMinutesRemaining, readWorkPace, type WorkPiece } from './workPieces';
 import type { WorkItem, WorkProjection } from './workProjection';
 import { useWorkSelection } from './workSelection';
 import { readWorkPieceNoun } from './WorkShowFilter';
@@ -32,6 +35,8 @@ export const SessionWorkOverview = React.memo(function SessionWorkOverview(props
     size: 'pane' | 'page';
     /** New work of the whole job is held: said where it otherwise says how many work. */
     pauseLabel?: string;
+    /** The compact view shows its pause notice elsewhere. */
+    paused?: boolean;
     /** A folder's Sessions: how many work and who leads them, in the page's own words. */
     workingLabel?: string;
     /** On a phone: what needs the person, before the picture. */
@@ -118,6 +123,8 @@ export const SessionWorkOverview = React.memo(function SessionWorkOverview(props
                 </View>
                 {page ? workers : null}
                 {folder ? null : <LongestPiece projection={projection} onOpen={open} />}
+                {folder ? null : <WorkTimeToGo pieces={pieces} pieceCounts={projection.pieceCounts}
+                    paused={pauseLabel !== undefined || props.paused === true} />}
             </View>
             {page ? null : computers}
             {props.asking}
@@ -128,6 +135,21 @@ export const SessionWorkOverview = React.memo(function SessionWorkOverview(props
         </View>
         {page ? computers : null}
     </>);
+});
+
+const WorkTimeToGo = React.memo(function WorkTimeToGo(
+    { pieces, pieceCounts, paused }: Pick<WorkProjection, 'pieces' | 'pieceCounts'> & Readonly<{ paused: boolean }>,
+) {
+    const pace = React.useMemo(() => readWorkPace({ pieces, pieceCounts }, paused), [pieces, pieceCounts, paused]);
+    const presented = useLayoutPresentationActive();
+    const viewed = useHostActivelyViewed();
+    const readNextRefresh = React.useCallback((nowMs: number) => (
+        pace && readWorkMinutesRemaining(pace, nowMs) !== undefined ? pace.staleAtMs : null
+    ), [pace]);
+    const nowMs = useSessionListRuntimeDeadlineNowMs(readNextRefresh, presented && viewed && pace !== undefined);
+    const minutes = readWorkMinutesRemaining(pace, nowMs);
+    return minutes === undefined ? null
+        : <Text variant="body" style={styles.quiet}>{t('sessionWork.timeToGo', { duration: formatWorkEstimateDuration(minutes) })}</Text>;
 });
 
 /** The piece a person may want to look into: whose helper gives no word, or else the one somebody has long been at. */

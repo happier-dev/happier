@@ -83,9 +83,14 @@ describe('Session batch observation → held UI read → list omission (SQLite)'
         } });
         await db.sessionTurn.create({ data: { sessionId: helper.id, turnId: 'stopped', status: 'cancelled',
             startedAt: 1n, updatedAt: 2n, terminalAt: 2n } });
-        const kinds = ['helper_quiet', 'failed_or_stopped', 'message'] as const;
+        const kinds = ['helper_quiet', 'failed_or_stopped', 'message', 'update_posted', 'ask'] as const;
         const messages = await Promise.all(kinds.map(async (kind, seq) => {
-            const followDeliveryV1 = SessionFollowInputV1Schema.parse({
+            const followDeliveryV1 = SessionFollowInputV1Schema.parse(kind === 'ask' ? {
+                v: 1, delivery: 'wake', original: { sourceSessionId: helper.id,
+                    sourceRequests: { agentStateVersion: 4, requests: [{ requestId: 'question', createdAt: 3 }] },
+                },
+                requestEvents: [{ requestId: 'question', event: { kind: 'needs_you', type: 'decision', handling: 'manager' } }],
+            } : {
                 v: 1, delivery: 'wake', event: { kind }, original: { sourceSessionId: helper.id,
                     ...(kind === 'failed_or_stopped' ? { sourceTurn: { id: 'stopped', status: 'cancelled' } }
                         : { sourceMessage: { localId: kind, seq: seq + 1 } }),
@@ -123,6 +128,9 @@ describe('Session batch observation → held UI read → list omission (SQLite)'
             const eventFor = (index: number) => timeline.events.find(event => event.key.endsWith(`:${messages[index]?.id}`));
             expect(exchangeFor(2)).toMatchObject({ senderSessionId: helper.id, returned: false });
             expect(eventFor(2)).toMatchObject({ kind: 'exchange', senderKey: `session:${helper.id}` });
+            expect(eventFor(2)).not.toHaveProperty('messageKind');
+            expect(eventFor(3)).toMatchObject({ kind: 'exchange', senderKey: `session:${helper.id}`, messageKind: 'report' });
+            expect(eventFor(4)).toMatchObject({ kind: 'exchange', senderKey: `session:${helper.id}`, messageKind: 'ask' });
             expect.soft(exchangeFor(0)).toMatchObject({ notice: 'helper_quiet' });
             expect.soft(exchangeFor(1)).toMatchObject({ notice: 'failed_or_stopped' });
             expect.soft(eventFor(0)).toMatchObject({ kind: 'notice', branchKey: `session:${helper.id}`, about: 'quiet' });
@@ -352,6 +360,9 @@ describe('Session batch observation → held UI read → list omission (SQLite)'
                 const projection = projectSessionWorkTimeline({ active: true, history, projection: work,
                     lead: { key: `session:${lead.id}`, title: 'Lead', agentId: null, startedAtMs: null } })!;
                 const timeline = buildHappierWorkTimeline(projection);
+                expect(projection.branches.find(branch => branch.key === `session:${helper.id}`)?.end).toMatchObject({
+                    kind: 'returned', messageKind: 'answer',
+                });
                 const line = (id: string) => timeline.lines.find(item => item.key === `session:${id}`);
                 expect(line(helper.id)).toMatchObject({ startFromKey: `session:${lead.id}`, returnToKey: `session:${replacement!.id}` });
                 expect(line(nested.id)).toMatchObject({ depth: 2, startFromKey: `session:${helper.id}` });

@@ -1,5 +1,5 @@
 import { t } from '@/text';
-import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
+import { formatWithCachedNumberFormatter, getAppFormattingLocale } from '@/utils/datetime/cachedIntlFormatters';
 import { joinList } from '@/utils/text/joinList';
 
 const MINUTE_MS = 60_000;
@@ -47,6 +47,13 @@ export function formatElapsedDuration(ms: number, style: 'short' | 'long' = 'sho
     if (safe >= MINUTE_MS) return formatMachineDuration(safe, style);
     const seconds = Math.floor(safe / 1000);
     return style === 'long' ? formatLongUnit('second', seconds) : t('tools.common.elapsedSeconds', { seconds: String(seconds) });
+}
+
+/** A rounded estimate uses whole minutes below an hour and half-hours above it. */
+export function formatWorkEstimateDuration(minutes: number): string {
+    if (minutes <= 60) return formatMachineDuration(minutes * MINUTE_MS, 'long');
+    const hours = formatLongUnit('hour', minutes / 60);
+    return getAppFormattingLocale().split('-')[0] === 'en' ? hours.replace('.5', '½') : hours;
 }
 
 /** "4:52" under ten minutes (the countdown a stop warning shows), else the duration ("10 min", "1 h 5 min"). */

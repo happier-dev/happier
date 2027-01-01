@@ -20199,6 +20199,9 @@ const ca: typeof en = {
         },
         wentOn: ({ name }: { name: string }) => `${name} ha continuat`,
         wrote: ({ sender, recipient }: { sender: string; recipient: string }) => `${sender} ha escrit a ${recipient}`,
+        asked: ({ sender, recipient }: { sender: string; recipient: string }) => `${sender} va preguntar a ${recipient}`,
+        answered: ({ sender, recipient }: { sender: string; recipient: string }) => `${sender} va respondre a ${recipient}`,
+        reported: ({ sender, recipient }: { sender: string; recipient: string }) => `${sender} va informar ${recipient}`,
         heardQuiet: ({ name, recipient }: { name: string; recipient: string }) => `Avís a ${recipient}: ${name} fa estona que no diu res`,
         heardStopped: ({ name, recipient }: { name: string; recipient: string }) => `Avís a ${recipient}: s’ha aturat ${name}`,
         heardNoResult: ({ name, recipient }: { name: string; recipient: string }) => `Avís a ${recipient}: ${name} ha acabat sense resultat`,
@@ -20374,6 +20377,7 @@ const ca: typeof en = {
         answered: ({ answered, total }) => `${answered} de ${total} respostes`,
     },
     progress: ({ completed, total }) => `${completed} de ${total}`,
+    timeToGo: ({ duration }) => `Aproximadament ${duration} a aquest ritme`,
     strip: {
         openInSidebar: 'Obre a la barra lateral',
         stillWorking: ({ count }) => `${count} encara treballant`,

@@ -165,6 +165,9 @@ export const en = {
         },
         wentOn: ({ name }: { name: string }) => `${name} went on`,
         wrote: ({ sender, recipient }: { sender: string; recipient: string }) => `${sender} told ${recipient}`,
+        asked: ({ sender, recipient }: { sender: string; recipient: string }) => `${sender} asked ${recipient}`,
+        answered: ({ sender, recipient }: { sender: string; recipient: string }) => `${sender} answered ${recipient}`,
+        reported: ({ sender, recipient }: { sender: string; recipient: string }) => `${sender} reported to ${recipient}`,
         heardQuiet: ({ name, recipient }: { name: string; recipient: string }) => `${recipient} was told that ${name} has gone quiet`,
         heardStopped: ({ name, recipient }: { name: string; recipient: string }) => `${recipient} was told that ${name} was stopped`,
         heardNoResult: ({ name, recipient }: { name: string; recipient: string }) => `${recipient} was told that ${name} ended without a result`,
@@ -357,6 +360,7 @@ export const en = {
         answered: ({ answered, total }: { answered: number; total: number }) => `${answered} of ${total} answered`,
     },
     progress: ({ completed, total }: { completed: number; total: number }) => `${completed} of ${total}`,
+    timeToGo: ({ duration }: { duration: string }) => `About ${duration} at this pace`,
     strip: {
         openInSidebar: 'Open in sidebar',
         stillWorking: ({ count }: { count: number }) => `${count} still working`,

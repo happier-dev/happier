@@ -119,7 +119,10 @@ export async function readSessionWorkTimeline(input: TimelineInput) {
             if (!follow || kind === 'person_wrote' || isRunFollowOriginalV1(follow.original)
                 || deriveSessionFollowOriginalOccurrenceKeyV1(follow.original) !== message.acceptedFollowOriginalKey) return [];
             const notice = kind === 'helper_quiet' || kind === 'failed_or_stopped' ? kind : undefined;
-            return [{ message, original: follow.original, notice }];
+            const messageKind = kind === 'update_posted' ? 'report' as const
+                : 'requestEvents' in follow && follow.requestEvents.some(({ event }) => event.type === 'decision') ? 'ask' as const
+                    : undefined;
+            return [{ message, original: follow.original, notice, messageKind }];
         });
         const returns = [...replies.values()].flatMap(message => {
             const progress = SessionMessageReplyProgressV1Schema.safeParse(message.replyProgress);
@@ -131,7 +134,8 @@ export async function readSessionWorkTimeline(input: TimelineInput) {
                 || !returnedInputLocalId || returnedInputLocalId !== deriveSessionMessageReplyReturnLocalIdV1({
                     sessionId: message.sessionId, localId: message.localId, acceptedTurnId,
                 })) return [];
-            return [{ original: message, destination, localId: returnedInputLocalId, resultId: outcome.result.messageId }];
+            return [{ original: message, destination, localId: returnedInputLocalId, resultId: outcome.result.messageId,
+                ...(outcome.kind === 'answer' ? { messageKind: 'answer' as const } : {}) }];
         });
         const observedIds = [...new Set([
             ...arrivals.map(arrival => arrival.original.sourceSessionId),
@@ -155,13 +159,14 @@ export async function readSessionWorkTimeline(input: TimelineInput) {
         });
         const exchangesByRecipient = new Map<string, SessionWorkTimelinePageV1['exchanges']>();
         const observed = new Set<string>();
-        for (const { message, original, notice } of pageOrMembershipArrivals.sort((left, right) =>
+        for (const { message, original, notice, messageKind } of pageOrMembershipArrivals.sort((left, right) =>
             left.message.createdAt.getTime() - right.message.createdAt.getTime() || left.message.seq - right.message.seq)) {
             const sourceId = original.sourceSessionId;
             const exchange: SessionWorkTimelinePageV1['exchanges'][number] = {
                 kind: 'delivered', senderSessionId: sourceId, recipient: messageLocator(message),
                 observedAt: message.createdAt.getTime(), returned: false,
                 ...(notice ? { notice } : {}),
+                ...(messageKind ? { messageKind } : {}),
             };
             const source = access.rows.get(sourceId);
             if (source && allowed(sourceId)) {
@@ -215,6 +220,7 @@ export async function readSessionWorkTimeline(input: TimelineInput) {
                 projectedReturns.push({ anchor: delivery.sessionId, event: {
                     kind: 'delivered', senderSessionId: sourceId, recipient: messageLocator(delivery),
                     observedAt: delivery.createdAt.getTime(), returned: true,
+                    ...(row.messageKind ? { messageKind: row.messageKind } : {}),
                 } });
             }
         }

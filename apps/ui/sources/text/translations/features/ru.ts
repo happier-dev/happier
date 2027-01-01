@@ -20241,6 +20241,9 @@ const ru: typeof en = {
         },
         wentOn: ({ name }: { name: string }) => `Снова за работой: ${name}`,
         wrote: ({ sender, recipient }: { sender: string; recipient: string }) => `Сообщение: ${sender} для ${recipient}`,
+        asked: ({ sender, recipient }: { sender: string; recipient: string }) => `${sender} задаёт вопрос ${recipient}`,
+        answered: ({ sender, recipient }: { sender: string; recipient: string }) => `${sender} отвечает ${recipient}`,
+        reported: ({ sender, recipient }: { sender: string; recipient: string }) => `${sender} отправляет отчёт ${recipient}`,
         heardQuiet: ({ name, recipient }: { name: string; recipient: string }) => `Сообщение для ${recipient}: от ${name} нет вестей`,
         heardStopped: ({ name, recipient }: { name: string; recipient: string }) => `Сообщение для ${recipient}: ${name}, работа остановлена`,
         heardNoResult: ({ name, recipient }: { name: string; recipient: string }) => `Сообщение для ${recipient}: ${name}, завершено без результата`,
@@ -20416,6 +20419,7 @@ const ru: typeof en = {
         answered: ({ answered, total }) => `Отвечено ${answered} из ${total}`,
     },
     progress: ({ completed, total }) => `${completed} из ${total}`,
+    timeToGo: ({ duration }) => `При таком темпе до конца примерно ${duration}`,
     strip: {
         openInSidebar: 'Открыть на боковой панели',
         stillWorking: ({ count }) => `В работе: ${count}`,

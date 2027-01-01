@@ -70,13 +70,20 @@ function describeHalt(cause: Extract<Extract<TimelineItem, { kind: 'event' }>['e
     }
 }
 
+const EXCHANGE_WORDS = {
+    ask: 'sessionWork.timeline.asked',
+    answer: 'sessionWork.timeline.answered',
+    report: 'sessionWork.timeline.reported',
+    message: 'sessionWork.timeline.wrote',
+} as const;
+
 function describeEvent(event: Exclude<Extract<TimelineItem, { kind: 'event' }>['event'], { kind: 'others' }>, nameOf: (key: string) => string, onlyMine: ReadonlySet<string>): HappierWorkTimelineWords {
     switch (event.kind) {
         case 'exchange': {
             const recipient = marked(nameOf(event.recipientKey));
             const sender = nameOf(event.senderKey);
-            return { title: readNames(sender === '' ? t('sessionWork.timeline.withheld', { name: recipient })
-                : t('sessionWork.timeline.wrote', { sender: marked(sender), recipient })) };
+            if (sender === '') return { title: readNames(t('sessionWork.timeline.withheld', { name: recipient })) };
+            return { title: readNames(t(EXCHANGE_WORDS[event.messageKind ?? 'message'], { sender: marked(sender), recipient })) };
         }
         case 'notice': {
             const names = { name: marked(nameOf(event.branchKey)), recipient: marked(nameOf(event.recipientKey)) };
@@ -247,6 +254,10 @@ export const SessionWorkTimelineContent = React.memo(function SessionWorkTimelin
                 const name = joinList(failed.length > 0 ? failed.map((work) => marked(work!.title)) : nameMembers(members));
                 if (failed.length > 0) return { title: readNames(t('sessionWork.timeline.noResult', { name })), detail: joinHappierFacts(...failed[0]!.facts) || null };
                 if (returnToKey === null && members.every(({ key }) => itemByKey.get(key)?.status.glyph === 'pause')) return { title: readNames(t('sessionWork.timeline.wasStopped', { name })) };
+                const ending = members.length === 1 ? members[0]?.end : undefined;
+                if (returnToKey !== null && ending?.kind === 'returned' && ending.messageKind === 'answer') {
+                    return { title: readNames(t('sessionWork.timeline.answered', { sender: name, recipient: marked(nameOf(returnToKey)) })) };
+                }
                 return { title: readNames(returnToKey === null ? t('sessionWork.timeline.finished', { name })
                     : t('sessionWork.timeline.cameBack', { name, recipient: marked(nameOf(returnToKey)) })) };
             }

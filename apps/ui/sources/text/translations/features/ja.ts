@@ -20144,6 +20144,9 @@ const ja: typeof en = {
         },
         wentOn: ({ name }: { name: string }) => `${name} が作業を再開`,
         wrote: ({ sender, recipient }: { sender: string; recipient: string }) => `${sender} から ${recipient} へのメッセージ`,
+        asked: ({ sender, recipient }: { sender: string; recipient: string }) => `${sender}が${recipient}に質問した`,
+        answered: ({ sender, recipient }: { sender: string; recipient: string }) => `${sender}が${recipient}に答えた`,
+        reported: ({ sender, recipient }: { sender: string; recipient: string }) => `${sender}が${recipient}に報告した`,
         heardQuiet: ({ name, recipient }: { name: string; recipient: string }) => `${recipient} に連絡：${name} からしばらく応答がありません`,
         heardStopped: ({ name, recipient }: { name: string; recipient: string }) => `${recipient} に連絡：${name} は停止されました`,
         heardNoResult: ({ name, recipient }: { name: string; recipient: string }) => `${recipient} に連絡：${name} は結果なしで終了`,
@@ -20319,6 +20322,7 @@ const ja: typeof en = {
         answered: ({ answered, total }) => `${total}件中${answered}件に回答済み`,
     },
     progress: ({ completed, total }) => `${completed} / ${total}`,
+    timeToGo: ({ duration }) => `このペースならあと約${duration}`,
     strip: {
         openInSidebar: 'サイドバーで開く',
         stillWorking: ({ count }) => `${count} 件が作業中`,

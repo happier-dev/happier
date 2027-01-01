@@ -20105,6 +20105,9 @@ const zhHant: typeof en = {
         },
         wentOn: ({ name }: { name: string }) => `${name} 繼續工作`,
         wrote: ({ sender, recipient }: { sender: string; recipient: string }) => `${sender} 傳訊息給 ${recipient}`,
+        asked: ({ sender, recipient }: { sender: string; recipient: string }) => `${sender}向${recipient}提問`,
+        answered: ({ sender, recipient }: { sender: string; recipient: string }) => `${sender}回答了${recipient}`,
+        reported: ({ sender, recipient }: { sender: string; recipient: string }) => `${sender}向${recipient}報告`,
         heardQuiet: ({ name, recipient }: { name: string; recipient: string }) => `已告知 ${recipient}：${name} 有一段時間沒有消息了`,
         heardStopped: ({ name, recipient }: { name: string; recipient: string }) => `已告知 ${recipient}：${name} 已被停止`,
         heardNoResult: ({ name, recipient }: { name: string; recipient: string }) => `已告知 ${recipient}：${name} 結束，沒有結果`,
@@ -20280,6 +20283,7 @@ const zhHant: typeof en = {
         answered: ({ answered, total }) => `已回答 ${answered}/${total}`,
     },
     progress: ({ completed, total }) => `${completed} / ${total}`,
+    timeToGo: ({ duration }) => `照這個速度，還要大約 ${duration}`,
     strip: {
         openInSidebar: '在側邊欄中開啟',
         stillWorking: ({ count }) => `${count} 項仍在進行`,

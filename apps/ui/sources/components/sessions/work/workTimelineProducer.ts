@@ -69,8 +69,10 @@ export function projectSessionWorkTimeline(input: Readonly<{
             if (exchange.returned && (returned.get(exchange.senderSessionId)?.observedAt ?? -Infinity) < exchange.observedAt) {
                 returned.set(exchange.senderSessionId, exchange);
             }
+            const { messageKind } = exchange;
             events.push({ kind: 'exchange', key: `exchange:${exchange.recipient.messageId}`, atMs: exchange.observedAt,
-                senderKey: sessionKey(exchange.senderSessionId), recipientKey: sessionKey(exchange.recipient.sessionId), open: exchange.recipient });
+                senderKey: sessionKey(exchange.senderSessionId), recipientKey: sessionKey(exchange.recipient.sessionId), open: exchange.recipient,
+                ...(messageKind ? { messageKind } : {}) });
         }
         for (const personInput of page.personInputs) {
             // The words a Session began with are its start, already told; later ones are a person stepping in.
@@ -117,7 +119,8 @@ export function projectSessionWorkTimeline(input: Readonly<{
         branches.push({
             key, title: sessionWork.get(key)?.title ?? null, agentId: firstAgent, startedAtMs: member.startedAt,
             ...(member.starterSessionId === null ? { starterKey: null, ...standsUnder(sessionWork.get(key), lead) } : { starterKey: sessionKey(member.starterSessionId) }),
-            end: reply ? { kind: 'returned', atMs: reply.observedAt, recipientKey: sessionKey(reply.recipient.sessionId) }
+            end: reply ? { kind: 'returned', atMs: reply.observedAt, recipientKey: sessionKey(reply.recipient.sessionId),
+                ...(reply.messageKind ? { messageKind: reply.messageKind } : {}) }
                 : member.endedAt !== null ? { kind: 'ended', atMs: member.endedAt } : { kind: 'ongoing' },
         });
     }

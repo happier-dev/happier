@@ -44,6 +44,11 @@ export const PluginWorkItemV1Schema = lazyZodSchema(() => z.strictObject({
     parent: z.optional(z.readonly(z.strictObject({ itemId: ItemId, title: ItemId }))),
     group: z.optional(z.literal(true)),
     blockedBy: z.optional(z.readonly(z.array(TaskResourceAddressV1Schema))),
+    steps: z.optional(z.readonly(z.strictObject({
+      total: z.number().check(z.int(), z.nonnegative()),
+      completed: z.number().check(z.int(), z.nonnegative()),
+      children: z.readonly(z.array(TaskResourceAddressV1Schema)),
+    }))),
     state: z.optional(TodoStateV1Schema),
     readiness: z.optional(asProtocolZod(TodoReadinessV1ProtocolSchema)),
     claim: z.optional(asProtocolZod(TodoClaimAttemptBindingV1ProtocolSchema)),

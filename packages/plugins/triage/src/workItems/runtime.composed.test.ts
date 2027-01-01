@@ -184,6 +184,9 @@ describe('internal task Work Items batch', () => {
                 });
                 expect({ inventories, bodiesOpened, exactReads }).toEqual({ inventories: 1, bodiesOpened: 1_000, exactReads: 0 });
                 expect(first[itemIds[1]!]!.task?.hasEarlierWork).toBe(true);
+                expect(first[itemIds[1]!]!.task).toMatchObject({
+                    steps: { completed: 0, total: 1, children: [{ ownerAccountId: 'account', taskId: 'task-0' }] },
+                });
                 expect(first[itemIds[1]!]!.task).not.toHaveProperty('returnedBy');
                 expect(first[itemIds[2]!]!).toMatchObject({ linkedSessions: [],
                     task: { assigneeSessionId: 'session', hasEarlierWork: true,

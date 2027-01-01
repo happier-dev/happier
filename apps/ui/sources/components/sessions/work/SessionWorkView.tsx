@@ -522,7 +522,7 @@ const LeadSessionWorkView = React.memo((props: Readonly<{
         own: ownerMetadata !== null && stepRunId === null, sources: presented ? sources : null, place: 'pane',
     });
     const canConfigureReviewer = ownerMetadata !== null && !stepRunId;
-    const { action: pauseJobAction, line: pausedJobLine } = useWorkJobPause(presented && canConfigureReviewer ? sources : null);
+    const { action: pauseJobAction, line: pausedJobLine, overviewLabel: jobPauseLabel } = useWorkJobPause(presented && canConfigureReviewer ? sources : null);
     // Its page stands in the chat, which on a phone is another screen of the same Session.
     const cockpit = useSessionCockpitSurfaceNavigation();
     const canHandOver = session?.owner === undefined && (readHandOverHelpers(projection).length > 0
@@ -1033,7 +1033,7 @@ const LeadSessionWorkView = React.memo((props: Readonly<{
                         </HappierSurfaceStateFit.Provider>
                         {projection ? <WorkPieceSection projection={projection} onOpenItem={pressItem} /> : null}
                     </>) : showsBoard && projection ? (<>
-                        <SessionWorkOverview projection={projection} size="pane" onOpenItem={pressItem} asking={phone ? <WorkAskingCauses projection={projection} onOpenItem={pressItem} /> : undefined} />
+                        <SessionWorkOverview projection={projection} size="pane" paused={jobPauseLabel !== undefined} onOpenItem={pressItem} asking={phone ? <WorkAskingCauses projection={projection} onOpenItem={pressItem} /> : undefined} />
                         <SessionWorkBoard projection={projection} show={show} layout={phone ? 'tabs' : 'stacked'} onOpenItem={pressItem} />
                     </>) : showsFlow && projection ? (
                         <View style={styles.flow}><SessionWorkFlow projection={projection} show={show} lead={timelineLead} onOpenItem={pressItem} /></View>

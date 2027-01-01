@@ -27,6 +27,12 @@ export const WORK_OVERVIEW_MIN = 7;
 
 export type WorkPieceFilter = 'everything' | 'work' | 'agents';
 type WorkPieceUnavailableSource = Readonly<Pick<NonNullable<PluginWorkItemV1['source']>, 'tracker' | 'reason'>>;
+type WorkTaskFacts = NonNullable<PluginWorkItemV1['task']>;
+type WorkPieceSteps =
+    | (Readonly<{ kind: 'task' }> & NonNullable<WorkTaskFacts['steps']>)
+    | Readonly<{ kind: 'workflow'; progress: NonNullable<WorkItem['workflowStepProgress']> }>;
+type WorkPieceRunTiming = Readonly<{ key: string; startedAtMs: number; finishedAtMs?: number }>;
+
 type WorkPiecePicture = Extract<WorkerDeliverableReferenceV1, { kind: 'screenshot' }>;
 
 export type WorkPiecePhase = Readonly<{ key: string; title: string }>;
@@ -43,6 +49,7 @@ export type WorkPieceSource = Readonly<{
     sourceUnavailable?: WorkPieceUnavailableSource;
     workerKeys?: readonly string[];
     workerRunId?: string;
+    taskSteps?: WorkTaskFacts['steps'];
     takenBySessionKey?: string;
     /** Given to this worker, who has not taken it: a name on the piece that says nothing about its state. */
     assignedKey?: string;
@@ -71,6 +78,8 @@ export type WorkPiece = Readonly<{
     assignedKey?: string;
     phase: WorkPiecePhase | null;
     picture: WorkPiecePicture | null;
+    steps?: WorkPieceSteps;
+    runTiming?: WorkPieceRunTiming;
     /** Why it failed or what it waits for, where everybody on it reports one known cause. */
     cause?: WorkFailureCause;
     heldCount?: number;
@@ -227,9 +236,22 @@ export function projectWorkPieces(
                 : group;
         const cause = readWorkersCause(currentGroup, workers, source.ref.kind === 'workflow_item' || origin?.ref.kind === 'workflow_item');
         const sourceUnavailable = source.sourceUnavailable ?? origin?.sourceUnavailable;
+        // A whole Run's timestamps and tally cannot describe one invocation inside it.
+        const exactRun = source.ref.kind === 'workflow_item' || runWorker === undefined ? undefined : workerByKey.get(runWorker);
+        const steps: WorkPieceSteps | undefined = source.taskSteps
+            ? { kind: 'task', ...source.taskSteps }
+            : exactRun?.workflowStepProgress ? { kind: 'workflow', progress: exactRun.workflowStepProgress } : undefined;
+        const startedAtMs = exactRun?.timelineStartedAtMs;
+        const finishedAtMs = exactRun?.timelineEndedAtMs;
+        const runTiming = exactRun && startedAtMs != null && Number.isFinite(startedAtMs) ? {
+            key: exactRun.key, startedAtMs,
+            ...(finishedAtMs != null && Number.isFinite(finishedAtMs) && finishedAtMs > startedAtMs ? { finishedAtMs } : {}),
+        } : undefined;
         rows.push({
             kind: 'piece', key, ref: source.ref, title: source.title, group: currentGroup, workerKeys,
             ...(cause ? { cause } : {}),
+            ...(steps === undefined ? {} : { steps }),
+            ...(runTiming === undefined ? {} : { runTiming }),
             ...(source.assignedKey !== undefined && !assigned.has(source.assignedKey) && workerByKey.has(source.assignedKey)
                 ? { assignedKey: source.assignedKey } : {}),
             ...(source.canChoose === undefined ? {} : { canChoose: source.canChoose }),
@@ -289,6 +311,39 @@ export function projectWorkPieces(
             phaseDependencyEdges: retainDeep(previous?.phaseDependencyEdges, phaseEdges),
         }),
     };
+}
+
+type WorkPace = Readonly<{ minutes: number; staleAtMs: number }>;
+
+/** Estimate from observed piece finishes, at the whole job's pace so far. */
+export function readWorkPace({ pieces, pieceCounts }: Pick<WorkPieceProjection, 'pieces' | 'pieceCounts'>, paused: boolean): WorkPace | undefined {
+    if (paused || !pieceCounts.working) return undefined;
+
+    let firstStart = Infinity;
+    let lastFinish = -Infinity;
+    let remaining = 0;
+    const finishedRuns = new Set<string>();
+    for (const piece of pieces) {
+        if (!isFinishedPiece(piece)) remaining++;
+        const timing = piece.runTiming;
+        if (!timing) continue;
+        firstStart = Math.min(firstStart, timing.startedAtMs);
+        if (piece.group !== 'done' || timing.finishedAtMs === undefined) continue;
+        finishedRuns.add(timing.key);
+        lastFinish = Math.max(lastFinish, timing.finishedAtMs);
+    }
+    if (finishedRuns.size < 2) return undefined;
+    const msPerPiece = (lastFinish - firstStart) / finishedRuns.size;
+    const minutes = remaining * msPerPiece / 60_000;
+    const step = minutes < 10 ? 1 : minutes <= 60 ? 5 : 30;
+    return {
+        minutes: Math.max(1, Math.round(minutes / step) * step),
+        staleAtMs: Math.floor(lastFinish + 2 * msPerPiece) + 1,
+    };
+}
+
+export function readWorkMinutesRemaining(pace: WorkPace | undefined, nowMs: number): number | undefined {
+    return pace && nowMs < pace.staleAtMs ? pace.minutes : undefined;
 }
 
 /** Whether a piece already stands for this worker. One that was only given a piece still shows what it does itself. */

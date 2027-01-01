@@ -13,6 +13,7 @@ import { deriveExecutionRunSubagents } from '@/sync/domains/session/subagents/ex
 import { groupWorkForBoard } from './workBoardEntries';
 import { projectWorkTasksToSave } from './workTasksToSave';
 import { projectWork, type WorkProjectionInput } from './workProjection';
+import { readWorkMinutesRemaining, readWorkPace } from './workPieces';
 import { groupPiecesByCause, readWorkPieceKey, selectWorkPieces, type WorkPieceRef, type WorkPieceSource } from './workPieces';
 
 const now = 100;
@@ -39,6 +40,48 @@ function workInput(sessionId: string, sources: readonly WorkPieceSource[]): Work
         pieceSources: sources,
     };
 }
+
+describe('time to go in Session Work', () => {
+    it('uses the work rate from two finished Runs, and stops estimating when work stops', () => {
+        const run = (id: string, state: 'succeeded' | 'running' | 'paused', start: number, finish?: number) => ({
+            run: createWorkflowRunSummaryFixture({
+                id, state, createdAt: new Date(start * 60_000).toISOString(),
+                finishedAt: finish === undefined ? null : new Date(finish * 60_000).toISOString(),
+            }),
+            title: id, word: state,
+        });
+        const read = (sample: ReturnType<typeof run>[], paused = false, nowMs = 41 * 60_000) => {
+            const projection = projectWork({
+                ...workInput('lead', sample.map(({ run }): WorkPieceSource => ({
+                    ref: { kind: 'assignment', runId: run.id, name: run.id },
+                    title: run.id, workerRunId: run.id,
+                    classification: { state: run.state === 'succeeded' ? 'completed' : 'started' },
+                }))),
+                managedRuns: sample,
+            });
+            return readWorkMinutesRemaining(readWorkPace(projection, paused), nowMs);
+        };
+        const first = run('first', 'succeeded', 1, 21);
+        const second = run('second', 'succeeded', 2, 41);
+        const active = run('third', 'running', 30);
+        expect(read([first, second, active])).toBe(20);
+        expect(read([first, second, active], false, 81 * 60_000)).toBe(20);
+        expect(read([first, second, active], false, 81 * 60_000 + 1)).toBeUndefined();
+        expect(read([first, active])).toBeUndefined();
+        expect(read([first, second])).toBeUndefined();
+        expect(read([first, second, active], true)).toBeUndefined();
+        expect(read([first, second, run('third', 'paused', 30)])).toBeUndefined();
+
+        // Two finishes and one remaining piece at each pace.
+        const estimate = (finish: number) => read([
+            run('first', 'succeeded', 1, 8), run('second', 'succeeded', 2, finish), active,
+        ], false, finish * 60_000);
+        expect(estimate(15)).toBe(7);
+        expect(estimate(49)).toBe(25);
+        expect(estimate(119)).toBe(60);
+        expect(estimate(291)).toBe(150);
+    });
+});
 
 describe('failed pieces on the Work board', () => {
     it('groups five equal causes, preserves a different cause and an unknown, and drops a successful retry', () => {
@@ -92,6 +135,23 @@ describe('failed pieces on the Work board', () => {
 });
 
 describe('pieces in Session Work', () => {
+    it('uses the exact Run’s authored steps on the piece it works on', () => {
+        const run = createWorkflowRunSummaryFixture({ id: 'release', stepProgress: { completed: 2, total: 6 } });
+        const projection = projectWork({
+            ...workInput('lead', [
+                { ref: { kind: 'assignment', runId: run.id, name: 'Release' }, title: 'Release',
+                    workerRunId: run.id, classification: { state: 'started' } },
+                { ref: { kind: 'workflow_item', runId: run.id, path: { blockId: 'verify', scope: [] } }, title: 'Verify',
+                    workerRunId: run.id, classification: { state: 'started' } },
+            ]),
+            managedRuns: [{ run, title: 'Release', word: 'Running' }],
+        });
+        expect(projection.pieces[0]).toMatchObject({
+            steps: { kind: 'workflow', progress: { completed: 2, total: 6 } },
+        });
+        expect(projection.pieces[1]).not.toHaveProperty('steps');
+    });
+
     it('does not present a saved job’s settled helper as Done during or after an incomplete Task read', () => {
         const input = workInput('lead', []);
         expect(groupWorkForBoard(projectWork(input)).find(row => row.key === 'session:earlier')?.group).toBe('done');
