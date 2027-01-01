@@ -25,6 +25,10 @@ export function isNewAccountSubscriberIntake(
     return currentRank === -1 || currentRank < targetRank;
 }
 
+function extendsOccupancy(previous: Date | null | undefined, endsAt: Date | null): boolean {
+    return previous === undefined || (previous !== null && (endsAt === null || endsAt > previous));
+}
+
 /** The provider snapshot writer replaces only the verified billing subject's terms, and records when it starts and stops paying. */
 export async function writeSubscriberTermsInTx(
     tx: Tx, kind: SubscriberSubjectKind, subjectId: string, terms: readonly SubscriberTerm[], paid: PaidSubscriptionFacts, now: Date,
@@ -32,7 +36,7 @@ export async function writeSubscriberTermsInTx(
     const byPlan = new Map<string, Date | null>();
     for (const { planId, endsAt } of terms) {
         const previous = byPlan.get(planId);
-        if (previous === undefined || endsAt === null || (previous !== null && endsAt > previous)) {
+        if (extendsOccupancy(previous, endsAt)) {
             byPlan.set(planId, endsAt);
         }
     }
@@ -44,6 +48,31 @@ export async function writeSubscriberTermsInTx(
         });
     }
     await recordSubscriberPeriodInTx(tx, kind, subjectId, paid, now);
+}
+
+/** Apply one confirmed upgrade without replacing terms from the other subscriptions. */
+export async function writeConfirmedAccountSubscriberUpgradeInTx(
+    tx: Tx, accountId: string, change: Readonly<{
+        vacatedPlanId?: string;
+        term: SubscriberTerm | null;
+        paidPlan: PaidSubscriptionFacts['plan'];
+    }>, now: Date,
+): Promise<void> {
+    const subject = { subjectKind: 'account', subjectId: accountId };
+    if (change.vacatedPlanId) {
+        await tx.planSubscriberOccupancy.deleteMany({ where: { ...subject, planId: change.vacatedPlanId } });
+    }
+    if (change.term) {
+        const { planId, endsAt } = change.term;
+        const where = { subjectKind_subjectId_planId: { ...subject, planId } };
+        const occupied = await tx.planSubscriberOccupancy.findUnique({ where, select: { endsAt: true } });
+        if (extendsOccupancy(occupied?.endsAt, endsAt)) {
+            await tx.planSubscriberOccupancy.upsert({ where, create: { ...subject, planId, endsAt }, update: { endsAt } });
+        }
+    }
+    if (change.paidPlan) {
+        await recordSubscriberPeriodInTx(tx, 'account', accountId, { plan: change.paidPlan, endedAt: null }, now);
+    }
 }
 
 /** One deadline-aware count from the read snapshot used by checkout and both offer projections. */

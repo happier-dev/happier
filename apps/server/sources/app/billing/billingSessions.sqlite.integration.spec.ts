@@ -406,17 +406,20 @@ describe("authenticated billing sessions", () => {
         };
         let currentProductId = entryProductId;
         let currentAmount = 299;
-        let failOrderRead = interruptRead;
+        let failOrderRead = false;
+        const periodStart = new Date(Date.now() - 3 * 86_400_000).toISOString();
+        const providerSubscription = () => ({
+            id: "sub-live-entry", status: "active", product_id: currentProductId, recurring_interval: "month",
+            recurring_interval_count: 1, amount: currentAmount, currency: "usd",
+            started_at: periodStart, current_period_start: periodStart, current_period_end: periodEnd.toISOString(),
+            cancel_at_period_end: ending, metadata: { reference_id: member.id }, customer: { external_id: member.id },
+        });
         let ending = false;
         const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
             const url = new URL(String(input));
             if (url.pathname === "/v1/subscriptions/" && (!init?.method || init.method === "GET")) {
                 return Response.json({
-                    items: [{
-                        id: "sub-live-entry", status: "active", product_id: currentProductId, recurring_interval: "month", amount: currentAmount,
-                        current_period_end: periodEnd.toISOString(), cancel_at_period_end: ending, metadata: { reference_id: member.id },
-                        customer: { external_id: member.id },
-                    }],
+                    items: [providerSubscription()],
                     pagination: { total_count: 1, max_page: 1 },
                 });
             }
@@ -429,10 +432,8 @@ describe("authenticated billing sessions", () => {
                 } else {
                     currentProductId = update.product_id;
                 }
-                return Response.json({
-                    id: "sub-live-entry", status: "active", product_id: currentProductId, recurring_interval: "month",
-                    current_period_end: periodEnd.toISOString(), cancel_at_period_end: ending,
-                });
+                if (currentProductId === productId) currentAmount = 699;
+                return Response.json(providerSubscription());
             }
             if (url.pathname === "/v1/orders/") {
                 if (failOrderRead) return new Response("{}", { status: 503 });
@@ -488,12 +489,27 @@ describe("authenticated billing sessions", () => {
                     .toMatchObject({ plan: "plus", planRenews: true });
                 return;
             }
+            const subject = { subjectKind: "account", subjectId: member.id };
+            const occupancy = () => db.planSubscriberOccupancy.findMany({ where: subject, select: { planId: true, endsAt: true } });
+            const periods = () => db.planSubscriberPeriod.findMany({ where: subject });
+            if (interruptRead) {
+                const restored = await app.inject({ method: "POST", url: "/v1/billing/refresh", headers: memberHeaders });
+                expect(restored.statusCode, restored.body).toBe(200);
+                expect(await occupancy()).toEqual([{ planId: "entry", endsAt: periodEnd }]);
+                expect(await periods()).toMatchObject([{ planId: "entry", endedMonth: null }]);
+                failOrderRead = true;
+            }
             const first = await changePlan();
             if (interruptRead) {
                 // Polar made the change; a failed read afterwards must not send the person to buy again.
                 expect(first.statusCode, first.body).toBe(200);
                 expect(first.json()).toEqual({ status: "changed" });
                 expect(await db.account.findUniqueOrThrow({ where: { id: member.id } })).toMatchObject({ plan: "plus" });
+                expect.soft(await occupancy()).toEqual([{ planId: "plus", endsAt: periodEnd }]);
+                expect.soft(await periods()).toEqual(expect.arrayContaining([
+                    expect.objectContaining({ planId: "entry", endedByChange: true }),
+                    expect.objectContaining({ planId: "plus", startedByChange: true, endedMonth: null }),
+                ]));
                 failOrderRead = false;
             }
             if (interruptRead) {
