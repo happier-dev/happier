@@ -123,6 +123,7 @@ export function StorageAgentSessionsPage(props: Readonly<{
             row.cleanup?.allowed && areSameAgentRoutingIdentityV1(row.source.agentId, agentId) ? { ...row, olderThanDays } : row) }));
         // The dock presents this batch, with Undo, like any other move to Trash.
         if (applied?.outcomes.length) cleanup.acceptTrashMove(applied);
+        else refreshInventory();
     };
     // The machine's items revision covers worktrees and suggestions only: a move to Trash or its Undo reads these lists again.
     const { receipt } = cleanup;

@@ -1218,14 +1218,54 @@ describe('MachineStorageTab', () => {
             await seen(() => expect(screen.findByTestId('machine-storage-pile-undo')).not.toBeNull());
         });
 
+        it('offers Keep on the newly dated logs after saving cleanup with nothing to move', async () => {
+            let cleanupEnabled = false;
+            const leavesAtMs = Date.now() + 2 * 86_400_000;
+            const { screen } = await mountLogs({
+                sources: [{ source: pi, label: 'Pi', ...files, ...allowed }], rows: piRows(),
+                answer: rpc => {
+                    if (rpc.method === LOCAL_HISTORY_ACTION.preview) return { count: 0, bytes: 0, reviewedBatch: 'empty-batch' };
+                    if (rpc.method === LOCAL_HISTORY_ACTION.setCleanup) {
+                        cleanupEnabled = true;
+                        return { olderThanDays: 90, applied: null };
+                    }
+                    if (!cleanupEnabled) return undefined;
+                    if (rpc.method === LOCAL_HISTORY_ACTION.status) {
+                        return { keptDueAtMs: null, leavingSoonCount: 1, sources: [{
+                            source: pi, label: 'Pi', ...files, ...allowed, olderThanDays: 90, canKeep: true, leavingSoonCount: 1,
+                        }] };
+                    }
+                    if (rpc.method === LOCAL_HISTORY_ACTION.list) {
+                        const rows = [logRow('old-one', pi, 'caution', 'not_rebuildable', { leavesAtMs })];
+                        return { rows, nextCursor: null, totalCount: rows.length };
+                    }
+                    return undefined;
+                },
+            });
+            const checkbox = 'local-history-session-old-one-collect';
+            await seen(() => expect(screen.findByTestId(checkbox)).not.toBeNull());
+            await screen.pressByTestIdAsync(checkbox);
+            expect(screen.findByTestId('machine-storage-pile-keep')).toBeNull();
+
+            modal.current!.spies.confirm.mockResolvedValueOnce(true);
+            await switchCleanup(screen, true);
+
+            await seen(() => expect(screen.findByTestId('machine-storage-pile-keep')).not.toBeNull());
+        });
+
         it('switches cleanup off at once without asking', async () => {
             const writes: unknown[] = [];
+            let olderThanDays: number | null = 90;
             const { screen } = await mountLogs({
                 sources: [{ source: pi, label: 'Pi', ...files, ...allowed, olderThanDays: 90 }], rows: piRows(),
                 answer: rpc => {
+                    if (rpc.method === LOCAL_HISTORY_ACTION.status) {
+                        return { keptDueAtMs: null, sources: [{ source: pi, label: 'Pi', ...files, ...allowed, olderThanDays }] };
+                    }
                     if (rpc.method !== LOCAL_HISTORY_ACTION.setCleanup) return undefined;
                     writes.push(rpc.payload);
-                    return { olderThanDays: null, applied: null };
+                    olderThanDays = null;
+                    return { olderThanDays, applied: null };
                 },
             });
             modal.current!.spies.confirm.mockClear();
@@ -1238,12 +1278,17 @@ describe('MachineStorageTab', () => {
         });
 
         it('shows the saved cleanup period and warns when the first move did not finish', async () => {
+            let olderThanDays: number | null = null;
             const { screen } = await mountLogs({
                 sources: [{ source: pi, label: 'Pi', ...files, ...allowed }], rows: piRows(),
                 answer: rpc => {
+                    if (rpc.method === LOCAL_HISTORY_ACTION.status) {
+                        return { keptDueAtMs: null, sources: [{ source: pi, label: 'Pi', ...files, ...allowed, olderThanDays }] };
+                    }
                     if (rpc.method === LOCAL_HISTORY_ACTION.preview) return { count: 1, bytes: 64, reviewedBatch: 'first-batch' };
                     if (rpc.method === LOCAL_HISTORY_ACTION.setCleanup) {
-                        return { olderThanDays: 90, applied: null, applicationFailure: { errorCode: 'EIO' } };
+                        olderThanDays = 90;
+                        return { olderThanDays, applied: null, applicationFailure: { errorCode: 'EIO' } };
                     }
                     return undefined;
                 },
