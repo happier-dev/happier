@@ -216,7 +216,7 @@ describe('"From your sessions" (TL-A 11-08)', () => {
     });
 });
 
-it('lists a Project only a Session brought when the person picks it under Add project, and leaves plain opening alone', async () => {
+it.each(['folder picker', 'From your sessions'] as const)('lists and opens a Project only a Session brought when the person picks it under Add project, and leaves plain opening alone (%s)', async entry => {
     storage.getState().applyMachines([createMachineFixture({ id: 'machine', activeAt: Date.now() })], true, { sourceServerId: serverId });
     const key = { kind: 'workspace-ref' as const, serverId, id: 'from-session' };
     rows = [...rows, { key, revision: 0, content: { t: 'plain', v: {
@@ -233,12 +233,20 @@ it('lists a Project only a Session brought when the person picks it under Add pr
         await act(async () => { await hook.getCurrent().openWorkspace(ref!); });
         expect(listed()).toEqual(['ref']);
 
-        vi.mocked(Modal.show).mockClear();
-        await act(async () => { void hook.getCurrent().addProjectToMachine('machine'); });
-        await vi.waitFor(() => expect(Modal.show).toHaveBeenCalled());
-        const picker = vi.mocked(Modal.show).mock.calls.at(-1)![0] as unknown as { props: { onOpenExistingProject(ref: unknown): void } };
-        await act(async () => { picker.props.onOpenExistingProject(ref); });
+        routerPush.mockClear();
+        if (entry === 'From your sessions') {
+            const offered = hook.getCurrent().fromSessions!.read();
+            expect(offered).toHaveLength(1);
+            await act(async () => { hook.getCurrent().fromSessions!.onAdd(offered[0]!.key); });
+        } else {
+            vi.mocked(Modal.show).mockClear();
+            await act(async () => { void hook.getCurrent().addProjectToMachine('machine'); });
+            await vi.waitFor(() => expect(Modal.show).toHaveBeenCalled());
+            const picker = vi.mocked(Modal.show).mock.calls.at(-1)![0] as unknown as { props: { onOpenExistingProject(ref: unknown): void } };
+            await act(async () => { picker.props.onOpenExistingProject(ref); });
+        }
         await vi.waitFor(() => expect(listed()).toEqual(['from-session', 'ref']));
+        await vi.waitFor(() => expect(JSON.stringify(routerPush.mock.calls)).toContain('from-session'));
     } finally { await hook.unmount(); }
 });
 

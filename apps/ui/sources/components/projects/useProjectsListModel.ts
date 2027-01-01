@@ -452,8 +452,8 @@ export function useProjectsListModel() {
     ]);
 
     /**
-     * Show a Project in the list (owner 11-08): a hidden Project's Show, or Add on a folder from your sessions. Both
-     * are the one visibility write, `projects.visibility.set {hidden:false}`, by the key both hosts draw.
+     * Show a Project in the list (owner 11-08): a hidden Project's Show, the visibility write
+     * `projects.visibility.set {hidden:false}` by the key both hosts draw.
      */
     const showHiddenProject = React.useCallback((key: string) => {
         const group = [...groups.hiddenProjectGroups, ...groups.unlistedProjectGroups].find(candidate => candidate.projectKey.projectKey === key);
@@ -461,8 +461,8 @@ export function useProjectsListModel() {
     }, [groups.hiddenProjectGroups, groups.unlistedProjectGroups, setProjectHidden]);
     /**
      * "From your sessions" in the + menu: every folder a Session of this Account ran in that is not in the list yet,
-     * on any Machine, named like the tree's rows. Folders with an accepted checkout come first (their Add is the
-     * visibility write); a folder no checkout covers (no SCM, so no automatic checkout) opens through Project Open on
+     * on any Machine, named like the tree's rows. Folders with an accepted checkout come first (their Add
+     * lists and opens the Project); a folder no checkout covers (no SCM, so no automatic checkout) opens through Project Open on
      * its Machine, which adds it. Built when the menu opens, never while it is closed; an empty read draws no entry.
      */
     const readFromSessions = React.useCallback(() => {
@@ -494,7 +494,11 @@ export function useProjectsListModel() {
         })];
     }, [activeServer.serverId, groups.unlistedProjectGroups, groups.projectDisplays, readManagedName, readTreeMachine, workspaceRefsV1]);
     const addFromSessions = React.useCallback((key: string) => {
-        if (!key.startsWith(SESSION_FOLDER_KEY_PREFIX)) { showHiddenProject(key); return; }
+        if (!key.startsWith(SESSION_FOLDER_KEY_PREFIX)) {
+            const ref = groups.unlistedProjectGroups.find(group => group.projectKey.projectKey === key)?.items[0];
+            if (ref) addExistingProject(ref);
+            return;
+        }
         const rest = key.slice(SESSION_FOLDER_KEY_PREFIX.length);
         const separator = rest.indexOf(':');
         const serverId = String(activeServer.serverId ?? '').trim();
@@ -502,7 +506,7 @@ export function useProjectsListModel() {
         if (separator <= 0 || !serverId || !lifetime?.isCurrent() || lifetime.scope.serverId !== serverId) return;
         void seedAndOpenProjectDraft({ lifetime, selection: { serverId, machineId: rest.slice(0, separator),
             source: { kind: 'folder', path: rest.slice(separator + 1) }, materialization: { kind: 'attach' } }, navigate: navigateToOpen });
-    }, [activeServer.serverId, navigateToOpen, showHiddenProject]);
+    }, [activeServer.serverId, addExistingProject, groups.unlistedProjectGroups, navigateToOpen]);
     const fromSessions = React.useMemo(() => ({ read: readFromSessions, onAdd: addFromSessions }), [readFromSessions, addFromSessions]);
 
     /** "Group with…" targets: the other Projects in the list, named like their rows. Read when a menu opens. */
