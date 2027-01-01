@@ -253,6 +253,7 @@ export function AccountTriggerEditorPopover(props: Readonly<{
             onSaveAsWorkflow={(target) => openTriggerAsWorkflow(target, {
                 scope: 'account', automationId: open.set.automationId,
                 ...(open.triggerId === null ? {} : { triggerId: open.triggerId }), expectedRevision: open.set.revision,
+                savedTarget: open.set.target,
             })}
         />
     );

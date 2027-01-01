@@ -66,7 +66,9 @@ export type WorkflowSaveStatusState =
     /** `discarded`: the saved version is back because edits were just discarded, and Undo can restore them. */
     | Readonly<{ kind: 'saved'; savedAtMs: number | null; savedBy?: WorkflowDefinitionGetResultV1['savedBy']; byAgent?: boolean; discarded?: boolean;
         agentComparison?: Omit<WorkflowSaveComparisonProps, 'testID' | 'nowMs' | 'basis'> }>
-    | Readonly<{ kind: 'failed'; reason: string | null; recovery?: Readonly<{ label: string; onPress: () => void }> }>
+    /** `choices`: only the person can settle it. They take Try again's place, because saving again would only ask again. */
+    | Readonly<{ kind: 'failed'; reason: string | null; recovery?: Readonly<{ label: string; onPress: () => void }>;
+        choices?: readonly Readonly<{ id: string; label: string; onPress: () => void }>[] }>
     | Readonly<{ kind: 'conflict'; conflict: WorkflowSaveConflict }>;
 
 const MINUTE_MS = 60_000;
@@ -710,7 +712,10 @@ export function WorkflowSaveStatus(props: Readonly<{
                     <StatusAction testID={`${testIDPrefix}-use-current-turn`} label={state.recovery.label}
                         onPress={state.recovery.onPress} />
                 ) : null}
-                {state.kind === 'failed' && props.onSave !== undefined ? (
+                {state.kind === 'failed' ? state.choices?.map(choice => (
+                    <StatusAction key={choice.id} testID={`${testIDPrefix}-${choice.id}`} label={choice.label} onPress={choice.onPress} />
+                )) : null}
+                {state.kind === 'failed' && state.choices === undefined && props.onSave !== undefined ? (
                     <StatusAction
                         testID={`${testIDPrefix}-save-retry`}
                         label={t('workflows.retry')}

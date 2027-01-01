@@ -4564,6 +4564,7 @@ describe('Account Workflow Library and settings', () => {
         const seedId = routerPush.mock.calls[0]?.[0]?.params.triggerWorkflowSeedId;
         const seed = readTriggerWorkflowSeed(seedId);
         expect(seed?.retarget).not.toHaveProperty('triggerId');
+        expect(seed?.retarget.savedTarget).toEqual(set.target);
         if (!seed) throw new Error('expected a reviewed draft seed');
         const definitionId = '11111111-1111-4111-8111-111111111111';
         await home.artifacts(serverId).handle('/v1/artifacts', { method: 'POST', body: JSON.stringify({ id: definitionId,
@@ -4574,7 +4575,7 @@ describe('Account Workflow Library and settings', () => {
                 kind: 'workflow-definition.v1', definition: seed.definition,
             })) }),
         }) });
-        let retarget!: Promise<void>;
+        let retarget!: ReturnType<typeof retargetTriggerToWorkflow>;
         await act(async () => { retarget = retargetTriggerToWorkflow(seed.retarget, '11111111-1111-4111-8111-111111111111'); });
         await act(async () => { await retarget; });
         expect(writes()[0]).toMatchObject({ expectedTemplateVersion: 1,

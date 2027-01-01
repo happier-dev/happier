@@ -56,6 +56,7 @@ import { publishPresentationNotice } from '@/components/sessions/presentation/pr
 
 import type { WorkflowTestSelectionRequestV1 } from '@happier-dev/protocol/workflows/workflowTestSelectionV1';
 import { matchesWorkflowAcceptedDefinitionV1 } from '@happier-dev/protocol/workflows/workflowValidationV1';
+import type { TriggerTargetV1 } from '@happier-dev/protocol/workflows/triggers/triggerTargetV1';
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 import { readDeviceTimeZone } from '../triggers/sessionTriggerForm';
 import { prepareWorkflowTriggerWhenAddition, projectWorkflowDraftIncompleteTriggers, removeWorkflowTriggerRow } from '../triggers/workflowTriggerStarts';
@@ -817,6 +818,10 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     }> | Readonly<{
         kind: 'definition_fields_refused';
         issues: NonNullable<ReturnType<typeof readWorkflowSaveIssues>>['issues'];
+    }> | Readonly<{
+        /** Save as workflow: somebody changed what the trigger runs, so the person decides. */
+        kind: 'trigger_runs_other';
+        target: TriggerTargetV1;
     }> | null | undefined>(undefined);
     // Every host-carried intent goes through the page's own command gate, so
     // it can never bypass the reason the page shows beside the visible action.
@@ -2137,9 +2142,13 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                 const retarget = pendingRetargetRef.current;
                 if (retarget !== null && isCurrent()) {
                     try {
-                        await retargetTriggerToWorkflow(retarget, persisted.definitionId, caller, accountLifetime, operation,
+                        const other = await retargetTriggerToWorkflow(retarget, persisted.definitionId, caller, accountLifetime, operation,
                             retargetFailed ? isCurrent : undefined);
                         if (!isCurrent()) return { status: 'refused', reason: 'draft_retired' };
+                        if (other !== null) {
+                            setSaveFailure({ kind: 'trigger_runs_other', target: other });
+                            return { status: 'refused', reason: 'trigger_target_changed' };
+                        }
                         pendingRetargetRef.current = null;
                         setRetargetFailed(false);
                     } catch {
@@ -2736,6 +2745,21 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                 kind: 'failed',
                 reason: `${formatWorkflowSaveFieldIssues(activeSaveFailure.issues)}\n${t('workflows.save.failedBody')}`,
             };
+            if (activeSaveFailure.kind === 'trigger_runs_other') {
+                const { target } = activeSaveFailure;
+                // Both answers finish through Save. The one that replaces names exactly what the person was told about.
+                const settle = (use: boolean) => {
+                    const retarget = pendingRetargetRef.current;
+                    pendingRetargetRef.current = use && retarget ? { ...retarget, savedTarget: target } : null;
+                    if (!use) setRetargetFailed(false);
+                    saveFromUi();
+                };
+                return { kind: 'failed', reason: t('workflows.triggers.editor.retargetChanged'), choices: [
+                    // The Home lets a trigger go from its own steps to a Workflow, not from one Workflow to another.
+                    ...(target.kind === 'inline' ? [{ id: 'trigger-use', label: t('workflows.triggers.editor.retargetUse'), onPress: () => settle(true) }] : []),
+                    { id: 'trigger-keep', label: t('workflows.triggers.editor.retargetKeep'), onPress: () => settle(false) },
+                ] };
+            }
             if (activeSaveFailure.code === WORKFLOW_TRIGGER_PROJECT_REQUIRED) {
                 return { kind: 'triggerPlacementRequired', reason: missingMachineReason === undefined ? activeSaveFailure.message
                     : t('workflows.triggers.editor.partialSaveBecause', { cause: missingMachineReason }) };
@@ -2785,7 +2809,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
             ...(comparison === undefined ? {} : { agentComparison: comparison }) };
     }, [activeSaveFailure, agentRevision, cancelAutomationCheck, checkRecoveredTriggerPlacement, discardUndoLabel, draftIsEmpty,
         hasPlacementMachines, onChangeTriggerDraft, projectTarget, readLatestChange, routeDraftDirty, savePending,
-        saved, saveTime, savedByAgent, triggerDraftProject, triggerSessionScoped, triggers.set]);
+        saveFromUi, saved, saveTime, savedByAgent, triggerDraftProject, triggerSessionScoped, triggers.set]);
 
     /**
      * Re-run the edited draft from the debugged occurrence, reusing eligible results through Run admission.

@@ -9741,9 +9741,15 @@ describe('WorkflowEditorHostScreen composition', () => {
             });
             const { WorkflowEditorHostScreen } = await import('./WorkflowEditorHostScreen');
             const screen = await renderScreen(<WorkflowEditorHostScreen source={{ kind: 'new', triggerWorkflowSeedId: seedId }} />);
+            // The draft can hold an edit the trigger never saved; what the trigger ran is what counts.
+            const storedDefinition = WorkflowDefinitionV1Schema.parse({ ...definition,
+                blocks: [{ ...definition.blocks[0], document: { text: 'Evening digest', references: [], attachments: [] } }] });
+            editorAutomations.rows.set(TRIGGER_SET_ID, { ...createWorkflowAutomationDetailFixture({ id: TRIGGER_SET_ID,
+                revision: 8, triggerId: 'trigger-2', definition: storedDefinition }), managedTarget: null });
             const replacementSeedId = storeTriggerWorkflowSeed({
                 definition: WorkflowDefinitionV1Schema.parse(definition),
-                retarget: { scope: 'account', automationId: TRIGGER_SET_ID, triggerId: 'trigger-2', expectedRevision: 8 },
+                retarget: { scope: 'account', automationId: TRIGGER_SET_ID, triggerId: 'trigger-2', expectedRevision: 8,
+                    savedTarget: { kind: 'inline', definition: storedDefinition } },
             });
             await screen.update(<WorkflowEditorHostScreen source={{ kind: 'new', triggerWorkflowSeedId: replacementSeedId }} />);
             // The trigger's own steps open as the draft; nothing is written yet.
@@ -9798,6 +9804,74 @@ describe('WorkflowEditorHostScreen composition', () => {
             const reopened = await renderScreen(<WorkflowEditorHostScreen source={{ kind: 'saved', definitionId: createdDefinitionId() }} />);
             await vi.waitFor(() => expect(readBodyProps()?.draftStore.get().name).toBe('Morning digest'));
             await reopened.unmount();
+        });
+
+        it.each([
+            { now: 'this Workflow, its answer was lost', choose: undefined },
+            { now: 'other steps', choose: 'keep' },
+            { now: 'other steps', choose: 'use' },
+            { now: 'another Workflow', choose: 'keep' },
+        ] as const)('Save as workflow: pressed again when the trigger runs $now ($choose)', async ({ now, choose }) => {
+            const { storeTriggerWorkflowSeed } = await import('../triggers/triggerWorkflowSeed');
+            const { updateWorkflowTrigger, listWorkflowTriggerSets } = await import('@/sync/domains/workflows/workflowTriggerActions');
+            const step = (text: string) => WorkflowDefinitionV1Schema.parse({
+                version: 1, inputs: [],
+                defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
+                blocks: [{ kind: 'step', id: 'digest', document: { text, references: [], attachments: [] }, input: [], result: { kind: 'text' } }],
+            });
+            const definition = step('Morning digest');
+            const row = createWorkflowAutomationDetailFixture({ id: TRIGGER_SET_ID, revision: 8, triggerId: 'trigger-2', definition });
+            if (row.executionRecipe?.v !== 2) throw new Error('Expected the current Workflow recipe');
+            editorAutomations.rows.set(TRIGGER_SET_ID, { ...row, managedTarget: null, executionRecipe: { ...row.executionRecipe, managedTarget: null } });
+            const readTarget = async () => (await listWorkflowTriggerSets({ automationId: TRIGGER_SET_ID }))[0]?.target;
+            const seedId = storeTriggerWorkflowSeed({ definition, retarget: { scope: 'account', automationId: TRIGGER_SET_ID,
+                triggerId: 'trigger-2', expectedRevision: 8, savedTarget: await readTarget() } });
+            const screen = await renderScreen(<WorkflowEditorHostScreen source={{ kind: 'new', triggerWorkflowSeedId: seedId }} />);
+            await act(async () => readBodyProps()?.onChange({ ...readBodyProps()!.draftStore.get(), name: 'Morning digest' }));
+
+            const other = now === 'another Workflow' ? { kind: 'workflow', ref: 'builtin:review-and-converge' } as const
+                : { kind: 'inline', definition: step('Somebody else’s digest') } as const;
+            const handle = editorAutomations.handle.bind(editorAutomations);
+            const lostAnswer = choose === undefined
+                ? vi.spyOn(editorAutomations, 'handle').mockImplementation(async (url, init): Promise<Response | undefined> => {
+                    const response = await handle(url, init);
+                    return init?.method === 'PUT' ? Response.json({ error: 'unavailable' }, { status: 503 }) : response;
+                }) : undefined;
+            let competing: Promise<unknown> = Promise.resolve();
+            if (choose !== undefined) editorArtifacts.afterNextCreate(async () => {
+                competing = updateWorkflowTrigger({ automationId: TRIGGER_SET_ID, triggerId: 'trigger-2', expectedRevision: 8, patch: { target: other } });
+                await competing;
+            });
+            try {
+                await saveDirectlyFromUi();
+            } finally {
+                lostAnswer?.mockRestore();
+            }
+            await competing;
+            expect(readBodyProps()?.saveStatus).toEqual({ kind: 'failed', reason: 'workflows.triggers.editor.retargetFailed' });
+            expect(editorAutomations.rows.get(TRIGGER_SET_ID)?.templateVersion).toBe(9);
+            const saved = { kind: 'workflow', ref: createdDefinitionId() };
+
+            await saveDirectlyFromUi();
+            expect(editorAutomations.rows.get(TRIGGER_SET_ID)?.templateVersion).toBe(9);
+            if (choose === undefined) {
+                expect(await readTarget()).toEqual(saved);
+            } else {
+                expect(await readTarget()).toEqual(other);
+                // Saving once more asks again, it never answers for the person.
+                await saveDirectlyFromUi();
+                expect(await readTarget()).toEqual(other);
+                expect(readBodyProps()?.saveStatus).toMatchObject({ kind: 'failed', reason: 'workflows.triggers.editor.retargetChanged' });
+                expect(screen.findByTestId('workflow-editor-save-retry')).toBeNull();
+                // A trigger that runs a Workflow can't be moved to another one, so that isn't offered.
+                expect(screen.findByTestId('workflow-editor-trigger-use') === null).toBe(now === 'another Workflow');
+                await screen.pressByTestIdAsync(`workflow-editor-trigger-${choose}`);
+                await vi.waitFor(() => expect(readBodyProps()?.saveStatus?.kind).toBe('saved'));
+                expect(await readTarget()).toEqual(choose === 'use' ? saved : other);
+            }
+            expect(readBodyProps()?.saveStatus?.kind).toBe('saved');
+            expect(editorArtifacts.list().map(artifact => artifact.id)).toEqual([createdDefinitionId()]);
+            await screen.unmount();
         });
 
         /**
