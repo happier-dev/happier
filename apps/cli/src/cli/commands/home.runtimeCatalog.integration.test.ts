@@ -529,6 +529,15 @@ describe('handleHomeCommand', () => {
     expect(process.exitCode).toBeUndefined();
   });
 
+  it.each([[401, 'Sign in to the Home first'], [412, 'Connect to the Home first']] as const)(
+    'says what to do first when pairing ends with %i', async (status, next) => {
+      const { deps } = createDeps([], { pairDevice: vi.fn(async () => ({ kind: 'failed' as const, status })) });
+      await expect(handleHomeCommand(['pair-device', '--copy-link'], deps)).rejects.toMatchObject({
+        code: 'pairing_failed', message: expect.stringContaining(next),
+      });
+    },
+  );
+
   it('exposes direct QR reentry separately from terminal pairing', async () => {
     const pairDevice = vi.fn(async () => ({ kind: 'completed' as const, requestedDeviceLabel: 'Browser' }));
     const { deps } = createDeps([], { pairDevice });

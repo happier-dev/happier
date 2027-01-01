@@ -1142,7 +1142,14 @@ export async function handleHomeCommand(
       const { describeCliHomeQrAcquisitionFailure } = await import('@/auth/directHomeQr/runCliDirectHomeQr');
       throw Object.assign(new Error(describeCliHomeQrAcquisitionFailure(outcome), { cause: outcome }), { code: 'pairing_failed' });
     }
-    if (outcome.kind === 'failed') throw Object.assign(new Error(`Device pairing failed (${outcome.status}).`), { code: 'pairing_failed' });
+    if (outcome.kind === 'failed') {
+      const message = outcome.status === 401
+        ? await describeHomeLinkUnavailable('link', 'home_credentials_unavailable')
+        : outcome.status === 412
+          ? await describeHomeLinkUnavailable('link', 'home_profile_unavailable')
+          : `Device pairing failed (${outcome.status}).`;
+      throw Object.assign(new Error(message), { code: 'pairing_failed' });
+    }
     throw Object.assign(new Error('Device pairing did not reach a terminal state.'), { code: 'pairing_failed' });
   }
   if (subcommand === 'link-account') {
