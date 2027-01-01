@@ -21,6 +21,7 @@ export function createNativeSessionDeleteAction(input: Readonly<{
     ingress: RpcHandlerContext;
     resolveRuntime(ingress: RpcHandlerContext): Promise<ProjectFiniteActionRuntime | null>;
     isSessionActive(sessionId: string): Promise<boolean>;
+    waitForSessionStop?(sessionId: string): Promise<void>;
     retireRequesterCustody(sessionId: string): Promise<boolean>;
     stopLinksOfFolder?(directory: string): Promise<void>;
     nativeOperationRuntime: Pick<ApiMachineClient, 'prepareNativeOperation' | 'readMemberFolderOwner'>;
@@ -40,6 +41,8 @@ export function createNativeSessionDeleteAction(input: Readonly<{
         let prepared: Awaited<ReturnType<typeof directories.prepareForSessionDeletion>> | undefined;
         try {
             const result = await request.deleteFromHome(async () => {
+                // Cleanup can still own the checkout after the failed runner exits.
+                await input.waitForSessionStop?.(request.input.sessionId);
                 // A tracked successor must enter the original reviewed Stop child too.
                 if (await input.isSessionActive(request.input.sessionId)) return failure('session_active');
                 if (prepared) return undefined;

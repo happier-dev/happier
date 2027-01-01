@@ -1,5 +1,6 @@
 import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
+import { logger } from '@/ui/logger';
 import { createPreparedSessionStart } from '@/testkit/preparedSessionStart';
 import { describe, expect, it, vi } from 'vitest';
 import { ExternalActionExecutionAuthorizationV1Schema, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
@@ -10,6 +11,7 @@ import { readSessionStartupFailurePreview } from '@happier-dev/protocol/sessions
 import { createSessionStartupProjectSpawn } from './sessionStartupProjectOperation';
 import { SPAWN_SESSION_ERROR_CODES } from '@/session/shared/spawnSessionContract';
 import { awaitTrackedRunnerAgentSessionOpen } from '@/daemon/agentRuntime/runnerAgentSessionOpenAttestation';
+import { createDisconnectedTerminalHostResumeLifecycle } from '@/daemon/startup/disconnectedTerminalHostResumeLifecycle';
 import { createSessionLiveWorkProducer } from '@/daemon/lifecycle/sessionLiveWorkProducer';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import type { TrackedSession } from '@/daemon/types';
@@ -188,6 +190,78 @@ describe('resume native startup observation', () => {
             .resolves.toMatchObject({ type: 'error', errorCode: 'DAEMON_RPC_UNAVAILABLE',
                 errorDetail: { kind: 'launch_error', code: 'session_startup_observation_unavailable' } });
     });
+    it.each(['complete', 'reject'] as const)(
+        'returns the launch failure before exact runner cleanup can %s', async cleanupOutcome => {
+            const sessionId = 'failed-session';
+            const failureCause = { phase: 'client_start', failureReason: 'unclassified_provider_error',
+                providerErrorCode: 'acp_process_exited', providerErrorMessage: 'exit 23: fixture closed on purpose' } as const;
+            const tracked: TrackedSession = {
+                trackingKey: legacyPidSessionTrackingKey(4321), startedBy: 'daemon', pid: 4321, happySessionId: sessionId,
+                agentRuntimeDaemonServiceAuthorityFilePath: '/fixture/runner-authority.json',
+                agentRuntimeDaemonServiceSessionOpenAttestation: {
+                    request: { kind: 'create', sessionId, cwd: '/repo' }, providerSessionId: null,
+                    failure: { phase: 'agent_runtime_open', code: 'agent_session_error', failureCause },
+                },
+            };
+            const changes = createSessionLiveWorkProducer({ readSessions: () => [tracked],
+                readActivity: async () => ({ session: 'unknown', input: 'unknown' }) });
+            const stopOwner = createDisconnectedTerminalHostResumeLifecycle({
+                unresolvedTerminalHostSessionIds: new Set(), clearUnresolvedTerminalHostSession() {},
+                findDisconnectedCandidate: () => null,
+                resolveResumeGateForCandidate: async () => { throw new Error('there is no terminal candidate'); },
+                retireCandidate() {},
+            });
+            const cleanup = Promise.withResolvers<void>();
+            const logged = vi.spyOn(logger, 'infoFile');
+            const finishCleanup = () => cleanup.resolve();
+            let witness: TrackedSession | undefined;
+            const operations = createHostActionOperationRuntime({ machineId: 'machine', resolveAccountId: async () => 'person' });
+            const observing = operations.observeExecution({ actionId: 'session.spawn_new', input: createPreparedSessionStart('creation'),
+                execute: async operation => {
+                    const spawn = createSessionStartupProjectSpawn({
+                        context: { signal: operation.signal, localActionContext: operation },
+                        spawnSession: async () => ({ type: 'success', sessionId }),
+                        awaitAgentSessionOpen: input => awaitTrackedRunnerAgentSessionOpen({ ...input,
+                            getTrackedSessions: () => [tracked],
+                            subscribeChanges: listener => changes.subscribe(listener, sessionId) }),
+                        stopSession: (id, options) => stopOwner.runStop(id, async () => {
+                            witness = options?.expectedTrackedRunner?.tracked;
+                            await cleanup.promise;
+                            return { stopResult: { status: 'not_found' } };
+                        }),
+                    });
+                    return { ok: true, result: await spawn({ directory: '/repo' }) };
+                } });
+            let observed: Awaited<typeof observing> | undefined;
+            void observing.then(value => { observed = value; }, () => {});
+            try {
+                await new Promise<void>(resolve => { setImmediate(resolve); });
+                expect(witness).toBe(tracked);
+                expect(observed).toMatchObject({ result: { type: 'error', sessionId,
+                    errorDetail: { code: 'agent_session_error', failureCause: { ...failureCause, retryable: false } } } });
+                const resume = stopOwner.resolveResumePreGate(sessionId);
+                let resumeSettled = false;
+                void resume.then(() => { resumeSettled = true; }, () => { resumeSettled = true; });
+                await new Promise<void>(resolve => { setImmediate(resolve); });
+                expect(resumeSettled).toBe(false);
+                if (cleanupOutcome === 'reject') {
+                    cleanup.reject(new Error('physical cleanup failed'));
+                    await expect(resume).rejects.toThrow('physical cleanup failed');
+                    await vi.waitFor(() => expect(logged).toHaveBeenCalledWith(
+                        '[SESSION STARTUP] Refused runner retirement failed', { sessionId },
+                    ));
+                } else {
+                    finishCleanup();
+                    await expect(resume).resolves.toBeNull();
+                }
+            } finally {
+                finishCleanup();
+                await observing;
+                logged.mockRestore();
+            }
+        },
+    );
+
     it('does not report a webhook-acknowledged resume as opened before native authentication settles', async () => {
         let finishNativeOpen!: () => void;
         const nativeOpen = new Promise<void>(resolve => { finishNativeOpen = resolve; });

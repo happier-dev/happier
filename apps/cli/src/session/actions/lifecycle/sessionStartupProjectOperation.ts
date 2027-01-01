@@ -195,7 +195,9 @@ export function createSessionStartupProjectSpawn(input: Readonly<{
             // the existing Pending activation owner owns subsequent launches.
             if (creation && isSessionSpawnBrokerUnavailable(failure)) return result;
             if (opened.status === 'construction_failed') {
-                await retireRefusedRunner(result.sessionId, opened.expectedTrackedRunner);
+                // Stop holds the runner and the Resume barrier while a failed birth settles.
+                const retirement = retireRefusedRunner(result.sessionId, opened.expectedTrackedRunner);
+                if (!creation) await retirement;
             }
             if (creation && code) {
                 // A definite failure closes this birth. Replaying its key reads

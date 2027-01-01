@@ -3151,6 +3151,7 @@ export async function startDaemon(
       stopSession,
       stopRequesterSessionForHandoff,
       isSessionAlreadyRunning,
+      waitForSessionStop,
       isSessionRespawnPending,
       isSessionAgentKept,
       sessionRunnerStatus,
@@ -4347,6 +4348,8 @@ export async function startDaemon(
         }
         if (workspace.controller.machineId !== machineId
           || workspace.controller.installationId !== requester.bootstrap.attribution.installationId) return;
+        // The runner can exit before the exact Stop settles its checkout custody.
+        await waitForSessionStop(sessionId);
         if (await isSessionAlreadyRunning(sessionId)) {
           archivedManagedCheckoutExitRetry?.defer(sessionId);
           return;
@@ -5250,6 +5253,7 @@ export async function startDaemon(
         installExternalSessionHostOperations,
         readMaterializedStateObservationBinding,
         isSessionAlreadyRunning,
+        waitForSessionStop,
         isSessionRespawnPending,
         isSessionAgentKept,
         loadLocalSessionMetadataForHandoff,

@@ -1681,6 +1681,7 @@ export async function startDaemonSessionControlRuntime(
     stopSession: (sessionId: string, options?: StopSessionOptions) => Promise<StopSessionResult>;
     stopRequesterSessionForHandoff: (sessionId: string, expectedSpawnNonce: string) => Promise<'stopped' | 'already_inactive' | 'failed'>;
     isSessionAlreadyRunning: (sessionId: string) => Promise<boolean>;
+    waitForSessionStop: (sessionId: string) => Promise<void>;
     isSessionRespawnPending: (sessionId: string) => boolean;
     isSessionAgentKept: (sessionId: string) => boolean;
     restartStaleSessionRunnersAfterDaemonStart: () => ReturnType<typeof restartStaleRunnersAfterDaemonStart>;
@@ -20789,6 +20790,7 @@ export async function startDaemonSessionControlRuntime(
       return result.status === 'stopped' ? 'stopped' : 'failed';
     },
     isSessionAlreadyRunning,
+    waitForSessionStop: disconnectedTerminalHostResumeLifecycle.waitForStop,
     isSessionRespawnPending: (sessionId) => sessionRunnerRespawnManager.hasPendingRespawn(sessionId),
     isSessionAgentKept: (sessionId) => sparedHeldAgents.isKept(sessionId),
     hasPendingRunnerRestarts: () => versionRuntimeRefreshAttemptHandoff.hasPending()

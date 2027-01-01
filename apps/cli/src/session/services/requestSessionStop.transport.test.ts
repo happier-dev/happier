@@ -43,6 +43,7 @@ import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { createNativeSessionDeleteAction } from '@/daemon/sessions/sessionDeleteAction';
+import { createDisconnectedTerminalHostResumeLifecycle } from '@/daemon/startup/disconnectedTerminalHostResumeLifecycle';
 import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
 import { callMachineRpc } from '@/session/transport/rpc/machineRpc';
 import { ExternalActionRequestEnvelopeSchema, openExternalActionRequestV2, prepareExternalActionResponseV2 } from '@happier-dev/protocol/actions';
@@ -669,9 +670,27 @@ describe('requestSessionStop machine transport', () => {
     },
   );
 
-  it.each(['agent', 'stop-require'] as const)('keeps one real Delete review for %s before Delete or Stop', async variant => {
-    active = true;
+  it.each(['agent', 'stop-require', 'startup-retiring'] as const)('keeps one real Delete review for %s before Delete or Stop', async variant => {
+    active = variant !== 'startup-retiring';
     boundary.mode = 'delete_stopped';
+    const startupRetirement = createDisconnectedTerminalHostResumeLifecycle({
+      unresolvedTerminalHostSessionIds: new Set(),
+      clearUnresolvedTerminalHostSession: () => {},
+      findDisconnectedCandidate: () => null,
+      resolveResumeGateForCandidate: async () => { throw new Error('No disconnected candidate'); },
+      retireCandidate: () => {},
+    });
+    let finishCleanup!: () => void;
+    let reachedDeletionBoundary!: () => void;
+    const enteredDeletionBoundary = new Promise<void>(resolve => { reachedDeletionBoundary = resolve; });
+    let cleanupFinished = false;
+    let inspectedBeforeCleanup = false;
+    const cleanup = new Promise<void>(resolve => { finishCleanup = resolve; });
+    const stopping = variant === 'startup-retiring' ? startupRetirement.runStop(sessionId, async () => {
+      await cleanup;
+      cleanupFinished = true;
+      return { stopResult: { status: 'stopped' } };
+    }) : undefined;
     const http = mockDeleteHttp();
     let reviews = 0;
     const rows = new Map<string, Record<string, unknown>>();
@@ -724,7 +743,15 @@ describe('requestSessionStop machine transport', () => {
     const nativeDelete = createNativeSessionDeleteAction({ machineId: 'owning-machine', ingress: { signal: new AbortController().signal },
       // This Session has no managed directory or member process to retire.
       resolveRuntime: async () => { throw new Error('Unexpected Project runtime for an unmanaged Session'); },
-      isSessionActive: async () => active,
+      waitForSessionStop: (id: string) => {
+        reachedDeletionBoundary();
+        return startupRetirement.waitForStop(id);
+      },
+      isSessionActive: async () => {
+        if (stopping && !cleanupFinished) inspectedBeforeCleanup = true;
+        reachedDeletionBoundary();
+        return active;
+      },
       retireRequesterCustody: async () => true,
       nativeOperationRuntime: { readMemberFolderOwner: async () => null,
         prepareNativeOperation: async () => { throw new Error('Unexpected member process for an unmanaged Session'); } },
@@ -757,17 +784,25 @@ describe('requestSessionStop machine transport', () => {
     const deciding = { ...deleteContext(false), surface: 'cli' as const,
       ...(variant === 'stop-require' ? { actionsSettings: requiringStop } : {}) };
     const decision = executor.execute('approval.request.decide', { artifactId: pending.result.artifactId, decision: 'approve' }, deciding);
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      if (stopping) await enteredDeletionBoundary;
+    } finally {
+      finishCleanup();
+      await stopping;
+    }
     await vi.advanceTimersByTimeAsync(0);
     const settled = await decision;
+    expect(inspectedBeforeCleanup).toBe(false);
     expect(settled, JSON.stringify({ settled, issuedMethods, calls }))
       .toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true } } });
     expect(reviews).toBe(1);
     // The native owner observes the active runner before Home deletion, so Stop precedes the sole DELETE.
     expect(http.mock.calls.filter(([request]) => request.method === 'DELETE')).toHaveLength(1);
-    expect(issuedMethods).toEqual(['owning-machine:stop-session']);
+    expect(issuedMethods).toEqual(stopping ? [] : ['owning-machine:stop-session']);
     expect(calls.filter(event => event === 'delete' || event === SOCKET_RPC_EVENTS.CALL))
-      .toEqual([SOCKET_RPC_EVENTS.CALL, 'delete']);
-    expect(readPersistedStop()).toMatchObject({ cause: 'explicit_stop' });
+      .toEqual(stopping ? ['delete'] : [SOCKET_RPC_EVENTS.CALL, 'delete']);
+    if (!stopping) expect(readPersistedStop()).toMatchObject({ cause: 'explicit_stop' });
   });
 
   it.each([

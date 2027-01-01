@@ -282,6 +282,7 @@ export function createDaemonMachineBootstrapRuntime(
     awaitAgentSessionOpen: BootstrapRuntime['awaitAgentSessionOpen'];
     prestartSessionHost?: BootstrapRuntime['prestartSessionHost'];
     isSessionAlreadyRunning: BootstrapRuntime['isSessionAlreadyRunning'];
+    waitForSessionStop?: ApiMachineClientLifecycleDependencies['waitForSessionStop'];
     isSessionRespawnPending?: BootstrapRuntime['isSessionRespawnPending'];
     isSessionAgentKept?: BootstrapRuntime['isSessionAgentKept'];
     readStartingTrackedSessions?: BootstrapRuntime['readStartingTrackedSessions'];
@@ -690,6 +691,7 @@ export function createDaemonMachineBootstrapRuntime(
               : {}),
             agentIsolation: params.agentIsolation,
             ownerRemainder: params.ownerRemainder,
+            ...(params.waitForSessionStop ? { waitForSessionStop: params.waitForSessionStop } : {}),
             ...(machineSkillTarget ? { machineSkillInstalls: {
               target: machineSkillTarget, libraryServerIdentityId: machineSkillTarget.serverIdentityId,
               refresh: async ({ signal, artifactIds }) => {

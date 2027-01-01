@@ -697,6 +697,7 @@ export type ApiMachineClientLifecycleDependencies = Readonly<{
     }>;
     readSpawnFailureLimits?: MachineRpcHandlerDeps['readSpawnFailureLimits'];
     ownerRemainder?: MachineRpcHandlerDeps['ownerRemainder'];
+    waitForSessionStop?: (sessionId: string) => Promise<void>;
     agentIsolation?: MachineRpcHandlerDeps['agentIsolation'];
     readMachineEffectiveCores?: MachineRpcHandlerDeps['readMachineEffectiveCores'];
     requesterSessionRuntime?: MachineRpcHandlerDeps['requesterSessionRuntime'];
@@ -4607,6 +4608,7 @@ export class ApiMachineClient {
         return createNativeSessionDeleteAction({ machineId: this.machine.id, ingress,
             resolveRuntime: context => this.resolveProjectFiniteRuntime(context),
             isSessionActive: registration.isSessionActive,
+            waitForSessionStop: this.lifecycleDependencies.waitForSessionStop,
             stopLinksOfFolder: async directory => this.lifecycleDependencies.workspaceSync?.stopLinksOfFolder?.(directory, ingress),
             retireRequesterCustody: async sessionId => {
                 const { retireRequesterSessionCredentialCustody } = await import('@/daemon/sessionEncryption/requesterSessionCredentials');
