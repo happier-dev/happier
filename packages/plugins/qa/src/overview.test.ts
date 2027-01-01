@@ -45,7 +45,7 @@ function fixture(overrides: {
         const ids = remainingSourceArtifactIds.length > 0 ? [first] : input.sourceArtifactIds;
         return {
             summaries: ids.map(sourceArtifactId => ({
-                sourceArtifactId, lastRun: { ...latest, runId: `run-${sourceArtifactId}` }, recent: [{ ...latest, runId: `run-${sourceArtifactId}` }],
+                sourceArtifactId, lastRun: { ...latest, canEdit: true, runId: `run-${sourceArtifactId}` }, recent: [{ ...latest, runId: `run-${sourceArtifactId}` }],
                 needsYouCount: 2, needsYouRunId: 'run-needs-you',
             })),
             remainingSourceArtifactIds,
@@ -446,7 +446,7 @@ describe('QA overview', () => {
         const definitions = [saved('qa-0', 'suite'), saved('qa-1', 'test')];
         const { read, executeAction } = fixture({ definitionPages: () => ({ definitions: [...definitions, saved('ordinary')] }) });
         expect((await read()).last.library?.value).toMatchObject({
-            definitions: definitions.map(({ definitionId, purpose }) => ({ definitionId, purpose, lastRun: { ...latest, runId: `run-${definitionId}` } })),
+            definitions: definitions.map(({ definitionId, purpose }) => ({ definitionId, purpose, lastRun: { ...latest, canEdit: true, runId: `run-${definitionId}` } })),
             needsYou: definitions.map(({ definitionId }) => ({ definitionId, runId: 'run-needs-you', count: 2 })),
         });
         expect(executeAction.mock.calls.map(([id, input]) => [id, input]).filter(([id]) => id !== 'projects.list')).toEqual([

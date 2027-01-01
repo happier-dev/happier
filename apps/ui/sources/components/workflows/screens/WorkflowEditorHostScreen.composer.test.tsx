@@ -3769,7 +3769,7 @@ describe('editor workflow composer', () => {
                 const recent = runs.map(run => ({ runId: run.id, state: run.state, workflowCustodyState: run.workflowCustodyState,
                     attentionRequired: false, failureUnseen: false, invocationAttentionRequired: false }));
                 return { body: { summaries: [{ sourceArtifactId: definitionId, lastRun: {
-                    ...recent[0], createdAt: latest.createdAt, startedAt: latest.createdAt, finishedAt: null,
+                    ...recent[0], canEdit: true, createdAt: latest.createdAt, startedAt: latest.createdAt, finishedAt: null,
                 }, recent, needsYouCount: 0, needsYouRunId: null }], remainingSourceArtifactIds: [] } };
             }
             if (!('runId' in input)) throw new Error('Expected a Run id');
@@ -4113,7 +4113,7 @@ describe('editor workflow composer', () => {
                 const summary = { runId: run.id, state: run.state, workflowCustodyState: run.workflowCustodyState, attentionRequired: false,
                     failureUnseen: false, invocationAttentionRequired: false };
                 return { body: { summaries: [{ sourceArtifactId: definitionId, lastRun: {
-                    ...summary, createdAt: run.createdAt, startedAt: run.createdAt, finishedAt: run.updatedAt,
+                    ...summary, canEdit: true, createdAt: run.createdAt, startedAt: run.createdAt, finishedAt: run.updatedAt,
                 }, recent: [summary], needsYouCount: 0, needsYouRunId: null }], remainingSourceArtifactIds: [] } };
             }
             if (input.operation === 'get' && 'runId' in input && input.runId === priorRunId) return { body: priorDetail };
@@ -4358,7 +4358,7 @@ describe('editor workflow composer', () => {
             }
             if (operation === 'summaries') return { body: { summaries: recent.length === 0 ? [] : [{
                 sourceArtifactId: definitionId, lastRun: {
-                    ...recent[0], createdAt: '2026-09-08T10:00:00.000Z', startedAt: '2026-09-08T10:00:00.000Z',
+                    ...recent[0], canEdit: true, createdAt: '2026-09-08T10:00:00.000Z', startedAt: '2026-09-08T10:00:00.000Z',
                     finishedAt: '2026-09-08T10:00:02.000Z',
                 }, recent, needsYouCount: 0, needsYouRunId: null,
             }], remainingSourceArtifactIds: [] } };

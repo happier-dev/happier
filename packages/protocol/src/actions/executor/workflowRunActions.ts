@@ -129,6 +129,7 @@ import { formatWorkflowDefinitionRefV1, parseWorkflowDefinitionRefV1, projectWor
 import { deriveAdmittedRepositoryWorkflowLookupKeyV1, prepareRepositoryWorkflowRunLookupV1, projectRepositoryWorkflowLookupSourceV1,
   type RepositoryWorkflowLookupSourceV1 } from '../../workflows/repositoryWorkflowLookupV1.js';
 import { AccountRecipientKeyUnavailableError } from '../../teams/resourceRecipientKeyPreparationV1.js';
+import { hasResourceAccessLevelV1 } from '../../teams/resourceGrantAccessV1.js';
 import { deriveAccountXWingDraft11PublicKey } from '../../crypto/xWingDraft11.js';
 import { projectWorkflowRepositoryDefinitionV1, resolveWorkflowDefinitionRefV1,
   type WorkflowResolvedRepositoryDefinitionV1 } from '../../workflows/workflowDefinitionResolverV1.js';
@@ -443,7 +444,7 @@ function record(value: unknown): Readonly<Record<string, unknown>> {
 }
 
 function projectRunCallerAccess(census: Pick<WorkflowRunRecipientCensusResponseV1, 'access'>, historyOnly = false) {
-  return historyOnly ? { canEdit: false, historyOnly: true as const } : { canEdit: census.access !== 'view' };
+  return historyOnly ? { canEdit: false, historyOnly: true as const } : { canEdit: hasResourceAccessLevelV1(census.access, 'edit') };
 }
 
 /** Retained content can be requested by the signed-in person's own Account app. */

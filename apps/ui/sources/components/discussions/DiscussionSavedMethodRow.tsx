@@ -26,12 +26,11 @@ import { useDiscussionSavedWorkflow, type DiscussionSavedWorkflow } from './useD
  * last ended. A part that couldn't be read says so and is asked for again on its own; the rest stays. Its ⋯ is the one
  * of the Workflows list: turn it off or on, and take the link away.
  */
-export const DiscussionSavedMethodRow = React.memo(function DiscussionSavedMethodRow({ saved, icon, accountLifetime, retryListing, reviewableRunIds }: Readonly<{
+export const DiscussionSavedMethodRow = React.memo(function DiscussionSavedMethodRow({ saved, icon, accountLifetime, retryListing }: Readonly<{
     saved: DiscussionSavedWorkflow;
     icon: React.ReactElement;
     accountLifetime: ServerAccountScopeLifetime;
     retryListing: () => void;
-    reviewableRunIds: ReadonlySet<string>;
 }>) {
     const router = useRouter();
     const method = useDiscussionSavedWorkflow(saved, accountLifetime, retryListing);
@@ -55,7 +54,7 @@ export const DiscussionSavedMethodRow = React.memo(function DiscussionSavedMetho
     const below = method.facts || lastRun || lastGoodRunId || failures.length > 0 ? <View style={styles.below}>
         {method.facts ? <Text testID={`${testID}-facts`} variant="meta" style={styles.quiet}>{method.facts}</Text> : null}
         {lastRun || lastGoodRunId ? <View style={styles.runs}>
-            {lastRun ? <LastRunLink testID={`${testID}-last-run`} run={lastRun} canReview={reviewableRunIds.has(lastRun.runId)} onPress={() => openRun(lastRun.runId)} /> : null}
+            {lastRun ? <LastRunLink testID={`${testID}-last-run`} run={lastRun} onPress={() => openRun(lastRun.runId)} /> : null}
             {lastGoodRunId ? <TextLinkButton testID={`${testID}-last-good`} size="meta" presentation="inline"
                 label={t('session.collaboration.discussion.work.lastGoodResult')} onPress={() => openRun(lastGoodRunId)} /> : null}
         </View> : null}
@@ -72,10 +71,13 @@ export const DiscussionSavedMethodRow = React.memo(function DiscussionSavedMetho
 });
 
 /** "Last run: Completed · 42 min ago", the way into that Run. */
-function LastRunLink({ run, testID, onPress, canReview }: Readonly<{
-    run: NonNullable<WorkflowLibraryRunSummary['lastRun']>; testID: string; onPress: () => void; canReview: boolean;
+function LastRunLink({ run, testID, onPress }: Readonly<{
+    run: NonNullable<WorkflowLibraryRunSummary['lastRun']>; testID: string; onPress: () => void;
 }>) {
-    const words = useWorkflowLastRunWords(run, { inAttentionWindow: canReview ? undefined : false });
+    const words = useWorkflowLastRunWords(run, {
+        inAttentionWindow: run.canEdit ? undefined : false,
+        word: run.canEdit && run.state === 'waiting_for_review' ? t('workflows.review.waitTitle') : undefined,
+    });
     return <TextLinkButton testID={testID} size="meta" presentation="inline" label={joinHappierFacts(t('workflows.page.sections.lastRun'), words)} onPress={onPress} />;
 }
 

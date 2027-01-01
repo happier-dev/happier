@@ -130,7 +130,7 @@ export const DiscussionWorkGroups = React.memo(function DiscussionWorkGroups(pro
                 </React.Fragment>;
             })}
             {methods.rows.map(method => <DiscussionSavedMethodRow key={method.definitionId} saved={method} icon={mark('tree-structure')}
-                accountLifetime={props.accountLifetime} retryListing={methods.retry} reviewableRunIds={reviewableRunIds} />)}
+                accountLifetime={props.accountLifetime} retryListing={methods.retry} />)}
             {work.workflowRuns.map(run => {
                 const title = formatWorkflowRunDisplayName(resolveWorkflowRunDisplayName(managedRuns.metadataByRunId?.[run.id]));
                 const canReview = reviewableRunIds.has(run.id);

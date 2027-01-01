@@ -823,7 +823,7 @@ const WorkflowRunRecentSummaryV1Schema = lazyZodSchema(() => z.strictObject({
 const sourceSummariesResultShape = () => ({
   summaries: z.array(z.strictObject({
     sourceArtifactId: WorkflowDefinitionIdV1Schema,
-    lastRun: z.nullable((<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(WorkflowRunRecentSummaryV1Schema, { createdAt: z.string().check(z.iso.datetime()), startedAt: z.string().check(z.iso.datetime()), finishedAt: z.nullable(z.string().check(z.iso.datetime())) }))),
+    lastRun: z.nullable((<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(WorkflowRunRecentSummaryV1Schema, { canEdit: z.boolean(), createdAt: z.string().check(z.iso.datetime()), startedAt: z.string().check(z.iso.datetime()), finishedAt: z.nullable(z.string().check(z.iso.datetime())) }))),
     recent: z.array(WorkflowRunRecentSummaryV1Schema),
     lastSuccessfulRunId: z.optional(WorkflowRunIdV1Schema),
     needsYouCount: z.number().check(z.int(), z.nonnegative(), z.int()),

@@ -191,16 +191,22 @@ async function readWorkflowSourceTeamAudienceInTx(tx: Tx, artifactId: string, te
 }
 
 export type WorkflowRunAudiencePair = Readonly<{ sourceArtifactId: string; visibleTeamId: string }>;
+export type WorkflowRunVisibilityScope = Readonly<{
+    sourceArtifactId: string;
+    visibleTeamIds: readonly string[];
+    sourceAccess?: ArtifactAccess["level"];
+}>;
 
 /** Collection adapters consume the same source audience and live memberships as exact reads. */
 export async function resolveWorkflowRunVisibilityScopesInTx(tx: Tx, input: Readonly<{
     actorAccountId: string;
     authentication?: SessionAccessAuthentication;
+    includeSourceAccess?: boolean;
 } & ({ sourceArtifactIds?: readonly string[]; candidatePairs?: never; readCandidatePairsInTx?: never }
     | { candidatePairs: readonly WorkflowRunAudiencePair[]; sourceArtifactIds?: never; readCandidatePairsInTx?: never }
     | { readCandidatePairsInTx: (effectiveTeamIds: readonly string[]) => Promise<readonly WorkflowRunAudiencePair[]>;
         sourceArtifactIds?: never; candidatePairs?: never })>):
-    Promise<ReadonlyArray<Readonly<{ sourceArtifactId: string; visibleTeamIds: readonly string[] }>>> {
+    Promise<readonly WorkflowRunVisibilityScope[]> {
     const artifactWhere: Prisma.ArtifactWhereInput = {
         OR: [{ kind: null }, { kind: { in: [...WORKFLOW_ARTIFACT_STORED_KINDS] } }],
     };
@@ -238,11 +244,15 @@ export async function resolveWorkflowRunVisibilityScopesInTx(tx: Tx, input: Read
         }
     }
     if (teamsBySource.size === 0) return [];
-    const accessibleIds = await readAccessibleArtifactIdsInTx(tx, {
+    const accessInput = {
         actorAccountId: input.actorAccountId, artifactIds: [...teamsBySource.keys()], authentication: input.authentication,
-    });
-    return [...teamsBySource].filter(([sourceArtifactId]) => accessibleIds.has(sourceArtifactId))
-        .map(([sourceArtifactId, visibleTeamIds]) => ({ sourceArtifactId, visibleTeamIds: [...visibleTeamIds] }));
+    };
+    const sourceGrants = input.includeSourceAccess ? await resolveArtifactAccessBatchInTx(tx, accessInput) : undefined;
+    const accessible = sourceGrants ?? await readAccessibleArtifactIdsInTx(tx, accessInput);
+    return [...teamsBySource].filter(([sourceArtifactId]) => accessible.has(sourceArtifactId))
+        .map(([sourceArtifactId, visibleTeamIds]) => ({
+            sourceArtifactId, visibleTeamIds: [...visibleTeamIds], sourceAccess: sourceGrants?.get(sourceArtifactId)?.level,
+        }));
 }
 /** Authorize references to already-selected Runs in one audience batch, with no Run rereads. */
 export async function resolveReadableWorkflowRunIdsInTx(tx: Tx, actorAccountId: string,

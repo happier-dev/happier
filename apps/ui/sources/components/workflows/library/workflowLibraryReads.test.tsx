@@ -162,7 +162,7 @@ it.each([
     const timestamp = '2026-09-08T10:00:00.000Z';
     home.answer(serverId, route, { body: { summaries: [{
         sourceArtifactId: definitionId,
-        lastRun: { ...latest, createdAt: timestamp, startedAt: timestamp, finishedAt: latest.state === 'failed' ? timestamp : null },
+        lastRun: { ...latest, canEdit: true, createdAt: timestamp, startedAt: timestamp, finishedAt: latest.state === 'failed' ? timestamp : null },
         recent: newer ? [latest, target] : [latest],
         needsYouCount: hold ? 1 : 0, needsYouRunId: hold ? target.runId : null,
     }], remainingSourceArtifactIds: [] } });
@@ -189,7 +189,7 @@ it('clears an older pinned Workflow failure target when another client marks it 
     const succeeded = Array.from({ length: 7 }, (_, index) =>
         createWorkflowRunRecentSummaryFixture({ runId: `successful-${index}`, state: 'succeeded' }));
     const timestamp = '2026-09-08T10:00:00.000Z';
-    const lastRun = { ...succeeded[0], createdAt: timestamp, startedAt: timestamp, finishedAt: timestamp };
+    const lastRun = { ...succeeded[0], canEdit: true, createdAt: timestamp, startedAt: timestamp, finishedAt: timestamp };
     const answerSummary = (target: typeof failed) => home.answer(serverId, route, { body: { summaries: [{
         sourceArtifactId: definitionId, lastRun, recent: [...succeeded, target], needsYouCount: 0, needsYouRunId: null,
     }], remainingSourceArtifactIds: [] } });

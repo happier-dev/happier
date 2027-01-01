@@ -1338,7 +1338,7 @@ describe('WorkflowEditorHostScreen saved-entry intents', () => {
             const recent = Array.from({ length: WORKFLOW_RUN_STRIP_LENGTH }, (_, index) => index === 0 ? failed
                 : createWorkflowRunRecentSummaryFixture({ runId: `run-failed-${index}`, state: 'failed' }));
             return { body: { summaries: [{ sourceArtifactId: definitionId, recent, lastSuccessfulRunId: 'run-good', needsYouCount: 0, needsYouRunId: null,
-                lastRun: { ...failed, createdAt: '2026-09-08T10:00:00.000Z', startedAt: '2026-09-08T10:00:00.000Z', finishedAt: '2026-09-08T10:05:00.000Z' } }],
+                lastRun: { ...failed, canEdit: true, createdAt: '2026-09-08T10:00:00.000Z', startedAt: '2026-09-08T10:00:00.000Z', finishedAt: '2026-09-08T10:05:00.000Z' } }],
                 remainingSourceArtifactIds: [] } };
         } });
         const work = { tasks: [], status: 'ready', workflowRuns: [], managedRuns: { runs: [] } } as unknown as React.ComponentProps<typeof DiscussionWorkGroups>['work'];

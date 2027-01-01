@@ -979,7 +979,7 @@ describe('WorkflowsColumn', () => {
             access: 'owner', triggers: [], nextRunAt: null });
         const fiveDaysAgo = new Date(Date.now() - 5 * 86_400_000).toISOString();
         const lastRun = (runId: string, state: WorkflowRunStateV1, attentionRequired = false) => ({
-            ...recent({ runId, state, attentionRequired, invocationAttentionRequired: attentionRequired }), createdAt: fiveDaysAgo, startedAt: fiveDaysAgo, finishedAt: null });
+            ...recent({ runId, state, attentionRequired, invocationAttentionRequired: attentionRequired }), canEdit: true, createdAt: fiveDaysAgo, startedAt: fiveDaysAgo, finishedAt: null });
         executeMock.mockImplementation((actionId: string, input: Record<string, unknown>) => {
             if (actionId === 'workflow.definition.list') return Promise.resolve({ ok: true, result: { definitions: [
                 definition('waits', 'Prepare the release'), definition('works', 'Review each file'),

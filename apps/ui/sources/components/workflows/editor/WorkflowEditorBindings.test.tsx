@@ -147,7 +147,7 @@ describe('workflow editor declared bindings', () => {
             requests.push(String(input.operation));
             if (input.operation !== 'summaries') throw new Error('The last run must not acquire Run details');
             return { body: { summaries: [{ sourceArtifactId: definitionId,
-                lastRun: { ...recent[0], createdAt: run.createdAt, startedAt: run.createdAt, finishedAt: null },
+                lastRun: { ...recent[0], canEdit: true, createdAt: run.createdAt, startedAt: run.createdAt, finishedAt: null },
                 recent, needsYouCount: 0, needsYouRunId: null }], remainingSourceArtifactIds: [] } };
         } });
         const draft = buildWorkflowEditorDraftFromDefinition({ draftId: 'recent-rows', name: 'Review changes', definition });
@@ -167,7 +167,7 @@ describe('workflow editor declared bindings', () => {
         home.answer(serverId, '/v3/automations/runs/workflow-storage', { select: () => {
             answered();
             return { body: { summaries: [{ sourceArtifactId: definitionId,
-                lastRun: { ...recent[0], createdAt: run.createdAt, startedAt: run.createdAt, finishedAt: null },
+                lastRun: { ...recent[0], canEdit: true, createdAt: run.createdAt, startedAt: run.createdAt, finishedAt: null },
                 recent, needsYouCount: 0, needsYouRunId: null }], remainingSourceArtifactIds: [] } };
         } });
         const { WorkflowWhenItRunsCard } = await import('./WorkflowWhenItRunsCard');

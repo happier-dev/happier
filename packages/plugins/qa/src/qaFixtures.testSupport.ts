@@ -123,7 +123,7 @@ export function answerQaRead(fixture: QaHostFixture, action: unknown, input: unk
     if (action === 'workflow.run.summaries') return {
         summaries: (sourceArtifactIds ?? []).map(sourceArtifactId => {
             const recent = runsOf(fixture.runs?.[sourceArtifactId]);
-            const lastRun = recent[0] ?? null;
+            const lastRun = recent[0] ? { ...recent[0], canEdit: true } : null;
             const needs = fixture.needsYou?.[sourceArtifactId];
             return { sourceArtifactId, lastRun, recent: recentCount === undefined ? recent : recent.slice(0, recentCount), needsYouCount: needs?.count ?? 0, needsYouRunId: needs?.runId ?? null };
         }),

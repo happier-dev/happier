@@ -82,7 +82,7 @@ import { createWorkflowAccountRunActionOwner } from '@happier-dev/protocol/actio
 import type { ForwardWorkflowRunRevision } from '@/app/api/socket/workflowRunRevisionDispatcher';
 import { sealWorkflowRunRevisionStoredEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { workflowRunRevisionRecordIdV1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
-import { WorkflowRunListResultV1Schema, WorkflowRunSourceSummariesResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { WorkflowRunCombinedSummariesResultV1Schema, WorkflowRunListResultV1Schema, WorkflowRunSourceSummariesResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { projectTriageEntryAutomationSubjectV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import type { CreatePluginInstallationPublisherHeader } from '../../../../cli/src/plugins/installations/publisherProof';
@@ -2081,6 +2081,37 @@ describe("Workflow Run live Team access (real SQLite)", () => {
         for (const filter of [{}, { sourceArtifactId: f.artifact.id }, { runIds: [f.runId] }]) {
             expect((await listWorkflowRuns({ accountId: f.viewer.id, ...filter, pageByteLimit: 1_000_000 })).runs).toEqual([]);
         }
+    });
+
+    it('summarizes the caller’s edit access to the last started Run outside a Discussion', async () => {
+        const { owner, viewer, artifact, team, runId } = await fixture();
+        await db.automationRun.update({ where: { id: runId }, data: { state: 'waiting_for_review', startedAt: new Date() } });
+        const editor = await db.account.create({ data: { encryptionMode: 'plain' } });
+        await db.teamMembership.create({ data: { accountId: editor.id, teamId: team.id, role: 'member' } });
+        await db.artifactGrant.create({ data: { principalKind: 'account', artifactId: artifact.id,
+            accountId: editor.id, accessLevel: 'edit', createdByAccountId: owner.id } });
+        const cases = [[owner, 'owner', true], [viewer, 'view', false], [editor, 'edit', true]] as const;
+
+        await withAuthenticatedTestApp(app => registerWorkflowRunStorageRoutes(app), async app => {
+            const lastRuns = [];
+            for (const [account, access, canEdit] of cases) {
+                const exact = await getWorkflowRun({ accountId: account.id, runId });
+                expect(exact.keyCensus.access).toBe(access);
+                const selection = { sourceArtifactIds: [artifact.id], recent: 1 };
+                for (const request of [selection, { ...selection, automationIds: [] }]) {
+                    const response = await app.inject({ method: 'POST', url: WORKFLOW_RUN_STORAGE_HTTP_PATH,
+                        headers: { 'x-test-user-id': account.id },
+                        payload: { operation: 'summaries', request, pageByteLimit: 64_000 } });
+                    expect(response.statusCode, response.body).toBe(200);
+                    const schema = 'automationIds' in request
+                        ? WorkflowRunCombinedSummariesResultV1Schema : WorkflowRunSourceSummariesResultV1Schema;
+                    lastRuns.push({ run: schema.parse(response.json()).summaries[0]?.lastRun, canEdit });
+                }
+            }
+            for (const { run, canEdit } of lastRuns) {
+                expect(run).toMatchObject({ runId, state: 'waiting_for_review', canEdit });
+            }
+        });
     });
 
     it("summarizes the last visible successful Run beyond the recent failures", async () => {

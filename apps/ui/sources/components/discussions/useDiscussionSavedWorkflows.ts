@@ -21,7 +21,7 @@ import { readArtifactTeamIds } from '@/components/artifacts/owner/groupArtifacts
 import { presentScheduleHold, readTriggerScheduleHold } from '@/components/workflows/triggers/scheduleHoldPresentation';
 import { useAccountWorkflowEditor } from '@/components/workflows/triggers/useAccountWorkflowEditor';
 import { useWorkflowTriggerSets } from '@/components/workflows/triggers/useWorkflowTriggerSets';
-import { useTeamsDirectory } from '@/hooks/teams/useTeamsDirectory';
+import { useTeamBinding } from '@/hooks/teams/useTeamBinding';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { readAuthoredWorkflowSteps } from '@/sync/domains/workflows/workflowAuthoredSteps';
@@ -132,8 +132,9 @@ export function useDiscussionSavedWorkflow({ definitionId, definition }: Discuss
     const toSession = set?.destinations?.usesOriginSession === true || (set?.destinations?.targetSessionIds?.length ?? 0) > 0;
     const shared = resolveWorkflowRunVisibleTeamV1([...new Set(readArtifactTeamIds(definition))]);
     const visibleTeamId = set ? set.context?.visibleTeamId : triggers.status === 'ready' && shared.ok ? shared.visibleTeamId : undefined;
-    const teams = useTeamsDirectory({ serverIds: React.useMemo(() => [serverId], [serverId]), enabled: typeof visibleTeamId === 'string', requireComplete: true });
-    const team = visibleTeamId ? teams.rows.find(row => row.team.id === visibleTeamId)?.team.name : undefined;
+    const binding = useTeamBinding(serverId, visibleTeamId ?? '');
+    const teamProjection = binding.kind === 'bound' ? binding : binding.kind === 'resolving' ? binding.retained : undefined;
+    const team = teamProjection?.scope.accountId === scope.accountId ? teamProjection.snapshot?.data?.name : undefined;
     const audience = visibleTeamId === null ? toSession ? null : t('repeatResult.onlyYou')
         : team ? t('workflows.start.visibility.visibleTo', { team }) : null;
 

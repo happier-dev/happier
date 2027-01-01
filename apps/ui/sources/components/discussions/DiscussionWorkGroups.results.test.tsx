@@ -4,10 +4,11 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { DiscussionOpenedMessageV1 } from '@happier-dev/protocol/discussions/actions';
 import { buildReturnedTaskEditionPart, DiscussionProducerV1Schema, DiscussionTextMessageContentV1Schema } from '@happier-dev/protocol/discussions/content';
+import { TEAM_DIRECTORY_PAGE_LIMIT_DEFAULT_V1, teamDirectoryQueryKeyV1, type TeamsListInputV1 } from '@happier-dev/protocol/teams';
 import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
 import { WorkflowDefinitionListResultV1Schema, WorkflowRunSourceSummariesResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 
-import { renderScreen } from '@/dev/testkit';
+import { createDeferred, renderScreen } from '@/dev/testkit';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createWorkflowRunRecentSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
@@ -17,6 +18,9 @@ import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { captureActiveServerAccountScopeLifetime, retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { getStorage } from '@/sync/domains/state/storage';
+import { createTeamAddress } from '@/sync/domains/teams/teamAddress';
+import { loadMoreTeamsDirectory, observeTeamsDirectory, refreshTeam, refreshTeamsDirectory } from '@/sync/engine/teams/teamsDirectoryEngine';
+import { getTeamsDirectorySnapshot } from '@/sync/store/teams/teamsSnapshots';
 import { sync } from '@/sync/sync';
 
 import { DiscussionSavedMethodRow } from './DiscussionSavedMethodRow';
@@ -123,13 +127,20 @@ it.each([{ accountId: 'alice', access: 'admin' }, { accountId: 'bob', access: 'v
             metadata: { title }, owner: { kind: 'team', teamId: 'arrivals' }, access, sharedTeamIds: [],
             contentStatus: 'available', stepCount: 1, triggers: [], nextRunAt: null,
         }] });
-        const recent = createWorkflowRunRecentSummaryFixture({ state: 'succeeded', workflowCustodyState: 'settled' });
+        const recent = createWorkflowRunRecentSummaryFixture({
+            state: 'waiting_for_review', workflowCustodyState: 'settled', invocationAttentionRequired: true, attentionRequired: true,
+        });
         const at = '2026-12-31T12:00:00.000Z';
         const summaries = WorkflowRunSourceSummariesResultV1Schema.parse({
-            summaries: [{ sourceArtifactId: definitionId, lastRun: { ...recent, createdAt: at, startedAt: at, finishedAt: at },
-                lastSuccessfulRunId: recent.runId, recent: [recent], needsYouCount: 0, needsYouRunId: null }],
+            summaries: [{ sourceArtifactId: definitionId, lastRun: { ...recent, canEdit: access === 'admin', createdAt: at, startedAt: at, finishedAt: null },
+                recent: [recent], needsYouCount: 1, needsYouRunId: recent.runId }],
             remainingSourceArtifactIds: [],
         });
+        const otherTeams = Array.from({ length: TEAM_DIRECTORY_PAGE_LIMIT_DEFAULT_V1 }, (_, index) =>
+            teamSummaryFixture({ id: `other-${index}` }));
+        const team = teamSummaryFixture({ id: 'arrivals' });
+        let allowTeamRead = true;
+        let directoryRefresh: ReturnType<typeof createDeferred<Response>> | undefined;
         let readTriggers = false;
         const served = await serveActionHomes({
             homes: [{ key: 'home', serverUrl: `https://method-audience-${access}.test`, accountId, currentAccount: true }],
@@ -139,7 +150,14 @@ it.each([{ accountId: 'alice', access: 'admin' }, { accountId: 'bob', access: 'v
                         features: { automations: { enabled: true }, workflows: { enabled: true }, teams: { enabled: true } },
                     }));
                 }
-                if (request.path === '/v1/teams/list') return Response.json({ items: [teamSummaryFixture({ id: 'arrivals' })], nextCursor: null });
+                if (request.path === '/v1/teams/list') {
+                    const cursor = (request.body as { cursor?: string } | undefined)?.cursor;
+                    if (!cursor && directoryRefresh) return directoryRefresh.promise;
+                    return Response.json(cursor ? { items: [team], nextCursor: null }
+                        : { items: otherTeams, nextCursor: 'next-page' });
+                }
+                if (request.path === '/v1/teams/get') return allowTeamRead ? Response.json(team)
+                    : Response.json({ error: 'team_not_found' }, { status: 404 });
                 if (request.path === '/v3/automations/query' && (request.body as { workflowDefinitionId?: string } | undefined)?.workflowDefinitionId === definitionId) {
                     readTriggers = true;
                     return Response.json({ automations: [], nextCursor: null });
@@ -154,16 +172,54 @@ it.each([{ accountId: 'alice', access: 'admin' }, { accountId: 'bob', access: 'v
         expect(await sync.awaitBootstrapForegroundAcquisition()).toBe(true);
         const accountLifetime = captureActiveServerAccountScopeLifetime()!;
         const screen = await renderScreen(<DiscussionSavedMethodRow saved={{ definitionId, definition: definitions[0]!, title }}
-            accountLifetime={accountLifetime} icon={<></>} retryListing={() => {}} reviewableRunIds={new Set()} />);
+            accountLifetime={accountLifetime} icon={<></>} retryListing={() => {}} />);
         const row = `discussion-details-method-${definitionId}`;
         await waitForHomeGovernance(() => {
             expect(readTriggers, JSON.stringify(served.httpRequests.filter(request => request.path.startsWith('/v3/automations'))
                 .map(request => ({ path: request.path, query: request.url.search, body: request.body })))).toBe(true);
-            expect(screen.findHostByTestId(`${row}-last-run`)).not.toBeNull();
+            const lastRun = screen.findHostByTestId(`${row}-last-run`);
+            expect(lastRun).not.toBeNull();
+            expect(lastRun?.props.accessibilityLabel).toContain(access === 'admin'
+                ? 'workflows.review.waitTitle' : 'workStatus.words.waiting');
             expect(screen.getTextContent()).toContain('workflows.start.visibility.visibleTo');
         });
+        expect(served.httpRequests.filter(request => request.path === '/v1/teams/list')).toHaveLength(0);
+        expect(served.httpRequests.filter(request => request.path === '/v1/teams/get').map(request => request.body))
+            .toEqual([{ v: 1, teamId: team.id }]);
         expect(screen.findHostByTestId(`${row}-triggers-unavailable`)).toBeNull();
         expect(screen.getTextContent()).not.toContain('repeatResult.onlyYou');
+
+        if (access === 'admin') {
+            const scope = accountLifetime.scope;
+            const input: TeamsListInputV1 = { v: 1, scope: 'member', archived: 'active', limit: TEAM_DIRECTORY_PAGE_LIMIT_DEFAULT_V1 };
+            const key = teamDirectoryQueryKeyV1(input);
+            const releaseDirectory = observeTeamsDirectory(scope, input);
+            try {
+                await waitForHomeGovernance(() => expect(getTeamsDirectorySnapshot(scope, key)?.nextCursor).toBe('next-page'));
+                await loadMoreTeamsDirectory(scope, input);
+                const loadedIds = () => getTeamsDirectorySnapshot(scope, key)?.data?.map(item => item.id);
+                const expectedIds = [...otherTeams, team].map(item => item.id);
+                expect(loadedIds()).toEqual(expectedIds);
+                const pending = createDeferred<Response>();
+                directoryRefresh = pending;
+                const refreshing = refreshTeamsDirectory(scope, input);
+                try {
+                    await waitForHomeGovernance(() => expect(getTeamsDirectorySnapshot(scope, key)?.status).toBe('refreshing'));
+                    expect(loadedIds()).toEqual(expectedIds);
+                } finally {
+                    pending.resolve(Response.json({ items: otherTeams, nextCursor: 'next-page' }));
+                    await refreshing;
+                    directoryRefresh = undefined;
+                }
+                expect(loadedIds()).toEqual(expectedIds);
+            } finally {
+                releaseDirectory();
+            }
+        } else {
+            allowTeamRead = false;
+            await act(async () => { await refreshTeam(accountLifetime.scope, createTeamAddress(accountLifetime.scope.serverId, team.id)!); });
+            expect(screen.getTextContent()).not.toContain('workflows.start.visibility.visibleTo');
+        }
         await screen.unmount();
     },
 );

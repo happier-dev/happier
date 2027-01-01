@@ -139,8 +139,9 @@ import {
     WorkflowRunAccessError, resolveWorkflowRunAccessInTx, readWorkflowRunKeyProjectionInTx, readWorkflowRunWithKeyProjectionInTx,
     readWorkflowRunControlAccessInTx, workflowRunAccessFactsSelect, workflowRunKeyFactsSelect,
     createWorkflowRunKeyProjectionReader,
-    resolveWorkflowRunVisibilityScopesInTx, type WorkflowRunAccess, type WorkflowRunAudiencePair,
+    resolveWorkflowRunVisibilityScopesInTx, type WorkflowRunAccess, type WorkflowRunAudiencePair, type WorkflowRunVisibilityScope,
 } from "./workflowRunAccess";
+import { hasResourceAccessLevelV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 import type { WorkflowRunRecipientCensusResponseV1 } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
 import type { WorkflowDiscussionRoundProgressV1 } from '@happier-dev/protocol/workflows';
 import type { DiscussionRoundOutcomeV1 } from '@happier-dev/protocol/discussions/models';
@@ -2427,7 +2428,8 @@ export async function listMachineControlWorkflowRuns(params: PageOptions & Reado
 
 /** Discover frozen Run audiences and resolve them with the requested current trigger audience. */
 async function readWorkflowRunCandidateVisibilityInTx(tx: Tx, accountId: string, filters: readonly Prisma.AutomationRunWhereInput[],
-    triggerAudience?: WorkflowRunAudiencePair, authentication?: SessionAccessAuthentication, exactRunSelection = false) {
+    triggerAudience?: WorkflowRunAudiencePair, authentication?: SessionAccessAuthentication, exactRunSelection = false,
+    includeSourceAccess = false) {
     const pairs = new Map<string, WorkflowRunAudiencePair>();
     if (triggerAudience) {
         pairs.set(artifactTeamAudiencePairKey(triggerAudience.sourceArtifactId, triggerAudience.visibleTeamId), triggerAudience);
@@ -2454,11 +2456,11 @@ async function readWorkflowRunCandidateVisibilityInTx(tx: Tx, accountId: string,
     if (exactRunSelection || dialect !== "sqlite") {
         await readPairs();
         return withWorkflowRunAccess(() => resolveWorkflowRunVisibilityScopesInTx(tx, {
-            actorAccountId: accountId, candidatePairs: [...pairs.values()], authentication,
+            actorAccountId: accountId, candidatePairs: [...pairs.values()], authentication, includeSourceAccess,
         }));
     }
     return withWorkflowRunAccess(() => resolveWorkflowRunVisibilityScopesInTx(tx, {
-        actorAccountId: accountId, authentication,
+        actorAccountId: accountId, authentication, includeSourceAccess,
         readCandidatePairsInTx: async teamIds => {
             const teams = sqlTextSetSubquery(dialect, teamIds, "utf8mb4_bin");
             // Prisma cannot correlate a frozen Run audience with these source relationships.
@@ -3103,7 +3105,7 @@ type RepositorySummaryReadParams = Readonly<WorkflowRunRepositorySummariesReques
 type SummaryReadParams = SourceSummaryReadParams | AutomationSummaryReadParams | CombinedSummaryReadParams | RepositorySummaryReadParams;
 type VisibilityPredicateSql = ReturnType<typeof workflowSummaryVisibilitySql>;
 type SourceSummaryRow = {
-    sourceArtifactId: string; runId: string; state: WorkflowRunState;
+    sourceArtifactId: string; accountId: string; runId: string; state: WorkflowRunState;
     workflowCustodyState: WorkflowCustodyState;
     attentionRequired: bigint | number; failureUnseen: bigint | number; invocationAttentionRequired: bigint | number;
     createdAt: Date | bigint | number; startedAt: Date | bigint | number | null; finishedAt: Date | bigint | number | null;
@@ -3165,7 +3167,7 @@ async function querySourceSummaryRowsInTx(tx: Tx, params: Readonly<{
     return await tx.$queryRaw<SourceSummaryRow[]>(prismaRuntime.sql`
         WITH facts AS (
             SELECT r.${id("sourceArtifactId")} AS ${id("sourceArtifactId")}, r.${id("id")} AS ${id("runId")},
-                r.${id("state")} AS ${id("state")}, r.${id("createdAt")} AS ${id("createdAt")},
+                r.${id("accountId")} AS ${id("accountId")}, r.${id("state")} AS ${id("state")}, r.${id("createdAt")} AS ${id("createdAt")},
                 r.${id("startedAt")} AS ${id("startedAt")}, r.${id("finishedAt")} AS ${id("finishedAt")},
                 r.${id("workflowCustodyState")} AS ${id("workflowCustodyState")},
                 CASE WHEN ${failureUnseen} THEN 1 ELSE 0 END AS ${id("failureUnseen")},
@@ -3194,7 +3196,9 @@ async function querySourceSummaryRowsInTx(tx: Tx, params: Readonly<{
             ORDER BY ${id("sourceArtifactId")}, ordinal`);
 }
 
-function buildSourceSummarizer(rows: readonly SourceSummaryRow[], recentLimit: number) {
+function buildSourceSummarizer(rows: readonly SourceSummaryRow[], recentLimit: number,
+    accountId: string, scopes: readonly WorkflowRunVisibilityScope[]) {
+    const accessBySource = new Map(scopes.map(scope => [scope.sourceArtifactId, scope.sourceAccess]));
     const bySource = new Map<string, SourceSummaryRow[]>();
     for (const row of rows) {
         const group = bySource.get(row.sourceArtifactId) ?? [];
@@ -3214,6 +3218,7 @@ function buildSourceSummarizer(rows: readonly SourceSummaryRow[], recentLimit: n
         return {
             sourceArtifactId,
             lastRun: lastStarted && lastStarted.startedAt !== null ? { ...projectRecent(lastStarted),
+                canEdit: hasResourceAccessLevelV1(lastStarted.accountId === accountId ? 'owner' : accessBySource.get(sourceArtifactId) ?? null, 'edit'),
                 createdAt: timestamp(lastStarted.createdAt), startedAt: timestamp(lastStarted.startedAt),
                 finishedAt: lastStarted.finishedAt === null ? null : timestamp(lastStarted.finishedAt) } : null,
             recent: recent.filter(row => Number(row.ordinal) <= recentLimit).map(projectRecent),
@@ -3240,7 +3245,8 @@ async function readWorkflowAutomationSummaryVisibilityInTx(tx: Tx, accountId: st
         if (sources.length) alternatives.push({ sourceArtifactId: { in: sources }, workflowCustodyState: { not: null } });
         return { OR: alternatives };
     });
-    return workflowSummaryVisibilitySql(accountId, await readWorkflowRunCandidateVisibilityInTx(tx, accountId, filters, undefined, authentication));
+    const scopes = await readWorkflowRunCandidateVisibilityInTx(tx, accountId, filters, undefined, authentication, false, sourceArtifactIds.length > 0);
+    return { scopes, visibility: workflowSummaryVisibilitySql(accountId, scopes) };
 }
 
 async function queryLatestTriggerableRowsInTx(tx: Tx, params: Readonly<{
@@ -3356,18 +3362,20 @@ export async function summarizeWorkflowRuns(params: SummaryReadParams | Workflow
         || !Number.isSafeInteger(params.pageByteLimit) || params.pageByteLimit <= 0
         || new Set(params.sourceArtifactIds).size !== params.sourceArtifactIds.length) throw new WorkflowRunServiceError("invalid_input");
     if (params.sourceArtifactIds.length === 0) return { summaries: [], remainingSourceArtifactIds: [] };
-    const rows = await inReadSnapshot(async (tx) => {
+    const { rows, scopes } = await inReadSnapshot(async (tx) => {
         // The SQL adapter consumes the canonical source visibility decision;
         // it does not load content or issue per-card queries.
         const scopes = await withWorkflowRunAccess(() => resolveWorkflowRunVisibilityScopesInTx(tx, {
             actorAccountId: params.accountId, sourceArtifactIds: params.sourceArtifactIds, authentication: params.authentication,
+            includeSourceAccess: true,
         }));
         const visibility = workflowSummaryVisibilitySql(params.accountId, scopes);
-        return await querySourceSummaryRowsInTx(tx, {
+        const rows = await querySourceSummaryRowsInTx(tx, {
             accountId: params.accountId, sourceArtifactIds: params.sourceArtifactIds, recent: params.recent, visibility,
         });
+        return { rows, scopes };
     }, { transactionClass: "workflow-summarize-runs" });
-    const summarize = buildSourceSummarizer(rows, params.recent);
+    const summarize = buildSourceSummarizer(rows, params.recent, params.accountId, scopes);
     return workflowSummaryPage({ ids: params.sourceArtifactIds, pageByteLimit: params.pageByteLimit,
         summarize, page: (summaries, remainingSourceArtifactIds) => ({ summaries, remainingSourceArtifactIds }),
     });
@@ -3382,7 +3390,7 @@ export async function readAutomationLastRunAtById(
     const result = new Map<string, number | null>();
     if (uniqueIds.length === 0) return result;
     const rows = await inReadSnapshot(async (tx) => {
-        const visibility = await readWorkflowAutomationSummaryVisibilityInTx(tx, accountId, uniqueIds);
+        const { visibility } = await readWorkflowAutomationSummaryVisibilityInTx(tx, accountId, uniqueIds);
         return await queryLatestTriggerableRowsInTx(tx, {
             accountId,
             groupingColumn: "automationId",
@@ -3408,7 +3416,7 @@ async function summarizeCombinedWorkflowRuns(params: CombinedSummaryReadParams):
     const actualAutomationIds = [...new Set(params.automationIds)];
     return await captureReadSnapshot({
         capture: async tx => {
-            const visibility = await readWorkflowAutomationSummaryVisibilityInTx(tx, accountId, actualAutomationIds, params.sourceArtifactIds, authentication);
+            const { scopes, visibility } = await readWorkflowAutomationSummaryVisibilityInTx(tx, accountId, actualAutomationIds, params.sourceArtifactIds, authentication);
             const sourceRows = params.sourceArtifactIds.length === 0
                 ? []
                 : await querySourceSummaryRowsInTx(tx, {
@@ -3419,10 +3427,10 @@ async function summarizeCombinedWorkflowRuns(params: CombinedSummaryReadParams):
                 : await queryLatestTriggerableRowsInTx(tx, {
                     accountId, groupingColumn: "automationId", actualIds: actualAutomationIds, visibility,
                 });
-            return { sourceRows, automationRows };
+            return { sourceRows, automationRows, scopes };
         },
         materialize: async captured => await timeWebLatencyPhase("workflow.summaries.materialize", () => {
-            const summarizeSource = buildSourceSummarizer(captured.sourceRows, params.recent);
+            const summarizeSource = buildSourceSummarizer(captured.sourceRows, params.recent, accountId, captured.scopes);
             const lastAutomationRun = buildTriggerableLastRunProjector(captured.automationRows, id => [id]);
             const emptyEnvelopeBytes = measureExternalActionResultResponseEnvelopeUtf8BytesV1({
                 summaries: [],
@@ -3507,7 +3515,7 @@ async function summarizeLatestTriggerableRuns(params: AutomationSummaryReadParam
                 ? workflowSummaryVisibilitySql(accountId, await withWorkflowRunAccess(() => resolveWorkflowRunVisibilityScopesInTx(tx, {
                     actorAccountId: accountId, sourceArtifactIds: params.sourceArtifactIds, authentication: params.authentication,
                 })))
-                : await readWorkflowAutomationSummaryVisibilityInTx(tx, accountId, actualIds, undefined, params.authentication);
+                : (await readWorkflowAutomationSummaryVisibilityInTx(tx, accountId, actualIds, undefined, params.authentication)).visibility;
             const rows = await queryLatestTriggerableRowsInTx(tx, { accountId, groupingColumn, actualIds, visibility });
             return { rows };
         },

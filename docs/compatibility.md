@@ -13649,8 +13649,10 @@ Run by creation time. `lastSuccessfulRunId` identifies the
 newest caller-visible successful Run by creation time and id across that
 source's history, even outside the recent strip. Home omits the field when the
 viewer has no visible success. Each recent or last-started Run carries its own
-`failureUnseen` fact. The definition API's `lastRunAt` consumes this same
-summary. Admission and settlement do not write a separate Automation timestamp.
+`failureUnseen` fact. In development 0.3, the saved source's `lastRun` in
+source-only and combined summaries also carries `canEdit`, the caller's edit
+access to that Run. Strict readers require the matching Home response shape.
+The definition API's `lastRunAt` consumes this same summary. Admission and settlement do not write a separate Automation timestamp.
 Inline sources and different Automations sharing a
 saved source retain distinct Automation identity. Requested ids filter access;
 they do not grant it. The Automation result contains public state, custody,
