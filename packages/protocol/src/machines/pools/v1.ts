@@ -547,11 +547,11 @@ export const MachinePoolWorkflowPlacementInputV1Schema = lazyZodSchema(() => z.d
 ]));
 export type MachinePoolWorkflowPlacementInputV1 = z.infer<typeof MachinePoolWorkflowPlacementInputV1Schema>;
 
-export const MachinePoolWorkflowPlacementResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+export const MachinePoolWorkflowPlacementResultV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.discriminatedUnion('kind', [
     z.strictObject({ kind: z.literal('selected'), results: z.array(MachinePoolResolveResultV1Schema).check(z.minLength(1)) }),
     z.strictObject({ kind: z.literal('changed') }),
     z.strictObject({ kind: z.literal('server_shutdown') }),
-]));
+])));
 
 export const MachinePoolResolveInputV1Schema = MachinePoolResolveActionInputV1Schema;
 export type MachinePoolResolveInputV1 = z.infer<typeof MachinePoolResolveInputV1Schema>;

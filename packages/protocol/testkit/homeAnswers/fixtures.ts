@@ -2,6 +2,8 @@ import { Buffer } from 'node:buffer';
 
 import { DEFAULT_PUBLIC_PROFILE_POLICY_V1 } from '../../src/account/publicProfile.js';
 import { projectPublicProfile } from '../../src/account/projectPublicProfile.js';
+import { SESSION_STATUS_GET_ACTION_ID_V1 } from '../../src/actions/actionIds.js';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '../../src/actions/externalActionExecutionAuthorization.js';
 import { PASSWORD_ENVELOPE_WRITER_PROFILE_V1 } from '../../src/auth/accountPasswordCredential.js';
 import { RECOVERY_HISTORY_KEY_BYTES, RECOVERY_HISTORY_ROOTS_OFFSET } from '../../src/auth/recoveryHistoryFormatV1.js';
 import { ACCOUNT_SCOPED_SECRETBOX_NONCE_BYTES, ACCOUNT_SCOPED_SECRETBOX_OVERHEAD_BYTES } from '../../src/crypto/accountScopedCipherEnvelope.js';
@@ -136,6 +138,13 @@ const previewAccess = {
     },
 };
 
+const sessionStatusRequest = {
+    v: 1,
+    requestId: 'session-status-1',
+    target: { kind: 'session', sessionId: 'session-1' },
+    input: { sessionId: 'session-1' },
+} as const;
+
 // The overlapping members below have precisely the same wire result as an earlier member.
 export const overlappingMembers: Readonly<Record<string, Readonly<Record<number, string>>>> = {
     DeploymentEnvironmentCreateResultV1Schema: {
@@ -154,6 +163,22 @@ export const overlappingMembers: Readonly<Record<string, Readonly<Record<number,
 
 // Add input examples here only for refinements or codecs the generator cannot satisfy.
 export const examples: Readonly<Record<string, readonly unknown[]>> = {
+    ExternalActionExecutionAuthorizationV1Schema: [{
+        v: 1,
+        token: 'fixture-token',
+        binding: {
+            serverIdentityId: installation.homeId,
+            accountId: installation.accountId,
+            custodianAccountId: installation.accountId,
+            authentication: { kind: 'account', tokenEpoch: 0 },
+            machineId: installation.machineId,
+            installationId: installation.installationId,
+            actionId: SESSION_STATUS_GET_ACTION_ID_V1,
+            requestId: sessionStatusRequest.requestId,
+            requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(sessionStatusRequest),
+            target: sessionStatusRequest.target,
+        },
+    }],
     AccountRecoveryHistoryReadResponseV1Schema: [{
         historyCapsule: bytes(RECOVERY_HISTORY_ROOTS_OFFSET + RECOVERY_HISTORY_KEY_BYTES
             + ACCOUNT_SCOPED_SECRETBOX_NONCE_BYTES + ACCOUNT_SCOPED_SECRETBOX_OVERHEAD_BYTES),
