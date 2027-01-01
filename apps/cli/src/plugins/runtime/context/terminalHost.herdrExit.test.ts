@@ -4,15 +4,21 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { createHerdrTerminalHostAdapter } from '@/integrations/herdr/adapter';
 import { withHerdrApi } from '@/integrations/herdr/herdrApi.testkit';
 import { terminateProcessTree } from '@/processes/terminate/terminateProcessTree';
 import { waitForCondition } from '@/testkit/async/waitFor';
 import { isPidAlive } from '@/testkit/process/spawn';
+import { createBundledTerminalLauncher } from '@/testkit/process/terminalLauncher';
 
 import { createPluginTerminalHostService } from './terminalHost';
+
+// The real launcher runs as its own Node process, and a source checkout may have no built packages for it.
+let bundledLauncher: Awaited<ReturnType<typeof createBundledTerminalLauncher>> | undefined;
+beforeAll(async () => { bundledLauncher = await createBundledTerminalLauncher(); });
+afterAll(async () => { await bundledLauncher?.dispose(); });
 
 describe('independent Herdr host exit observation', () => {
     it('reports qualified native exit while the pane and its shell remain alive, without another input', async () => {
@@ -32,7 +38,8 @@ describe('independent Herdr host exit observation', () => {
                 // launch command runs the real launch-spec runner and native child.
                 api.beforeResponse.set('layout.apply', () => {
                     const root = api.requests.at(-1)?.params.root as { command: string[] };
-                    launcher = spawn(root.command[0]!, root.command.slice(1), { stdio: 'ignore' });
+                    expect(root.command[1]).toMatch(/terminal_launch_spec_runner\.cjs$/);
+                    launcher = spawn(root.command[0]!, [bundledLauncher!.path, ...root.command.slice(2)], { stdio: 'ignore' });
                 });
                 let foregroundArgv = nativeArgv;
                 let ambiguous = true;
