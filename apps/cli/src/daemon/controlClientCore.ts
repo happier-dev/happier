@@ -124,6 +124,7 @@ export type DaemonRunningInspection =
     status: 'running';
     state: NonNullable<Awaited<ReturnType<typeof readDaemonStateFn>>>;
     machineControlReady?: boolean;
+    controlVerified?: true;
   };
 
 async function inspectDaemonLockStartupProgress(): Promise<{ status: 'starting'; pid: number } | null> {
@@ -155,7 +156,10 @@ export async function inspectDaemonRunningStateAndCleanupStaleState(): Promise<D
         if (presence.status === 'running') {
           return state.httpPort === 0
             ? { status: 'starting', state, processPresent: true }
-            : { status: 'running', state, machineControlReady: presence.machineControlReady };
+            : {
+              status: 'running', state, machineControlReady: presence.machineControlReady,
+              ...(presence.controlVerified ? { controlVerified: true } : {}),
+            };
         }
         if (presence.status === 'unverified') return { status: 'starting', state };
       }
@@ -184,7 +188,10 @@ export async function inspectDaemonRunningStateAndCleanupStaleState(): Promise<D
   if (presence.status === 'running') {
     return state.httpPort === 0
       ? { status: 'starting', state, processPresent: true }
-      : { status: 'running', state, machineControlReady: presence.machineControlReady };
+      : {
+          status: 'running', state, machineControlReady: presence.machineControlReady,
+          ...(presence.controlVerified ? { controlVerified: true } : {}),
+        };
   }
   if (presence.status === 'unverified') return { status: 'starting', state };
   // A different successor may own the lock before publishing. The stale PID's

@@ -25,6 +25,8 @@ export type CurrentDaemonOwner = Readonly<{
   status: Extract<DaemonRunningInspection['status'], 'starting' | 'running'>;
   source: 'state' | 'process';
   state: DaemonLocallyPersistedState;
+  controlVerified?: true;
+  processPresent?: true;
   currentCliVersion: string;
   currentPublicReleaseChannel: PublicReleaseRingLabel;
   versionMatches: boolean;
@@ -127,6 +129,8 @@ export async function evaluateCurrentDaemonOwner(
     status: inspection.status,
     source: 'state',
     state,
+    ...(inspection.status === 'running' && inspection.controlVerified ? { controlVerified: true } : {}),
+    ...(inspection.status === 'starting' && inspection.processPresent ? { processPresent: true } : {}),
     currentCliVersion,
     currentPublicReleaseChannel,
     versionMatches,

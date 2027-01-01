@@ -1,9 +1,12 @@
+import { once } from 'node:events';
+import { createServer } from 'node:http';
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 
 import { withConfiguredDaemonTestHome, writeDaemonSettingsFixture } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
+import { DAEMON_CONTROL_TOKEN_HEADER } from '@/daemon/controlTokenHeader';
 import { spawnDaemonLifecycleOwner } from '@/testkit/process/daemonLifecycleOwner';
 import { captureStdoutJsonOutput } from '@/testkit/logger/captureOutput';
 import type { DaemonLocallyPersistedState } from '@/persistence';
@@ -60,6 +63,24 @@ it.each([
         vi.resetModules();
         const daemonOwner = spawnDaemonLifecycleOwner();
         try {
+            // The pinned service only needs the daemon's authenticated ping boundary.
+            const controlToken = 'fixture-control';
+            const controlServer = createServer((request, response) => {
+                request.resume();
+                if (request.method !== 'POST' || request.url !== '/ping') {
+                    response.writeHead(404).end();
+                } else if (request.headers[DAEMON_CONTROL_TOKEN_HEADER] !== controlToken) {
+                    response.writeHead(401).end();
+                } else {
+                    response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ status: 'ok' }));
+                }
+            });
+            controlServer.listen(0, '127.0.0.1');
+            await once(controlServer, 'listening');
+            onTestFinished(() => new Promise<void>(resolve => controlServer.close(() => resolve())));
+            const address = controlServer.address();
+            if (!address || typeof address === 'string') throw new Error('Missing daemon control fixture address');
+            const controlPort = address.port;
             // Keep the OS user home disposable without adding service-specific home overrides
             // absent from the reported command environment.
             vi.doMock('node:os', async (importOriginal) => {
@@ -92,7 +113,8 @@ it.each([
                         mkdirSync(dirname(statePath), { recursive: true });
                         writeFileSync(statePath, JSON.stringify({
                             pid: daemonOwner.pid,
-                            httpPort: 43124,
+                            httpPort: controlPort,
+                            controlToken,
                             startedAt: Date.now(),
                             startedWithCliVersion: currentVersion,
                             startedWithPublicReleaseChannel: releaseChannel,
@@ -102,7 +124,8 @@ it.each([
                     }
                     return {
                         status: command === 'launchctl' && args[0] === 'print' && !serviceStarted ? 1 : 0,
-                        stdout: Buffer.from(''),
+                        stdout: Buffer.from(command === 'launchctl' && args[0] === 'print' && serviceStarted
+                            ? 'state = running\nruns = 1\n' : ''),
                         stderr: Buffer.from(''),
                     };
                 }),
@@ -116,10 +139,11 @@ it.each([
             currentVersion = configuration.currentCliVersion;
             const instanceArgs = ['--instance', 'full-live-qa-b', ...ringArgs, '--json'];
             const runService = async (action: string, args: string[] = []) => {
-                const output = captureStdoutJsonOutput<{ ok: boolean }>();
+                const output = captureStdoutJsonOutput<{ ok: boolean; error?: string; reason?: string; serviceStep?: string }>();
                 try {
                     await runDaemonServiceCliCommand({ argv: [action, ...instanceArgs, ...args] });
-                    expect(output.json()).toMatchObject({ ok: true });
+                    const result = output.json();
+                    expect(result.ok, [action, ...args, result.error, result.reason, result.serviceStep].filter(Boolean).join(' ')).toBe(true);
                 } finally {
                     output.restore();
                 }

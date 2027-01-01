@@ -1,12 +1,13 @@
-import { chmodSync, mkdirSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { delimiter, dirname, join } from 'node:path';
 
 import { afterEach, expect, it, vi } from 'vitest';
 
-import { spawnSleepyDetachedProcess, withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
+import { spawnSleepyDetachedProcess, startDaemonControlFixture, withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
 import { spawnDaemonLifecycleOwner } from '@/testkit/process/daemonLifecycleOwner';
 import { captureConsoleText, captureStdoutJsonOutput } from '@/testkit/logger/captureOutput';
 import { createHappierJsonExecutorFromTextRunner } from '@happier-dev/cli-common/systemTasks';
+import { getReleaseRingCatalogEntry } from '@happier-dev/release-runtime/releaseRings';
 import { formatSshCommandFailure, readGuestCliFailureOutput, readSshCommandFailure } from '@happier-dev/protocol/ssh/commandFailure';
 import { sshCommandFailure } from '@/capabilities/systemTasks/ssh/sshCommandFailure';
 import { buildWindowsScheduledTaskLauncherAction, splitQualifiedWindowsScheduledTaskName, WINDOWS_SERVICE_LAUNCHER_FILE_NAME } from '@happier-dev/cli-common/service';
@@ -25,6 +26,13 @@ afterEach(() => {
 
 it.each([
     { scenario: 'late-owner', platform: 'linux' },
+    { scenario: 'control-starting', platform: 'linux', action: 'restart' },
+    { scenario: 'control-starting', platform: 'darwin', action: 'restart' },
+    { scenario: 'control-starting', platform: 'win32', action: 'restart' },
+    { scenario: 'control-home-unreachable', platform: 'linux', action: 'restart' },
+    { scenario: 'control-sign-in-refused', platform: 'linux', action: 'restart' },
+    { scenario: 'control-initial-sign-in', platform: 'linux', action: 'restart' },
+    { scenario: 'control-deadline', platform: 'darwin', action: 'restart' },
     { scenario: 'late-owner-slow-probe', platform: 'linux' },
     { scenario: 'late-owner-slow-probe', platform: 'darwin' },
     { scenario: 'late-owner-slow-probe', platform: 'win32' },
@@ -68,7 +76,13 @@ it.each([
     'uses the remaining enrollment lifetime for $platform service ownership ($scenario/$action)', async testCase => {
         const { scenario, platform } = testCase;
         const action = ('action' in testCase ? testCase.action : undefined) ?? 'start';
-        const waitTimeoutMs = scenario === 'command-deadline' ? 75 : scenario === 'late-owner-slow-probe' ? 147_000 : 480_000;
+        const delayedControl = scenario === 'control-starting' || scenario === 'control-deadline';
+        const initiallySignedOut = scenario === 'control-initial-sign-in';
+        const waitingReason = scenario === 'control-home-unreachable' ? 'home_unreachable'
+            : scenario === 'control-sign-in-refused' ? 'sign_in_refused' : undefined;
+        const publishBeforeReady = delayedControl || initiallySignedOut || waitingReason !== undefined;
+        const controlReadyAtMs = platform === 'win32' ? 185_000 : 35_000;
+        const waitTimeoutMs = scenario === 'control-deadline' ? 5_000 : scenario === 'command-deadline' ? 75 : scenario === 'late-owner-slow-probe' ? 147_000 : 480_000;
         await withConfiguredDaemonTestHome({ prefix: 'happier-service-enrollment-lifetime-', env: {
             HAPPIER_DAEMON_SERVICE_PLATFORM: platform,
             HAPPIER_DAEMON_SERVICE_NODE_PATH: process.execPath,
@@ -104,6 +118,8 @@ it.each([
             const nativeBudgets: Array<{ timeout: number | undefined; remaining: number }> = [];
             let publishOwner = () => {};
             let retireOwner = () => {};
+            let publishStartingOwner = () => {};
+            let closeControl: (() => Promise<void>) | undefined;
             let launchdBootstrap = false;
             let systemdUnitName = '';
             let windowsTask: ReturnType<typeof splitQualifiedWindowsScheduledTaskName> | undefined;
@@ -161,6 +177,7 @@ it.each([
                         if ((command === 'systemctl' && (args.includes('start') || args.includes('restart')))
                             || (command === 'launchctl' && ['bootstrap', 'kickstart'].includes(args[0]!))
                             || (command === 'schtasks' && args[0] === '/Run')) {
+                            if (publishBeforeReady && !serviceStarted) publishStartingOwner();
                             serviceStarted = true;
                             if (scenario === 'starting-process-owner' && !startingOwner) {
                                 // A real OS process is visible before it publishes daemon state.
@@ -175,6 +192,10 @@ it.each([
                             publishedOwner = true;
                         }
                         if (['queued-owner', 'kickstart-exit'].includes(scenario) && command === 'launchctl' && args[0] === 'kickstart') retireOwner();
+                        if (serviceStarted && !publishedOwner && delayedControl && elapsedMs >= controlReadyAtMs) {
+                            publishOwner();
+                            publishedOwner = true;
+                        }
                         if (serviceStarted && !publishedOwner && elapsedMs >= readyAtMs && (incidentSequence || scenario.startsWith('late-owner') || scenario === 'queued-owner' || scenario === 'bootstrap-ready')) {
                             publishOwner();
                             publishedOwner = true;
@@ -252,10 +273,38 @@ it.each([
                         ...(scenario === 'foreign-home' ? { happierHomeDir: join(runtime.happierHomeDir, 'private-other-home') } : {}),
                     }).files[0]!.content);
                 }
-                await writeCredentialsTokenOnly({ token: 'enrollment-lifetime-token' });
-                publishOwner = () => writeDaemonState({ pid: startingOwner?.pid ?? owner.pid, httpPort: 43124, startedAt: Date.now(),
-                    startedWithCliVersion: configuration.currentCliVersion, startupSource: 'background-service',
-                    serviceLabel: scenario === 'wrong-owner' ? 'another-service' : paths.label });
+                if (!initiallySignedOut) await writeCredentialsTokenOnly({ token: 'enrollment-lifetime-token' });
+                const publishesReadyOwner = delayedControl || incidentSequence || scenario.startsWith('late-owner')
+                    || ['queued-owner', 'bootstrap-ready', 'wrong-owner', 'invalid-relay-config', 'kickstart-exit'].includes(scenario);
+                const control = publishesReadyOwner ? await startDaemonControlFixture() : undefined;
+                closeControl = control?.close;
+                if (control && !publishBeforeReady) {
+                    // Route fixture HTTP through the same app without letting undici's connection timers drive the simulated clock.
+                    const fetch = globalThis.fetch;
+                    vi.spyOn(globalThis, 'fetch').mockImplementation((request, init) => (
+                        request === `http://127.0.0.1:${control.httpPort}/ping` ? control.fetchPing(init) : fetch(request, init)
+                    ));
+                }
+                const stateIdentity = () => ({
+                    startedWithPublicReleaseChannel: getReleaseRingCatalogEntry(runtime.channel).publicLabel,
+                    pid: startingOwner?.pid ?? owner.pid, startedAt: Date.now(),
+                    startedWithCliVersion: configuration.currentCliVersion,
+                    startupSource: 'background-service' as const,
+                    serviceLabel: scenario === 'wrong-owner' ? 'another-service' : paths.label,
+                });
+                publishOwner = () => {
+                    if (!control) throw new Error('Missing fixture control listener');
+                    writeDaemonState({ ...stateIdentity(), httpPort: control.httpPort, controlToken: control.controlToken, machineControlReady: false });
+                };
+                if (publishBeforeReady) {
+                    const { captureProcessBirthWitness } = await import('@/daemon/processIdentity');
+                    const processBirth = await captureProcessBirthWitness(owner.pid);
+                    if (!processBirth) throw new Error('Missing fixture process birth');
+                    publishStartingOwner = () => writeDaemonState({
+                        ...stateIdentity(), processBirth, httpPort: 0, machineControlReady: false,
+                        ...(waitingReason && { homeRoute: { carrier: null, waitingReason } }),
+                    });
+                }
                 retireOwner = clearDaemonStateForTestTeardown;
                 if (['queued-owner', 'kickstart-exit'].includes(scenario) && platform === 'darwin') publishOwner();
 
@@ -281,7 +330,44 @@ it.each([
                             return { status: 1, stdout: '', stderr: error instanceof Error ? error.message : String(error) };
                         }
                     });
-                    const result = executor.runHappierJson([action, '--wait-timeout-ms', String(waitTimeoutMs), '--json']);
+                    if (waitingReason) {
+                        await expect(runDaemonServiceCliCommand({ argv: [action] })).rejects.toThrow(
+                            waitingReason === 'home_unreachable' ? 'Can’t reach this Home' : /must be signed in again/i,
+                        );
+                        if (waitingReason === 'home_unreachable') expect(elapsedMs).toBe(30_000);
+                        else expect(elapsedMs).toBeLessThan(5_000);
+                        return;
+                    }
+                    const deadlineArgs = publishBeforeReady && scenario !== 'control-deadline'
+                        ? [] : ['--wait-timeout-ms', String(waitTimeoutMs)];
+                    const result = executor.runHappierJson([action, ...deadlineArgs, '--json']);
+                    if (scenario === 'control-starting') {
+                        const outcome = await result;
+                        // Read once, as stack-v0.2.29 does after the replacement exits.
+                        const state = JSON.parse(readFileSync(configuration.daemonStateFile, 'utf8'));
+                        expect(outcome).toMatchObject({ ok: true });
+                        expect(Number.isInteger(state.httpPort) && state.httpPort > 0).toBe(true);
+                        expect(state).toMatchObject({ serviceLabel: paths.label, startedWithCliVersion: configuration.currentCliVersion });
+                        expect(() => process.kill(state.pid, 0)).not.toThrow();
+                        const response = await fetch(`http://127.0.0.1:${state.httpPort}/ping`, {
+                            method: 'POST', headers: { 'content-type': 'application/json', 'x-happier-daemon-token': state.controlToken },
+                            body: '{}',
+                        });
+                        expect(response.ok).toBe(true);
+                        expect(await response.json()).toMatchObject({ status: 'ok' });
+                        return;
+                    }
+                    if (initiallySignedOut) {
+                        await expect(result).resolves.toMatchObject({ ok: true });
+                        expect(JSON.parse(readFileSync(configuration.daemonStateFile, 'utf8'))).toMatchObject({ httpPort: 0 });
+                        return;
+                    }
+                    if (scenario === 'control-deadline') {
+                        await expect(result).rejects.toMatchObject({ code: 'cli_command_failed' });
+                        expect(output.json()).toMatchObject({ ok: false, serviceStep: 'wait', reason: 'deadline_elapsed' });
+                        expect(elapsedMs).toBe(waitTimeoutMs);
+                        return;
+                    }
                     if (incidentSequence || scenario === 'late-owner' || scenario === 'queued-owner' || scenario === 'bootstrap-ready') {
                         await expect(result).resolves.toMatchObject({ ok: true });
                         expect(elapsedMs).toBeGreaterThanOrEqual(readyAtMs + 1_000);
@@ -377,6 +463,7 @@ it.each([
                 if (installingWindowsService) Object.defineProperty(process, 'execPath', { value: previousExecPath });
                 vi.restoreAllMocks();
                 if (startingOwner) expect(await startingOwner.kill()).toBe(true);
+                await closeControl?.();
                 expect(await owner.kill()).toBe(true);
             }
         });

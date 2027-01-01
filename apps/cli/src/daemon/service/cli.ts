@@ -87,6 +87,7 @@ import { resolveDaemonServiceDiscoveryTargets } from './resolveDaemonServiceDisc
 import type { DaemonServiceInstallStrategy } from './daemonInstallConflict';
 import { assertDaemonServiceModeSupported } from './assertDaemonServiceModeSupported';
 import type { DaemonOwnerEvaluation } from '@/daemon/ownership/evaluateCurrentDaemonOwner';
+import { formatPublishedDaemonHomeRoute, readDaemonStartBlockedByHome, readPublishedDaemonHomeRoute } from '@/daemon/homeRouteStatus';
 import { doesInstalledDaemonServiceDefinitionMatchExpected } from './doesInstalledDaemonServiceDefinitionMatchExpected';
 import {
   renderDaemonServiceInventory,
@@ -650,6 +651,12 @@ function doesExpectedWindowsLauncherActionMatch(params: WindowsLaunchDiagnostics
 
 type ServiceStartupObservation = Omit<Parameters<typeof readBackgroundServiceStartupFailure>[0], 'platform' | 'deadlineMs'>;
 
+type ServiceOwnershipWaitResult =
+  | { status: 'observed' }
+  | { status: 'timed-out'; homeWait?: ReturnType<typeof readDaemonStartBlockedByHome> }
+  | { status: 'failed'; reason: ServiceOwnershipFailureReason }
+  | { status: 'blocked-by-home'; homeWait: NonNullable<ReturnType<typeof readDaemonStartBlockedByHome>> };
+
 async function waitForExpectedDaemonServiceOwnership(params: Readonly<{
   platform: SupportedPlatform;
   expectedServiceLabel: string;
@@ -660,128 +667,117 @@ async function waitForExpectedDaemonServiceOwnership(params: Readonly<{
   /** A containing operation's finite deadline, rather than a startup checkpoint. */
   deadlineMs?: number;
   startupObservation?: ServiceStartupObservation;
+  activeGrace?: true;
   expectedInstalledServiceContents?: string | null;
   installedServicePath?: string | null;
   healthCommand?: Readonly<{ cmd: string; args: readonly string[] }> | null;
   windowsLaunchDiagnostics?: WindowsLaunchDiagnostics | null;
-}>): Promise<Readonly<{ observed: boolean; failureReason: ServiceOwnershipFailureReason }>> {
-  if (params.deadlineMs !== undefined && Date.now() >= params.deadlineMs) {
-    return { observed: false, failureReason: 'deadline_elapsed' };
-  }
+}>): Promise<ServiceOwnershipWaitResult> {
+  const deadlineElapsed = () => params.deadlineMs !== undefined && Date.now() >= params.deadlineMs;
+  if (deadlineElapsed()) return { status: 'timed-out' };
   if (params.platform === 'win32' && params.windowsLaunchDiagnostics && params.installedServicePath
     && !doesExpectedWindowsLauncherActionMatch({ ...params.windowsLaunchDiagnostics, definitionPath: params.installedServicePath, deadlineMs: params.deadlineMs })) {
-    return { observed: false, failureReason: params.deadlineMs !== undefined && Date.now() >= params.deadlineMs ? 'deadline_elapsed' : 'launcher_action_mismatch' };
+    return deadlineElapsed() ? { status: 'timed-out' } : { status: 'failed', reason: 'launcher_action_mismatch' };
   }
   let stableSince: number | null = null;
-  let terminalFailure = false;
-  let failureReason: ServiceOwnershipFailureReason = 'deadline_elapsed';
+  let homeWait: ReturnType<typeof readDaemonStartBlockedByHome>;
+  let failure: Extract<ServiceOwnershipWaitResult, { status: 'failed' | 'blocked-by-home' }> | undefined;
+  let startupInProgress = false;
+  let mayStillPublish = false;
+  let sawExpectedOwner = false;
+  const observeNativeFailure = (): boolean => {
+    const reason = params.startupObservation && readBackgroundServiceStartupFailure({
+      platform: params.platform, ...params.startupObservation, deadlineMs: params.deadlineMs,
+    });
+    if (!reason) return false;
+    failure = { status: 'failed', reason };
+    return true;
+  };
+
   const observed = await waitForDaemonRunningWithinBudget({
     timeoutMs: params.timeoutMs,
     pollMs: params.pollMs,
-    // Linux is-active proves live service startup before local ownership appears.
-    // Native print/query commands only prove a loaded job/task, not a running one.
-    // Reuse the daemon owner's checkpoint only with active evidence; a conflicting
-    // owner or stopped service ends this wait, and the command owns cancellation.
-    shouldAbort: () => terminalFailure || (params.deadlineMs !== undefined && Date.now() >= params.deadlineMs),
-    isStillStarting: async () => Boolean(params.deadlineMs === undefined && params.platform === 'linux'
-      && params.healthCommand
-      && runCommandCaptureBestEffort(params.healthCommand).ok
-      && (await evaluateCurrentDaemonOwner(params.expectedServiceRing)).kind === 'none'),
+    shouldAbort: () => failure !== undefined || deadlineElapsed(),
+    isStillStarting: () => {
+      if (params.deadlineMs !== undefined || homeWait) return false;
+      if (startupInProgress) return !observeNativeFailure();
+      // systemd's active unit can be importing before it publishes ownership.
+      return mayStillPublish && !params.activeGrace && params.platform === 'linux'
+        && Boolean(params.healthCommand && runCommandCaptureBestEffort(params.healthCommand).ok);
+    },
     isRunning: async () => {
-      if (params.deadlineMs !== undefined) {
-        if (Date.now() >= params.deadlineMs) return false;
-        // A stopped/crashed service or a different owner is terminal evidence,
-        // whereas an active service without a published owner is still starting.
-        const startupFailure = params.startupObservation && readBackgroundServiceStartupFailure({
-          platform: params.platform, ...params.startupObservation, deadlineMs: params.deadlineMs,
-        });
-        if (startupFailure) {
-          terminalFailure = true;
-          failureReason = startupFailure;
-          return false;
-        }
-      }
+      if (deadlineElapsed() || (params.deadlineMs !== undefined && observeNativeFailure())) return false;
       const ownership = await evaluateCurrentDaemonOwner(params.expectedServiceRing);
-      if (ownership.kind === 'none') {
-        const waitingForInitialAuth = await isExpectedDaemonServiceWaitingForInitialAuth({
-          platform: params.platform,
-          deadlineMs: params.deadlineMs,
-          expectedInstalledServiceContents: params.expectedInstalledServiceContents,
-          installedServicePath: params.installedServicePath,
-          healthCommand: params.healthCommand,
-        });
-        if (!waitingForInitialAuth) {
-          stableSince = null;
-          return false;
-        }
-
+      // A starting owner that disappeared no longer extends a checkpoint.
+      mayStillPublish = ownership.kind === 'none' && !sawExpectedOwner;
+      startupInProgress = false;
+      const waiting = () => {
+        stableSince = null;
+        return false;
+      };
+      const stable = () => {
         const now = Date.now();
-        if (stableSince === null) {
-          stableSince = now;
-        }
-        return now - stableSince >= params.stableMs
-          && (params.deadlineMs === undefined || now < params.deadlineMs);
+        stableSince ??= now;
+        return now - stableSince >= params.stableMs && !deadlineElapsed();
+      };
+
+      if (ownership.kind === 'none') {
+        if (params.deadlineMs === undefined && observeNativeFailure()) return false;
+        return !homeWait && await isExpectedDaemonServiceWaitingForInitialAuth(params) ? stable() : waiting();
       }
 
       if (ownership.kind !== 'compatible') {
-        // A stateless process has unknown version and service metadata. It is
-        // discoverable during imports, before the daemon writes its ownership
-        // file. Keep waiting; it cannot establish success or a definite conflict.
-        terminalFailure = params.deadlineMs !== undefined && ownership.owner.source === 'state';
-        if (terminalFailure) failureReason = 'owner_conflict';
-        stableSince = null;
-        return false;
+        // A stateless process can appear during imports, before it publishes owner metadata.
+        if (params.deadlineMs !== undefined && ownership.owner.source === 'state') {
+          failure = { status: 'failed', reason: 'owner_conflict' };
+        }
+        return waiting();
       }
 
-      if (ownership.owner.serviceManaged !== true) {
-        terminalFailure = params.deadlineMs !== undefined;
-        if (terminalFailure) failureReason = 'owner_not_service_managed';
-        stableSince = null;
-        return false;
+      const owner = ownership.owner;
+      if (owner.serviceManaged !== true) {
+        if (params.deadlineMs !== undefined) failure = { status: 'failed', reason: 'owner_not_service_managed' };
+        return waiting();
       }
 
-      if (ownership.owner.state.serviceLabel !== params.expectedServiceLabel) {
-        terminalFailure = params.deadlineMs !== undefined;
-        if (terminalFailure) failureReason = 'owner_service_label_mismatch';
-        stableSince = null;
-        return false;
+      if (owner.state.serviceLabel !== params.expectedServiceLabel) {
+        if (params.deadlineMs !== undefined) failure = { status: 'failed', reason: 'owner_service_label_mismatch' };
+        return waiting();
       }
 
-      if (params.healthCommand && !runCommandCaptureBestEffort(params.healthCommand, params.deadlineMs).ok) {
-        stableSince = null;
-        return false;
+      sawExpectedOwner = true;
+      if (!owner.controlVerified) {
+        const homeRoute = readPublishedDaemonHomeRoute(owner.state.homeRoute);
+        homeWait = homeRoute?.carrier === null ? homeRoute : undefined;
+        const blocked = readDaemonStartBlockedByHome({ status: owner.status, state: { homeRoute } });
+        if (blocked) {
+          failure = { status: 'blocked-by-home', homeWait: blocked };
+          return waiting();
+        }
+        if (!homeWait && await isExpectedDaemonServiceWaitingForInitialAuth(params)) return stable();
+        // The persisted startup owner has no full listener yet. A previously
+        // published listener that stops answering is handled by the finite wait.
+        startupInProgress = owner.processPresent === true;
+        return waiting();
       }
 
-      if (params.platform === 'darwin' && params.expectedInstalledServiceContents && params.installedServicePath) {
-        const installedDefinitionMatches = doesInstalledDaemonServiceDefinitionMatchExpected({
+      homeWait = undefined;
+      // Preserve a live owner's proof through the stability interval, including
+      // when the listener first answers just before a startup checkpoint.
+      if (params.healthCommand && !runCommandCaptureBestEffort(params.healthCommand, params.deadlineMs).ok) return waiting();
+
+      if (params.platform === 'darwin' && params.expectedInstalledServiceContents && params.installedServicePath
+        && !doesInstalledDaemonServiceDefinitionMatchExpected({
           installedPath: params.installedServicePath,
           expectedContents: params.expectedInstalledServiceContents,
-        });
-        if (!installedDefinitionMatches) {
-          stableSince = null;
-          return false;
-        }
+        })) {
+        return waiting();
       }
-
-      const ownershipMatches = evaluateDaemonServiceLifecycleOwnership({
-        ownership,
-        expectedServiceLabel: params.expectedServiceLabel,
-      }).kind === 'ok';
-      if (!ownershipMatches) {
-        stableSince = null;
-        return false;
-      }
-
-      const now = Date.now();
-      if (stableSince === null) {
-        stableSince = now;
-      }
-
-      return now - stableSince >= params.stableMs
-        && (params.deadlineMs === undefined || now < params.deadlineMs);
+      startupInProgress = true;
+      return stable();
     },
   });
-  return { observed, failureReason };
+  return observed ? { status: 'observed' } : failure ?? { status: 'timed-out', homeWait };
 }
 
 function buildStandingByJson(
@@ -839,54 +835,45 @@ async function assertExpectedDaemonServiceOwnership(params: Readonly<{
   // Start/restart retain the legacy task action until an explicit install upgrades it.
   const launcherActionToVerify = params.action === 'install' ? params.windowsLaunchDiagnostics : null;
   const waitStartedAt = performance.now();
-  const expectedOwnerObserved = timeoutMs > 0 ? await waitForExpectedDaemonServiceOwnership({
-    platform: params.platform,
-    expectedServiceLabel: params.expectedServiceLabel,
-    expectedServiceRing: params.expectedServiceRing,
-    timeoutMs,
-    deadlineMs: params.deadlineMs,
-    startupObservation: params.startupObservation,
+  const waitOptions = {
+    ...params,
     pollMs,
     stableMs,
-    expectedInstalledServiceContents: params.expectedInstalledServiceContents,
-    installedServicePath: params.installedServicePath,
-    healthCommand: params.healthCommand,
     windowsLaunchDiagnostics: launcherActionToVerify,
-  }) : { observed: false, failureReason: 'deadline_elapsed' as const };
-  if (expectedOwnerObserved.observed) {
-    return;
-  }
+  };
+  let result: ServiceOwnershipWaitResult = timeoutMs > 0
+    ? await waitForExpectedDaemonServiceOwnership({ ...waitOptions, timeoutMs })
+    : { status: 'timed-out' };
+  if (result.status === 'observed') return;
 
-  const serviceHealthyButStillConverging = activeGraceTimeoutMs > 0
-    && params.healthCommand
-    && runCommandCaptureBestEffort(params.healthCommand).ok;
+  // A launcher query can time out while the scheduled task is still converging.
+  const canRetry = result.status === 'timed-out' || (result.status === 'failed' && result.reason === 'launcher_action_mismatch');
+  const serviceHealthyButStillConverging = canRetry && activeGraceTimeoutMs > 0
+    && params.healthCommand && runCommandCaptureBestEffort(params.healthCommand).ok;
 
   if (serviceHealthyButStillConverging) {
-    const expectedOwnerObservedDuringGrace = await waitForExpectedDaemonServiceOwnership({
-      platform: params.platform,
-      expectedServiceLabel: params.expectedServiceLabel,
-      expectedServiceRing: params.expectedServiceRing,
-      timeoutMs: activeGraceTimeoutMs,
-      pollMs,
-      stableMs,
-      expectedInstalledServiceContents: params.expectedInstalledServiceContents,
-      installedServicePath: params.installedServicePath,
-      healthCommand: params.healthCommand,
-      windowsLaunchDiagnostics: launcherActionToVerify,
+    const grace = await waitForExpectedDaemonServiceOwnership({ ...waitOptions, timeoutMs: activeGraceTimeoutMs, activeGrace: true });
+    if (grace.status === 'observed') return;
+    if (grace.status !== 'timed-out' || grace.homeWait) result = grace;
+  }
+
+  if ('homeWait' in result && result.homeWait) {
+    const message = await formatPublishedDaemonHomeRoute(result.homeWait);
+    throw new DaemonServiceError(message, {
+      error: 'service_ownership_failed', serviceStep: 'wait',
+      serviceStepStatus: result.status === 'timed-out' ? 'deadline_elapsed' : 'failed',
+      ...(result.status === 'timed-out' ? { reason: 'deadline_elapsed' } : {}),
     });
-    if (expectedOwnerObservedDuringGrace.observed) {
-      return;
-    }
   }
 
   const effectiveTimeoutMs = serviceHealthyButStillConverging ? timeoutMs + activeGraceTimeoutMs : timeoutMs;
-
+  const failureReason = result.status === 'failed' ? result.reason : 'deadline_elapsed';
   let message =
     `Background service ${params.action} completed, but the expected background service did not become the active daemon for the selected Home ` +
-    (params.deadlineMs === undefined
+    (params.deadlineMs === undefined && result.status === 'timed-out'
       ? `within ${effectiveTimeoutMs}ms. `
       : `after ${Math.max(0, Math.round(performance.now() - waitStartedAt))}ms of ownership waiting ` +
-        `(budget: ${timeoutMs}ms; reason: ${expectedOwnerObserved.failureReason}). `) +
+        `(budget: ${timeoutMs}ms; reason: ${failureReason}). `) +
     `Run \`${params.commandPath} status\` to inspect the active owner and system service state.`;
 
   if (params.platform === 'win32' && params.windowsLaunchDiagnostics) {
@@ -905,8 +892,8 @@ async function assertExpectedDaemonServiceOwnership(params: Readonly<{
 
   throw new DaemonServiceError(message, {
     error: 'service_ownership_failed', serviceStep: 'wait',
-    serviceStepStatus: expectedOwnerObserved.failureReason === 'deadline_elapsed' ? 'deadline_elapsed' : 'failed',
-    reason: expectedOwnerObserved.failureReason,
+    serviceStepStatus: failureReason === 'deadline_elapsed' ? 'deadline_elapsed' : 'failed',
+    reason: failureReason,
   });
 }
 
@@ -1905,7 +1892,7 @@ if (flags.help) { await printDaemonServiceHelp(flags.json); return; }
             beforeApply: async () => {
               failurePhase = 'command';
               await beforeApply();
-              if (ownershipDeadlineMs !== undefined && installRuntime.platform === 'darwin') {
+              if (installRuntime.platform === 'darwin') {
                 priorLaunchdRuns = shouldKickstartCurrentDarwinInstall
                   ? readBackgroundServiceHealth({ platform: installRuntime.platform, uid: installRuntime.uid,
                     label: paths.label, mode, errLogPath: null, deadlineMs: ownershipDeadlineMs }).runs : 0;
@@ -2414,7 +2401,7 @@ if (flags.help) { await printDaemonServiceHelp(flags.json); return; }
           ) {
             refreshDarwinLaunchAgentDefinitionForBootstrap(paths.installedPath);
           }
-          const priorLaunchdRuns = ownershipDeadlineMs !== undefined && runtime.platform === 'darwin'
+          const priorLaunchdRuns = runtime.platform === 'darwin'
             ? plan.commands.some((command) => command.cmd === 'launchctl' && command.args[0] === 'bootstrap')
               ? 0
               : readBackgroundServiceHealth({ platform: runtime.platform, uid: runtime.uid,

@@ -3,7 +3,7 @@ import { dirname, join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createHappierJsonExecutorFromTextRunner } from '@happier-dev/cli-common/systemTasks';
 import { createRemoteNativeBootstrapMachineTaskKind } from '@happier-dev/cli-common/systemTasks/nativeRemoteSshBootstrap';
-import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
+import { startDaemonControlFixture, withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
 import { spawnDaemonLifecycleOwner } from '@/testkit/process/daemonLifecycleOwner';
 import { captureStdoutJsonOutput } from '@/testkit/logger/captureOutput';
 import './cli';
@@ -34,6 +34,7 @@ it('enrollment installs then starts only after bootstrap succeeds while the old 
         const steps: string[] = [];
         const cliActions: string[] = [];
         const priorExitCode = process.exitCode;
+        let closeControl: (() => Promise<void>) | undefined;
         try {
             vi.resetModules();
             vi.doMock('./commandExistsInPath', () => ({ commandExistsInPath: () => true }));
@@ -76,7 +77,9 @@ it('enrollment installs then starts only after bootstrap succeeds while the old 
             const { configuration } = await import('@/configuration');
             const paths = resolveDaemonServicePaths(resolveDaemonServiceCliRuntimeFromEnv());
             mkdirSync(dirname(paths.installedPath), { recursive: true });
-            publishOwner = () => writeDaemonState({ pid: owner.pid, httpPort: 43124, startedAt: Date.now(),
+            const control = await startDaemonControlFixture();
+            closeControl = control.close;
+            publishOwner = () => writeDaemonState({ pid: owner.pid, httpPort: control.httpPort, controlToken: control.controlToken, startedAt: Date.now(),
                 startedWithCliVersion: configuration.currentCliVersion, startupSource: 'background-service', serviceLabel: paths.label });
             await writeCredentialsTokenOnly({ token: 'enrollment-bootstrap-test-token' });
             const now = Date.now();
@@ -122,6 +125,7 @@ it('enrollment installs then starts only after bootstrap succeeds while the old 
         } finally {
             process.exitCode = priorExitCode;
             vi.restoreAllMocks();
+            await closeControl?.();
             expect(await owner.kill()).toBe(true);
         }
     });
