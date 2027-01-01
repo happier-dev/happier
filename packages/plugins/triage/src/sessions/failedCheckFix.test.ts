@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { parsePluginHostActionInvocation } from '@happier-dev/plugin-sdk/actions';
-import { resolveTriageFailedCheckSession, runTriageFailedCheckFix } from './failedCheckFix.js';
+import { resolveTriageFailedCheckSession, runTriageCommentFix, runTriageFailedCheckFix } from './failedCheckFix.js';
 
 const failure = {
     repository: 'forge/acme/widget',
@@ -11,6 +11,45 @@ const failure = {
         { id: 'check-1', name: 'Compile', link: 'https://example.test/run/1' },
     ],
 };
+
+describe('Triage Fix for pull request comments', () => {
+    const fix = {
+        repository: 'forge/acme/widget', repositoryLabel: 'acme/widget', pullRequestNumber: 23, head: 'commented-head', words: 'Please fix these.',
+        comments: [
+            { id: 'thread-1', author: 'maya', text: 'Report bytes per file.', path: 'src/pump.ts', line: 42, link: 'https://example.test/pull/23#1' },
+            { id: 'thread-2', author: 'lint', authorIsBot: true, text: 'Unused import.' },
+        ],
+    };
+
+    it('sends the chosen comments in one message with their place, head and words, and a repeated press arrives once', async () => {
+        const execute = vi.fn(async (_id: 'session.message.send', _raw: unknown) => ({ status: 'accepted' as const, localId: 'message-id' }));
+        const target = { sessionId: 'maker', working: false };
+        expect(await runTriageCommentFix({ fix, target, execute })).toEqual({ kind: 'sent' });
+        expect(execute).toHaveBeenCalledTimes(1);
+        const sent = execute.mock.calls[0]?.[1];
+        expect(() => parsePluginHostActionInvocation('session.message.send', sent)).not.toThrow();
+        expect(sent).toMatchObject({
+            sessionId: 'maker',
+            message: expect.stringMatching(/src\/pump\.ts:42[\s\S]*commented-head[\s\S]*Report bytes per file\.[\s\S]*Unused import\./),
+            forgeEvidence: { v: 1, items: [
+                { source: { kind: 'pullRequest', url: 'https://example.test/pull/23#1' }, author: { kind: 'person', label: 'maya' } },
+                { author: { kind: 'bot', label: 'lint' } },
+            ] },
+        });
+        expect(sent).toMatchObject({ message: expect.stringContaining('Please fix these.') });
+        await runTriageCommentFix({ fix: { ...fix, comments: [...fix.comments].reverse() }, target, execute });
+        const key = (call: number) => (execute.mock.calls[call]?.[1] as { idempotencyKey: string }).idempotencyKey;
+        expect(key(1)).toBe(key(0));
+        await runTriageCommentFix({ fix: { ...fix, words: 'Only the first one.' }, target, execute });
+        expect(key(2)).not.toBe(key(0));
+    });
+
+    it('lets the person choose who fixes them while no Session is behind the pull request', async () => {
+        const execute = vi.fn();
+        expect(await runTriageCommentFix({ fix, target: null, execute })).toEqual({ kind: 'choiceNeeded', seed: 'Please fix these.' });
+        expect(execute).not.toHaveBeenCalled();
+    });
+});
 
 describe('Triage failed-check Fix', () => {
     it('prefers the bound Task attempt and refuses to guess from link order or partial coverage', () => {

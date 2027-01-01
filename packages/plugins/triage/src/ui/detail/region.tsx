@@ -71,6 +71,7 @@ import { useLinkedSessionOpen } from './useLinkedSessionOpen.js';
 import { useTaskPageMerge } from './useReturnedTaskMerge.js';
 import { buildTriageFailedCheckEvidence } from '../../sessions/failedCheckFix.js';
 import { TriageFailedCheckReadiness } from '../header/failedCheckFixLead.js';
+import { useTriageCommentFixOwner } from '../header/useCommentFix.js';
 import { TriageFailedCheckFixProvider, useTriageFailedCheckFixOwner } from '../header/useFailedCheckFix.js';
 import { TriageLinkedTasks } from './linkedTasks.js';
 import { readTodoClaimedSessionIdV1, selectTodoStatusSessionsV1, TASK_EXACT_READ_CONTENT_WITHHELD_REASON_V1 } from '@happier-dev/plugin-sdk/protocol';
@@ -89,6 +90,7 @@ import {
   TriageActivityTimeline,
   TriagePostMutationCompletionProvider,
   TriageDetailPanelNavigationProvider,
+  TriageCommentFixProvider,
   TriageStoryLoadingLines,
   useTriageAssigneeDirectory,
   useTriageAssigneeNames,
@@ -858,9 +860,10 @@ function TriageEntryScopedActionRegion(props: Readonly<{
     return controller.resolveAndStart(() => resolveEntryAction(request));
   }, [controller, pendingReview, props.owningTask, props.snapshot, resolveEntryAction]);
   const failedChecks = props.sourcePrimaryWrite?.failedChecks;
-  const fixAction = failedChecks === undefined || props.workflowSubject !== 'pullRequest' ? null
+  const readFixAction = () => props.workflowSubject !== 'pullRequest' ? null
     : planTriageOfferedActionsV1(props.actions.actions, props.workflowSubject)
       .find(action => readTriageActionIntentV1(action) === 'fix') ?? null;
+  const fixAction = failedChecks === undefined ? null : readFixAction();
   const fixTitleKey = fixAction === null ? null : readTriageActionTitleKeyV1(fixAction);
   const locatorUrl = props.lastKnownLocator?.webUrl;
   const fixTarget = props.target;
@@ -877,6 +880,19 @@ function TriageEntryScopedActionRegion(props: Readonly<{
         action: fixAction, entryRef: fixTarget.entryRef, sourceInstanceId: fixTarget.sourceInstanceId,
         launchMode: 'review', forgeEvidence: buildTriageFailedCheckEvidence(seed),
       }, signal);
+    },
+  });
+  const commentFix = useTriageCommentFixOwner(props.workflowSubject !== 'pullRequest' || fixTarget.kind !== 'entry' ? null : {
+    entryRef: fixTarget.entryRef, sourceInstanceId: fixTarget.sourceInstanceId,
+    ...(locatorUrl === undefined ? {} : { pullRequestUrl: locatorUrl }),
+    resolveAndStart: controller.resolveAndStart,
+    async resolveChoice(words, forgeEvidence) {
+      if (props.startDisabledReason !== undefined) return props.startDisabledReason;
+      const action = readFixAction();
+      return action === null ? { kind: 'missing' } : resolveEntryAction({
+        action, entryRef: fixTarget.entryRef, sourceInstanceId: fixTarget.sourceInstanceId,
+        launchMode: 'review', openingText: words, forgeEvidence,
+      });
     },
   });
   const prepareSend: NonNullable<TriageEntryActionControlsPropsV1['sendControl']>['prepare'] = async (request, options) => {
@@ -1174,7 +1190,9 @@ function TriageEntryScopedActionRegion(props: Readonly<{
     </Stack>
   );
   // Around the page too: on a phone the readiness line up there offers the same step.
-  return <TriageFailedCheckFixProvider value={failedCheckFix}>{props.children(controls)}</TriageFailedCheckFixProvider>;
+  return <TriageFailedCheckFixProvider value={failedCheckFix}>
+    <TriageCommentFixProvider value={commentFix}>{props.children(controls)}</TriageCommentFixProvider>
+  </TriageFailedCheckFixProvider>;
 }
 
 /**

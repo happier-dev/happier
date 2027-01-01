@@ -126,7 +126,7 @@ const APPROVED_CATALOG_VOCABULARY = [
   // INT-PLUGINREACH: who sent a message, from the host-classified Account label.
   'AccountByline',
   // Census reconciliation: exports already public in the author barrel.
-  'RowStatusLine', 'HappierRequesterDisclosureContent', 'SessionCard', 'WorkerUpdateCard', 'AnchoredDiscussionThread', 'BotFace', 'PageAsideColumns', 'PagePinnedBar', 'KeyboardStickyFooter', 'widgetFootprintBodyRows',
+  'RowStatusLine', 'HappierRequesterDisclosureContent', 'SessionCard', 'WorkerUpdateCard', 'AnchoredDiscussionThread', 'CommentWalk', 'BotFace', 'PageAsideColumns', 'PagePinnedBar', 'KeyboardStickyFooter', 'widgetFootprintBodyRows',
   // OB-FIX-PLUGINUI: the spaces strip and needs-you highlight Happier's own lists draw.
   'CollectionSavedViewsStrip',
   'CollectionRowNeedsYouHighlight',
@@ -3091,6 +3091,22 @@ const GRADUATED_FAMILIES: readonly GraduatedFamily[] = [
     declarative: { kind: 'not-applicable', reason: 'V2 has no Discussion node; keys, decryption and admission stay with the host Discussions owner.' },
   },
   {
+    publicName: 'CommentWalk',
+    propTypeName: 'CommentWalkProps',
+    family: 'Comment walk',
+    disposition: 'required',
+    proofTier: 'behavior-owning',
+    phase: 'in-progress',
+    publiclyExported: true,
+    sharedModule: 'presentationHost/context.ts',
+    sharedSymbol: 'useOptionalPluginUiPresentationHost',
+    pluginOwner: { module: 'components/CommentWalk.tsx', symbol: 'CommentWalk' },
+    coreConsumers: ['components/plugins/surfaces/pluginUiPrivatePresentationHost.tsx'],
+    corePresentationMechanism: { module: 'presentationHost/context.ts', symbol: 'renderCommentWalk' },
+    devMountSymbols: [],
+    declarative: { kind: 'not-applicable', reason: 'V2 has no walk node; the host draws its own one-by-one walk.' },
+  },
+  {
     publicName: 'BotFace',
     propTypeName: 'BotFaceProps',
     family: 'Bot face',
@@ -4887,7 +4903,7 @@ describe('graduated shared presentation families (§8.2)', () => {
       'DetailPage', 'DetailsPane', 'DetailsPaneFooter', 'PaneHeaderContent', 'Avatar', 'AgentCursor', 'PresenceCapsule', 'StatusCapsule',
       'DetailsPaneOpenAsPageButton',
       'SetupSteps', 'LocalDateTimeField', 'WidgetGlanceRow', 'DiffStat', 'InlineCode', 'ComposerStatusBadge', 'ThreadMessage', 'ReplyQuote',
-      'RowStatusLine', 'HappierRequesterDisclosureContent', 'SessionCard', 'WorkerUpdateCard', 'AnchoredDiscussionThread', 'BotFace', 'PageAsideColumns', 'PagePinnedBar', 'KeyboardStickyFooter', 'widgetFootprintBodyRows',
+      'RowStatusLine', 'HappierRequesterDisclosureContent', 'SessionCard', 'WorkerUpdateCard', 'AnchoredDiscussionThread', 'CommentWalk', 'BotFace', 'PageAsideColumns', 'PagePinnedBar', 'KeyboardStickyFooter', 'widgetFootprintBodyRows',
       'CollectionSavedViewsStrip', 'CollectionRowNeedsYouHighlight', 'AccountByline', 'ReturnedAnswerQuote', 'MemoryDuplicateChoice', 'CapabilityAddDetailAction', 'CapabilityListingSections', 'capabilityCollectionAnatomy', 'DocEditProposal', 'ExecutableParticipantPicker',
       'SecretValueText', 'SecretValueControls', 'HostedConnectedAccountCredential', 'SavedSecretChoiceList', 'AutomationsSection', 'AutomationSubjectPicker',
       'AvatarStack', 'CollectionConditionTokens', 'CollectionSpaceIcon', 'CollectionTitleButton',

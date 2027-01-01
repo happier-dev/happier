@@ -540,6 +540,8 @@ export type PluginUiPresentationHost = Readonly<{
    * Keys, decryption, audience and admission stay with the Discussions owner.
    */
   renderAnchoredDiscussionThread?(input: Omit<import('../components/AnchoredDiscussionThread.js').AnchoredDiscussionThreadProps, 'fallback'>): ReactNode;
+  /** The app's one-by-one walk over comments from elsewhere: its lead, its cards and the message at the end. */
+  renderCommentWalk?(input: import('../components/CommentWalk.js').CommentWalkProps): ReactNode;
   renderTaskPersonTop?(input: import('../components/TaskPersonTop.js').TaskPersonTopProps): ReactNode;
   renderTaskWorkerScreens?(input: import('../components/TaskWorkerScreens.js').TaskWorkerScreensProps): ReactNode;
   /** The first readable question a Session waits with, answered through the Session's own card and grants. */

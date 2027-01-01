@@ -3,6 +3,8 @@ import { Platform, ScrollView, View, type ViewStyle } from 'react-native';
 import { HappierDisclosureToggle, HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
+import { hasAgentIconMark } from '@/agents/catalog/catalog';
+import { AgentIcon } from '@/agents/registry/AgentIcon';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { useCoreDisclosureToggleBinding } from '@/components/ui/lists/DisclosureCaret';
@@ -14,7 +16,7 @@ import { resolveWorkspaceDisplayNameFromPath } from '@/sync/domains/workspaces/r
 import { t } from '@/text';
 
 import type { ReviewLeaveKindParts } from './ReviewLeaveKind';
-import type { ReviewWalkNewerRound, ReviewWalkRow } from './ReviewOneByOne';
+import type { ReviewWalkComments, ReviewWalkNewerRound, ReviewWalkRow } from './ReviewOneByOne';
 import { ReviewWalkNarrowContext } from './ReviewWalkFrame';
 import type { useWalkMessage } from './useWalkMessage';
 
@@ -75,15 +77,20 @@ export function ReviewWalkSendCard(props: Readonly<{
     leaveKind?: ReviewLeaveKindParts;
     /** A newer round is here, so it says which one these are from. */
     newer?: ReviewWalkNewerRound;
+    /** They live elsewhere: the message says so, and what isn't fixed stays there. */
+    comments?: ReviewWalkComments;
 }>) {
-    const { message, rows } = props;
+    const { comments, message, rows } = props;
     const { theme } = useUnistyles();
     const narrow = React.useContext(ReviewWalkNarrowContext);
     const [messageOpen, setMessageOpen] = React.useState(false);
     const { renderCaret, renderLabel, focusColor } = useCoreDisclosureToggleBinding();
     const named = (chosen: readonly ReviewWalkRow[], names: 'staysNamed' | 'laterNamed', count: 'stays' | 'later') => chosen.length === 0 ? null
         : chosen.length > NAMED_FINDINGS ? t(`reviewOneByOne.${count}`, { count: chosen.length }) : t(`reviewOneByOne.${names}`, { titles: chosen.map(row => row.finding.title) });
-    const rest = [named(props.left, 'staysNamed', 'stays'), named(props.later, 'laterNamed', 'later'),
+    const source = comments?.source ?? '';
+    const rest = [...(comments ? [comments.replied.size > 0 ? t('reviewOneByOne.comments.replied', { count: comments.replied.size, source }) : null,
+        props.left.length > 0 ? t('reviewOneByOne.comments.left', { count: props.left.length, source }) : null]
+        : [named(props.left, 'staysNamed', 'stays'), named(props.later, 'laterNamed', 'later')]),
         props.stillOpen > 0 ? t('reviewOneByOne.stillOpen', { count: props.stillOpen }) : null].filter(line => line !== null).join(' ');
     const scroll = React.useRef<ScrollView>(null);
     const restLine = rest ? <><View style={styles.rest}>
@@ -100,32 +107,38 @@ export function ReviewWalkSendCard(props: Readonly<{
     return <ScrollView ref={scroll} testID="review-one:last" style={styles.scroll} contentContainerStyle={narrow ? styles.sendNarrow : [styles.send, messageOpen && styles.sendOpened]}>
         <View style={narrow ? null : styles.side}>
             {props.newer ? <CardWords title={t('reviewOneByOne.newerRound', { round: props.newer.round })} line={t('reviewOneByOne.fromRound', { count: rows.length, round: props.newer.from })} />
-                : <CardWords title={t('reviewOneByOne.sendTitle', { count: rows.length })} line={t('reviewOneByOne.oneMessage')} />}
-            <View style={styles.fan}>{rows.slice(0, 3).map((row, index, fan) => <View key={row.rowId}
+                : <CardWords title={t('reviewOneByOne.sendTitle', { count: rows.length })} line={comments
+                    ? [comments.recipient ? t('reviewOneByOne.comments.oneMessage', { agent: comments.recipient.label }) : t('reviewOneByOne.oneMessage'), t('reviewOneByOne.comments.unchanged', { source })].join(' ')
+                    : t('reviewOneByOne.oneMessage')} />}
+            {comments ? null : <View style={styles.fan}>{rows.slice(0, 3).map((row, index, fan) => <View key={row.rowId}
                 style={[styles.small, fan.length > 2 ? styles.smallOfThree : null, fan.length > 1 ? FAN[fan.length > 2 ? 3 : 2][index] : null]}><HappierPressable testID={`review-one:chosen:${row.rowId}`} accessibilityRole="button"
                 accessibilityLabel={row.finding.title} onPress={() => props.onOpen(row.rowId)} style={styles.smallPress}>
                 <View style={styles.smallFace}>
                     {props.renderSmall(row.rowId)}
                     <View style={styles.smallTitle}><Text variant="body" emphasis="semiBold" numberOfLines={3}>{row.finding.title}</Text></View>
                 </View>
-            </HappierPressable></View>)}</View>
+            </HappierPressable></View>)}</View>}
         </View>
         <View style={narrow ? styles.messageNarrow : styles.side}>
             <View style={styles.message}>
-                <View testID="review-one:folder" style={styles.to}>
+                {comments ? comments.recipient ? <View testID="review-one:recipient" style={styles.to}>
+                    {comments.recipient.agentId && hasAgentIconMark(comments.recipient.agentId, theme) ? <AgentIcon agentId={comments.recipient.agentId} size={ICON_SIZE.sm} /> : null}
+                    <Text variant="body" numberOfLines={1} style={[styles.toWords, styles.quiet]}>{t('reviewOneByOne.comments.to')} <Text variant="body" emphasis="semiBold">{comments.recipient.label}</Text></Text>
+                </View> : null : <View testID="review-one:folder" style={styles.to}>
                     <Icon name="folder" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />
                     <Text variant="body" numberOfLines={1} accessibilityHint={message.folder ?? undefined} style={[styles.toWords, styles.quiet]}>
                         {message.folder ? t('reviewOneByOne.fixesIn', { folder: resolveWorkspaceDisplayNameFromPath(message.folder) }) : t('reviewOneByOne.fixesAnywhere')}
                     </Text>
                     <View><TextLinkButton testID="review-one:elsewhere" size="meta" label={t('reviewOneByOne.elsewhere')} disabled={message.disabled} onPress={() => { void message.elsewhere(); }} /></View>
-                </View>
+                </View>}
                 <View style={styles.list}>
+                    {comments ? <Text testID="review-one:ask" variant="reading">{t('reviewOneByOne.comments.ask', { count: rows.length, subject: comments.subject })}</Text> : null}
                     {listed.map((row, index) => <View key={row.rowId} style={styles.listed}>
                         <Text variant="reading" style={[styles.number, styles.quiet]}>{`${index + 1}.`}</Text>
-                        <FindingLine row={row} />
+                        <FindingLine row={row} comment={comments !== undefined} />
                     </View>)}
                     {rows.length > listed.length ? <Text variant="body" style={styles.quiet}>{t('reviewOneByOne.andMore', { count: rows.length - listed.length })}</Text> : null}
-                    {message.failed ? null : <View>
+                    {message.failed || comments ? null : <View>
                         <HappierDisclosureToggle testID="review-one:whole-message" label={t('reviewOneByOne.wholeMessage')} open={messageOpen}
                             onPress={() => setMessageOpen(open => !open)} caret={renderCaret(messageOpen)} renderLabel={renderLabel} focusColor={focusColor} />
                         {messageOpen ? <Text testID="review-one:message-text" variant="body" selectable style={[styles.quiet, styles.wholeMessage]}>{message.text}</Text> : null}
@@ -144,18 +157,21 @@ export function ReviewWalkSendCard(props: Readonly<{
 }
 
 /** A finding's name, and under it where it is. */
-function FindingLine({ row, titleLines }: Readonly<{ row: ReviewWalkRow; titleLines?: number }>) {
+function FindingLine({ row, titleLines, comment }: Readonly<{ row: ReviewWalkRow; titleLines?: number; comment?: boolean }>) {
+    const file = fileOf(row), line = row.finding.startLine;
     return <View style={styles.toWords}>
         <Text variant="reading" numberOfLines={titleLines}>{row.finding.title}</Text>
-        {row.finding.filePath ? <Text variant="meta" numberOfLines={1} style={styles.place}>{fileAndLine(row)}</Text> : null}
+        {row.finding.filePath ? <Text variant="meta" numberOfLines={1} style={styles.place}>{comment && line ? t('reviewOneByOne.comments.fileLine', { file, line }) : fileAndLine(row)}</Text> : null}
     </View>;
 }
 
 /** The place as an editor writes it: `postcode.js:9`. */
-function fileAndLine({ finding }: ReviewWalkRow) {
-    const file = finding.filePath?.split(/[\\/]/).at(-1) ?? '';
+function fileAndLine(row: ReviewWalkRow) {
+    const { finding } = row, file = fileOf(row);
     return finding.startLine === undefined || finding.startLine === null ? file : `${file}:${finding.startLine}`;
 }
+
+const fileOf = ({ finding }: ReviewWalkRow) => finding.filePath?.split(/[\\/]/).at(-1) ?? '';
 
 /** Small cards lie a little askew, as if put down by hand. */
 const FAN: Readonly<Record<2 | 3, readonly ViewStyle[]>> = {

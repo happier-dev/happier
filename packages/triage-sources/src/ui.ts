@@ -112,10 +112,18 @@ export { projectProviderMarkdownForDisplay, providerMarkdownDisplayText } from '
 export {
   TriageSourceCommentComposer,
   TriageSourceWrites,
+  describeUnsettledTriageSourceWriteV1,
   projectTriageSourceWriteSettlementV1,
   type TriageSourceWriteSettlementV1,
   type TriageSourceWriteResultReaderV1,
   type TriageSourceWriteV1,
 } from './ui/sourceWrites.js';
+export {
+  TriageCommentFixProvider,
+  useTriageCommentFix,
+  type TriageCommentFixHostV1,
+  type TriageCommentFixResultV1,
+  type TriagePullRequestCommentFixV1,
+} from './ui/commentFix.js';
 export { TriageHappierReviewSummary } from './ui/happierReviewSummary.js';
 export { renderTriageAssigneeFace, useTriageAssigneeDirectory, useTriageAssigneeNames, useTriageSelfAssigneeLabel } from './ui/assignees.js';

@@ -1,5 +1,5 @@
 import type { TriageSourceFailureV1 } from '@happier-dev/triage-protocol/v1';
-import type { ScmSuggestionV1 } from '@happier-dev/plugin-sdk/scm';
+import { parseUnifiedDiffHunks, type ScmSuggestionV1 } from '@happier-dev/plugin-sdk/scm';
 import { projectGithubSuggestions } from './suggestions.js';
 import { GITHUB_FEEDBACK_THREAD_PAGE_SIZE_V1, GITHUB_FEEDBACK_REVIEW_PAGE_SIZE_V1, GITHUB_FEEDBACK_REQUEST_PAGE_SIZE_V1 } from './feedbackPageSizes.js';
 export { GITHUB_FEEDBACK_THREAD_PAGE_SIZE_V1, GITHUB_FEEDBACK_REVIEW_PAGE_SIZE_V1, GITHUB_FEEDBACK_REQUEST_PAGE_SIZE_V1 } from './feedbackPageSizes.js';
@@ -67,13 +67,20 @@ export type GithubFeedbackCommentV1 = Readonly<{
   editable?: true;
   deletable?: true;
   suggestions?: readonly ScmSuggestionV1[];
+  /** GitHub says a bot wrote it. */
+  bot?: true;
 }>;
+
+/** One line of the code a thread hangs on, numbered as its own side counts. */
+export type GithubFeedbackThreadLineV1 = Readonly<{ kind: 'context' | 'removed' | 'added'; number: number; text: string }>;
 
 export type GithubFeedbackThreadV1 = Readonly<{
   id: string;
   isResolved: boolean;
   path: string | null;
   line: number | null;
+  /** The end of the diff the thread was written on, as GitHub shows it above the conversation. */
+  lines?: readonly GithubFeedbackThreadLineV1[];
   firstReply: GithubFeedbackCommentV1 | null;
   replyCount: number;
   replies: readonly GithubFeedbackCommentV1[];
@@ -191,7 +198,7 @@ const ISSUE_COMMENTS_QUERY = `query GithubFeedbackComments(
   }
 }`;
 
-const REVIEW_COMMENT_FIELDS = `id author { login } body createdAt url viewerCanUpdate viewerDidAuthor viewerCanDelete
+const REVIEW_COMMENT_FIELDS = `id author { login __typename } body createdAt url viewerCanUpdate viewerDidAuthor viewerCanDelete
   path diffHunk line originalLine originalStartLine commit { oid } originalCommit { oid } outdated`;
 
 const THREADS_QUERY = `query GithubFeedbackThreads(
@@ -355,7 +362,28 @@ function decodeComment(raw: unknown, diffSide?: unknown): GithubFeedbackCommentV
     ...(raw.viewerCanUpdate === true ? { editable: true as const } : {}),
     ...(canDeleteGithubComment(raw) ? { deletable: true as const } : {}),
     ...(suggestions.length ? { suggestions } : {}),
+    ...(isRecord(raw.author) && raw.author.__typename === 'Bot' ? { bot: true as const } : {}),
   });
+}
+
+/** GitHub ends a comment's `diffHunk` at the commented line; its own page shows this many of them. */
+const THREAD_LINE_COUNT = 4;
+
+function decodeThreadLines(firstComment: unknown): readonly GithubFeedbackThreadLineV1[] {
+  const raw = isRecord(firstComment) && Array.isArray(firstComment.nodes) ? firstComment.nodes[0] : null;
+  if (!isRecord(raw) || typeof raw.diffHunk !== 'string') return [];
+  return parseUnifiedDiffHunks(raw.diffHunk).flatMap((hunk) => {
+    let before = hunk.oldStart;
+    let after = hunk.newStart;
+    return hunk.lines.map((line) => {
+      const removed = line.kind === 'remove';
+      const number = removed ? before : after;
+      if (line.kind !== 'add') before += 1;
+      if (!removed) after += 1;
+      return Object.freeze({ kind: removed ? 'removed' as const : line.kind === 'add' ? 'added' as const : 'context' as const,
+        number, text: line.text.replace(/\r$/, '') });
+    });
+  }).slice(-THREAD_LINE_COUNT);
 }
 
 function chronological<T extends Readonly<{ createdAtMs: number | null; id: string }>>(
@@ -415,11 +443,13 @@ function decodeThreads(connection: unknown): readonly GithubFeedbackThreadV1[] |
     const truncated = resolution.truncated === true || (path?.truncated ?? false)
       || firstReplies.some((reply) => reply.truncated === true)
       || replies.some((reply) => reply.truncated === true);
+    const lines = decodeThreadLines(raw.firstComment);
     rows.push(Object.freeze({
       id: resolution.id,
       isResolved: resolution.isResolved,
       path: path?.value ?? null,
       line,
+      ...(lines.length === 0 ? {} : { lines }),
       firstReply: firstReplies[0] ?? null,
       replyCount,
       replies,

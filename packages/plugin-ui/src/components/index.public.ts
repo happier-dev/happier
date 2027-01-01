@@ -253,6 +253,13 @@ export { SessionCard, useSessionReadTitle, type SessionCardProps, type SessionCa
 export { ReturnedArtifactPreview, type ReturnedArtifactPreviewProps } from './ReturnedArtifactPreview.js';
 export { WorkerUpdateCard, type WorkerUpdateCardProps, type WorkerUpdateCardRunV1 } from './WorkerUpdateCard.js';
 export { AnchoredDiscussionThread, type AnchoredDiscussionThreadProps } from './AnchoredDiscussionThread.js';
+export {
+  CommentWalk,
+  type CommentWalkComment,
+  type CommentWalkLine,
+  type CommentWalkProps,
+  type CommentWalkResult,
+} from './CommentWalk.js';
 export { TaskPersonTop, type TaskPersonTopProps } from './TaskPersonTop.js';
 export { TaskWorkerScreens, type TaskWorkerScreensProps } from './TaskWorkerScreens.js';
 export * from './Spinner.js';

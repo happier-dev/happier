@@ -2091,6 +2091,15 @@ the thread, Bitbucket as a comment with a `parent`. The shared
 read, no answer is sent. A GitLab note outside a discussion has no
 thread to answer in. No thread is resolved or reopened.
 
+Open review threads go through the App's Review walk from the source's Feedback:
+the source gives them to plugin-ui's `CommentWalk`, and the App draws it with
+`ReviewOneByOne`. The forge keeps their state and Happier stores no choice. A reply
+is the source's own comment create with the thread's id, after checking that the
+thread belongs to this pull request. What is to be fixed goes through Triage's
+`TriageCommentFixProvider`, the same delivery and start claim as failed checks: one
+`session.message.send` to the Session behind the pull request, or the choice of who
+gets it. An unknown delivery starts nobody else.
+
 Each finding shows the comment it posts, from the Protocol owner that builds the
 posted text (`buildReviewCommentPublicationPartsV1`). The step's one bar (the last
 answer, the reason Publish waits, Cancel and Publish) stands at the foot of the

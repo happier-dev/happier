@@ -1010,12 +1010,14 @@ export type GithubCommentDeleteResultV1 = ReturnType<typeof GithubCommentDeleteR
  * Post ONE new conversation comment on the admitted issue or pull request, as
  * GitHub's own comment box does. The entry is the admitted one; the Action's read
  * pins its repository id and kind before it posts. A lost response is
- * `uncertain`, never re-posted.
+ * `uncertain`, never re-posted. With `threadId` it answers that review
+ * conversation of the admitted pull request instead of ending the main one.
  */
 const CommentBodySchema = defineProtocolString({ minLength: 1 });
 export const GithubCommentCreateInputV1Schema = defineProtocolObject({
   ...mutationTargetShape,
   body: CommentBodySchema,
+  threadId: NodeIdSchema.optional(),
 }, { policy: 'closed' });
 export type GithubCommentCreateInputV1 = ReturnType<typeof GithubCommentCreateInputV1Schema.parse>;
 

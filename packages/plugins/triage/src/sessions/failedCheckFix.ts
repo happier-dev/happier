@@ -1,12 +1,14 @@
 import type { ActionExecutionOptions, PluginActionInputById, PluginActionResultById } from '@happier-dev/plugin-sdk/actions';
 import { computeSha256HexDigest } from '@happier-dev/plugin-sdk/protocol';
 import { deliverSessionInputV1, renderSessionInputContextPromptV1, type SessionInputForgeEvidenceV1 } from '@happier-dev/plugin-sdk/sessions';
-import type { TriageFailedPullRequestChecksV1 } from '@happier-dev/triage-sources/ui';
+import type { TriageFailedPullRequestChecksV1, TriagePullRequestCommentFixV1 } from '@happier-dev/triage-sources/ui';
 
 export type TriageFailedCheckFixTarget = Readonly<{
     sessionId: string;
     working: boolean;
     agentLabel?: string;
+    /** The catalog's id of that agent, for its mark. */
+    agentId?: string;
 }>;
 
 export type TriageFailedCheckFixResult =
@@ -49,24 +51,67 @@ export function buildTriageFailedCheckEvidence(seed: string): SessionInputForgeE
     return { v: 1, items: [{ source: { kind: 'pullRequest', label: 'Failed pull request checks' }, author: { kind: 'unknown' }, text: seed }] };
 }
 
-export async function runTriageFailedCheckFix(input: Readonly<{
+/** The comments a person chose, each with its place, for the one message that asks for their fix. */
+export function buildTriageCommentFixEvidence(fix: TriagePullRequestCommentFixV1): SessionInputForgeEvidenceV1 {
+    const repository = fix.repositoryLabel ?? fix.repository;
+    return { v: 1, items: fix.comments.map((comment) => ({
+        source: { kind: 'pullRequest', label: `Comment on pull request #${fix.pullRequestNumber} in ${repository}`,
+            ...(comment.link === undefined ? {} : { url: comment.link }) },
+        author: { kind: comment.authorIsBot ? 'bot' : comment.author === undefined ? 'unknown' : 'person',
+            ...(comment.author === undefined ? {} : { label: comment.author }) },
+        text: [comment.path === undefined ? null : `${comment.path}${comment.line === undefined ? '' : `:${comment.line}`}`,
+            `Head: ${fix.head}`, `Comment ${comment.id}`, '', comment.text].filter(line => line !== null).join('\n'),
+    })) };
+}
+
+/** One message to the Session behind the pull request. The same comments with the same words arrive once. */
+export function runTriageCommentFix(input: Readonly<{
+    fix: TriagePullRequestCommentFixV1;
+    target: TriageFailedCheckFixTarget | null;
+    execute: Execute;
+    serverId?: string;
+}>): Promise<TriageFailedCheckFixResult> {
+    const { fix } = input;
+    return deliverTriagePullRequestFix({ ...input, seed: fix.words, instruction: fix.words, forgeEvidence: buildTriageCommentFixEvidence(fix),
+        idempotencyKey: triageCommentFixKey(fix) });
+}
+
+export function triageCommentFixKey(fix: TriagePullRequestCommentFixV1): string {
+    return `triage.pr-comments:${computeSha256HexDigest(JSON.stringify([fix.repository, fix.pullRequestNumber, fix.head,
+        fix.comments.map(comment => comment.id).sort(), fix.words]))}`;
+}
+
+export function runTriageFailedCheckFix(input: Readonly<{
     failure: TriageFailedPullRequestChecksV1;
     target: TriageFailedCheckFixTarget | null;
     execute: Execute;
     serverId?: string;
 }>): Promise<TriageFailedCheckFixResult> {
     const seed = describeTriageFailedChecks(input.failure);
+    return deliverTriagePullRequestFix({ ...input, seed, instruction: 'Fix these failed pull request checks.',
+        forgeEvidence: buildTriageFailedCheckEvidence(seed), idempotencyKey: triageFailedCheckFixKey(input.failure) });
+}
+
+async function deliverTriagePullRequestFix(input: Readonly<{
+    seed: string;
+    instruction: string;
+    forgeEvidence: SessionInputForgeEvidenceV1;
+    idempotencyKey: string;
+    target: TriageFailedCheckFixTarget | null;
+    execute: Execute;
+    serverId?: string;
+}>): Promise<TriageFailedCheckFixResult> {
+    const { forgeEvidence, seed } = input;
     if (input.target === null) return { kind: 'choiceNeeded', seed };
     const { sessionId, working } = input.target;
     const diagnostic: { reason?: string; startFailure?: string } = {};
-    const forgeEvidence = buildTriageFailedCheckEvidence(seed);
     const outcome = await deliverSessionInputV1({
         execute: input.execute,
         sessionId,
         ...(input.serverId === undefined ? {} : { serverId: input.serverId }),
-        idempotencyKey: triageFailedCheckFixKey(input.failure),
+        idempotencyKey: input.idempotencyKey,
         buildInput: () => ({ kind: 'input', attachments: [], forgeEvidence, text: renderSessionInputContextPromptV1({
-            transformedUserText: 'Fix these failed pull request checks.',
+            transformedUserText: input.instruction,
             forgeEvidence,
         }) }),
         onResult: (result) => {
@@ -77,7 +122,7 @@ export async function runTriageFailedCheckFix(input: Readonly<{
     }).catch(() => 'rejected' as const);
     const { reason, startFailure } = diagnostic;
     if (startFailure !== undefined) return { kind: 'failed', reason: startFailure, delivery: 'notStarted' };
-    // The Home keeps one message per Session, head and set of checks. A conflict means these checks are already
+    // The Home keeps one message per Session and key. A conflict means these checks or comments are already
     // there in other words, such as before their output had been read.
     if (outcome === 'accepted' || outcome === 'alreadyAccepted' || outcome === 'replied'
         || outcome === 'rejected' && reason === 'session_input_idempotency_conflict') {

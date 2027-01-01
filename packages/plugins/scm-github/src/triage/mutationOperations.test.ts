@@ -5872,4 +5872,38 @@ describe('GitHub conversation comment', () => {
     expect(result.kind).toBe('uncertain');
     expect(sentDocuments(stub)).toHaveLength(2);
   });
+
+  /** The thread's own pull request, as GitHub's node read answers it. */
+  function threadNode(number = 1284) {
+    return { data: { node: { __typename: 'PullRequestReviewThread', id: 'PRRT_1', isResolved: false,
+      pullRequest: { number, repository: { databaseId: 4210, name: GITHUB_FIXTURE_REPOSITORY, owner: { login: GITHUB_FIXTURE_OWNER } } } } } };
+  }
+  const answered = json({ data: { addPullRequestReviewThreadReply: { comment: { id: 'PRRC_new', body: 'Only these twelve.' } } } });
+  const answer = createInput({ threadId: 'PRRT_1', body: 'Only these twelve.' });
+
+  it('answers one review thread of the admitted pull request exactly once', async () => {
+    const stub = transport({ read: threadNode(), write: answered });
+    expect(GithubCommentCreateResultV1Schema.parse(await createGithubCommentAction(answer, stub.context)))
+      .toEqual({ kind: 'applied', effect: 'changed', comment: { id: 'PRRC_new', body: 'Only these twelve.' } });
+    const sent = sentDocuments(stub);
+    expect(sent.filter(({ query }) => query?.trimStart().startsWith('mutation'))).toEqual([
+      expect.objectContaining({ query: expect.stringContaining('addPullRequestReviewThreadReply('),
+        variables: { threadId: 'PRRT_1', body: 'Only these twelve.' } }),
+    ]);
+  });
+
+  it('writes nothing into a thread of another pull request or from an issue', async () => {
+    const other = transport({ read: threadNode(1285), write: answered });
+    expect(await createGithubCommentAction(answer, other.context)).toMatchObject({ kind: 'failed', failure: { code: 'github_review_thread_not_on_entry' } });
+    expect(sentDocuments(other)).toHaveLength(1);
+    const issue = transport({ read: threadNode(), write: answered });
+    expect(await createGithubCommentAction({ ...answer, localRef: { ...PULL_REQUEST_REF, kindId: 'issue' } }, issue.context)).toMatchObject({ kind: 'failed' });
+    expect(sentDocuments(issue)).toHaveLength(0);
+  });
+
+  it('reports a lost thread answer as uncertain and never sends it twice', async () => {
+    const stub = transport({ read: threadNode(), write: json({ message: 'Internal Server Error' }, 503) });
+    expect(await createGithubCommentAction(answer, stub.context)).toMatchObject({ kind: 'uncertain' });
+    expect(sentDocuments(stub)).toHaveLength(2);
+  });
 });

@@ -214,6 +214,7 @@ import {
   type GithubFeedbackReviewPeopleV1,
   type GithubFeedbackViewV1,
 } from './detail/feedback.js';
+import { GithubCommentWalk } from './detail/commentWalk.js';
 import {
   projectGithubDetailBody,
   type GithubDetailBodyV1,
@@ -3629,6 +3630,8 @@ type GithubFeedbackWriteContextV1 = Readonly<{
   onObserved: GithubObservedEntryHandlerV1;
   publicationProposals: ReviewCommentProposalReadV1;
   capabilities: GithubReadStateV1<GithubRepositoryCapabilitiesV1>;
+  /** What the comment walk needs from the page around this tab. */
+  walk?: Readonly<{ keep: object; onOpenFile?: (path: string) => void }>;
 }>;
 
 /** The write context plus the stream's one remark-edit owner, which thread replies share. */
@@ -4049,6 +4052,19 @@ function useGithubFeedbackStream(context: GithubFeedbackWriteContextV1): GithubA
     lead: githubReviewPeopleLead(text, view.people, locale, nowMs),
     header: (
       <Stack gap="medium">
+        <GithubCommentWalk
+          input={input}
+          threads={view.findings}
+          head={input.observation.snapshot.reviewRevision?.headSha
+            ?? (checks.state.kind === 'ready' ? checks.state.value.headRevision : undefined)}
+          locale={locale}
+          nowMs={nowMs}
+          replyUnavailableReason={githubOperationCapabilityReason(text, context.capabilities, 'commentCreate')}
+          action={GITHUB_COMMENT_CREATE_ACTION}
+          readResult={readGithubCommentCreateSettlementV1}
+          onReplied={threads.refresh}
+          {...context.walk}
+        />
         {reviews.state.kind === 'ready'
           && !reviews.state.canLoadMore && reviews.state.incomplete === null && reviews.state.omittedRowCount === 0
           && !reviews.state.rows.some(review => review.state.trim().toUpperCase() === 'PENDING')
@@ -4536,11 +4552,14 @@ function GithubDetailBody({
   const nowMs = Date.now();
   // Which file Files opens: one fact for the detail, set by the reader from Overview or by an agent in Files.
   const [focusPath, setFocusPath] = React.useState<string | null>(null);
+  // The choices in the comment walk last as long as this page, whichever tab is shown.
+  const [keptChoices] = React.useState(() => ({}));
   const openFiles = useTriageDetailPanelOpener('files');
   const openFile = React.useCallback((path: string) => {
     setFocusPath(path);
     openFiles?.();
   }, [openFiles]);
+  const commentWalk = React.useMemo(() => ({ keep: keptChoices, ...(openFiles === undefined ? {} : { onOpenFile: openFile }) }), [keptChoices, openFile, openFiles]);
   const completePostMutation = useTriagePostMutationCompletion();
   const launchedMerged = isGithubMergedState(launched.observation.snapshot.state);
   const [mergeSignature, setMergeSignature] = React.useState<GithubMergeSignatureStateV1>(() => (
@@ -4685,6 +4704,7 @@ function GithubDetailBody({
         onObserved={onObserved}
         publicationProposals={publicationProposals}
         capabilities={capabilities}
+        walk={commentWalk}
       />
     ),
     comments: <CommentsPanel input={input} locale={locale} nowMs={nowMs} onObserved={onObserved} capabilities={capabilities} />,
@@ -4726,6 +4746,7 @@ function GithubDetailBody({
                   onObserved={onObserved}
                   publicationProposals={publicationProposals}
                   capabilities={capabilities}
+                  walk={commentWalk}
                 />
               )
               : <IssueActivityPanel input={input} locale={locale} nowMs={nowMs} onObserved={onObserved} capabilities={capabilities} />,

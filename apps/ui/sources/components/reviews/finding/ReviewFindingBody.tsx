@@ -353,14 +353,17 @@ function readFindingExcerpt(comment: ReviewCommentV1): Readonly<{ code: FindingC
 
 /**
  * A finding's lines without the frame, for a card whose upper half they fill: the file's name, then the lines as the
- * code view draws them, on the ground they stand on.
+ * code view draws them, on the ground they stand on. `place` stands at the end of the file's row.
  */
-function ReviewFindingCodeLines(props: FindingCode) {
+export function ReviewFindingCodeLines(props: FindingCode & Readonly<{ place?: string }>) {
   const lines = React.useMemo(() => buildCodeLinesFromUnifiedDiff({ unifiedDiff: props.unifiedDiff, hideFilePrelude: true })
     // Captured lines are the file's own, not a change to it.
     .flatMap(line => line.kind === 'header' ? [] : [props.highlightLineIds ? { ...line, kind: 'file' as const } : line]), [props.highlightLineIds, props.unifiedDiff]);
   return <View style={styles.bareCode}>
-    {props.path ? <Text numberOfLines={1} accessibilityLabel={props.path} style={[styles.filePath, styles.bareFile]}>{props.path.split(/[\\/]/).at(-1)}</Text> : null}
+    {props.path ? <View style={styles.bareFile}>
+      <Text numberOfLines={1} accessibilityLabel={props.path} style={styles.filePath}>{props.path.split(/[\\/]/).at(-1)}</Text>
+      {props.place ? <Text variant="body" style={styles.barePlace}>{props.place}</Text> : null}
+    </View> : null}
     <CodeLinesView lines={lines} wrapLines virtualized={false} showLineNumbers={props.located} singleLineNumber showPrefix={props.highlightLineIds === undefined}
       highlightLineIds={props.highlightLineIds} />
   </View>;
@@ -482,7 +485,8 @@ const styles = StyleSheet.create((theme) => ({
   bareCode: { alignSelf: 'stretch', gap: theme.space.s6, paddingVertical: theme.space.s8 },
   corner: { gap: theme.space.s2, minHeight: 72, justifyContent: 'center', paddingHorizontal: theme.space.s10, paddingVertical: theme.space.s10, backgroundColor: theme.colors.surface.inset },
   cornerLine: { ...Typography.mono(), color: theme.colors.text.primary },
-  bareFile: { paddingHorizontal: theme.space.s12 },
+  bareFile: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: theme.space.s8, paddingHorizontal: theme.space.s12 },
+  barePlace: { flexShrink: 0, color: theme.colors.text.secondary },
   code: {
     alignSelf: 'stretch',
   },

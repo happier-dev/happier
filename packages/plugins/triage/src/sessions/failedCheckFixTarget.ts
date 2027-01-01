@@ -65,6 +65,8 @@ export async function readTriageFailedCheckTarget(
     const agent = targetKey === undefined ? undefined : await readTriageInvestigationAgentV1(host, targetKey, { signal });
     signal.throwIfAborted();
     const label = agent?.selected?.label;
+    const agentId = agent?.candidates.find(candidate => candidate.targetKey === targetKey)?.agentId;
     return { sessionId, working: awareness?.runtime === 'working',
-        ...(label !== undefined && label !== targetKey ? { agentLabel: label } : {}) };
+        ...(label !== undefined && label !== targetKey ? { agentLabel: label } : {}),
+        ...(agentId === undefined ? {} : { agentId }) };
 }

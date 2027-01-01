@@ -9,7 +9,7 @@ import { useTriageFailedCheckFixControl } from './useFailedCheckFix.js';
 
 type Control = NonNullable<ReturnType<typeof useTriageFailedCheckFixControl>>;
 
-type Translate = ReturnType<typeof usePluginTranslation>;
+export type Translate = ReturnType<typeof usePluginTranslation>;
 
 /** Why the Agent that made the change can't be asked, where the person can tell the causes apart. */
 function causeOf(reason: string | undefined, text: Translate): string | null {
@@ -21,6 +21,21 @@ function causeOf(reason: string | undefined, text: Translate): string | null {
     case 'session_machine_not_shared': return text('plugins.triage.surface.checkFix.notShared', 'The computer behind this isn’t shared with you.');
     default: return null;
   }
+}
+
+/** What became of a message that isn't known to be at work with its agent. */
+export function describeTriageFixDelivery(outcome: Readonly<{ reason: string; delivery: 'notStarted' | 'unknown' }>, agentLabel: string | undefined, text: Translate): string {
+  const agent = agentLabel ?? text('plugins.triage.surface.checkFix.agent', 'The Agent');
+  if (outcome.delivery === 'notStarted') return text('plugins.triage.surface.checkFix.notStarted', '{agent} has it, but didn’t start. Open its Session to go on.', { agent });
+  const cause = causeOf(outcome.reason, text);
+  return cause === null ? text('plugins.triage.surface.checkFix.unknown', 'It isn’t known whether {agent} got it. Trying again never sends it twice.', { agent })
+    : text('plugins.triage.surface.checkFix.refusedAgain', '{cause} An earlier try may have arrived, so nobody else was asked.', { cause });
+}
+
+/** Why the choice of who fixes it didn't open. */
+export function describeTriageFixChoiceRefusal(reason: string, text: Translate): string {
+  return reason === 'missing' ? text('plugins.triage.surface.checkFix.noAction', 'No Fix action is turned on for pull requests.')
+    : text('plugins.triage.surface.checkFix.notOpened', 'The choice of who fixes it couldn’t open. Try again.');
 }
 
 /** Why nothing was handed over, or what became of it, in the person's words. A code never reaches them. */
@@ -37,15 +52,10 @@ function sentenceOf(control: Control, startDisabledReason: string | undefined, t
     case 'atWork': return text('plugins.triage.surface.checkFix.atWork', '{agent} fixes what failed after what it is doing now.', { agent });
     case 'choiceNeeded': return cause === null ? text('plugins.triage.surface.checkFix.choose', 'Choose who fixes it.')
       : text('plugins.triage.surface.checkFix.chooseBecause', '{cause} Choose who fixes it.', { cause });
-    case 'failed': return phase.delivery === 'unknown'
-      ? cause === null ? text('plugins.triage.surface.checkFix.unknown', 'It isn’t known whether {agent} got it. Trying again never sends it twice.', { agent })
-        : text('plugins.triage.surface.checkFix.refusedAgain', '{cause} An earlier try may have arrived, so nobody else was asked.', { cause })
-      : phase.delivery === 'notStarted'
-        ? text('plugins.triage.surface.checkFix.notStarted', '{agent} has it, but didn’t start. Open its Session to go on.', { agent })
+    case 'failed': return phase.delivery !== undefined
+      ? describeTriageFixDelivery({ reason: phase.reason, delivery: phase.delivery }, control.agentLabel, text)
         : startDisabledReason !== undefined && phase.reason === startDisabledReason ? startDisabledReason
-          : phase.reason === 'missing'
-            ? text('plugins.triage.surface.checkFix.noAction', 'No Fix action is turned on for pull requests.')
-            : text('plugins.triage.surface.checkFix.notOpened', 'The choice of who fixes it couldn’t open. Try again.');
+          : describeTriageFixChoiceRefusal(phase.reason, text);
   }
 }
 

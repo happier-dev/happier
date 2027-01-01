@@ -215,6 +215,9 @@ const LazyReviewFindingPluginContent = retryableLazy(async () => ({
     default: (await import('@/components/reviews/plugins/ReviewPluginContent')).ReviewFindingPluginContent,
 }));
 
+const LazyCommentWalk = retryableLazy(async () => ({
+    default: (await import('@/components/reviews/comments/CommentWalk')).CommentWalk,
+}));
 const LazyReviewRoundChanges = retryableLazy(async () => ({
     default: (await import('@/components/reviews/ReviewRoundChanges')).ReviewRoundChanges,
 }));
@@ -669,6 +672,9 @@ function createPluginUiPrivatePresentationRenderers(direction?: PluginUiIconDire
     },
     renderFlowSheet(input: import('@happier-dev/plugin-ui/components').FlowSheetProps) {
         return <PluginFlowSheet {...input} />;
+    },
+    renderCommentWalk(input: import('@happier-dev/plugin-ui/components').CommentWalkProps) {
+        return <React.Suspense fallback={null}><LazyCommentWalk {...input} /></React.Suspense>;
     },
     useModalCardFooterSlot() {
         return React.useContext(PluginModalCardFooterSlotContext);

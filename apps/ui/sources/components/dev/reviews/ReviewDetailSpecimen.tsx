@@ -44,6 +44,8 @@ import {
 import { ReviewFindingAskField, type ReviewFindingAskContext } from '@/components/sessions/reviews/findings/ReviewFindingThread';
 import { Avatar } from '@/components/ui/avatar/Avatar';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
+import type { CommentWalkProps } from '@happier-dev/plugin-ui/components';
+import { CommentWalk } from '@/components/reviews/comments/CommentWalk';
 import { ReviewWalkCardLink } from '@/components/reviews/oneByOne/ReviewWalkCardLink';
 import { NavigationTitleChromeProvider } from '@/components/ui/layout/navigationTitleChrome';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
@@ -610,6 +612,7 @@ export function ReviewDetailSpecimen(
   if (scene === 'summary' || scene === 'summary-clear' || scene === 'summary-running') {
     return <ReviewSummaryScene state={scene} />;
   }
+  if (scene === 'comments') return <CommentWalkScene />;
   if (scene.startsWith('one')) return <ReviewWalkScene scene={scene} />;
   if (scene === 'loading') return <ReviewDetailState kind="loading" />;
   if (scene === 'failed')
@@ -832,6 +835,7 @@ export function ReviewDetailSpecimen(
 
 const styles = StyleSheet.create((theme) => ({
   placeholder: { minHeight: theme.space.s48 },
+  comments: { width: '100%', maxWidth: 720, alignSelf: 'center', padding: theme.space.s24 },
   limit: { gap: 18 },
   links: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.space.s16 },
   summaryPage: { flex: 1, padding: theme.space.s24, alignItems: 'center', backgroundColor: theme.colors.surface.base },
@@ -935,3 +939,23 @@ function ReviewWalkScene({ scene }: Readonly<{ scene: string }>) {
     acceptedRowIds={rows.filter(row => row.decision === 'accept').map(row => row.rowId)} sendBlocked={false} sending={false}
     prepare={async ids => ({ text: walkMessage(ids), folder })} send={async () => false} /></NavigationTitleChromeProvider>;
 }
+
+/** The open comments of a pull request in GitHub: how many there are, and one by one. */
+function CommentWalkScene() {
+  const phone = useDeviceType() === 'phone';
+  return <NavigationTitleChromeProvider showsTitle={phone}><Stack.Screen options={{ headerShown: phone }} />
+    <View style={styles.comments}><CommentWalk comments={WALK_COMMENTS} sourceName="GitHub" sourceKind="github" subject="#48" recipient={{ label: 'Claude', agentId: 'claude' }}
+      onReply={async () => ({ status: 'done' })} onFix={async () => ({ status: 'done' })} /></View>
+  </NavigationTitleChromeProvider>;
+}
+
+const WALK_COMMENTS: CommentWalkProps['comments'] = [
+  { id: 'spaces', author: 'Review bot', authorIsBot: true, written: '12:04', path: 'src/postcode.js', line: 9, body: 'Spaces are not removed before the length is checked, so “114 55” is refused.',
+    lines: [{ kind: 'removed', number: 9, text: 'return fits(code, land)' }, { kind: 'added', number: 9, text: 'return fits(noSpaces(code), land)' }] },
+  { id: 'zero', author: 'Review bot', authorIsBot: true, written: '12:04', path: 'src/shipping-label.js', line: 32, body: 'Number() drops a zero at the start. Is that wanted here?',
+    lines: [{ kind: 'context', number: 32, text: 'const code = Number(order.postcode)' }] },
+  { id: 'list', author: 'Review bot', authorIsBot: true, written: '12:04', path: 'src/checkout.js', line: 52, body: 'What happens for a country that isn’t in the list?',
+    lines: [{ kind: 'context', number: 52, text: 'const n = digits[land]' }, { kind: 'context', number: 53, text: 'say(`Enter ${n} digits`)' }] },
+  { id: 'nit', author: 'sam', written: '12:20', path: 'src/postcode.js', line: 2, body: 'Nit: the export isn’t used.\n\nWe read it from `index.js` everywhere, so this one can go.',
+    lines: [{ kind: 'context', number: 2, text: 'export default fits' }], answers: [{ id: 'a1', author: 'nora', body: 'I kept it for the label printer.' }] },
+].map(comment => ({ ...comment, onOpenFile: () => undefined, onOpenSource: () => undefined }) as CommentWalkProps['comments'][number]);

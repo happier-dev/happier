@@ -539,6 +539,7 @@ function normalizeFeedbackComment(
     editable?: true;
     deletable?: true;
     suggestions?: GithubFeedbackCommentV1['suggestions'];
+    bot?: true;
   }>,
 ): GithubFeedbackCommentV1 {
   return Object.freeze({
@@ -551,6 +552,7 @@ function normalizeFeedbackComment(
     ...(row.editable === true ? { editable: true as const } : {}),
     ...(row.deletable === true ? { deletable: true as const } : {}),
     ...(row.suggestions ? { suggestions: row.suggestions } : {}),
+    ...(row.bot === true ? { bot: true as const } : {}),
   });
 }
 
@@ -673,6 +675,7 @@ export function useGithubFeedbackConnectionReader<TRow>(
           isResolved: row.isResolved,
           path: row.path ?? null,
           line: row.line ?? null,
+          ...(row.lines === undefined ? {} : { lines: row.lines }),
           firstReply: row.firstReply === undefined ? null : normalizeFeedbackComment(row.firstReply),
           replyCount: row.replyCount,
           replies: row.replies.map(normalizeFeedbackComment),

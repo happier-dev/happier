@@ -5,7 +5,7 @@ import type { GithubRepositoryRouteV1 } from '../locator.js';
 import type { GithubTriageEntryLocalRefV1 } from '../types.js';
 import { GITHUB_MAX_PAGE_SIZE_V1 } from '../types.js';
 
-import type { GithubObservedReviewThreadV1 } from './contracts.js';
+import type { GithubCommentCreateResultV1, GithubObservedReviewThreadV1 } from './contracts.js';
 import { sendGithubGraphqlRequest } from './graphql.js';
 import { decodeGithubNodeEntry, githubNodeEntryMatches, type GithubNodeEntryV1 } from './nodeEntry.js';
 
@@ -224,6 +224,20 @@ export async function sendGithubReviewThreadReply(
   return Object.freeze({ ok: true as const, comment:
     isRecord(comment) && typeof comment.id === 'string' && comment.id.length > 0 && typeof comment.body === 'string'
       ? { id: comment.id, body: comment.body } : null });
+}
+
+/** A person's own answer in one thread of this pull request. A lost response is `uncertain` and never sent again. */
+export async function answerGithubReviewThread(
+  input: Readonly<{ localRef: GithubTriageEntryLocalRefV1; threadId: string; body: string }>,
+  dependencies: GithubReviewThreadDependenciesV1,
+): Promise<GithubCommentCreateResultV1> {
+  const thread = await preflightGithubReviewThread(input, dependencies);
+  if (!thread.ok) return Object.freeze({ kind: 'failed' as const, failure: thread.failure });
+  const sent = await sendGithubReviewThreadReply(input, dependencies);
+  if (!sent.ok) return Object.freeze({ kind: sent.mayHaveChanged ? 'uncertain' as const : 'failed' as const, failure: sent.failure });
+  return sent.comment === null
+    ? Object.freeze({ kind: 'uncertain' as const })
+    : Object.freeze({ kind: 'applied' as const, effect: 'changed' as const, comment: sent.comment });
 }
 
 /** Exhausts one exact GraphQL thread for response-loss marker reconciliation. */

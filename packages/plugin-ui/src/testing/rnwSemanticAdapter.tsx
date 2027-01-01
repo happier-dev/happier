@@ -26,6 +26,7 @@ import type { HappierChangedFilesReviewRequest } from '../presentation/content/C
 import { Text } from '../components/Text.js';
 import type { WorkerUpdateCardProps } from '../components/WorkerUpdateCard.js';
 import type { AnchoredDiscussionThreadProps } from '../components/AnchoredDiscussionThread.js';
+import type { CommentWalkProps } from '../components/CommentWalk.js';
 import { createPluginUiActionBindingPresentation, type PluginUiActionBindingCommit } from '../presentationHost/actionBindingPresentation.js';
 import {
   PluginUiPresentationHostProviderInternal,
@@ -72,6 +73,11 @@ export type PluginUiRnwSemanticSurfaceAdapterOptions = Readonly<{
    * here. Omitted, both render the author's `fallback`.
    */
   hostWork?: boolean;
+  /**
+   * Present `CommentWalk` with this in place of the host's own walk, which is app composition and never runs here. A
+   * test reads the comments it is given and calls its answers. Omitted, it draws nothing, as in a host without a walk.
+   */
+  commentWalk?: (props: CommentWalkProps) => ReactNode;
   /**
    * The host's Viewed owner for a pull request (`useScmFileViewed`): the source a same-realm host would join for
    * this request. Omitted, the surface has no Viewed source, as in a host without one.
@@ -272,6 +278,7 @@ function createSemanticPresentationHost(input: Readonly<{
     // A glyph draws nothing here; one its author named keeps that name, so a test can find which mark was chosen.
     renderIcon: (icon: Readonly<{ testID?: string }>) => icon.testID === undefined ? null : <View testID={icon.testID} />,
     ...(input.options.sessions === true ? { renderSessionPart: renderSemanticSessionPart } : {}),
+    ...(input.options.commentWalk === undefined ? {} : { renderCommentWalk: input.options.commentWalk }),
     ...(input.options.hostWork === true ? {
       renderWorkerUpdateCard: renderSemanticWorkerUpdateCard,
       renderAnchoredDiscussionThread: renderSemanticAnchoredDiscussionThread,
@@ -685,6 +692,7 @@ export function createPluginUiRnwSemanticSurfaceAdapter(
         && options.overlays !== true
         && options.sessions !== true
         && options.hostWork !== true
+        && options.commentWalk === undefined
         && detailsPane === undefined
         && paneHeader === undefined
         ? undefined

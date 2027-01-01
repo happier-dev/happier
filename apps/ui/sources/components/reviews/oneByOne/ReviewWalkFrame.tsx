@@ -10,6 +10,7 @@ import { PagePinnedBar } from '@/components/ui/layout/PagePinnedBar';
 import { RouteBarTitle } from '@/components/ui/layout/RouteBarTitle';
 import { useHardwareKeyboard } from '@/components/ui/selectionList/useHardwareKeyboard';
 import { Text } from '@/components/ui/text/Text';
+import { useBottomFooterReport } from '@/modal/components/card/bottomFooterExtent';
 import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { useWindowHeight } from '@/utils/platform/useWindowHeight';
@@ -54,6 +55,8 @@ export function ReviewWalkFrame(props: React.PropsWithChildren<Readonly<{
     const [narrowPage, setNarrowPage] = React.useState(false);
     const onLayout = React.useCallback((event: LayoutChangeEvent) => setNarrowPage(event.nativeEvent.layout.width < TWO_HALVES_MIN_WIDTH_PX), []);
     const narrow = phone || narrowPage;
+    // A passing notice stands above the answers at the window's bottom edge, never on one of them.
+    const reportAnswers = useBottomFooterReport(narrow ? 0 : null);
     const height = useWindowHeight();
     const chromeShowsTitle = useNavigationTitleChromeShowsTitle();
     const undo = props.undo ? <IconButton testID="review-one:undo" iconName="arrow-arc-left" variant="plain" accessibilityLabel={t('reviewOneByOne.undo')}
@@ -84,7 +87,7 @@ export function ReviewWalkFrame(props: React.PropsWithChildren<Readonly<{
             <View style={[styles.deck, narrow ? styles.deckNarrow : [styles.column, { height: cardHeight }]]}>
                 <ReviewWalkDeck cardKey={props.cardKey} wentBy={props.wentBy} more={props.more} swipe={swipe}>{props.children}</ReviewWalkDeck>
             </View>
-            {narrow ? <PagePinnedBar testID="review-one:answers" edge="none" style={styles.answersNarrow}>{answers}</PagePinnedBar>
+            {narrow ? <View testID="review-one:answers-foot" onLayout={reportAnswers}><PagePinnedBar testID="review-one:answers" edge="none" style={styles.answersNarrow}>{answers}</PagePinnedBar></View>
                 : <View testID="review-one:answers" style={[styles.answersWide, props.question ? styles.questionWide : null]}>{answers}</View>}
         </View>
     </ReviewWalkNarrowContext.Provider>;
@@ -136,7 +139,9 @@ const FOUR_ANSWERS = [1, 0.82, 0.74, 1.15] as const;
 
 /** One finding: what came out, else the lines it is about, over its name and meaning, and beside them how it is known. */
 export function ReviewWalkFindingCard(props: Readonly<{
-    testID: string; title: string; facts: readonly string[];
+    testID: string;
+    /** Left out where the words that follow have no name of their own. */
+    title: string | null; facts: readonly string[];
     /** A picture leads the card in the place of the lines. */
     picture?: React.ReactNode;
     code: React.ReactNode; why: React.ReactNode;
@@ -145,7 +150,7 @@ export function ReviewWalkFindingCard(props: Readonly<{
 }>) {
     const narrow = React.useContext(ReviewWalkNarrowContext);
     const words = <View style={[styles.words, narrow ? styles.wordsNarrow : null]}>
-        <Text variant="title" accessibilityRole="header" selectable>{props.title}</Text>
+        {props.title === null ? null : <Text variant="title" accessibilityRole="header" selectable>{props.title}</Text>}
         {props.why}
         {props.facts.length > 0 ? <Text variant="meta" selectable style={styles.quiet}>{props.facts.join(' · ')}</Text> : null}
     </View>;

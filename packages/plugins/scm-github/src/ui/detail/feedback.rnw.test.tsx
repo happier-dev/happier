@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import React, { act } from 'react';
-import { defineUiSurface } from '@happier-dev/plugin-ui';
-import { TriageActivityAgentProvider } from '@happier-dev/triage-sources/ui';
+import { defineUiSurface, type CommentWalkProps } from '@happier-dev/plugin-ui';
+import { TriageActivityAgentProvider, TriageCommentFixProvider, type TriagePullRequestCommentFixV1 } from '@happier-dev/triage-sources/ui';
 import type { PluginUiActionControlEventV1, RenderContext } from '@happier-dev/plugin-sdk/ui';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
@@ -130,6 +130,14 @@ const publishControls = new WeakMap<PluginUiTestkit, () => {
   publish(event: PluginUiActionControlEventV1): void;
   presentation: { title: string; disabled?: boolean };
 } | undefined>();
+/** What the App's walk is given, and what the page's Fix gets from it. Only an App that offers the walk draws it. */
+let offersWalk = false;
+let walk: CommentWalkProps | null = null;
+const fixes: TriagePullRequestCommentFixV1[] = [];
+const commentFix = {
+  recipient: { label: 'Claude', agentId: 'claude' }, activate: () => {},
+  send: async (fix: TriagePullRequestCommentFixV1) => { fixes.push(fix); return { status: 'done' as const }; },
+};
 const deviceDrafts = new Map<string, JsonValue>();
 let reviewRefusal = false;
 let subscriptionFailure: JsonValue | null = null;
@@ -160,7 +168,7 @@ async function mountFeedback(
     const body = renderSurface(context);
     if (body !== null && !React.isValidElement(body)) throw new Error('Expected a native GitHub surface');
     return <TriageActivityAgentProvider value={{ events: [], tail: null, refreshGeneration: generation }}>
-      {body}
+      <TriageCommentFixProvider value={commentFix}>{body}</TriageCommentFixProvider>
     </TriageActivityAgentProvider>;
   }
   const executeBoundary = async ({ action, input: actionInput }: Pick<PluginUiTestkitExecuteActionInput, 'action' | 'input'>): Promise<JsonValue> => {
@@ -289,6 +297,11 @@ async function mountFeedback(
             const review = actionInput as { reviewId: string };
             return { kind: 'applied', effect: 'changed', review: { id: review.reviewId, state: 'DISMISSED' } };
           }
+          if (localId === GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.commentCreate) {
+            mutationInputs.push({ localId, input: actionInput });
+            return commentReply === 'uncertain' ? { kind: 'uncertain' } : { kind: 'applied', effect: 'changed',
+              comment: { id: 'PRRC_mine', body: (actionInput as { body: string }).body, author: 'me' } };
+          }
           if (localId === GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.pullRequestThreadReply) {
             mutationInputs.push(actionInput);
             return {
@@ -338,7 +351,7 @@ async function mountFeedback(
       authorPlugin: { id: GITHUB_PLUGIN_ID, version: '0.0.0' },
       surface: defineUiSurface((context) => <MountedPage context={context} />),
       surfaceContext: createSurfaceContextFixture({ platform }),
-      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter(offersWalk ? { commentWalk: (props) => { walk = props; return null; } } : undefined),
       launchInput: input,
       handlers: {
         actionControl: async (hostInput) => {
@@ -446,6 +459,9 @@ afterEach(async () => {
   reviewRefusal = false;
   subscriptionFailure = null;
   deviceDrafts.clear();
+  walk = null;
+  offersWalk = false;
+  fixes.splice(0);
   for (const fixture of mounted.splice(0)) await fixture.dispose();
 });
 
@@ -458,6 +474,50 @@ afterEach(async () => {
  * failed read leaves the other answers usable.
  */
 describe('the mounted GitHub Feedback plane', () => {
+  /** Two open conversations and a resolved one, as one read brings them. */
+  function answerOpenThreads(): void {
+    offersWalk = true;
+    const said = (id: string, author: string, body: string) => ({ id, author, body, url: `https://github.com/octo-org/example-app/pull/1284#${id}` });
+    const thread = (id: string, isResolved: boolean, path: string, line: number, ...replies: ReturnType<typeof said>[]) => ({
+      id, isResolved, path, line, firstReply: replies[0], replyCount: replies.length, replies });
+    answers.threads = { kind: 'threads', rows: [
+      thread('PRRT_1', false, 'src/pump.ts', 42, said('PRRC_1', 'maya', 'Report bytes per file.'), said('PRRC_2', 'leeroy', 'Agreed.')),
+      thread('PRRT_2', false, 'src/tail.ts', 7, said('PRRC_3', 'ben', 'Rename this?')),
+      thread('PRRT_3', true, 'src/done.ts', 1, said('PRRC_4', 'ben', 'Old.')),
+    ] } as JsonValue;
+  }
+
+  it('hands the open conversations to the walk, and what is to be fixed to the page in one piece without writing to GitHub', async () => {
+    answerOpenThreads();
+    const detail = await mountFeedback(launchInput('pull-request'));
+    await openFeedback(detail);
+
+    expect(walk?.comments).toMatchObject([
+      { id: 'PRRT_1', author: 'maya', body: 'Report bytes per file.', path: 'src/pump.ts', line: 42, answers: [{ author: 'leeroy', body: 'Agreed.' }] },
+      { id: 'PRRT_2', author: 'ben', body: 'Rename this?' },
+    ]);
+    expect(walk).toMatchObject({ sourceName: 'GitHub', subject: '#1284', recipient: { label: 'Claude' } });
+    // The other one was left as it is, which the walk keeps to itself.
+    await act(async () => { await expect(walk!.onFix!(['PRRT_1'], 'Please fix this comment.')).resolves.toEqual({ status: 'done' }); });
+    expect(fixes).toEqual([{
+      repository: 'github:1296269', repositoryLabel: 'octo-org/example-app', pullRequestNumber: 1284, head: HEAD_REVISION, words: 'Please fix this comment.',
+      comments: [{ id: 'PRRT_1', author: 'maya', text: 'Report bytes per file.\n\nleeroy:\nAgreed.', path: 'src/pump.ts', line: 42,
+        link: 'https://github.com/octo-org/example-app/pull/1284#PRRC_1' }],
+    }]);
+    expect(mutationInputs).toEqual([]);
+  });
+
+  it.each([['applied', 'done'], ['uncertain', 'uncertain']] as const)('writes a pressed reply into its conversation once: %s', async (commentReply, status) => {
+    answerOpenThreads();
+    const detail = await mountFeedback(launchInput('pull-request'), 'web', undefined, undefined, commentReply);
+    await openFeedback(detail);
+
+    await act(async () => { await expect(walk!.onReply('PRRT_2', 'Done in the next commit.')).resolves.toMatchObject({ status }); });
+    expect(mutationInputs).toEqual([{ localId: GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.commentCreate,
+      input: expect.objectContaining({ threadId: 'PRRT_2', body: 'Done in the next commit.' }) }]);
+    expect(fixes).toEqual([]);
+  });
+
   it('offers a pull request Feedback, and does not also offer it Comments', async () => {
     const detail = await mountFeedback(launchInput('pull-request'));
 

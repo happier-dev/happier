@@ -147,6 +147,10 @@ describe('the GitHub feedback fetcher', () => {
     expect(result.rows[0]?.firstReply).toMatchObject({ suggestions: [{ path: 'src/file.ts',
       commitOid: 'a'.repeat(40), startLine: 2, endLine: 3, originalLines: ['old value', 'tail'],
       replacement: 'new value', outdated }] });
+    // The lines it was written on, each numbered on its own side.
+    expect(result.rows[0]?.lines).toEqual([
+      { kind: 'context', number: 1, text: 'context' }, { kind: 'removed', number: 2, text: 'old' },
+      { kind: 'added', number: 2, text: 'old value' }, { kind: 'context', number: 3, text: 'tail' }]);
     expect(stub.requests).toHaveLength(1);
   });
   it.each(['comments', 'threads', 'reviews', 'requests', 'threadReplies'] as const)(

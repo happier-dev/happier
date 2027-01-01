@@ -271,13 +271,14 @@ export function buildGithubPullRequestThreadResolutionInputV1(
   return parsed.success ? parsed.data : null;
 }
 
-/** One new conversation comment on this entry, or `null` for an empty body. */
+/** One new comment on this entry, or an answer in one of its review threads; `null` for an empty body. */
 export function buildGithubCommentCreateInputV1(
   input: TriageDetailSurfaceInputV1,
   body: string,
+  threadId?: string,
 ): GithubCommentCreateInputV1 | null {
   if (body.trim() === '') return null;
-  const parsed = GithubCommentCreateInputV1Schema.safeParse({ ...mutationTargetOf(input), body });
+  const parsed = GithubCommentCreateInputV1Schema.safeParse({ ...mutationTargetOf(input), body, ...(threadId === undefined ? {} : { threadId }) });
   return parsed.success ? parsed.data : null;
 }
 
