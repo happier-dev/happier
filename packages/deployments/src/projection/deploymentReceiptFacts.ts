@@ -4,7 +4,7 @@ import type { DeploymentReviewRevisionV1 } from '@happier-dev/protocol/deploymen
 import type { ActionActorV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import type { DeploymentLogsReadInputV1 } from '@happier-dev/protocol/deployments/deploymentReadsV1';
 import { hasDeploymentReceiptContentV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
-import { deploymentRevisionShortLabelV1, readDeploymentReceiptArtifactV1 } from '@happier-dev/deployment-protocol/v1';
+import { deploymentRevisionShortLabelV1, deploymentSettledReceiptStateV1, readDeploymentReceiptArtifactV1 } from '@happier-dev/deployment-protocol/v1';
 import type { DeploymentArtifactDocumentV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
 import { getDeploymentTargetLinkLineageV1, isDeploymentRollbackSourceEligibleV1, OWN_SERVER_DATABASE_RESTORE_STEP_ID_V1 } from '@happier-dev/deployments/contracts/v1';
 import { areDeploymentSourceLabelsEqualV1, projectDeploymentDowntimeClassV1, projectDeploymentReviewRevisionV1 } from '@happier-dev/protocol/deployments/deploymentReviewV1';
@@ -458,7 +458,7 @@ export function projectDeploymentServerJoinV1({ deployment, content }: Readonly<
     deployment: Pick<DeploymentReceiptHeaderV1, 'state' | 'operation'>; content: DeploymentReceiptDetailV1['content'];
 }>): DeploymentServerJoinV1 | undefined {
     const rows = content.machineResults;
-    const { state } = deployment;
+    const state = deploymentSettledReceiptStateV1(deployment.state);
     if (state !== 'failed' && state !== 'succeeded' || deployment.operation === 'teardown' || content.platform !== undefined
         || content.machines.length < 2 || rows.some(row => row.activation !== 'pending')
         || [...content.steps, ...rows.flatMap(row => row.steps)].some(step => step.id === OWN_SERVER_DATABASE_RESTORE_STEP_ID_V1)) return undefined;

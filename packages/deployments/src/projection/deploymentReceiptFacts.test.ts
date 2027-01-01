@@ -157,6 +157,15 @@ describe('receipt facts', () => {
             expect(projectDeploymentReceiptFactsV1({ ...join, content: { ...join.content, machineResults: [...join.content.machineResults,
                 pending('server-c', { restoration: 'succeeded', currentDeploymentId: 'serving' })] } }).serverJoin?.machineIds).toEqual(['server-b', 'server-c']);
         });
+        it('names the added server when the joined release runs without a health check', () => {
+            const join = added({ health: 'unknown' });
+            const facts = projectDeploymentReceiptFactsV1({
+                ...join,
+                deployment: { ...join.deployment, state: 'running_unverified' },
+            });
+            expect(facts.serverJoin).toEqual({ outcome: 'succeeded', machineIds: ['server-b'],
+                servingMachineIds: ['server-a'], sameRelease: true });
+        });
         it('keeps a deploy that also activated a new version on the added server', () => {
             expect(projectDeploymentReceiptFactsV1(added({ activation: 'succeeded', currentDeploymentId: 'join' }))).not.toHaveProperty('serverJoin');
         });
